@@ -407,3 +407,18 @@ def test_a_result_that_the_database_cannot_store_still_marks_applied(broker_as_a
     stored = _row(broker_as_app, row_id)
     assert stored.status == "applied"
     assert stored.result == {"ok": True, "result_not_stored": True}
+
+
+def test_a_refusal_that_the_database_cannot_store_still_marks_failed(broker_as_app):
+    """The person reads the words of the handler, and the row is not stuck."""
+    a = broker_as_app.org_a
+
+    async def _handler(p):
+        return {"ok": False, "error": "no such chat a\x00b"}
+
+    row_id = _queued(a, _handler)
+    res = _approve(a, row_id, "alice@a.test")
+    assert (res["ok"], res["status"], res["error"]) == (False, "failed", "no such chat a\x00b")
+    stored = _row(broker_as_app, row_id)
+    assert stored.status == "failed"
+    assert stored.result == {"ok": False, "result_not_stored": True}

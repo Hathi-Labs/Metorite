@@ -30,7 +30,7 @@ AP-16 ships on the lists of D-EA-14, before AP-15, with no migration. The read r
 
 On 2026-11-08 the owner answered AP-Q11: "Needs attention" folds into "For you", as one "Needs you" (§5.8). AP-17 and AP-18 are not built. AP-BUG-3 is merged (task 2241, `c922445a9`).
 
-**AP-BUG-4 BUILT 2026-12-24, not merged** (task 6720, Rung 0, branch `mt-4b152ed5-broker-failed`, no flag, no migration). A handler that raises now leaves its row `failed`, and two approves of one action run it once. §8 holds F1 to F9 and the rules.
+**AP-BUG-4 BUILT 2026-12-24, PR 4958** (task 6720, Rung 0, no flag, no migration). A handler that raises now leaves its row `failed`, and two approves of one action run it once. §8 holds F1 to F9 and the rules.
 
 **Verified against code on 2026-11-06 at `97da742ae`.** Each path in §2 and §9 was read on that commit. The open branch `l6s-waiting-list` (task 1750) was read at its head on the same day.
 
@@ -710,7 +710,7 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 - **The claim comes first.** `approve` moves the row from `pending` to `approved` with one conditional UPDATE. When that UPDATE changes no row, `approve` runs nothing and writes nothing more. The lost-claim words are "This action is already decided, or it could not be saved. This request did nothing. Refresh and look again."
 - **A raise never proves that nothing ran.** The outside act can come before the raise. So the row result is `{"ok": false, "error": <the fixed words>, "outcome": "unknown", "cause": "error"}`. A cancel writes `cause: interrupted`. No path puts the row back to `pending`.
 - **The final status.** Each final UPDATE changes the row only while it is `approved`. When it changes no row, the log line `action_broker.settle_failed` names the action. The answer to the person does not change.
-- **A result that the database cannot store.** The action ran, so the row still says `applied`. The row then holds `result_not_stored: true` in place of the result. The log line `action_broker.result_not_stored` names the action.
+- **A result that the database cannot store.** The action ran, so the row still says `applied`. The row then holds `result_not_stored: true` in place of the result. The log line `action_broker.result_not_stored` names the action. A refusal with such a text stays `failed` in the same way.
 - **The rows that are stuck today.** A row that is stuck in `approved` stays there, and nobody can run it again. A SIGKILL can still make such a row. This slice repairs none of them. It adds no sweep at startup, because another process can still run such a row.
 - **The flip of `ACTION_BROKER_ENFORCE`.** `work_plan.md` §6 holds the blocker that this slice found. A failed CRM create can make a duplicate in Zoho.
 

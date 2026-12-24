@@ -603,15 +603,16 @@ CLAIM_LOST = (
 def _settle(action_id: str, action: str, status: str, result: dict[str, Any]) -> None:
     """Write the final status of an action that :func:`approve` claimed.
 
-    It changes the row only while it is ``approved``. The value of a handler
-    can be one that JSON or ``jsonb`` refuses. The action ran all the same, so
-    a second write keeps the status and drops the value. When no write changes
+    It changes the row only while it is ``approved``. The value of a handler,
+    or its own error, can be one that JSON or ``jsonb`` refuses. The status is
+    true all the same, so a second write keeps it and drops both. When no write changes
     the row, one log line names the action, and the row stays ``approved``.
     """
     if _mark(action_id, status, result=result, only_from="approved"):
         return
-    if "result" in result:
-        bare = {k: v for k, v in result.items() if k != "result"}
+    bare = {k: v for k, v in result.items()
+            if k != "result" and (k != "error" or v == STOPPED_WITH_ERROR)}
+    if bare != result:
         bare["result_not_stored"] = True
         if _mark(action_id, status, result=bare, only_from="approved"):
             _log.warning("action_broker.result_not_stored",
