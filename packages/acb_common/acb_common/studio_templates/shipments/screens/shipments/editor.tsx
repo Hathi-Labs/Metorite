@@ -6,7 +6,7 @@ import {
 import type { StudioDataDoor } from "@cc/ui/blocks";
 
 import { MAX_FILES, type EditForm, type FileItem } from "./data";
-import { isDay } from "./shipping";
+import { dayText, isDay } from "./shipping";
 
 /** One labelled field with its error under it, linked for a screen reader. */
 export function Field(props: { id: string; label: string; error?: string; children: ReactNode; hint?: string }) {
@@ -92,6 +92,8 @@ interface EditorProps extends Pick {
   form: EditForm;
   /** True for a new shipment that copies a sample: the editor says what the copy took. */
   copied: boolean;
+  /** The due day of a saved shipment, or "". Null for a new one. The editor shows it, and it never changes it. */
+  due: string | null;
   /** The day of today, as `2026-12-21`. */
   today: string;
   /** The words of each problem, shown after the first try to save. */
@@ -139,8 +141,13 @@ export function ShipEditor(props: EditorProps) {
           {text("customer", "Customer", { placeholder: "Company or person" })}
           {text("origin", "From", { placeholder: "Pune" })}
           {text("destination", "To", { placeholder: "Nagpur" })}
-          {text("due", "Due on", { type: "date", hint: isDay(form.due) && form.due < today && form.proof === null ? "This day is past, so the shipment shows as late." : "The day that you promised to the customer." })}
+          {props.due === null ? text("due", "Due on", { type: "date", hint: isDay(form.due) && form.due < today ? "This day is past, so the shipment shows as late." : "The day that you promised to the customer." }) : null}
           {text("packages", "Packages", { mode: "numeric", placeholder: "3" })}
+          {props.due === null ? null : (
+            <p className="text-xs text-muted-foreground @[44rem]:col-span-2">
+              {[props.due ? ["It is due on ", dayText(props.due), "."].join("") : "It has no due date.", "Update changes the day, on the page of the shipment, so the history keeps the old one."].join(" ")}
+            </p>
+          )}
         </CardContent>
       </Card>
 

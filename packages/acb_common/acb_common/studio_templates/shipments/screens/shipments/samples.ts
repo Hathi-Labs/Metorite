@@ -24,6 +24,9 @@ interface SampleLine {
   place?: string;
   note?: string;
   receiver?: string;
+  /** Days from today to the new delivery day of an update, and to the one before it. */
+  due?: number;
+  dueBefore?: number;
 }
 
 interface Sample {
@@ -59,7 +62,8 @@ const SAMPLES: readonly Sample[] = [
     problem: "Two boxes are broken. The driver sent photos.", notes: "Unload at gate 2.",
     lines: [
       { kind: "problem", stage: "in transit", ago: 5, by: "rohan", note: "Two boxes are broken. The driver sent photos." },
-      { kind: "moved", stage: "in transit", ago: 26, by: "asha", place: "Vapi" },
+      { kind: "updated", stage: "in transit", ago: 8, by: "asha", place: "Vapi", due: 1, dueBefore: 0, note: "The road is closed for a day" },
+      { kind: "moved", stage: "in transit", ago: 26, by: "asha", place: "Valsad" },
       { kind: "moved", stage: "picked up", ago: 47, by: "asha", place: "Morbi" },
       { kind: "booked", stage: "booked", ago: 52, by: "asha" },
     ],
@@ -111,12 +115,14 @@ const HOUR = 3_600_000;
 /** The form of each sample, with days that count from `now`. */
 export function sampleForms(now: number, me: Viewer | null): ShipForm[] {
   const mine = viewerEmail(me);
+  const dayOf = (days?: number) => (days === undefined ? "" : isoDay(now + days * 24 * HOUR));
   return SAMPLES.map((s) => {
     const lines: Line[] = s.lines.map((l, i) => {
       const who = l.by === "me" ? { name: me?.name || mine || "You", email: mine } : PEOPLE[l.by];
       const at = isoTime(now - l.ago * HOUR);
       return {
         key: newKey(), id: ["sample-line", s.reference, i].join("-"), position: s.lines.length - i, kind: l.kind, stage: l.stage, happenedAt: at, place: l.place ?? "",
+        due: dayOf(l.due), dueBefore: dayOf(l.dueBefore),
         receiver: l.receiver ?? "", note: l.note ?? "", author: who.name, authorEmail: who.email, savedAt: at,
       };
     });
@@ -124,7 +130,7 @@ export function sampleForms(now: number, me: Viewer | null): ShipForm[] {
     const first = lines[lines.length - 1];
     return {
       id: [SAMPLE_PREFIX, s.reference].join(""), reference: s.reference, customer: s.customer, carrier: s.carrier, tracking: s.tracking, origin: s.origin,
-      destination: s.destination, packages: s.packages, weight: s.weight, due: isoDay(now + s.due * 24 * HOUR), stage: lines[0].stage,
+      destination: s.destination, packages: s.packages, weight: s.weight, due: dayOf(s.due), stage: lines[0].stage,
       lastPlace: lines.find((l) => l.place)?.place ?? "", problem: s.problem ?? "", problemAt: s.problem ? lines[0].happenedAt : "",
       receiver: done?.receiver ?? "", deliveredAt: done?.happenedAt ?? "", eventCount: lines.length, lastEventAt: lines[0].savedAt, notes: s.notes ?? "",
       proof: [], files: [], addedBy: first.author, addedByEmail: first.authorEmail, lines,

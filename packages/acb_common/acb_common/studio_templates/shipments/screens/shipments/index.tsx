@@ -9,13 +9,13 @@ import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   MAX_FILES, NO_VIEWER, afterPlan, allows, changeDone, changePlan, changedSince, clearBox, createdId, distinct, draftProblems, earlyText, editFormOf, editProblems, fitBoxes,
   goneText, isDone, linesOf, movedOn, newKey, newShipment, noBoxes, rowOf, savePlan, scanned, sentBefore, settle, settledBoxes, shipFormOf, shipRowOf, staleNotice,
-  takenText, typedIn, viewerEmail, withReference,
+  startTab, takenText, typedIn, viewerEmail, withReference,
   type Action, type Author, type Boxes, type Checked, type Draft, type EditForm, type Notice, type Plan, type Sent, type Settled, type ShipForm, type ShipRow,
 } from "./data";
 import { FIRST_SAVE_TEXT, READ_FAILED, sendOnce, type LostWrites } from "./lost";
 import { FILE_TYPES, ShipEditor, type Pick, type PickField } from "./editor";
 import {
-  codeOf, dueText, hasProblem, isDelivered, isDueToday, isLate, isoDay, nextStage, nextStep, numberText, plural, summaryOf, todayLists, urgency, whenText,
+  codeOf, dueText, hasProblem, isDelivered, isDueToday, isLate, isoDay, nextStep, numberText, plural, summaryOf, todayLists, urgency, whenText,
 } from "./shipping";
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "./samples";
 import { ShipView, badgesOf } from "./view";
@@ -103,9 +103,7 @@ type Open =
   | { mode: "view"; form: ShipForm; tab: Action | null; end?: boolean }
   | { mode: "edit"; edit: EditForm; before: EditForm; ship: ShipForm | null; copied: boolean };
 
-/** The form that a page opens with: the problem first, then the next stage, then the delivery. */
-const startTab = (s: ShipForm): Action | null => (hasProblem(s) ? "solve" : isDelivered(s) ? null : nextStage(s.stage) ? "move" : "deliver");
-const viewOf = (form: ShipForm): Open => ({ mode: "view", form, tab: startTab(form) });
+const viewOf = (form: ShipForm): Open => ({ mode: "view", form, tab: startTab(form, isoDay(Date.now())) });
 const openId = (o: Open | null): string | undefined => (!o ? undefined : o.mode === "view" ? o.form.id : o.ship?.id);
 
 /** The words of a write that did not land, with the next step. */
@@ -1021,7 +1019,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {open.mode === "edit" ? (
-        <ShipEditor form={open.edit} copied={open.copied} today={today} problems={tried === "edit" ? editProblems(open.edit, takenBy(open.edit)) : {}} busy={busy}
+        <ShipEditor form={open.edit} copied={open.copied} due={open.ship ? open.ship.due : null} today={today} problems={tried === "edit" ? editProblems(open.edit, takenBy(open.edit)) : {}} busy={busy}
           door={door} picking={picking} pickError={pickError} onPick={pickFile} onSkipPick={dropPick}
           onChange={(change) => setOpen((o) => (o?.mode === "edit" ? { ...o, edit: change(o.edit) } : o))} />
       ) : (
@@ -1037,7 +1035,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   return (
     <AppShell
-      title="Shipments"
+      title="Shipment tracker"
       nav={[
         { id: "shipments", label: "Shipments", icon: "Truck", meta: summary.moving ? String(summary.moving) : undefined },
         { id: "today", label: "Today", icon: "CalendarClock", meta: summary.act ? String(summary.act) : undefined },

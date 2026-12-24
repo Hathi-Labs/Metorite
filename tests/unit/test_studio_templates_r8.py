@@ -876,6 +876,46 @@ def test_r8_two_members_move_one_shipment_at_once_and_one_lands(world, monkeypat
     _run(world, go)
 
 
+def test_r8_two_members_give_one_shipment_a_new_day_and_the_history_agrees(world, monkeypatch) -> None:
+    """An update writes the place, the day and its line in one write. Two at once: the day of the shipment is the day of
+    the one line that landed, and that line holds the day before it. M18: drop the option `updated`. This case goes red."""
+    pid = _shipments(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1", due="2026-12-20")))[0].id
+
+        async def press(day: str, place: str, email: str) -> str:
+            async with tenant_session(world.a) as db:
+                try:
+                    await _ship_save(
+                        db, pid,
+                        objects_store.Write(op="update", object_id=ids[0], record_id=rid,
+                                            data={"due": day, "last_place": place, "event_count": 2}),
+                        objects_store.Write(op="create", object_id=ids[1], parent=0, data={
+                            "kind": "updated", "stage": "booked", "due": day, "due_before": "2026-12-20", "place": place,
+                            "position": 2, "slot": f"{rid}:2", "author_email": email}), who=email)
+                    return day
+                except objects_store.BatchError as exc:
+                    return str(exc.cause.rule)
+
+        ends = await asyncio.gather(press("2026-12-26", "Vapi", ANA), press("2026-12-28", "Surat", BEN))
+        assert ends.count("one_change_at_a_time") == 1, ends
+        won = next(e for e in ends if e != "one_change_at_a_time")
+        async with tenant_session(world.a) as db:
+            record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+            page = await objects_store.query_records(db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA),
+                                                     filter=[{"field": "shipment", "op": "eq", "value": rid}])
+            late = await objects_store.query_records(db, package_id=pid, object_id=ids[0], viewer=Viewer(ANA),
+                                                     filter=[{"field": "due", "op": "lt", "value": "2026-12-23"}])
+        lines = [(r.data["due"], r.data["due_before"], r.data["place"]) for r in page.records]
+        assert lines == [(won, "2026-12-20", record.data["last_place"])] and record.data["due"] == won
+        assert len(late.records) == 0
+
+    _run(world, go)
+
+
 def test_r8_a_card_of_an_old_shipment_is_refused_after_approve(world, monkeypatch) -> None:
     """Ana presses, and her card waits. Ben moves the shipment. Then Ana approves. The card names `files`, so the door
     answers 409 ``record_changed``, and only the line of Ben is stored."""

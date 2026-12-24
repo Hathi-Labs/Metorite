@@ -44,16 +44,18 @@ export default function tests({ test, expect }: TestKit): void {
 
   test("the next step names the problem first, then a call for a late one, then the work of the stage", () => {
     expect(nextStep(ship({ due: "2026-12-20", problem: "The truck broke down" }), TODAY)).toBe("Solve the problem: The truck broke down.");
-    expect(nextStep(ship({ due: "2026-12-20" }), TODAY)).toBe("Call Bluewing Cargo, and ask for the new delivery day.");
-    expect(nextStep(ship({ due: "2026-12-20", stage: "booked", carrier: "" }), TODAY)).toBe("Call the carrier, because nobody picked it up yet.");
-    expect(nextStep(ship({ due: "2026-12-20", stage: "customs" }), TODAY)).toBe("Check the customs papers.");
+    expect(nextStep(ship({ due: "2026-12-20" }), TODAY)).toBe("Call Bluewing Cargo, then enter the new delivery day under Update.");
+    expect(nextStep(ship({ due: "2026-12-20", stage: "booked", carrier: "" }), TODAY)).toBe("Call the carrier, because nobody picked it up yet. Then enter the new delivery day under Update.");
+    expect(nextStep(ship({ due: "2026-12-20", stage: "customs" }), TODAY)).toBe("Check the customs papers, then enter the new delivery day under Update.");
+    expect(nextStep(ship({ due: "2026-12-20", stage: "out for delivery" }), TODAY)).toBe("Ask Bluewing Cargo if it arrived. If not, enter the new delivery day under Update.");
+    expect(nextStep(ship({ stage: "customs" }), TODAY)).toBe("Check the customs papers.");
     expect(nextStep(ship({ stage: "booked" }), TODAY)).toBe("Get it picked up.");
     expect([nextStep(ship({ stage: "delivered" }), TODAY), nextStep(ship({ stage: "delivered", problem: "One box is wet." }), TODAY)]).toEqual(["", "Solve the problem: One box is wet."]);
   });
 
   test("the track shows customs only when the shipment is or was there, and no day after the present stage", () => {
-    const line = (stage: Stage, day: string, kind: "moved" | "problem" | "booked" = "moved") => ({ kind, stage, happenedAt: [day, "T06:00:00Z"].join("") });
-    const plain = trackOf("in transit", [line("in transit", "2026-12-22", "problem"), line("in transit", "2026-12-21"), line("booked", "2026-12-20", "booked")]);
+    const line = (stage: Stage, day: string, kind: "moved" | "problem" | "booked" | "updated" = "moved") => ({ kind, stage, happenedAt: [day, "T06:00:00Z"].join("") });
+    const plain = trackOf("in transit", [line("in transit", "2026-12-23", "updated"), line("in transit", "2026-12-22", "problem"), line("in transit", "2026-12-21"), line("booked", "2026-12-20", "booked")]);
     expect([plain.steps.map((s) => s.id), plain.at]).toEqual([["booked", "picked up", "in transit", "out for delivery", "delivered"], 2]);
     expect(plain.steps.map((s) => s.day)).toEqual(["20 Dec 2026", "", "21 Dec 2026", "", ""]);
     const past = trackOf("out for delivery", [line("out for delivery", "2026-12-23"), line("customs", "2026-12-22")]);

@@ -139,16 +139,17 @@ export function ShipView(props: ViewProps) {
 /** The words of each action: its box for words, and its button. The move names its stage, so its button is made on the page. */
 const FORMS: Record<Action, { note: string; placeholder: string; optional: boolean; button: string }> = {
   move: { note: "Note", placeholder: "Loaded on the night truck", optional: true, button: "Move on" },
+  update: { note: "Note", placeholder: "The driver waits for a new truck", optional: true, button: "Save the update" },
   problem: { note: "What is wrong", placeholder: "The truck broke down near Vapi", optional: false, button: "Report the problem" },
   solve: { note: "How you solved it", placeholder: "Another truck took the boxes", optional: false, button: "Mark as solved" },
   deliver: { note: "Note", placeholder: "Left at the front desk", optional: true, button: "Mark as delivered" },
   reopen: { note: "Why you open it again", placeholder: "It went to the wrong shop", optional: false, button: "Open it again" },
 };
 
-/** Move on, Problem and Deliver, or what is left on a delivered shipment. Each one is one write with its line of the history. */
+/** Move on, Update, Problem and Deliver, or what is left on a delivered shipment. Each one is one write with its line of the history. */
 function ChangeCard(props: ViewProps) {
   const { form, today, now, sample, busy, block, canWrite, tab, onTab, boxes, onBoxes, tried } = props;
-  const tabs = (["move", "problem", "solve", "deliver", "reopen"] as const).filter((a) => allows(form, a));
+  const tabs = (["move", "update", "problem", "solve", "deliver", "reopen"] as const).filter((a) => allows(form, a));
   const off = busy || !!block;
   const action = tab && allows(form, tab) ? tab : null;
   const step = nextStep(form, today);
@@ -203,6 +204,8 @@ function ActionForm(props: ViewProps & { action: Action; draft: Draft }) {
   const set = <A extends Action>(a: A, change: Partial<Boxes[A]>) => onBoxes((b) => ({ ...b, [a]: { ...b[a], ...change } }));
   // A time in the future shows at once, because the member can act on it before the send.
   const whenError = problems.when ?? (draft.when && typedTime(draft.when) !== null ? found.when : undefined);
+  // The day that it has already shows at once too, such as after another member entered it first.
+  const dueError = problems.due ?? (draft.due ? found.due : undefined);
   const last = timeOf(form.lines.find((l) => l.kind !== "problem" && l.kind !== "solved")?.happenedAt);
   const typedAt = draft.when === null ? null : typedTime(draft.when);
   const older = typedAt !== null && last !== null && typedAt < last - 60_000;
@@ -227,6 +230,17 @@ function ActionForm(props: ViewProps & { action: Action; draft: Draft }) {
           <Field id="c-place" label="Place" error={problems.place} hint="Optional. The text for the customer names it.">
             <Input id="c-place" autoComplete="off" value={boxes.move.place} onChange={(e) => set("move", { place: e.target.value })} placeholder="Aurangabad hub" {...errorProps("c-place", problems.place)} />
           </Field>
+        ) : null}
+        {action === "update" ? (
+          <>
+            <Field id="c-place" label="Place" error={problems.place} hint="Optional. Where it is now.">
+              <Input id="c-place" autoComplete="off" value={boxes.update.place} onChange={(e) => set("update", { place: e.target.value })} placeholder="Vapi" {...errorProps("c-place", problems.place)} />
+            </Field>
+            <Field id="c-due" label="New delivery day" error={dueError}
+              hint={draft.due && draft.due < props.today ? "This day is past, so the shipment still shows as late." : form.due ? ["Optional. It is due on ", dueDay(form.due), " now."].join("") : "Optional. It has no due date yet."}>
+              <Input id="c-due" type="date" value={boxes.update.due} onChange={(e) => set("update", { due: e.target.value })} {...errorProps("c-due", dueError)} />
+            </Field>
+          </>
         ) : null}
         {action === "deliver" ? (
           <Field id="c-receiver" label="Received by" error={problems.receiver} hint="The name of the person who took it.">
@@ -258,6 +272,7 @@ function ActionForm(props: ViewProps & { action: Action; draft: Draft }) {
             none="Optional. You can also add it later." onRemove={(key) => set("deliver", { proof: boxes.deliver.proof.filter((f) => f.key !== key) })} />
         )
       ) : null}
+      {action === "update" ? <p className="text-xs text-muted-foreground">The stage stays as it is. The text for the customer uses the new place and the new day.</p> : null}
       {action === "problem" ? <p className="text-xs text-muted-foreground">The stage stays as it is, and the shipment can still move.</p> : null}
       {action === "reopen" ? (
         <p className="text-xs text-muted-foreground">
@@ -303,7 +318,7 @@ function HistoryCard({ form, busy, onOlder, loadingOlder }: ViewProps) {
       {shown ? (
         <CardContent>
           <Timeline items={form.lines.map((l) => ({
-            id: l.key, who: lineTitle(l), what: l.place, when: [whenText(l.happenedAt), l.author || "A member"].filter(Boolean).join(" · "),
+            id: l.key, who: lineTitle(l), what: l.kind === "updated" ? undefined : l.place, when: [whenText(l.happenedAt), l.author || "A member"].filter(Boolean).join(" · "),
             icon: KINDS[l.kind].icon, tone: KINDS[l.kind].tone, detail: l.note || undefined,
           }))} />
         </CardContent>

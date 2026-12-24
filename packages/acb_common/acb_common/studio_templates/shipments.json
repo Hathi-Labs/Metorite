@@ -52,10 +52,12 @@
       "label": "Line of the history",
       "fields": [
         {"key": "shipment", "type": "relation", "label": "Shipment", "to": "shipment", "hot": true},
-        {"key": "kind", "type": "select", "label": "Kind", "options": ["booked", "moved", "problem", "solved", "delivered", "opened again"]},
+        {"key": "kind", "type": "select", "label": "Kind", "options": ["booked", "moved", "updated", "problem", "solved", "delivered", "opened again"]},
         {"key": "stage", "type": "select", "label": "Stage after it", "options": ["booked", "picked up", "in transit", "customs", "out for delivery", "delivered"]},
         {"key": "happened_at", "type": "datetime", "label": "Happened at"},
         {"key": "place", "type": "text", "label": "Place"},
+        {"key": "due", "type": "date", "label": "New delivery day"},
+        {"key": "due_before", "type": "date", "label": "Delivery day before it"},
         {"key": "receiver", "type": "text", "label": "Received by"},
         {"key": "note", "type": "text", "label": "Note"},
         {"key": "author", "type": "text", "label": "Written by"},
@@ -82,7 +84,7 @@
   ],
   "skill": {
     "description": "Use for shipments: find a shipment by its reference, customer, carrier or tracking number, and see its stage, its due date, its last place and its open problem.",
-    "instructions": "Find shipments only. A shipment is late when its due date is before today and its stage is not delivered. It has an open problem when the field problem holds words. To book or edit a shipment, to move it on, to report or solve a problem, or to mark it delivered, tell the member to open the Shipment tracker app. Never change a shipment for the member, and never say that a message went to a customer or a carrier: the app sends nothing.",
+    "instructions": "Find shipments only. A shipment is late when its due date is before today and its stage is not delivered. It has an open problem when the field problem holds words. To book or edit a shipment, to move it on, to change its delivery day or its last place, to report or solve a problem, or to mark it delivered, tell the member to open the Shipment tracker app. Never change a shipment for the member, and never say that a message went to a customer or a carrier: the app sends nothing.",
     "actions": ["find_shipments"]
   }
 }

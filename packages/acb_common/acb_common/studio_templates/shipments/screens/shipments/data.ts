@@ -14,7 +14,7 @@
  *      of two changes that rest on one shipment, the store takes the first one and refuses the second one whole.
  */
 import {
-  codeOf, dayText, hasProblem, isDay, isDelivered, isoTime, kindOf, nextStage, quantityOf, readPackages, readWeight, sameTime, stageOf, typedTime,
+  codeOf, dayText, hasProblem, isDay, isDelivered, isLate, isoTime, kindOf, nextStage, quantityOf, readPackages, readWeight, sameTime, stageOf, typedTime,
   type EventKind, type Stage, type Standing,
 } from "./shipping";
 
@@ -40,6 +40,9 @@ export interface Line {
   stage: Stage;
   happenedAt: string;
   place: string;
+  /** The new delivery day of an update, and the one before it, or "". */
+  due: string;
+  dueBefore: string;
   receiver: string;
   note: string;
   author: string;
@@ -147,7 +150,7 @@ export function shipRowOf(row: Record<string, unknown>): ShipRow {
 export function linesOf(rows: readonly Record<string, unknown>[]): Line[] {
   return [...rows].sort((a, b) => (Number(b.position) || 0) - (Number(a.position) || 0)).map((row) => ({
     key: newKey(), id: str(row.id) || undefined, position: Math.max(0, Math.floor(quantityOf(row.position) ?? 0)),
-    kind: kindOf(row.kind), stage: stageOf(row.stage).id, happenedAt: sameTime(row.happened_at), place: str(row.place), receiver: str(row.receiver), note: str(row.note),
+    kind: kindOf(row.kind), stage: stageOf(row.stage).id, happenedAt: sameTime(row.happened_at), place: str(row.place), due: dayOf(row.due), dueBefore: dayOf(row.due_before), receiver: str(row.receiver), note: str(row.note),
     author: str(row.author), authorEmail: str(row.author_email), savedAt: sameTime(row.saved_at),
   }));
 }
@@ -218,7 +221,7 @@ export function newShipment(reference = ""): EditForm {
 
 const numberBox = (n: number | null): string => (n === null ? "" : String(n));
 
-/** The boxes of a saved shipment. It holds no stage and no problem, because the page of the shipment changes them. */
+/** The boxes of a saved shipment. A save writes no stage, no problem and no due day: its page changes them, with a line of the history. */
 export function editFormOf(s: ShipForm): EditForm {
   return {
     id: s.id, reference: s.reference, customer: s.customer, carrier: s.carrier, tracking: s.tracking, origin: s.origin, destination: s.destination,
@@ -265,7 +268,7 @@ export function editProblems(form: EditForm, taken: { customer: string } | null 
   }
   const weight = form.weight.trim() ? readWeight(form.weight).problem : undefined;
   if (weight) out.weight = weight;
-  if (!isDay(form.due)) out.due = "Enter the day that you promised.";
+  if (!form.id && !isDay(form.due)) out.due = "Enter the day that you promised.";
   if (form.notes.length > MAX_LONG) out.notes = `Keep it under ${MAX_LONG} characters.`;
   return out;
 }
@@ -284,7 +287,7 @@ export function slotOf(id: string, position: number): string {
 }
 
 /** One new line of the history. `slot` is null for the first line of a new shipment, which has no id yet. */
-function lineOf(kind: EventKind, stage: Stage, happened: number, position: number, by: Author, slot: string | null, more: { place?: string; note?: string; receiver?: string }) {
+function lineOf(kind: EventKind, stage: Stage, happened: number, position: number, by: Author, slot: string | null, more: { place?: string; note?: string; receiver?: string; due?: string; due_before?: string }) {
   const text = Object.fromEntries(Object.entries(more).map(([k, v]) => [k, (v ?? "").trim()]).filter(([, v]) => v));
   return {
     data: {
@@ -294,19 +297,20 @@ function lineOf(kind: EventKind, stage: Stage, happened: number, position: numbe
   };
 }
 
-/** The stored value of each box and each file of the editor. */
+/** The stored value of each box and each file of the editor. Only a new shipment takes its due day here. */
 function boxData(form: EditForm): Record<string, unknown> {
   return {
     reference: codeOf(form.reference), customer: orNull(form.customer), carrier: orNull(form.carrier), tracking: orNull(codeOf(form.tracking)),
     origin: orNull(form.origin), destination: orNull(form.destination), packages: readPackages(form.packages).value ?? null,
-    weight: form.weight.trim() ? readWeight(form.weight).value ?? null : null, due: isDay(form.due) ? form.due : null, notes: orNull(form.notes),
+    weight: form.weight.trim() ? readWeight(form.weight).value ?? null : null, notes: orNull(form.notes),
+    ...(form.id ? {} : { due: isDay(form.due) ? form.due : null }),
     files: filesValue(form.files), ...(form.proof ? { proof: filesValue(form.proof) } : {}),
   };
 }
 
 /**
  * The one write of the editor. A new shipment starts as booked, with the first line of its history in the same write. An
- * update writes each box and names the files, and never the stage. Null when the session gives no email.
+ * update writes each box and names the files, and never the stage or the due day. Null when the session gives no email.
  */
 export function savePlan(form: EditForm, by: Author): Plan | null {
   if (!viewerEmail(by)) return null;
@@ -323,15 +327,17 @@ export function savePlan(form: EditForm, by: Author): Plan | null {
 // ── a change of a shipment ───────────────────────────────────────────────────
 
 /** What a member can do on the page of a shipment. */
-export type Action = "move" | "problem" | "solve" | "deliver" | "reopen";
+export type Action = "move" | "update" | "problem" | "solve" | "deliver" | "reopen";
 
 /** The name of each action, as the page shows it. */
-export const ACTIONS: Record<Action, string> = { move: "Move on", problem: "Problem", solve: "Problem", deliver: "Deliver", reopen: "Open again" };
+export const ACTIONS: Record<Action, string> = { move: "Move on", update: "Update", problem: "Problem", solve: "Problem", deliver: "Deliver", reopen: "Open again" };
 
 /** The boxes of each action. Each one keeps its own text, so a change of the tab loses nothing. */
 export interface Boxes {
   /** `stage` is null while the member did not choose one, so the box follows the shipment. `when` is null for "now". */
   move: { stage: Stage | null; place: string; note: string; when: string | null };
+  /** News with no new stage: a place, a new delivery day and a note. */
+  update: { place: string; due: string; note: string };
   problem: { note: string };
   solve: { note: string };
   deliver: { receiver: string; note: string; when: string | null; proof: FileItem[] };
@@ -341,7 +347,7 @@ export interface Boxes {
 /** Empty boxes. A delivery by mistake goes back to the stage before it. */
 export function noBoxes(): Boxes {
   return {
-    move: { stage: null, place: "", note: "", when: null }, problem: { note: "" }, solve: { note: "" }, deliver: { receiver: "", note: "", when: null, proof: [] },
+    move: { stage: null, place: "", note: "", when: null }, update: { place: "", due: "", note: "" }, problem: { note: "" }, solve: { note: "" }, deliver: { receiver: "", note: "", when: null, proof: [] },
     reopen: { stage: "out for delivery", note: "" },
   };
 }
@@ -351,6 +357,8 @@ export interface Draft {
   action: Action;
   stage: Stage;
   place: string;
+  /** The new delivery day of an update, or "". */
+  due: string;
   note: string;
   receiver: string;
   when: string | null;
@@ -362,16 +370,22 @@ export function allows(s: Standing, action: Action): boolean {
   return action === "problem" ? !hasProblem(s) : action === "solve" ? hasProblem(s) : action === "reopen" ? isDelivered(s) : !isDelivered(s);
 }
 
+/** The form that the page of a shipment opens with: an open problem, then the news of a late one, then the next stage, then the delivery. */
+export function startTab(s: Standing, today: string): Action | null {
+  return hasProblem(s) ? "solve" : isDelivered(s) ? null : isLate(s, today) ? "update" : nextStage(s.stage) ? "move" : "deliver";
+}
+
 /** The change that the boxes of an action hold. With no next stage, a move stays where it is, and `draftProblems` refuses it. */
 export function draftOf(boxes: Boxes, action: Action, s: Standing): Draft {
-  const draft: Draft = { action, stage: s.stage, place: "", note: boxes[action].note, receiver: "", when: null, proof: [] };
+  const draft: Draft = { action, stage: s.stage, place: "", due: "", note: boxes[action].note, receiver: "", when: null, proof: [] };
   if (action === "move") return { ...draft, stage: boxes.move.stage ?? nextStage(s.stage) ?? s.stage, place: boxes.move.place, when: boxes.move.when };
+  if (action === "update") return { ...draft, place: boxes.update.place, due: boxes.update.due };
   if (action === "deliver") return { ...draft, stage: "delivered", receiver: boxes.deliver.receiver, when: boxes.deliver.when, proof: boxes.deliver.proof };
   return action === "reopen" ? { ...draft, stage: boxes.reopen.stage } : draft;
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const draftKey = (d: Draft) => [d.action, d.action === "move" || d.action === "reopen" ? d.stage : "", d.place.trim(), d.note.trim(), d.receiver.trim(), d.when, d.proof.map((f) => f.key)];
+const draftKey = (d: Draft) => [d.action, d.action === "move" || d.action === "reopen" ? d.stage : "", d.place.trim(), d.due, d.note.trim(), d.receiver.trim(), d.when, d.proof.map((f) => f.key)];
 
 /** True when two drafts hold the same change. */
 export function sameDraft(a: Draft, b: Draft): boolean {
@@ -409,10 +423,15 @@ export function goneText(boxes: Boxes, s: Standing): string {
 }
 
 /** What stops a change: the words for each box. Empty means that it can go. */
-export function draftProblems(s: ShipForm, d: Draft, now: number): Partial<Record<"stage" | "place" | "note" | "receiver" | "when", string>> {
-  const out: Partial<Record<"stage" | "place" | "note" | "receiver" | "when", string>> = {};
+export function draftProblems(s: ShipForm, d: Draft, now: number): Partial<Record<"stage" | "place" | "due" | "note" | "receiver" | "when", string>> {
+  const out: ReturnType<typeof draftProblems> = {};
   const note = d.note.trim();
   if (d.action === "move" && d.stage === s.stage) out.stage = "Choose another stage.";
+  if (d.action === "update") {
+    if (!d.place.trim() && !d.due && !note) out.place = "Enter a place, a new delivery day or a note.";
+    if (d.due && !isDay(d.due)) out.due = "Enter a day.";
+    else if (d.due && d.due === s.due) out.due = "It is due on this day already. Enter another day, or leave it empty.";
+  }
   if (d.place.trim().length > MAX_SHORT) out.place = `Keep it under ${MAX_SHORT} characters.`;
   if (d.action === "deliver" && d.receiver.trim().length < 2) out.receiver = "Enter the name of the person who received it.";
   else if (d.receiver.trim().length > MAX_SHORT) out.receiver = `Keep it under ${MAX_SHORT} characters.`;
@@ -431,7 +450,7 @@ export function draftProblems(s: ShipForm, d: Draft, now: number): Partial<Recor
   return out;
 }
 
-const KIND_OF: Record<Action, EventKind> = { move: "moved", problem: "problem", solve: "solved", deliver: "delivered", reopen: "opened again" };
+const KIND_OF: Record<Action, EventKind> = { move: "moved", update: "updated", problem: "problem", solve: "solved", deliver: "delivered", reopen: "opened again" };
 
 /**
  * The one write of a change: what changes on the shipment, one new line of the history, and the count of lines. Null when a
@@ -443,6 +462,7 @@ export function changePlan(s: ShipForm, d: Draft, by: Author): Plan | null {
   const position = lineCount(s) + 1;
   const note = d.note.trim();
   const change: Record<string, unknown> = d.action === "move" ? { stage: d.stage, ...(d.place.trim() ? { last_place: d.place.trim() } : {}) }
+    : d.action === "update" ? { ...(d.place.trim() ? { last_place: d.place.trim() } : {}), ...(d.due ? { due: d.due } : {}) }
     : d.action === "problem" ? { problem: note, problem_at: isoTime(by.now) }
       : d.action === "solve" ? { problem: null, problem_at: null }
         : d.action === "deliver" ? { stage: "delivered", receiver: d.receiver.trim(), delivered_at: isoTime(happened), proof: filesValue(d.proof) }
@@ -453,8 +473,8 @@ export function changePlan(s: ShipForm, d: Draft, by: Author): Plan | null {
     action: "object:shipment.update",
     args: { id: s.id, data: {
       ...change, event_count: position, last_event_at: isoTime(by.now), files,
-      events: [lineOf(KIND_OF[d.action], d.action === "problem" || d.action === "solve" ? s.stage : d.stage, happened, position, by, slotOf(s.id, position),
-        { place: d.place, note, receiver: d.receiver })],
+      events: [lineOf(KIND_OF[d.action], d.stage, happened, position, by, slotOf(s.id, position),
+        { place: d.place, note, receiver: d.receiver, due: d.due, due_before: d.due ? s.due : "" })],
     } },
   };
 }
@@ -465,6 +485,10 @@ export function changeDone(s: ShipForm, plan: Plan, d: Draft): Notice {
   const { reference } = s;
   const open = hasProblem(next) && d.action !== "problem" ? "The problem is still open." : "";
   if (d.action === "move") return { tone: "success", title: [reference, "is now:", stageOf(next.stage).label].join(" "), text: open || undefined };
+  if (d.action === "update") {
+    const news = words(d.due ? ["The new delivery day is ", dayText(d.due), "."].join("") : "", d.place.trim() ? ["The last place is ", d.place.trim(), "."].join("") : "");
+    return { tone: "success", title: [reference, "is updated"].join(" "), text: words(news, news ? "The text for the customer says it too." : "", open) || undefined };
+  }
   if (d.action === "problem") return { tone: "success", title: ["The problem of", reference, "is open"].join(" "), text: "The stage stays as it was." };
   if (d.action === "solve") return { tone: "success", title: ["The problem of", reference, "is solved"].join(" ") };
   if (d.action === "deliver") {
@@ -481,7 +505,7 @@ export function afterPlan(s: ShipForm, plan: Plan): ShipForm {
   const text = (key: string, old: string) => (key in data ? str(data[key]) : old);
   const lines = (data.events as { data: Record<string, unknown> }[] | undefined) ?? [];
   return {
-    ...s, stage: "stage" in data ? stageOf(data.stage).id : s.stage, lastPlace: text("last_place", s.lastPlace), problem: text("problem", s.problem),
+    ...s, due: "due" in data ? dayOf(data.due) : s.due, stage: "stage" in data ? stageOf(data.stage).id : s.stage, lastPlace: text("last_place", s.lastPlace), problem: text("problem", s.problem),
     problemAt: text("problem_at", s.problemAt), receiver: text("receiver", s.receiver), deliveredAt: text("delivered_at", s.deliveredAt),
     proof: "proof" in data ? filesOf(data.proof) : s.proof, files: "files" in data ? filesOf(data.files) : s.files,
     eventCount: "event_count" in data ? data.event_count as number : s.eventCount, lastEventAt: text("last_event_at", s.lastEventAt),
@@ -521,11 +545,11 @@ export function movedOn(message: string | undefined): boolean {
   return /at the same time|changed after the card/i.test(message ?? "");
 }
 
-/** The value that the store holds for each box and each file of the editor. A box can refuse a stored value, so no box is asked here. */
+/** The value that the store holds for each box and each file that an edit writes. A box can refuse a stored value, so no box is asked here. */
 function storedData(s: ShipForm): Record<string, unknown> {
   return {
     reference: s.reference, customer: s.customer || null, carrier: s.carrier || null, tracking: s.tracking || null, origin: s.origin || null,
-    destination: s.destination || null, packages: s.packages, weight: s.weight, due: s.due || null, notes: s.notes || null,
+    destination: s.destination || null, packages: s.packages, weight: s.weight, notes: s.notes || null,
     files: filesValue(s.files), proof: filesValue(s.proof),
   };
 }
@@ -550,7 +574,7 @@ function lineIn(plan: Plan): Line | null {
   return line ? linesOf([line])[0] : null;
 }
 
-/** True when a shipment holds each value of an edit. A change of the stage or of the problem is named by its line only. */
+/** True when a shipment holds each value of an edit. Any other change is named by its line only. */
 export function holdsPlan(s: ShipForm, plan: Plan): boolean {
   if (lineIn(plan)) return false;
   const stored = storedData(s);
@@ -571,7 +595,7 @@ export function whoseChange(plan: Plan, fresh: ShipForm): Whose {
   if (!sent) return "unknown";
   const there = fresh.lines.find((l) => l.position === sent.position);
   if (there) {
-    const equal = (["authorEmail", "savedAt", "happenedAt", "kind", "stage", "place", "receiver", "note"] as const).every((k) => there[k] === sent[k]);
+    const equal = (["authorEmail", "savedAt", "happenedAt", "kind", "stage", "place", "due", "dueBefore", "receiver", "note"] as const).every((k) => there[k] === sent[k]);
     return equal ? "mine" : "other";
   }
   const oldest = fresh.lines[fresh.lines.length - 1]?.position ?? lineCount(fresh) + 1;
@@ -584,6 +608,10 @@ export function lineText(plan: Plan): string {
   if (!line) return "";
   if (line.kind === "moved") return ["moved to", stageOf(line.stage).label].join(" ");
   if (line.kind === "delivered") return ["delivered to", line.receiver].join(" ");
+  if (line.kind === "updated") {
+    const news = [line.due ? ["delivery day", dayText(line.due)].join(" ") : "", line.place ? ["place", line.place].join(" ") : ""].filter(Boolean).join(", ");
+    return news ? ["updated:", news].join(" ") : "wrote an update";
+  }
   return { booked: "booked", problem: "reported a problem", solved: "solved the problem", "opened again": "opened it again" }[line.kind];
 }
 
@@ -656,7 +684,12 @@ export function standsNow(s: ShipForm): string {
 }
 
 /** The words when the shipment is already as the change would make it: two members can report one event. Else empty. */
-function doneAlready(d: Draft, s: ShipForm): string {
+function doneAlready(d: Draft, s: ShipForm, before: ShipForm): string {
+  if (d.action === "update") {
+    const due = s.due === d.due ? "It is due on this day already." : s.due !== before.due && s.due ? ["It is due on ", dayText(s.due), " now."].join("") : "";
+    const place = d.place.trim() && s.lastPlace.trim().toLowerCase() === d.place.trim().toLowerCase() ? "It has this last place already, so check before you send it again." : "";
+    return words(due, place);
+  }
   if (d.action === "move") return d.stage === s.stage ? "It is in this stage already, so check before you move it again." : "";
   if (d.action === "deliver") return isDelivered(s) ? ["It is delivered already", s.receiver ? [", to ", s.receiver].join("") : "", "."].join("") : "";
   if (d.action === "problem") return hasProblem(s) ? ["Somebody reported a problem already: ", s.problem.trim(), /[.!?]$/.test(s.problem.trim()) ? "" : "."].join("") : "";
@@ -712,7 +745,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     const early = earlyText(ends);
     // The page cannot know who saved the values, so it names nobody.
     return { held: true, keep: false, notice: { tone: early ? "error" : "success", title: [reference, again ? "holds your change now" : "holds these values already"].join(" "),
-      text: words(again ? "" : "The app sent nothing.", early, now) } };
+      text: words(again ? "" : "This save changed nothing.", early, now) } };
   }
 
   // An edit writes the boxes of the editor only. So it stays open when none of them moved, and one more press saves it.
@@ -735,12 +768,16 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
       // "Try again" would ask for a second change where one is stored.
       : ends.mine.length ? ["Check", reference].join(" ") : [reference, "changed. Check it, then try again."].join(" "),
-    text: words(why, now, draft && !twice && !hidden ? doneAlready(draft, fresh) : "", kept, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+    text: words(why, now, draft && !twice && !hidden ? doneAlready(draft, fresh, w.before) : "", kept, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 
-/** The title of one line of the history. */
+/** The title of one line of the history. An update names its place and its new day here. */
 export function lineTitle(l: Line): string {
+  if (l.kind === "updated") {
+    const day = l.due ? ["New delivery day: ", dayText(l.due), l.dueBefore ? [", it was ", dayText(l.dueBefore)].join("") : ""].join("") : "";
+    return [l.place || !day ? ["Update", l.place].filter(Boolean).join(": ") : "", day].filter(Boolean).join(". ");
+  }
   if (l.kind === "problem") return "Problem";
   if (l.kind === "solved") return "Problem solved";
   if (l.kind === "delivered") return l.receiver ? ["Delivered to", l.receiver].join(" ") : "Delivered";

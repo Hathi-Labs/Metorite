@@ -4,7 +4,7 @@
  */
 import {
   MAX_FILES, afterPlan, allows, changeDone, changePlan, changedSince, clearBox, createdId, draftOf, draftProblems, editFormOf, editProblems, fitBoxes, goneText, holdsPlan,
-  lineCount, linesOf, movedOn, newShipment, noBoxes, sameDraft, savePlan, scanned, sentBefore, settle, settledBoxes, shipFormOf, shipRowOf, slotOf, staleNotice, typedIn,
+  lineCount, linesOf, movedOn, newShipment, noBoxes, sameDraft, savePlan, scanned, sentBefore, settle, settledBoxes, startTab, lineTitle, lineText, shipFormOf, shipRowOf, slotOf, staleNotice, typedIn,
   whoseChange, withReference,
   type Action, type Boxes, type Draft, type EditForm, type Plan, type ShipForm,
 } from "../data";
@@ -69,6 +69,70 @@ export default function tests({ test, expect }: TestKit): void {
     expect([lineDataOf(early).happened_at, lineDataOf(early).saved_at]).toEqual(["2026-12-23T09:00:00Z", "2026-12-23T10:00:00Z"]);
   });
 
+  const update = (extra: Partial<Boxes["update"]> = {}) => boxesWith({ update: { ...noBoxes().update, ...extra } });
+
+  test("an update is one write: the place, the new day, and one line that holds the old day", () => {
+    const s = saved();
+    const plan = planOf(s, update({ place: " Vapi ", due: "2026-12-26", note: "Road closed" }), "update");
+    expect(plan).toEqual({ action: "object:shipment.update", args: { id: "s1", data: {
+      last_place: "Vapi", due: "2026-12-26", event_count: 3, last_event_at: "2026-12-23T10:00:00Z", files: [{ id: "f1" }],
+      events: [{ data: {
+        kind: "updated", stage: "picked up", happened_at: "2026-12-23T10:00:00Z", author: "Asha Kulkarni", author_email: "asha@example.in", saved_at: "2026-12-23T10:00:00Z",
+        position: 3, place: "Vapi", note: "Road closed", due: "2026-12-26", due_before: "2026-12-25", slot: "s1:3",
+      } }],
+    } } });
+    const now = landed(s, plan);
+    expect([now.stage, now.lastPlace, now.due, lineTitle(now.lines[0])]).toEqual(["picked up", "Vapi", "2026-12-26", "Update: Vapi. New delivery day: 26 Dec 2026, it was 25 Dec 2026"]);
+    expect(changeDone(s, plan, draftOf(update({ place: "Vapi", due: "2026-12-26" }), "update", s))).toEqual({ tone: "success", title: "SO-1 is updated",
+      text: "The new delivery day is 26 Dec 2026. The last place is Vapi. The text for the customer says it too." });
+    expect([allows(s, "update"), allows(saved({ stage: "delivered", receiver: "F" }), "update")]).toEqual([true, false]);
+  });
+
+  test("an update takes each part alone, and it needs one of them", () => {
+    const s = saved();
+    const only = (extra: Partial<Boxes["update"]>) => planOf(s, update(extra), "update");
+    expect(draftProblems(s, draftOf(update({ note: " " }), "update", s), NOW)).toEqual({ place: "Enter a place, a new delivery day or a note." });
+    expect(draftProblems(s, draftOf(update({ due: "2026-12-25" }), "update", s), NOW)).toEqual({ due: "It is due on this day already. Enter another day, or leave it empty." });
+    const parts = [only({ place: "Vapi" }), only({ due: "2026-12-26" }), only({ note: "Late driver" })];
+    expect(parts.map((p) => ["last_place" in dataOf(p), "due" in dataOf(p)])).toEqual([[true, false], [false, true], [false, false]]);
+    expect(parts.map((p) => lineTitle(landed(s, p).lines[0]))).toEqual(["Update: Vapi", "New delivery day: 26 Dec 2026, it was 25 Dec 2026", "Update"]);
+    expect(parts.map(lineText)).toEqual(["updated: place Vapi", "updated: delivery day 26 Dec 2026", "wrote an update"]);
+    const none = saved({ due: null });
+    expect(lineTitle(landed(none, planOf(none, update({ due: "2026-12-26" }), "update")).lines[0])).toBe("New delivery day: 26 Dec 2026");
+  });
+
+  test("a late shipment opens on Update, and an open problem comes before it", () => {
+    const late = { due: "2026-12-20" };
+    expect([saved(late), saved({ ...late, stage: "out for delivery" }), saved({ ...late, problem: "Lost" }), saved({ ...late, stage: "delivered", receiver: "F" }), saved(), saved({ stage: "out for delivery" })]
+      .map((s) => startTab(s, TODAY))).toEqual(["update", "update", "solve", null, "move", "deliver"]);
+  });
+
+  test("two members update one shipment: the second one reads the day that is stored, and its text stays", () => {
+    const s = saved();
+    const boxes = update({ due: "2026-12-26", note: "Road closed" });
+    const draft = draftOf(boxes, "update", s);
+    const plan = changePlan(s, draft, BY)!;
+    const other = (due: string) => saved({ event_count: 3, due }, [line(3, { kind: "updated", due, due_before: "2026-12-25" }), line(2), line(1)]);
+    const end = (now: ShipForm) => staleNotice({ plan, draft, boxes, before: s, what: "The change to SO-1" }, "refused", settle([], now, null), now, false).notice.text;
+    expect(end(other("2026-12-28"))).toBe("Another change came first. Your change is not saved. The stage is Picked up now. It is due on 28 Dec 2026 now. What you typed is still here.");
+    expect(end(other("2026-12-26"))).toBe("Another change came first. Your change is not saved. The stage is Picked up now. It is due on this day already. What you typed is still here.");
+    // The same day twice is no news, so a hasty second press sends nothing.
+    const after = settledBoxes(boxes, s, other("2026-12-26"), [], draft);
+    expect([after.update.note, changePlan(other("2026-12-26"), draftOf(after, "update", other("2026-12-26")), BY)]).toEqual(["Road closed", null]);
+  });
+
+  test("a lost answer of an update: the line says whose it is, also when only the day differs", () => {
+    const s = saved();
+    const boxes = update({ due: "2026-12-26" });
+    const draft = draftOf(boxes, "update", s);
+    const plan = changePlan(s, draft, BY)!;
+    const now = landed(s, plan);
+    const ends = settle([{ plan, draft }], now, plan);
+    expect([ends.own, typedIn(settledBoxes(boxes, s, now, ends.clear)), whoseChange(plan, s)]).toEqual(["mine", [], "absent"]);
+    const twin = landed(s, changePlan(s, { ...draft, due: "2026-12-27" }, BY)!);
+    expect(whoseChange(plan, twin)).toBe("other");
+  });
+
   test("a problem needs a reason, keeps the stage, and a solve needs a note", () => {
     const s = saved();
     const plan = planOf(s, boxesWith({ problem: { note: "The truck broke down" } }), "problem");
@@ -123,8 +187,16 @@ export default function tests({ test, expect }: TestKit): void {
     expect(editProblems(edit(), { customer: "Lotus" }).reference).toBe("The shipment for Lotus has this reference already. Open that shipment, or use another reference.");
     expect(editProblems(edit({ weight: "1.2345", due: "2026-02-30" }))).toEqual({ weight: "Use at most 3 decimals.", due: "Enter the day that you promised." });
     const data = dataOf(savePlan(editFormOf(saved()), BY));
-    expect(["stage", "problem", "receiver", "events", "event_count", "proof"].filter((k) => k in data)).toEqual([]);
+    expect(["stage", "problem", "receiver", "events", "event_count", "proof", "due"].filter((k) => k in data)).toEqual([]);
     expect(dataOf(savePlan(editFormOf(saved({ stage: "delivered", receiver: "F", proof: [{ id: "p1" }] })), BY)).proof).toEqual([{ id: "p1" }]);
+  });
+
+  test("an edit keeps its text when another member changed the day, because it never writes the day", () => {
+    const s = saved();
+    const plan = savePlan({ ...editFormOf(s), notes: "New" }, BY)!;
+    const now = saved({ due: "2026-12-28", event_count: 3 });
+    expect(staleNotice({ plan, before: s, what: "SO-1" }, "before", settle([], now, null), now, false).keep).toBe(true);
+    expect(editProblems({ ...editFormOf(saved({ due: null })) })).toEqual({});
   });
 
   test("a scan finds the reference first, and then each shipment with that tracking number", () => {
@@ -239,7 +311,7 @@ export default function tests({ test, expect }: TestKit): void {
     const now = saved({ notes: "Gate 2" });
     const w = { plan, before: s, what: "SO-1" };
     expect(staleNotice(w, "before", settle([], now, null), now, false)).toEqual({ held: true, keep: false,
-      notice: { tone: "success", title: "SO-1 holds these values already", text: "The app sent nothing. The stage is Picked up now." } });
+      notice: { tone: "success", title: "SO-1 holds these values already", text: "This save changed nothing. The stage is Picked up now." } });
     expect(sentBefore([{ plan }], savePlan({ ...editFormOf(s), notes: "Gate 2" }, BY)!)).toBe(true);
     expect(staleNotice(w, "before", settle([{ plan }], now, null), now, true).notice.title).toBe("SO-1 holds your change now");
   });

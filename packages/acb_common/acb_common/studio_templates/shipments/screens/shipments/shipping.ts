@@ -12,7 +12,7 @@
 
 export type Stage = "booked" | "picked up" | "in transit" | "customs" | "out for delivery" | "delivered";
 /** What one line of the history says. */
-export type EventKind = "booked" | "moved" | "problem" | "solved" | "delivered" | "opened again";
+export type EventKind = "booked" | "moved" | "updated" | "problem" | "solved" | "delivered" | "opened again";
 
 /** A variant of the kit `Badge`. */
 export type BadgeTone = "default" | "secondary" | "outline" | "destructive" | "success" | "warning";
@@ -34,6 +34,7 @@ export const MOVING_STAGES = STAGES.filter((s) => s.id !== "delivered");
 export const KINDS: Record<EventKind, { icon: string; tone: string }> = {
   booked: { icon: "FileText", tone: "gray" },
   moved: { icon: "Truck", tone: "blue" },
+  updated: { icon: "MapPin", tone: "blue" },
   problem: { icon: "TriangleAlert", tone: "amber" },
   solved: { icon: "Check", tone: "blue" },
   delivered: { icon: "CircleCheck", tone: "green" },
@@ -165,8 +166,13 @@ export function dueText(s: Pick<Standing, "stage" | "due">, today: string): stri
 export function nextStep(s: Standing & { carrier: string }, today: string): string {
   if (hasProblem(s)) return ["Solve the problem: ", s.problem.trim(), /[.!?]$/.test(s.problem.trim()) ? "" : "."].join("");
   if (isDelivered(s)) return "";
-  if (isLate(s, today) && s.stage !== "out for delivery" && s.stage !== "customs") {
-    return ["Call ", s.carrier || "the carrier", s.stage === "booked" ? ", because nobody picked it up yet." : ", and ask for the new delivery day."].join("");
+  if (isLate(s, today)) {
+    const carrier = s.carrier || "the carrier";
+    // Each late shipment ends at Update, which is the tab that its page opens with (`startTab` of `data.ts`).
+    if (s.stage === "booked") return ["Call ", carrier, ", because nobody picked it up yet. Then enter the new delivery day under Update."].join("");
+    if (s.stage === "customs") return "Check the customs papers, then enter the new delivery day under Update.";
+    if (s.stage === "out for delivery") return ["Ask ", carrier, " if it arrived. If not, enter the new delivery day under Update."].join("");
+    return ["Call ", carrier, ", then enter the new delivery day under Update."].join("");
   }
   return stageOf(s.stage).next;
 }
@@ -211,7 +217,8 @@ export interface Step {
  * first, so each stage takes the newest day. A stage after the present one shows no day: the shipment went back.
  */
 export function trackOf(stage: Stage, lines: readonly { kind: EventKind; stage: Stage; happenedAt: string }[]): { steps: Step[]; at: number } {
-  const moves = lines.filter((l) => l.kind !== "problem" && l.kind !== "solved");
+  // An update, a problem and a solve keep the stage, so their day is not the day of a stage.
+  const moves = lines.filter((l) => l.kind !== "updated" && l.kind !== "problem" && l.kind !== "solved");
   const customs = stage === "customs" || (moves.some((l) => l.stage === "customs") && STAGES.findIndex((s) => s.id === stage) > 3);
   const shown = STAGES.filter((s) => s.id !== "customs" || customs);
   const at = shown.findIndex((s) => s.id === stage);
