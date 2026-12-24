@@ -6284,7 +6284,8 @@ def _org_zone(name: Any) -> ZoneInfo:
 def _refuse_autonumber_keys(held: _Held, data: Any) -> None:
     """C15a. A caller never writes an autonumber field: the store fills it. A body
     that names the key is refused, on a create and on an update, whatever the
-    value. The refusal names the field and shows no value."""
+    value (on an update a blank text that the field cannot hold drops first as no
+    change, task 6685). The refusal names the field and shows no value."""
     if not isinstance(data, Mapping):
         return
     hidden = (held.scope.maybe_hidden()
@@ -8964,7 +8965,7 @@ _FOLLOW_HOT_SQL = (
 
 
 async def follow_ledgers(db: Any, actor: str, *, package_id: str, backup_id: str,
-                         ledgers: Collection[str], deadline: float,
+                         ledgers: Collection[str], viewer: Viewer, deadline: float,
                          tick: Callable[[], Awaitable[None]]) -> None:
     """Compute each roll-up of the package *package_id* over a table of *ledgers*
     again, and each formula of the record. A restore keeps the rows of a ledger, so
@@ -8995,7 +8996,7 @@ async def follow_ledgers(db: Any, actor: str, *, package_id: str, backup_id: str
             raise AppendOnly(names[o.name]) from exc
     if not moved:
         return
-    batch = await _move_batch(db, _actor(actor), pid, Viewer(actor), None)
+    batch = await _move_batch(db, _actor(actor), pid, _check_viewer(viewer), None)
     problems = _Problems()
     await _check_move_rules(db, batch, moved, {}, {o.name: rule_forms(o) for o in tables},
                             problems, deadline)

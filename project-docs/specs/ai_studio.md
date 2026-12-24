@@ -2120,7 +2120,7 @@ The owner (2026-12-23): "We should also have the ability to create app icons, gr
 | **ART-1** | built, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-1.md) |
 | **ART-2** | built, dark | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
 | **ART-3** | built, dark | STD | AGENT-SAFE | [row](ai_studio_rows/ART-3.md) |
-| **ART-4** | open | STD | see row | [row](ai_studio_rows/ART-4.md) |
+| **ART-4** | built, dark | STD | see row | [row](ai_studio_rows/ART-4.md) |
 | **ART-5** | open, needs a spec round | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-5.md) |
 | **ART-6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/ART-6.md) |
 

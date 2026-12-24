@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from acb_common.studio_access import Viewer
 from sqlalchemy import text
 
 from gateway.studio import data_backups, data_publish, files_store, objects_store
@@ -163,7 +164,7 @@ async def follow_ledgers(db: Any, member: str, backup: data_backups.Backup, done
     try:
         await objects_store.follow_ledgers(
             db, member, package_id=backup.package_id, backup_id=backup.id, ledgers=done.stay,
-            deadline=deadline,
+            viewer=Viewer(member), deadline=deadline,
             tick=lambda: data_publish.limit_time(db, deadline))
     except objects_store.AppendOnly as exc:
         raise Refused("append_only", LEDGER.format(names=str(exc))) from None

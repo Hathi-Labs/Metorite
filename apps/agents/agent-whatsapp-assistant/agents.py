@@ -28,7 +28,6 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 from acb_common import get_logger, get_settings
@@ -710,65 +709,6 @@ async def whatsapp_rules_preview(
 
 
 @_annotate_risk(open_world=False)
-async def list_whatsapp_calls(account_id: str | None = None) -> str:
-    """List the calls that the WhatsApp bridge tracks for a number, live and
-    recent. This tool never places or answers a call."""
-    aid = await _account_or_default(account_id)
-    if not aid:
-        return _NO_ACCOUNT
-    d = await _get("/whatsapp/calls", {"account_id": aid})
-    if not d.get("bridge_reachable", True):
-        return "The WhatsApp bridge does not answer, so the call list is not known."
-    calls = d.get("calls") or []
-    if not calls:
-        return "No calls are tracked for this number."
-    lines = ["WhatsApp calls:"]
-    for c in calls:
-        lines.append(
-            f"• {c.get('direction')} {c.get('kind')} with {c.get('peer')} — "
-            f"{c.get('phase')}, started {c.get('started_at')} "
-            f"(call_id={c.get('call_id')})")
-    return "\n".join(lines)
-
-
-@_annotate_risk(open_world=False)
-async def whatsapp_call_events(call_id: str, account_id: str | None = None) -> str:
-    """Read the event timeline of one call: signalling, phases and media. Use it
-    to find why a call failed."""
-    aid = await _account_or_default(account_id)
-    if not aid:
-        return _NO_ACCOUNT
-    d = await _get(f"/whatsapp/calls/{quote(str(call_id), safe='')}/events", {"account_id": aid})
-    if not d.get("bridge_reachable", True):
-        return "The WhatsApp bridge does not answer, so the call timeline is not known."
-    events = d.get("events") or []
-    if not events:
-        return "No events for this call."
-    call = d.get("call") or {}
-    lines = [f"Call {call_id}: {call.get('phase')} {call.get('end_reason') or ''}".rstrip()]
-    for e in events:
-        lines.append(f"• {e.get('at')} {e.get('kind')}: {(e.get('detail') or '')[:120]}")
-    return "\n".join(lines)
-
-
-@_annotate_risk(open_world=False)
-async def whatsapp_call_diagnostics(account_id: str | None = None) -> str:
-    """Say if a number can place a call, and what is missing when it cannot."""
-    aid = await _account_or_default(account_id)
-    if not aid:
-        return _NO_ACCOUNT
-    d = await _get("/whatsapp/calls/diagnostics", {"account_id": aid})
-    if not d.get("bridge_reachable", True):
-        return f"The WhatsApp bridge does not answer. {d.get('verdict') or ''}".strip()
-    return (
-        f"Call readiness: {d.get('verdict') or 'no verdict'}\n"
-        f"session={d.get('session_exists')} · logged_in={d.get('logged_in')} · "
-        f"connected={d.get('connected')} · caller_ready={d.get('caller_ready')} · "
-        f"active_calls={d.get('active_calls', 0)}"
-    )
-
-
-@_annotate_risk(open_world=False)
 async def whatsapp_connection_info() -> str:
     """Say how the WhatsApp connection is set up: the webhook URL and if
     one-click signup is on. It never shows the verify token."""
@@ -1273,8 +1213,8 @@ async def _chat_facts(chat_id: str) -> tuple[str, bool, str] | None:
 
 #: The providers of a Cloud API number. Its webhook binds the organization, so
 #: the status sweep runs and a new inbound message clears the snooze
-#: (``transport/webhook.py``, ``automation/replyzero.py``). The bridge push
-#: routes bind none, so for them the card makes no such promise.
+#: (``transport/webhook.py``, ``automation/replyzero.py``). An old row of the
+#: retired personal bridge gets no new message, so its card makes no promise.
 _CLOUD_PROVIDERS = ("cloud_api", "cloud")
 _WAKES_LINE = "A new message from them wakes the chat sooner."
 
@@ -1480,7 +1420,7 @@ _TOOLS = [
     summarize_whatsapp_group,
     list_whatsapp_group_summaries,
     transcribe_whatsapp_voice_note,
-    # Settings, rules, calls and link (read only)
+    # Settings, rules and link (read only)
     whatsapp_streams,
     whatsapp_pulse,
     list_whatsapp_labels,
@@ -1488,9 +1428,6 @@ _TOOLS = [
     list_whatsapp_templates,
     list_whatsapp_saved_replies,
     whatsapp_rules_preview,
-    list_whatsapp_calls,
-    whatsapp_call_events,
-    whatsapp_call_diagnostics,
     whatsapp_connection_info,
     whatsapp_link_status,
     # Drafting (never sends)
