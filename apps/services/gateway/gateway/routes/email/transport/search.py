@@ -55,6 +55,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.db import current_tenant
 from acb_common.email_search_meaning_flag import (
     email_search_meaning_on,
     email_search_meaning_ready,
@@ -701,7 +702,7 @@ async def _add_meaning(
 
     1. The embed runs with no session open (:func:`_meaning_vector`).
     2. One tenant session reads the *k* nearest mails of the scope, on the
-       EXACT or the INDEX path of :func:`vector_read_sql`, in
+       path of the scope (:func:`_nearest_rows`), in
        :func:`_undone`. The floor :data:`VECTOR_MIN_SIM` drops the far ones.
     3. A nearest mail that is not on the page is read again with the scope.
        A mail that the keyword query matches is a keyword hit of another
@@ -726,17 +727,15 @@ async def _add_meaning(
     params = scope["params"]
     params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in vector) + "]"
     params["limit"] = k
-    if scope["indexed"]:
-        params["pool"] = max(VECTOR_CANDIDATES, k)
     emails = answer["emails"]
     on_page = {str(d["id"]) for d in emails}
     related: dict[str, dict[str, Any]] = {}
     try:
         async with _tenant_session() as db:
             async with _undone(db):
-                await vector_settings(db, indexed=scope["indexed"])
-                near = (await db.execute(text(vector_read_sql(
-                    scope["where"], scope["owned"], indexed=scope["indexed"])), params)).fetchall()
+                near = await _nearest_rows(
+                    db, scope["where"], scope["owned"], params, indexed=scope["indexed"],
+                    bits=vector_read_allowed(org) and bits_read_allowed(org))
             sims = {str(r.id): float(r.sim) for r in _near_rows(near)}
             fresh = [i for i in sims if i not in on_page]
             rows: list[Any] = []
@@ -824,6 +823,18 @@ VECTOR_MIN_SIM = 0.30
 # trash. A large mailbox that is mostly junk or trash takes the INDEX path,
 # and its scan can give fewer than k hits while `meaning` reads `ran`.
 # Measure the share of junk and trash before a flip (the PR of task 6027).
+#
+# * BITS (task 6214): with ``MAIL_SEARCH_BITS_ORGS`` on too, this read takes
+#   the place of the INDEX path. Production, 2026-12: the HNSW index held
+#   82.5% of the exact top 10 at 57,000 vectors, and a wider scan
+#   (`ef_search` 400, or 200 candidates) held 102 and 104 of 120. The exact
+#   nearest 80 by Hamming distance held 119 of 120. So the BITS read computes
+#   the Hamming distance of EACH vector of the mailboxes, from the 192-byte
+#   copies of `email_embedding_bits`. It takes the nearest VECTOR_BITS_WINDOW,
+#   keeps the ones of the scope, and ranks the nearest VECTOR_BITS_POOL by
+#   the exact cosine distance. When the window holds fewer mails of the scope
+#   than the pool, it reads again with no window (:func:`_bits_rows`). So no
+#   filter loses a mail, junk and trash too.
 
 #: A scope with at most this many vectors takes the EXACT path. Each vector
 #: costs one TOAST read. Production, 2026-12-12, the EXACT CTE on the large
@@ -863,6 +874,13 @@ SENT_COUNT_MS = 3000
 #: migration 733 names it, and the INDEX path must name the same expression.
 VECTOR_DIM = 1536
 
+#: The vectors nearest by Hamming distance that the BITS read tests against
+#: the scope (task 6214). Each one costs a lookup of its mail by key.
+VECTOR_BITS_WINDOW = 1000
+#: The candidates of the BITS read that get their exact cosine distance.
+#: Each one costs a TOAST read. See `find_engine.md` §3.2 for the choice.
+VECTOR_BITS_POOL = 200
+
 #: The binary-quantized form of a vector, as the index of migration 733 holds it.
 _QUANTIZED = "binary_quantize({vector})::bit(" + str(VECTOR_DIM) + ")"
 
@@ -886,6 +904,12 @@ _VECTOR_INDEX_SQL = (
     " set_config('hnsw.ef_search', :ef, true),"
     " set_config('hnsw.iterative_scan', 'relaxed_order', true),"
     " set_config('hnsw.max_scan_tuples', :scan, true)"
+)
+#: The settings of the BITS read. ``enable_sort`` stays on: the read sorts the
+#: Hamming distances. The planner cannot know the few rows, so JIT stays off.
+_VECTOR_BITS_SQL = (
+    "SELECT set_config('statement_timeout', :ms, true),"
+    " set_config('jit', 'off', true)"
 )
 
 #: The columns of a hit, as :func:`search_messages` selects them.
@@ -928,6 +952,15 @@ def sent_vector_allowed(organization_id: str | None) -> bool:
     the Sent read of a draft and keep the read of company search.
     """
     return _listed("mail_sent_vector_orgs", organization_id)
+
+
+def bits_read_allowed(organization_id: str | None) -> bool:
+    """True when ``MAIL_SEARCH_BITS_ORGS`` holds the org, or holds ``*``
+    (task 6214). Default OFF. The ONE reader of the flag, with the rules of
+    :func:`vector_read_allowed`. It turns on no read by itself: it only
+    changes how a flagged read of a large scope finds its candidates.
+    """
+    return _listed("mail_search_bits_orgs", organization_id)
 
 
 def _listed(setting: str, organization_id: str | None) -> bool:
@@ -990,8 +1023,12 @@ def vector_read_sql(
     only, and applies *where_sql* again.
     """
     near = _near_sql(where_sql, owned_sql, indexed=indexed)
+    return f"WITH near AS MATERIALIZED ({near})" + _nearest_of(where_sql, columns)
+
+
+def _nearest_of(where_sql: str, columns: str) -> str:
+    """The outer query of a vector read, over the CTE ``near``. Pure."""
     return (
-        f"WITH near AS MATERIALIZED ({near})"
         f" SELECT {columns}"
         " FROM (SELECT near.message_id, near.dist FROM near"
         " ORDER BY near.dist LIMIT :limit) AS top"
@@ -999,6 +1036,89 @@ def vector_read_sql(
         f" WHERE {where_sql}"
         " ORDER BY top.dist"
     )
+
+
+def vector_bits_sql(
+    where_sql: str, owned_sql: str, *, windowed: bool,
+    columns: str = _VECTOR_HIT_COLUMNS,
+) -> str:
+    """The SQL of the BITS read (task 6214). Pure.
+
+    ``win`` computes the Hamming distance of each vector of the mailboxes.
+    ``cand`` keeps the ones of the full scope, ``:pool`` at most. ``near``
+    gives those their exact cosine distance. With *windowed*, ``win`` holds
+    the ``:window`` nearest only, and each row of the answer carries
+    ``win_rows`` and ``cand_rows``, the counts that :func:`_bits_rows` needs.
+
+    The vector of the query is quantized in a sub-select, so Postgres does it
+    once and not once for each row, on a generic plan too.
+    """
+    query = "(SELECT " + _QUANTIZED.format(vector="CAST(:qvec AS vector)") + ")"
+    win = (
+        f"SELECT b.message_id, b.bits <~> {query} AS ham"
+        " FROM email_embedding_bits b"
+        f" WHERE b.account_id IN ({owned_sql})"
+    )
+    if windowed:
+        win += " ORDER BY ham LIMIT :window"
+        columns += (", (SELECT count(*) FROM win) AS win_rows"
+                    ", (SELECT count(*) FROM cand) AS cand_rows")
+    return (
+        f"WITH win AS MATERIALIZED ({win}),"
+        " cand AS MATERIALIZED (SELECT win.message_id FROM win"
+        " JOIN email_messages em ON em.id = win.message_id"
+        f" WHERE {where_sql} ORDER BY win.ham LIMIT :pool),"
+        " near AS MATERIALIZED (SELECT ee.message_id,"
+        " ee.embedding <=> CAST(:qvec AS vector) AS dist"
+        " FROM cand JOIN email_embeddings ee ON ee.message_id = cand.message_id)"
+    ) + _nearest_of(where_sql, columns)
+
+
+async def _bits_rows(
+    db: Any, where_sql: str, owned_sql: str, params: dict[str, Any], columns: str,
+) -> list[Any]:
+    """The rows of the BITS read (task 6214).
+
+    The first read tests the window against the scope. A full window that
+    holds fewer than the pool can hide a mail of the scope behind a nearer
+    mail out of it, such as an old mail of a dated search. The second read
+    then has no window, so it loses no mail. A first read with no row carries
+    no count, so it reads again too. Both reads share the one limit
+    :data:`VECTOR_STATEMENT_MS`.
+    """
+    began = time.monotonic()
+    pool = max(VECTOR_BITS_POOL, int(params["limit"]))
+    window = max(VECTOR_BITS_WINDOW, pool)
+    params.update(pool=pool, window=window)
+    await db.execute(text(_VECTOR_BITS_SQL), {"ms": str(VECTOR_STATEMENT_MS)})
+    rows = (await db.execute(text(vector_bits_sql(
+        where_sql, owned_sql, windowed=True, columns=columns)), params)).fetchall()
+    if rows and (rows[0].cand_rows >= pool or rows[0].win_rows < window):
+        return list(rows)
+    left = VECTOR_STATEMENT_MS - int((time.monotonic() - began) * 1000)
+    await db.execute(text(_VECTOR_BITS_SQL), {"ms": str(max(1, left))})
+    return list((await db.execute(text(vector_bits_sql(
+        where_sql, owned_sql, windowed=False, columns=columns)), params)).fetchall())
+
+
+async def _nearest_rows(
+    db: Any, where_sql: str, owned_sql: str, params: dict[str, Any], *,
+    indexed: bool, bits: bool, **columns: str,
+) -> list[Any]:
+    """The rows of a vector read: the EXACT, the INDEX or the BITS path.
+
+    It sets the LOCAL settings of the path on *db*. *params* holds ``qvec``
+    and ``limit``. *bits* changes a read with *indexed* only. *columns* is
+    the one key ``columns``, or nothing for the columns of a search hit.
+    """
+    if indexed and bits:
+        return await _bits_rows(db, where_sql, owned_sql, params,
+                                columns.get("columns", _VECTOR_HIT_COLUMNS))
+    await vector_settings(db, indexed=indexed)
+    if indexed:
+        params["pool"] = max(VECTOR_CANDIDATES, int(params["limit"]))
+    return list((await db.execute(text(vector_read_sql(
+        where_sql, owned_sql, indexed=indexed, **columns)), params)).fetchall())
 
 
 async def vector_scope(
@@ -1104,7 +1224,8 @@ async def semantic_messages(
     2. *embed* (``async (words) -> vector | None``) runs with no session open.
        ``None`` gives ``[]``.
     3. A second read finds the nearest mail by cosine distance, on the EXACT
-       or the INDEX path (see the note above :data:`VECTOR_EXACT_MAX`), and
+       or the INDEX path (see the note above :data:`VECTOR_EXACT_MAX`), or
+       with ``MAIL_SEARCH_BITS_ORGS`` on, the BITS path in its place. It
        keeps the hits at or above :data:`VECTOR_MIN_SIM`. An INDEX scan that
        finds no row raises :class:`VectorScanShort`.
 
@@ -1149,13 +1270,11 @@ async def _vector_read(
     indexed = count > VECTOR_EXACT_MAX
     async with _tenant_session() as db:
         where_sql, owned, params = await vector_scope(db, uid, received_after)
-        await vector_settings(db, indexed=indexed)
         params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
         params["limit"] = max(1, int(k))
-        if indexed:
-            params["pool"] = max(VECTOR_CANDIDATES, int(k))
-        rows = (await db.execute(
-            text(vector_read_sql(where_sql, owned, indexed=indexed)), params)).fetchall()
+        rows = await _nearest_rows(
+            db, where_sql, owned, params, indexed=indexed,
+            bits=bits_read_allowed(getattr(user, "organization_id", None)))
     if indexed and not rows:
         raise VectorScanShort("the vector index gave no row of the scope")
     return _vector_hits(rows)
@@ -1250,7 +1369,8 @@ async def nearest_sent(
     The INDEX path reads the ``VECTOR_MAX_SCAN`` mails nearest to *qvec*, of
     each folder. When few of them are Sent mail of this mailbox, the answer
     holds fewer than *limit* rows. That is a shorter list of examples, not a
-    fault.
+    fault. With ``MAIL_SEARCH_BITS_ORGS`` on for the bound tenant, the BITS
+    read takes its place, and it finds each Sent mail (task 6214).
 
     It runs in the session of the caller. So it runs in a savepoint that
     ALWAYS rolls back: the read writes nothing, and the rollback ends each
@@ -1281,17 +1401,14 @@ async def _nearest_sent_rows(
     if count == 0:
         return []
     indexed = count > VECTOR_EXACT_MAX
-    await vector_settings(db, indexed=indexed)
     params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
     params["limit"] = max(1, int(limit))
-    if indexed:
-        params["pool"] = max(VECTOR_CANDIDATES, int(limit))
-    rows = (await db.execute(text(vector_read_sql(
-        _SENT_SCOPE, owned, indexed=indexed,
-        columns="em.body_text, em.snippet")), params)).fetchall()
+    rows = await _nearest_rows(
+        db, _SENT_SCOPE, owned, params, indexed=indexed,
+        bits=bits_read_allowed(current_tenant()), columns="em.body_text, em.snippet")
     if indexed and not rows:
         raise VectorScanShort("the vector index gave no row of the scope")
-    return list(rows)
+    return rows
 
 
 # ── The related mail of company search (WS-FIND FIND-3) ─────────────────────
