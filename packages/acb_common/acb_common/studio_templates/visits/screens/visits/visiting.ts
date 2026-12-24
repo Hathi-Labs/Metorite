@@ -177,17 +177,18 @@ export const isLive = (v: Pick<Standing, "status">): boolean => v.status === "pl
 export const LATE_AFTER = 15;
 
 /**
- * Late: the start is more than 15 minutes ago, and nobody is on site. A visit that is still on site on a later day of the
- * member is late too, because its report is missing.
+ * Late: the start is more than 15 minutes ago, and nobody is on site. A visit that is still on site is late when its length
+ * is over and the day of the member is a later one, because its report is missing. So a night visit is not late in its hours,
+ * and an engineer who works longer on the same day is not late.
  */
-export function isLate(v: Pick<Standing, "status" | "startsAt">, now: number): boolean {
+export function isLate(v: Pick<Standing, "status" | "startsAt" | "minutes">, now: number): boolean {
   const start = timeOf(v.startsAt);
   if (start === null || !isLive(v)) return false;
-  return v.status === "on site" ? isoDay(start) < isoDay(now) : now > start + LATE_AFTER * MINUTE;
+  return v.status === "on site" ? now > start + v.minutes * MINUTE && isoDay(start) < isoDay(now) : now > start + LATE_AFTER * MINUTE;
 }
 
 /** How late it is, in words: "40 min late", "3 h late", "2 days late" or "Not finished". */
-export function lateText(v: Pick<Standing, "status" | "startsAt">, now: number): string {
+export function lateText(v: Pick<Standing, "status" | "startsAt" | "minutes">, now: number): string {
   if (!isLate(v, now)) return "";
   if (v.status === "on site") return "Not finished";
   const minutes = Math.floor((now - (timeOf(v.startsAt) ?? now)) / MINUTE);
@@ -240,14 +241,16 @@ const place = (v: Standing) => (v.status === "on site" ? 0 : v.status === "on th
 
 /**
  * My day: the visits of one engineer that need work today, the next one first, and the ones that are over. A visit of an
- * earlier day that nobody finished is in it, because it still needs the engineer. `tomorrow` holds the visits of the next day.
+ * earlier day that nobody finished is in it, because it still needs the engineer. A visit that is done counts on the day of
+ * its end, because the engineer can do the work of another day today. `tomorrow` holds the visits of the next day.
  */
-export function myDay<T extends Standing>(rows: readonly T[], email: string, today: string): { todo: T[]; over: T[]; tomorrow: T[] } {
+export function myDay<T extends Standing & { closedAt?: string }>(rows: readonly T[], email: string, today: string): { todo: T[]; over: T[]; tomorrow: T[] } {
   const me = email.trim().toLowerCase();
   const mine = me ? rows.filter((r) => r.engineer.toLowerCase() === me) : [];
+  const overOn = (r: T) => (r.status === "done" && timeOf(r.closedAt) !== null ? isoDay(timeOf(r.closedAt)!) : dayOf(r));
   return {
     todo: mine.filter((r) => isLive(r) && dayOf(r) <= today).sort((a, b) => place(a) - place(b) || byStart(a, b)),
-    over: mine.filter((r) => !isLive(r) && r.status !== "cancelled" && dayOf(r) === today).sort(byStart),
+    over: mine.filter((r) => !isLive(r) && r.status !== "cancelled" && overOn(r) === today).sort(byStart),
     tomorrow: mine.filter((r) => isLive(r) && dayOf(r) === addDays(today, 1)).sort(byStart),
   };
 }
@@ -316,6 +319,8 @@ export function emailOf(text: string): string | null {
 
 /** The fields that the report for the customer reads. It never holds the notes of the team, a reason or an email. */
 export interface ForCustomer extends Pick<Standing, "startsAt"> {
+  /** The time of the press "I am on site", or "". */
+  arrivedAt: string;
   code: string;
   customer: string;
   address: string;
@@ -326,12 +331,12 @@ export interface ForCustomer extends Pick<Standing, "startsAt"> {
   acceptedBy: string;
 }
 
-/** The report as plain text. The member copies it into a mail or a message. The app sends nothing. */
+/** The report as plain text. Its day is the day of arrival, and the planned day when no press gave one. The member copies it into a mail or a message. The app sends nothing. */
 export function customerReport(v: ForCustomer): string {
   const name = v.engineerName.includes("@") ? "" : v.engineerName.trim();
   const part = (label: string, text: string) => (text.trim() ? [label, text.trim()].join("\n") : "");
   return [
-    [["Report of our visit to", v.customer.trim(), "on", dayText(dayOf(v))].join(" "), v.address.trim() ? ["Site:", v.address.trim().replace(/\s*\n\s*/g, ", ")].join(" ") : "",
+    [["Report of our visit to", v.customer.trim(), "on", dayText(dayOf({ startsAt: v.arrivedAt || v.startsAt }))].join(" "), v.address.trim() ? ["Site:", v.address.trim().replace(/\s*\n\s*/g, ", ")].join(" ") : "",
       name ? ["Engineer:", name].join(" ") : "", ["Visit number:", v.code].join(" ")].filter(Boolean).join("\n"),
     part("What was done:", v.workDone), part("Parts used:", v.partsUsed), part("Still to do:", v.followUp),
     v.acceptedBy.trim() ? ["Accepted by:", v.acceptedBy.trim()].join(" ") : "",

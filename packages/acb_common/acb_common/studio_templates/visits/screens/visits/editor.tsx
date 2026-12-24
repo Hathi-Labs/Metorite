@@ -77,6 +77,8 @@ export function PlanFields(props: {
   visit?: string;
   rows: readonly VisitRow[]; choices: readonly Person[]; today: string; now: number; disabled: boolean;
   whenError?: string; whenHint?: string; engineerError?: string;
+  /** Why the check for two visits at one time can miss a visit, or "". */
+  partial: string;
   onChange: (change: { when?: string; minutes?: number; engineer?: Person }) => void;
 }) {
   const { id, when, minutes, engineer, rows, disabled, onChange } = props;
@@ -110,11 +112,14 @@ export function PlanFields(props: {
           </div>
         </Alert>
       ) : null}
+      {props.partial && engineer.email ? <p className="text-xs text-muted-foreground">{props.partial}</p> : null}
     </div>
   );
 }
 
 interface EditorProps {
+  /** Why the check for two visits at one time can miss a visit, or "". */
+  partial: string;
   form: EditForm;
   /** True for a new visit that copies a sample: the editor says what the copy took. */
   copied: boolean;
@@ -206,7 +211,7 @@ export function VisitEditor(props: EditorProps) {
         <CardContent>
           {isNew ? (
             <PlanFields id="v" when={form.when} minutes={form.minutes} engineer={form.engineer} rows={props.rows} choices={props.choices} today={props.today} now={props.now} disabled={busy}
-              whenError={problems.when} engineerError={problems.engineer} onChange={set} />
+              whenError={problems.when} engineerError={problems.engineer} partial={props.partial} onChange={set} />
           ) : (
             <p className="text-sm text-muted-foreground">
               {[slotText({ startsAt: isoTime(typedTime(form.when) ?? 0), minutes: form.minutes }, props.today), form.engineer.name || form.engineer.email || "no engineer yet"].join(", ")}

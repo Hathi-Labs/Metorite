@@ -1357,7 +1357,7 @@ def test_r8_a_visit_runs_from_the_plan_to_the_follow_up_through_the_door(world, 
 
         held = [{"id": photo}]
         for place, kind, after, data in (
-            (2, "on the way", "on the way", {"status": "on the way"}), (3, "on site", "on site", {"status": "on site"}),
+            (2, "on the way", "on the way", {"status": "on the way"}), (3, "on site", "on site", {"status": "on site", "arrived_at": "2026-12-23T05:45:00Z"}),
             (4, "draft saved", "on site", {"parts_used": "1 heater", "photos": held}),
             (5, "done", "done", {"status": "done", "work_done": "Changed it", "follow_up": "More", "closed_at": "2026-12-23T07:00:00Z", "photos": held}),
             (6, "report corrected", "done", {"work_done": "Changed it twice", "photos": held}),
@@ -1365,6 +1365,8 @@ def test_r8_a_visit_runs_from_the_plan_to_the_follow_up_through_the_door(world, 
             status, out = await step(place, kind, after, **data)
             assert status == 200, (kind, out)
         got = (await by_code("V-AAAA2")).data
+        # Mutation: drop the field `arrived_at` of the manifest. The step on site is refused.
+        assert got["arrived_at"].startswith("2026-12-23T05:45:00"), got["arrived_at"]
         assert [got["status"], got["work_done"], got["parts_used"], [f["id"] for f in got["photos"]]] == ["done", "Changed it twice", "1 heater", [photo]]
         # The words of the store reach the page: a place that is taken, and a second follow-up.
         status, out = await step(6, "report corrected", "done", photos=held)

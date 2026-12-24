@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, EmptyState, Icon } from "@cc/ui/blocks";
 
-import type { VisitRow } from "./data";
+import { NO_VIEWER, type VisitRow } from "./data";
 import { hoursLine } from "./editor";
 import { badgesOf } from "./view";
 import {
@@ -62,6 +62,7 @@ export function MyDayPage(props: PageProps & { email: string; canWrite: boolean;
   const { todo, over, tomorrow } = myDay(rows, email, today);
   const [first, ...rest] = todo;
   const later = tomorrow.length ? [plural(tomorrow.length, "visit", "visits"), "tomorrow. The first one is at", [clockText(timeOf(tomorrow[0].startsAt) ?? 0), ","].join(""), tomorrow[0].customer].join(" ") : "";
+  if (!email) return <EmptyState icon="Lock" title="Your day does not show" description={NO_VIEWER} />;
   if (!first && !over.length) {
     return <EmptyState icon="CalendarCheck" title="No visit for you today" description={later ? [later, "."].join("") : "A visit shows here when a coordinator plans it for you."} />;
   }
@@ -179,7 +180,7 @@ export function ToPlanPage(props: PageProps) {
   const { rows, today, now, waits } = props;
   const { late, missed, free, follow } = toPlan(rows, now, waits);
   // Each icon stays in an `icon:` pair. The frame loads only the icons that it finds in the text of the files.
-  const section = ({ title, icon }: { title: string; icon: string }, text: string, list: VisitRow[], detail: (r: VisitRow) => string) => (list.length ? (
+  const section = ({ title, icon }: { title: string; icon: string }, text: string, list: VisitRow[], detail: (r: VisitRow) => string, reason?: (r: VisitRow) => string) => (list.length ? (
     <Card key={title} role="region" aria-label={title}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><Icon name={icon} size={16} className="shrink-0" />{[title, ["(", list.length, ")"].join("")].join(" ")}</CardTitle>
@@ -190,7 +191,7 @@ export function ToPlanPage(props: PageProps) {
           {list.map((r) => (
             <li key={r.id}>
               <VisitButton {...props} row={r} second={[slotText(r, today), r.engineerName || r.engineer].filter(Boolean).join(" · ")}
-                third={<span className="flex min-w-0 items-start gap-1.5 text-sm text-foreground"><Icon name="ArrowRight" size={14} className="mt-0.5 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words">{detail(r)}</span></span>} />
+                third={<>{reason?.(r) ? <span className="break-words text-sm text-foreground">{reason(r)}</span> : null}<span className="flex min-w-0 items-start gap-1.5 text-sm text-foreground"><Icon name="ArrowRight" size={14} className="mt-0.5 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words">{detail(r)}</span></span></>} />
             </li>
           ))}
         </ul>
@@ -203,7 +204,7 @@ export function ToPlanPage(props: PageProps) {
   return (
     <>
       {section({ title: "Late", icon: "CalendarClock" }, "The time is past. Call the engineer, or give the visit a new time.", late, (r) => (r.status === "on site" ? "Ask the engineer for the report." : r.engineer ? ["Call", [r.engineerName || r.engineer, "."].join("")].join(" ") : nextStep(r)))}
-      {section({ title: "Missed", icon: "TriangleAlert" }, "Each one needs a new time.", missed, (r) => r.why || nextStep(r))}
+      {section({ title: "Missed", icon: "TriangleAlert" }, "Each one needs a new time.", missed, () => "Give it a new time.", (r) => r.why)}
       {section({ title: "No engineer", icon: "User" }, "Nobody goes there yet.", free, (r) => nextStep(r))}
       {section({ title: "Follow-up work", icon: "Wrench" }, "The report asks for more work, and no visit is planned for it.", follow, (r) => oneLine(r.followUp))}
     </>

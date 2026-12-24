@@ -112,7 +112,7 @@ export function sampleForms(now: number, me: Viewer | null): VisitForm[] {
     return {
       id: [SAMPLE_PREFIX, s.code].join(""), code: s.code, customer: s.customer, engineer: engineer.email, engineerName: engineer.name, startsAt: isoTime(start), minutes: s.minutes,
       address: s.address, contact: s.contact, phone: s.phone, job: s.job, status: s.status, why: s.why ?? "", workDone: s.workDone ?? "", partsUsed: s.partsUsed ?? "",
-      followUp: s.followUp ?? "", acceptedBy: s.acceptedBy ?? "", closedAt: s.status === "done" ? lines[0].savedAt : "", follows: "", lineCount: lines.length,
+      followUp: s.followUp ?? "", acceptedBy: s.acceptedBy ?? "", arrivedAt: lines.find((l) => l.kind === "on site")?.savedAt ?? "", closedAt: s.status === "done" ? lines[0].savedAt : "", follows: "", lineCount: lines.length,
       lastLineAt: lines[0].savedAt, notes: s.notes ?? "", photos: [], addedBy: PEOPLE.meera.name, addedByEmail: PEOPLE.meera.email, lines,
     };
   });

@@ -31,11 +31,16 @@ export default function tests({ test, expect }: TestKit): void {
   });
 
   // Mutations: compare days in UTC in `isoDay`; drop `LATE_AFTER`; make a visit on site late by its hour.
-  test("late starts 15 minutes after the start, and a visit on site is late on the next day only", () => {
+  test("late starts 15 minutes after the start, and a visit on site is late on a later day, after its end", () => {
     const v = visit("a", at(TODAY, "10:00"));
     expect([isLate(v, ms(TODAY, "10:15")), isLate(v, ms(TODAY, "10:16")), isLate({ ...v, status: "on the way" }, ms(TODAY, "10:16"))]).toEqual([false, true, true]);
     const night = visit("b", at(TODAY, "23:30"), { status: "on site" });
-    expect([isLate(night, ms(TODAY, "23:59")), isLate(night, ms("2026-12-24", "00:00"))]).toEqual([false, true]);
+    expect([isLate(night, ms(TODAY, "23:59")), isLate(night, ms("2026-12-24", "00:30")), isLate(night, ms("2026-12-24", "00:31"))]).toEqual([false, false, true]);
+    // Mutation: drop the length. A night visit of 8 hours then reads as late after 30 minutes of its second day.
+    const shift = visit("c", at(TODAY, "22:00"), { status: "on site", minutes: 480 });
+    expect([isLate(shift, ms("2026-12-24", "00:30")), isLate(shift, ms("2026-12-24", "06:00")), isLate(shift, ms("2026-12-24", "06:01")), lateText(shift, ms("2026-12-24", "00:30"))]).toEqual([false, false, true, ""]);
+    // An engineer who works longer than the plan, on the same day, is not late.
+    expect(isLate({ ...v, status: "on site" }, ms(TODAY, "18:00"))).toBe(false);
     for (const status of ["done", "missed", "cancelled"] as const) expect(isLate({ ...v, status }, ms("2026-12-30", "10:00"))).toBe(false);
     expect([lateText(v, ms(TODAY, "10:40")), lateText(v, ms(TODAY, "13:10")), lateText(v, ms("2026-12-26", "10:00")), lateText(night, ms("2026-12-24", "08:00")), lateText(v, ms(TODAY, "09:00"))])
       .toEqual(["40 min late", "3 h late", "3 days late", "Not finished", ""]);
@@ -58,6 +63,11 @@ export default function tests({ test, expect }: TestKit): void {
     ];
     const day = myDay(rows, "ASHA@example.in", TODAY);
     expect([ids(day.todo), ids(day.over), ids(day.tomorrow)]).toEqual(["way,old,soon,later", "done", "next"]);
+    // Mutation: use the planned day of a visit that is done. The work of today is then in no list.
+    const early = { ...visit("early", at("2026-12-24", "09:00"), { status: "done" }), closedAt: at(TODAY, "16:00") };
+    const before = { ...visit("before", at(TODAY, "09:00"), { status: "done" }), closedAt: at("2026-12-22", "16:00") };
+    const closed = myDay([early, before], "asha@example.in", TODAY);
+    expect([ids(closed.over), ids(closed.tomorrow), ids(myDay([early, before], "asha@example.in", "2026-12-22").over)]).toEqual(["early", "", "before"]);
     // A viewer with no email never gets the visits with no engineer.
     expect(ids(myDay(rows, "", TODAY).todo)).toBe("");
   });
@@ -88,8 +98,10 @@ export default function tests({ test, expect }: TestKit): void {
   });
 
   test("the report for the customer leaves out each empty part and an email", () => {
-    const v = { code: "V-7K3QD", customer: "Lotus Packaging", startsAt: at(TODAY, "10:00"), address: "Plot 14\nPune", engineerName: "Rohan Mehta", workDone: "Changed the heater.", partsUsed: "", followUp: "Replace the rail.", acceptedBy: "Farah Shaikh" };
+    const v = { arrivedAt: "", code: "V-7K3QD", customer: "Lotus Packaging", startsAt: at(TODAY, "10:00"), address: "Plot 14\nPune", engineerName: "Rohan Mehta", workDone: "Changed the heater.", partsUsed: "", followUp: "Replace the rail.", acceptedBy: "Farah Shaikh" };
     expect(customerReport(v)).toBe("Report of our visit to Lotus Packaging on 23 Dec 2026\nSite: Plot 14, Pune\nEngineer: Rohan Mehta\nVisit number: V-7K3QD\n\nWhat was done:\nChanged the heater.\n\nStill to do:\nReplace the rail.\n\nAccepted by: Farah Shaikh");
+    // The day is the day of arrival, also when the plan or the end is on another day.
+    expect([customerReport({ ...v, arrivedAt: at("2026-12-24", "23:40") }).split("\n")[0], customerReport({ ...v, arrivedAt: "" }).split("\n")[0]]).toEqual(["Report of our visit to Lotus Packaging on 24 Dec 2026", "Report of our visit to Lotus Packaging on 23 Dec 2026"]);
     expect(customerReport({ ...v, engineerName: "rohan@example.in", followUp: "", acceptedBy: "", address: "" })).toBe("Report of our visit to Lotus Packaging on 23 Dec 2026\nVisit number: V-7K3QD\n\nWhat was done:\nChanged the heater.");
   });
 }

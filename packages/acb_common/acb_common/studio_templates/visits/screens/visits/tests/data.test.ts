@@ -4,7 +4,7 @@
  */
 import {
   MAX_FILES, afterPlan, allows, askedCode, changeDone, changePlan, changedSince, clearBox, createdId, draftOf, draftProblems, editFormOf, editProblems, engineerChoices, fitBoxes, followUpOf,
-  followersOf, goneText, holdsPlan, knownSites, lineCount, lineDetail, linesOf, movedOn, newVisit, noBoxes, rowOf, savePlan, settle, settledBoxes, staleNotice, startPanel, typedIn, visitFormOf,
+  followersOf, goneText, holdsDraft, holdsPlan, knownSites, lineCount, lineDetail, linesOf, movedOn, newVisit, noBoxes, rowOf, savePlan, settle, settledBoxes, staleNotice, startPanel, typedIn, visitFormOf,
   visitRowOf, waitsForVisit, whoseChange, withLostFile,
   type Action, type Boxes, type Plan, type VisitForm,
 } from "../data";
@@ -167,11 +167,67 @@ export default function tests({ test, expect }: TestKit): void {
     expect(clearBox(b, "report").miss.note).toBe("Nobody");
   });
 
+  // Mutations: drop `freshPhotos` from `fitBoxes`; send `report.added` as it is in `draftOf`; keep a double id in `filesOf`.
+  test("a photo that landed with a lost answer is one photo, and it goes out once", () => {
+    const v = onSite({ photos: [] });
+    const draft = boxes({ report: { work: "Half", added: [{ key: "a", id: "file-1", name: "a.png" }] } });
+    const sent = { plan: planOf(v, "draft", draft)!, draft: draftOf(draft, "draft", v) };
+    const fresh = afterPlan(v, sent.plan);
+    // The member typed more, so the boxes are not the draft that landed.
+    const more = boxes({ report: { work: "Half and more", added: [{ key: "a", id: "file-1", name: "a.png" }, { key: "b", id: "file-2", name: "b.png" }] } });
+    const rest = settledBoxes(more, v, fresh, settle([sent], fresh, null).clear);
+    expect([rest.report.work, rest.report.added.map((f) => f.id)]).toEqual(["Half and more", ["file-2"]]);
+    expect(draftOf(rest, "finish", fresh).photos.map((f) => f.id)).toEqual(["file-1", "file-2"]);
+    // Also when the boxes were never settled, and when the store holds one id twice already.
+    expect(dataOf(planOf(fresh, "finish", more)).photos).toEqual([{ id: "file-1" }, { id: "file-2" }]);
+    expect(done({ photos: [{ id: "file-1" }, { id: "file-1" }] }).photos.length).toBe(1);
+    expect(typedIn(settledBoxes(boxes({ report: { added: [{ key: "a", id: "file-1", name: "a.png" }] } }), v, fresh, []), fresh)).toEqual([]);
+  });
+
   // Mutation: send `boxes.report` as the whole list of photos. A photo of another member then leaves with the save.
   test("a photo that another member added stays in the report", () => {
     const b = boxes({ report: { work: "Done it", added: [{ key: "a", id: "mine", name: "a.png" }] } });
     const fresh = onSite({ photos: [{ id: "f1" }, { id: "theirs" }] });
     expect(dataOf(planOf(fresh, "finish", b)).photos).toEqual([{ id: "f1" }, { id: "theirs" }, { id: "mine" }]);
+  });
+
+  test("the press on site keeps its time, and a new plan clears it", () => {
+    const there = afterPlan(visit(), planOf(visit(), "arrive")!);
+    expect([dataOf(planOf(visit(), "arrive")).arrived_at, there.arrivedAt, "arrived_at" in dataOf(planOf(visit(), "go"))]).toEqual([isoTime(NOW), isoTime(NOW), false]);
+    const back = planOf(there, "plan", boxes({ plan: { when: "2026-12-24T09:00" } }));
+    expect([dataOf(back).arrived_at, afterPlan(there, back!).arrivedAt, "arrived_at" in dataOf(planOf(visit(), "plan", boxes({ plan: { minutes: 90 } })))]).toEqual([null, "", false]);
+    expect("arrived_at" in dataOf(planOf(there, "finish", boxes({ report: { work: "Done it" } })))).toBe(false);
+  });
+
+  // Mutation: drop `ours` of `reportMoved`. The page then blames another member for the words of this one.
+  test("the page never says that somebody else wrote the words that this page sent", () => {
+    const v = onSite();
+    const first = boxes({ report: { work: "Half" } });
+    const sent = { plan: planOf(v, "draft", first)!, draft: draftOf(first, "draft", v) };
+    const landed = { ...afterPlan(v, sent.plan) };
+    const more = boxes({ report: { work: "Half and more" } });
+    const draft = draftOf(more, "finish", v);
+    const w = { plan: changePlan(v, draft, BY)!, what: "x", before: v, draft, boxes: more };
+    const text = staleNotice(w, "before", settle([sent], landed, null), landed, false).notice.text ?? "";
+    expect([text.includes("Your earlier change is stored"), text.includes("Somebody else")]).toEqual([true, false]);
+    const theirs = { ...landed, workDone: "Theirs", lineCount: landed.lineCount + 1 };
+    expect((staleNotice(w, "before", settle([sent], theirs, null), theirs, false).notice.text ?? "").includes("Somebody else also changed this part of the report: What was done")).toBe(true);
+  });
+
+  // Mutation: keep `already` for a new plan. The notice then hides the time that the other member chose.
+  test("two new plans of one missed visit: the notice names the plan that stands", () => {
+    const missed = visit({ status: "missed", why: "x" });
+    const draft = draftOf(boxes({ plan: { when: "2026-12-24T09:00" } }), "plan", missed);
+    const fresh = visit({ status: "planned", line_count: 2, starts_at: isoTime(typedTime("2026-12-25T15:00")!) });
+    const w = { plan: changePlan(missed, draft, BY)!, what: "x", before: missed, draft, boxes: boxes({ plan: { when: "2026-12-24T09:00" } }) };
+    const text = staleNotice(w, "refused", settle([], fresh, null), fresh, false).notice.text ?? "";
+    expect([text.includes("25 Dec 2026, 15:00"), text.includes("already")]).toEqual([true, false]);
+  });
+
+  test("a visit that left its site says that it holds a draft", () => {
+    const at = (extra: Record<string, unknown>) => holdsDraft(visit(extra));
+    expect([at({ status: "planned", parts_used: "1 belt", photos: [] }), at({ status: "missed", why: "x", photos: [{ id: "f1" }] }), at({ status: "planned", photos: [] })]).toEqual([true, true, false]);
+    expect([holdsDraft(onSite({ work_done: "x" })), holdsDraft(done())]).toEqual([false, false]);
   });
 
   test("a lost answer is settled by the line at its place", () => {

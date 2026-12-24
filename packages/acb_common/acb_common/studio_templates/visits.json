@@ -27,6 +27,7 @@
         {"key": "accepted_by", "type": "text", "label": "Accepted by"},
         {"key": "photos", "type": "file", "label": "Photos", "many": true},
         {"key": "notes", "type": "longText", "label": "Notes for the team"},
+        {"key": "arrived_at", "type": "datetime", "label": "On site at"},
         {"key": "closed_at", "type": "datetime", "label": "Done or cancelled at"},
         {"key": "follows", "type": "relation", "label": "Follow-up of", "to": "visit", "hot": true},
         {"key": "last_line_at", "type": "datetime", "label": "Last change"},

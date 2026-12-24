@@ -6,7 +6,7 @@ import {
 import type { StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  MAX_FILES, allows, boxOf, draftOf, draftProblems, lineCount, lineDetail, reportLabel, takes, waitsForVisit,
+  MAX_FILES, allows, boxOf, draftOf, draftProblems, holdsDraft, lineCount, lineDetail, reportLabel, takes, waitsForVisit,
   type Action, type BoxId, type Boxes, type Draft, type FileItem, type Person, type ReportKey, type VisitForm, type VisitRow,
 } from "./data";
 import { Field, PlanFields, errorProps, hoursLine } from "./editor";
@@ -44,6 +44,8 @@ interface ViewProps extends Pick {
   now: number;
   rows: readonly VisitRow[];
   choices: readonly Person[];
+  /** Why the check for two visits at one time can miss a visit, or "". */
+  partial: string;
   /** The visit that follows this one. */
   next: VisitRow | undefined;
   busy: boolean;
@@ -210,6 +212,7 @@ function StepCard(props: ViewProps & { waits: boolean }) {
             {shown && shown !== "report" ? <Button variant="ghost" size="sm" onClick={() => onPanel(null)}>Close this form</Button> : null}
             {shown === "report" && form.status === "done" ? <Button variant="ghost" size="sm" onClick={() => onPanel(null)}>Close this form</Button> : null}
           </div>
+          {holdsDraft(form) ? <p className="text-xs text-muted-foreground">A draft of the report is saved. It shows again when the visit is on site.</p> : null}
           {sample ? <p className="text-xs text-muted-foreground">On a sample, a change shows on this page only.</p> : null}
         </CardContent>
       </fieldset>
@@ -238,7 +241,7 @@ function PanelForm(props: ViewProps & { panel: BoxId; off: boolean }) {
     return (
       <div className="flex flex-col gap-3">
         <PlanFields id="c" when={draft.when} minutes={draft.minutes} engineer={draft.engineer} visit={form.id} rows={props.rows} choices={props.choices} today={props.today} now={props.now}
-          disabled={busy || !!block} whenError={problems.when} engineerError={problems.engineer} whenHint={isLive(form) ? undefined : ["It was planned for", whenText(form.startsAt)].join(" ")}
+          disabled={busy || !!block} whenError={problems.when} engineerError={problems.engineer} partial={props.partial} whenHint={isLive(form) ? undefined : ["It was planned for", whenText(form.startsAt)].join(" ")}
           onChange={(c) => onBoxes((b) => ({ ...b, plan: { ...b.plan, ...c } }))} />
         <Field id="c-note" label="Note" error={problems.note} hint="Optional. Such as who asked for the change.">
           <Input id="c-note" value={boxes.plan.note} autoComplete="off" onChange={(e) => { const { value } = e.target; onBoxes((b) => ({ ...b, plan: { ...b.plan, note: value } })); }} {...errorProps("c-note", problems.note)} />

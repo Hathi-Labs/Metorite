@@ -65,14 +65,18 @@ async function countOf(door: StudioDataDoor, status: "done" | "cancelled"): Prom
   return count;
 }
 
-/** The visits that follow the visits of `ids`. The store holds at most one for each. */
+/** The visits that follow the visits of `ids`. The store holds at most one for each. A long read keeps the pace of `readPages`. */
 async function readFollowers(door: StudioDataDoor, ids: readonly string[]): Promise<Row[]> {
   const out: Row[] = [];
   for (let at = 0; at < ids.length; at += 100) {
+    if (at) await new Promise((next) => setTimeout(next, PACE_MS));
     out.push(...await door.read({ action: "object:visit.list", args: { filter: [{ field: "follows", op: "in", value: ids.slice(at, at + 100) }], limit: 100, offset: 0 } }));
   }
   return out;
 }
+
+/** The ids of the reports that ask for more work. Each one needs its follower, or the page shows a follow-up that is planned as open. */
+const asking = (rows: readonly Row[]): string[] => distinct(rows).filter((r) => r.asks_follow_up === "yes").map((r) => String(r.id));
 
 /** The visits of one week of the member, from Monday to Sunday. */
 const weekFilter = (monday: string): Filter => [
@@ -231,9 +235,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setWeekLoading(true);
     try {
       const read = await readPages(door, weekFilter(from), "asc", PAGES, () => at === weekRun.current);
-      if (!read) return;
+      const next = read && await readFollowers(door, asking(read.rows));
+      if (!read || !next || at !== weekRun.current) return;
       setWeekCapped(read.more);
-      setRecords((all) => distinct([...(all ?? []), ...read.rows]));
+      setRecords((all) => distinct([...(all ?? []), ...next, ...read.rows]));
     } catch {
       if (at === weekRun.current) setNotice({ tone: "error", title: "This week did not load whole", text: "A visit that is done or cancelled can be missing. Check the connection, then choose the week again." });
     } finally {
@@ -256,7 +261,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const from = week.current;
       const days = asks && await readPages(door, weekFilter(from), "asc", PAGES, current);
       if (!work || !over || !asks || !days) return;
-      const followers = await readFollowers(door, asks.rows.map((r) => String(r.id)));
+      const followers = await readFollowers(door, asking([...over.rows, ...asks.rows, ...days.rows]));
       if (!current()) return;
       await recount();
       if (!current()) return;
@@ -338,6 +343,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const sample = isSampleId(openId(open));
   const dirty = open?.mode === "edit" && !same(open.edit, open.before);
   const drafting = !!visit && typedIn(boxes, visit).length > 0;
+
+  // The plan form warns about another visit of the engineer, so its list must not be old. It is read again when the form opens.
+  const planning = open?.mode === "edit" ? !open.visit : open?.panel === "plan" && !sample;
+  const planOf = planning ? openId(open) ?? "new" : null;
+  useEffect(() => {
+    if (planOf && !loadingNow.current && Date.now() - loadedAt.current > STALE_MS) void load();
+  }, [planOf, load]);
+  const partial = !planning ? "" : failed ? "The list of visits can be old, so this check can miss a visit."
+    : capped.open ? "The app holds more open visits than one page reads, so this check can miss a visit." : "";
 
   /** Stop the wait for a photo. Its file reaches no visit, also when the upload ends later. */
   const dropPick = () => {
@@ -428,8 +442,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setNotice({ tone: "error", title: "You cannot plan a visit here", text: NO_VIEWER });
       return;
     }
-    // The editor warns about another visit of the engineer, so its list must not be old.
-    if (Date.now() - loadedAt.current > STALE_MS) void load();
     setOpen({ mode: "edit", edit, before: edit, visit: null, from: more.from ?? null, copied: !!more.copied });
   };
 
@@ -615,6 +627,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         // The store took the change of another member first. Show the visit as it is now.
         if (movedOn(res.message) && !(await checkFresh(w, at, "refused"))) return;
         if (/visit number already/i.test(res.message ?? "")) setOpen((o) => (openRun.current === at && o?.mode === "edit" ? { ...o, edit: { ...o.edit, code: newCode() } } : o));
+        // Two members planned one follow-up. The first visit then needs its follower, so its page has the link to it.
+        const first = (w.plan.args.data as { follows?: { id?: unknown } | null }).follows?.id;
+        if (/follow-up has a visit/i.test(res.message ?? "") && typeof first === "string") {
+          const next = await readFollowers(door, [first]).catch(() => []);
+          if (next.length) setRecords((all) => distinct([...(all ?? []), ...next]));
+          else {
+            setNotice({ ...notSaved(res.message, w.what), text: "Somebody planned this follow-up already, but the page could not read it. Open the first visit again from the list to find it." });
+            return;
+          }
+        }
         setNotice(notSaved(res.message, w.what));
         return;
       }
@@ -947,10 +969,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {open.mode === "edit" ? (
-        <VisitEditor form={open.edit} copied={open.copied} rows={real} choices={choices} today={today} now={now} problems={tried === "edit" ? editProblems(open.edit) : {}} busy={busy}
+        <VisitEditor partial={partial} form={open.edit} copied={open.copied} rows={real} choices={choices} today={today} now={now} problems={tried === "edit" ? editProblems(open.edit) : {}} busy={busy}
           onChange={(change) => setOpen((o) => (o?.mode === "edit" ? { ...o, edit: change(o.edit) } : o))} />
       ) : (
-        <VisitView key={open.form.id} form={open.form} sample={sample} today={today} now={now} rows={rows} choices={sample ? engineerChoices([], me) : choices} next={open.form.id ? followers.get(open.form.id) : undefined}
+        <VisitView partial={partial} key={open.form.id} form={open.form} sample={sample} today={today} now={now} rows={rows} choices={sample ? engineerChoices([], me) : choices} next={open.form.id ? followers.get(open.form.id) : undefined}
           door={door} busy={busy} resting={resting} canWrite={sample || left > 0} block={myEmail ? null : NO_VIEWER}
           panel={open.panel} onPanel={(panel) => { setTried(null); setOpen((o) => (o?.mode === "view" ? { ...o, panel } : o)); }} boxes={boxes} onBoxes={setBoxes}
           tried={tried === "edit" ? null : tried} onSend={onSend} onFollowUp={() => leave(() => startNew(followUpOf(open.form, Date.now()), { from: open.form }))}

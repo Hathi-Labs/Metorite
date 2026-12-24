@@ -84,6 +84,8 @@ export interface VisitRow extends Standing {
   partsUsed: string;
   followUp: string;
   acceptedBy: string;
+  /** The time of the press "I am on site", or "". A new plan clears it. */
+  arrivedAt: string;
   closedAt: string;
   /** The id of the visit that this one follows, or "". */
   follows: string;
@@ -136,12 +138,11 @@ export function newKey(): string {
   return `k-${seq}`;
 }
 
-/** The saved files of a record, from the stored value of a file field: a list of `{ id }`. */
+/** The saved files of a record, from the stored value of a file field: a list of `{ id }`. An id that stands twice is one file. */
 export function filesOf(value: unknown): FileItem[] {
   const list = Array.isArray(value) ? value : value ? [value] : [];
-  return list.map((v) => (v && typeof v === "object" ? (v as { id?: unknown }).id : null))
-    .filter((id): id is string => typeof id === "string" && !!id)
-    .map((id) => ({ key: newKey(), id, name: "" }));
+  const ids = list.map((v) => (v && typeof v === "object" ? (v as { id?: unknown }).id : null)).filter((id): id is string => typeof id === "string" && !!id);
+  return [...new Set(ids)].map((id) => ({ key: newKey(), id, name: "" }));
 }
 
 /** The value of a file field that a write sends: each file with an id. A pick of the preview has none, so it stays out. */
@@ -154,7 +155,7 @@ export function visitRowOf(row: Record<string, unknown>): VisitRow {
     id: str(row.id), code: str(row.code), customer: str(row.customer), engineer: str(row.engineer).toLowerCase(), engineerName: str(row.engineer_name),
     startsAt: sameTime(row.starts_at), minutes: whole(row.minutes), address: str(row.address), contact: str(row.contact), phone: str(row.phone), job: str(row.job),
     status: statusOf(row.status).id, why: str(row.why), workDone: str(row.work_done), partsUsed: str(row.parts_used), followUp: str(row.follow_up),
-    acceptedBy: str(row.accepted_by), closedAt: sameTime(row.closed_at), follows: linkOf(row.follows), lineCount: whole(row.line_count), lastLineAt: sameTime(row.last_line_at),
+    acceptedBy: str(row.accepted_by), arrivedAt: sameTime(row.arrived_at), closedAt: sameTime(row.closed_at), follows: linkOf(row.follows), lineCount: whole(row.line_count), lastLineAt: sameTime(row.last_line_at),
   };
 }
 
@@ -428,6 +429,9 @@ export function startPanel(v: Standing): BoxId | null {
 const planTime = (v: Standing): string => (isLive(v) && timeOf(v.startsAt) !== null ? boxTime(timeOf(v.startsAt)!) : "");
 type Filled = Standing & Pick<VisitForm, "engineerName" | "workDone" | "partsUsed" | "followUp" | "acceptedBy" | "photos">;
 
+/** The added photos that the visit does not hold yet. One that landed with a lost answer is a saved photo, so it is out. */
+const freshPhotos = (added: readonly FileItem[], v: Pick<VisitForm, "photos">): FileItem[] => added.filter((f) => !f.id || !v.photos.some((p) => p.id === f.id));
+
 /** The change that the boxes of an action hold. */
 export function draftOf(boxes: Boxes, action: Action, v: Filled): Draft {
   const { plan, report } = boxes;
@@ -435,7 +439,7 @@ export function draftOf(boxes: Boxes, action: Action, v: Filled): Draft {
     action, when: plan.when ?? planTime(v), minutes: plan.minutes ?? v.minutes, engineer: plan.engineer ?? { email: v.engineer, name: v.engineerName },
     note: action === "plan" || action === "miss" || action === "cancel" ? boxes[action].note : "",
     report: Object.fromEntries(REPORT_KEYS.map((k) => [k, report[k] ?? v[REPORT[k].form]])) as Draft["report"],
-    photos: [...v.photos.filter((f) => !f.id || !report.removed.includes(f.id)), ...report.added],
+    photos: [...v.photos.filter((f) => !f.id || !report.removed.includes(f.id)), ...freshPhotos(report.added, v)],
   };
 }
 
@@ -466,17 +470,23 @@ export function typedIn(boxes: Boxes, v: Filled): BoxId[] {
 }
 
 function reportTyped(report: Boxes["report"], v: Filled): boolean {
-  return report.added.length > 0 || v.photos.some((f) => !!f.id && report.removed.includes(f.id)) || REPORT_KEYS.some((k) => report[k] !== null && report[k]!.trim() !== v[REPORT[k].form].trim());
+  return freshPhotos(report.added, v).length > 0 || v.photos.some((f) => !!f.id && report.removed.includes(f.id)) || REPORT_KEYS.some((k) => report[k] !== null && report[k]!.trim() !== v[REPORT[k].form].trim());
 }
 
 /**
  * The boxes that still fit a visit: one that the visit can no longer take loses its text, and `goneText` says it. The words
- * of a report always stay, because an engineer can write them for an hour. `goneText` says where they are.
+ * of a report always stay, because an engineer can write them for an hour. `goneText` says where they are. A photo that the
+ * visit holds now leaves the added ones.
  */
-export function fitBoxes(boxes: Boxes, v: Standing): Boxes {
-  let out = boxes;
+export function fitBoxes(boxes: Boxes, v: Filled): Boxes {
+  let out: Boxes = { ...boxes, report: { ...boxes.report, added: freshPhotos(boxes.report.added, v) } };
   for (const box of ["plan", "miss", "cancel"] as const) if (!takes(v, box)) out = clearBox(out, box);
   return out;
+}
+
+/** True when the store keeps a report for a visit that is not on site and not done. Its page does not show the report then. */
+export function holdsDraft(v: VisitForm): boolean {
+  return v.status !== "on site" && v.status !== "done" && (v.photos.length > 0 || REPORT_KEYS.some((k) => !!v[REPORT[k].form].trim()));
 }
 
 /** The words about typed text that the visit does not take now. Empty when there is none. */
@@ -525,7 +535,8 @@ const AFTER: Record<Action, Status | null> = { go: "on the way", arrive: "on sit
 
 /** What a change writes on the visit, and the kind and the words of its line. */
 function changeOf(v: VisitForm, d: Draft, by: Author): { data: Record<string, unknown>; kind: LineKind; more: Record<string, string> } {
-  if (d.action === "go" || d.action === "arrive") return { data: {}, kind: d.action === "go" ? "on the way" : "on site", more: {} };
+  if (d.action === "go") return { data: {}, kind: "on the way", more: {} };
+  if (d.action === "arrive") return { data: { arrived_at: isoTime(by.now) }, kind: "on site", more: {} };
   if (d.action === "plan") {
     const start = movedTo(v, d);
     const engineer = emailOf(d.engineer.email);
@@ -535,6 +546,7 @@ function changeOf(v: VisitForm, d: Draft, by: Author): { data: Record<string, un
       data: {
         ...(start === null ? {} : { starts_at: isoTime(start) }), ...(d.minutes === v.minutes ? {} : { minutes: d.minutes }),
         ...((engineer ?? "") === v.engineer ? {} : { engineer, engineer_name: name || null }), ...(v.why ? { why: null } : {}), ...(v.closedAt ? { closed_at: null } : {}),
+        ...(v.arrivedAt ? { arrived_at: null } : {}),
       },
       kind: v.status === "planned" ? "plan changed" : "planned again",
       more: {
@@ -600,7 +612,7 @@ export function afterPlan(v: VisitForm, plan: Plan): VisitForm {
   return {
     ...v, status: "status" in data ? statusOf(data.status).id : v.status, startsAt: text("starts_at", v.startsAt), minutes: "minutes" in data ? whole(data.minutes) : v.minutes,
     engineer: text("engineer", v.engineer), engineerName: text("engineer_name", v.engineerName), why: text("why", v.why), workDone: text("work_done", v.workDone),
-    partsUsed: text("parts_used", v.partsUsed), followUp: text("follow_up", v.followUp), acceptedBy: text("accepted_by", v.acceptedBy), closedAt: text("closed_at", v.closedAt),
+    partsUsed: text("parts_used", v.partsUsed), followUp: text("follow_up", v.followUp), acceptedBy: text("accepted_by", v.acceptedBy), arrivedAt: text("arrived_at", v.arrivedAt), closedAt: text("closed_at", v.closedAt),
     photos: "photos" in data ? filesOf(data.photos) : v.photos, lineCount: "line_count" in data ? whole(data.line_count) : v.lineCount, lastLineAt: text("last_line_at", v.lastLineAt),
     lines: [...linesOf(lines.map((l) => l.data)), ...v.lines],
   };
@@ -737,7 +749,7 @@ export function settle(writes: readonly Sent[], fresh: VisitForm, just: Plan | n
 }
 
 /** The boxes after a read: a stored change leaves them, and so does the text that has no place any more. */
-export function settledBoxes(boxes: Boxes, before: Filled, fresh: Standing, clear: readonly Draft[]): Boxes {
+export function settledBoxes(boxes: Boxes, before: Filled, fresh: Filled, clear: readonly Draft[]): Boxes {
   let out = boxes;
   for (const draft of clear) if (sameDraft(draftOf(boxes, draft.action, before), draft)) out = clearBox(out, boxOf(draft.action));
   return fitBoxes(out, fresh);
@@ -792,10 +804,14 @@ const LOOKS_FIRST = "Try again: the page looks for it first, so it is not stored
 const KEPT = "What you typed is still here.";
 const EDITS_GONE = "Your typed edits are not kept. Edit it again if it still needs your change.";
 
-/** The words when another member saved the report that this member writes. A save then takes the place of those words. */
-function reportMoved(w: Checked, fresh: VisitForm): string {
+/**
+ * The words when another member saved the report that this member writes. A save then takes the place of those words. `ours`
+ * holds the changes of this page that are stored, or that can be: their words are never the words of somebody else.
+ */
+function reportMoved(w: Checked, fresh: VisitForm, ours: readonly Sent[]): string {
   const typed = w.boxes?.report;
-  const both = typed ? REPORT_KEYS.filter((k) => typed[k] !== null && fresh[REPORT[k].form] !== w.before[REPORT[k].form] && typed[k]!.trim() !== fresh[REPORT[k].form].trim()) : [];
+  const own = (k: ReportKey) => ours.some(({ draft }) => !!draft && boxOf(draft.action) === "report" && draft.report[k].trim() === fresh[REPORT[k].form].trim());
+  const both = typed ? REPORT_KEYS.filter((k) => typed[k] !== null && !own(k) && fresh[REPORT[k].form] !== w.before[REPORT[k].form] && typed[k]!.trim() !== fresh[REPORT[k].form].trim()) : [];
   return both.length ? ["Somebody else also changed this part of the report: ", both.map((k) => REPORT[k].label).join(", "), ". Your words take the place of theirs when you save."].join("") : "";
 }
 
@@ -809,7 +825,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const { draft } = w;
   const now = standsNow(fresh);
   const rest = settledBoxes(w.boxes ?? noBoxes(), w.before, w.before, ends.clear);
-  const gone = goneText(rest, w.before, fresh);
+  const gone = goneText(rest, { ...w.before, photos: fresh.photos }, fresh);
 
   if (ends.own === "mine") {
     return { held: true, keep: false, notice: { tone: "success", title: ["Your change to", name, "is stored"].join(" "), text: words("The connection dropped during it.", now, gone) } };
@@ -827,12 +843,13 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const twice = !!draft && !!box && ends.mine.some((one) => one.draft && sameDraft(one.draft, draft));
   // The place is too old to read. The change can be stored, so its boxes start empty.
   const hidden = [...ends.unknown.map((one) => lineText(one.plan)), ends.own === "unknown" ? lineText(w.plan) : ""].find(Boolean);
-  const typed = typedIn(rest, w.before).some((b) => takes(fresh, b));
+  const typed = typedIn(rest, { ...w.before, photos: fresh.photos }).some((b) => takes(fresh, b));
   const kept = !draft ? (keep ? "Your edits are still here, and they are not saved yet. Save them again." : EDITS_GONE)
     : twice ? "The boxes are empty now, so it does not go out twice."
       : hidden ? ["Look in the history for this change: ", hidden, "."].join("") : typed ? KEPT : "";
   const open = ends.own === "absent" || ends.absent.length > 0;
-  const already = draft && AFTER[draft.action] === fresh.status && fresh.status !== w.before.status ? "It has this status already." : "";
+  // A visit that is planned again has a plan to read, so the notice names it (`now`).
+  const already = draft && draft.action !== "plan" && AFTER[draft.action] === fresh.status && fresh.status !== w.before.status ? "It has this status already." : "";
   const why = earlyText({ mine: ends.mine, other: draft ? [] : ends.other })
     || (draft && (state === "refused" || ends.own === "other" || ends.other.length) ? "Another change came first. Your change is not saved."
       : open ? ["Somebody else changed this visit, and the page does not find your", ends.own === "absent" ? "change yet." : ["earlier change yet: ", lineText(ends.absent[0].plan), "."].join("")].join(" ")
@@ -843,7 +860,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
       // "Try again" would ask for a second change where one is stored.
       : ends.mine.length ? ["Check", name].join(" ") : [name, "changed. Check it, then try again."].join(" "),
-    text: words(why, already || now, kept, reportMoved(w, fresh), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+    text: words(why, already || now, kept, reportMoved(w, fresh, [...ends.mine, ...ends.unknown]), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 
