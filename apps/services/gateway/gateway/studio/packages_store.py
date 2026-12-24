@@ -2147,7 +2147,7 @@ def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], *,
 
     *old_views* (STU-MCP S3c) takes a view that reads a restricted field. The field can be
     restricted since the version, and the view must not stop an undo. The door refuses that
-    read, so the view shows no value. The next publish names it."""
+    read, so no value opens. The next save or publish names each such view."""
     held = held_targets(doc)
     if not old_views:
         check_manifest(doc, held=held)

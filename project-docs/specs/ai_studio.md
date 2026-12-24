@@ -1234,7 +1234,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 8. When the rules of today refuse the old version, the backup stays readable, and it does not expire until the owner deletes it. A newer export never replaces it.
    - The new version and the draft hold the old manifest as the tables are now. So an undo and the next publish find a manifest that equals the rows.
    - A level is never lower than the stored one. A table with a restricted field stays closed.
-   - A view of the old version can read a field that is restricted now. The restore keeps the view as it was. The door refuses that read, so the view shows no value, and the next publish names it.
+   - A view of the old version can read a field that is restricted now. The restore keeps the view as it was, and the door refuses that filter, sort, group or total. The next save or publish names each such view, and one save can correct them all.
    - A table that must close needs one role. An old version that names 16 roles already has no room for it, so the restore is 422 and the backup stays.
 9. A record that a member made after the migration goes from the app. The answer gives that count, and the backup of step 1 holds the record.
 10. A key starts one restore. It stays used after the owner deletes the backup of step 1, and the answer is then 409 `key_used`.
