@@ -1036,14 +1036,16 @@ The row goes in the same transaction as its cause, and no read finds the file af
 | `forget-sender` (§5.1), `keep_days`, or an admin removes the group | The cascade of the message |
 | An admin unlinks the group | `wa_link.unlink_group` deletes each row of the group. The messages stay (§7.12.6). A new link brings no old file |
 | An admin disconnects the number | `wa_link.set_disconnected` deletes each row of the org |
-| A purge of the org | The cascade. The purge door then deletes each object of the org |
+| A purge of the org | The cascade. The purge door then deletes the objects of the org, last and for 60 seconds at most. Its receipt says when some may stay |
 
 These keep the file: an edit of the message, a device that logs out or is banned, Advanced Chat Privacy turned on later, and an org that leaves the flag. The messages stay in each of those cases too.
 
 **The bytes.** A row with `content` takes its bytes with it. For an object, the hourly sweep of `sweep.py` does two things, and it reads no flag:
 
 1. It deletes each key of `team_channel_file_drops`, with no wait and no brake. So the bytes of a deleted photo stay one hour at most, while the store answers.
-2. It lists the keys of the slug `team-chats`. A key that no row names is an orphan of a process that ended in the middle. It goes after one hour. More than 20 orphans stay, with one error line, because a database that lost rows looks the same.
+2. It lists the keys of the slug `team-chats`. A key that no row names is an orphan of a process that ended in the middle. It goes after one hour. More than 20 orphans stay, and so does each orphan of an org with no file in the store. One error line says so. A database that lost its rows looks the same.
+
+**The order of the locks.** Each path locks the group first, then the device, the link, the message and the file. An unlink and a Disconnect lock each group that holds a file.
 
 **A backup keeps a deleted file** until that backup ends.
 

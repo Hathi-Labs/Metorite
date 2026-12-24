@@ -60,6 +60,10 @@ MAX_ORPHANS = 20
 MAX_CLOCK_SKEW = timedelta(minutes=5)
 #: The keys of removed files that one pass deletes, and one read of the rows.
 DROPS_A_PASS = 5000
+#: The most seconds that the purge of an org waits for its objects, and the
+#: failed deletes after which it stops.
+PURGE_WAIT_S = 60.0
+MAX_PURGE_FAILURES = 5
 KEYS_A_READ = 1000
 
 
@@ -224,8 +228,9 @@ async def sweep_objects(org: str) -> int:
 
     An object with no row and no drop is an orphan: the process ended between
     the put and the row. It waits :data:`ORPHAN_AGE`. More than
-    :data:`MAX_ORPHANS` of them stay, with one error line, because a database
-    that lost rows looks the same. It reads no flag, so an org that left the
+    :data:`MAX_ORPHANS` of them stay, and so does each one of an org with no
+    file in the store. One error line says so. A database that lost its rows, or
+    a reduced copy that names the live bucket, looks the same. It reads no flag, so an org that left the
     list loses its removed files too.
     """
     if not object_store.enabled():
@@ -244,39 +249,48 @@ async def sweep_objects(org: str) -> int:
         async with tenant_session(org) as db:
             held = await files.named(db, batch)
         orphans += [k for k in batch if k not in held]
-    if orphans:
-        # A row can go between the first step and this one. Its key is a drop
-        # then, and the next pass takes it.
-        async with tenant_session(org) as db:
-            waits = set(await files.drops(db, DROPS_A_PASS))
-        orphans = [k for k in orphans if k not in waits]
-    if len(orphans) > MAX_ORPHANS:
+    if not orphans:
+        return deleted
+    async with tenant_session(org) as db:
+        some_row = await files.holds_objects(db)
+    if len(orphans) > MAX_ORPHANS or not some_row:
         _log.error("team_chats.files_orphans_kept", organization_id=org, orphans=len(orphans),
-                   listed=len(listed))
+                   listed=len(listed), some_row=some_row)
         return deleted
     for key in orphans:
         deleted += int(await _delete(org, key))
     return deleted
 
 
-async def purge_objects(org: str) -> int:
+async def purge_objects(org: str) -> dict[str, Any]:
     """Delete each object of an org that is gone, after the commit of its purge.
-    It never raises. A failure writes one error line, because no later sweep
-    visits this org."""
+    Gives ``{"deleted": n, "complete": bool}`` for the receipt.
+
+    It never raises, and it ends after :data:`PURGE_WAIT_S`. When objects may
+    stay, it writes one error line with the org id, because no later sweep visits
+    this org. ``docs/team_chats_runbook.md`` says what to do then.
+    """
+    done: dict[str, Any] = {"deleted": 0, "complete": True}
     if not object_store.enabled():
-        return 0
-    deleted = failed = 0
-    try:
+        return done
+
+    async def run() -> None:
+        failed = 0
         for listed in await object_store.list_keys(files.SLUG, organization_id=org):
             if await _delete(org, listed.key):
-                deleted += 1
-            else:
-                failed += 1
+                done["deleted"] += 1
+                continue
+            failed += 1
+            done["complete"] = False
+            if failed >= MAX_PURGE_FAILURES:
+                return
+
+    error = "delete"
+    try:
+        await asyncio.wait_for(run(), PURGE_WAIT_S)
     except Exception as exc:  # the type only
-        _log.error("team_chats.files_purge_failed", organization_id=org, deleted=deleted,
-                   error=type(exc).__name__)
-        return deleted
-    if failed:
-        _log.error("team_chats.files_purge_failed", organization_id=org, deleted=deleted,
-                   failed=failed)
-    return deleted
+        done["complete"], error = False, type(exc).__name__
+    if not done["complete"]:
+        _log.error("team_chats.files_purge_incomplete", organization_id=org,
+                   deleted=done["deleted"], error=error)
+    return done

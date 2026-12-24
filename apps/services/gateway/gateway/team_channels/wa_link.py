@@ -423,6 +423,7 @@ async def set_disconnected(db: Any) -> bool:
     ``disconnected``, and the row forgets the JID. So no message of the old
     device comes in after it. The history stays, and each photo and file of
     the groups goes (§7.15.4). True when a row changed."""
+    await files.lock_channels(db)
     changed = (await _execute(db, _DISCONNECT_SQL, {})).first() is not None
     await files.drop_all(db)
     return changed
@@ -545,6 +546,9 @@ async def unlink_group(db: Any, jid: str) -> bool:
     and each photo and file of the group goes (§7.15.4). True when a link
     ended."""
     group = store.group_jid(jid)
+    link = await open_link(db, group)
+    if link is not None:
+        await files.lock_channels(db, link[0])
     row = (await _execute(db, _UNLINK_SQL, {"jid": group})).first()
     if row is None:
         return False
