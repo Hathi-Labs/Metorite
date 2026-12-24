@@ -1,4 +1,4 @@
-// Task 4575: "Disconnect in API keys" opens the WhatsApp panel, not the first
+// Task 4575: "Manage this number" opens the WhatsApp panel, not the first
 // tile that is not configured. The runner has no DOM, so a small hook store
 // runs a component as a function (as `accessWiring.test.ts` does). The test
 // presses the button of the sheet, and it opens the API keys view on the
@@ -139,18 +139,18 @@ async function keysView(address: string, width: number) {
   });
   /** The service of each open panel: the sheet of a phone and the side panel. */
   const panels = () =>
-    findAll(tree, (el) => el.props.agents !== undefined && el.props.onClose !== undefined).map(
+    findAll(tree, (el) => el.props.gate !== undefined && el.props.onClose !== undefined).map(
       (p) => (p.api as { service: string }).service,
     );
   const close = () => {
-    const panel = findAll(tree, (el) => el.props.agents !== undefined && el.props.onClose !== undefined)[0];
+    const panel = findAll(tree, (el) => el.props.gate !== undefined && el.props.onClose !== undefined)[0];
     (panel.onClose as () => void)();
     tree = render(ApiKeysView, OWNER);
   };
   return { panels, close };
 }
 
-/** Press "Disconnect in API keys" on the sheet of the number. Return the pushed address. */
+/** Press "Manage this number" on the sheet of the number. Return the pushed address. */
 function press(): string {
   let view = render(ConnectionsView, { canManage: true });
   (findAll(view, (el) => el.type === ConnectionList)[0].onOpen as (id: string) => void)(NUMBER.id);
@@ -158,12 +158,12 @@ function press(): string {
   const sheet = findAll(view, (el) => el.type === ConnectionSheet)[0] as unknown as SheetBodyProps;
   const body = SheetBody(sheet);
   expect(findAll(body, (el) => el.props.children === "You manage this connection.")).toHaveLength(1);
-  const [button] = findAll(body, (el) => el.props.children === "Disconnect in API keys");
+  const [button] = findAll(body, (el) => el.props.children === "Manage this number");
   (button.onClick as () => void)();
   return hooks.pushed[hooks.pushed.length - 1];
 }
 
-describe("Disconnect in API keys opens the WhatsApp panel (task 4575)", () => {
+describe("Manage this number opens the WhatsApp panel (task 4575)", () => {
   it("at 1440, the button opens the WhatsApp panel", async () => {
     const address = press();
     expect(address).toBe("/integrations?view=keys&service=whatsapp");
