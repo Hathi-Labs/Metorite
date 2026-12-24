@@ -24889,7 +24889,7 @@ for the three seals, is MERGED as `e1b77461e1` (task 2512, PR 3074), behind the 
 no migration. SG-5b part 1, the kind of a stored draft, is BUILT (task 2513, migration 801).
 SG-5b part 2, the kind at each server writer and at the send of a draft, is BUILT (task 2513,
 no migration). SG-5c, the composers ask by kind, is MERGED as `84492fb68b` (task 2514, PR 4948,
-no migration). SG-3d, the earlier signatures, is BUILT (task 2498, migration 825). SG-3b, SG-3c,
+no migration). SG-3d, the earlier signatures, is BUILT (task 2498, migration 829). SG-3b, SG-3c,
 SG-4 and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
@@ -25903,7 +25903,7 @@ none, and the HTML had the signature block inside the sentence.
 - **The mail carries what the member sees.** The send keeps the old signature of the text, with its
   own HTML, and adds none. The window shows that text. A new mail gets the new signature. This is
   the rule of 23.9 for a change of the mode.
-- Migration 825 adds `email_signature_settings.earlier_renders`, nullable JSONB. It is a list of at
+- Migration 829 adds `email_signature_settings.earlier_renders`, nullable JSONB. It is a list of at
   most three `{layout, fields}` entries, newest first. A CHECK holds the type, the count and the
   size.
 - `signature.save_settings` is still the one writer. It puts the old entry in the list when the text

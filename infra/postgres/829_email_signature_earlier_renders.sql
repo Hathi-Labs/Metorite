@@ -1,13 +1,12 @@
 -- ============================================================================
--- 825_email_signature_earlier_renders.sql - the last three signatures of a
+-- 829_email_signature_earlier_renders.sql - the last three signatures of a
 -- mailbox from before an edit (WS-17 SG-3d, Metorite task 2498)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §23.3.10 (SG-3d), SG-Q4
 --   · R1 · R5 · R6.
 --
--- R1: on 2026-12-24 main holds 822, the open PRs hold 820 and 823, and the
---   branch of another lane holds 824. Check the number again at merge
---   (scripts/premerge.sh).
+-- R1: on 2026-12-24 main ends at 822, and open branches hold 823 to 828.
+--   Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: the signature stands in the text of a draft. After an edit of the
 --   signature, no code knows the old text, so the send adds the new signature
