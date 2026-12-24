@@ -42,6 +42,7 @@ from gateway.core_events import CRM_SOURCE
 from gateway.routes.workflows import conversation, unattended
 from gateway.routes.workflows.catalog import CHANNEL_SOURCE
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, studio_write_on
+from gateway.routes.workflows.record_write import CAP_REASON, cap_reason
 from gateway.routes.workflows.service import (
     ConversationBusy,
     DuplicateDelivery,
@@ -335,7 +336,8 @@ async def _record_skip(org: str, row: Any, source: str, event_type: str, reason:
     run history says why a run is missing. Best effort, never raises."""
     from gateway.routes.workflows.service import record_skipped_run
 
-    window = 3600 if reason in (STORM_DAY_REASON, RECORD_DAY_REASON) else CRM_EVENT_WINDOW_SECONDS
+    window = (3600 if reason in (STORM_DAY_REASON, RECORD_DAY_REASON, CAP_REASON)
+              else CRM_EVENT_WINDOW_SECONDS)
     try:
         async with _tenant_session(org) as db:
             seen = (await db.execute(text(_SKIP_SEEN_SQL), {
@@ -465,7 +467,9 @@ async def dispatch_event(
         for row, serialized, facts in matches:
             if await _event_paused(org, str(row.workflow_id), facts):
                 continue
-            reason = await _crm_event_storm(org, str(row.workflow_id), source, event_type)
+            reason = (await _crm_event_storm(org, str(row.workflow_id), source, event_type)
+                      or await cap_reason(org, str(row.workflow_id), source, event_type,
+                                          serialized))
             if reason:
                 await _record_skip(org, row, source, event_type, reason)
                 continue
