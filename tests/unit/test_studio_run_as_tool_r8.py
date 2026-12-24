@@ -33,7 +33,7 @@ from acb_skills import studio_tools as st
 from fastapi import FastAPI, Request
 from gateway.routes.studio import router as studio_router
 
-from tests.unit._tenant_ladder import _DB_GATE
+from tests.unit.test_h3_rls_promotion_rehearsal import _DB_GATE
 from tests.unit.test_studio_run_as_r8 import (  # noqa: F401
     MIA,
     MIA_LOW,
