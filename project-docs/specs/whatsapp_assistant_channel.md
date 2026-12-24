@@ -20,6 +20,8 @@
 
 **FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 831. It is dark behind the same flag.
 
+**The FO-76 half of FO-71b part 6 is built (2026-12-24, task 5109)**: a request for a task waits on a card of the asker. It has no migration, and it is dark behind the same flag.
+
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged
