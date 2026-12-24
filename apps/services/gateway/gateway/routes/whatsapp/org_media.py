@@ -71,7 +71,7 @@ from typing import Any, Protocol
 
 from acb_common import get_logger
 from gateway.db import bind_tenant, release_tenant, tenant_session
-from gateway.routes.whatsapp import org_events
+from gateway.routes.whatsapp import org_events, reauth
 from sqlalchemy import text
 
 _log = get_logger("gateway.whatsapp.org_media")
@@ -145,6 +145,10 @@ STORE_OFF = "store_off"
 FAILED = "failed"
 END_STATES = frozenset({STORED, BAD_MEDIA_ID, BAD_MEDIA_HOST, TOO_LARGE, BAD_MIME,
                         HASH_MISMATCH, STORE_OFF, FAILED})
+
+#: The outcome of a row whose number waits for a new token (WS-20 WA-C4a). It
+#: is no end state, and no column holds it.
+HELD = "held"
 
 #: The fault codes of the driver that end a row at once. Each other code of
 #: ``MediaFetchError`` is a fault, and it adds a try.
@@ -260,6 +264,7 @@ _OPEN_SQL = """SELECT md.id, md.wa_media_id, md.sha256, md.size_bytes, md.create
   JOIN wa_accounts a ON a.id = m.account_id
  WHERE md.storage_path IS NULL AND md.fetch_state IS NULL
    AND a.owner_kind = 'org' AND m.direction = 'in'
+   AND NOT (CAST(:hold AS boolean) AND COALESCE(a.sync_status, '') = :held)
  ORDER BY md.created_at, md.id
  LIMIT :n"""
 
@@ -283,9 +288,12 @@ _TRY_SQL = f"""UPDATE wa_media SET fetch_tries = fetch_tries + 1, fetch_error = 
 
 
 async def open_rows(org: str, limit: int = PASS_LIMIT) -> list[Any]:
-    """The oldest open media rows of the org numbers of the bound org."""
+    """The oldest open media rows of the org numbers of the bound org. With
+    ``WHATSAPP_REAUTH_ORGS`` on, the rows of a marked number wait (WA-C4a)."""
     async with tenant_session(org) as db:
-        return list((await db.execute(text(_OPEN_SQL), {"n": int(limit)})).fetchall())
+        return list((await db.execute(text(_OPEN_SQL), {
+            "n": int(limit), "hold": reauth.reauth_enabled(org),
+            "held": reauth.REAUTH_NEEDED})).fetchall())
 
 
 async def end_row(org: str, media_id: str, state: str, code: str | None) -> bool:
@@ -336,6 +344,11 @@ class _Fault(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class _Held(Exception):
+    """Meta refuses the token of the number (WS-20 WA-C4a). The row stays
+    open, with no try more, and it waits for a new token."""
 
 
 def _ids(org: str, row: Any, **more: Any) -> dict[str, Any]:
@@ -389,7 +402,8 @@ async def _fetch_bytes(
 ) -> tuple[str, str | None, bytes | None, str]:
     """The checks and the two Meta calls of one row. Returns
     ``(state, code, data, mime)``. ``state`` is ``stored`` when *data*
-    must go to the store. Raises :class:`_Fault` for a fault."""
+    must go to the store. Raises :class:`_Fault` for a fault, and
+    :class:`_Held` when Meta refuses the token of the number."""
     from whatsapp_ingestion.providers.base import MediaFetchError
 
     ended = precheck(row, store, datetime.now(UTC))
@@ -401,12 +415,16 @@ async def _fetch_bytes(
         driver = await driver_for_(org, str(row.account_id))
     except asyncio.CancelledError:
         raise
+    except reauth.NumberNeedsReauth:
+        raise _Held() from None
     except Exception:
         raise _Fault("driver_unavailable") from None
 
     try:
         ref = await driver.resolve_media(row.wa_media_id)
     except MediaFetchError as exc:
+        if await reauth.note_refusal(exc, driver) != reauth.NOT_REFUSED:
+            raise _Held() from None
         state, code = _driver_end(exc)
         return state, code, None, ""
     # The URL is born when the resolve returns. Its age counts from here.
@@ -441,7 +459,8 @@ async def fetch_row(
     driver_for_: Callable[[str, str], Awaitable[Any]],
 ) -> str:
     """Fetch one media row of the bound org. Returns ``stored``, an end
-    state, ``fault`` (one try more) or ``gone`` (another pass ended it).
+    state, ``fault`` (one try more), ``gone`` (another pass ended it) or
+    :data:`HELD` (Meta refuses the token, and the row waits).
 
     It raises only a cancel. A cancel leaves the row as it was."""
     try:
@@ -470,6 +489,9 @@ async def fetch_row(
         return "gone"
     except asyncio.CancelledError:
         raise
+    except _Held:
+        _log.info("whatsapp.org_media.held", **_ids(org, row))
+        return HELD
     except _Fault as fault:
         return await _fault(org, row, fault.code)
     except Exception as exc:  # an error of the code: a try, never a crash
@@ -514,13 +536,20 @@ async def fetch_org(
     token = bind_tenant(org)
     try:
         rows = await open_rows(org)
+        waiting: set[str] = set()
         for row in rows:
             if not org_events.bots_enabled(org):
                 break  # the flag went off during the pass
             counts["rows"] += 1
+            if str(row.account_id) in waiting:
+                # Meta refused the token of this number in this pass.
+                counts[HELD] += 1
+                continue
             outcome = await fetch_row(org, row, store=store, clock=clock,
                                       driver_for_=driver_for_)
             counts[outcome] = counts.get(outcome, 0) + 1
+            if outcome == HELD:
+                waiting.add(str(row.account_id))
     finally:
         release_tenant(token)
     return counts
