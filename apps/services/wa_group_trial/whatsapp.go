@@ -21,7 +21,7 @@ import (
 // pairing (GetQRChannel and Connect) and the logout are its only acts that
 // change a state at WhatsApp. listen_test.go pins this list.
 //
-// Download gets one file: a voice note that the gateway asked for (voice.go).
+// Download gets one voice note or file that the gateway asked for (voice.go).
 // It asks WhatsApp for a file, and no other person sees that.
 //
 // The one exception is the protocol itself, which whatsmeow runs without a call
@@ -71,7 +71,7 @@ func mediaClient(next http.RoundTripper) *http.Client {
 	}}
 }
 
-// cappedMedia puts a limit on the bytes of a voice note. whatsmeow reads a file
+// cappedMedia puts a limit on the bytes of a voice note or a file. whatsmeow reads a file
 // whole before it checks its size. whatsmeow gets its own files through the
 // same client, so the limit binds only a request whose context holds one.
 type cappedMedia struct{ next http.RoundTripper }

@@ -6,6 +6,8 @@ control.go
 control_test.go
 devices.go
 devices_test.go
+files.go
+files_test.go
 gateway.go
 gateway_test.go
 listen_test.go

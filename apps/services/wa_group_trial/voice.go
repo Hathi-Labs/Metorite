@@ -11,12 +11,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// The service downloads one kind of file: a voice note that the gateway asked
-// for by its id (project-docs/specs/team_chats.md section 7.11). With no such
-// answer it downloads nothing. The audio lives in memory only. No log, no file
-// and no error text of a download leaves this process.
+// The service downloads a voice note or a file that the gateway asked for by
+// its id (project-docs/specs/team_chats.md sections 7.11 and 7.15). With no such
+// answer it downloads nothing. The bytes live in memory only. No log, no file
+// and no error text of a download leaves this process. files.go holds what is
+// different for a photo, a video, an audio file and a document.
 const (
-	maxVoiceBytes   = 16 << 20 // of one note
+	maxVoiceBytes   = 16 << 20 // of one note or one file
 	maxVoiceSeconds = 600
 	// WhatsApp adds a MAC and the padding of the cipher to a file.
 	cipherExtra = 1024
@@ -24,8 +25,8 @@ const (
 	// 430 MiB for two notes of 16 MB, and the unit stops at 512 MiB with every
 	// device of every org.
 	largeVoiceBytes = 4 << 20
-	// voiceSlots is the notes that this process works on at one time, over all
-	// its devices. The gateway takes two (section 7.11 item 3).
+	// voiceSlots is the notes and the files that this process works on at one
+	// time, over all its devices. The gateway takes two (section 7.11 item 3).
 	voiceSlots = 2
 	// maxNotes is the notes of one device that may wait or run. One more gets
 	// no fetch, and its message stays a label.
@@ -35,13 +36,16 @@ const (
 
 // errTooLong says that a download has more bytes than a note may have. It is a
 // context.Canceled too, because whatsmeow then asks no other host for the file.
-var errTooLong = fmt.Errorf("the voice note is too long: %w", context.Canceled)
+var errTooLong = fmt.Errorf("the file is too long: %w", context.Canceled)
 
 // voiceNote is what a download needs. It travels beside the message, in an
 // unexported field of the batch, so no JSON and no log can hold the key.
+// A file travels the same way, with voice false.
 type voiceNote struct {
-	id    string
-	audio *waE2E.AudioMessage
+	id      string
+	voice   bool
+	seconds uint32 // the claim of the sender, for a note only
+	file    mediaFile
 }
 
 // voiceBody is the plain body of a voice request
@@ -61,22 +65,26 @@ func noteOf(id string, m *waE2E.Message) *voiceNote {
 	if a == nil {
 		return nil
 	}
-	return &voiceNote{id: id, audio: &waE2E.AudioMessage{
+	return &voiceNote{id: id, voice: true, seconds: a.GetSeconds(), file: audioOf(a)}
+}
+
+func audioOf(a *waE2E.AudioMessage) *waE2E.AudioMessage {
+	return &waE2E.AudioMessage{
 		DirectPath: proto.String(a.GetDirectPath()), MediaKey: a.GetMediaKey(),
 		FileSHA256: a.GetFileSHA256(), FileEncSHA256: a.GetFileEncSHA256(),
-		Seconds: proto.Uint32(a.GetSeconds()), FileLength: proto.Uint64(a.GetFileLength()),
-	}}
+		FileLength: proto.Uint64(a.GetFileLength()),
+	}
 }
 
 // tooLong reads the claims of the sender. The real bytes are counted too.
 func (n *voiceNote) tooLong() bool {
-	return n.audio.GetSeconds() > maxVoiceSeconds || n.audio.GetFileLength() > maxVoiceBytes
+	return n.seconds > maxVoiceSeconds || n.file.GetFileLength() > maxVoiceBytes
 }
 
 // limit is the most bytes that a download may give: the claim of the sender,
 // or 16 MB when there is no claim. So a wrong claim cannot use more memory.
 func (n *voiceNote) limit() int64 {
-	if claim := int64(n.audio.GetFileLength()); claim > 0 && claim <= maxVoiceBytes {
+	if claim := int64(n.file.GetFileLength()); claim > 0 && claim <= maxVoiceBytes {
 		return claim
 	}
 	return maxVoiceBytes
@@ -86,9 +94,9 @@ func (n *voiceNote) limit() int64 {
 // takes a file with no hash of the cipher text for a plain file, and then
 // checks no key. A real voice note always has all three.
 func (n *voiceNote) sealed() bool {
-	return n.audio.GetDirectPath() != "" && len(n.audio.GetMediaKey()) == 32 &&
-		len(n.audio.GetFileSHA256()) == 32 && len(n.audio.GetFileEncSHA256()) == 32 &&
-		!slices.Equal(n.audio.GetFileSHA256(), n.audio.GetFileEncSHA256())
+	return n.file.GetDirectPath() != "" && len(n.file.GetMediaKey()) == 32 &&
+		len(n.file.GetFileSHA256()) == 32 && len(n.file.GetFileEncSHA256()) == 32 &&
+		!slices.Equal(n.file.GetFileSHA256(), n.file.GetFileEncSHA256())
 }
 
 // onAnswer acts on the answer to one batch. It starts the fetch of the note
@@ -101,7 +109,7 @@ func (r *relay) onAnswer(b batch, a stored) {
 			r.dropNote(b.GroupID, m.TargetID)
 		}
 	}
-	if b.note != nil && slices.Contains(a.Voice, b.note.id) {
+	if b.note != nil && slices.Contains(b.note.asked(a), b.note.id) {
 		r.startNote(b.GroupID, b.note)
 	}
 }
@@ -116,8 +124,13 @@ func (r *relay) startNote(group string, n *voiceNote) {
 	if r.notes[key] != nil {
 		return // WhatsApp sent the message again while the note runs
 	}
-	if len(r.notes) >= maxNotes {
-		r.state.voiceLost("queue_full")
+	// Each kind has its own places, so an album never pushes a note out.
+	most, wait := maxNotes, len(r.notes)-r.files
+	if !n.voice {
+		most, wait = maxFiles, r.files
+	}
+	if wait >= most {
+		r.state.fetched(n.voice, "queue_full")
 		return
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
@@ -125,21 +138,23 @@ func (r *relay) startNote(group string, n *voiceNote) {
 		r.notes, r.turn = map[string]context.CancelFunc{}, make(chan struct{}, 1)
 	}
 	r.notes[key] = cancel
+	if !n.voice {
+		r.files++
+	}
 	go safely(r.log, func() {
 		defer func() {
 			cancel()
 			r.notesMu.Lock()
 			delete(r.notes, key)
+			if !n.voice {
+				r.files--
+			}
 			r.notesMu.Unlock()
 		}()
 		code := r.passNote(ctx, group, n)
-		switch {
-		case r.ctx.Err() != nil:
-			// The device ended. A new pairing may own the state file now.
-		case code != "":
-			r.state.voiceLost(code)
-		default:
-			r.state.voiceSent()
+		if r.ctx.Err() == nil {
+			// Else the device ended, and a new pairing may own the state file.
+			r.state.fetched(n.voice, code)
 		}
 	})
 }
@@ -193,21 +208,21 @@ func (r *relay) passNote(ctx context.Context, group string, n *voiceNote) string
 	if r.isStopped(group) {
 		return "group_stopped"
 	}
-	body := voiceBody{Device: r.deviceJID(), GroupID: group, ID: n.id, TooLong: n.tooLong()}
-	if !body.TooLong {
+	var data []byte
+	tooLong := n.tooLong()
+	if !tooLong {
 		if !n.sealed() {
 			return "no_key"
 		}
-		data, err := r.fetch(ctx, n)
+		var err error
+		data, err = r.fetch(ctx, n)
 		switch {
 		case ctx.Err() != nil:
 			return "cancelled"
 		case errors.Is(err, errTooLong) || len(data) > maxVoiceBytes:
-			body.TooLong = true
+			tooLong, data = true, nil
 		case err != nil || len(data) == 0:
 			return "download"
-		default:
-			body.Audio = data
 		}
 		if r.isStopped(group) {
 			return "group_stopped"
@@ -220,7 +235,8 @@ func (r *relay) passNote(ctx context.Context, group string, n *voiceNote) string
 	// it. The gateway keeps its place until the work ends, so the next note, also
 	// one of another org, would find no place. The gateway itself keeps the words
 	// of a deleted note and of an ended link out.
-	answer, code := r.gateway.sendVoice(context.WithoutCancel(r.ctx), r.org, body)
+	path, body := n.body(r.deviceJID(), group, data, tooLong)
+	answer, code := r.gateway.sendMedia(context.WithoutCancel(r.ctx), r.org, path, body)
 	if answer == notWanted {
 		return "not_wanted"
 	}
@@ -230,5 +246,5 @@ func (r *relay) passNote(ctx context.Context, group string, n *voiceNote) string
 func (r *relay) fetch(ctx context.Context, n *voiceNote) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchDeadline)
 	defer cancel()
-	return r.device.Download(context.WithValue(ctx, cappedKey{}, n.limit()+cipherExtra), n.audio)
+	return r.device.Download(context.WithValue(ctx, cappedKey{}, n.limit()+cipherExtra), n.file)
 }
