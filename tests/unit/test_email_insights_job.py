@@ -1322,21 +1322,59 @@ def _written(rng: random.Random, kind: str, ref: str | None) -> str | None:
     two mails with two forms of one invoice are two payments."""
     if ref is None or kind in _MOVED:
         return ref
-    return rng.choice([ref, ref.replace("-", " "), ref.replace("-", "/0"), f"No. {ref}"])
+    return rng.choice([ref, ref.replace("-", " "), ref.replace("-", "/"), f"No. {ref}"])
+
+
+def _colleague(rng: random.Random, forms: bool) -> str:
+    return rng.choice(["asha@own.test", "ravi@own.test"]) if forms else "billing@acme.test"
 
 
 def _one_form(rng: random.Random, plan: list[Any], forms: bool) -> list[Any]:
-    """The plan of one mail. Its payments and credits write each number in one way."""
+    """The plan of one mail of one vendor. Its payments and credits write each number in
+    one way. One of the two vendors writes PO-011, and the other one PO-11. The same
+    colleagues forward the mail of both, so the sender has one domain."""
     to = rng.choice("- ") if forms else "-"
-    return [(source, [(k, ref.replace("-", to) if ref and k in _MOVED else ref, *more)
+    zero = rng.choice(["-0", "-"]) if forms else "-"
+    return [(source, [(k, ref.replace("-", to if k in _MOVED else zero) if ref else ref, *more)
                       for k, ref, *more in facts]) for source, facts in plan]
 
 
 def _read_as(kind: str, ref: str | None) -> str | None:
-    """The number of the model that a stored number is: "No. PO/011" is PO-11."""
+    """The number of the model that a stored number is: "No. PO/011" is PO-011."""
     if ref is None or kind in _MOVED:
         return ref
-    return "PO-" + re.sub(r"\D", "", ref).lstrip("0")
+    return "PO-" + re.sub(r"\D", "", ref)
+
+
+def _assert_none_lost(rows: list[Any], plans: dict[str, Any], threads: dict[str, Any]) -> None:
+    """Shared threads and two vendors. Each number of each mail has a row with the same
+    zeros. Only in its own mail or in its real thread can the zeros differ. A scan can
+    have a row in doubt instead. No order leaves with no trace."""
+    clear, unsure = set(), set()
+    for r in rows:
+        fact = (r["fact_type"], _read_as(r["fact_type"], r["ref"]), int(r["amount"]), r["currency"])
+        (clear if r["confidence"] >= 0.2 else unsure).add((str(r["message_id"]), fact))
+
+    def holds(mid: str, fact: Any) -> bool:
+        kind, ref, *money = fact
+        for at, (its_kind, its_ref, *its) in clear:
+            if (its_kind, its) != (kind, money) or None in (ref, its_ref):
+                continue
+            near = at == mid or (threads[mid] or "none") == threads[at]
+            if its_ref == ref or (near and its_ref.replace("-0", "-") == ref.replace("-0", "-")):
+                return True
+        return False
+
+    given = {f[::2] + f[3:] for plan in plans.values() for _source, facts in plan for f in facts}
+    assert {f[::2] + f[3:] for _m, f in clear | unsure} <= given
+    for mid, plan in plans.items():
+        for source, fact in ((source, f) for source, facts in plan for f in facts):
+            doubt = source == "scan" and any(f == fact for _m, f in unsure)
+            if fact[1]:
+                assert doubt or holds(mid, fact), (mid, source, fact)
+            else:
+                assert doubt or any(f[::2] + f[3:] == fact[::2] + fact[3:] for _m, f in clear)
+    assert len({f for _m, f in clear if f[1]}) == sum(1 for _m, f in clear if f[1])
 
 
 def _first_givers(mails: list[Any]) -> dict[Any, tuple[str, int]]:
@@ -2526,7 +2564,7 @@ class TestTheStoredText:
         await self._run(w)
         (row,) = _facts(w.p.admin_engine, w.box.aid)
         self._mail(w, body="Invoice for INR 5,000", name="po.pdf", ocr=ocr,
-                   text="Invoice INV 00204 Total INR 5,000")
+                   text=f"Invoice {row['ref'].translate(str.maketrans('- ', ' -'))} Total INR 5,000")
         await self._run(w)
         assert [dict(f) for f in _facts(w.p.admin_engine, w.box.aid)] == [dict(row)]
         out = (await self._answer(w, monkeypatch)).splitlines()
@@ -2600,8 +2638,9 @@ class TestTheStoredText:
         ``near``: each two amounts and each two numbers differ in one place, so many
         scans are in doubt. ``far``: only one number with two amounts is.
 
-        ``forms`` (MIQ-9o): each source writes a number in its own way. The model does
-        not change for an order. A payment and a credit count for each form.
+        ``forms`` (MIQ-9o): each source writes a number in its own way. Two vendors behind
+        one sender domain give one number with and without a zero. In two threads they
+        are two orders. A payment and a credit count for each form.
 
         ``mixed``: shared threads, days that are near, and marks of the member.
         No number is lost, no amount is lost, and no mark is lost."""
@@ -2651,19 +2690,21 @@ class TestTheStoredText:
                 plans[-1] = _with_a_near_scan(rng, plans[-1], fact(orders), fact(orders))
             plans[-1] = _one_form(rng, plans[-1], forms)
 
-        day0, mails = datetime(2024, 1, 1, tzinfo=UTC), []
+        day0, mails, threads = datetime(2024, 1, 1, tzinfo=UTC), [], {}
         for n, plan in enumerate(plans):
             day = 40 * n if apart else rng.randint(0, 60)
             thread = f"t-{n}" if apart else rng.choice(["t-a", "t-b", "", None])
             body = token(plan[-1][1])
-            mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body)
+            sender = _colleague(rng, forms)
+            mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body, sender=sender)
+            threads[mid] = thread
             at = day0 + timedelta(days=day)
             with w.p.admin_engine.begin() as c:
                 c.execute(text("UPDATE email_messages SET received_at = :at, thread_id = :t "
                                "WHERE id = CAST(:m AS uuid)"), {"at": at, "t": thread, "m": mid})
             files = [job._FileText(self._add_file(w, mid), "po.pdf", token(facts), cut=False,
                                    ocr=kind == "scan") for kind, facts in plan[:-1]]
-            mails.append((mid, plan, job._Mail(mid, "s", "billing@acme.test", at, body, True), files))
+            mails.append((mid, plan, job._Mail(mid, "s", sender, at, body, True), files))
 
         rng.shuffle(mails)
         # A scan in doubt leaves the model of the clear facts.
@@ -2700,6 +2741,11 @@ class TestTheStoredText:
                                   {"s": state, "i": hit})
             rng.shuffle(mails)  # The second read has another order.
             rows = _facts(w.p.admin_engine, w.box.aid)
+            states = {f["id"]: f["state"] for f in rows}
+            assert {i: states.get(i) for i in marks} == marks
+            _assert_none_lost(rows, full, threads)
+            if forms and not apart:  # The zeros of a thread are not in the model below.
+                continue
             unsure = [f for f in rows if f["confidence"] < 0.2]
             _assert_the_doubts(unsure, doubts, apart=apart, forms=forms)
             rows = [f for f in rows if f["confidence"] >= 0.2]
@@ -2709,12 +2755,7 @@ class TestTheStoredText:
             alone = [(str(f["message_id"]), g[0], g[2], g[3])
                      for f, g in zip(rows, got, strict=True) if not g[1]]
             assert len(alone) == len(set(alone))
-            if apart:
-                assert set(alone) == plain
-            wanted = {(t, a, c) for _m, plan, *_ in mails for _, fs in plan for t, _r, a, c in fs}
-            assert {(t, a, c) for t, _r, a, c in got} == wanted
-            states = {f["id"]: f["state"] for f in (*rows, *unsure)}
-            assert {i: states.get(i) for i in marks} == marks
+            assert not apart or set(alone) == plain
 
 
 @_DB_GATE

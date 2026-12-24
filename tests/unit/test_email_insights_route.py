@@ -1249,7 +1249,7 @@ class TestThePeriod:
         with m.admin.begin() as c:
             c.execute(text("UPDATE email_insights SET ref = 'INV-77' WHERE account_id = "
                            "CAST(:a AS uuid)"), {"a": _aid(m.box)})
-        for box, ref in ((other, "INV-77"), (m.box, "INV 77"), (other, "Invoice 077"),
+        for box, ref in ((other, "INV-77"), (m.box, "INV 77"), (other, "Invoice 77"),
                          (m.box, "INV-77")):
             await write(box, ref)
             every = await m.read()

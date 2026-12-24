@@ -781,7 +781,7 @@ These cases stay apart:
 
 1. Write each digit as 0 to 9, and each letter in lower case.
 2. Split the number into runs of digits and runs of letters. Each other character goes, and it stays a border. A letter beside a digit is a border too.
-3. Remove the zeros at the start of each run of digits.
+3. Remove the zeros at the start of each run of digits. ⚠️ Only in one mail or in one real thread. In two mails of two threads the zeros stay. An empty thread id is no thread.
 4. Remove a label at the start, only while a digit is behind it. Each type loses "no", "nr", "num", "number" and "ref". A PO also loses "po", "p.o.", "purchase order" and "order". An invoice, a request and a payment also lose "inv", "invoice", "tax invoice" and "bill". A credit note also loses "cn", "credit note" and "credit memo".
 5. Join the runs with one space.
 
@@ -791,18 +791,21 @@ This table is for a PO:
 
 | Number | Form | Against PO-77 |
 |---|---|---|
-| PO77, PO 77, PO/77, P.O. 77, PO No. 77, #77, 77, № 77, 0077 | `77` | One order |
+| PO77, PO 77, PO/77, P.O. 77, PO No. 77, #77, 77, № 77 | `77` | One order |
+| 0077, PO-0077 | `77` in one mail or one thread, and `0077` in two threads | One order in one mail or one thread. Two in two threads |
 | ٧٧, ７７ | `77` | One order |
 | INV-77, SO-77, WO-77 | `inv 77`, `so 77`, `wo 77` | Two. The label is not the one of the type |
 | PO-77A, PO-77/1, PO-77 Rev 1 | `77 a`, `77 1`, `77 rev 1` | Two. A part can be a real order |
 | PO-77 dt 12.12.2026 | `77 dt 12 12 2026` | Two. The date can be the only proof of a second order |
 | SRT/PO/77, РО-77 (Cyrillic) | `srt po 77`, `ро 77` | Two |
-| PO/2026/7, PO/2026-7, PO/2026/07 | `2026 7` | One order between the three |
+| PO/2026/7, PO/2026-7 | `2026 7` | One order between the two. PO/2026/07 joins them in one mail or one thread only |
 | PO/20267, PO-77² | `20267`, `77 2` | Two. A border never goes |
 
 - ⚠️ **A form alone never joins two orders.** The type, the amount, the currency and the mailbox must be equal too. The sender must be of the same company, or the same address at a free-mail host.
+- ⚠️ **Two vendors behind one sender.** A colleague forwards INV-001 of vendor A, and later INV-1 of vendor B, with one amount. The sender has one domain. In two threads the zeros are the only proof of the second order, so the two stay two.
+- **Two forms in one source** are one fact. The one with more of the direction, the counterpart and the due date stays, and else the first. The other one gets no write, because a write of the same source replaces each field of the row.
 - ⚠️ **Money that moved.** Another form of the number joins a `payment_confirmation` or a `credit_note` only inside ONE mail. Two mails with "INV-9" and "INV 9" can be two equal parts of one invoice. The same spelling in two mails counts once, as before.
-- **The key does not change.** The write looks for a stored row of the same order, under the lock of the mailbox. A match keeps its row, its key, its quote and its mark. With no match, the new row gets the key of before. So a row of before takes a new form, and All inboxes never counts more than before.
+- **The key does not change.** The write looks for a stored row of the same order, under the lock of the mailbox. A match keeps its row, its key, its quote and its mark. With no match, the new row gets the key of before. So a row of before takes a new form. A numbered row alone never adds to the fold of All inboxes. A chase with no number can ("Wrong counts that stay").
 - **Which row.** First a row of the same company. In these, first the row of this source, so a new read keeps it. A row that the member dismissed goes last. Then the oldest. A row of ANOTHER person at a free-mail host is used only when the spelling is equal, as before.
 - The other rules of this section use the row that the write found. So "PO-77" in a second mail also takes the equal text of that mail.
 - **The cost** is one read for each fact with a number and an amount. SQL first compares the digits 1 to 9 of the two numbers. So one amount that comes 10,000 times does not make the read slow.
@@ -886,6 +889,8 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 10. Two writers with two forms at one time make 1 row.
 11. "PO 77" for 5,000 in the text and "PO-77" for 6,000 in a scan is in doubt. With 5,000 it is not. A scan with another form of a clear order of another mail is a repeat.
 12. A body of 5,000 with no number, a scan of PO-77 for 5,000 and a scan of "PO 77" for 6,000 give 5,000, and the answer names the 6,000. Two payments are not in doubt. With no text, no scan is.
+13. "0077" and "77", INV-001 and "1", and A00B1 and A0B1 are two orders in two threads, also when the thread ids are empty. In one mail and in one thread they are 1 row.
+14. One body with "INV-77" and a due date, and "77" with none, keeps the due date and the direction.
 
 **Wrong counts that stay.**
 
@@ -919,12 +924,16 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high (MIQ-9o): each "Two" of the table of forms that is really one order, such as a short year, a date, a revision or a prefix of the buyer.
 - Too high (MIQ-9o): a double that the job stored before. No read repairs it. Two pooled mailboxes that each hold another form count two as well.
 - Too high (MIQ-9o): a receipt that comes again in a new mail with another form of its number.
-- ⚠️ Too low (MIQ-9o): one company has two series, such as "PO-77" and "0077" of two offices, or INV-7 and BILL-7. With one amount, the two orders count once.
-- Too low (MIQ-9o): two random codes that differ only in their zeros, such as A00B1 and A0B1, or only in a symbol, such as "PO-77*" and "PO-77". The company and the amount are equal.
-- Too low (MIQ-9o): a company that starts its numbers again each year. "INV-1" of one year and "INV 001" of the next, with one amount, count once.
+- ⚠️ Too low (MIQ-9o): one company has two series, such as INV-7 and BILL-7, or PO-77 and Order 77. With one amount, the two orders count once.
+- Too low (MIQ-9o): two orders in one mail or one thread that differ only in their zeros, such as A00B1 and A0B1.
+- Too low (MIQ-9o): two orders that differ only in a symbol, such as "PO-77*" and "PO-77", with one company and one amount.
+- Too low (MIQ-9o): a company that starts its numbers again each year. "INV-1" of one year and "INV 1" of the next, with one amount, count once.
+- ⚠️ Too low (MIQ-9o): colleagues who forward the invoices of many vendors. "INV-1" of one vendor and "1" of another, with equal zeros and one amount, count once.
+- Too high (MIQ-9o): one order in two threads that writes the zeros in two ways. A PDF with "PO-0077" and a body with "PO-77" that somebody sends again in a new thread gives a second row for the body.
+- Too high (MIQ-9o): a chase with the amount alone, in a thread whose mail gave another form of the number. That mail joined the row of another thread and left no trace, so nothing in this thread takes the chase. Two colleagues who chase there make two more rows. Two pooled mailboxes can count one more too, when only one of them holds the first mail. An equal spelling had this limit before.
 - Too low (MIQ-9o): a mail repeats PO-77 in another form and also places a new order with no number and the same amount. The new order gets no row, as with an equal spelling (MIQ-9j).
 - Not named (MIQ-9o): a scan whose number has another form of a clear order of another mail is a repeat. When it is a wrong read of a new order, the answer does not name it.
-- ⚠️ Too low (MIQ-9o): the standing PO, the shared number, the equal requests for parts and the invoicing service above now join across forms too. "INV-001" of one vendor and "1" of another, from one address and with one amount, count once.
+- ⚠️ Too low (MIQ-9o): the standing PO, the shared number, the equal requests for parts and the invoicing service above now join across forms too. "INV-1" of one vendor and "1" of another, from one address and with one amount, count once.
 - ⚠️ Too low (MIQ-9o): two people at one host that `CONSUMER_DOMAINS` does not hold, such as a small mail provider. Their numbers "PO 1" and "1" with one amount count once. An equal spelling had this limit before.
 - Too low (MIQ-9o): the member dismissed "PO 77", and "PO-77" comes later with the same amount. It joins the dismissed row, as an equal spelling did before.
 - Too low (MIQ-9o): the job reads the mail with both spellings of INV-9 first, and a second equal payment of INV-9 later. The first mail now has one row, and the second mail joins it when the spelling is equal. Equal payments with one spelling had this limit before.

@@ -352,11 +352,21 @@ class TestTheForm:
             form = store.number_form(kind, ref)
             assert len(form) <= 128, ascii(ref)
             assert store.number_form(kind, form) == form, ascii(ref)
+            kept = store.number_form(kind, ref, zeros=True)
+            assert len(kept) <= 128 and store.number_form(kind, kept, zeros=True) == kept
             # The filter of the SQL keeps each ASCII number with an equal form.
             clean = store.clean_text(ref, 64)
             if clean and clean.isascii():
                 digits = clean.translate(dict.fromkeys(map(ord, store._NO_DIGIT)))
                 assert digits == re.sub("[^1-9]", "", store.number_form(kind, clean)), ascii(ref)
+
+    @pytest.mark.parametrize(("ref", "want"), [
+        ("PO-77", "77"), ("PO 77", "77"), ("0077", "0077"), ("PO-0077", "0077"), ("PO-077", "077"),
+        ("PO/2026/07", "2026 07"), ("A00B1", "a 00 b 1"), ("A0B1", "a 0 b 1"),
+        ("\u0660\u0667", "07"), ("PO-000", "000"), ("T.B.D", "t.b.d")])
+    def test_the_form_with_its_zeros(self, ref, want):
+        """For two mails of two threads."""
+        assert store.number_form(_PO, ref, zeros=True) == want
 
     def test_one_character_can_be_long(self):
         assert unicodedata.normalize("NFKC", "ﷺ" * 64) and len(
@@ -1841,6 +1851,81 @@ class TestSentAgainOrOrderedAgain:
                 await b.write(mid, *facts, att=att)
             assert len(b.rows()) == 1
 
+    @pytest.mark.parametrize("rich_first", [True, False], ids=["rich-first", "poor-first"])
+    @pytest.mark.parametrize("refs", [("INV-77", "77"), ("77", "INV-0077")])
+    async def test_two_forms_in_one_source_keep_the_due_date(self, b, refs, rich_first):
+        """One body gives "INV-77" with its due date and its direction, and "77" with
+        none. The upsert of one source replaces each field, so the poor fact gets no
+        write. The payable then stays in each due window."""
+        mid, due = b.mail(0), date(2027, 1, 5)
+        rich = self.order(refs[0], fact_type="invoice", due_on=due, quote="INV-77 due 5 Jan")
+        poor = self.order(refs[1], fact_type="invoice", due_on=None, direction=None,
+                          counterpart=None, confidence=0.6)
+        for version in ("fin-1", "fin-1", "fin-2"):
+            res = await b.write(mid, *((rich, poor) if rich_first else (poor, rich)),
+                                self.order("INV-9", fact_type="invoice", amount=None),
+                                version=version)
+            assert (res.written, res.kept) == (2, 1)
+            (row,) = [r for r in b.rows() if r["ref"] != "INV-9"]
+            assert (row["ref"], row["due_on"], row["direction"], row["quote"]) \
+                == (refs[0], due, "payable", "INV-77 due 5 Jan")
+            assert row["confidence"] == pytest.approx(0.9)
+
+    async def test_equal_forms_in_one_source_keep_the_first(self, b):
+        def bill(ref: str, **over: Any) -> Fact:
+            return self.order(ref, fact_type="invoice", **over)
+        await b.write(b.mail(0), bill("INV-77", title="one"), bill("77", title="two"),
+                      bill("INV-77", amount=Decimal(6)))
+        assert [(r["ref"], r["title"]) for r in b.rows()] == [("INV-77", "one"), ("INV-77", "Order")]
+
+    @pytest.mark.parametrize(("one", "two", "far"), [
+        ("PO 77", "PO-77", 1), ("PO-77", "77", 1),
+        ("0077", "77", 2), ("PO-001", "1", 2), ("A00B1", "A0B1", 2), ("PO/2026/07", "PO/2026/7", 2),
+    ])
+    @pytest.mark.parametrize("where", ["one-mail", "one-thread", "two-threads", "empty", "none"])
+    async def test_the_zeros_count_in_two_threads(self, b, one, two, far, where):
+        """Review of c84f6301c3, P1. A colleague forwards PO-001 of vendor A, and another
+        one forwards 1 of vendor B, for one amount. The sender has one domain."""
+        threads = {"one-mail": ("t", "t"), "one-thread": ("t", "t"), "two-threads": ("t", "u"),
+                   "empty": ("", ""), "none": (None, None)}[where]
+        first = b.mail(0, thread=threads[0], sender="asha@own.test")
+        second = first if where == "one-mail" else b.mail(
+            30, thread=threads[1], sender="ravi@own.test")
+        want, file = 1 if where in ("one-mail", "one-thread") else far, b.pdf(second)
+        for _read in (1, 2):
+            await b.write(first, self.order(one))
+            await b.write(second, self.order(two), att=file)
+            if want == 2:  # The text of the second mail is the text of its number.
+                await b.write(second, self.order())
+            assert len([r for r in b.rows() if r["ref"]]) == want
+        assert all(r["ref"] for r in b.rows())
+
+    async def test_a_thread_of_another_mailbox_is_not_near(self, b):
+        """The row is of this mailbox, but its mail moved. Then no thread proves it."""
+        other = _mailbox(b.p, b.p.org_b, b.tag)
+        first = b.mail(0, thread="t")
+        await b.write(first, self.order("0077"))
+        with b.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET account_id = CAST(:a AS uuid) "
+                           "WHERE id = CAST(:m AS uuid)"), {"a": other.aid, "m": first})
+        await b.write(b.mail(1, thread="t"), self.order("77"))
+        assert [r["ref"] for r in b.rows()] == ["0077", "77"]
+
+    @pytest.mark.parametrize(("thread", "doubt"), [("t", False), ("u", True)])
+    async def test_the_zeros_of_another_thread_prove_no_scan(self, b, thread, doubt):
+        await b.write(b.mail(0, thread="t"), self.order("0077", amount=Decimal(6000)))
+        await b.write(b.mail(1, thread=thread), self.doubt("77"))
+        assert [r["confidence"] < 0.2 for r in b.rows()] == [False, *([True] if doubt else [])]
+
+    async def test_two_colleagues_chase_a_number_that_joined_another_thread(self, b):
+        """A limit of §6.2, too high. The mail of the thread left no trace of its number,
+        so the thread has no row that takes the chases."""
+        await b.write(b.mail(0, thread="t-1"), self.order("PO 77"))
+        await b.write(b.mail(1, thread="t-2"), self.order("PO-77"))
+        for who in ("asha@acme.test", "ravi@acme.test"):
+            await b.write(b.mail(2, thread="t-2", sender=who), self.order())
+        assert [r["ref"] for r in b.rows()] == ["PO 77", None, None]
+
     @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "body-first"])
     async def test_another_form_in_a_later_mail_joins_and_holds(self, again, number_first):
         """The first mail gives PO-77. The later one has "PO 77" in a PDF, and its text
@@ -1907,7 +1992,7 @@ class TestSentAgainOrOrderedAgain:
         b.mark(first, state)
         (row,) = b.rows()
         assert row["dedupe_key"] == "purchase_order|po 0077|5000.00|inr|acme.test"
-        for n, ref in enumerate(("PO-77", "77", "p.o. 77"), 1):
+        for n, ref in enumerate(("PO-0077", "0077", "p.o. 0077"), 1):
             await b.write(b.mail(n), self.order(ref))
         assert [dict(r) for r in b.rows()] == [dict(row)]
         await b.write(b.mail(9), self.order("PO-0088"))
