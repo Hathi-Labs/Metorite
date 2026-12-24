@@ -892,8 +892,8 @@ With the flag off it opens no session.
 behind the member, so the labels at the mail server decide, message by message.
 
 - It takes off the labels of `labels_before` that a message wears, and no other one.
-- It adds the label of the act only where it takes an old STATUS label off, on a
-  message that the act labelled (the table below). It adds no cleanup label, ever.
+- It adds the label of the act only where it takes an old STATUS label off. That
+  is a message that the act labelled (the table below). It adds no cleanup label, ever.
 - A move back can restore "Follow-up" too. It goes only to the message that shows it in
   the app. An old status label must come off there.
 - A newer Sent copy often shows "Follow-up", and it wears no old label. Then

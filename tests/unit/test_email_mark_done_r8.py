@@ -6285,16 +6285,31 @@ async def test_a_read_from_before_the_push_repairs_the_whole_thread(
     assert w.state()[1] == ({"Needs Reply"} if shown else set())
 
 
-async def test_a_newer_act_wins_also_when_a_message_refused(db, monkeypatch):
+@pytest.mark.parametrize("late_fault", [False, True])
+async def test_a_newer_act_wins_also_when_a_message_refused(
+    db, monkeypatch, late_fault,
+):
     """(6501, 2b.3) One message refuses the sweep. The other one gets the label
     of the older act after the member clicked again. The server must show the
-    newer act there, although the older one is not whole."""
+    newer act there, although the older one is not whole. *late_fault*: the
+    server writes the label of the sweep, and the answer is a fault."""
     w = _fix_world(db, monkeypatch, flag="off", older=1)
     entered, release = asyncio.Event(), asyncio.Event()
     async with _as_member(db, db.org_b):
         await _refused_fix(db, w)
         w.server.refuse_pmids = {_pmid(db, w.others[0])}
         w.server.pause = (lambda p, *_a: p == w.pmid, entered, release)
+        write = w.server.set_labels
+
+        async def then_a_fault(*a, **kw) -> None:
+            w.server.set_labels = write
+            await write(*a, **kw)
+            raise _Answer(500)
+
+        if late_fault:
+            w.server.refuse_pmids = set()
+            w.server.remote[_pmid(db, w.others[0])] = set()
+            w.server.set_labels = then_a_fault
         sweep = asyncio.create_task(_sweep(w))
         try:
             await asyncio.wait_for(entered.wait(), 30)
