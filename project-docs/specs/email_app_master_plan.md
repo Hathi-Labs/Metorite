@@ -18194,7 +18194,8 @@ eval set before the build.
    - The view marks 0.3 as "Check this". The model gives no confidence.
 8. **A failure.** `LLMBudgetExhausted` ends the batch, and each row waits for the next cycle. Any
    other error adds 1 to `insights_tries`. After 3 tries, the job marks the message read with no
-   facts, and the log says so. At 100 % of `EMAIL_LLM_DAILY_CALLS`, the job makes no call.
+   facts, and the log says so. *Amended by MIQ-9l (task 6717):* when one write fails on the last
+   try, the facts of the other sources stay (`mail_intelligence.md` §5.1). At 100 % of `EMAIL_LLM_DAILY_CALLS`, the job makes no call.
 9. **The write.** One session does these steps:
    - It checks that the message is in the mailbox, that the file is in the message, and that the
      opt-in still holds.
@@ -18202,6 +18203,8 @@ eval set before the build.
    - It upserts on `(account_id, dedupe_key)`. On a conflict it keeps `message_id`, `quote`,
      `counterpart_email` and `state` of the first row.
    - It sets `insights_at`.
+   - *Amended by MIQ-9l (task 6717):* one session holds the writes of ALL the sources of a message,
+     and each source has a savepoint (`mail_intelligence.md` §5.1).
 10. **The log line.** `email.insights.batch` holds counts only. The counts are messages read,
     skips for each filter, screen answers by result, calls, facts written and drops for each check.
     It holds no mail text and no amount.
