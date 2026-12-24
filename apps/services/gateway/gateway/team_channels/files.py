@@ -1,6 +1,6 @@
 """The photos and the files of a linked WhatsApp group (FILES-1a, task 6748).
 
-Spec: ``project-docs/specs/team_chats.md`` §7.15. Migration 825.
+Spec: ``project-docs/specs/team_chats.md`` §7.15. Migrations 825 and 830.
 
 This module is the ONE writer and the ONE reader of ``team_channel_files``.
 A trigger writes ``team_channel_file_drops``, and only :func:`forget_drops`
@@ -16,12 +16,16 @@ Rules that must stay true:
 * **A delete is a statement of its own, after the change that causes it.** A
   statement sees the rows from before its start. So a delete inside the
   UPDATE of the message would miss a file that came in while it waited.
+* **A read takes a** :class:`~gateway.team_channels.chat_read.ReadableChannel`,
+  so only a named reader gets a name, a fact or the bytes (§7.15.6). A list and
+  the facts of a page never read ``content``.
 * The type comes from the bytes (:func:`type_of`). A type that a browser can
   run is stored as ``application/octet-stream``, so it only downloads.
 * **No log line holds a name, a text, an id of a message or a key.**
 
 Fences: ``tests/unit/test_team_chats_files_r8.py``,
-``tests/unit/test_team_chats_files.py``.
+``tests/unit/test_team_chats_files.py``,
+``tests/unit/test_team_chats_files_read_r8.py``.
 """
 
 from __future__ import annotations
@@ -29,10 +33,12 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from acb_common.image_probe import sniff_image_mime
 
+from gateway.team_channels.chat_read import ReadableChannel
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid, _execute, clean_text
 
 #: The slug of the object store, so a key is ``<org>/team-chats/<32 hex>``. The
@@ -175,10 +181,10 @@ SELECT COALESCE(sum(size_bytes), 0)
 _INSERT_SQL = f"""
 INSERT INTO team_channel_files
        (organization_id, channel_id, message_id, state, kind, mime, name, size_bytes,
-        sha256, object_key, content)
+        sha256, object_key, content, sent_at)
 SELECT m.organization_id, m.channel_id, m.id, CAST(:state AS text), CAST(:kind AS text),
        CAST(:mime AS text), CAST(:name AS text), CAST(:size AS bigint), CAST(:sha AS text),
-       CAST(:key AS text), CAST(:content AS bytea)
+       CAST(:key AS text), CAST(:content AS bytea), m.sent_at
   FROM team_channel_messages m
  WHERE m.organization_id = {_BOUND_ORG}
    AND m.channel_id = CAST(:cid AS uuid)
@@ -332,3 +338,145 @@ async def forget_drops(db: Any, keys: Sequence[str]) -> None:
     """Forget the keys whose object is gone."""
     if keys:
         await _execute(db, _FORGET_DROPS_SQL, {"keys": list(keys)})
+
+
+# ── The reads of a named reader (FILES-2, §7.15.6) ──────────────────────────
+
+#: The files of one page of the list.
+PAGE = 50
+KINDS = ("image", "video", "audio", "document")
+
+
+@dataclass(frozen=True)
+class FileFacts:
+    """What a message says of its file. No name, no key and no bytes."""
+
+    id: str
+    state: str
+    kind: str | None
+    mime: str | None
+    size: int | None
+
+
+@dataclass(frozen=True)
+class ListedFile:
+    """One file of the list. The ``repr`` hides the person and the name."""
+
+    facts: FileFacts
+    message_id: str
+    sent_at: datetime | None
+    sender: str | None = field(repr=False)
+    name: str | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class OpenedFile:
+    """The row of one file, for the route that gives its bytes."""
+
+    facts: FileFacts
+    name: str | None = field(repr=False)
+    object_key: str | None = field(repr=False)
+    content: bytes | None = field(repr=False)
+
+
+_FACTS = "f.id::text, f.state, f.kind, f.mime, f.size_bytes"
+
+_OF_MESSAGES_SQL = f"""
+SELECT f.message_id::text, {_FACTS}
+  FROM team_channel_files f
+ WHERE f.organization_id = {_BOUND_ORG}
+   AND f.channel_id = ANY(CAST(:cids AS uuid[]))
+   AND f.message_id = ANY(CAST(:mids AS uuid[]))
+"""
+
+_OPEN_SQL = f"""
+SELECT {_FACTS}, f.name, f.object_key, f.content
+  FROM team_channel_files f
+ WHERE f.organization_id = {_BOUND_ORG}
+   AND f.channel_id = CAST(:cid AS uuid)
+   AND f.id = CAST(:fid AS uuid)
+"""
+
+_PLACE_SQL = f"""
+SELECT f.sent_at, f.id
+  FROM team_channel_files f
+ WHERE f.organization_id = {_BOUND_ORG}
+   AND f.channel_id = CAST(:cid AS uuid)
+   AND f.id = CAST(:fid AS uuid)
+"""
+
+
+def list_sql(*, kind: bool = False, after: bool = False, before: bool = False,
+             place: bool = False) -> str:
+    """One page of the list. The page comes from the index of migration 830, and
+    then each file gets the person of its message."""
+    also = "".join((
+        "\n     AND f.kind = CAST(:kind AS text)" if kind else "",
+        "\n     AND f.sent_at >= :after" if after else "",
+        "\n     AND f.sent_at < :before" if before else "",
+        "\n     AND f.sent_at <= :at AND (f.sent_at < :at OR f.id < CAST(:fid AS uuid))"
+        if place else "",
+    ))
+    return f"""
+WITH page AS MATERIALIZED (
+  SELECT f.id, f.message_id, f.state, f.kind, f.mime, f.size_bytes, f.name, f.sent_at
+    FROM team_channel_files f
+   WHERE f.organization_id = {_BOUND_ORG}
+     AND f.channel_id = CAST(:cid AS uuid){also}
+   ORDER BY f.sent_at DESC NULLS FIRST, f.id DESC NULLS FIRST
+   LIMIT CAST(:n AS integer)
+)
+SELECT {_FACTS}, f.message_id::text, f.sent_at,
+       COALESCE(m.sender_label, '+' || m.sender_address), f.name
+  FROM page f
+  JOIN team_channel_messages m
+    ON m.organization_id = {_BOUND_ORG}
+   AND m.channel_id = CAST(:cid AS uuid)
+   AND m.id = f.message_id
+ ORDER BY f.sent_at DESC NULLS FIRST, f.id DESC NULLS FIRST
+"""
+
+
+async def of_messages(db: Any, channels: Iterable[ReadableChannel],
+                      message_ids: Iterable[str]) -> dict[str, FileFacts]:
+    """The file of each message of *message_ids* that has one, by the message."""
+    cids, mids = [c.id for c in channels], list(dict.fromkeys(message_ids))
+    if not cids or not mids:
+        return {}
+    rows = await _execute(db, _OF_MESSAGES_SQL, {"cids": cids, "mids": mids})
+    return {mid: FileFacts(*rest) for mid, *rest in rows.all()}
+
+
+async def list_page(
+    db: Any, channel: ReadableChannel, *, kind: str | None = None,
+    after: datetime | None = None, before: datetime | None = None,
+    before_id: str | None = None,
+) -> tuple[tuple[ListedFile, ...], bool] | None:
+    """The newest files of the group by the time of their message, and whether
+    there is one more. *before_id* is the last file of the page before. None when
+    the group holds no file with that id."""
+    params: dict[str, Any] = {"cid": channel.id, "n": PAGE + 1}
+    if before_id is not None:
+        fid = _channel_uuid(before_id)
+        row = None if fid is None else (await _execute(
+            db, _PLACE_SQL, {"cid": channel.id, "fid": fid})).first()
+        if row is None:
+            return None
+        params.update(at=row[0], fid=row[1])
+    params.update({k: v for k, v in (("kind", kind), ("after", after), ("before", before))
+                   if v is not None})
+    sql = list_sql(kind=kind is not None, after=after is not None, before=before is not None,
+                   place=before_id is not None)
+    rows = (await _execute(db, sql, params)).all()
+    found = tuple(ListedFile(FileFacts(*r[:5]), *r[5:]) for r in rows[:PAGE])
+    return found, len(rows) > PAGE
+
+
+async def open_file(db: Any, channel: ReadableChannel, file_id: str) -> OpenedFile | None:
+    """One file of the group, with its bytes when they are in the row. None for
+    an unknown id, and for a file of another group."""
+    fid = _channel_uuid(file_id)
+    if fid is None:
+        return None
+    row = (await _execute(db, _OPEN_SQL, {"cid": channel.id, "fid": fid})).first()
+    return None if row is None else OpenedFile(FileFacts(*row[:5]), *row[5:])

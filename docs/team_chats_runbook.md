@@ -109,6 +109,9 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | `too_large` | 413 | "This file is too big. Export the chat again, and choose Without media." |
 | `too_many_messages` | 413 | "This group has too many messages. We can take 100,000 at most." |
 | `no_messages` | 422 | "There are no WhatsApp messages in this file. Export the chat again, and choose the new file." |
+| `no_file` | 404 | The file is gone, or it is of another group. A delete, a Forget, the end of the period or a Disconnect removes it. |
+| `no_bytes` | 409 | Metorite has the message and not the file. `state` says why: `too_large` (over 16 MB), `org_full` (the company is at its limit) or `failed`. |
+| `store_failed` | 503 | The bucket is off or does not answer. The log line is `team_chats.file_read_failed`. |
 | `no_file`, `bad_form` | 422, 400 | Choose the file from the phone first. Try again. |
 | `date_order_unknown` | 409 | "We need to know how this phone writes a date." The admin picks the order in the dialog. |
 | `bad_timezone`, `bad_date_order` | 422 | Change the time zone or the date, and try again. |

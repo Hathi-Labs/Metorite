@@ -200,7 +200,7 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 
 **An edited message.** It has a new key in a later export, so it adds one row.
 
-**The same message from two sources.** An export and the trial give the same message two keys. The read shows one row when the minute, the kind and the text are equal. The store keeps both.
+**The same message from two sources.** An export and the trial give the same message two keys. The read shows one row when the minute, the kind and the text are equal. A media message is the exception, and each one shows (§7.15.6). The store keeps both.
 
 ### 5.1 Remove the messages of one person (TC-L3)
 
@@ -405,7 +405,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 
 | **FILES-1a** | 3 | The gateway half of a shared file: the table, the door, the store, and each remove (§7.15) | HIGH, migration | TC-8b | 6748 |
 | **FILES-1b** | 3 | The service half: fetch the file that the gateway asks for (§7.15) | HIGH | FILES-1a | 6748 |
-| **FILES-2** | 3 | A named reader opens a file, and finds it in Files and in search (§7.15) | HIGH | FILES-1a | 6748 |
+| **FILES-2** | 3 | A named reader lists the files of a group and opens one, and a message says that it has a file (§7.15.6) | HIGH | FILES-1a | 6748 |
 | **FILES-3** | 3 | Mira lists, opens, reads and saves the files of a group (§7.15) | HIGH | FILES-2 | 6748 |
 | **FILES-4** | 3 | The page shows the picture and the file, and a Files tab (§7.15) | STANDARD, UI, owner preview | FILES-2 | 6748 |
 | **FILES-6** | 3 | An export with media brings its files (§7.15) | HIGH | FILES-1a | 6748 |
@@ -1065,14 +1065,22 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 
 **The demo.** A named reader of a linked group gets the list of its files and opens a photo and a PDF. A member who is no reader gets the same 404 as for a group that does not exist.
 
-1. **One rule.** Both routes ask `readable(db, user, chat_id)`, the rule of the messages. No right widens it, so an admin who is no reader gets the 404. A file of another group, a deleted file and an unknown id give one 404 too.
-2. **`GET /team-chats/{id}/files`.** The files of one group, newest first, 50 on a page. It takes `kind`, `sender`, `after`, `before` and the place `before_id`. A row holds the id, the kind, the type, the name, the size, the state, the time, the person and the id of the message. It never holds the key of the object or the bytes.
-3. **`GET /team-chats/{id}/files/{file_id}/content`.** The bytes. The session ends before the bucket is read, so a slow bucket holds no connection of the database. A file with no bytes gives 409 with its state. A bucket that does not answer gives 503.
-4. **What a browser may show.** PNG, JPEG, GIF, WebP and PDF, and the audio and video types of `files.type_of`, open in the page. Each other type is a download. Each answer holds `nosniff`, `Cache-Control: no-store` and a Content-Security-Policy with `default-src 'none'` and `sandbox`.
-5. **A message says that it has a file.** Each row of the messages, the search and the day gains `file`: the id, the kind, the type, the size and the state, or null.
-6. **A message that came in two times.** An export and the live number can give the same message, and a page shows the first one (§5). The file hangs on the live one. So the page gives the file of a hidden message to the message that it shows.
-7. **No flag for a read.** The flag decides what comes in. A file that is here stays readable by its readers when the flag goes off, and the removal rules of §7.15.4 stay.
-8. **No log line** holds a name, a person, a group or a key.
+1. **One rule.** Both routes ask `readable(db, user, chat_id)`, the rule of the messages. No right widens it, so an admin who is no reader gets the 404. For a reader of the group, a file of another group, a removed file and an unknown id give one 404 with `no_file`.
+2. **`GET /team-chats/{id}/files`.** The files of one group, by the time of their message, newest first, 50 on a page.
+   - It takes `kind`, `after` and `before` (two times, as in the search) and `before_id`, the id of the last file. It takes no name of a person, because a URL stands in the access log (§7.2). An unknown `before_id` gives the 404 `no_file`.
+   - The answer is `{"files": [file], "more": bool}`. A `file` holds `id`, `message_id`, `sent_at`, `sender`, `state`, `kind`, `mime`, `name` and `size`. The last four can be null. A filter by `kind` gives stored files only. No answer holds the key of the object or the bytes.
+   - The order needs the time of the message on the row of the file. Migration 830 adds `team_channel_files.sent_at`, and `files.put` copies it. The index is `(organization_id, channel_id, sent_at DESC, id DESC)`.
+3. **`GET /team-chats/{id}/files/{file_id}/content`.** The bytes.
+   - A request takes one of 4 places of the org and of 8 places in total before it opens a session. It gives the place back when the answer ends. After 10 seconds with no place, it gives 503 `busy`.
+   - One session checks the reader and reads the row. It ends before the bucket is read with `object_store.get_bytes`.
+   - A file with no bytes gives 409 `no_bytes` with its `state`. An object that is gone gives 404 `no_file`. A bucket that is off or does not answer gives 503 `store_failed`.
+   - The route answers no part of a file, and it never gives a URL of the bucket.
+4. **What a browser may show.** PNG, JPEG, GIF, WebP and PDF, and the audio and video types of `files.type_of`, open in the page. Each other type is a download, and so are HEIC and AVIF. Each answer holds `nosniff` and `Cache-Control: private, no-store`. Each answer except a PDF also holds the Content-Security-Policy `default-src 'none'; sandbox`. A PDF holds none, because the viewer of the browser does not run in a sandbox. A file with no name gets the name `file` and the end of its type.
+5. **The browser.** The proxy `/api/team-chats` passes the bytes of the content route as a stream, for 180 seconds at most. It passes only the type, the disposition, the length, `nosniff`, the cache rule and the Content-Security-Policy. Each refusal stays JSON.
+6. **A message says that it has a file.** Each row of the messages, the search and the day gains `file`: the id, the kind, the type, the size and the state, or null. The facts come from one statement of `files.py` for the messages that the answer shows. The statement never reads `content`. The insights, My Day and the job get no `file`. The day gives it only with `messages`.
+7. **A file shows on its own message only.** An export writes `<Media omitted>` or the name of the file in the text, and the live number writes the caption. So the two copies of a photo have no equal text, and both show, one of them with no file. Two photos of one minute cannot be told apart, so nothing moves a file to another message. A media message is never a double: `_first` skips the kind `media`. FILES-6 looks at this again with the names of the files.
+8. **No flag for a read.** The flag decides what comes in. A file that is here stays readable by its readers when the flag goes off, and the removal rules of §7.15.4 stay. `TEAM_CHATS_ORGS` and `TEAM_CHATS_OFF_ORGS` still close each route of Team chats.
+9. **No log line** holds a name, a person, a group or a key.
 
 **Done when** (a real database, `tests/unit/test_team_chats_files_read_r8.py`):
 
@@ -1080,9 +1088,13 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 2. A member who is no reader, an admin who is no reader, a former reader and a member of another org each get the 404, in the list and in the content. The answer is equal to the one of an unknown group.
 3. The id of a file of another group gives the 404, also when the caller reads both groups.
 4. After each cause of §7.15.4, the list and the content do not give the file.
-5. An HTML file and an SVG file come as a download of `application/octet-stream`. Each answer has the headers of item 4.
-6. A message that came from an export first shows the file of its live copy.
-7. The content route holds no session while it reads the bucket.
+5. An HTML file and an SVG file come as a download of `application/octet-stream`. Each answer has the headers of item 4, and a PDF is `inline` with no Content-Security-Policy.
+6. An export row and the live row of one photo both show, made by the real parser and the real door. Only the live row holds the file. Two photos of one person in one minute each hold their own file. A live photo with the caption `<Media omitted>` shows beside an export row of the same minute. The search finds a file by its name, and its row holds `file`.
+7. The content route holds no session while it reads the bucket. A place goes back also when the reader stops.
+8. The pages of the list give each file one time, also with many files of one time. As the app role on 200,000 messages and 25,000 files, an EXPLAIN shows the index.
+9. The proxy passes a photo byte for byte with its headers, and a refusal as JSON (`route.test.ts`).
+10. A bucket that is off or fails gives 503, and each state with no bytes gives 409.
+11. No log line holds a name, a person, a group or a key.
 
 FILES-3, FILES-4 and FILES-6 each get their "done when" here from their own audit, before their build.
 

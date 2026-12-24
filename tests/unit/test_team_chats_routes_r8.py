@@ -1394,7 +1394,7 @@ async def test_a_row_of_a_page_and_the_limits(ns) -> None:
     assert uuid.UUID(last.pop("id"))
     assert last == {"sent_at": f"{t:%Y-%m-%dT%H:%M:%S}Z", "kind": "media",
                     "sender": f"+{SECRET_PHONE}", "body": "cap", "media_name": "a.jpg",
-                    "voice": None, "edited": True}
+                    "voice": None, "edited": True, "file": None}
     assert len((await _http(ns, "asha", "GET", f"{path}?limit=100")).json()["messages"]) == 100
     for bad, code in (
         ("limit=101", "bad_request"), ("limit=0", "bad_request"), ("limit=x", "bad_request"),
@@ -1495,7 +1495,7 @@ async def test_dw7_the_search_finds_the_words_in_the_groups_of_the_caller(ns) ->
     assert await find(q="pune order") == both, "each word, any case, newest first, all groups"
     r = await _search(ns, "asha", q="pune")
     assert {frozenset(m) for m in r.json()["messages"]} == {frozenset((
-        "id", "sent_at", "kind", "sender", "body", "media_name", "voice", "edited",
+        "id", "sent_at", "kind", "sender", "body", "media_name", "voice", "edited", "file",
         "chat_id", "chat_title"))}, "an answer holds no `seq`"
     assert await find(q="order pune") == both
     assert await find(q="pune order", chat=pune) == both[1:]

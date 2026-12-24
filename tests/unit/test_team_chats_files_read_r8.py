@@ -1,0 +1,424 @@
+"""Who opens the files of a team chat (FILES-2, task 6748), on a real database.
+
+Spec: ``project-docs/specs/team_chats.md`` §7.15.6. The files come in through
+the signed door, and each read goes through the gateway app as a member.
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| F1 | a route skips ``readable`` | ``test_only_a_named_reader_gets_a_file`` |
+| F2 | ``open_file`` skips the group | ``test_a_file_of_another_group_is_not_here`` |
+| F3 | a page misses or repeats a file | ``test_the_list_gives_each_file_once`` |
+| F4 | ``_first`` hides a media message | ``test_a_media_message_is_never_a_double`` |
+| F5 | the bucket is read inside the session | ``test_a_slow_bucket_holds_no_session`` |
+| F6 | a place does not go back, or there is no cap | ``test_the_places`` |
+| F7 | a type that a browser runs shows in the page | ``test_the_headers_of_each_type`` |
+| F8 | the list reads no index | ``test_the_list_uses_its_index`` |
+
+Run (real Postgres)::
+
+    bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_team_chats_files_read_r8.py -v -rs
+
+Without the database each R8 test SKIPS, and a skip is not a pass.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
+
+import structlog
+from acb_common import get_settings, object_store
+from gateway.jobs import daily_cap
+from gateway.routes.team_chats import file_reads
+from gateway.team_channels import files
+from sqlalchemy import text
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit import _wa_door_kit as kit
+from tests.unit import test_team_chats_files_r8 as intake
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures too
+    _admin,
+    _as,
+    _code,
+    _email,
+    _fill,
+    _group,
+    _http,
+    _later,
+    _msg,
+    _nodes,
+    ns,
+    world,
+)
+
+PDF, JPG = intake.PDF, intake.JPG
+MISSING = str(uuid.uuid4())
+
+
+def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_team_chats_files_read_r8.py" in r8_lists.must_run()
+
+
+@pytest.mark.parametrize(("mime", "name", "how", "sandbox"), [
+    ("application/pdf", "Offer.pdf", "inline", False),
+    ("image/jpeg", None, "inline", True),
+    ("video/mp4", None, "inline", True),
+    ("audio/ogg", None, "inline", True),
+    ("image/heic", None, "attachment", True),
+    ("image/svg+xml", "a.svg", "attachment", True),
+    ("text/html", "a.html", "attachment", True),
+    ("text/plain", "a.txt", "attachment", True),
+    (files.OCTETS, None, "attachment", True),
+])
+def test_the_headers_of_each_type(mime, name, how, sandbox) -> None:
+    got = file_reads.headers_of(mime, name)
+    assert got["Content-Disposition"].startswith(f"{how}; filename=")
+    assert (got["X-Content-Type-Options"], got["Cache-Control"]) == (
+        "nosniff", "private, no-store")
+    assert ("Content-Security-Policy" in got) is sandbox
+    if mime == "image/jpeg":
+        assert 'filename="file.jpg"' in got["Content-Disposition"]
+
+
+# ── The world ───────────────────────────────────────────────────────────────
+
+class Bucket(intake.Bucket):
+    """The store of the intake suite, with a read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.get_fault: Exception | None = None
+        self.reading: Any = None
+
+    async def get(self, key: str, *, organization_id: str, max_bytes: int) -> bytes:
+        assert key.startswith(f"{organization_id}/team-chats/") and max_bytes == files.MAX_BYTES
+        if not self.on:
+            raise object_store.ObjectStoreDisabled(kit.SECRET_TEXT)
+        if self.reading is not None:
+            await self.reading()
+        if self.get_fault is not None:
+            raise self.get_fault
+        if key not in self.objects:
+            raise object_store.ObjectNotFound(kit.SECRET_TEXT)
+        return self.objects[key][0]
+
+
+@pytest.fixture
+def wa(ns, monkeypatch):  # noqa: F811 - a fixture
+    """Org A with a linked number, the door open, and the bucket in memory."""
+    kit.open_door(monkeypatch, ns.a, ns.b)
+    monkeypatch.setattr(get_settings(), "team_chats_files_orgs", f"{ns.a},{ns.b}", raising=False)
+    # The helpers of the intake suite then name the members of this one.
+    monkeypatch.setattr(intake, "_email", _email)
+    ns.bucket = Bucket()
+    monkeypatch.setattr(object_store, "enabled", lambda: ns.bucket.on)
+    for name, call in (("put_bytes", ns.bucket.put), ("get_bytes", ns.bucket.get),
+                       ("delete", ns.bucket.delete)):
+        monkeypatch.setattr(object_store, name, call)
+
+    async def reserve(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def used(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(daily_cap, "reserve", reserve)
+    monkeypatch.setattr(daily_cap, "used", used)
+    monkeypatch.setattr(file_reads, "_out", {})
+    _admin(ns.p, ns.a, "INSERT INTO team_chat_wa_devices (organization_id, state, device_jid) "
+                       "VALUES (CAST(:o AS uuid), 'connected', :d)", d=kit.DEVICE_A)
+    yield ns
+    for table in ("team_chat_wa_devices", "team_channels", "team_channel_file_drops"):
+        _admin(ns.p, ns.a, f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)")
+
+
+async def _share(w: Any, mid: str, data: bytes, **message: Any) -> None:
+    """One file, from the group to its row."""
+    assert (await intake._say(w, mid, **message)).body == {"stored": [mid], "files": [mid]}
+    assert (await intake._send(w, mid, data)).body == {}
+
+
+async def _files(w: Any, chat: str, who: str = "asha", query: str = "") -> Any:
+    return await _http(w, who, "GET", f"/team-chats/{chat}/files{query}")
+
+
+async def _open(w: Any, chat: str, fid: str, who: str = "asha") -> Any:
+    return await _http(w, who, "GET", f"/team-chats/{chat}/files/{fid}/content")
+
+
+# ── The read ────────────────────────────────────────────────────────────────
+
+@_DB_GATE
+@pytest.mark.parametrize("in_store", [True, False])
+async def test_a_reader_lists_and_opens_a_photo_and_a_pdf(wa, in_store) -> None:
+    wa.bucket.on = in_store
+    chat = await intake._link(wa)
+    await _share(wa, "M1", PDF, sent_at="2026-12-01T10:00:00Z")
+    await _share(wa, "M2", JPG, media_name="", sent_at="2026-12-02T10:00:00Z")
+    got = await _files(wa, chat)
+    assert got.status_code == 200, got.text
+    jpg, pdf = got.json()["files"]
+    assert got.json()["more"] is False
+    assert {k: v for k, v in pdf.items() if k not in ("id", "message_id")} == {
+        "sent_at": "2026-12-01T10:00:00Z", "sender": "Asha", "state": "stored",
+        "kind": "document", "mime": "application/pdf", "name": "Offer.pdf", "size": len(PDF)}
+    assert (jpg["kind"], jpg["name"]) == ("image", None)
+    for row, data, how in ((pdf, PDF, "Offer.pdf"), (jpg, JPG, "file.jpg")):
+        r = await _open(wa, chat, row["id"])
+        assert (r.status_code, r.content) == (200, data)
+        assert r.headers["content-type"] == row["mime"]
+        assert r.headers["content-length"] == str(len(data))
+        assert r.headers["content-disposition"].startswith(f'inline; filename="{how}"')
+        assert ("content-security-policy" in r.headers) is (row is jpg)
+    # The message says it too, in the page, the search and the day.
+    page = (await _http(wa, "asha", "GET", f"/team-chats/{chat}/messages")).json()["messages"]
+    want = {k: pdf[k] for k in ("id", "state", "kind", "mime", "size")}
+    assert [m["file"]["id"] for m in page] == [pdf["id"], jpg["id"]] and page[0]["file"] == want
+    found = await _http(wa, "asha", "POST", "/team-chats/search", json={"q": "offer"})
+    assert [m["file"] for m in found.json()["messages"]] == [want]
+    window = "?start=2026-12-01T00:00:00Z&end=2026-12-02T00:00:00Z"
+    day = await _http(wa, "asha", "GET", f"/team-chats/day{window}&messages=true")
+    assert [m["file"] for m in day.json()["chats"][0]["messages"]] == [want]
+    assert "file" not in (await _http(wa, "asha", "GET", f"/team-chats/day{window}")).text
+
+
+@_DB_GATE
+async def test_only_a_named_reader_gets_a_file(wa) -> None:
+    """One answer for a person who is no reader and for a group that is not
+    there, so nobody learns that the group or the file exists."""
+    chat = await intake._link(wa)
+    await _share(wa, "M1", PDF)
+    fid = (await _files(wa, chat)).json()["files"][0]["id"]
+    for who in ("admin", "owner", "ben", "bob", "bea"):
+        for made, absent in (
+            (await _files(wa, chat, who), await _files(wa, MISSING, who)),
+            (await _open(wa, chat, fid, who), await _open(wa, MISSING, fid, who)),
+        ):
+            assert (made.status_code, _code(made)) == (404, "no_chat"), who
+            assert made.json() == absent.json()
+    assert (await _files(wa, chat, "nochat")).status_code == 403
+    _admin(wa.p, wa.a, "DELETE FROM team_channel_readers WHERE organization_id = CAST(:o AS uuid)")
+    assert _code(await _files(wa, chat)) == "no_chat", "a former reader"
+    assert _code(await _open(wa, chat, fid)) == "no_chat"
+    assert file_reads._out == {}
+
+
+@_DB_GATE
+async def test_a_file_of_another_group_is_not_here(wa) -> None:
+    chat = await intake._link(wa)
+    await _share(wa, "M1", PDF)
+    fid = (await _files(wa, chat)).json()["files"][0]["id"]
+    other = await _group(wa, "asha", title="Nashik")
+    for got in (await _open(wa, other, fid), await _open(wa, chat, MISSING),
+                await _open(wa, chat, "x"), await _files(wa, other, query=f"?before_id={fid}"),
+                await _files(wa, chat, query="?before_id=x")):
+        assert (got.status_code, _code(got)) == (404, "no_file")
+    assert (await _files(wa, other)).json() == {"files": [], "more": False}
+
+
+@_DB_GATE
+@pytest.mark.parametrize("cause", intake.CAUSES)
+async def test_a_file_that_went_is_not_here(wa, cause) -> None:
+    chat = await intake._link(wa)
+    await _share(wa, "M1", PDF)
+    fid = (await _files(wa, chat)).json()["files"][0]["id"]
+    await cause(wa)
+    listed, opened = await _files(wa, chat), await _open(wa, chat, fid)
+    assert listed.status_code == 404 or listed.json() == {"files": [], "more": False}
+    assert opened.status_code == 404
+    page = await _http(wa, "asha", "GET", f"/team-chats/{chat}/messages")
+    assert fid not in page.text
+
+
+@_DB_GATE
+async def test_a_file_that_a_browser_runs_is_a_download(wa) -> None:
+    chat = await intake._link(wa)
+    for mid, name, data in (("M1", "a.html", b"<html><script>alert(1)</script>"),
+                            ("M2", "a.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>")):
+        await _share(wa, mid, data, media_name=name)
+    for row in (await _files(wa, chat)).json()["files"]:
+        r = await _open(wa, chat, row["id"])
+        assert r.headers["content-type"] == "application/octet-stream"
+        assert r.headers["content-disposition"].startswith("attachment;")
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert r.headers["cache-control"] == "private, no-store"
+        assert r.headers["content-security-policy"] == "default-src 'none'; sandbox"
+
+
+@_DB_GATE
+async def test_a_file_with_no_bytes_and_a_bucket_that_fails(wa) -> None:
+    chat = await intake._link(wa)
+    await intake._say(wa, "M1")
+    await intake._send(wa, "M1", too_large=True)
+    await _share(wa, "M2", PDF)
+    rows = {r["state"]: r for r in (await _files(wa, chat)).json()["files"]}
+    got = await _open(wa, chat, rows["too_large"]["id"])
+    detail = got.json()["detail"]
+    assert (got.status_code, detail["code"], detail["state"]) == (409, "no_bytes", "too_large")
+    kept = [r["id"] for r in (await _files(wa, chat, query="?kind=document")).json()["files"]]
+    assert kept == [rows["stored"]["id"]]
+    with structlog.testing.capture_logs() as logs:
+        for fault, status, code in (
+            (object_store.ObjectStoreError(kit.SECRET_TEXT), 503, "store_failed"),
+            (object_store.ObjectNotFound(kit.SECRET_TEXT), 404, "no_file"),
+        ):
+            wa.bucket.get_fault = fault
+            got = await _open(wa, chat, kept[0])
+            assert (got.status_code, _code(got)) == (status, code)
+        wa.bucket.get_fault, wa.bucket.on = None, False
+        assert (await _open(wa, chat, kept[0])).status_code == 503
+    key = next(iter(wa.bucket.objects))
+    for secret in (kit.SECRET_TEXT, key, chat, "Offer.pdf", "Asha"):
+        assert secret not in json.dumps(logs, default=str)
+    assert file_reads._out == {}
+
+
+# ── The list ────────────────────────────────────────────────────────────────
+
+@_DB_GATE
+async def test_the_list_gives_each_file_once(wa, monkeypatch) -> None:
+    """Three pages, with the end of each one inside files of ONE time."""
+    monkeypatch.setattr(files, "PAGE", 3)
+    chat = await intake._link(wa)
+    for i in range(8):
+        day = "02" if i < 6 else "01"
+        await _share(wa, f"M{i}", PDF if i % 2 else JPG, sent_at=f"2026-12-{day}T10:00:00Z")
+    seen: list[str] = []
+    query, more = "", True
+    while more:
+        got = (await _files(wa, chat, query=query)).json()
+        seen += [f["id"] for f in got["files"]]
+        query, more = f"?before_id={seen[-1]}", got["more"]
+    assert len(seen) == len(set(seen)) == 8
+    old = await _files(wa, chat, query="?before=2026-12-02T00:00:00Z")
+    new = await _files(wa, chat, query="?after=2026-12-02T00:00:00Z&kind=image")
+    assert [f["id"] for f in old.json()["files"]] == seen[6:]
+    assert len(new.json()["files"]) == 3 and new.json()["more"] is False
+    for bad in ("?kind=x", "?after=2026-12-02", "?before_id=" + "x" * 65):
+        assert (await _files(wa, chat, query=bad)).status_code == 422
+    assert "sender" not in {p.name for r in file_reads.router.routes
+                            if r.path.endswith("/files") for p in r.dependant.query_params}
+
+
+@_DB_GATE
+async def test_a_media_message_is_never_a_double(wa) -> None:
+    """The export and the live number give one photo. Each shows, and only the
+    live one holds the file. Two photos of one minute each hold their own."""
+    chat = await intake._link(wa)
+    at = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(hours=2)
+    line = f"{at:%d/%m/%y, %H:%M} - Asha: <Media omitted>\n".encode() * 2
+    got = await _later(wa, chat, line + f"{at:%d/%m/%y, %H:%M} - Asha: hello\n".encode(), tz="UTC")
+    assert got.status_code == 200, got.text
+    when = f"{at:%Y-%m-%dT%H:%M}"
+    await _share(wa, "P1", JPG, media_name="", sent_at=f"{when}:10Z")
+    await _share(wa, "P2", JPG + b"2", media_name="", sent_at=f"{when}:20Z")
+    await _share(wa, "P3", JPG + b"3", media_name="", body="<Media omitted>",
+                 sent_at=f"{when}:30Z")
+    page = (await _http(wa, "asha", "GET", f"/team-chats/{chat}/messages")).json()["messages"]
+    held = [m["file"]["id"] for m in page if m["file"]]
+    assert len(held) == len(set(held)) == 3
+    assert sum(m["kind"] == "media" and m["file"] is None for m in page) >= 1
+    opened = [(await _open(wa, chat, fid)).content for fid in held]
+    assert sorted(opened) == sorted([JPG, JPG + b"2", JPG + b"3"])
+
+
+# ── The bytes ───────────────────────────────────────────────────────────────
+
+@_DB_GATE
+async def test_a_slow_bucket_holds_no_session(wa, monkeypatch) -> None:
+    from acb_common import db as common_db
+
+    chat = await intake._link(wa)
+    await _share(wa, "M1", PDF)
+    fid = (await _files(wa, chat)).json()["files"][0]["id"]
+    out: list[int] = []
+
+    async def reading() -> None:
+        out.append(common_db.get_engine().pool.checkedout())
+
+    wa.bucket.reading = reading
+    assert (await _open(wa, chat, fid)).status_code == 200
+    assert out == [0]
+
+
+@_DB_GATE
+async def test_the_places(wa, monkeypatch) -> None:
+    """Four files of one org at one time. The next one waits, and then it is a
+    503. Each place goes back, also when the reader stops."""
+    monkeypatch.setattr(file_reads, "PLACE_WAIT_S", 0.3)
+    chat = await intake._link(wa)
+    await _share(wa, "M1", PDF)
+    fid = (await _files(wa, chat)).json()["files"][0]["id"]
+    held = [await file_reads._place(wa.a) for _ in range(file_reads.PLACES_AN_ORG)]
+    got = await _open(wa, chat, fid)
+    assert (got.status_code, _code(got), got.headers["retry-after"]) == (503, "busy", "5")
+    other = [await file_reads._place(wa.b) for _ in range(file_reads.PLACES_AN_ORG)]
+    assert sum(file_reads._out.values()) == file_reads.PLACES
+    other.clear()
+    held.pop().free()
+    assert (await _open(wa, chat, fid)).status_code == 200
+    held.clear()
+    assert file_reads._out == {}
+
+    answer = file_reads._FileResponse(b"x")
+    answer.place = await file_reads._place(wa.a)
+
+    async def gone(_message: Any) -> None:
+        raise OSError("the reader went away")
+
+    with pytest.raises(OSError):
+        await answer({"type": "http", "method": "GET", "headers": []}, None, gone)
+    assert file_reads._out == {}
+
+
+@_DB_GATE
+async def test_the_list_uses_its_index(wa, app_engine) -> None:  # noqa: F811
+    """As the app role under FORCE RLS, with 200,000 messages and 25,000
+    files of one group."""
+    chat = await _group(wa, "asha")
+    _admin(wa.p, wa.a,
+           "WITH m AS (INSERT INTO team_channel_messages (organization_id, channel_id, source, "
+           "source_key, sent_at, kind, sender_label, body) SELECT CAST(:o AS uuid), "
+           "CAST(:c AS uuid), 'trial', 'k' || i, now() - i * interval '1 minute', 'media', "
+           "'Asha', '' FROM generate_series(1, 200000) i "
+           "RETURNING organization_id, channel_id, id, sent_at) "
+           "INSERT INTO team_channel_files (organization_id, channel_id, message_id, state, "
+           "sent_at) SELECT organization_id, channel_id, id, 'failed', sent_at FROM m "
+           "ORDER BY sent_at LIMIT 25000", c=chat)
+    _admin(wa.p, wa.a, "ANALYZE team_channel_files")
+    _admin(wa.p, wa.a, "ANALYZE team_channel_messages")
+    now = datetime.now(UTC)
+    base = {"cid": chat, "n": files.PAGE + 1}
+    for name, sql, more in (
+        ("newest", files.list_sql(), {}),
+        ("place", files.list_sql(place=True), {"at": now - timedelta(days=130), "fid": MISSING}),
+        ("dates", files.list_sql(after=True, before=True),
+         {"after": now - timedelta(days=130), "before": now - timedelta(days=125)}),
+    ):
+        with app_engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": wa.a})
+            c.execute(text("SET LOCAL random_page_cost = 1.1"))
+            got = c.execute(text(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}"),
+                            {**base, **more}).scalar_one()
+        plan = (got if isinstance(got, list) else json.loads(got))[0]
+        scan = [n for n in _nodes(plan["Plan"])
+                if n.get("Relation Name") == "team_channel_files"]
+        assert [n.get("Index Name") for n in scan] == ["ix_team_channel_files_sent_at"], (name, plan)
+        assert scan[0]["Actual Rows"] <= files.PAGE + 1, (name, plan)
+        read = [n for n in _nodes(plan["Plan"])
+                if n.get("Relation Name") == "team_channel_messages"]
+        assert all(n["Actual Rows"] <= 1 for n in read), (name, plan)
+        print(f"EXPLAIN {name}: {plan['Execution Time']:.1f} ms")

@@ -132,6 +132,9 @@ def _first(also: str = "") -> str:
     """The id of the same message of another source, when that one came in
     first (§5), or NULL. *also* is one more clause on that first row ``t``.
 
+    A media message is never a double (§7.15.6 item 8). Two photos of one
+    minute have an equal text, and a file belongs to its own message only.
+
     ``p`` is a row of a MATERIALIZED set. ``date_trunc`` is not leakproof, so a
     clause that calls it on a row could not be an index condition under row
     security (docs/rls_and_indexes.md). A column of the set can.
@@ -144,6 +147,7 @@ def _first(also: str = "") -> str:
             AND t.sent_at < p.next_minute
             AND t.source <> p.source
             AND t.kind = p.kind
+            AND p.kind <> 'media'
             AND t.body = p.body
             AND (t.created_at, t.source) < (p.created_at, p.source)
             {also}
