@@ -16,6 +16,7 @@ import {
 } from "../lib/api";
 import { accountHistoryLine, type HistoryTone } from "../lib/historySync";
 import type { WaAccount } from "../lib/types";
+import { ReconnectNotice, SyncBadge } from "./NumberState";
 import { productName } from "@/lib/brand";
 
 /** The token class of each history tone. No new colour (WS-20 WA-C3 P12). */
@@ -118,49 +119,56 @@ export default function NumbersPage() {
           {accounts.map((a) => (
             <div
               key={a.id}
-              className="flex items-center gap-3 rounded-xl border border-border bg-background p-3"
+              className="rounded-xl border border-border bg-background p-3"
             >
-              <span
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white"
-                style={{ backgroundColor: a.avatar_color || "#25D366" }}
-              >
-                <Icon name="Smartphone" className="h-4 w-4" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-[13px] font-semibold">
-                    {a.display_name || a.phone_number || "WhatsApp number"}
-                  </span>
-                  {a.is_default && (
-                    <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-primary">
-                      Default
+              <div className="flex items-center gap-3">
+                <span
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white"
+                  style={{ backgroundColor: a.avatar_color || "#25D366" }}
+                >
+                  <Icon name="Smartphone" className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-[13px] font-semibold">
+                      {a.display_name || a.phone_number || "WhatsApp number"}
                     </span>
+                    {a.is_default && (
+                      <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-primary">
+                        Default
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                    <span>{a.phone_number || "—"}</span>
+                    {/* The badge has a shape of its own. At 390 it wraps, and a dot would hang. */}
+                    {a.needs_reconnect ? null : <span aria-hidden>·</span>}
+                    <SyncBadge account={a} />
+                  </div>
+                  {/* A refused token cannot start an import, so no line offers one. */}
+                  {a.needs_reconnect ? null : (
+                    <HistoryLine
+                      account={a}
+                      starting={starting === a.id}
+                      onStart={() => void onStartHistory(a)}
+                    />
                   )}
                 </div>
-                <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
-                  <span>{a.phone_number || "—"}</span>
-                  <span aria-hidden>·</span>
-                  <SyncBadge status={a.sync_status} />
-                </div>
-                <HistoryLine
-                  account={a}
-                  starting={starting === a.id}
-                  onStart={() => void onStartHistory(a)}
-                />
+                <button
+                  onClick={() => void onDisconnect(a)}
+                  disabled={busy === a.id}
+                  title="Disconnect this number"
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-[12px] font-semibold text-muted-foreground hover:border-red-500/40 hover:text-red-500 disabled:opacity-50"
+                >
+                  {busy === a.id ? (
+                    <Icon name="Loader2" className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Icon name="Trash2" className="h-3.5 w-3.5" />
+                  )}
+                  Disconnect
+                </button>
               </div>
-              <button
-                onClick={() => void onDisconnect(a)}
-                disabled={busy === a.id}
-                title="Disconnect this number"
-                className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-[12px] font-semibold text-muted-foreground hover:border-red-500/40 hover:text-red-500 disabled:opacity-50"
-              >
-                {busy === a.id ? (
-                  <Icon name="Loader2" className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Icon name="Trash2" className="h-3.5 w-3.5" />
-                )}
-                Disconnect
-              </button>
+              <ReconnectNotice account={a} />
             </div>
           ))}
 
@@ -202,19 +210,5 @@ function HistoryLine({
         </Button>
       )}
     </div>
-  );
-}
-
-function SyncBadge({ status }: { status: string }) {
-  const live = status === "live";
-  return (
-    <span
-      className={`inline-flex items-center gap-1 ${
-        live ? "text-success" : "text-muted-foreground"
-      }`}
-    >
-      {live ? <Icon name="Check" className="h-3 w-3" /> : null}
-      {live ? "Live" : status || "idle"}
-    </span>
   );
 }

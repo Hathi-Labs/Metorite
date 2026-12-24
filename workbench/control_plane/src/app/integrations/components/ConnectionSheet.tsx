@@ -176,6 +176,11 @@ export interface SheetBodyProps {
   chat?: { brief: PanelRead<McpBrief>; use: PanelRead<McpUse> } | null;
   /** LCJ-6: the admin adds another office. Set only while the link flag is on. */
   onAddOffice?: () => void;
+  /**
+   * WS-20 WA-C4b: open the token dialog of a company WhatsApp number. Set only
+   * for a marked number and a person who may connect it (`companyNumberToReconnect`).
+   */
+  onNumberReconnect?: () => void;
 }
 
 /** LCJ-6: the two link-row acts. Own component, so the note state is a hook of its own. */
@@ -229,6 +234,7 @@ export function SheetBody({
   reconnecting,
   chat,
   onAddOffice,
+  onNumberReconnect,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
@@ -352,6 +358,11 @@ export function SheetBody({
             data-mcp-connect={plan.connect}
           >
             {CONNECT_LABEL[plan.connect]}
+          </Button>
+        ) : null}
+        {onNumberReconnect ? (
+          <Button variant="primary" size="sm" icon="RefreshCw" onClick={onNumberReconnect} data-number-reconnect="">
+            {RECONNECT_LABEL}
           </Button>
         ) : null}
         {!offer && plan.reconnect && plan.reconnectHref ? (

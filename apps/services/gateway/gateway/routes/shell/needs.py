@@ -1858,6 +1858,60 @@ async def _servers_down(user: UserContext) -> Found:
     return Found(shown, len(items), capped=len(items) > PER_APP)
 
 
+# ── WhatsApp: a number whose token Meta refused (WS-20 WA-C4b) ─────────────
+#
+# whatsapp_message_manager.md §12.4.2, task 6693. WA-C4a marks the number. This
+# source gives ONE row for each marked number, kind `connection_attention`, app
+# `integrations`:
+#   - a number of a member: to its owner only. An admin never sees it.
+#   - a company number: to each holder of `integrations:manage`.
+# The gate is `feature:whatsapp`, the gate of each route that connects a number
+# again. So a row never goes to a person who cannot act on it.
+#
+# The id is `whatsapp:reauth:<account id>`, and `at` is the time of the mark. So
+# each read gives the same row. A new token clears the mark, and the row goes.
+# The source writes no SQL: `reauth.marked_numbers` reads under its own
+# `tenant_session(org)`. The org comes from the session (R5).
+# `WHATSAPP_REAUTH_ORGS` gates it inside (SourceAbsent), before any SQL. It
+# gives no feed signal. Its Reach class is `none`: no mail and no push. The
+# client `NEEDS_SOURCE_APP` does not map it, and `countsByApp` leaves its rows
+# out, so it never changes the count of the `integrations` source.
+# Fence: `tests/unit/test_wa_reauth_bell.py`, and the bell part of
+# `tests/unit/test_wa_reauth_r8.py` (R8).
+
+WHATSAPP_REAUTH_TITLE = {
+    "member": "Connect your WhatsApp number again",
+    "org": "Connect the company WhatsApp number again",
+}
+WHATSAPP_REAUTH_HREF = {
+    "member": "/whatsapp/numbers",
+    "org": "/integrations?view=connections",
+}
+
+
+async def _whatsapp_numbers(user: UserContext) -> Found:
+    from gateway.routes.whatsapp import reauth
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not reauth.reauth_enabled(org):
+        raise SourceAbsent("WHATSAPP_REAUTH_ORGS does not hold the org")
+    me = str(getattr(user, "email", None) or "").strip()
+    if "@" not in me:
+        return Found([], 0, capped=False)
+    rows = await reauth.marked_numbers(
+        org, email=me, company=user.has_permission(CONNECT_RIGHT), limit=PER_APP + 1)
+    items = [
+        _item(id=f"whatsapp:reauth:{r.id}", app="integrations", kind="connection_attention",
+              title=WHATSAPP_REAUTH_TITLE[r.owner_kind],
+              detail="WhatsApp no longer accepts the sign-in for "
+                     f"{r.display_name or r.phone_number}.",
+              href=WHATSAPP_REAUTH_HREF[r.owner_kind], at=r.updated_at)
+        for r in rows
+    ]
+    shown = _sort(items)[:PER_APP]
+    return Found(shown, len(shown), capped=len(items) > PER_APP)
+
+
 # ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
 #
 # crm_conversational.md "S8 build notes", navigation_shell.md §7.2 amendment.
@@ -2091,6 +2145,14 @@ register(Provider("studio_connections", ("studio",), _connection_breaks,
 # inside (SourceAbsent).
 register(Provider("mcp_health", ("integrations",), _servers_down, SERVER_DOWN_KINDS,
                   permission=CONNECT_RIGHT, app="integrations"))
+# WS-20 WA-C4b: the WhatsApp numbers that need a new sign-in register right
+# after the MCP servers. The gate is `feature:whatsapp`, with no permission,
+# because the owner of a number holds no admin right. `integrations:manage`
+# chooses the company rows inside the run, so it joins the cache key
+# (`hash_permission`). The flag lives inside (SourceAbsent).
+register(Provider("whatsapp_numbers", ("whatsapp",), _whatsapp_numbers,
+                  CONNECTION_ATTENTION_KINDS, hash_permission=CONNECT_RIGHT,
+                  app="integrations"))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
 # skill rows inside the run (`hash_permission`), so a member with no right

@@ -361,6 +361,66 @@ export function consoleAccess(access: Access): ConsoleAccess {
   };
 }
 
+// ── A company WhatsApp number that needs a new sign-in (WS-20 WA-C4b) ─────
+//
+// Spec: whatsapp_message_manager.md §12.4.2. The gateway asks for
+// `feature:whatsapp` and `integrations:manage` on the reconnect route, so the
+// button shows only to a person who holds both. A member row has no button
+// here: its owner connects it in WhatsApp, Numbers, and the bell opens it.
+
+/** The account id of the company number that this person may connect again, or null. */
+export function companyNumberToReconnect(
+  row: Pick<Connection, "id" | "kind" | "scope" | "status">,
+  access: Access,
+): string | null {
+  const prefix = "whatsapp:";
+  if (row.kind !== "whatsapp" || row.scope !== "org" || row.status !== "needs_reconnect") return null;
+  if (!hasCapability(access, "integrations:manage") || !access.features.includes("whatsapp")) return null;
+  return row.id.startsWith(prefix) ? row.id.slice(prefix.length) || null : null;
+}
+
+/** The words of the dialog and of its toast. */
+export function companyNumberCopy(name: string) {
+  return {
+    title: `Connect ${name} again`,
+    body: "Paste a new access token from Meta for this number. Chats and settings stay.",
+    field: "Access token",
+    cancel: "Cancel",
+    confirm: "Connect again",
+    done: `${name} is connected again.`,
+  };
+}
+
+/** The token field of that dialog. The token lives here only: no URL, no storage, no cache. */
+export interface TokenField {
+  token: string;
+  busy: boolean;
+  error: string | null;
+}
+export type TokenEvent =
+  | { type: "typed"; token: string }
+  | { type: "sent" }
+  | { type: "refused"; error: string }
+  | { type: "saved" }
+  | { type: "closed" };
+
+export const EMPTY_TOKEN: TokenField = { token: "", busy: false, error: null };
+
+/** A save and a close each empty the field. A refusal keeps the text, so the person can correct it. */
+export function tokenStep(state: TokenField, event: TokenEvent): TokenField {
+  switch (event.type) {
+    case "typed":
+      return { ...state, token: event.token, error: null };
+    case "sent":
+      return { ...state, busy: true, error: null };
+    case "refused":
+      return { ...state, busy: false, error: event.error };
+    case "saved":
+    case "closed":
+      return EMPTY_TOKEN;
+  }
+}
+
 // ── The side panel ────────────────────────────────────────────────────────
 
 /**

@@ -1312,6 +1312,10 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "secret",
         "Checks a Meta access token before the number connects. A secret never goes through the chat.",
     ),
+    "POST /api/whatsapp/org/numbers/{}/reconnect": (
+        "secret",
+        "Saves a new Meta access token for a company number. A secret never goes through the chat.",
+    ),
     "POST /api/whatsapp/connect/embedded": (
         "oauth",
         "The return step of Meta's embedded sign-up, after the member signs in to Meta.",
