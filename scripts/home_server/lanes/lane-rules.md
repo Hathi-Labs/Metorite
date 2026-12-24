@@ -190,7 +190,7 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
     - Never replace that run with tests that you pick by hand alone. When the
       full list is too slow, run your own tests and
       `timeout 900 uv run python scripts/affected_tests.py --quick --run`. It
-      runs your changed tests and the cheap fences that turned pr-check red
+      runs your changed files of `tests/unit` and the cheap fences that turned pr-check red
       lately (task 2329). It takes one minute on a quiet box, and more under load.
     - Push only on a pass. Push once for each round of fixes, not once for
       each commit.

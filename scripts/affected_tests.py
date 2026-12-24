@@ -1670,9 +1670,10 @@ def file_durations(root: Path = ROOT) -> dict[str, float]:
 
 
 def quick_selection(changed: list[str], root: Path = ROOT) -> tuple[list[str], list[str]]:
-    """(files to run, files that need a database and have none).
+    """(files to run, the ones of them whose database tests skip, because there is no database).
 
-    An R8 file skips with no database, and a skip is no check. So it is named."""
+    `r8_files` over-selects on purpose: such a file can hold many tests that need no
+    database. So the file runs, and pytest skips only its gated tests."""
     import red_fences  # scripts/red_fences.py, standard library only
 
     own = {c for c in changed if c.startswith(TESTS.as_posix()) and Path(c).name.startswith("test_")}
@@ -1681,14 +1682,17 @@ def quick_selection(changed: list[str], root: Path = ROOT) -> tuple[list[str], l
     if all(os.environ.get(v, "").strip() for v in R8_VARS):
         return picked, []
     need_db = set(r8_files(root))
-    return [p for p in picked if p not in need_db], [p for p in picked if p in need_db]
+    return picked, [p for p in picked if p in need_db]
 
 
 def quick_plan(changed: list[str], extra: list[str]) -> tuple[list[str], list[str]]:
-    """(files, pytest arguments) for --quick. It prints the files that need a database."""
+    """(files, pytest arguments) for --quick. It names the files whose database tests skip."""
     picked, no_db = quick_selection(changed)
     if no_db:
-        print(f"quick: {len(no_db)} files need a database and do not run (scripts/dev_db.sh): {' '.join(no_db)}")
+        print(
+            f"quick: no database, so the R8 tests in these {len(no_db)} files skip. "
+            f"A skip is no check (scripts/dev_db.sh): {' '.join(no_db)}"
+        )
     if not any(a.startswith(("-n", "--numprocesses")) for a in extra):
         extra = ["-n", str(QUICK_WORKERS), *extra]
     return picked, extra

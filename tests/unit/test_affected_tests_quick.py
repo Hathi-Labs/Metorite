@@ -38,11 +38,11 @@ def test_quick_takes_the_changed_tests_and_the_list(tree: Path, monkeypatch: pyt
     assert sel.quick_selection([C, "docs/x.md", "tests/unit/_helper.py"], tree) == ([A, B, C], [])
 
 
-def test_a_database_file_with_no_database_is_named(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A skip is no check, so --quick says which files it cannot run."""
+def test_a_database_file_runs_and_is_named_with_no_database(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It can hold tests that need no database, so it runs. A skip is no check, so it is named."""
     for v in sel.R8_VARS:
         monkeypatch.delenv(v, raising=False)
-    assert sel.quick_selection([C], tree) == ([A, C], [B])
+    assert sel.quick_selection([C], tree) == ([A, B, C], [B])
 
 
 def test_the_command_runs_the_list_with_workers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,12 +81,27 @@ def test_a_junit_file_gives_its_red_files(tmp_path: Path) -> None:
 
 
 def test_the_real_list_is_cheap() -> None:
-    """About 45 s on 4 workers of a quiet box. When this goes over, lower MAX_SECONDS or KEEP_DAYS.
-    A listed file that a branch deletes is no fault: --quick drops it."""
+    """The writer holds the list under MAX_TOTAL. The slack is for a durations refresh that
+    came with no new list. A listed file that a branch deletes is no fault: --quick drops it."""
     rows = red.read_list()
     seconds = sel.file_durations()
-    assert len(rows) >= 10
-    assert sum(seconds.get(n, 0.0) for n in rows) <= 400
+    assert rows
+    assert sum(seconds.get(n, 0.0) for n in rows) <= 2 * red.MAX_TOTAL
+
+
+def test_the_list_has_a_total_limit_and_the_oldest_files_leave_first(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(red, "MAX_TOTAL", 20.0)
+    days = {A: "2026-12-20", B: "2026-12-23", C: "2026-12-22"}
+    assert red.merge({}, days, TODAY, dict.fromkeys(days, 9.0), tree) == {B: "2026-12-23", C: "2026-12-22"}
+
+
+def test_a_slow_github_ends_the_fetch(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    monkeypatch.setattr(red, "FETCH_SECONDS", -1)
+    monkeypatch.setattr(red, "gh", lambda *a: '[{"databaseId": 1, "createdAt": "2026-12-24T00:00:00Z"}]')
+    assert red.fetch(2, TODAY) == {}
+    assert "No time for 1 runs" in capsys.readouterr().out
 
 
 def test_the_nightly_pr_carries_the_list_and_survives_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
