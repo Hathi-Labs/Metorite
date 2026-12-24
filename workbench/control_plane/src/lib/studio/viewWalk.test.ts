@@ -173,7 +173,8 @@ describe("a view that shows a missing value", () => {
     expect(line.length).toBeLessThanOrEqual(300);
     expect(line).toContain('"undefined"');
     expect(line).toContain("change the sample row");
-    expect(line).toContain("and 12 more");
+    // Two names of 39 characters fill the 90 that the names may take (JUNK_NAMES_CHARS, review of PR 4954).
+    expect(line).toContain("and 13 more");
   });
   it("still writes the lines when the walk stops at its time cap", async () => {
     // Mutation: write the junk lines only on the normal end of the loop -> red.
@@ -197,7 +198,8 @@ function recordFake(spec: { groups: string[][]; offers: Record<string, string[]>
   const selected = new Map<number, string>();
   spec.groups.forEach((g, i) => selected.set(i, g[0]));
   let current = spec.groups[0][0];
-  let pending: string[] = [];
+  const pending: string[] = [];
+  const trace: string[] = [];
   let panel: string | null = null;
   let panelTab = "Details";
   const tabsOfPanel = () => ["Details", ...Object.keys(spec.panel?.tabs ?? {})];
@@ -208,7 +210,8 @@ function recordFake(spec: { groups: string[][]; offers: Record<string, string[]>
       selected: selected.get(gi) === name,
       open: () => { selected.set(gi, name); current = name; log.push(`view ${name}`); },
     }))),
-    async settle() { clock += spec.tickMs ?? 100; },
+    async settle() { clock += spec.tickMs ?? 100; trace.push("s"); },
+    beat: () => { trace.push("b"); },
     takeErrors: () => pending.splice(0, pending.length),
     inspect: () => ({ blank: false, findings: [], junk: [] }),
     report: (l) => lines.push(l),
@@ -232,7 +235,7 @@ function recordFake(spec: { groups: string[][]; offers: Record<string, string[]>
       return true;
     },
   };
-  return { driver, lines, notes, log, now: () => clock };
+  return { driver, lines, notes, log, trace, now: () => clock };
 }
 
 const SLOT = "RecordPanel: `activity` holds data, not something to draw.";
@@ -273,6 +276,22 @@ describe("the walk opens one record of each kind (task 6667)", () => {
     const f = recordFake({ groups: [["Board"]], offers: { Board: ["row"] }, panel: { errors: [SLOT, SLOT], tabs: { Activity: { errors: [SLOT, "other"] } } } });
     await walkViews(f.driver, f.now);
     expect(f.lines).toEqual([`View "Board (opened row)": ${SLOT}`, 'View "Board (opened row) / Activity": other']);
+  });
+
+  it("beats after each settle of a record, so the check never stores a quiet ok in the middle (review of PR 4954)", async () => {
+    const f = recordFake({
+      groups: [["Home", "Requests"], ["Open", "Closed"]],
+      offers: { Closed: ["row"] },
+      panel: { tabs: { Items: {}, Files: {}, Activity: { errors: ["late tab fault"] } } },
+    });
+    await walkViews(f.driver, f.now);
+    expect(f.log.filter((s) => s.startsWith("panel"))).toEqual(["panel Items", "panel Files", "panel Activity"]);
+    expect(f.trace.join("")).not.toContain("ss");
+  });
+
+  it("keeps the whole name of an opened record in a junk line (review of PR 4954)", () => {
+    const name = "Leave balances / Table (opened row) / Activity";
+    expect(junkLine([name, "Requests / Board (opened card)"], "undefined")).toContain(`"${name}", "Requests / Board (opened card)"`);
   });
 
   it("stops opening records when a panel stays open, with a note that does not fail the check", async () => {

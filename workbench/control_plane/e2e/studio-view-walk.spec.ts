@@ -220,3 +220,42 @@ test("a healthy screen with a row and a card that open a record passes", async (
   const puts = await check(page, records("<p>Created by Asha</p>", board));
   expect(puts[0], JSON.stringify(puts)).toMatchObject({ ok: true, errors: [] });
 });
+
+// Review of PR 4954 (P1): a record with a long way back and a panel with 4 tabs takes about 7 settles. With no beat
+// between them, the check stored ok before the fault of the last tab came. Mutation: drop the beat in `settled`.
+const longRecord = [
+  'import { AppShell, DataTable, Dialog, DialogContent, DialogHeader, DialogTitle, Tabs, TabsList, TabsTrigger, TabsContent, ViewSwitcher } from "@cc/ui/blocks";',
+  'import { useState } from "react";',
+  'const nav = [{ id: "p0", label: "Home" }, { id: "p1", label: "Requests" }, { id: "p2", label: "Other" }];',
+  'const rows = [{ id: 1, title: "Valves" }, { id: 2, title: "Pumps" }];',
+  'function Late() { console.error("late tab fault"); return <p>late tab</p>; }',
+  "function Page1() {",
+  '  const [view, setView] = useState("board");',
+  "  const [open, setOpen] = useState<null | { id: number; title: string }>(null);",
+  "  return (<div>",
+  '    <ViewSwitcher views={[{ id: "board", label: "Board" }, { id: "table", label: "Table" }]} value={view} onValueChange={setView} />',
+  '    {view === "board" ? <p>board view</p> : (',
+  '      <Tabs defaultValue="open"><TabsList><TabsTrigger value="open">Open</TabsTrigger><TabsTrigger value="closed">Closed</TabsTrigger></TabsList>',
+  '        <TabsContent value="open"><p>open list</p></TabsContent>',
+  '        <TabsContent value="closed"><DataTable columns={[{ key: "title", header: "Title" }]} data={rows} onRowClick={(r) => setOpen(r as { id: number; title: string })} /></TabsContent>',
+  "      </Tabs>)}",
+  "    <Dialog open={open !== null} onOpenChange={(o) => { if (!o) setOpen(null); }}>",
+  '      <DialogContent><DialogHeader><DialogTitle>{open ? open.title : "Request"}</DialogTitle></DialogHeader>',
+  '        <Tabs defaultValue="a"><TabsList><TabsTrigger value="a">Details</TabsTrigger><TabsTrigger value="b">Items</TabsTrigger><TabsTrigger value="c">Files</TabsTrigger><TabsTrigger value="d">Activity</TabsTrigger></TabsList>',
+  '          <TabsContent value="a"><p>details</p></TabsContent><TabsContent value="b"><p>items</p></TabsContent><TabsContent value="c"><p>files</p></TabsContent><TabsContent value="d"><Late /></TabsContent>',
+  "        </Tabs>",
+  "      </DialogContent>",
+  "    </Dialog>",
+  "  </div>);",
+  "}",
+  "export default function Home() {",
+  '  return <AppShell title="Desk" nav={nav}>{(active: string) => active === "p1" ? <Page1 /> : <p>{active} page</p>}</AppShell>;',
+  "}",
+].join("\n");
+
+test("a fault in the last tab of a panel with a long way back never gets an ok first", async ({ page }) => {
+  const puts = await check(page, longRecord);
+  expect(puts[0].ok, JSON.stringify(puts)).toBe(false);
+  expect(puts[0].errors.join("\n")).toContain("(opened row) / Activity");
+  expect(puts[0].errors.join("\n")).toContain("late tab fault");
+});

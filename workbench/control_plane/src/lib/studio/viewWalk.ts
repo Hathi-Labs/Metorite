@@ -122,13 +122,32 @@ export function rootJunk(root: { innerText?: string; textContent?: string | null
 export const JUNK_VIEWS_SHOWN = 3;
 
 /**
+ * The most characters of one view name in a junk line. 48 keeps the name of an opened record whole, such as
+ * "Leave balances / Table (opened row) / Activity" (review of PR 4954). The word and the causes come first, so a cut
+ * of the line at 300 characters takes only names.
+ */
+export const JUNK_VIEW_CHARS = 48;
+
+/** The characters that the names of one junk line may take: 300, less the file prefix, the word, the causes and the count. */
+export const JUNK_NAMES_CHARS = 90;
+
+/**
  * The line for one junk word and the views that show it. The word and both causes come first, and the list of views
- * last, cut to {@link JUNK_VIEWS_SHOWN} names: the check cuts a long line, and the cut must never take the causes
- * (review of PR 4865).
+ * last, cut to {@link JUNK_VIEWS_SHOWN} names inside {@link JUNK_NAMES_CHARS}: the check cuts a long line, and the cut
+ * must never take the causes (review of PR 4865).
  */
 export function junkLine(views: readonly string[], word: string): string {
-  const shown = views.slice(0, JUNK_VIEWS_SHOWN).map((v) => `"${v.slice(0, 24)}"`).join(", ")
-    + (views.length > JUNK_VIEWS_SHOWN ? `, and ${views.length - JUNK_VIEWS_SHOWN} more` : "");
+  // At most JUNK_VIEWS_SHOWN names inside JUNK_NAMES_CHARS, and always the first.
+  const names: string[] = [];
+  let used = 0;
+  for (const v of views) {
+    const q = `"${v.slice(0, JUNK_VIEW_CHARS)}"`;
+    const add = (names.length ? 2 : 0) + q.length;
+    if (names.length >= JUNK_VIEWS_SHOWN || (names.length > 0 && used + add > JUNK_NAMES_CHARS)) break;
+    names.push(q);
+    used += add;
+  }
+  const shown = names.join(", ") + (views.length > names.length ? `, and ${views.length - names.length} more` : "");
   return `A view shows "${word}": a value is missing. Check the prop names of the kit parts and the field keys, `
     + `or change the sample row that holds it. ${views.length === 1 ? "View" : "Views"}: ${shown}.`;
 }
@@ -231,11 +250,17 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
     }
     records += 1;
     driver.beat?.((beats += 1));
+    // A beat after each settle: the check stores its first quiet result after 2.5 s with no beat, and a record takes
+    // up to 7 settles (review of PR 4954).
+    const settled = async () => {
+      await driver.settle();
+      driver.beat?.((beats += 1));
+    };
     for (const key of at.path) {
       const back = driver.tabs().find((x) => x.key === key);
       if (!back || back.selected) continue;
       back.open();
-      await driver.settle();
+      await settled();
     }
     driver.takeErrors();
     const part = (driver.openers?.() ?? []).find((o) => o.kind === kind);
@@ -251,14 +276,14 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
       }
     };
     part.open();
-    await driver.settle();
+    await settled();
     report();
     note(name, driver.panelJunk?.() ?? []);
     const inner = (driver.panelTabs?.() ?? []).filter((t) => !t.selected && !t.disabled).slice(0, WALK_MAX_PANEL_TABS);
     for (const t of inner) {
       if (now() - start >= capMs) break;
       t.open();
-      await driver.settle();
+      await settled();
       report(`${name} / ${t.name}`);
       note(`${name} / ${t.name}`, driver.panelJunk?.() ?? []);
     }
