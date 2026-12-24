@@ -1112,7 +1112,7 @@ def test_each_act_of_the_two_agents_has_a_named_home() -> None:
     rows = [line.strip("|").split("|") for line in block.splitlines() if line.startswith("| ")]
     named = [name for row in rows for name in re.findall(r"`([a-z_]+)`", row[0])]
     assert sorted(named) == sorted([*tasks, *apis]) and len(tasks) == 29
-    scope = set(CONFIG["tool_scope"]) | {"recall_timeline"}
+    scope = set(CONFIG["tool_scope"]) | {"recall_timeline", "save_memory"}
     for acts, home in ((row[0], row[1]) for row in rows):
         words = set(re.findall(r"`([a-z_-]+)`", home)) - {"my_tasks_list"}
         packs = words & set(tp.PACKS)
@@ -1148,7 +1148,7 @@ def test_the_audit_decides_every_agent_folder() -> None:
     said = {row[0].strip("`"): row[2] for row in rows}
     assert all(row[3] for row in rows)
     kept = {name for name, word in said.items() if word == "Keep"}
-    assert not kept & tp.RETIRED_OWNERS and tp.PACK_ONLY_OWNERS <= kept
+    assert not kept & tp.RETIRED_OWNERS and kept >= tp.PACK_ONLY_OWNERS
     folders = {path.parent.name.removeprefix("agent-")
                for path in (REPO / "apps/agents").glob("agent-*/config.json")}
     names = {{"crm": CRM, "projects": PA}.get(name, name) for name in folders}

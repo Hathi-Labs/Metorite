@@ -139,7 +139,7 @@ RETIRED_PERSONA_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     "apis-config": (
         ("You have three categories of tools:",
          "Never ask the member to paste a password, a key or a token into the chat. The member\n"
-         "types it on the Integrations page.\n\n"
+         "types it on the screen that connects the service, such as Integrations.\n\n"
          "You have three categories of tools:"),
     ),
 }

@@ -4042,7 +4042,7 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 | Read one task or its subtasks: `my_tasks_detail`, `my_tasks_subtasks` | `task_detail` of `projects` |
 | List my tasks: `my_tasks_list` | **Open gap.** `my_work` of `projects` gives the inbox and the tasks assigned to me. No tool gives the Next, Waiting, Someday or Reference list, or a filter by context. So the chat cannot answer "What am I waiting on?" after a member delegated a task. This gap blocks row L of §10.4 |
 | List projects: `my_tasks_list_projects` | `projects_tree` of `projects` for the company projects, and `my_areas` of `projects-reminders` for my private Areas |
-| Find a person: `my_tasks_people` | `people_for` of `projects`, by name, address or title, 8 rows at most. A search by role, department or skill has no home in these packs |
+| Find a person: `my_tasks_people` | `people_for` of `projects`, by name, address or title, 8 rows at most. `people_directory` of `people` searches by title, department and team, and by skill with the HR right. `fit_for_task` of `projects-plan` ranks people for one task by skill |
 | Capture: `my_tasks_capture`, `my_tasks_capture_many` | `create_personal_task` of `projects`, one call for each task. The model splits a paragraph itself. Nothing skips a duplicate |
 | Triage: `my_tasks_clarify`, `my_tasks_organize`, `my_tasks_move` | `set_my_overlay`, `update_task`, `move_task` and `defer` of `projects`. The model proposes the next step itself |
 | Change: `my_tasks_update`, `my_tasks_complete`, `my_tasks_set_stage`, `my_tasks_delegate`, `my_tasks_add_subtasks` | `update_task`, `complete`, `assign` and `add_subtasks` of `projects` |
@@ -4051,12 +4051,13 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 | The day: `my_tasks_schedule`, `my_tasks_unschedule`, `my_tasks_list_schedule`, `my_tasks_plan_day`, `my_tasks_replan_day`, `my_tasks_rollover`, `my_tasks_day_digest`, `my_tasks_set_one_thing` | The same tools, in the `calendar-day` pack |
 | No connector: `my_tasks_accounts`, `my_tasks_sync` | No home, by choice. Each one only answers that no outside tool exists (D52) |
 | The health of my lists: `my_tasks_inbox_insights` | **Open gap.** No tool counts each list, or gives the oldest capture, the old waiting tasks and the projects with no next action. It closes with the gap of `my_tasks_list` |
-| My estimates: `my_tasks_estimate_stats` | `my_tasks_day_digest` of `calendar-day` says how far my tasks run over the estimate. The full table is on the End of day screen only |
+| My estimates: `my_tasks_estimate_stats` | `my_tasks_day_digest` of `calendar-day` says how far my tasks run over the estimate. The End of day screen also gives the number of timed tasks |
 
 | Tools of `apis-config` | Where each act goes |
 |---|---|
 | `web_search`, `fetch_page`, `ask_questions`, `emit_generative_ui` | The one assistant holds each of them in every turn |
-| `save_note`, `recall_notes` | `remember` and `recall_timeline` of the one assistant. `ORCHESTRATOR_FLOOR_TRIM` takes the two note tools out |
+| `save_note` | `save_memory` of the one assistant. It saves a fact about the member, and not a notes file. The flag ORCHESTRATOR_FLOOR_TRIM takes this note tool out |
+| `recall_notes` | `remember` and `recall_timeline` of the one assistant. The same flag takes this note tool out |
 | `install_dependency` | No home, by choice. The set-up of an API needs no Python package in the chat |
 
 - **The set-up of an API.** Where `TOOL_PACKS` names `org-admin`, that pack gives `discover_api_setup`, `read_integrations` and `probe_integration`, and the routes decide the right of the member. In each other org the chat searches the web for the steps. `apis-config` had no other tool for it.
