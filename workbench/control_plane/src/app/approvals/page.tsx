@@ -38,7 +38,7 @@ import type { PendingAction } from "@/app/api/actions/pending/route";
 import { rowTitle as actionRowTitle } from "./lib/approvalSummary";
 import { ApprovalTabs } from "./components/ApprovalTabs";
 import { KeptAction } from "./components/KeptAction";
-import { type Kept, outcomeOf, splitRows } from "./lib/approvalOutcome";
+import { type Kept, keepAfter, listRows, outcomeOf } from "./lib/approvalOutcome";
 import {
   FULL_LIST_HREF,
   FULL_LIST_LABEL,
@@ -81,6 +81,13 @@ function ActionParam({ onAction }: { onAction: (id: string | null) => void }) {
   return null;
 }
 
+/** A copy of the record with one id left out. */
+function without<T>(record: Record<string, T>, id: string): Record<string, T> {
+  const rest = { ...record };
+  delete rest[id];
+  return rest;
+}
+
 export default function ApprovalsPage() {
   // The queue and how its last load ended. A failed load keeps the rows the
   // member sees (`afterLoad`), and never reads as an empty queue.
@@ -91,7 +98,10 @@ export default function ApprovalsPage() {
   // The actions that ended badly, with their words (task 6736). A read of the
   // queue does not clear them. Only the person's Close does.
   const [kept, setKept] = useState<Record<string, Kept<PendingAction>>>({});
-  const { open: rows, closed } = splitRows(queue.rows, kept);
+  // The rows whose approve or reject runs now. A read does not take them away.
+  const [running, setRunning] = useState<Record<string, PendingAction>>({});
+  const listed = listRows(queue.rows, kept, running);
+  const rows = listed.filter((x) => !x.kept).map((x) => x.row);
   // WS-55 EA-18c. The "For me" list of Projects. While its route is on
   // (`AGENT_QUESTIONS_ORGS`), it replaces the CIV-14k section below and the
   // page draws two tabs. `on` is false when the route answers 404.
@@ -109,7 +119,7 @@ export default function ApprovalsPage() {
   const [actionId, setActionId] = useState<string | null>(null);
   const { marked, gone: left } = markedRow(rows, actionId, queue.load);
   // A kept action says more than "no longer waiting", so that line stays away.
-  const gone = left && !closed.some((k) => k.row.id.toLowerCase() === actionId);
+  const gone = left && !listed.some((x) => x.row.id.toLowerCase() === actionId);
   // Scroll to the marked row once, when it first shows. The queue reloads
   // every 15 seconds, and a reload must not pull the page back to the row.
   const scrolledTo = useRef<string | null>(null);
@@ -188,23 +198,18 @@ export default function ApprovalsPage() {
     }
   };
 
-  const closeKept = useCallback((id: string) => {
-    setKept((k) => {
-      const n = { ...k };
-      delete n[id];
-      return n;
-    });
-  }, []);
+  const closeKept = (id: string) => {
+    // An old read can still hold the row. Its buttons must not come back.
+    if (kept[id]?.final) setQueue((q) => ({ ...q, rows: q.rows.filter((r) => r.id !== id) }));
+    setKept((k) => without(k, id));
+  };
 
   const act = async (row: PendingAction, action: "approve" | "reject") => {
     const id = row.id;
+    const before = kept[id];
     setBusy((b) => ({ ...b, [id]: action }));
-    setErrors((e) => {
-      const n = { ...e };
-      delete n[id];
-      return n;
-    });
-    closeKept(id);
+    setRunning((r) => ({ ...r, [id]: row }));
+    setErrors((e) => without(e, id));
     let status: number | null = null;
     let body: unknown = null;
     try {
@@ -221,20 +226,20 @@ export default function ApprovalsPage() {
       const outcome = outcomeOf(action, status, body);
       if (outcome.kind === "retry") {
         setErrors((e) => ({ ...e, [id]: outcome.words }));
+        setKept((k) => without(k, id));
         return;
       }
       setQueue((q) => ({ ...q, rows: q.rows.filter((r) => r.id !== id) }));
       if (outcome.kind === "kept") {
-        setKept((k) => ({ ...k, [id]: { row, words: outcome.words, final: outcome.final } }));
+        setKept((k) => ({ ...k, [id]: keepAfter(row, outcome, before) }));
         // The next read says if the row still waits. Then it gets its buttons.
         void load();
+      } else {
+        setKept((k) => without(k, id));
       }
     } finally {
-      setBusy((b) => {
-        const n = { ...b };
-        delete n[id];
-        return n;
-      });
+      setBusy((b) => without(b, id));
+      setRunning((r) => without(r, id));
     }
   };
 
@@ -410,11 +415,7 @@ export default function ApprovalsPage() {
       </div>
 
       <div className="mt-4 flex flex-col gap-2">
-        {closed.map((k) => (
-          <KeptAction key={k.row.id} kept={k} onClose={() => closeKept(k.row.id)} />
-        ))}
-
-        {queue.load === "ok" && rows.length === 0 && closed.length === 0 && (waiting?.length ?? 0) === 0 && (
+        {queue.load === "ok" && listed.length === 0 && (waiting?.length ?? 0) === 0 && (
           <div className="rounded-lg border border-border bg-card/50 px-4 py-8 text-center">
             <p className="text-sm text-muted-foreground">
               Nothing awaiting approval.
@@ -427,7 +428,8 @@ export default function ApprovalsPage() {
           </div>
         )}
 
-        {rows.map((r) => {
+        {listed.map(({ row: r, kept: ended }) => {
+          if (ended) return <KeptAction key={r.id} kept={ended} onClose={() => closeKept(r.id)} />;
           const args =
             (r.payload?.args as Record<string, unknown> | undefined) ?? {};
           // The row a link names wears the house selected look, the cursor
