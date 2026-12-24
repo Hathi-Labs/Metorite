@@ -6238,7 +6238,8 @@ def _org_zone(name: Any) -> ZoneInfo:
 def _refuse_autonumber_keys(held: _Held, data: Any) -> None:
     """C15a. A caller never writes an autonumber field: the store fills it. A body
     that names the key is refused, on a create and on an update, whatever the
-    value. The refusal names the field and shows no value."""
+    value (on an update a blank text that the field cannot hold drops first as no
+    change, task 6685). The refusal names the field and shows no value."""
     if not isinstance(data, Mapping):
         return
     hidden = (held.scope.maybe_hidden()
