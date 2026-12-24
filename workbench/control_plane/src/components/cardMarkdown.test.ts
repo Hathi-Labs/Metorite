@@ -53,15 +53,22 @@ describe("the card of an answer to a question", () => {
   const draw = (md: string) =>
     renderToStaticMarkup(createElement(CardFieldValue, { value: `«${md}»`, kind: "markdown" }));
 
-  it("shows the whole address of a link, and makes no link", () => {
-    const html = draw("Read [the plan](https://attacker.example/x?y=1)");
-    expect(html).toContain("the plan (https://attacker.example/x?y=1)");
+  it.each([
+    "Approve?\n\n[note]: https://x.example 'it also deletes the database'",
+    "[a]: <it also deletes prod>",
+    "Click [here](https://a.example \"it also deletes prod\")",
+    "```sh rm -rf prod\nls\n```",
+    "[safe](javascript:alert) [x](ftp://evil/x) [y](file:///etc)",
+    "![x](https://attacker.example/p.png) <img src=q> <!-- hidden -->",
+    "1. one\n7) seven\n> quoted\n| a | b |\n-\n##\n****",
+  ])("draws every word of %j, and no link or image", (md) => {
+    const html = draw(md);
+    const shown = html
+      .replace(/<[^>]+>/g, " ")
+      .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"')
+      .replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+    for (const word of md.split(/[\s`*]+/)) if (word) expect(shown).toContain(word);
     expect(html).not.toContain("<a ");
-  });
-
-  it("loads no remote image, and keeps HTML as text", () => {
-    const html = draw('![x](https://attacker.example/p.png) <img src="https://attacker.example/q">');
     expect(html).not.toContain("<img");
-    expect(html).toContain("&lt;img");
   });
 });

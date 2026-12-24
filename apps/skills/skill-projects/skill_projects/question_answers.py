@@ -193,10 +193,12 @@ async def answer_agent_question(run_id: str, answer: str = "", option_ids: str =
         parts.append(", ".join(data(labels[p]) for p in picked))
     if text:
         parts.append(data(text))
+    #: The question with no break mark, for the headline and the receipt.
+    flat = " ".join(asks.replace(CARD_LINE_BREAK, " ").split())
     card: dict[str, Any] = {"question": asks, "answer": " · ".join(parts)}
     if not await _confirm(
         title="Answer this agent question?",
-        detail=" ".join(asks.replace(CARD_LINE_BREAK, " ").split()),
+        detail=flat,
         context=_fields_block(
             card, lead="The answer goes on the task as a comment that everyone who can open "
                        "the task reads. The agent then reads it."),
@@ -212,4 +214,4 @@ async def answer_agent_question(run_id: str, answer: str = "", option_ids: str =
             said = str(getattr(exc, "detail", "") or "").strip() or "The server refused it."
             return f"{REFUSED} {said} Nothing was changed."
         raise
-    return _outcome(written, question, text, picked, asks, rid)
+    return _outcome(written, question, text, picked, flat, rid)

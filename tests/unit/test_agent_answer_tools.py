@@ -431,3 +431,17 @@ def test_a_question_keeps_its_line_breaks_on_one_card_line() -> None:
     assert "\n" not in shown
     cut = question_lines("a\n" * 500, 40)
     assert cut.endswith("…»") and len(cut) <= 42
+
+
+def test_the_browser_copies_of_the_card_constants_match() -> None:
+    """Task 4894. The card holds its own copy of the two notes and the mark.
+    Mutation: change one side only -> red, and the card would draw raw text."""
+    from pathlib import Path
+
+    from skill_projects.writes import CARD_LINE_BREAK, CARD_NOTE, CARD_NOTE_PLAIN
+
+    src = Path(__file__).parents[2] / "workbench" / "control_plane" / "src"
+    card = (src / "components" / "ConfirmationCard.tsx").read_text(encoding="utf-8")
+    fields = (src / "lib" / "cardFields.ts").read_text(encoding="utf-8")
+    assert f'"{CARD_NOTE}"' in card and f'"{CARD_NOTE_PLAIN}"' in card
+    assert f'CARD_LINE_BREAK = "\\u{ord(CARD_LINE_BREAK):04x}"' in fields
