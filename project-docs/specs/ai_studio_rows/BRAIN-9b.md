@@ -42,7 +42,7 @@ A screen can send what it read to an outside address (`L1.md`, "Accepted limit")
 2. A get sends exactly `{id, read: true}`. A list that names `id` or `data` sends nothing. A get that names `data` sends nothing. Fence: `realDoor.exportReads.test.ts`. It goes red without the marker.
 3. A 404 gives the sentence above, and `isMemberReason` accepts it. Another cell of the screen still reads.
 4. A preview shows no sample row for an export.
-5. The captures show a code screen in light and dark, at 1440 and 390. They also show compact density and a changed accent. One capture shows the sentence of a miss.
+5. The captures show a code screen in light and dark, at 1440 and 390. They also show compact density. A changed accent does not reach the frame of any Studio app today, because `appTokens` takes no accent (task 6755). So the accent capture shows that nothing changes. One capture shows the sentence of a miss.
 6. A list keeps `limit` and `offset`, and gives `total`. A 503 gives the busy sentence and sends one call only.
 7. The page pattern and the server grammar take and refuse the same ids. Fence: `test_studio_exports.py`. It goes red when one side gets a new verb.
 8. A stored field of a refused type, or with `lines`, leaves the answer, the filter and the sort. Fence: `test_studio_exports.py`. It goes red without the check in `_normal`.
