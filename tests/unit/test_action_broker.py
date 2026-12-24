@@ -8,6 +8,7 @@ broker cannot perform any real write — it is inert until wired in.
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 from action_broker import (
@@ -551,10 +552,10 @@ def test_a_raise_marks_the_row_failed_with_fixed_words(_fake_db, broker_log, mak
         ("failed", "approved",
          {"ok": False, "error": _STOPPED, "outcome": "unknown", "cause": "error"}),
     ]
-    # The line holds the class only, and nothing else holds the text.
-    assert broker_log.lines == [("action_broker.handler_failed", {
-        "action": "clickup.comment", "action_id": action_id, "error_type": name,
-    })]
+    # The line holds the class and the code site, and nothing holds the text.
+    ((event, line),) = broker_log.lines
+    assert event == "action_broker.handler_failed" and ":" in line.pop("code_site")
+    assert line == {"action": "clickup.comment", "action_id": action_id, "error_type": name}
     assert _PRIVATE not in repr((res, _fake_db.executed, broker_log.lines))
 
 
@@ -714,6 +715,83 @@ def test_a_result_that_json_cannot_encode_still_marks_applied(_fake_db, broker_l
         ("approved", "pending", None),
         ("applied", "approved", {"ok": True, "result_not_stored": True}),
     ]
-    assert broker_log.lines == [("action_broker.result_not_stored", {
-        "action": "clickup.comment", "action_id": action_id, "status": "applied",
-    })]
+    assert broker_log.of("action_broker.result_not_stored") == [
+        {"action": "clickup.comment", "action_id": action_id, "status": "applied"}]
+    assert {x["error_type"] for x in broker_log.of("action_broker.mark_failed")} == {"TypeError"}
+
+
+@pytest.fixture
+def recorded(monkeypatch) -> list[tuple[Any, dict]]:
+    from action_broker import broker
+
+    rows: list[tuple[Any, dict]] = []
+    monkeypatch.setattr(broker, "record_tool_failure", lambda exc, **kw: rows.append((exc, kw)))
+    return rows
+
+
+def test_a_raise_writes_one_failure_record(_fake_db, broker_log, recorded):
+    """Site D3 of ``tool_failure_log.md`` §4.2. The route answers 200, so the
+    gateway door cannot see the error."""
+    boom = _runtime_error()
+
+    async def _h(p):
+        raise boom
+
+    asyncio.run(approve(_queue_one(_fake_db, _h), "user:vijay"))
+    assert recorded == [(boom, {"source": "door_5xx", "error_code": "unhandled_500",
+                                "tool": "clickup.comment", "surface": "app"})]
+
+
+def test_a_cancel_and_a_busy_database_write_no_failure_record(
+    _fake_db, broker_log, recorded, monkeypatch,
+):
+    """The door skips a busy database, and a cancel is no error of the code."""
+    from action_broker import broker
+
+    async def _cancelled(p):
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(approve(_queue_one(_fake_db, _cancelled), "user:vijay"))
+
+    async def _busy(p):
+        raise RuntimeError("busy")
+
+    monkeypatch.setattr(broker.db_busy, "is_db_unavailable", lambda exc: True)
+    res = asyncio.run(approve(_queue_one(_fake_db, _busy), "user:vijay"))
+    assert res["error"] == _STOPPED and recorded == []
+
+
+def test_a_short_fault_of_the_final_mark_keeps_the_result(_fake_db, broker_log, monkeypatch):
+    """The first final write fails and the second one lands, with the value."""
+    from action_broker import broker
+
+    real, tries = broker._mark, []
+
+    def _mark(action_id, status, **kw):
+        tries.append(status)
+        return 0 if tries.count("applied") == 1 and status == "applied" else real(
+            action_id, status, **kw)
+
+    async def _h(p):
+        return {"sent": 3}
+
+    action_id = _queue_one(_fake_db, _h)
+    monkeypatch.setattr(broker, "_mark", _mark)
+    assert asyncio.run(approve(action_id, "user:vijay"))["status"] == "applied"
+    assert tries == ["approved", "applied", "applied"]
+    assert _marks(_fake_db)[-1] == ("applied", "approved", {"ok": True, "result": {"sent": 3}})
+    assert not broker_log.of("action_broker.settle_failed")
+
+
+def test_a_lost_claim_leaves_a_line(_fake_db, broker_log, monkeypatch):
+    from action_broker import broker
+
+    async def _h(p):
+        raise AssertionError("it must not run")
+
+    action_id = _queue_one(_fake_db, _h)
+    monkeypatch.setattr(broker, "_mark", lambda *a, **k: 0)
+    assert asyncio.run(approve(action_id, "user:vijay"))["error"] == _LOST
+    assert broker_log.of("action_broker.claim_lost") == [
+        {"action": "clickup.comment", "action_id": action_id}]

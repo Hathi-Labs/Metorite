@@ -58,7 +58,9 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from acb_audit import AuditEvent, record, refuse_tenantless
-from acb_common import get_logger
+from acb_common import db_busy, get_logger
+from acb_common.failure_fingerprint import code_site_of
+from acb_common.failure_log import record_tool_failure
 from acb_common.no_person import NO_PERSON_PRESENT, no_person_present, no_person_refusal
 
 _log = get_logger("action_broker")
@@ -542,7 +544,10 @@ def _mark(
                 },
             )
             return int(getattr(res, "rowcount", 0) or 0)
-    except Exception:
+    except Exception as exc:
+        # The class only: a database error can quote the parameters.
+        _log.warning("action_broker.mark_failed", action_id=action_id, status=status,
+                     error_type=type(exc).__name__)
         return 0
 
 
@@ -605,11 +610,14 @@ def _settle(action_id: str, action: str, status: str, result: dict[str, Any]) ->
 
     It changes the row only while it is ``approved``. The value of a handler,
     or its own error, can be one that JSON or ``jsonb`` refuses. The status is
-    true all the same, so a second write keeps it and drops both. When no write changes
+    true all the same, so a last write keeps it and drops both. Before that, the
+    full result gets a second try, because a fault can be short. The guard on
+    ``approved`` makes each write happen once at most. When no write changes
     the row, one log line names the action, and the row stays ``approved``.
     """
-    if _mark(action_id, status, result=result, only_from="approved"):
-        return
+    for _ in range(2):
+        if _mark(action_id, status, result=result, only_from="approved"):
+            return
     bare = {k: v for k, v in result.items()
             if k != "result" and (k != "error" or v == STOPPED_WITH_ERROR)}
     if bare != result:
@@ -628,10 +636,15 @@ def _settle_stopped(
     """Mark a claimed action ``failed`` after its handler stopped. Never awaits.
 
     The text of ``exc`` can hold a provider answer or a person's data. So it
-    goes nowhere, and the log line holds the class only.
+    goes nowhere, and the log line holds the class and the code site only. The
+    route answers 200, so the gateway door (D1) sees no error. Site D3 writes
+    that failure here (``tool_failure_log.md`` §4.2).
     """
-    _log.error("action_broker.handler_failed",
-               action=action, action_id=action_id, error_type=type(exc).__name__)
+    _log.error("action_broker.handler_failed", action=action, action_id=action_id,
+               error_type=type(exc).__name__, code_site=code_site_of(exc))
+    if cause == "error" and not db_busy.is_db_unavailable(exc):
+        record_tool_failure(exc, source="door_5xx", error_code="unhandled_500",
+                            tool=action, surface="app")
     _settle(action_id, action, "failed", {
         "ok": False, "error": STOPPED_WITH_ERROR, "outcome": "unknown", "cause": cause,
     })
@@ -654,8 +667,9 @@ async def approve(action_id: str, reviewed_by: str) -> dict[str, Any]:
       the act may have run. ``execute`` and ``submit`` still let a raise pass;
     * a cancel does the same, and then the cancel goes on to the caller.
 
-    No path puts a row back to ``pending``. A killed process can still leave a
-    row ``approved``, and nobody can run that row again. The handler result is
+    No path puts a row back to ``pending``. A killed process, or a claim whose
+    answer from the database is lost, can still leave a row ``approved``, and
+    nobody can run that row again. The handler result is
     persisted. A run with no person present gets a refusal
     (:func:`_refuse_no_person`).
     """
@@ -669,6 +683,7 @@ async def approve(action_id: str, reviewed_by: str) -> dict[str, Any]:
         return {"ok": False, "error": f"action {action_id!r} is {status}, not pending"}
 
     if not _mark(action_id, "approved", reviewed_by=reviewed_by, only_from="pending"):
+        _log.warning("action_broker.claim_lost", action=proposal.action, action_id=action_id)
         return {"ok": False, "action_id": action_id, "error": CLAIM_LOST}
     try:
         res = await execute(proposal, member=reviewed_by)

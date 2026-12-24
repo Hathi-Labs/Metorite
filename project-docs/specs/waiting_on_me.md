@@ -1,6 +1,6 @@
 # Waiting — one list of what waits on you, and of what you wait on (WS-AP)
 
-**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-12-01 · **Owner:** vjvarada
+**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-12-24 · **Owner:** vjvarada
 
 **Status:** 🟡 **SPEC, ACCEPTED. AP-1a MERGED, dark** (task 1616, `bf0ece44b`, PR 1797): the read seam of §7.3 with four kinds, behind `WAITING_ORGS` (empty by default). **AP-8a MERGED, dark** (task 1858, `f9b7969e2`, PR 1829, migration 359): the person ask of §7.1 and §7.2, behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8b is NO-GO until the spec answers §8 B4 to B6.
 
@@ -696,7 +696,7 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 **AP-BUG-4: the acceptance.**
 
 - **F1.** A handler that raises leaves the row `failed` on a real database, and `approve` returns `ok: false`, `status: failed`.
-- **F2.** The row and the answer hold the fixed words "This action stopped with an error. It may have run. Check the result before you do it again." They hold no text of the exception. The log line holds its class and no message.
+- **F2.** The row and the answer hold the fixed words "This action stopped with an error. It may have run. Check the result before you do it again." They hold no text of the exception. The log line holds its class and its code site, and no message.
 - **F3.** An `HTTPException` from a handler gives the same result as F1 and F2. Its detail reaches nobody.
 - **F4.** A handler that returns `ok: false` stays as today: `failed`, with the handler's own error.
 - **F5.** Two approves that both read `pending` run the handler once. The loser gets the lost-claim words and does not change the row.
@@ -709,9 +709,11 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 
 - **The claim comes first.** `approve` moves the row from `pending` to `approved` with one conditional UPDATE. When that UPDATE changes no row, `approve` runs nothing and writes nothing more. The lost-claim words are "This action is already decided, or it could not be saved. This request did nothing. Refresh and look again."
 - **A raise never proves that nothing ran.** The outside act can come before the raise. So the row result is `{"ok": false, "error": <the fixed words>, "outcome": "unknown", "cause": "error"}`. A cancel writes `cause: interrupted`. No path puts the row back to `pending`.
-- **The final status.** Each final UPDATE changes the row only while it is `approved`. When it changes no row, the log line `action_broker.settle_failed` names the action. The answer to the person does not change.
+- **The trace of a crash.** The route answers 200, so the gateway door sees no error. The broker writes the failure record itself, as site D3 of `tool_failure_log.md` §4.2. The line `action_broker.claim_lost` names an approve that did not get its row.
+- **No screen lists a `failed` row yet.** The approver reads the words once, on the Approvals page. Task 6736 keeps them there until the person closes them.
+- **The final status.** Each final UPDATE changes the row only while it is `approved`. A write that fails gets one more try. When it changes no row, the log line `action_broker.settle_failed` names the action. The answer to the person does not change.
 - **A result that the database cannot store.** The action ran, so the row still says `applied`. The row then holds `result_not_stored: true` in place of the result. The log line `action_broker.result_not_stored` names the action. A refusal with such a text stays `failed` in the same way.
-- **The rows that are stuck today.** A row that is stuck in `approved` stays there, and nobody can run it again. A SIGKILL can still make such a row. This slice repairs none of them. It adds no sweep at startup, because another process can still run such a row.
+- **The rows that are stuck today.** A row that is stuck in `approved` stays there, and nobody can run it again. A SIGKILL can still make such a row. A claim that commits while its answer is lost can too. This slice repairs none of them. It adds no sweep at startup, because another process can still run such a row.
 - **The flip of `ACTION_BROKER_ENFORCE`.** `work_plan.md` §6 holds the blocker that this slice found. A failed CRM create can make a duplicate in Zoho.
 
 **AP-8b: the three open points.** Write each one before AP-8b starts.
