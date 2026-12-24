@@ -2208,6 +2208,22 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The limit.** When the 5 cards are used and clicked saves are left, a write that no click started is refused. The app then shows the words of the page, which say that the screen is busy.
 - **Fence.** `ccBridge.test.ts` holds the two counts. `changesLeft.test.ts` holds the times of the looks. `test_studio_templates.py` refuses a count in an app.
 
+**STU-CF-EX-9 (task 6678).** 🔨 **BUILT** (2026-12-23, branch `stu-ref-spares`, cut from `stu-page-changes`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app Spares (`spare-parts`) replaces the block template `spares` for a code-first org.
+
+- **The objects.** `part` holds the stock, the reorder level and the open order. `part_move` holds one line for each change of the stock.
+- **One change, one write.** Receive, Use and Count each send one update of the part. That update holds the new stock and its history line. So the stock and the history cannot disagree.
+- **Two members at once.** Each line names its place in the history in `slot`, and `slot` is unique. The store refuses the second of two changes that rest on one stock. The page then shows the new stock and keeps the typed text, on a click and on a card. The screen reads the sentence of the rule, with no place before it (`ruleSentence` in `screenMemberWords.ts`). `ruleSentence` checks no flag. So a custom screen of an org that is off `STUDIO_CODE_FIRST_ORGS` also gets the sentence of a rule without the place of its line.
+- **The rules of the store.** A part number is unique, and a stock is never below 0. The store refuses a break of either rule, also from another door.
+- **The scanner.** Enter in the search opens the part with that number. With no such part, the page offers to add it.
+- **The reorder list.** It groups by supplier the parts that are low or out and not on order. A receipt takes its quantity off the order, closes the order, or leaves it.
+- **A lost answer.** The line at the place of the change says whose change the store holds. The page says that your change is stored, or that another change came first and yours is not saved. With no line at that place, the change can still land. The page then says that it may not be saved, and it looks for the line at each next read. When it finds the line of an earlier click, it names that change and keeps the text that you typed after it. An edit stays open when only the stock or the order moved.
+- **The same values from two members.** The app sends nothing when the part holds the same order or edit already. The page cannot know who saved the values, so it names nobody. For an order it says to check that it did not go out twice.
+- **A phone.** The page brings the result of a press into the view. A good order on the reorder list moves nothing, so the member goes on down the list.
+- **A long history.** The page reads the newest 100 lines, and more on a click.
+- **The skill.** The chat finds parts only (`find_parts`). It sends the member to the app for a change of the stock.
+- **The limits.** The lists, the counts and the value cover the first 2,000 parts. A scan still opens any part. Money is in rupees. The app sends nothing to a supplier. It cannot delete a part. An edit or an order mark from a click has no guard in the moment between the stale check and the write. A change of the stock from a click also writes the list of files that the page read. So a file that another member adds in that moment can be lost. Two equal changes of one member in one second look the same. After a lost answer, the page then takes the line of one for the other. A reload of the page forgets a write that is still on its way, and the history of the part then shows if it landed.
+- **Fence.** `test_studio_templates_r8.py` holds the slot, the unique number, the floor of the stock and the long history. `tests/parts.test.ts` and `tests/data.test.ts` of the app hold the rules.
+
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
 The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.
