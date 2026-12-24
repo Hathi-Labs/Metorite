@@ -357,8 +357,15 @@
       "Each list must stay non-empty. Fences: test_ci_unit_guard.py, test_green_pointer.py, test_deploy_pipeline.py."
     ],
     "disarmed": [
+      "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset",
+      "AGENT_WRITES_REDIS_URL unset",
       "CUSTOMER_CONSOLE_DATABASE_URL unset",
+      "DOOR_R8_REDIS_URL unset",
+      "GITHUB_R8_REDIS_URL unset",
+      "HELD_R8_REDIS_URL unset",
       "LINK_R8_REDIS_URL unset",
+      "SEND_ONCE_REDIS_URL unset",
+      "TENANT_KEYS_REDIS_URL unset",
       "TENANT_LADDER_DATABASE_URL unset"
     ],
     "never_skip": [

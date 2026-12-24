@@ -48,7 +48,7 @@ import affected_tests  # noqa: E402  (scripts/, standard library only)
 
 TIMEOUT_S = 600
 # The variables that reach a database or a Redis in pr-check's shards.
-DROP = (*affected_tests.R8_VARS, "DATABASE_URL", "LINK_R8_REDIS_URL",
+DROP = (*affected_tests.R8_VARS, *affected_tests.R8_REDIS_VARS, "DATABASE_URL", "R8_REDIS_URL",
         "_ACB_DATABASE_URL_AT_LAUNCH", "_ACB_TENANT_LADDER_URL_AT_LAUNCH")
 
 _R8_IMPORT = re.compile(r"^\s*(?:from|import)\s[^\n]*_r8\b", re.MULTILINE)
