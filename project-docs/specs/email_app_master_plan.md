@@ -25726,7 +25726,7 @@ none, and the HTML had the signature block inside the sentence.
 - **Known limit, "mob no.".** The rule reads one word before the number. So "Ravi Kumar mob no.
   98450 12345" counts as a sentence, and the mail gets a second signature.
 - **Known limit, a number after an opener (task 6661).** "Ravi Kumar replied - 23.12.2026 works"
-  now counts as signed. A date or a number of six digits after a dash or "|" reads as a phone number.
+  now counts as signed. After a dash or "|", a date or six digits read as a phone number.
 - **Known limit, four openers.** "Ravi Kumar m - - - - 98450 12345" counts as a sentence.
 - **The learning compares two ways (task 6661).** `_learn_from_sent` also compares both texts with
   `_fold_own`. So a line end at the signature name teaches nothing. The model still gets each text
