@@ -2741,8 +2741,11 @@ export const projectsApi = {
     }),
 
   /** WS-64 PJM-2 — remove one grant. */
-  revokeAccess: (projectId: string, grantId: string) =>
-    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}`, {
+  revokeAccess: (projectId: string, grantId: string, opts?: { onlyIfUnused?: boolean }) =>
+    // `only_if_unused` is for the Undo of an assign (PJM-4): 409 when the
+    // person got another task or the admin role since.
+    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}` +
+      (opts?.onlyIfUnused ? "?only_if_unused=true" : ""), {
       method: "DELETE",
     }),
 
@@ -3084,9 +3087,10 @@ export const projectsApi = {
    * field is. Warnings are shown, never enforced — the picker warns and still
    * lets you assign.
    */
-  suggestAssignees: (q: string, due?: string | null) =>
+  suggestAssignees: (q: string, due?: string | null, projectId?: string | null) =>
     call<import("./assignees").PickerResponse>(
-      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}`
+      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}${
+        projectId ? `&project_id=${encodeURIComponent(projectId)}` : ""}`
     ),
 
   /**
@@ -3209,7 +3213,12 @@ export const projectsApi = {
    * means the old request exactly. UNDO-1 sends it on an undo.
    */
   setAssignees: (taskId: string, assignees: string[], opts?: { ifMatch?: string | null }) =>
-    call<{ task_id: string; assignees: string[] }>(`tasks/${taskId}/assignees`, {
+    call<{
+      task_id: string;
+      assignees: string[];
+      /** PJM-4: the people whom this assign made members, for Undo. */
+      members_added?: import("./assignees").MemberAdded[];
+    }>(`tasks/${taskId}/assignees`, {
       method: "PUT",
       body: JSON.stringify({ assignees }),
       ...(opts?.ifMatch ? { headers: { "If-Match": opts.ifMatch } } : {}),
@@ -3300,7 +3309,12 @@ export const projectsApi = {
       {
         requested: number;
         applied: number;
-        results: Array<{ task_id: string; changed: string[]; status?: string | null }>;
+        results: Array<{
+          task_id: string;
+          changed: string[];
+          status?: string | null;
+          members_added?: import("./assignees").MemberAdded[];
+        }>;
         skipped: Array<{ task_id: string; reason: string }>;
         failed: Array<{ task_id: string; reason: string }>;
       } & CascadeReport
