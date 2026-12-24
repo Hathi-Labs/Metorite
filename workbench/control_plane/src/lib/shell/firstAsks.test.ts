@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { NO_ACCESS, type Access } from "@/lib/access";
 import { starterPills, type StarterCard } from "@/lib/starterPills";
 
-import { FIRST_ASKS, GENERAL_ASKS, asksShowOnMyDay, firstAskPills, firstAsksFor } from "./firstAsks";
+import { FIRST_ASKS, GENERAL_ASKS, asksShowOnMyDay, asksState, firstAskPills, firstAsksFor } from "./firstAsks";
 import { PRESET_IDS } from "./presets";
 
 const holds = (...features: string[]): Access => ({ ...NO_ACCESS, authenticated: true, is_active: true, features });
@@ -44,9 +44,30 @@ describe("the table of first asks (OB-10)", () => {
   });
 
   it("an ask that reads work says what to do when there is none", () => {
-    for (const a of EVERY.filter((x) => /deals|behind|waits|due|work on first|open tasks/.test(x.message))) {
-      expect(a.message, a.label).toMatch(/If (I|we) have n|If nothing/);
+    for (const a of EVERY.filter((x) => /deals|behind|due for me|work on first|open tasks/.test(x.message))) {
+      expect(a.message, a.label).toMatch(/If (I|we) have n/);
     }
+  });
+});
+
+describe("who may see the asks (OB-10)", () => {
+  const IN = { on: true, accessLoading: false, shellLoading: false, shellEnabled: true, answered: "answered" as const };
+
+  it("a member who answered, or who skipped", () => {
+    expect(asksState(IN)).toBe("ready");
+    expect(asksState({ ...IN, answered: "skipped" })).toBe("ready");
+  });
+
+  it("never a member who was not asked, and never with the flag off or no layout", () => {
+    expect(asksState({ ...IN, answered: null })).toBe("off");
+    expect(asksState({ ...IN, answered: undefined })).toBe("off");
+    expect(asksState({ ...IN, shellEnabled: false })).toBe("off");
+    expect(asksState({ ...IN, on: false, shellLoading: true })).toBe("off");
+  });
+
+  it("waits for each read, so no list changes under the cursor", () => {
+    expect(asksState({ ...IN, shellLoading: true, answered: undefined })).toBe("waiting");
+    expect(asksState({ ...IN, accessLoading: true })).toBe("waiting");
   });
 });
 

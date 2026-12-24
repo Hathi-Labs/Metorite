@@ -53,7 +53,7 @@ export const FIRST_ASKS: Readonly<Record<PresetId, readonly FirstAsk[]>> = {
     { label: "Draft a launch announcement", message: "Help me draft a launch announcement. Ask me what we launch, when, and who reads it." },
   ],
   "finance-manager": [
-    { label: "What waits for my approval?", message: "What waits for my approval now? If nothing waits, tell me what will show up there.", app: "/approvals" },
+    { label: "Plan this month's payments", message: "Help me plan the payments of this month. Ask me what is due, to whom and when, then put it in order." },
     { label: "Make a month-end checklist", message: "Make a month-end checklist for our company. Ask me what we close each month." },
     { label: "Write a payment reminder", message: "Help me write a polite payment reminder. Ask me who it is for and which invoice it is about." },
   ],
@@ -86,6 +86,27 @@ export const FIRST_ASKS: Readonly<Record<PresetId, readonly FirstAsk[]>> = {
 export function firstAsksFor(preset: PresetId, access: Access): FirstAsk[] {
   const usable = FIRST_ASKS[preset].filter((a) => !a.app || canSeePath(access, a.app));
   return [...usable, ...GENERAL_ASKS].slice(0, STARTER_PILL_COUNT);
+}
+
+/**
+ * What a place that wants the asks may draw.
+ *
+ * - `off`: the flag is off, the layout did not load, or the member was never
+ *   asked. The place keeps its own list.
+ * - `waiting`: a read is still out. The place draws no fixed list, because a
+ *   list that changes under the cursor sends the wrong words.
+ * - `ready`: the member answered the question, or skipped it.
+ */
+export function asksState(a: {
+  on: boolean;
+  accessLoading: boolean;
+  shellLoading: boolean;
+  shellEnabled: boolean;
+  answered: "answered" | "skipped" | null | undefined;
+}): "off" | "waiting" | "ready" {
+  if (!a.on) return "off";
+  if (a.accessLoading || a.shellLoading) return "waiting";
+  return a.shellEnabled && a.answered ? "ready" : "off";
 }
 
 /** The asks as starter pills, with no app icon: they come from no card. */

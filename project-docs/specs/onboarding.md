@@ -326,7 +326,8 @@ three asks.
 **The rules of the asks** (`src/lib/shell/firstAsks.ts`).
 
 1. A fixed table holds three asks for each preset. No model writes an ask.
-2. "Skip for now" gives the asks of the role's preset.
+2. "Skip for now" gives the asks of the role's preset. The default layout of the
+   company wins over the role, as it does for the layout.
 3. No ask needs a mailbox, a calendar or an integration. An ask that reads work
    says what to do when there is none.
 4. A member who cannot open the app of an ask gets a general ask in its place.
