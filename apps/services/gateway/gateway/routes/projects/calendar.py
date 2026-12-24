@@ -50,14 +50,13 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.core import (
-    TaskModel,
     _tenant_session,
     actor,
     load_visible_project,
     reader_day_start,
     resolve_visibility,
     router,
-    row_to_dict,
+    task_rows,
     task_visibility_clause,
     triage_exclusion_clause,
 )
@@ -311,9 +310,7 @@ async def get_calendar(
         )).fetchall()
 
         truncated = len(rows) > MAX_WINDOW_ROWS
-        window_rows = [
-            row_to_dict(r, TaskModel) for r in rows[:MAX_WINDOW_ROWS]
-        ]
+        window_rows = await task_rows(db, vis, rows[:MAX_WINDOW_ROWS])
         await attach_assignees(db, window_rows)
         await attach_relation_counts(db, window_rows, vis)
         await attach_parent_context(db, vis, window_rows)
@@ -345,7 +342,7 @@ async def get_calendar(
                 ),
                 {**params, "ucap": MAX_WINDOW_ROWS},
             )).fetchall()
-            unscheduled = [row_to_dict(r, TaskModel) for r in rows_u]
+            unscheduled = await task_rows(db, vis, rows_u)
             await attach_assignees(db, unscheduled)
             await attach_relation_counts(db, unscheduled, vis)
             await attach_parent_context(db, vis, unscheduled)

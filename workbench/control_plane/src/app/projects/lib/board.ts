@@ -145,6 +145,29 @@ export function orderBearingView<T extends { view_type: string }>(
 }
 
 /**
+ * The board view that a drop writes its order into (task 6656).
+ *
+ * The board of the task's space. When the member cannot see that space, the
+ * row has no root id, so the board that is open holds the order, and then the
+ * task's own project. That fallback answers null when it cannot be read: the
+ * drop saved its patch, and an order that has no home is not an error.
+ */
+export async function dropBoardView<T extends { view_type: string }>(
+  task: { project_id: string; root_project_id: string | null },
+  openProjectId: string | null,
+  read: (projectId: string) => Promise<{ rows: readonly T[] }>
+): Promise<T | null> {
+  if (task.root_project_id) {
+    return orderBearingView((await read(task.root_project_id)).rows);
+  }
+  try {
+    return orderBearingView((await read(openProjectId ?? task.project_id)).rows);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The field patch a cross-column drag implies.
  *
  * Board columns come from the view's `column_by`, so dropping a card into a

@@ -87,5 +87,7 @@ describe("loadTaskExtras", () => {
 
   it("uses the task's own project when it names no root", () => {
     expect(rootOf({ root_project_id: "", project_id: "p" })).toBe("p");
+    // Task 6656: a space that the member cannot see.
+    expect(rootOf({ root_project_id: null, project_id: "p" })).toBe("p");
   });
 });
