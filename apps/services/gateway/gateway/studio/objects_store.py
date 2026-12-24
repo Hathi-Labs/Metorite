@@ -8919,10 +8919,30 @@ async def _back_hot(db: Any, backup_id: str, objects: Sequence[StudioObject]) ->
             await asyncio.sleep(0)
 
 
+#: The parents that the relation ``:via`` names in the rows of a ledger that came,
+#: went or changed since the backup. The total of any other parent is right.
+_FOLLOW_SAME = (
+    "b.organization_id = r.organization_id AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id = r.object_id AND b.row_key = r.id::text "
+    "AND b.body -> 'data' = r.data"
+)
+_FOLLOW_PARENTS_SQL = (
+    "SELECT DISTINCT d #>> ARRAY[CAST(:via AS text), 'id'] FROM ("
+    f"SELECT r.data AS d FROM studio_records r WHERE r.organization_id = {_BOUND_ORG} "
+    "AND r.object_id = CAST(:oid AS uuid) "
+    f"AND NOT EXISTS (SELECT 1 FROM studio_backup_rows b WHERE {_FOLLOW_SAME}) "
+    "UNION ALL "
+    f"SELECT o.body -> 'data' FROM studio_backup_rows o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.backup_id = CAST(:bid AS uuid) AND o.kind = 'record' "
+    "AND o.object_id = CAST(:oid AS uuid) AND NOT EXISTS (SELECT 1 FROM studio_records r "
+    "WHERE r.organization_id = o.organization_id AND r.object_id = o.object_id "
+    "AND r.id::text = o.row_key AND r.data = o.body -> 'data')) x "
+    "WHERE d #>> ARRAY[CAST(:via AS text), 'id'] IS NOT NULL"
+)
 _FOLLOW_PAGE_SQL = (
     "SELECT id::text, data FROM studio_records "
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
-    "AND id::text > :after ORDER BY id::text LIMIT :n"
+    "AND id = ANY(CAST(:ids AS uuid[])) ORDER BY id"
 )
 #: The children of a ledger whose money is in another currency than the roll-up takes.
 _OTHER_MONEY_SQL = (
@@ -8943,56 +8963,83 @@ _FOLLOW_HOT_SQL = (
 )
 
 
-async def follow_ledgers(db: Any, *, package_id: str, ledgers: Collection[str],
+async def follow_ledgers(db: Any, actor: str, *, package_id: str, backup_id: str,
+                         ledgers: Collection[str], deadline: float,
                          tick: Callable[[], Awaitable[None]]) -> None:
     """Compute each roll-up of the package *package_id* over a table of *ledgers*
     again, and each formula of the record. A restore keeps the rows of a ledger, so
-    the total that came back from the backup is not the total of those rows.
+    the total that came back from the backup is not the total of those rows. Only the
+    parents of a ledger row that differs from the backup are read.
 
     The caller holds the org lock, and :func:`sync_objects` ran. *tick* runs before
     each page, and it holds the time limit. Raises :class:`AppendOnly` when a roll-up
-    of the old version cannot read the ledger of now."""
-    tables = await list_objects(db, _uuid(package_id, "package_id"))
+    of the old version cannot read the ledger of now, or when a rule refuses a new
+    total."""
+    pid = _uuid(package_id, "package_id")
+    tables = await list_objects(db, pid)
     by_name = {o.name: o for o in tables}
     kept = {o.name for o in tables if o.id in ledgers}
+    moved: list[Moved] = []
+    names: dict[str, str] = {}
     for o in tables:
         rules = [r for r in o.constraints if r.kind == ROLLUP and str(r.source) in kept]
         if not rules or o.id in ledgers:
             continue
+        names[o.name] = ", ".join(sorted({f"`{r.source}`" for r in rules}))
         try:
             check_rollups(rules, o.fields, o.name, {n: RollupSource(
                 n, tuple(by_name[n].fields), by_name[n].constraints)
                 for n in {str(r.source) for r in rules}})
-            await _follow_table(db, o, rules, by_name, tick)
+            moved += await _follow_table(db, o, rules, by_name, backup_id, tick)
         except (ConstraintError, RuleViolation, FieldError) as exc:
-            raise AppendOnly(", ".join(sorted({f"`{r.source}`" for r in rules}))) from exc
+            raise AppendOnly(names[o.name]) from exc
+    if not moved:
+        return
+    batch = await _move_batch(db, _actor(actor), pid, Viewer(actor), None)
+    problems = _Problems()
+    await _check_move_rules(db, batch, moved, {}, {o.name: rule_forms(o) for o in tables},
+                            problems, deadline)
+    if problems.count:
+        raise AppendOnly(names[str(problems.found[0]["object"])])
 
 
 async def _follow_table(db: Any, o: StudioObject, rules: Sequence[Rule],
-                        by_name: Mapping[str, StudioObject],
-                        tick: Callable[[], Awaitable[None]]) -> None:
+                        by_name: Mapping[str, StudioObject], backup_id: str,
+                        tick: Callable[[], Awaitable[None]]) -> list[Moved]:
+    """The records of *o* whose total changed, after their write."""
     plan = plan_formulas(o.constraints, o.name, list(o.fields))
     assert plan is not None  # the table holds a roll-up
     keys = {str(r.target) for r in o.constraints if r.kind in (FORMULA, ROLLUP)}
     hot = [f for f in o.fields if f.hot and f.key in keys]
-    other = {r.name: [str(x[0]) for x in (await db.execute(text(_OTHER_MONEY_SQL), {
-        "oid": by_name[str(r.source)].id, "key": r.field, "currency": r.currency})).all()]
-        for r in rules if r.currency is not None}
     targets = {f.key: f for f in o.fields}
-    after: str | None = ""
-    while after is not None:
+    stale: dict[str, set[str]] = {}
+    other: dict[str, list[str]] = {}
+    for rule in rules:
+        await tick()
+        source = by_name[str(rule.source)].id
+        found = [relation_key(str(r[0])) for r in (await db.execute(text(_FOLLOW_PARENTS_SQL), {
+            "oid": source, "bid": backup_id, "via": rule.via})).all()]
+        stale[rule.name] = {rid for rid in found if _is_uuid(rid)}
+        if rule.currency is not None and stale[rule.name]:
+            other[rule.name] = [str(r[0]) for r in (await db.execute(text(_OTHER_MONEY_SQL), {
+                "oid": source, "key": rule.field, "currency": rule.currency})).all()]
+    ids = sorted(set().union(*stale.values()))
+    out: list[Moved] = []
+    for start in range(0, len(ids), MOVE_PAGE):
         await tick()
         page = (await db.execute(text(_FOLLOW_PAGE_SQL), {
-            "oid": o.id, "after": after, "n": MOVE_PAGE})).all()
-        moved: list[dict[str, Any]] = []
+            "oid": o.id, "ids": ids[start:start + MOVE_PAGE]})).all()
+        moved: list[Moved] = []
         for rid, raw in page:
             old = dict(_json(raw))
             data = without_targets(plan, old)
             for rule in rules:
-                source = by_name[str(rule.source)]
+                if rid not in stale[rule.name]:
+                    continue
+                source_table = by_name[str(rule.source)]
                 sql, params = build_rollup(
-                    rule, source.fields, object_id=source.id, package_id=o.package_id,
-                    parent_id=rid, mine=other.get(rule.name, ()))
+                    rule, source_table.fields, object_id=source_table.id,
+                    package_id=o.package_id, parent_id=rid, mine=other.get(rule.name, ()))
                 row = (await db.execute(text(sql), params)).one()
                 if rule.currency is not None and row[1]:
                     raise RollupError(rule.name, o.name, "currency_mismatch",
@@ -9004,20 +9051,29 @@ async def _follow_table(db: Any, o: StudioObject, rules: Sequence[Rule],
                     data[str(rule.target)] = value
             clean = run_formulas(plan, o.name, data)
             if clean != old:
-                moved.append({"id": rid, "data": clean})
+                moved.append(Moved(o.name, rid, clean, old))
         if moved:
-            await db.execute(text(_FOLLOW_SQL), {
-                "oid": o.id, "rows": json.dumps(moved, ensure_ascii=False, allow_nan=False)})
+            await db.execute(text(_FOLLOW_SQL), {"oid": o.id, "rows": json.dumps(
+                [{"id": m.id, "data": m.data} for m in moved],
+                ensure_ascii=False, allow_nan=False)})
         if moved and hot:
             await db.execute(text(_FOLLOW_HOT_SQL), {
-                "oid": o.id, "ids": [m["id"] for m in moved], "keys": [f.key for f in hot]})
-            rows = [{"r": m["id"], **row} for m in moved for f in hot
-                    if (row := hot_value(f, m["data"].get(f.key))) is not None]
+                "oid": o.id, "ids": [m.id for m in moved], "keys": [f.key for f in hot]})
+            rows = [{"r": m.id, **row} for m in moved for f in hot
+                    if (row := hot_value(f, m.data.get(f.key))) is not None]
             if rows:
                 await db.execute(text(_PUT_HOT_SQL), {
                     "oid": o.id, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
-        after = str(page[-1][0]) if len(page) == MOVE_PAGE else None
+        out += moved
         await asyncio.sleep(0)
+    return out
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
 
 
 async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:

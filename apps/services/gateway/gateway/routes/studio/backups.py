@@ -467,7 +467,7 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 await data_restore.put_files_back(db, backup, done, version.version)
                 await objects_store.sync_objects(
                     db, user.email, package_id=pid, objects=fitted.objects)
-                await data_restore.follow_ledgers(db, backup, done, deadline)
+                await data_restore.follow_ledgers(db, user.email, backup, done, deadline)
             except (store.PackageStoreError, objects_store.ObjectsOutOfSync):
                 if not fitted.ledgers:
                     raise

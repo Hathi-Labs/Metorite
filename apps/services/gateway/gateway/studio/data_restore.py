@@ -58,7 +58,7 @@ _DONE_SQL = (
 #: The owner may delete the backup of a restore, and its job goes with it. The key stays used.
 _RAN_SQL = (
     f"SELECT EXISTS (SELECT 1 FROM app_audit WHERE organization_id = {_BOUND_ORG} "
-    "AND app_id = CAST(:pid AS uuid) AND detail ->> 'op' = 'package.data_restore' "
+    "AND app_id = CAST(:pid AS uuid) AND kind = 'action' AND detail ->> 'op' = 'package.data_restore' "
     "AND detail ->> 'key' = CAST(:key AS text))"
 )
 _FAIL_SQL = (
@@ -72,8 +72,8 @@ _AUDIT_SQL = (
 )
 
 NO_VERSION = "This backup has no published version of the app, so no restore can use it."
-LEDGER = ("The append-only tables {names} changed after this backup. They keep their shape of now, "
-          "and the old version does not fit it, so nothing changed. The backup stays until you "
+LEDGER = ("The append-only tables {names} changed after this backup. They keep their rows and "
+          "their shape of now, and the old version does not fit them, so nothing changed. The backup stays until you "
           "delete it.")
 RUNS = "A backup or a restore of this app runs now. Try again in a minute."
 KEY_USED = "This key named another restore, and that one ran. Send a new key."
@@ -157,12 +157,13 @@ async def put_files_back(db: Any, backup: data_backups.Backup, done: objects_sto
         was=int(backup.app_version or 0), version=version)
 
 
-async def follow_ledgers(db: Any, backup: data_backups.Backup, done: objects_store.PutBack,
+async def follow_ledgers(db: Any, member: str, backup: data_backups.Backup, done: objects_store.PutBack,
                          deadline: float) -> None:
     """Bring each total over a kept ledger to the rows of now, after the sync."""
     try:
         await objects_store.follow_ledgers(
-            db, package_id=backup.package_id, ledgers=done.stay,
+            db, member, package_id=backup.package_id, backup_id=backup.id, ledgers=done.stay,
+            deadline=deadline,
             tick=lambda: data_publish.limit_time(db, deadline))
     except objects_store.AppendOnly as exc:
         raise Refused("append_only", LEDGER.format(names=str(exc))) from None

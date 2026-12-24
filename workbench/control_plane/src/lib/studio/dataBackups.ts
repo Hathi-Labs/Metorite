@@ -91,7 +91,7 @@ export async function listBackups(pkg: string, fetchImpl: typeof fetch = fetch):
 function problemsOf(body: unknown): string[] {
   const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
   const list = Array.isArray(detail.problems) ? detail.problems : Array.isArray(detail.errors) ? detail.errors : [];
-  return list.filter(isObject).map((p) => text(p.message)).filter((m): m is string => m !== null).slice(0, 5);
+  return list.filter(isObject).map((p) => plain(text(p.message))).filter((m): m is string => m !== null).slice(0, 5);
 }
 
 /** The server marks a name with backticks for an agent. A member reads the name alone. */
