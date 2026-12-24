@@ -147,6 +147,9 @@ PAIRS = {
     ("POST", "/team-chats/{chat_id}/senders"), ("POST", "/team-chats/{chat_id}/forget-sender"),
     # TC-9b (task 6321): the day of each group that the caller reads.
     ("GET", "/team-chats/day"),
+    # FILES-2 (task 6748): the files of one group, and the bytes of one file.
+    ("GET", "/team-chats/{chat_id}/files"),
+    ("GET", "/team-chats/{chat_id}/files/{file_id}/content"),
 }
 #: Each route with a body. The search is one of them, and it is a read.
 BODIES = [p for p in sorted(PAIRS) if p[0] != "GET"]
@@ -205,6 +208,9 @@ def test_no_route_takes_a_word_or_a_name_in_its_url() -> None:
     assert takes.pop(page) == {"around", "before", "after", "at", "limit"}
     # TC-9b: two times and a switch, and no word.
     assert takes.pop(("GET", "/team-chats/day")) == {"start", "end", "messages"}
+    # FILES-2: a kind of a fixed list, two times and the id of a file.
+    assert takes.pop(("GET", "/team-chats/{chat_id}/files")) == {
+        "kind", "after", "before", "before_id"}
     assert set().union(*takes.values()) == set()
 
 
@@ -240,7 +246,7 @@ def test_each_message_read_takes_a_readable_channel() -> None:
     # And no other module of the app makes one, or reads a message's text.
     for path in (_GATEWAY / "routes" / "team_chats" / f"{n}.py"
                  for n in ("core", "imports", "reads", "changes", "upload", "my_day",
-                           "forget")):
+                           "forget", "file_reads")):
         src = path.read_text(encoding="utf-8")
         assert "ReadableChannel(" not in src, path.name
         assert "team_channel_messages" not in src, path.name
@@ -254,7 +260,7 @@ def test_no_answer_can_hold_the_sequence() -> None:
     from gateway.routes.team_chats import reads
 
     message = chat_messages.ChatMessage(MISSING, MISSING, datetime.now(UTC), "text", False)
-    assert "seq" not in {f.name for f in fields(message)} | set(reads._row(message))
+    assert "seq" not in {f.name for f in fields(message)} | set(reads._row(message, {}))
     for route in team_chats_router.routes:
         names = {p.name for p in route.dependant.query_params}
         assert not names & {"seq", "cursor"}, route.path
