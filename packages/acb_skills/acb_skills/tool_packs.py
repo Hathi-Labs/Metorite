@@ -304,6 +304,26 @@ No email agent exists to hand a task to.
   sign-in needs a browser. Do all other email work here.
 """
 
+#: Task 2874: six rules from the defects of the owner chat of 2026-11-11. The
+#: ``email`` pack holds them only for an org on ``CHAT_ACT_RULES_ORGS``
+#: (:func:`pack_rules`), so off the flag the rules are byte-identical. The evals
+#: are ``evals/one_assistant_measure/scenarios_2874.py``.
+_EMAIL_ACT_RULES = """\
+- A change to a draft or a card keeps the act: a forward stays a forward, and a
+  reply stays a reply. Change the act only when the member asks for another one.
+- Never say that you will check or do something later. Do it now, in this turn,
+  or ask the member if they want it. A send or a snooze that a tool scheduled
+  is done: say its time.
+- "Sent ..." from a tool is the confirmation. Do not say that the send is not
+  confirmed.
+- A card that the member discarded or declined is closed. Say so. Never say that
+  it waits for the member.
+- When the last item of the chat is an email and the member names no task,
+  "mark it done" means mark_thread_done.
+- When another person search finds nobody, call find_contact with the same name
+  before you ask.
+"""
+
 #: The rules of the ``email-setup`` pack, drawn from the "Setting up the
 #: assistant", "Categorizing senders" and "Control the email app from the
 #: chat" sections of the owner's ``instructions.md``.
@@ -3960,6 +3980,23 @@ CODE_FIRST_RULES: dict[str, str] = {
 }
 
 
+def _act_rules_on() -> bool:
+    """True when ``CHAT_ACT_RULES_ORGS`` names the bound tenant (task 2874).
+    A comma list of org ids, or ``*``. Empty means off. It fails closed."""
+    try:
+        from acb_common import get_settings
+        from acb_common.db import current_tenant
+
+        raw = str(getattr(get_settings(), "chat_act_rules_orgs", "") or "")
+        entries = {part.strip().lower() for part in raw.split(",") if part.strip()}
+        if "*" in entries:
+            return True
+        org = current_tenant() if entries else None
+    except Exception:  # no settings or no binding reads as off
+        return False
+    return bool(org) and str(org).strip().lower() in entries
+
+
 def pack_rules(found: Pack) -> str:
     """The rules of pack *found* for the bound tenant of this context. A pack of
     :data:`CODE_FIRST_RULES` has its code-first rules for an org on
@@ -3967,7 +4004,11 @@ def pack_rules(found: Pack) -> str:
     each other org. The pack ``studio-code`` adds the file rule for an org on
     ``STUDIO_FILE_UPLOAD_ORGS`` and the map rule for an org on ``MAPS_ORGS``.
     The map rule brings the place rule for an org on ``MAPS_PLACE_ORGS`` (MAPS-3b).
+    The pack ``email`` adds :data:`_EMAIL_ACT_RULES` for an org on
+    ``CHAT_ACT_RULES_ORGS`` (task 2874).
     The org comes from the run binding, never from input (R5)."""
+    if found.slug == "email" and _act_rules_on():
+        return found.rules + _EMAIL_ACT_RULES
     if found.slug in CODE_FIRST_RULES:
         try:
             from acb_common.db import current_tenant

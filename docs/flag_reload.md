@@ -354,6 +354,12 @@ the Google connect asks no new scope. Its one reader is
 `gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
 The flip is OWNER-GATE (`enforcement-flip`).
 
+`CHAT_ACT_RULES_ORGS` adds six rules about the acts of the chat to the email
+tools (task 2874). `*` lists every org, and the default is empty. Its one reader
+is `acb_skills.tool_packs._act_rules_on`. The rules are read when a run builds
+its pack block, so a reload applies to the next run. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
