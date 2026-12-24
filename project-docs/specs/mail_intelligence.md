@@ -371,7 +371,9 @@ When the stored part is HTML alone, the mail stays in the text fill, but the job
 | It fails 3 times | The mail leaves the batch. The facts that it has stay in each answer | `waiting`, then `gave_up` |
 | More than 3 late files at one time | The job reads 3 and moves the mark past the others. No later batch reads those | None after the read |
 
-**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. Two files of one name go by their place in the mail (`provider_part_id`), and then by id. The order can change a total, so each read has the same order. Gmail and IMAP store the place. Outlook stores its own id of the file, which gives a stable order and no place. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`. No count of §6.2 holds them. So `query_insights` says in each answer that Insights reads at most 3 files of a mail. Task 6740 owns the read of every file.
+**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`. No count of §6.2 holds them. So `query_insights` says in each answer that Insights reads at most 3 files of a mail. Task 6740 owns the read of every file.
+
+**Two files of one name** go by their place in the mail (`provider_part_id`), and then by id. The order can change a total, so each read has the same order. Gmail and IMAP store the place. Outlook stores its own id of the file. That gives a stable order and no place. Fence: `test_the_order_of_the_files_gives_one_total`.
 
 The limits of a late file:
 
@@ -878,7 +880,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 **Acceptance of MIQ-9o.**
 
 1. "PO 77" in the text and "PO-77" in the PDF of one mail, both INR 5,000, give 5,000. The same holds for "77", in each order of the writes.
-2. A number in the text of one mail and in the PDF of a later mail in a new thread is 1 row. The equal text of the later mail gets no row.
+2. The text of one mail gives a number, and the PDF of a later mail in a new thread gives it too. The order has 1 row. The equal text of the later mail gets no row.
 3. Each row of the table gives its form. The form of a form is the same form, and no text raises.
 4. Another amount, type, currency, company or mailbox makes a second row.
 5. "PO 1" and "PO-1" of two people at a free-mail host keep 2 rows. The next "PO-1" of the second person joins the second row.
@@ -888,9 +890,9 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 9. A second read, also with a newer version and another form, makes no new row. A marked row of the source stays, and an open row never gives its place to a dismissed one.
 10. Two writers with two forms at one time make 1 row.
 11. "PO 77" for 5,000 in the text and "PO-77" for 6,000 in a scan is in doubt. With 5,000 it is not. A scan with another form of a clear order of another mail is a repeat.
-12. A body of 5,000 with no number, a scan of PO-77 for 5,000 and a scan of "PO 77" for 6,000 give 5,000, and the answer names the 6,000. Two payments are not in doubt. With no text, no scan is.
-13. "0077" and "77", INV-001 and "1", and A00B1 and A0B1 are two orders in two threads, also when the thread ids are empty. In one mail and in one thread they are 1 row.
-14. One body with "INV-77" and a due date, and "77" with none, keeps the due date and the direction.
+12. A body gives 5,000 with no number. One scan gives PO-77 for 5,000, and one gives "PO 77" for 6,000. The total is 5,000, and the answer names the 6,000. Two payments are not in doubt. With no text, no scan is.
+13. "0077" and "77" are two orders in two threads, and INV-001 and "1" too. An empty thread id is no thread. In one mail and in one thread they are 1 row.
+14. One body gives "INV-77" with a due date, and "77" with none. The row keeps the due date and the direction.
 
 **Wrong counts that stay.**
 
@@ -921,7 +923,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too low: the removal of older mail from Metorite by date takes the mail of the PO, after its number took the fact with none. The PO is before the cut, so its row goes with it. A later chase is still there, but its fact left no trace. A normal delete does not do this. It moves the mail to the trash, and the fact still counts.
 - Too low: equal orders at most 21 days apart, or in one thread. A weekly order with no number counts about once in four weeks.
 - Too low: equal facts that the job read before MIQ-9e. They left no trace, so only a new read of the mail finds them.
-- Too high (MIQ-9o): each "Two" of the table of forms that is really one order, such as a short year, a date, a revision or a prefix of the buyer.
+- Too high (MIQ-9o): each "Two" of the table of forms that is really one order. A short year, a date, a revision and a prefix of the buyer are examples.
 - Too high (MIQ-9o): a double that the job stored before. No read repairs it. Two pooled mailboxes that each hold another form count two as well.
 - Too high (MIQ-9o): a receipt that comes again in a new mail with another form of its number.
 - ⚠️ Too low (MIQ-9o): one company has two series, such as INV-7 and BILL-7, or PO-77 and Order 77. With one amount, the two orders count once.
