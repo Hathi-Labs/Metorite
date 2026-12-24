@@ -295,7 +295,8 @@ def world(granted, monkeypatch, meta, keys):
           "WHERE fetch_state IS NULL AND storage_path IS NULL")
     # The bell shows a few rows only, so a mark of an earlier case would hide one.
     _exec(p, "UPDATE wa_accounts SET sync_status = 'live', sync_error = NULL "
-          "WHERE sync_status = 'reauth_needed'")
+          "WHERE sync_status = 'reauth_needed' "
+          "AND organization_id IN (CAST(:a AS uuid), CAST(:b AS uuid))", a=p.org_a, b=p.org_b)
 
     def number(org: str | None = None, **kwargs: Any) -> Number:
         return Number(p, keys, org or p.org_a, **kwargs)
