@@ -48,6 +48,12 @@ session, at the park. A record that the owner cannot read then refuses the
 park with :data:`RECORD_GONE`, and the gate fails the run with no card. The
 title never enters the digest.
 
+**The write of a record change (BRAIN-5b).** ``record_write.hold`` passes
+``record_write=True`` for a run that a record change started. The card then
+shows each value (``record_write.card_detail``), and the payload also binds the
+version of the app under :data:`APP_VERSION`. The rules are in
+``routes/workflows/record_write.py``.
+
 **The post (CH-TEAM-2b).** A ``channel_post`` node directly after the gate
 parks on every run, attended or not, when ``TEAM_CHANNELS_ORGS`` opens the
 org (``routes/workflows/channel_post.py``). The caller passes a
@@ -73,7 +79,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any
 
@@ -98,9 +104,15 @@ _LABEL_MAX = 48
 
 #: What :func:`outcome_of` can name.
 WAIT, RESUME, DECLINE, EXPIRE = "wait", "resume", "decline", "expire"
+#: What :func:`settled_outcome` adds: the owner deleted the card (BRAIN-5b).
+GONE = "gone"
 #: The error of a run that a parked gate ended.
 DECLINED = "decision declined"
 EXPIRED = "decision expired"
+CARD_DELETED = ("The approval card was deleted, so nobody can answer it. "
+                "This step wrote nothing (card_deleted).")
+#: The error of a run that :func:`end_parked` ends, by its outcome.
+END_WORDS = {DECLINE: DECLINED, EXPIRE: EXPIRED, GONE: CARD_DELETED}
 
 #: The description of the subject task.
 SUBJECT_TEXT = (
@@ -133,9 +145,11 @@ class PostPark:
 class ParkRefused(Exception):
     """A fact that the park needs is missing. The gate takes the broker door."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, field: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        #: BRAIN-5b. The key of the field that the refusal names, never a value.
+        self.field = field
 
 
 class ParkLost(Exception):
@@ -196,6 +210,9 @@ WRITE_UNRESOLVED = "write_unresolved"
 RECORD_GONE = "record_gone"
 #: The key of the write digest in the decision payload (fix round 1).
 WRITE_DIGEST = "write_digest"
+#: The key of the published version of the target app in the decision payload
+#: (BRAIN-5b). Only the card of a record change binds it.
+APP_VERSION = "app_version"
 #: The key of the post digest in the decision payload (CH-TEAM-2b).
 POST_DIGEST = "post_digest"
 #: The key of the exact text of a computed post in the decision payload
@@ -386,6 +403,7 @@ async def park_with_decision(
     node_label: str,
     snapshot: dict[str, Any],
     post: PostPark | None = None,
+    record_write: bool = False,
 ) -> dict[str, str]:
     """Make the subject task, ask the owner and write the pause, on *db*.
 
@@ -399,6 +417,11 @@ async def park_with_decision(
     its digest under :data:`POST_DIGEST`. A computed post (CH-TEAM-3b) also
     binds its exact text under :data:`POST_TEXT`, and its day under
     :data:`POST_DAY`.
+
+    *record_write* (BRAIN-5b) is True for the write of a record change. The
+    description then shows each value, and the payload binds
+    :data:`APP_VERSION`. A gate with no write below it, or an app with no
+    version, then refuses the park.
     """
     from gateway.routes.projects.core import load_default_status
     from gateway.routes.projects.decisions import ask_decision
@@ -418,6 +441,7 @@ async def park_with_decision(
 
     question, description, write_digest = park_question(workflow_name, node_label), \
         SUBJECT_TEXT, None
+    app_version: int | None = None
     block = None if post is not None else _write_below(snapshot.get("serialized"), node_id)
     if post is not None:
         question, description = post.question[:QUESTION_MAX], post.description
@@ -447,6 +471,22 @@ async def park_with_decision(
         # declared set of the action merged in.
         description = park_write_detail(plan, config.get("record_id"), plan.data)
         write_digest = plan.digest
+        if record_write and plan.version is not None:
+            from gateway.routes.workflows.record_write import card_detail, shown, title_or_none
+
+            # A record with no title has its id as the title, and no card shows an id.
+            title = title_or_none(plan.title)
+            plan = replace(plan, title=title)
+            question = park_write_question(shown(workflow_name), replace(
+                plan, title=shown(title) if title else title,
+                package_name=shown(plan.package_name)))
+            description = await card_detail(
+                db, member=who, workflow_name=workflow_name,
+                package_id=str(config.get("package_id")), plan=plan,
+                record_id=config.get("record_id"))
+            app_version = int(plan.version)
+    if record_write and app_version is None:
+        raise ParkRefused(WRITE_UNRESOLVED)
     project = await ensure_personal_project(db, who)
     project_id = str(project.id)
     status = await load_default_status(db, project_id)
@@ -471,6 +511,7 @@ async def park_with_decision(
             "node_id": node_id,
             "workflow_id": workflow_id,
             **({WRITE_DIGEST: write_digest} if write_digest else {}),
+            **({APP_VERSION: app_version} if app_version is not None else {}),
             **({POST_DIGEST: post.digest} if post is not None else {}),
             **({POST_TEXT: post.text} if post is not None and post.text else {}),
             **({POST_DAY: post.day} if post is not None and post.day else {}),
@@ -565,6 +606,23 @@ def outcome_of(decision: Any | None) -> str:
     return EXPIRE if decision.is_expired else WAIT
 
 
+async def settled_outcome(db: Any, decision: Any | None) -> str:
+    """:func:`outcome_of`, and :data:`GONE` for an open card of a record change
+    (BRAIN-5b) whose task is deleted: nobody can answer it. Each other card
+    waits for its expiry, as before."""
+    outcome = outcome_of(decision)
+    if outcome != WAIT or decision is None:
+        return outcome
+    payload = decision.payload
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if not isinstance(payload, dict) or payload.get(APP_VERSION) is None:
+        return outcome
+    alive = (await db.execute(text("SELECT 1 FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+                              {"t": str(decision.subject_id)})).fetchone()
+    return outcome if alive is not None else GONE
+
+
 async def approved_write_digest(
     db: Any,
     *,
@@ -588,6 +646,24 @@ async def approved_write_digest(
     return await _approved_value(
         db, WRITE_DIGEST, organization_id=organization_id, owner=owner,
         decision_id=decision_id, run_id=run_id, pause_id=pause_id)
+
+
+async def approved_app_version(
+    db: Any,
+    *,
+    organization_id: str,
+    owner: str,
+    decision_id: str,
+    run_id: str,
+    pause_id: str,
+) -> int | None:
+    """The version of the target app that the parked decision approved, or None
+    (BRAIN-5b). The same rule as :func:`approved_write_digest`, for the payload
+    key :data:`APP_VERSION`. The door writes only while the app runs it."""
+    found = await _approved_value(
+        db, APP_VERSION, organization_id=organization_id, owner=owner,
+        decision_id=decision_id, run_id=run_id, pause_id=pause_id)
+    return int(found) if found is not None and found.isdecimal() else None
 
 
 async def approved_post_digest(
@@ -744,8 +820,8 @@ async def end_parked(
     tell runs only while the task row exists, inside a SAVEPOINT. A failed
     tell rolls back the savepoint alone, and the end of the run commits.
     """
-    if outcome not in (DECLINE, EXPIRE):
-        raise ValueError(f"end_parked takes {DECLINE} or {EXPIRE}, not {outcome}")
+    if outcome not in END_WORDS:
+        raise ValueError(f"end_parked takes {DECLINE}, {EXPIRE} or {GONE}, not {outcome}")
     won = (
         await db.execute(
             text(
@@ -764,7 +840,7 @@ async def end_parked(
                 "finished_at = now() "
                 "WHERE id = CAST(:id AS uuid) AND status = 'paused' RETURNING id"
             ),
-            {"id": run_id, "error": DECLINED if outcome == DECLINE else EXPIRED},
+            {"id": run_id, "error": END_WORDS[outcome]},
         )
     ).fetchone()
     if ran is None:

@@ -364,6 +364,110 @@ class TestWhoAmI:
         assert body["no_membership"] is False
 
 
+class TestTheState:
+    """SGN-2 (task 6615): ``membership_state`` says WHY no company opens, so a
+    paused or removed person never reads "Create my company". The database half
+    is ``test_signin_landing_r8.py``."""
+
+    @pytest.fixture
+    def row(self, identity, monkeypatch) -> dict[str, Any]:
+        """What the person row says, and how often anyone asked."""
+        from acb_auth.access import PersonReadFailed, PersonRow
+
+        seen: dict[str, Any] = {"status": None, "failed": False, "asked": 0,
+                                "on": True, "name": "Acme Labs"}
+
+        async def _read(_email: str) -> Any:
+            seen["asked"] += 1
+            if seen["failed"]:
+                raise PersonReadFailed("pool")
+            return PersonRow(_ORG, seen["status"]) if seen["status"] else None
+
+        class _Db:
+            async def execute(self, *_a: Any) -> Any:
+                if seen["name"] is None:
+                    raise RuntimeError("pool")
+                return self
+
+            def scalar_one_or_none(self) -> str:
+                return seen["name"]
+
+        @asynccontextmanager
+        async def _session(org: Any = None):
+            if org is None:
+                raise RuntimeError("the reads of a member are not under test")
+            assert org == _ORG
+            yield _Db()
+
+        monkeypatch.setattr(me, "read_person_row", _read)
+        monkeypatch.setattr(me, "landing_is_on", lambda: seen["on"])
+        monkeypatch.setattr(me, "_tenant_session", _session)
+        return seen
+
+    @staticmethod
+    def _me(client) -> tuple[Any, ...]:
+        r = client.get("/auth/me", headers=_HEADERS)
+        assert r.status_code == 200, r.text
+        b = r.json()
+        return b["no_membership"], b["membership_state"], b["membership_company"]
+
+    @pytest.mark.parametrize("status", ["invited", "suspended", "removed"])
+    def test_each_state_of_a_person_with_no_company(self, client, row, status) -> None:
+        row["status"] = status
+        assert self._me(client) == (True, status, "Acme Labs")
+
+    @pytest.mark.parametrize("status", ["invited", "suspended", "removed"])
+    def test_each_state_with_the_identity_cutover_off(
+        self, client, identity, row, status,
+    ) -> None:
+        """That identity leg names the company of a paused person too, so
+        ``no_membership`` is false and the state alone carries the news."""
+        identity["org"] = _ORG
+        row["status"] = status
+        assert self._me(client) == (False, status, "Acme Labs")
+
+    def test_a_stranger_is_none_and_reads_no_company(self, client, row) -> None:
+        assert self._me(client) == (True, "none", None)
+
+    def test_an_active_member_is_never_asked_about(self, client, identity, row) -> None:
+        identity["org"] = _ORG
+        identity["access"] = build_access(["feature:chat"], roles=["member"])
+        row["status"] = "suspended"
+        assert self._me(client) == (False, None, None)
+        assert row["asked"] == 0
+
+    def test_a_row_that_reads_active_is_not_a_closed_company(
+        self, client, identity, row,
+    ) -> None:
+        """An access read that degraded says "not active" for a live member."""
+        identity["org"] = _ORG
+        row["status"] = "active"
+        assert self._me(client) == (False, None, None)
+
+    def test_with_the_flag_off_nothing_is_read(self, client, row) -> None:
+        row.update(on=False, status="suspended")
+        assert self._me(client) == (True, None, None)
+        assert row["asked"] == 0
+
+    def test_a_lost_name_keeps_the_state(self, client, row) -> None:
+        row.update(status="removed", name=None)
+        assert self._me(client) == (True, "removed", None)
+
+    def test_an_unread_row_is_503_and_never_a_stranger(self, client, row) -> None:
+        row["failed"] = True
+        r = client.get("/auth/me", headers=_HEADERS)
+        assert r.status_code == 503, r.text
+        assert r.headers.get("retry-after") == "2"
+        assert "no_membership" not in r.text
+
+    def test_an_unread_row_never_takes_the_app_of_a_member(
+        self, client, identity, row,
+    ) -> None:
+        identity["org"] = _ORG
+        row["failed"] = True
+        assert self._me(client) == (False, None, None)
+
+
 class TestTheFact:
     """``acb_auth.identity_has_no_org``, one person in one request."""
 
