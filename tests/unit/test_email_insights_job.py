@@ -1313,6 +1313,14 @@ def _first_givers(mails: list[Any]) -> dict[Any, tuple[str, int]]:
     return first
 
 
+def _with_a_near_scan(rng: random.Random, plan: list[Any], said: Any, other: Any) -> list[Any]:
+    """Often a mail whose body gives *said*, and one more scan that is near it."""
+    if rng.random() > 0.6:
+        return plan
+    read = (said[0], rng.choice([said[1], other[1]]), rng.choice([100, 200, 300]), said[3])
+    return [("scan", [read]), *plan[:-1], ("body", [said])]
+
+
 def _take_doubts(mid: str, plan: list[Any], first: dict[Any, tuple[str, int]]) -> tuple[Any, Any]:
     """The plan with no scan in doubt, and the rows of the scans: one for each number,
     and one in each mail for a fact with none. *first* are the numbers with a row."""
@@ -1320,6 +1328,15 @@ def _take_doubts(mid: str, plan: list[Any], first: dict[Any, tuple[str, int]]) -
     return ([(kind, [f for f in facts if (n, f) not in found])
              for n, (kind, facts) in enumerate(plan)],
             {(None if f[1] else mid, *f) for _n, f in found})
+
+
+def _assert_the_doubts(rows: list[Any], doubts: set[Any], *, apart: bool) -> None:
+    seen = [(None if f["ref"] else str(f["message_id"]), f["fact_type"], f["ref"],
+             int(f["amount"]), f["currency"]) for f in rows]
+    if apart:
+        assert sorted(seen, key=str) == sorted(doubts, key=str)
+    else:  # With no Message-ID, two mails of one day have one key.
+        assert set(seen) <= doubts and {s[1:] for s in seen} == {d[1:] for d in doubts}
 
 
 def _clear_mails(mails: list[Any]) -> tuple[list[Any], set[Any]]:
@@ -2458,15 +2475,17 @@ class TestTheStoredText:
         monkeypatch.setattr(job, "_read_file", _file)
         monkeypatch.setattr(job, "_extract", _facts_of)
 
+        amounts, refs = (([100, 200, 300], ["PO-1", "PO-2", "PO-3"]) if near else
+                         ([100, 2250, 39999], ["PO-11", "PO-22", "PO-33"]))
+
         def order() -> tuple[str, int, str]:
             return (rng.choice(["purchase_order", "invoice", *sorted(_MOVED)]),
-                    rng.choice([100, 200, 300] if near else [100, 2250, 39999]),
+                    rng.choice(amounts),
                     rng.choice(["INR", "INR", "USD"]))
 
         def fact(orders: list[tuple[str, int, str]]) -> tuple[str, str | None, int, str]:
             kind, amount, cur = rng.choice(orders)
-            numbers = ["PO-1", "PO-2", "PO-3"] if near else ["PO-11", "PO-22", "PO-33"]
-            return kind, rng.choice([None, None, *numbers]), amount, cur
+            return kind, rng.choice([None, None, *refs]), amount, cur
 
         def token(facts: list[Any]) -> str:
             key = f"#{uuid.uuid4().hex}#"
@@ -2485,10 +2504,8 @@ class TestTheStoredText:
             orders = [order(), order()]
             plans.append([(kind, [fact(orders) for _ in range(rng.randint(0, 2))])
                           for kind in (*kinds, "body")])
-            if near and rng.random() < 0.6:  # The body, and a scan that is near it.
-                said, other = fact(orders), fact(orders)
-                read = (said[0], rng.choice([said[1], other[1]]), rng.choice([100, 200, 300]), said[3])
-                plans[-1] = [("scan", [read]), *plans[-1][:-1], ("body", [said])]
+            if near:
+                plans[-1] = _with_a_near_scan(rng, plans[-1], fact(orders), fact(orders))
 
         day0, mails = datetime(2024, 1, 1, tzinfo=UTC), []
         for n, plan in enumerate(plans):
@@ -2535,12 +2552,7 @@ class TestTheStoredText:
             rng.shuffle(mails)  # The second read has another order.
             rows = _facts(w.p.admin_engine, w.box.aid)
             unsure = [f for f in rows if f["confidence"] < 0.2]
-            seen = [(None if f["ref"] else str(f["message_id"]), f["fact_type"], f["ref"],
-                     int(f["amount"]), f["currency"]) for f in unsure]
-            if apart:
-                assert sorted(seen, key=str) == sorted(doubts, key=str)
-            else:  # With no Message-ID, two mails of one day have one key.
-                assert set(seen) <= doubts and {s[1:] for s in seen} == {d[1:] for d in doubts}
+            _assert_the_doubts(unsure, doubts, apart=apart)
             rows = [f for f in rows if f["confidence"] >= 0.2]
             got = [(f["fact_type"], f["ref"], int(f["amount"]), f["currency"]) for f in rows]
             assert sorted(g for g in got if g[1]) == sorted(numbers)
