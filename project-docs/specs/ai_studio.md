@@ -1068,7 +1068,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S3a-2 | 6507 | BUILT 2026-12-23, in one pull request with S3a-1, behind the same flag. The files of an export, through a download door on the edge. No answer holds the value of a sensitive field | HIGH, a new door | S3a-1 | `tests/unit/test_mcp_edge_studio_export.py`: a link of another connection, an old link and a revoked connection open nothing |
 | S3b-1 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_import_data`, which stages records and changes no live one | HIGH, a migration and an outside write | S3a-1 | `tests/unit/test_studio_data_import_r8.py` (new, R8): each refusal stages nothing, and no live row changes |
 | S3b-2 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_publish` with `backup_id`, the publish that migrates | HIGH, it changes records | S3b-1 | `tests/unit/test_studio_data_migrate_r8.py` (new, R8): each refusal leaves each row as it was |
-| S3c | 6509 | `studio_restore_data` | HIGH, it changes records | S3b-2 | `tests/unit/test_studio_data_restore_r8.py` (new, R8): overwrite, migrate and restore give the same records and bytes |
+| S3c | 6509 | BUILT 2026-12-24, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_restore_data`, and the Backups entry of the Studio menu | HIGH, it changes records | S3b-2 | `tests/unit/test_studio_data_restore_r8.py` (new, R8): overwrite, migrate and restore give the same records and bytes |
 | S3d | 6516 | The migration of an app with an org install, or with a group install of code | HIGH, it changes an app of other members | S3b-2 | `tests/unit/test_studio_data_migrate_r8.py`: no version goes live before a person approves it |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
 
@@ -1229,7 +1229,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 8. When the rules of today refuse the old version, the backup stays readable, and it does not expire until the owner deletes it.
 9. A record that a member made after the migration goes from the app. The answer gives that count, and the backup of step 1 holds the record.
 
-**The page.** Studio shows the backups of an app in its menu, with the date, the counts, the expiry and Restore. It uses the shared `ConfirmDialog`. This is part of S3c, and it needs the captures of a UI change.
+**The page.** Studio shows the backups of an app in its menu, with the date, the counts, the expiry and Restore. The entry shows only for the owner of the app, while `STUDIO_DATA_HANDOVER_ORGS` holds the org. Restore needs `STUDIO_DATA_MIGRATE_ORGS` too. A person sends no `tree_sha`, because the dialog says that an unsaved edit goes. The owner can also delete a backup. It uses the shared `ConfirmDialog`. This is part of S3c, and it needs the captures of a UI change.
 
 **What S3a-1 proves.** Each line is a test in `test_studio_data_backup_r8.py`, or in `test_mcp_edge_studio_export.py` for the tool.
 
