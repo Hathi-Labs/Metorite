@@ -259,6 +259,53 @@ export function newTextEnd(text: string): number {
   return end;
 }
 
+// ── The quote rule of an earlier signature (WS-17 SG-3d) ────────────────────
+// The copy of `_earlier_end` and `_can_hold_a_quote` in `signature.py`. The
+// rows n1 and up of `signatureCases.json` run both.
+
+/** A colon that can end a label: not the one of `10:30` or `https://`. */
+const LABEL_COLON = /(?:^|\P{Nd})[:\uff1a](?!\/\/)|[:\uff1a](?![/\p{Nd}])/u;
+const ENDS_WITH_COLON = /[:\uff1a][\s*]*$/;
+const DATE_OR_ADDRESS = /[\p{Nd}@]/u;
+/** `-----Mensaje original-----`, or a line of dashes. `--` alone is the mark
+ *  above a signature. */
+const isDivider = (line: string) => {
+  const t = line.trim();
+  return t.length > 2 && /^[-_=\u2013\u2014]{4}$/.test(t.slice(0, 2) + t.slice(-2));
+};
+
+/** The first line of an attribution that ends at line `i`, in any language, or
+ *  -1. It ends with a colon and holds a digit or an address. A mail client can
+ *  wrap it, so the digit can stand in the line directly above. */
+function attribution(lines: string[], i: number): number {
+  if (!ENDS_WITH_COLON.test(lines[i])) return -1;
+  if (DATE_OR_ADDRESS.test(lines[i])) return i;
+  return i > 0 && DATE_OR_ADDRESS.test(lines[i - 1]) ? i - 1 : -1;
+}
+
+/** True when a line of `above` can be the header of a quote, by its shape: an
+ *  attribution, a divider, or two lines in a row with a label. */
+export function canHoldAQuote(above: string): boolean {
+  let labels = 0;
+  return above.split("\n").some((line, i, lines) => {
+    if (!line.trim()) return false;
+    labels = LABEL_COLON.test(line) ? labels + 1 : 0;
+    return labels === 2 || isDivider(line) || attribution(lines, i) >= 0;
+  });
+}
+
+/** `newTextEnd` for an earlier signature. An attribution in any language
+ *  directly above the last `>` block is a part of that quote. */
+export function earlierEnd(text: string): number {
+  const end = newTextEnd(text);
+  if (text[end] !== ">") return end;
+  const lines = text.slice(0, end).split("\n");
+  let i = lines.length - 1;
+  while (i >= 0 && !lines[i].trim()) i--;
+  const start = i < 0 ? -1 : attribution(lines, i);
+  return start < 0 ? end : lines.slice(0, start).reduce((n, l) => n + l.length + 1, 0);
+}
+
 /** `splitQuotedText`, cut where the trailing quote starts. So the words that
  *  the member wrote under a `>` line stay in `main`. */
 export function splitTrailingQuote(text: string): { main: string; quoted: string | null } {

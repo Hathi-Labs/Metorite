@@ -408,7 +408,7 @@ async def get_assistant_settings(
             # Each form that a stored draft can hold, in any ``reply_mode``.
             "signature_texts_held": [signature_text(f) for f in forms.held()],
             # SG-3d: the forms from before the last edits. They have a stricter
-            # rule (``signature._ends_new_text``), so they are a list of their own.
+            # rule (``signature._earlier_place``), so they are a list of their own.
             "signature_texts_earlier": [signature_text(f) for f in forms.earlier],
             "auto_run": auto_run,
             # Read-only (task 2267, rule of task 2305): true when the member
@@ -642,7 +642,7 @@ async def put_assistant_settings(
             # Each form that a stored draft can hold, in any ``reply_mode``.
             "signature_texts_held": [signature_text(f) for f in forms.held()],
             # SG-3d: the forms from before the last edits. They have a stricter
-            # rule (``signature._ends_new_text``), so they are a list of their own.
+            # rule (``signature._earlier_place``), so they are a list of their own.
             "signature_texts_earlier": [signature_text(f) for f in forms.earlier],
             "auto_run": auto_run,
             # Task 2305: the GET's rule over the row that the upsert

@@ -10,7 +10,7 @@
  */
 
 import { getAssistantSettings } from "./api";
-import { newTextEnd, splitTrailingQuote, trailingQuoteStart } from "./quoting";
+import { canHoldAQuote, earlierEnd, splitTrailingQuote, trailingQuoteStart } from "./quoting";
 import type { MailKind } from "./types";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
@@ -69,7 +69,7 @@ export async function getSignatureForms(
     const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
     const forms: SignatureForms = {
       new: text, reply, forward, held: [...new Set(known.filter(Boolean))],
-      earlier: s?.signature_texts_earlier?.map((t) => t.trim()).filter(Boolean),
+      earlier: s?.signature_texts_earlier?.filter(Boolean),
     };
     _cache.set(accountId, forms);
     return forms;
@@ -141,14 +141,21 @@ export function heldSignature(body: string, forms: SignatureForms): string {
   return earlierHeld(text, forms, now)?.form ?? now;
 }
 
-/** The place of an earlier form that ends the new text, on lines of its own,
- *  or -1 (`_ends_new_text` in `signature.py`). Stricter than `firstHeld`: a
- *  wrong match would drop the signature of now. */
+/** What JavaScript and Python do not both read as white space. */
+// eslint-disable-next-line no-control-regex
+const ODD_SPACE = /[\ufeff\u0085\u001c-\u001f]/;
+
+/** The place of an earlier form that ends the new text, or -1. The copy of
+ *  `_earlier_place` in `signature.py`. A wrong match would drop the signature
+ *  of now, so in doubt it is -1: words beside the form, no blank line above
+ *  it, or a line above it that can be the header of a quote. */
 function earlierAt(body: string, sig: string): number {
-  const text = body.slice(0, newTextEnd(body)).trimEnd();
-  if (!sig || !text.endsWith(sig)) return -1;
-  const at = text.length - sig.length;
-  return (text.slice(0, at).split("\n").at(-1) ?? "").trim() ? -1 : at;
+  if (!sig || ODD_SPACE.test(body)) return -1;
+  const text = body.slice(0, earlierEnd(body)).trimEnd();
+  if (!text.endsWith(sig)) return -1;
+  const above = text.slice(0, text.length - sig.length);
+  const certain = (!above.trim() || /\n[^\S\n]*\n[^\S\n]*$/.test(above)) && !canHoldAQuote(above);
+  return certain ? above.length : -1;
 }
 
 /** The earlier form that `body` ends with, or null. A form of now (`now`)

@@ -20,7 +20,8 @@
  *
  * SG-3d, a draft from before an edit. Mutations caught: an earlier form counts
  * in a quote, under a header in another language, beside words or above other
- * words; it loses to a form of now that is a part of it.
+ * words; it loses to a form of now that is a part of it. The rows n1 and up
+ * hold the shapes of a quote header, in any language.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -64,7 +65,7 @@ describe("the read of the forms", () => {
 
   it("reads the forms from before an edit, and an older gateway has none (SG-3d)", async () => {
     api.getAssistantSettings.mockResolvedValue({
-      signature: "", signature_text: FULL, signature_texts_earlier: ["Asha Rao\nOld ", ""],
+      signature: "", signature_text: FULL, signature_texts_earlier: ["Asha Rao\nOld", ""],
     });
     expect((await getSignatureForms("a-earlier")).earlier).toEqual(["Asha Rao\nOld"]);
     api.getAssistantSettings.mockResolvedValue({ signature: "", signature_text: FULL });
@@ -584,10 +585,12 @@ describe("the composers ask by kind (SG-5c)", () => {
 
   it("the card and the label strip an earlier form, and a sentence stays (SG-3d)", () => {
     for (const now of [forms(SHORT), one("Asha, by hand")]) {
-      const box: SignatureForms = { ...now, earlier: ["Asha Rao\nLead", "Asha Rao"] };
+      const box: SignatureForms = { ...now, earlier: ["Asha Rao\nLead"] };
       expect(stripSignature("Hi.\n\nAsha Rao\nLead", box)).toBe("Hi.");
-      expect(stripSignature("Please ask Asha Rao", box)).toBe("Please ask Asha Rao");
-      expect(heldSignature("Please ask Asha Rao", box)).toBe("");
+      const two = "I wrote:\n\nAsha Rao\nLead\n\nIt holds.";
+      expect(stripSignature(`${two}\n\nAsha Rao\nLead`, box)).toBe(two);
+      expect(stripSignature("Please ask Asha Rao\nLead", box)).toBe("Please ask Asha Rao\nLead");
+      expect(heldSignature("Please ask Asha Rao\nLead", box)).toBe("");
     }
   });
 

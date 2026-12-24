@@ -857,6 +857,7 @@ async def test_a_draft_with_a_name_in_a_sentence_gets_one_signature_over_its_sav
 
 _NEW_FIELDS = {**_FIELDS, "title": "Head of Sales", "phone": "+91 98450 99999"}
 _NEW_FULL = signature_render.render("classic", _NEW_FIELDS)[1]
+_NEW_SHORT = signature_render.render("compact", _NEW_FIELDS)[1]
 
 
 async def _edit(m: SimpleNamespace, **over: Any) -> dict[str, Any]:
@@ -899,6 +900,15 @@ async def test_a_draft_from_before_an_edit_goes_with_the_one_signature_it_shows(
     want = _signed("Drafted.", _FORM[was])
     assert row.body_text == want
     await _edit(m, **{"reply_mode": was, **_EDITS[edit]})
+    if was == "short":
+        # The known limit: a compact form is one line, so it never counts, and
+        # the draft goes as before SG-3d. The mail always has the one of now.
+        await _send(m, row.id)
+        assert left[0].startswith(want)
+        now = {"fields": _NEW_SHORT, "to-custom": "Asha, by hand", "then-short": _NEW_SHORT,
+               "then-none": None}.get(edit, "Contoso Ltd")
+        assert left == [want] if now is None else now in left[0][len(want):]
+        return
     await _save(m, draft_id=row.id, to=[RAVI], subject="Re: Quote", body=want)
     [saved] = _drafts(m)
     assert (saved.id, saved.body_text) == (row.id, want)
@@ -941,7 +951,12 @@ async def test_a_draft_goes_with_its_signature_after_three_edits(
         await _edit(m, fields={**_FIELDS, "title": f"Title {n}"})
     async with _as_member(m):
         got = await assistant.get_assistant_settings(account_id=m.aid, user=m.me)
+        # The PUT of the free signature answers with the same list.
+        put = await assistant.put_assistant_settings(assistant.AssistantSettingsModel(
+            account_id=m.aid, signature="Asha, by hand"), user=m.me)
     assert _FULL in got["signature_texts_earlier"]
+    assert _SHORT not in got["signature_texts_earlier"]
+    assert put["signature_texts_earlier"] == got["signature_texts_earlier"]
     assert _FULL not in got["signature_texts_held"]
     await _send(m, row.id)
     assert left == [_signed("Drafted.", _FULL)]
@@ -953,7 +968,7 @@ async def test_a_card_and_a_schedule_from_before_an_edit_go(m, monkeypatch, path
     """The member approved the text with the old signature, and that text goes."""
     from gateway.routes.email.automation import send_later
 
-    _template(m, monkeypatch, "short")
+    _template(m, monkeypatch, "full")
     left = _sender(m, monkeypatch)
     monkeypatch.setattr(core, "provider_session", drafting.provider_session)
     await _draft_reply_signed(m, monkeypatch)
@@ -961,7 +976,7 @@ async def test_a_card_and_a_schedule_from_before_an_edit_go(m, monkeypatch, path
     people = {**NOBODY, "to": [RAVI]}
     async with _as_member(m):
         seal = await held_card.seal_of(m.owner, m.aid, row.id)
-    await _edit(m, reply_mode="short")
+    await _edit(m)
     if path == "card":
         async with _as_member(m):
             await held_card._act_draft(
@@ -974,7 +989,7 @@ async def test_a_card_and_a_schedule_from_before_an_edit_go(m, monkeypatch, path
             [due] = await send_later._claim(m.org)
             why, _tasks = await send_later._send_one(m.org, due)
         assert why is None
-    assert left == [_signed("Drafted.", _SHORT)]
+    assert left == [_signed("Drafted.", _FULL)]
 
 
 @_DB_GATE

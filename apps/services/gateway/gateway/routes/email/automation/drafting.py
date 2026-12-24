@@ -179,9 +179,8 @@ def _signed_draft(
     the new text and above the quote. A body that holds the form comes back
     unchanged. A rendered form counts only above the quote (SG-5a).
     ``spaced`` is the keyword of ``build_signed_bodies`` (task 6416)."""
-    signature = draft_form(forms, body, kind, spaced=spaced)
-    return append_signature_text(signature, body,
-                                 above_quote=forms.above_quote(signature), spaced=spaced)
+    return append_signature_text(draft_form(forms, body, kind, spaced=spaced), body,
+                                 above_quote=forms.rendered, spaced=spaced)
 
 
 def _resolve_draft_attachments(
@@ -4252,7 +4251,7 @@ async def _signed_parts(
         return signed
     return sign_live_html(
         signature, signed, str(getattr(live, "body_html", "") or ""),
-        unsigned=unsigned, above_quote=forms.above_quote(signature))
+        unsigned=unsigned, above_quote=forms.rendered)
 
 
 def _chat_draft_text(req: DraftUpsertRequest) -> DraftUpsertRequest:
@@ -4970,8 +4969,8 @@ async def send_draft_endpoint(
                 # Fallback (e.g. IMAP): send a fresh message threaded via the
                 # reply reference, then bin the leftover draft.
                 send_text, send_html = build_signed_bodies(
-                    signature, drow.body_text or "", None,
-                    above_quote=forms.above_quote(signature), spaced=spaced)
+                    signature, drow.body_text or "", None, above_quote=forms.rendered,
+                    spaced=spaced)
                 await provider.send_message(
                     to=to, subject=drow.subject or "",
                     body_text=send_text, body_html=send_html,
@@ -5008,8 +5007,8 @@ async def send_draft_endpoint(
                 # ``visible_spacing``, so the dedupe looks for the signature
                 # in that form. Else a signed draft gets a second signature.
                 send_text, send_html = build_signed_bodies(
-                    signature, drow.body_text or "", None,
-                    above_quote=forms.above_quote(signature), spaced=spaced)
+                    signature, drow.body_text or "", None, above_quote=forms.rendered,
+                    spaced=spaced)
                 send_text, send_html = await _signed_parts(
                     db, provider, req, drow, signature, (send_text, send_html),
                     live=live, forms=forms, spaced=spaced)

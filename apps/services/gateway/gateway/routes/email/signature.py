@@ -172,9 +172,16 @@ def strip_signature_text(
     Used where the signature must NOT take part: the compose-assist AI sees the
     owner's words only (a signature-only body is an EMPTY draft, not text to
     improve), and edit-learning diffs what the user wrote, not the boilerplate
-    both sides carry. ``spaced`` is the keyword of :func:`build_signed_bodies`."""
+    both sides carry. ``spaced`` is the keyword of :func:`build_signed_bodies`.
+
+    An :class:`EarlierForm` goes out at its own place, the end of the new text
+    (SG-3d), and not at its first match."""
     sig_text = signature_text(signature)
     body = body_text or ""
+    place = _earlier_place(signature, body, spaced=spaced) if isinstance(
+        signature, EarlierForm) else None
+    if place:
+        return re.sub(r"\n{3,}", "\n\n", body[:place[0]] + body[sum(place):]).strip()
     if spaced and sig_text:
         sig_text = _spaced_form(signature, body, sig_text)
     if folded and sig_text and "\n" not in sig_text:
@@ -233,13 +240,15 @@ def html_holds_a_form(forms: SignatureForms, body_html: str) -> bool:
 
 
 def _ends_html(form: str, main_html: str) -> bool:
-    """:func:`_ends_new_text` for HTML: the words of an earlier form end the
-    new text, from the start of a line, with any white space between them."""
-    seen = html_to_text(_LINE_TAG.sub("\n<", main_html))
-    seen = seen[:_new_text_end(seen)].rstrip()
-    words = signature_text(form).split()
-    return bool(words) and re.search(
-        r"(?m)^[^\S\n]*+" + r"\s++".join(map(re.escape, words)) + r"\Z", seen) is not None
+    """:func:`_earlier_place` for HTML: the words of an earlier form end the
+    new text, with any white space between them.
+
+    A tag that starts a line is ``\\v`` here. It ends a line for the words and
+    for a mail header, and it is no blank line above the form."""
+    seen = html_to_text(_LINE_TAG.sub("\v<", main_html))
+    lines = seen.replace("\v", "\n")
+    at = _words_at_the_end(form, lines[:_earlier_end(lines)].rstrip())
+    return at >= 0 and _is_certain(seen[:at], lines[:at])
 
 
 #: What Exchange never writes when it turns a text body into HTML. Its result
@@ -468,7 +477,7 @@ def build_signed_bodies(
     ``above_quote`` (WS-17 SG-5a, §23.3.6 decision 2): the dedupe and the
     swap below count the signature text only when its first match starts
     above the quote (:func:`held_above_quote`). The insert then cuts the text
-    at that same quote. A send passes ``SignatureForms.above_quote``. False keeps
+    at that same quote. A send passes ``SignatureForms.rendered``. False keeps
     the search and the split of main, so a ``custom`` signature keeps its
     bytes (decision 3).
 
@@ -488,26 +497,33 @@ def build_signed_bodies(
     sig_text = signature_text(sig)
     sig_html = signature_html(sig)
     body_text = body_text or ""
+    # SG-3d: the place of an earlier form is the end of the new text. An
+    # earlier mail above it, or a quote, can hold the same words.
+    place = _earlier_place(signature, body_text, quoted_thread=quoted_thread,
+                           spaced=spaced) if isinstance(signature, EarlierForm) else None
     # The form of the signature text that the dedupe and the swap look for.
     held_text = _spaced_form(
         sig, body_text, sig_text, above_quote=above_quote,
         quoted_thread=quoted_thread) if spaced else sig_text
+    if place:
+        held_text = body_text[place[0]:sum(place)]
 
     # Already signed (drafts now carry the signature in-body): leave the text
     # alone AND never add a second block. When the HTML part must be derived,
     # swap the in-body PLAIN signature for the rendered HTML block in place, so
     # a signed draft still goes out with the rich signature (links, formatting)
     # rather than its escaped plain-text rendering.
-    if above_quote:
-        held = held_above_quote(held_text, body_text, quoted_thread=quoted_thread)
+    if place:
+        idx = place[0]
+    elif above_quote:
+        idx = _held_at(held_text, body_text, quoted_thread=quoted_thread)
     else:
-        held = _first_held(held_text, body_text) >= 0
-    if held:
+        idx = _first_held(held_text, body_text)
+    if idx >= 0:
         if body_html and body_html.strip():
             return body_text, body_html
-        # The match that counts, so the block never goes inside a sentence.
-        idx = (_held_at(held_text, body_text, quoted_thread=quoted_thread) if above_quote
-               else _first_held(held_text, body_text))
+        # ``idx`` is the match that counts, so the block never goes inside a
+        # sentence.
         pre = body_text[:idx].rstrip("\n")
         post = body_text[idx + len(held_text):].strip("\n")
         out_html = f"{_text_to_html(pre)}<br><br>{sig_html}" if pre else sig_html
@@ -690,31 +706,125 @@ def _split_at_trailing_quote(body: str) -> tuple[str, str]:
     return (main, quoted) if main.strip() and quoted else (body, "")
 
 
-def _ends_new_text(
+class EarlierForm(str):
+    """A form from before an edit that :meth:`SignatureForms.for_body` found in
+    a text (WS-17 SG-3d). :func:`build_signed_bodies` and
+    :func:`strip_signature_text` then take the match of
+    :func:`_earlier_place`, and not the first one."""
+
+    __slots__ = ()
+
+
+#: A colon that can end a label: not the one of ``10:30`` or ``https://``.
+_LABEL_COLON = re.compile(r"(?:^|\D)[:\uff1a](?!//)|[:\uff1a](?![/\d])")
+_ENDS_WITH_COLON = re.compile(r"[:\uff1a][\s*]*$")
+_DATE_OR_ADDRESS = re.compile(r"[\d@]")
+#: The marks of a divider: ``-----Mensaje original-----``, or a line of dashes.
+_DASHES = frozenset("-_=\u2013\u2014")
+_BLANK_LINE_ABOVE = re.compile(r"\n[^\S\n]*\n[^\S\n]*\Z")
+#: What Python and JavaScript do not both read as white space.
+_ODD_SPACE = re.compile("[\ufeff\x85\x1c-\x1f]")
+
+
+def _attribution(lines: list[str], i: int) -> int:
+    """The first line of an attribution that ends at line ``i``, in any
+    language, or ``-1``: ``Le 3 mars 2026, Lee a \u00e9crit :``. The line ends
+    with a colon and holds a digit or an address. A mail client can wrap it,
+    so the digit can stand in the line directly above."""
+    if not _ENDS_WITH_COLON.search(lines[i]):
+        return -1
+    if _DATE_OR_ADDRESS.search(lines[i]):
+        return i
+    return i - 1 if i and _DATE_OR_ADDRESS.search(lines[i - 1]) else -1
+
+
+def _is_divider(line: str) -> bool:
+    """True when two marks start the line and two marks end it. ``--`` alone
+    is the mark above a signature, and no divider."""
+    line = line.strip()
+    return len(line) > 2 and _DASHES.issuperset(line[:2] + line[-2:])
+
+
+def _can_hold_a_quote(above: str) -> bool:
+    """True when a line of ``above`` can be the header of a quote, by its SHAPE
+    and in any language: an attribution, a divider, or two lines in a row with
+    a label (blank lines aside).
+
+    No list of words can hold each language, and a missed header drops the
+    signature of now. So a doubt counts as a quote. The cost is a second
+    signature, as before SG-3d, for a draft with a list such as ``Date: ...``
+    and ``Place: ...``."""
+    lines = above.split("\n")
+    labels = 0
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        labels = labels + 1 if _LABEL_COLON.search(line) else 0
+        if labels == 2 or _is_divider(line) or _attribution(lines, i) >= 0:
+            return True
+    return False
+
+
+def _is_certain(shown: str, above: str) -> bool:
+    """True when the words above an earlier form leave no doubt: a blank line,
+    or nothing, stands directly above the form, and no line can be the header
+    of a quote. Each writer puts that blank line. ``shown`` is ``above`` with
+    the blank lines that a reader sees (:func:`_ends_html`)."""
+    return (not shown.strip() or _BLANK_LINE_ABOVE.search(shown) is not None) and (
+        not _can_hold_a_quote(above))
+
+
+def _earlier_end(body: str) -> int:
+    """:func:`_new_text_end`, for an earlier form. An attribution in any
+    language directly above the last ``>`` block is a part of that quote."""
+    end = _new_text_end(body)
+    if body[end:end + 1] != ">":
+        return end
+    lines = body[:end].split("\n")
+    i = len(lines) - 1
+    while i >= 0 and not lines[i].strip():
+        i -= 1
+    start = _attribution(lines, i) if i >= 0 else -1
+    return end if start < 0 else sum(len(line) + 1 for line in lines[:start])
+
+
+def _words_at_the_end(form: str, new: str) -> int:
+    """The place where the words of ``form`` end ``new``, from the start of a
+    line and with any white space between them, or ``-1``."""
+    words = signature_text(form).split()
+    match = words and re.search(
+        r"(?m)^[^\S\n]*+(" + r"\s++".join(map(re.escape, words)) + r")\Z", new)
+    return match.start(1) if match else -1
+
+
+def _earlier_place(
     form: str, body_text: str | None, *, quoted_thread: bool = True, spaced: bool = False,
-) -> bool:
-    """True when an EARLIER form ends the new text, on lines of its own (WS-17
-    SG-3d). THE one rule of an earlier form, and stricter than
-    :func:`held_above_quote`.
+) -> tuple[int, int] | None:
+    """The place and the length of an EARLIER form that ends the new text, or
+    None (WS-17 SG-3d). THE one rule of an earlier form, and stricter than
+    :func:`_held_at`.
 
-    The current signature of the mailbox is another one. So a wrong match here
-    drops it, and the mail goes out with none. A name in a sentence, an old
-    mail in a quote, and an old mail with words after it never count. The cost
-    is a second signature when the member typed under the old one, as before.
+    The signature of the mailbox is another one now. So a wrong match here
+    drops it, and the mail goes out with none. In doubt the form does not
+    count, and the mail gets the signature of now, as before SG-3d:
 
-    :func:`_new_text_end` finds the quote, also under a header in another
-    language. A body with no new text above its quote holds no form. The
-    keywords are the ones of :func:`build_signed_bodies`. The composer has the
-    one copy of this rule (``earlierAt`` in ``signature.ts``)."""
+    * It ends the new text (:func:`_earlier_end`), on lines of its own.
+    * No doubt stands above it (:func:`_is_certain`).
+    * The text holds no character of :data:`_ODD_SPACE`. The composer would
+      read its lines in another way.
+
+    The keywords are the ones of :func:`build_signed_bodies`. The composer has
+    the one copy of this rule (``earlierAt`` in ``signature.ts``)."""
     body = body_text or ""
+    if _ODD_SPACE.search(body):
+        return None
+    new = body[:_earlier_end(body) if quoted_thread else len(body)].rstrip()
     sig_text = signature_text(form)
-    if spaced:
-        sig_text = _spaced_form(form, body, sig_text, above_quote=True,
-                                quoted_thread=quoted_thread)
-    new = body[:_new_text_end(body) if quoted_thread else len(body)].rstrip()
-    if not sig_text or not new.endswith(sig_text):
-        return False
-    return not new[:-len(sig_text)].rpartition("\n")[2].strip()
+    if sig_text and new.endswith(sig_text):
+        at = len(new) - len(sig_text)
+    else:
+        at = _words_at_the_end(form, new) if spaced else -1
+    return (at, len(new) - at) if at >= 0 and _is_certain(new[:at], new[:at]) else None
 
 
 @dataclass(frozen=True)
@@ -734,7 +844,7 @@ class SignatureForms:
 
     ``earlier`` holds the forms from before the last edits (SG-3d), the
     longest text first. None of them has the text of a form of now. A draft
-    from before an edit holds one, and :func:`_ends_new_text` finds it."""
+    from before an edit holds one, and :func:`_earlier_place` finds it."""
 
     stored: str
     full: str
@@ -760,12 +870,6 @@ class SignatureForms:
         draft after the mode changed, as the send does."""
         return tuple(dict.fromkeys(f for f in (self.full, self.short, self.stored) if f))
 
-    def above_quote(self, signature: str) -> bool:
-        """The ``above_quote`` of :func:`build_signed_bodies` for a form that
-        :meth:`for_body` gave. An earlier form is a rendered one, also in a
-        mailbox that is ``custom`` now."""
-        return self.rendered or signature in self.earlier
-
     def for_body(
         self, kind: str, body_text: str | None, *, quoted_thread: bool = True,
         spaced: bool = False, in_sentence: bool = False,
@@ -787,7 +891,7 @@ class SignatureForms:
         SG-5a (§23.3.6 decisions 2 and 3). A ``rendered`` form counts only
         when :func:`held_above_quote` holds, and the search checks the short
         form too, so a compact body sent as ``new`` keeps its one form. The
-        caller passes :meth:`above_quote` to ``build_signed_bodies`` as
+        caller passes ``rendered`` to ``build_signed_bodies`` as
         ``above_quote``, so the send signs where it found the form. Each
         other mailbox keeps the search of main. ``quoted_thread`` is the
         keyword of ``build_signed_bodies``.
@@ -809,13 +913,14 @@ class SignatureForms:
 
         SG-3d. A text from before an edit of the signature keeps the form that
         it ends with, so the mail carries what the member saw. A form of now
-        wins, but not when it is only a part of that earlier form."""
+        wins, but not when it is only a part of that earlier form. The answer
+        is then an :class:`EarlierForm`."""
         held = self._held_now(kind, body_text, quoted_thread=quoted_thread,
                               spaced=spaced, in_sentence=in_sentence)
         for form in self.earlier:
-            if (not held or signature_text(held) in signature_text(form)) and _ends_new_text(
+            if (not held or signature_text(held) in signature_text(form)) and _earlier_place(
                     form, body_text, quoted_thread=quoted_thread, spaced=spaced):
-                return form
+                return EarlierForm(form)
         return held or self.of(kind)
 
     def _held_now(
@@ -892,12 +997,16 @@ def _entries_of(value: Any) -> list[dict[str, Any]]:
 def _with_earlier(forms: SignatureForms, value: Any) -> SignatureForms:
     """``forms`` with the earlier forms of a row (SG-3d), the longest text
     first. A form with the text of a form of now is not earlier: the text
-    finds the form of now."""
+    finds the form of now.
+
+    A form of ONE line is not here. It can be a name, and a member also ends a
+    text with a name: "Thanks,", and "Ravi Kumar" under it. The settings
+    answer names the texts of this list, so the composer follows."""
     known = {signature_text(f) for f in forms.held()} | {""}
     found: dict[str, str] = {}
     for entry in _entries_of(value):
         for form in _drawn(entry["layout"], entry["fields"]) or ():
-            if (seen := signature_text(form)) not in known:
+            if (seen := signature_text(form)) not in known and "\n" in seen:
                 found.setdefault(seen, form)
     return replace(forms, earlier=tuple(
         found[t] for t in sorted(found, key=len, reverse=True)))
@@ -958,7 +1067,7 @@ async def resolve_signature(db: Any, account_id: str, kind: str) -> str:
 
     A send does not call this. It calls :func:`signature_forms`, takes the
     form from :meth:`SignatureForms.for_body`, and passes
-    ``SignatureForms.above_quote`` to :func:`build_signed_bodies`."""
+    ``SignatureForms.rendered`` to :func:`build_signed_bodies` (SG-5a)."""
     _check_kind(kind)
     return (await signature_forms(db, account_id)).of(kind)
 
