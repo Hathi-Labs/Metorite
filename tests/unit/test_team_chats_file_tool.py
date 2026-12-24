@@ -77,7 +77,7 @@ async def _open(**args: Any) -> str:
     (_docx(["ten boxes on Monday"]), DOCX, "ten boxes on Monday"),
     (b"name,qty\nbolt,12\n", "text/csv", "bolt"),
     ("कल भेज देंगे".encode(), "text/plain", "कल भेज देंगे"),
-])
+], ids=["pdf", "docx", "csv", "text"])
 async def test_a_file_gives_its_words(door, mark, share, data, mime, words) -> None:  # noqa: F811
     # The name lies about the type. Only the stored type picks the reader.
     share(data, mime, name="holiday.mp4")
@@ -303,7 +303,8 @@ def _bomb() -> bytes:
     return out.getvalue()
 
 
-@pytest.mark.parametrize(("data", "mime"), [(_bomb(), DOCX), (b"%PDF-1.7 broken", "application/pdf")])
+@pytest.mark.parametrize(("data", "mime"), [(_bomb(), DOCX), (b"%PDF-1.7 broken", "application/pdf")],
+                         ids=["bomb", "broken"])
 async def test_a_hostile_file_gives_one_sentence(share, data, mime) -> None:
     share(data, mime)
     text = await _open()
