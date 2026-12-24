@@ -653,6 +653,16 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_celebrations.py.
     celebrations_orgs: str = ""
 
+    # ── Keep the act, and no promise with no act (task 2874) ────────────────
+    #
+    # CHAT_ACT_RULES_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and the rules of the email pack are byte-identical.
+    # On, the pack adds six rules about the acts of the chat. It is prompt
+    # text only, and it changes no tool and no card. The one reader is
+    # `acb_skills.tool_packs._act_rules_on`. A SIGHUP reload applies a change
+    # (`gateway/flag_reload.py`). Fence: tests/unit/test_email_act_rules.py.
+    chat_act_rules_orgs: str = ""
+
     # ── A card checks that its object did not change (HRD-10a) ──────────────
     #
     # CHAT_CARD_PRECONDITION_ORGS: a comma list of organization ids, or `*`.
@@ -2506,6 +2516,21 @@ class FlagRegistry(BaseSettings):
     # 🔴 The flip waits for the owner's answer to DIG-Q1 (§24.10), and a flip on
     # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
     mail_health_orgs: str = ""
+
+    # `MAIL_SEARCH_BITS_ORGS` (task 6214) lists the organization ids whose
+    # vector read of a scope of more than 5,000 vectors computes the Hamming
+    # distance of each vector of the mailboxes, from `email_embedding_bits`,
+    # in place of the HNSW index of migration 733. `*` opens every org.
+    # Empty: off, the default, and the read sends the SQL of before. It
+    # changes only a read that `mail_search_vector_orgs` or
+    # `mail_sent_vector_orgs` turned on. The one reader is
+    # `gateway.routes.email.transport.search.bits_read_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs `scripts/backfill_email_embedding_bits.py --count` at 0
+    # first: a vector with no row is a mail that the read cannot find. Fences:
+    # tests/unit/test_email_vector_bits_read.py and
+    # tests/unit/test_email_embedding_bits_r8.py.
+    mail_search_bits_orgs: str = ""
 
     # `MAIL_SEARCH_INDEX_ORGS` (FS-5b, task 5873, D264) lists the organization
     # ids whose keyword mail read (`GET /email/messages` with `query`, and the

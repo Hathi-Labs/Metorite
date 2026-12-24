@@ -354,6 +354,12 @@ the Google connect asks no new scope. Its one reader is
 `gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
 The flip is OWNER-GATE (`enforcement-flip`).
 
+`CHAT_ACT_RULES_ORGS` adds six rules about the acts of the chat to the email
+tools (task 2874). `*` lists every org, and the default is empty. Its one reader
+is `acb_skills.tool_packs._act_rules_on`. The rules are read when a run builds
+its pack block, so a reload applies to the next run. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -1845,6 +1851,22 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 `MAIL_HEALTH_PROJECT_ID`. They are not `*_ORGS` keys, so a change to them needs
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`MAIL_SEARCH_BITS_ORGS` changes how the vector read of a large mailbox finds
+its candidates (task 6214). For each listed org, the read computes the Hamming
+distance of each vector of the mailbox, from the table `email_embedding_bits`.
+It no longer uses the HNSW index of migration 733. `*` lists every org, and the
+default is empty. Empty keeps the old read, with the same SQL text.
+
+The flag turns on no read by itself. Company search and the Email search need
+`MAIL_SEARCH_VECTOR_ORGS` too, and the Sent examples of a draft need
+`MAIL_SENT_VECTOR_ORGS`. A scope of up to 5,000 vectors keeps the exact read.
+
+Its one reader is `gateway.routes.email.transport.search.bits_read_allowed`.
+Before a flip, run `scripts/backfill_email_embedding_bits.py` until its
+`--count` mode reads `missing=0` for each org. The read does not find a mail
+whose vector has no row in the table. The steps are in `find_engine.md` §3.2. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MAIL_SEARCH_INDEX_ORGS` turns on the keyword index of mail (`FS-5b`, task
 5873, D264). For each listed org, a keyword read of `GET /email/messages` and
