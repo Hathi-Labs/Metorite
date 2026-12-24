@@ -70,7 +70,6 @@ NOT_A_TASK = {"core.py", "tree.py", "cycles.py"}
 #: a reminder card, and the records that a team channel message names.
 WHOLE_ROW = {
     "routes/projects/reminders.py:my_open_cards",
-    "team_channels/read_scope.py:_readable",
     "team_channels/read_scope.py:reads_record",
     "team_channels/read_scope.py:asker_opens_record",
 }

@@ -2221,8 +2221,10 @@ OWNER-GATE (`enforcement-flip`, EAC-7).
 `PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
 project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
 whom a grant names is a member, and a grant of the role `admin` makes a project
-admin. `*` lists every org, and the default is empty. Empty means that a stored
-role changes nothing. Its one reader is
+admin. A new project then starts members-only. `*` lists every org, and the
+default is empty. Empty means that a stored role changes nothing. Do the dry run
+of `scripts/project_members_switch.py` before a flip, and its `--apply` right
+after it. Its one reader is
 `gateway.routes.projects.flags.project_members_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
