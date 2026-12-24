@@ -103,7 +103,6 @@ from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
     STARTED_CATEGORY,
-    TaskModel,
     _tenant_session,
     actor,
     apply_status_transition,
@@ -112,12 +111,11 @@ from gateway.routes.projects.core import (
     load_default_status,
     load_visible_task,
     record_activity,
-    require_precondition,
     require_row,
+    require_task_precondition,
     resolve_visibility,
     resolve_visibility_for,
     router,
-    row_to_dict,
     status_order_sql,
     status_owner_id,
     transient_as_409,
@@ -1010,8 +1008,7 @@ async def decide_agent_review(
         # ARC-2b: both decisions move the task, so an archived project
         # refuses them (409), as the PATCH and the Check report do.
         await assert_task_project_open(db, before)
-        if isinstance(if_match, str):
-            require_precondition(before, if_match, row_to_dict(before, TaskModel))
+        await require_task_precondition(db, vis, before, if_match)
         # The wait before the authority: a decision clears the reviewer, so a
         # replay of the reviewer reads 409, never 403. The caller sees the
         # task, so the state is no secret.

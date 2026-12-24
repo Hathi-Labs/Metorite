@@ -4,6 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from gateway.routes import email as m
 
 from tests.unit._email_fakes import bind_db
@@ -71,6 +72,47 @@ async def test_learn_skips_llm_when_only_quote_was_appended() -> None:
             patch.object(m.automation.drafting, "_llm_extract_reply_memories", llm):
         await m._learn_from_sent("acc-1", "t1", sent)
     llm.assert_not_awaited()
+
+
+_NAME = "Ravi Kumar"
+
+
+async def _learned_from(drafted: str, sent: str) -> list[tuple[str, str]]:
+    """``(original, sent)`` of each call to the model, for a mailbox whose
+    signature is only a name."""
+    res = MagicMock()
+    res.fetchone.return_value = SimpleNamespace(
+        draft_text=drafted, from_address={"email": "lee@example.com"},
+        body_text="Hi", snippet="", user_id="u@example.com")
+    db = AsyncMock()
+    db.execute.return_value = res
+    llm = AsyncMock(return_value=[])
+    drafting = m.automation.drafting
+    forms = drafting.SignatureForms(_NAME, _NAME)
+    with patch.object(drafting, "_tenant_session", bind_db(db)), \
+            patch.object(drafting, "_account_forms", AsyncMock(return_value=forms)), \
+            patch.object(drafting, "_llm_extract_reply_memories", llm):
+        await m._learn_from_sent("acc-1", "t1", sent)
+    return [(c.args[1], c.args[2]) for c in llm.await_args_list]
+
+
+@pytest.mark.parametrize("drafted,sent", [
+    (f"Hi,\n\nso {_NAME} will call.", f"Hi,\n\nso {_NAME}\nwill call."),
+    (f"Hi,\n\nso {_NAME}\nwill call.", f"Hi,\n\nso {_NAME} will call."),
+    (f"so {_NAME} will call.\n\n{_NAME}", f"so {_NAME}\nwill call.\n\n{_NAME}"),
+], ids=["sent-wraps", "draft-wraps", "signed"])
+async def test_learn_skips_a_line_break_around_the_signature_name(
+        drafted: str, sent: str) -> None:
+    """A line end straight after the name makes it read as a signature in one
+    text only. The member changed no word, so nothing is learned (task 6661)."""
+    assert await _learned_from(drafted, sent) == []
+
+
+async def test_learn_gives_the_model_the_text_with_its_line_breaks() -> None:
+    """A real edit still teaches, and the model never reads the folded text."""
+    assert await _learned_from(
+        f"Hi,\n\nSee you soon.\n\n{_NAME}", f"Hi,\n\nSee you\non Friday.\n\n{_NAME}",
+    ) == [("Hi,\n\nSee you soon.", "Hi,\n\nSee you\non Friday.")]
 
 
 async def test_learn_noop_when_no_stored_draft() -> None:

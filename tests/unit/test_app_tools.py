@@ -8,8 +8,7 @@ publish-time admin review gate it adds to ``gateway.routes.apps.publish``:
 * ``merge_tool_args`` — the frozen-constraint security property (constraints
   always win over caller-supplied args).
 * The route (``call_app_tool``), called directly as a plain async function
-  (mirrors ``tests/unit/test_whatsapp_bridge.py``'s convention — this
-  codebase does not use TestClient+dependency_overrides for gateway routes;
+  (this file does not use TestClient+dependency_overrides for a gateway route;
   DB-touching helpers are monkeypatched instead so every test stays hermetic
   and fast): scope-not-declared → 403, unknown tool → 404, a read-only tool
   runs without confirm, a destructive tool 409s without confirm and executes

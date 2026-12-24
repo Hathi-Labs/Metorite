@@ -744,3 +744,51 @@ def test_a_create_drops_a_blank_text_of_an_optional_field() -> None:
     assert re.search(r"step = replace\(step, data=drop_blank_texts\(held\.fields, step\.data\)\)\s+"
                      r"_refuse_hidden_write\(held, step\.data, create=True\)", create)
 
+
+def test_an_update_drops_a_resent_blank_that_the_field_cannot_hold() -> None:
+    """Task 6685 (round 5 rescore). A Mira edit screen resends every field, so a quote with no email sent
+    ``email: ""`` on each save, and the store refused every edit. Now such a blank is no change: the key drops, the
+    stored value stays. A text field holds "" and keeps it (a blanked note clears the note). A required or a
+    sensitive field keeps its "". Mutation: drop the check_value test -> a blank note drops; drop the helper call
+    -> the source fence below is red."""
+    import re
+    from pathlib import Path
+
+    from acb_common.studio_fields import FieldSpec, drop_unsaveable_blanks
+
+    fields = [FieldSpec("title", "text", required=True), FieldSpec("email", "email"), FieldSpec("phone", "phone"),
+              FieldSpec("note", "text"), FieldSpec("visits", "number"), FieldSpec("due", "date"),
+              FieldSpec("iban", "text", sensitivity="restricted"), FieldSpec("pin", "phone", sensitivity="personal")]
+    sent = {"title": "", "email": "", "phone": "  ", "note": "", "visits": "", "due": "", "iban": "", "pin": ""}
+    assert drop_unsaveable_blanks(fields, sent) == {"title": "", "note": "", "iban": "", "pin": ""}
+    assert drop_unsaveable_blanks(fields, {"email": "a@x.test", "visits": 0}) == {"email": "a@x.test", "visits": 0}
+    assert drop_unsaveable_blanks(fields, None) is None
+    src = (Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway/studio/objects_store.py").read_text(
+        encoding="utf-8")
+    # The drop comes after the hidden-key and mark refusals, so a hidden key answers the same for every type
+    # (review of PR 4929), and before the other refusals and the merge.
+    assert re.search(r"_refuse_hidden_write\(held, changes\)\s+refuse_mark\(held\.fields, changes\)\s+(#[^\n]*\s+)*"
+                     r"changes = dict\(drop_unsaveable_blanks\(held\.fields, changes\)\)\s+"
+                     r"_refuse_autonumber_keys\(held, changes\)", src)
+
+
+def test_the_ask_card_names_no_file_removal_for_a_resent_blank_on_an_update() -> None:
+    """Review of PR 4929 (P1). The store reads ``photo: ""`` on an update as no change and keeps the file, so the
+    approval card must not say "Remove 1 file". Mutation: drop the drop_unsaveable_blanks call in _file_places ->
+    the update names the photo."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.studio.invoke import _file_places
+
+    obj = SimpleNamespace(fields=[FieldSpec("name", "text"), FieldSpec("photo", "file")])
+    package = SimpleNamespace(id="p1")
+    update = {"id": "r1", "data": {"name": "Visit", "photo": ""}}
+    assert asyncio.run(_file_places(None, package, obj, update, [])) == []
+    # A real new file still names the field, and a create keeps today's card.
+    real = {"id": "r1", "data": {"photo": ["11111111-1111-1111-1111-111111111111"]}}
+    assert [f.key for f in asyncio.run(_file_places(None, package, obj, real, []))[0].fields] == ["photo"]
+    create = {"data": {"name": "Visit", "photo": ""}}
+    assert [f.key for f in asyncio.run(_file_places(None, package, obj, create, []))[0].fields] == ["photo"]
+
