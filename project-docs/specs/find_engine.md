@@ -395,6 +395,10 @@ HNSW index, and not in the quantized form.
   candidates are the nearest of the scope. With fewer than 80 of them
   (`VECTOR_BITS_MIN`), the read runs again with no window. So a date, a folder
   or a full trash hides no mail. Both reads share the one limit of 4 s.
+  A second read that passes it keeps the rows of the first, when they fill
+  the answer. The gateway then logs `email.search.bits_second_read_cancelled`.
+  Company search stops its wait before 4 s, so it can read `timed_out` first.
+  Count these log lines before and after the flip.
 - **An empty answer.** A scope with vectors and no row still raises
   `VectorScanShort`, and that is a `failed` read.
 

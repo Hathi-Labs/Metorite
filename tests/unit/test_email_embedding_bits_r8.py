@@ -356,8 +356,17 @@ async def test_a_slow_second_read_keeps_the_rows_of_the_first(world, monkeypatch
                 " WHERE (SELECT count(*) FROM pg_sleep(5)) = 1")
 
     monkeypatch.setattr(email_search, "vector_bits_sql", slow)
+    real_rows, after_read = email_search._bits_rows, []
+
+    async def then_read_again(db: Any, *args: Any) -> list[Any]:
+        rows = await real_rows(db, *args)
+        # With no savepoint the transaction is aborted here, and this fails.
+        after_read.append((await db.execute(text("SELECT 1"))).scalar())
+        return rows
+
+    monkeypatch.setattr(email_search, "_bits_rows", then_read_again)
     hits = await _ask(_user(OWNER_A, p.org_a), _Embedder(QUERY))
-    assert calls == [True, False] and hits
+    assert calls == [True, False] and hits and after_read == [1]
 
 
 async def _one(*_a: Any, **_kw: Any) -> int:

@@ -52,7 +52,7 @@
 -- Depends on: 73 (`email_embeddings`), 130 (`organization`), 223
 --   (`email_accounts.organization_id`). `binary_quantize` needs pgvector 0.7.
 -- The number was booked at build time (R1): 827 on 2026-12-24. origin/main
---   held up to 821, and open PRs held 822 and 823. Check it again at merge.
+--   held up to 822, and open PRs held 823 to 826. Check it again at merge.
 -- Fences: tests/unit/test_email_embedding_bits_r8.py (R8),
 --   tests/unit/test_tenant_coverage.py, tests/unit/test_admin_member_purge.py.
 -- ============================================================================

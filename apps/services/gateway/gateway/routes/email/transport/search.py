@@ -1115,6 +1115,9 @@ async def _bits_rows(
         # in Hamming order. With enough of them for the answer, keep them.
         if not _cancelled(exc) or len(rows) < limit:
             raise
+        # Fewer candidates than the least pool can cost recall. So say it.
+        _log.warning("email.search.bits_second_read_cancelled",
+                     candidates=int(rows[0].cand_rows), least=VECTOR_BITS_MIN)
         return list(rows)
 
 
