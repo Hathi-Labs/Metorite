@@ -1846,6 +1846,22 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`MAIL_SEARCH_BITS_ORGS` changes how the vector read of a large mailbox finds
+its candidates (task 6214). For each listed org, the read computes the Hamming
+distance of each vector of the mailbox, from the table `email_embedding_bits`.
+It no longer uses the HNSW index of migration 733. `*` lists every org, and the
+default is empty. Empty keeps the old read, with the same SQL text.
+
+The flag turns on no read by itself. Company search and the Email search need
+`MAIL_SEARCH_VECTOR_ORGS` too, and the Sent examples of a draft need
+`MAIL_SENT_VECTOR_ORGS`. A scope of up to 5,000 vectors keeps the exact read.
+
+Its one reader is `gateway.routes.email.transport.search.bits_read_allowed`.
+Before a flip, run `scripts/backfill_email_embedding_bits.py` until its
+`--count` mode reads `missing=0` for each org. The read does not find a mail
+whose vector has no row in the table. The steps are in `find_engine.md` §3.2. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MAIL_SEARCH_INDEX_ORGS` turns on the keyword index of mail (`FS-5b`, task
 5873, D264). For each listed org, a keyword read of `GET /email/messages` and
 of `GET /email/search` gets its candidates from the function

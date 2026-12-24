@@ -666,7 +666,7 @@ def test_p1_1_the_real_premerge_gates_a_branch_one_commit_behind(env):
     git(env.seed, "push", "-q", "origin", "main")
     # The REAL premerge.sh reads the clock for the release freeze (task 3415). 10:00 UTC is
     # outside every window, so this case does not depend on the hour that it runs.
-    env.run(PREMERGE_CMD=f"bash {PREMERGE.as_posix()}", PREMERGE_NOW=str(OUTSIDE_FREEZE))
+    env.run(PREMERGE_CMD=f"PREMERGE_HEAVY=0 bash {PREMERGE.as_posix()}", PREMERGE_NOW=str(OUTSIDE_FREEZE))
     assert "detached" not in env.log
     assert env.log == "DONE 5 abc123\n"
 

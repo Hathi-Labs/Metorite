@@ -59,9 +59,15 @@ def _fake_db(captured: list[tuple[str, dict]]):
     return db
 
 
+async def _digest(db, account_id: str, days: int, cats=None, *, full=False) -> dict:
+    """The whole digest, as its three callers build it (EM-T4a-3 item 5)."""
+    facts = await m.digest._digest_facts(db, account_id, days, cats, full=full)
+    return await m.digest._finish_digest(account_id, facts)
+
+
 async def test_needs_reply_reads_thread_status_not_inbox_heuristic() -> None:
     captured: list[tuple[str, dict]] = []
-    out = await m.digest._generate_digest(_fake_db(captured), "acc-1", 7)
+    out = await _digest(_fake_db(captured), "acc-1", 7)
     sql = " ".join(s for s, _ in captured)
     # Reads the Reply Zero status table for NEEDS_REPLY …
     assert "email_thread_status" in sql
@@ -88,7 +94,7 @@ async def test_category_filter_normalises_and_drops_non_categories() -> None:
         {"category": "Reply", "count": 1, "prev_count": 0},
     ]
     with patch.object(an, "_categories", AsyncMock(return_value=rows)):
-        out = await m.digest._generate_digest(
+        out = await _digest(
             db, "acc-1", 7,
             # rule-name variants: plural alias, wrong casing/whitespace, and a
             # name that isn't a category at all.
@@ -137,7 +143,7 @@ async def test_every_aggregate_excludes_the_accounts_own_mail() -> None:
     # member (D-EM-27), through the one subquery over :aid, so mail from a
     # second mailbox of the member is not new inbound mail either.
     captured: list[tuple[str, dict]] = []
-    await m.digest._generate_digest(_fake_db_with_totals(captured), "acc-1", 7)
+    await _digest(_fake_db_with_totals(captured), "acc-1", 7)
     # The WINDOWED inbox aggregates bind :days (the digest window). The backlog-
     # aging / commitments queries read thread status + tasks, not recent inbox
     # mail, so they aren't windowed and don't carry the self-exclusion.
@@ -152,7 +158,7 @@ async def test_every_aggregate_excludes_the_accounts_own_mail() -> None:
 
 
 async def test_generate_digest_returns_totals_and_both_bodies() -> None:
-    out = await m.digest._generate_digest(
+    out = await _digest(
         _fake_db_with_totals([]), "acc-1", 1)
     # needs_reply AND awaiting: the brief reports both sides of the ledger
     # (what you owe, and what's owed to you).
@@ -235,35 +241,56 @@ async def test_backlog_aging_reads_needs_reply_oldest_first() -> None:
                     "important": False, "unread": False}]
 
 
+def _brief_flag_db(on: bool | None) -> AsyncMock:
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(fetchone=MagicMock(
+        return_value=None if on is None
+        else SimpleNamespace(morning_brief_enabled=on)))
+    return db
+
+
+def _facts(**over) -> dict:
+    return {
+        "period_days": 1,
+        "totals": {"inbox": 0, "unread": 0, "attachments": 0, "needs_reply": 1},
+        "by_category": [], "top_senders": [], "awaiting": [], "commitments": [],
+        "backlog": [{"subject": "Invoice?", "who": "Ada", "age_days": 3}],
+        "brief_on": True, **over}
+
+
 async def test_morning_brief_is_off_by_default_no_llm_call() -> None:
     # The opt-in one-liner must cost nothing unless enabled: with the flag off
-    # (or unset), _digest_brief returns "" without calling the model.
-    called = {"llm": False}
+    # (or unset), the digest has no brief and never calls the model.
+    llm = AsyncMock(return_value=({"brief": "x"}, "", {}))
+    for on in (False, None):
+        assert await m.digest._morning_brief_on(_brief_flag_db(on), "acc-1") is False
+    with patch.object(m.digest, "_llm_json", llm):
+        out = await m.digest._finish_digest("acc-1", _facts(brief_on=False))
+    assert out["brief"] == ""
+    llm.assert_not_awaited()
 
-    async def fake_llm(*a, **k):
-        called["llm"] = True
-        return {"brief": "x"}, "", {}
 
+async def test_a_failed_read_of_the_brief_switch_is_off() -> None:
+    """It ends no transaction: a rollback here would end the tenant too."""
     db = AsyncMock()
-    db.execute.return_value = MagicMock(
-        fetchone=MagicMock(return_value=SimpleNamespace(morning_brief_enabled=False)))
-    with patch.object(m.digest, "_llm_json", fake_llm):
-        out = await m.digest._digest_brief(
-            db, "acc-1", [{"subject": "Invoice?"}], [])
-    assert out == "" and called["llm"] is False
+    db.execute.side_effect = RuntimeError("column does not exist")
+    assert await m.digest._morning_brief_on(db, "acc-1") is False
+    db.rollback.assert_not_awaited()
 
 
 async def test_morning_brief_generates_when_enabled() -> None:
     async def fake_llm(*a, **k):
         return {"brief": "2 urgent: Ada's invoice, the contract."}, "", {}
 
-    db = AsyncMock()
-    db.execute.return_value = MagicMock(
-        fetchone=MagicMock(return_value=SimpleNamespace(morning_brief_enabled=True)))
+    assert await m.digest._morning_brief_on(_brief_flag_db(True), "acc-1") is True
     with patch.object(m.digest, "_llm_json", fake_llm):
-        out = await m.digest._digest_brief(
-            db, "acc-1", [{"subject": "Invoice?", "who": "Ada", "age_days": 3}], [])
-    assert "urgent" in out
+        out = await m.digest._finish_digest("acc-1", _facts())
+    assert "urgent" in out["brief"]
+    assert "urgent" in out["markdown"] and "urgent" in out["html"]
+    # The switch of the brief is no part of the answer: ten keys, as before.
+    assert set(out) == {
+        "period_days", "totals", "by_category", "top_senders", "backlog",
+        "awaiting", "commitments", "brief", "markdown", "html"}
 
 
 async def test_dashboard_backlog_ranks_by_priority_not_age() -> None:
@@ -572,7 +599,7 @@ def test_brief_sections_render_in_both_bodies() -> None:
 
 
 def _recording_db(captured: list[tuple[str, dict]]):
-    """One fake for every read of `_generate_digest`, recording each
+    """One fake for every read of `_digest_facts`, recording each
     statement and its parameters as the database would get them."""
     now = datetime.now(UTC)
 
@@ -629,7 +656,7 @@ class TestTheDigestDidNotChange:
         captured: list[tuple[str, dict]] = []
         outputs = []
         for days, full in ((1, False), (7, False), (1, True)):
-            outputs.append(await m.digest._generate_digest(
+            outputs.append(await _digest(
                 _recording_db(captured), "acc-1", days, ["Cold Emails"], full=full))
         monkeypatch.undo()
         return captured, outputs
