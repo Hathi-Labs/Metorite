@@ -518,6 +518,7 @@ from acb_common.studio_folder import (
     other_paths,
     place_errors,
     tree_sha,
+    unbound_views,
 )
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
@@ -1925,7 +1926,7 @@ IMPORT_CHECK_SLOTS = asyncio.Semaphore(2)
 
 async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
                      record: Mapping[str, Any], files: Mapping[str, str], *,
-                     joined: bool, code_first: bool, maps: bool = False) -> dict[str, Any]:
+                     manifest: Mapping[str, Any] | None, code_first: bool, maps: bool = False) -> dict[str, Any]:
     """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
     the record actions that a save would add.
 
@@ -1935,15 +1936,19 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     A save does not run it, as a save of the IDE does not.
 
     PR 4172 review P1-1: the check runs only when the join took the folder
-    (*joined*), so the store held the files to their cap first. It reads text
+    (*manifest* is not None), so the store held the files to their cap first. It reads text
     of the member, so it runs in a thread, and the loop serves the other
     requests meanwhile. The caller calls it after its session closes.
 
     P1-2: *code_first* is ``code_first_on`` of the org of the session (R5).
     Off, a curated library is refused, as the compile of the browser refuses it.
     STU-MAPS MAPS-4: *maps* is ``maps_on`` of the same org. Off, each map
-    import is refused."""
-    if joined:
+    import is refused.
+    STU-MCP S3e: a record view that names no object is a problem here, and a save takes it."""
+    if manifest is not None:
+        bare = unbound_views(manifest)[:MAX_PROBLEMS]
+        if bare:
+            problems = [*problems, *place_errors(folder, bare, manifest)]
         async with IMPORT_CHECK_SLOTS:
             found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
                                             code_first=code_first, maps=maps)
@@ -2057,7 +2062,7 @@ async def check_draft_tree(
                 refused = await store.tree_code_refusal(
                     db, user.email, files, current.files, whole=replace, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
-    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+    return await _check_out(folder, problems, record, files, manifest=_manifest,
                             code_first=code_first_on(user.organization_id),
                             maps=maps_on(user.organization_id))
 
@@ -2089,7 +2094,7 @@ async def check_folder(
             refused = await store.tree_code_refusal(
                 db, user.email, files, {}, studio_held=held)
         problems = _code_problems(refused, files, {})
-    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+    return await _check_out(folder, problems, record, files, manifest=_manifest,
                             code_first=code_first_on(user.organization_id),
                             maps=maps_on(user.organization_id))
 

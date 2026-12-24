@@ -1061,7 +1061,8 @@ it. On 2026-11-07 the list held each such file, but no fence proved it.
   in the list. A module that skipped at collection counts.
 - An R8 reason starts with `CUSTOMER_CONSOLE_DATABASE_URL` or
   `TENANT_LADDER_DATABASE_URL`. Or it names `R8` and also a variable or
-  "real Postgres". A Redis or platform skip is not an R8 reason.
+  "real Postgres". A platform skip is not an R8 reason. A skip that starts
+  with a Redis variable of a suite is one since task 1856.
 - It fails closed. No report, a report with no test, a missing list and an
   empty list each fail. The step also stops on an empty list before the
   guard starts.

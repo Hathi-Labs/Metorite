@@ -321,6 +321,59 @@ def test_a_skill_error_names_skill_md() -> None:
     assert problems[0]["file"] == "skill/SKILL.md" and problems[0]["line"] == 1
 
 
+def _views_folder(views: list[Any], app_views: list[Any] | None = None) -> dict[str, str]:
+    visit = {"name": "visit", "fields": [{"key": "who", "type": "text"}], "views": views}
+    app: dict[str, Any] = {"studio": 1, "id": "visits", "name": "Visits", "purpose": "Test."}
+    if app_views is not None:
+        app["views"] = app_views
+    return {"app.json": json.dumps(app), "data/visit.json": json.dumps(visit)}
+
+
+def test_a_view_in_a_data_file_shows_the_object_of_that_file() -> None:
+    """S3e (task 6739). An outside agent put its views in ``data/visit.json`` with no object.
+    The join dropped the file, so the live app showed no record."""
+    views = [{"id": "list", "block": "table", "fields": ["who"]}, {"id": "add", "block": "form"},
+             {"id": "one", "block": "detail", "source": {}}, {"id": "note", "block": "markdown", "text": "x"}]
+    manifest, _, problems = join_folder(_views_folder(views))
+    assert problems == [] and manifest is not None
+    assert [v.get("object") for v in manifest["views"]] == ["visit", "visit", "visit", None]
+    assert sf.unbound_views(manifest) == []
+    # A view that names its object, its action or its submit stays as it is.
+    own = [{"id": "a", "block": "table", "object": "other"}, {"id": "b", "block": "table", "source": {"object": "o"}},
+           {"id": "c", "block": "table", "source": {"action": "x"}}, {"id": "d", "block": "form", "submit": "y"},
+           {"id": "e", "block": "chart", "source": {"action": "x"}}, "not a view"]
+    joined = sf._assemble(_views_folder(own)).manifest
+    assert joined is not None and joined["views"] == own and sf.unbound_views(joined) == []
+
+
+def test_a_record_view_of_app_json_with_no_object_is_named() -> None:
+    folder = _views_folder([], [{"id": "list", "block": "table"}, {"id": "n", "block": "markdown", "text": "x"}])
+    manifest, _, problems = join_folder(folder)
+    # A save takes it, and only studio_check names it.
+    assert problems == [] and manifest is not None
+    (found,) = place_errors(folder, sf.unbound_views(manifest), manifest)
+    assert found["file"] == "app.json" and found["path"] == "$.views[0].object"
+    assert "names no object" in found["message"]
+
+
+@pytest.mark.parametrize("view, path", [
+    ({"block": "table", "source": {"action": "mail"}}, ".object"), ({"block": "form", "submit": "mail"}, ".object"),
+    ({"block": "table", "submit": "run"}, ".object"), ({"block": "stat"}, ".source"),
+    ({"block": "chart", "source": {"args": {}}}, ".source"),
+    # These name an object, or A2 refuses them.
+    ({"block": "table", "source": {"action": "mk"}}, None), ({"block": "table", "submit": "mk"}, None),
+    ({"block": "form", "submit": "run"}, None), ({"block": "table", "source": {"action": "gone"}}, None),
+    ({"block": "stat", "source": {"action": "mk"}}, None), ({"block": ["table"]}, None),
+    ({"block": "table", "source": "x"}, None), ({"block": "code", "screen": "Main"}, None),
+])
+def test_the_check_finds_an_object_where_the_page_finds_it(view: dict[str, Any], path: str | None) -> None:
+    """The places of ``viewObjectName`` (``pageModel.ts``) and ``aggregateSourceOf``."""
+    actions = [{"id": "mk", "uses": "object:visit.create"}, {"id": "run", "uses": "logic:total"},
+               {"id": "mail", "uses": "integration:google.send"}]
+    found = [e.path for e in sf.unbound_views({"views": [view], "actions": actions})]
+    assert found == ([] if path is None else [f"$.views[0]{path}"])
+
+
 def test_a_store_refusal_is_placed_and_a_file_refusal_names_files() -> None:
     folder = split_folder(_valid(), {})
     placed = place_errors(folder, [
