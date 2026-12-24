@@ -109,7 +109,8 @@ GONE = "gone"
 #: The error of a run that a parked gate ended.
 DECLINED = "decision declined"
 EXPIRED = "decision expired"
-CARD_DELETED = "The approval card was deleted, so nobody can answer it. Nothing was written (card_deleted)."
+CARD_DELETED = ("The approval card was deleted, so nobody can answer it. "
+                "This step wrote nothing (card_deleted).")
 #: The error of a run that :func:`end_parked` ends, by its outcome.
 END_WORDS = {DECLINE: DECLINED, EXPIRE: EXPIRED, GONE: CARD_DELETED}
 
@@ -144,9 +145,11 @@ class PostPark:
 class ParkRefused(Exception):
     """A fact that the park needs is missing. The gate takes the broker door."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, field: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        #: BRAIN-5b. The key of the field that the refusal names, never a value.
+        self.field = field
 
 
 class ParkLost(Exception):
@@ -471,8 +474,11 @@ async def park_with_decision(
         if record_write and plan.version is not None:
             from gateway.routes.workflows.record_write import card_detail, shown
 
+            # A record with no title has its id as the title, and no card shows an id.
+            title = None if plan.title == str(config.get("record_id")).lower() else plan.title
+            plan = replace(plan, title=title)
             question = park_write_question(shown(workflow_name), replace(
-                plan, title=shown(plan.title) if plan.title else plan.title,
+                plan, title=shown(title) if title else title,
                 package_name=shown(plan.package_name)))
             description = await card_detail(
                 db, member=who, workflow_name=workflow_name,

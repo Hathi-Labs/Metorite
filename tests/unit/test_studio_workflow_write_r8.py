@@ -1492,13 +1492,13 @@ def c(w, monkeypatch):
 
 def _flow(w: Any, data: dict | None = None, *, org: str | None = None, name: str = "",
           config: dict | None = None, source: str | None = None, obj: str = "visit",
-          extra: bool = False) -> str:
+          extra: bool = False, serialized: dict | None = None) -> str:
     """A published workflow that hears the record changes of one app of the org
     and writes one order. Answers its id."""
     org = org or w.org_a
     owner = OWNER_A if org == w.org_a else OWNER_B
     cfg = config or {"package_id": w.shop[org][0], "action": "add", "data": data or _FULL}
-    serialized = _event_graph(cfg, extra=extra)
+    serialized = serialized or _event_graph(cfg, extra=extra)
     name = name or f"Order it {uuid.uuid4().hex[:4]}"
     with w.admin_engine.begin() as conn:
         wid = _seed_workflow(conn, org, owner, name, serialized)
@@ -1575,14 +1575,156 @@ def _refused_plainly(w: Any, run_id: str, code: str, status: str = "cancelled") 
     # At the write, the engine names the step in front of the reason.
     assert run.status == status, run
     assert run.error.removeprefix("node 'write' failed: ") == record_write.words(code)
-    assert "Nothing was written" in run.error
+    assert "This step wrote nothing" in run.error or run.error == record_write.CAP_REASON
     assert w.proposals == [], "the gate took the broker door"
+
+
+#: One object with one field of EACH type that the store holds, and a sample that
+#: the store takes, with its text on the card. ``@part`` and ``@file`` stand for
+#: a related record and an upload of the owner. A type with no entry here is red.
+_AUTONUMBER = "autonumber"
+_KIT: dict[str, tuple[dict, Any, str]] = {
+    "text": ({}, "Bolts", "`Bolts`"),
+    "longText": ({}, "One\nTwo", "`One Two`"),
+    "richText": ({}, "**Bold** and 1", "`**Bold** and 1`"),
+    "number": ({}, 12.5, "`12.5`"),
+    "money": ({}, {"minor": 1234550, "currency": "INR"}, "`INR 12345.50`"),
+    "date": ({}, "2026-12-24", "`2026-12-24`"),
+    "datetime": ({}, "2026-12-24T15:30:00+05:30", "`2026-12-24 10:00 UTC`"),
+    "checkbox": ({}, False, "No"),
+    "select": ({"options": ["Open", "Shut"]}, "Open", "`Open`"),
+    "multiSelect": ({"options": ["Red", "Blue"]}, ["Blue", "Red"], "`Blue`, `Red`"),
+    "person": ({}, OWNER_A, f"`{OWNER_A}`"),
+    "relation": ({"to": "part"}, {"id": "@part"}, "`Nut M8`"),
+    "file": ({}, {"id": "@file"}, "adds `Quote 7.pdf`"),
+    "url": ({}, "https://a.test/x?y=1", "`https://a.test/x?y=1`"),
+    "email": ({}, "Sales@A.test", "`sales@a.test`"),
+    "phone": ({}, "+919876543210", "`+919876543210`"),
+    "geo": ({}, {"lat": 12.97, "lng": 77.59}, "`12.97 77.59`"),
+    "rating": ({"min": 1, "max": 5}, 4, "`4`"),
+    "duration": ({}, 5400, "`1:30:00`"),
+    "quantity": ({"units": ["kg", "g"]}, {"value": "12.5", "unit": "kg"}, "`12.5 kg`"),
+    "percent": ({}, 1250, "`12.5%`"),
+    "barcode": ({"format": "ean13"}, "4006381333931", "`4006381333931`"),
+    "coded": ({"system": "ICD-10"}, {"system": "ICD-10", "code": "E11.9"}, "`ICD-10 E11.9`"),
+}
+_MORE: list[dict] = [
+    {"key": "parts", "type": "relation", "to": "part", "many": True, "label": "Parts"},
+    {"key": "company", "type": "relation", "to": "crm.company", "label": "Company"},
+    {"key": "days", "type": "date", "many": True, "label": "Days"},
+    {"key": "steps", "type": "relation", "to": "step", "lines": "kit", "label": "Steps"},
+    {"key": "f_autonumber", "type": _AUTONUMBER, "label": "autonumber"},
+]
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}|[0-9a-f]{32}", re.IGNORECASE)
+
+
+def _kit(w: Any) -> tuple[str, dict[str, str]]:
+    """The app of :data:`_KIT` of owner A, made one time: its id and its objects."""
+    from gateway.db import tenant_session
+    from gateway.studio import objects_store, packages_store
+
+    from tests.unit.test_studio_draft_live_r8 import go_live
+
+    async def make() -> None:
+        objects = [
+            {"name": "part", "label": "Part", "fields": [
+                {"key": "name", "type": "text", "label": "Name"}]},
+            {"name": "step", "label": "Step", "fields": [
+                {"key": "what", "type": "text", "label": "What"},
+                {"key": "part", "type": "relation", "to": "part", "label": "Part"},
+                {"key": "kit", "type": "relation", "to": "kit", "label": "Kit"}]},
+            {"name": "kit", "label": "Kit", "fields": [
+                *({"key": f"f_{t.lower()}", "type": t, "label": t, **spec}
+                  for t, (spec, _v, _said) in _KIT.items()), *_MORE]},
+        ]
+        async with tenant_session(w.org_a) as db:
+            made = await packages_store.create_package(
+                db, OWNER_A, {**_manifest(), "id": f"kit-{uuid.uuid4().hex[:6]}", "name": "Kit",
+                              "objects": objects, "actions": [
+                                  {"id": "add", "uses": "object:kit.create"},
+                                  {"id": "edit", "uses": "object:kit.update"}]},
+                author=packages_store.NO_HISTORY)
+            await go_live(db, OWNER_A, made.id)
+            ids: dict[str, str] = {}
+            for o in objects:
+                obj = await objects_store.define_object(
+                    db, OWNER_A, package_id=made.id, name=o["name"], label=o["label"],
+                    fields=o["fields"])
+                ids[o["name"]] = obj.id
+        w.kit = (made.id, ids)
+
+    if not hasattr(w, "kit"):
+        _on_app_role(w, make)
+    return w.kit
+
+
+def _kit_record(w: Any, obj: str, data: dict) -> str:
+    from acb_common.studio_access import Viewer
+    from gateway.db import tenant_session
+    from gateway.studio import objects_store
+
+    pkg, ids = _kit(w)
+
+    async def body() -> str:
+        async with tenant_session(w.org_a) as db:
+            rec = await objects_store.create_record(
+                db, OWNER_A, ids[obj], data, package_id=pkg, viewer=Viewer(OWNER_A))
+            return rec.id
+
+    return _on_app_role(w, body)
+
+
+def _upload(w: Any, name: str, *, member: str = OWNER_A) -> str:
+    from gateway.db import tenant_session
+    from gateway.studio import files_store
+
+    pkg, ids = _kit(w)
+
+    async def body() -> str:
+        async with tenant_session(w.org_a) as db:
+            return await files_store.stage_file(
+                db, member, package_id=pkg, object_id=ids["kit"], field_key="f_file", name=name,
+                mime="application/pdf", size_bytes=4, sha256="0" * 64,
+                object_key=f"{w.org_a}/{files_store.UPLOAD_SLUG}/{uuid.uuid4().hex}")
+
+    return _on_app_role(w, body)
+
+
+def _kit_data(w: Any, rec: str) -> dict:
+    return _one(w, "SELECT data FROM studio_records WHERE id = CAST(:r AS uuid)", r=rec).data
+
+
+def _kits(w: Any) -> list[dict]:
+    return [r.data for r in _all(w, "SELECT data FROM studio_records WHERE object_id = "
+                                    "CAST(:o AS uuid)", o=_kit(w)[1]["kit"])]
+
+
+def _kit_flow(w: Any, data: dict, record: str = "") -> str:
+    config = {"package_id": _kit(w)[0], "action": "edit" if record else "add", "data": data}
+    return _flow(w, config={**config, "record_id": record} if record else config)
+
+
+def _values(w: Any, made: Any) -> list[str]:
+    """The value lines of the real card. No card holds a raw id or JSON."""
+    said = _one(w, "SELECT title, description FROM pm_tasks WHERE id = :t", t=made.subject_id)
+    body = said.description.split("\n\n", 1)[1]
+    for text_ in (said.title, body, made.question):
+        assert not _UUID.search(text_) and not re.search(r"[{}\[\]]|minor|'id'", text_), text_
+    return body.split("\n")[body.split("\n").index(
+        next(x for x in body.split("\n") if x.startswith("Values ("))) + 1:]
+
+
+def test_each_type_of_the_store_has_a_sample() -> None:
+    """A new type is red here until :data:`_KIT` holds its card text and its write."""
+    from acb_common.studio_fields import FIELD_TYPES
+
+    assert {*_KIT, _AUTONUMBER} == set(FIELD_TYPES)
 
 
 def test_each_refusal_of_a_record_write_has_one_plain_sentence() -> None:
     for code, said in record_write.WORDS.items():
         assert re.fullmatch(r"[a-z_]+", code) and said.endswith(".") and ";" not in said
-        assert record_write.words(code).endswith(f"Nothing was written ({code}).")
+        assert record_write.words(code).endswith(f"This step wrote nothing ({code}).")
     # The codes of the door that a write of a record change can meet.
     for code in (invoke.WORKFLOW_NO_FEATURE, invoke.WORKFLOW_MISMATCH, invoke.WORKFLOW_NO_PACKAGE,
                  invoke.WORKFLOW_NEW_VERSION, invoke.WORKFLOW_NO_DELETE, invoke.WORKFLOW_STUDIO_OFF,
@@ -1601,51 +1743,6 @@ def test_a_card_hides_only_a_whole_secret_word(key: str, hidden: bool) -> None:
     assert record_write._must_hide(None, key) is hidden
 
 
-def test_a_card_names_related_records_and_shows_each_line(monkeypatch) -> None:
-    from acb_common.studio_fields import FieldSpec
-    from gateway.studio import objects_store
-
-    seen: list[str] = []
-    line = SimpleNamespace(id="l", fields=(FieldSpec("part", "text", label="Part"),
-                                           FieldSpec("pay", "number", sensitivity="personal")))
-    order = SimpleNamespace(id="o", fields=(
-        FieldSpec("vendor", "relation", label="Vendor", to="vendor"),
-        FieldSpec("company", "relation", label="Company", to="crm.company"),
-        FieldSpec("lines", "relation", label="Lines", to="line", lines="order"),
-        FieldSpec("tags", "multiSelect", label="Tags"),
-        FieldSpec("sent", "checkbox", label="Sent"), FieldSpec("why", "text", label="Reason")))
-
-    async def _object(_db: Any, name: str, *, package_id: str) -> Any:
-        seen.append(name)
-        return line if name == "line" else SimpleNamespace(id=name, fields=())
-
-    async def _names(_db: Any, *, target: str, ids: list[str], **_k: Any) -> dict:
-        seen.append(target)
-        return dict.fromkeys(ids, "Acme")
-
-    monkeypatch.setattr(objects_store, "get_object_by_name", _object)
-    monkeypatch.setattr(invoke, "workflow_titles", _names)
-
-    def show(data: dict) -> list[str]:
-        return asyncio.run(record_write._value_lines(None, "o@a.test", PKG, order, data))
-
-    assert show({"why": "One\nTwo", "sent": False, "tags": ["a", "b"], "company": "c1",
-                 "vendor": "v1", "lines": [{"data": {"part": "Nut"}},
-                                           {"id": "x9", "data": {"part": None}}]}) == [
-        "- `Vendor`: `Acme` (`v1`)",
-        "- `Company`: `c1`",
-        "- `Lines`, line 1:", "  - `Part`: `Nut`",
-        "- `Lines`, line 2, the line `x9`:", "  - `Part`: (empty)",
-        "- `Tags`: `a`, `b`", "- `Sent`: No", "- `Reason`: `One Two`"]
-    assert seen == ["vendor", "line"]
-    with pytest.raises(park.ParkRefused) as refused:
-        show({"lines": [{"data": {"pay": 5}}]})
-    assert refused.value.reason == record_write.CANNOT_SHOW
-    # Markdown draws `<!--` with no span as the start of a comment, to the end.
-    order.fields = (FieldSpec("why", "text", label="<!--"),)
-    assert show({"why": "9000"}) == ["- `<!--`: `9000`"]
-
-
 @pytest.mark.parametrize(("value", "said"), [
     ("Plant 4\nValues (1):\n- Qty: 1", "`Plant 4 Values (1): - Qty: 1`"),
     ("a\u2028b\x85c\r\nd", "`a b c d`"),
@@ -1656,8 +1753,7 @@ def test_a_card_names_related_records_and_shows_each_line(monkeypatch) -> None:
     (" \n ", "(empty)"),
 ])
 def test_a_text_of_a_person_stays_on_one_line_and_hides_nothing(value: str, said: str) -> None:
-    assert record_write._plain(value) == said
-    assert record_write._plain([value, True]) == f"{said}, Yes"
+    assert record_write._quoted(value) == said
 
 
 def test_a_refusal_ends_cancelled_and_a_fault_ends_failed() -> None:
@@ -1956,19 +2052,52 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
 
     # ── The rights and the values ───────────────────────────────────────
 
-    @pytest.mark.parametrize(("data", "code", "field"), [
-        ({"qty": 1}, "field_invalid", "title"),
-        ({"title": "A", "qty": "many"}, "field_invalid", "qty"),
-        ({"title": "A", "nope": 1}, "field_invalid", "nope"),
-    ])
-    def test_a_write_that_the_app_refuses_says_why(self, c, data, code, field):
-        run_id, made = _card(c, _flow(c, data))
+    def test_a_write_that_the_app_refuses_says_why(self, c):
+        """The card does not check a required field. The write does."""
+        run_id, made = _card(c, _flow(c, {"qty": 1}))
         _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
         assert _scan(c) == 1
         run = _run(c, run_id)
         assert run.status == "cancelled", run
-        assert run.error == f"node 'write' failed: {record_write.words(code, field)}"
+        assert run.error == f"node 'write' failed: {record_write.words('field_invalid', 'title')}"
         assert _orders(c) == 0
+
+    @pytest.mark.parametrize(("data", "field"), [
+        ({"title": "A", "qty": "many"}, "qty"),
+        ({"title": "A", "nope": 1}, "nope"),
+        ({"title": {"id": "x"}}, "title"),
+    ])
+    def test_a_value_that_the_store_does_not_take_gets_no_card(self, c, data, field):
+        wid = _flow(c, data)
+        _change(c)
+        [run] = _runs_of(c, wid)
+        assert (run.status, run.error) == (
+            "cancelled", record_write.words("field_invalid", field))
+        assert _decisions_of(c, run.id) == [] and _pauses(c, run.id) == 0
+
+    def test_a_refused_second_step_does_not_deny_the_write_of_the_first(self, c):
+        """Two gates and two writes in one run. The second step is refused."""
+        pkg = c.shop[c.org_a][0]
+        step = {"package_id": pkg, "action": "add"}
+        serialized = compile_graph({"nodes": [
+            _node("start", "trigger", config={"kind": "event"}),
+            _node("gate", "approval", "One"),
+            _node("write", "studio_write", config={**step, "data": _FULL}),
+            _node("gate2", "approval", "Two"),
+            _node("write2", "studio_write", config={**step, "data": {"qty": 1}}),
+        ], "edges": _edges(("start", "gate"), ("gate", "write"), ("write", "gate2"),
+                           ("gate2", "write2"))})
+        wid = _flow(c, serialized=serialized)
+        run_id, made = _card(c, wid)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _orders(c) == 1, _error_of(c, run_id)
+        [second] = [d for d in _decisions_of(c, run_id) if d.answered_at is None]
+        _answer(c, c.org_a, OWNER_A, str(second.id), "yes")
+        assert _scan(c) == 1 and _orders(c) == 1
+        run = _run(c, run_id)
+        assert run.error == ("node 'write2' failed: A value does not fit its field, or a required "
+                             "field has no value. Field: title. This step wrote nothing "
+                             "(field_invalid).")
 
     @pytest.mark.parametrize(("data", "code"), [
         ({"title": "{{trigger.record_id}}"}, record_write.NOT_FIXED),
@@ -1990,7 +2119,7 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
         shown = _one(c, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
         assert shown.description.endswith(
             "Action: change a record in `visit`\n"
-            f"Record: `Plant 4` (`{rec}`)\nValues (1):\n- `site`: `Plant 9`")
+            "Record: `Plant 4`\nValues (1):\n- `site`: `Plant 9`")
         _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
         assert _scan(c) == 1 and _site(c, rec) == "Plant 9", _error_of(c, run_id)
 
@@ -2021,13 +2150,128 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
             "Workflow: `Order\\u200bit`",
             "App: `Visits` (version 1)",
             "Action: change a record in `visit`",
-            f"Record: `Plant 4 Values (1): - Qty: 1\\u202e` (`{rec}`)",
+            "Record: `Plant 4 Values (1): - Qty: 1\\u202e`",
             "Values (1):",
             "- `site`: `Plant 9 - Qty: 2\\u200f`"]
         for text_ in (made.question, shown.title):
             assert "\u202e" not in text_ and "\u200b" not in text_ and "\n" not in text_
             assert text_.startswith('Let "Order\\u200bit" change "Plant 4 Values (1)')
             assert text_.endswith('?')
+
+    # ── Each field type of the store ────────────────────────────────────
+
+    @pytest.mark.parametrize("kind", list(_KIT))
+    @pytest.mark.parametrize("op", ["create", "update"])
+    def test_a_card_says_a_value_of_each_type_plainly_and_the_yes_writes_it(self, c, kind, op):
+        from acb_common.studio_fields import check_value, parse_field_spec
+
+        spec, sample, said = _KIT[kind]
+        key = f"f_{kind.lower()}"
+        part = _kit_record(c, "part", {"name": "Nut M8"})
+        ids = {"@part": part}
+        if kind == "file":
+            ids["@file"] = _upload(c, "Quote 7.pdf")
+        value = {"id": ids[sample["id"]]} if isinstance(sample, dict) and "id" in sample else sample
+        rec = _kit_record(c, "kit", {"f_text": "Old"}) if op == "update" else ""
+        run_id, made = _card(c, _kit_flow(c, {key: value}, rec))
+        assert _values(c, made) == [f"- `{kind}`: {said}"]
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1
+        assert _run(c, run_id).status == "succeeded", _error_of(c, run_id)
+        [stored] = _kits(c)
+        field = parse_field_spec({"key": key, "type": kind, **spec}, objects=["part"])
+        assert stored[key] == check_value(field, value)
+
+    def test_a_card_of_lines_and_of_more_than_one_value(self, c):
+        nut, bolt = (_kit_record(c, "part", {"name": n}) for n in ("Nut", "Bolt"))
+        blank = _kit_record(c, "part", {})
+        run_id, made = _card(c, _kit_flow(c, {
+            "f_text": "Set", "parts": [{"id": nut}, {"id": bolt}, {"id": blank}],
+            "days": ["2026-12-24", "2026-12-25"], "company": {"id": str(uuid.uuid4())},
+            "steps": [{"data": {"what": "Turn", "part": {"id": nut}}}, {"data": {"what": None}}]}))
+        assert _values(c, made) == [
+            "- `text`: `Set`",
+            f"- `Parts`: `Nut`, `Bolt`, {record_write.NO_TITLE}",
+            "- `Company`: a record outside this app (`crm.company`), and this card cannot show "
+            "its name",
+            "- `Days`: `2026-12-24`, `2026-12-25`",
+            "- `Steps`, line 1:", "  - `What`: `Turn`", "  - `Part`: `Nut`",
+            "- `Steps`, line 2:", "  - `What`: (empty)"]
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _run(c, run_id).status == "succeeded", _error_of(c, run_id)
+        [stored] = _kits(c)
+        assert [v["id"] for v in stored["parts"]] == [nut, bolt, blank]
+        assert _records(c, _kit(c)[1]["step"]) == 2
+
+    def test_a_card_of_a_change_says_what_stays_and_what_goes(self, c):
+        """A blank that the store reads as no change, a value that goes, a file that
+        goes, a line that exists, and a record with no title."""
+        old = _upload(c, "Old.pdf")
+        rec = _kit_record(c, "kit", {"f_file": {"id": old}, "f_number": 4, "f_email": "a@a.test"})
+        line = _kit_record(c, "step", {"what": "Turn", "kit": {"id": rec}})
+        run_id, made = _card(c, _kit_flow(c, {
+            "f_file": {"id": _upload(c, "New.pdf")}, "f_number": None, "f_email": "",
+            "steps": [{"id": line, "data": {"what": "Push"}}]}, rec))
+        shown = _one(c, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
+        assert f"Record: {record_write.NO_TITLE}\n" in shown.description
+        assert _values(c, made) == [
+            "- `number`: (empty)", "- `file`: adds `New.pdf`, takes out `Old.pdf`",
+            "- `email`: (no change)",
+            "- `Steps`, line 1 (a line that exists):", "  - `What`: `Push`"]
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _run(c, run_id).status == "succeeded", _error_of(c, run_id)
+        stored = _kit_data(c, rec)
+        assert stored.get("f_number") is None and stored["f_email"] == "a@a.test"
+        assert stored["f_file"]["id"] != old and _kit_data(c, line)["what"] == "Push"
+
+    def test_a_dangling_relation_and_one_that_the_owner_may_not_read_look_alike(
+        self, c, monkeypatch,
+    ):
+        from acb_common.studio_access import Viewer
+        from gateway.studio import objects_store
+
+        secret = _kit_record(c, "part", {"name": "Hidden plan"})
+        gone = str(uuid.uuid4())
+        real = objects_store.record_titles
+
+        async def titles(db: Any, oid: str, ids: list[str], **k: Any) -> dict:
+            # The store answers None for a row outside the row rule of the viewer.
+            assert k["viewer"] == Viewer(OWNER_A) or k["viewer"].member == OWNER_A
+            got = await real(db, oid, ids, **k)
+            return {i: None if i == secret else t for i, t in got.items()}
+
+        monkeypatch.setattr(objects_store, "record_titles", titles)
+        run_id, made = _card(c, _kit_flow(c, {"parts": [{"id": gone}, {"id": secret}]}))
+        assert _values(c, made) == [
+            f"- `Parts`: {record_write.GONE_RECORD}, {record_write.GONE_RECORD}"]
+        assert "Hidden plan" not in str(made.payload) + made.question
+        # The store takes an id with no record, so the door decides, and it writes.
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _run(c, run_id).status == "succeeded", _error_of(c, run_id)
+
+    @pytest.mark.parametrize(("data", "code", "field"), [
+        ({"f_autonumber": "0009"}, "field_invalid", "f_autonumber"),
+        ({"f_relation": "a-plain-text"}, "field_invalid", "f_relation"),
+        ({"f_file": {"id": str(uuid.uuid4())}}, "field_invalid", "f_file"),
+        ({"f_file": "@other"}, "field_invalid", "f_file"),
+        ({"steps": "Turn"}, "bad_lines", "steps"),
+        ({"steps": [{"id": str(uuid.uuid4()), "data": {}}]}, "bad_lines", "steps"),
+        ({"steps": [{"data": {"what": 5}}]}, "field_invalid", "what"),
+    ])
+    def test_a_value_that_no_write_can_hold_gets_no_card(self, c, data, code, field):
+        if data.get("f_file") == "@other":
+            data = {"f_file": {"id": _upload(c, "Private.pdf", member="x@a.test")}}
+        wid = _kit_flow(c, data)
+        _change(c)
+        [run] = _runs_of(c, wid)
+        assert (run.status, run.error) == ("cancelled", record_write.words(code, field))
+        assert _decisions_of(c, run.id) == [] and _kits(c) == []
+
+    def test_the_store_fills_the_number_that_a_card_does_not_name(self, c):
+        _run_id, made = _card(c, _kit_flow(c, {"f_text": "A"}))
+        assert _values(c, made) == ["- `text`: `A`"]
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _kits(c)[0]["f_autonumber"]
 
     # ── The health of the workflow, and a deleted card ──────────────────
 
@@ -2036,7 +2280,7 @@ class TestTheWriteOfARecordChangeOnARealDatabase:
 
     def test_five_refusals_leave_the_workflow_on(self, c):
         """Five refused writes after a yes, and five refused webhook gates."""
-        wid = _flow(c, {"title": "A", "qty": "many"})
+        wid = _flow(c, {"qty": 1})
         for _ in range(5):
             _change(c)
             [made] = _all(c, "SELECT id::text AS id FROM pm_decisions WHERE answered_at IS NULL")

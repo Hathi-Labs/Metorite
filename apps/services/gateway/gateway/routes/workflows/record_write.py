@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from acb_common.db import bind_tenant, release_tenant
@@ -72,8 +73,13 @@ WORKFLOW_PAUSED = "workflow_paused"
 STEP_CHANGED = "step_changed"
 NOT_APPROVED = "not_approved"
 SPENT = "spent"
+#: Codes of `invoke` and of the store that the card gives too.
+FIELD_INVALID = "field_invalid"
+OBJECT_MISSING = "object_missing"
+COMPUTED = "computed_field"
 
-_NOTHING = "Nothing was written"
+#: True also when an earlier step of the run wrote a record.
+_NOTHING = "This step wrote nothing"
 
 #: The sentence of each refusal, by its code. ``invoke`` owns the codes of its
 #: door, so the keys of the second part are the values of its constants.
@@ -112,15 +118,19 @@ WORDS: dict[str, str] = {
     "package_paused": "The app is paused.",
     "not_published": "The app has no published version.",
     "not_declared": "The app does not have this action now.",
-    "object_missing": "The app does not have this list now.",
+    OBJECT_MISSING: "The app does not have this list now.",
     "read_only": "The owner of the workflow may only read this app.",
     "needs_connection": "The app needs a connection that the owner of the workflow does not have.",
     "access_denied": "The owner of the workflow has no right to write this record.",
-    "field_invalid": "A value does not fit its field, or a required field has no value.",
+    FIELD_INVALID: "A value does not fit its field, or a required field has no value.",
     "record_invalid": "The app does not accept these values.",
     "rule_refused": "A rule of the app refused these values.",
     "set_conflict": "The step sets a field that the action sets itself.",
     "store_busy": "The app was busy.",
+    COMPUTED: "The app computes this field, so no step may set it.",
+    "bad_lines": "The lines of the record do not have the form that the app takes.",
+    "too_many_lines": "The record has more lines than one write may hold.",
+    "org_cap_reached": "The organization holds the most records that it may hold.",
 }
 
 #: The row of a run that the cap skipped. The same text at the door and at the
@@ -139,9 +149,9 @@ def is_refusal(code: str | None) -> bool:
     return code in WORDS and code != CARD_FAILED
 
 
-def _ended(code: str) -> tuple[str, str]:
+def _ended(code: str, field: str | None = None) -> tuple[str, str]:
     """The status and the error of a run that :func:`hold` ends."""
-    return ("cancelled" if is_refusal(code) else "failed"), words(code)
+    return ("cancelled" if is_refusal(code) else "failed"), words(code, field)
 
 
 def words(code: str | None, field: str | None = None) -> str:
@@ -361,67 +371,120 @@ def _quoted(value: Any) -> str:
     return f"{fence}{pad}{said}{pad}{fence}"
 
 
-def _plain(value: Any) -> str:
-    """One value in plain words, and never cut."""
-    if value is None or value == "":
-        return "(empty)"
-    if isinstance(value, bool):
-        return "Yes" if value else "No"
-    if isinstance(value, dict):
-        return ", ".join(f"{_quoted(k)} {_plain(v)}" for k, v in value.items()) or "(empty)"
-    if isinstance(value, list):
-        return ", ".join(_plain(v) for v in value) or "(empty)"
-    return _quoted(value)
+#: What a card says for a value that it cannot name. No card shows a raw id.
+GONE_RECORD = "a record that is gone, or that you may not open"
+NO_TITLE = "a record with no title that a card may show"
+_FILE_WORDS = {"add": "adds {}", "keep": "keeps a file that it holds now", "remove": "takes out {}"}
 
 
-async def _titles(db: Any, member: str, package_id: str, field: Any, value: Any) -> str:
-    """The records that a relation names: the title that *member* reads, and
-    the id. A target outside the app, or a title that is hidden, gives the id."""
+@dataclass(frozen=True)
+class _Card:
+    """What each line of one card reads: the owner, the app, the files of the
+    write (``invoke.workflow_files``)."""
+
+    db: Any
+    member: str
+    package_id: str
+    files: list[dict[str, Any]]
+
+
+async def _titles(card: _Card, field: Any, ids: list[str]) -> str:
+    """The records that a relation names, each by the title that the owner
+    reads. A gone record and a record that the owner may not open read the same,
+    so the card is no oracle. A record outside the app has no title here."""
     from gateway.routes.studio import invoke
 
-    ids = [str(v) for v in (value if isinstance(value, list) else [value])]
-    names: dict[str, str | None] = {}
-    if re.fullmatch(r"[a-z][a-z0-9_]*", str(field.to or "")):
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", str(field.to or "")):
+        names: dict[str, str | None] = {}
+    else:
         names = await invoke.workflow_titles(
-            db, member=member, package_id=package_id, target=str(field.to), ids=ids)
-    return ", ".join(
-        _quoted(i) if names.get(i) in (None, i) else f"{_quoted(names[i])} ({_quoted(i)})"
-        for i in ids)
+            card.db, member=card.member, package_id=card.package_id, target=str(field.to), ids=ids)
+    out: list[str] = []
+    for rid in ids:
+        title = names.get(rid)
+        if not names:
+            out.append(f"a record outside this app ({_quoted(field.to)}), "
+                       "and this card cannot show its name")
+        elif title is None:
+            out.append(GONE_RECORD)
+        else:
+            out.append(NO_TITLE if title.lower() == rid.lower() else _quoted(title))
+    return ", ".join(out)
+
+
+def _file_words(card: _Card, key: str, where: tuple[str | None, int | None]) -> str:
+    """What the write does with each file of the field *key*, by its name."""
+    said = [_FILE_WORDS[e["change"]].format(_quoted(e["name"]) if e.get("name") else "a file")
+            for e in card.files
+            if e["field"] == key and (e.get("list"), e.get("line")) == where]
+    return ", ".join(said) or "(empty)"
+
+
+async def _said(
+    card: _Card, field: Any, value: Any, where: tuple[str | None, int | None],
+) -> str:
+    """The value of *field* in plain words. ``record_document.value_text`` is the
+    ONE text of each field type, so a new type needs its rule there. A value that
+    the store does not take gets no card, so no other shape reaches a person."""
+    from acb_common.studio_fields import FieldError, check_value, is_blank
+    from gateway.studio.record_document import value_text
+
+    if field.type == "autonumber" or field.fill is not None:
+        raise park.ParkRefused(FIELD_INVALID, field.key)  # the store fills it
+    if is_blank(value):
+        return _file_words(card, field.key, where) if field.type == "file" else "(empty)"
+    try:
+        kept = check_value(field, value)
+    except FieldError:
+        raise park.ParkRefused(FIELD_INVALID, field.key) from None
+    if field.type == "file":
+        return _file_words(card, field.key, where)
+    many = field.many or field.type == "multiSelect"
+    items = kept if many else [kept]
+    if field.type == "relation":
+        return await _titles(card, field, [str(v["id"]) for v in items])
+    one = replace(field, many=False)
+    texts = [value_text(one, [v] if field.type == "multiSelect" else v, {}) for v in items]
+    return ", ".join(texts if field.type == "checkbox" else [_quoted(t) for t in texts])
 
 
 async def _value_lines(
-    db: Any, member: str, package_id: str, obj: Any, data: dict[str, Any], indent: str = "",
+    card: _Card, obj: Any, data: dict[str, Any], *, change: bool,
+    where: tuple[str | None, int | None] = (None, None), indent: str = "",
 ) -> list[str]:
     """One line for each value of *data*, with the label of the field, in the
-    order of the fields of the app."""
+    order of the fields of the app. *change* is True for a record that exists.
+    *where* is the lines field and the place of a line (C13)."""
+    from acb_common.studio_fields import drop_unsaveable_blanks
     from gateway.studio import objects_store
 
-    fields = {f.key: f for f in obj.fields} if obj is not None else {}
+    if obj is None:
+        raise park.ParkRefused(OBJECT_MISSING)
+    fields = {f.key: f for f in obj.fields}
+    sent = drop_unsaveable_blanks(obj.fields, data) if change else data
     out: list[str] = []
     for key in [k for k in fields if k in data] + [k for k in data if k not in fields]:
-        value = data[key]
-        field = fields.get(key)
-        name = _quoted(getattr(field, "label", None) or key)
+        field, value = fields.get(key), data[key]
         if _must_hide(field, str(key)):
             raise park.ParkRefused(CANNOT_SHOW)
-        if field is not None and field.lines and isinstance(value, list):
-            child = await objects_store.get_object_by_name(
-                db, str(field.to), package_id=package_id)
-            for place, item in enumerate(value, start=1):
-                line = item if isinstance(item, dict) else {}
-                kept = f", the line {_quoted(line['id'])}" if line.get("id") else ""
-                out.append(f"{indent}- {name}, line {place}{kept}:")
-                inner = line.get("data")
-                out.extend(await _value_lines(
-                    db, member, package_id, child, inner if isinstance(inner, dict) else {},
-                    indent + "  "))
-            if not value:
-                out.append(f"{indent}- {name}: (empty)")
-        elif field is not None and field.type == "relation" and value:
-            out.append(f"{indent}- {name}: "
-                       f"{await _titles(db, member, package_id, field, value)}")
-        else:
-            out.append(f"{indent}- {name}: {_plain(value)}")
+        if field is None:
+            raise park.ParkRefused(FIELD_INVALID, str(key))
+        if key in obj.computed:
+            raise park.ParkRefused(COMPUTED, str(key))
+        name = _quoted(field.label or key)
+        if field.lines is None:
+            said = await _said(card, field, value, where) if key in sent else "(no change)"
+            out.append(f"{indent}- {name}: {said}")
+            continue
+        child = await objects_store.get_object_by_name(
+            card.db, str(field.to), package_id=card.package_id)
+        for place, item in enumerate(value, start=1):
+            old = item.get("id") is not None
+            out.append(f"{indent}- {name}, line {place}{' (a line that exists)' if old else ''}:")
+            out.extend(await _value_lines(
+                card, child, item["data"], change=old, where=(key, place), indent=indent + "  "))
+        if not value:
+            out.append(f"{indent}- {name}: (no line)")
     return out
 
 
@@ -431,26 +494,35 @@ async def card_detail(
     """The description of the card: the workflow, the app and its version, the
     action and EACH value that the write sets. Nothing is cut or hidden: a
     write that a card cannot show in full raises :class:`park.ParkRefused`."""
+    from gateway.routes.studio import invoke
     from gateway.studio import objects_store
 
     obj = await objects_store.get_object_by_name(db, plan.object, package_id=package_id)
-    what = _quoted(getattr(obj, "label", None) or plan.object)
+    if obj is None:
+        raise park.ParkRefused(OBJECT_MISSING)
+    what = _quoted(obj.label or plan.object)
     change = plan.op == "update"
     lines = [
         "A record change started this workflow, and the workflow wants to write to an app. "
         "Answer Yes to let it write exactly the values below, one time. Answer No to stop it. "
-        "If nobody answers in 7 days, the run stops and nothing is written.",
+        "If nobody answers in 7 days, the run stops and this write does not happen.",
         "",
         f"Workflow: {_quoted(workflow_name)}",
         f"App: {_quoted(plan.package_name)} (version {plan.version})",
         f"Action: {'change a record' if change else 'add a record'} in {what}",
     ]
     if change:
-        title = park.HIDDEN if plan.title_hidden else _quoted(plan.title or "")
-        lines.append(f"Record: {title} ({_quoted(record_id)})")
+        lines.append("Record: " + (park.HIDDEN if plan.title_hidden else
+                                   _quoted(plan.title) if plan.title else NO_TITLE))
     data = plan.data if isinstance(plan.data, dict) else {}
     lines.append(f"Values ({len(data)}):")
-    lines.extend(await _value_lines(db, member, package_id, obj, data))
+    files, code, field = await invoke.workflow_files(
+        db, member=member, package_id=package_id, obj=obj, data=data,
+        record_id=record_id if change else None)
+    if code is not None:
+        raise park.ParkRefused(code, field)
+    card = _Card(db, member, package_id, files)
+    lines.extend(await _value_lines(card, obj, data, change=change))
     detail = "\n".join(lines)
     if len(detail) > CARD_MAX:
         raise park.ParkRefused(CARD_TOO_LONG)
@@ -535,7 +607,8 @@ async def hold(
                      reason=(reason or type(exc).__name__)[:80])
         if reason in ("owner_not_member", "no_owner"):
             reason = OWNER_GONE
-        return _ended(reason if reason in WORDS else CARD_FAILED)
+        return (_ended(reason, getattr(exc, "field", None)) if reason in WORDS
+                else _ended(CARD_FAILED))
     _log.info("workflows.record_write_parked", run_id=run_id)
     await park.bump_owner_my_day(org, owner)
     return None
