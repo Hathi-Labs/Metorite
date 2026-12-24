@@ -184,6 +184,28 @@ export default function tests({ test, expect }: TestKit): void {
     expect(typedIn(settledBoxes(boxes({ report: { added: [{ key: "a", id: "file-1", name: "a.png" }] } }), v, fresh, []), fresh)).toEqual([]);
   });
 
+  // Mutations: keep `added` in `settledBoxes`; drop `photosMoved` from the notice.
+  test("after a lost answer, a photo that another member removed leaves the box, and the notice says each photo that moved", () => {
+    const v = onSite({ photos: [] });
+    const a = { key: "a", id: "file-1", name: "a.png" };
+    const draft = boxes({ report: { work: "Half", added: [a] } });
+    const sent = { plan: planOf(v, "draft", draft)!, draft: draftOf(draft, "draft", v) };
+    const landed = afterPlan(v, sent.plan);
+    const removed: typeof landed = { ...landed, photos: [], lineCount: landed.lineCount + 1 };
+    const say = (b: Boxes, fresh: typeof landed) => {
+      const next = draftOf(b, "finish", v);
+      return staleNotice({ plan: changePlan(v, next, BY)!, what: "x", before: v, draft: next, boxes: b }, "before", settle([sent], fresh, null), fresh, false).notice.text ?? "";
+    };
+    const more = boxes({ report: { work: "Half and more", added: [a, { key: "b", id: "file-2", name: "b.png" }] } });
+    const rest = settledBoxes(more, v, removed, settle([sent], removed, null).clear);
+    expect([rest.report.work, rest.report.added.map((f) => f.id)]).toEqual(["Half and more", ["file-2"]]);
+    const gone = "A photo of your earlier change is not in the report any more.";
+    expect([say(more, removed).includes(gone), say(more, landed).includes(gone), say(more, landed).includes("Check the photos.")]).toEqual([true, false, false]);
+    // The member took the photo out of the box, and the stored change still holds it.
+    const out = boxes({ report: { work: "Half and more" } });
+    expect([say(out, landed).includes("Check the photos."), say(out, removed).includes("Check the photos."), say(out, removed).includes(gone)]).toEqual([true, false, false]);
+  });
+
   // Mutation: send `boxes.report` as the whole list of photos. A photo of another member then leaves with the save.
   test("a photo that another member added stays in the report", () => {
     const b = boxes({ report: { work: "Done it", added: [{ key: "a", id: "mine", name: "a.png" }] } });

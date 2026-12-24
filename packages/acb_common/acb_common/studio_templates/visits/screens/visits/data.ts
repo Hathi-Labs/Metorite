@@ -748,10 +748,19 @@ export function settle(writes: readonly Sent[], fresh: VisitForm, just: Plan | n
   return out;
 }
 
-/** The boxes after a read: a stored change leaves them, and so does the text that has no place any more. */
+/** The photos that a change of the report added to a visit, by id. */
+const photosOf = (draft: Draft, before: Pick<VisitForm, "photos">): string[] => (boxOf(draft.action) !== "report" ? []
+  : draft.photos.flatMap((f) => (f.id && !before.photos.some((p) => p.id === f.id) ? [f.id] : [])));
+
+/**
+ * The boxes after a read: a stored change leaves them, and so does the text that has no place any more. A photo of a stored
+ * change leaves them also when the visit does not hold it now: another member removed it, and the store takes it no more.
+ */
 export function settledBoxes(boxes: Boxes, before: Filled, fresh: Filled, clear: readonly Draft[]): Boxes {
   let out = boxes;
   for (const draft of clear) if (sameDraft(draftOf(boxes, draft.action, before), draft)) out = clearBox(out, boxOf(draft.action));
+  const sent = new Set(clear.flatMap((draft) => photosOf(draft, before)));
+  if (out.report.added.some((f) => f.id && sent.has(f.id))) out = { ...out, report: { ...out.report, added: out.report.added.filter((f) => !f.id || !sent.has(f.id)) } };
   return fitBoxes(out, fresh);
 }
 
@@ -816,6 +825,18 @@ function reportMoved(w: Checked, fresh: VisitForm, ours: readonly Sent[]): strin
 }
 
 /**
+ * The words when the photos are not the ones that the member left on the page. A photo of a stored change can be gone, because
+ * another member removed it. Or it stands in the report again, because the member took it out of the box after the save.
+ */
+function photosMoved(w: Checked, fresh: VisitForm, clear: readonly Draft[]): string {
+  const sent = clear.flatMap((draft) => photosOf(draft, w.before));
+  const stands = (id: string) => fresh.photos.some((f) => f.id === id);
+  const inBox = (id: string) => !!w.boxes?.report.added.some((f) => f.id === id);
+  return words(sent.some((id) => inBox(id) && !stands(id)) ? "A photo of your earlier change is not in the report any more." : "",
+    w.boxes && sent.some((id) => !inBox(id) && stands(id)) ? "Check the photos." : "");
+}
+
+/**
  * What the page says when a check finds a changed visit, and what stays open. `state` is `before` for the check of a click,
  * `unsure` after a lost answer, and `refused` when the store took another change first. `again` is true when an open write of
  * this page sent the same edit. Only a write of this page can be "your change".
@@ -828,7 +849,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const gone = goneText(rest, { ...w.before, photos: fresh.photos }, fresh);
 
   if (ends.own === "mine") {
-    return { held: true, keep: false, notice: { tone: "success", title: ["Your change to", name, "is stored"].join(" "), text: words("The connection dropped during it.", now, gone) } };
+    return { held: true, keep: false, notice: { tone: "success", title: ["Your change to", name, "is stored"].join(" "), text: words("The connection dropped during it.", now, photosMoved(w, fresh, ends.clear), gone) } };
   }
   if (holdsPlan(fresh, w.plan)) {
     const early = earlyText(ends);
@@ -860,7 +881,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
       // "Try again" would ask for a second change where one is stored.
       : ends.mine.length ? ["Check", name].join(" ") : [name, "changed. Check it, then try again."].join(" "),
-    text: words(why, already || now, kept, reportMoved(w, fresh, [...ends.mine, ...ends.unknown]), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+    text: words(why, already || now, kept, reportMoved(w, fresh, [...ends.mine, ...ends.unknown]), photosMoved(w, fresh, ends.clear), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 

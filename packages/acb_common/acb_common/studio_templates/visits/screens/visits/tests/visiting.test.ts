@@ -41,6 +41,10 @@ export default function tests({ test, expect }: TestKit): void {
     expect([isLate(shift, ms("2026-12-24", "00:30")), isLate(shift, ms("2026-12-24", "06:00")), isLate(shift, ms("2026-12-24", "06:01")), lateText(shift, ms("2026-12-24", "00:30"))]).toEqual([false, false, true, ""]);
     // An engineer who works longer than the plan, on the same day, is not late.
     expect(isLate({ ...v, status: "on site" }, ms(TODAY, "18:00"))).toBe(false);
+    // Mutation: use the planned start of a visit on site. A visit of yesterday's plan is then late 5 minutes after the arrival.
+    const moved = { ...visit("m", at("2026-12-22", "15:00"), { status: "on site" }), arrivedAt: at(TODAY, "10:00") };
+    expect([isLate(moved, ms(TODAY, "10:05")), lateText(moved, ms(TODAY, "10:05")), isLate(moved, ms(TODAY, "18:00")), isLate(moved, ms("2026-12-24", "00:01"))]).toEqual([false, "", false, true]);
+    expect(isLate({ ...moved, status: "planned" }, ms(TODAY, "10:05"))).toBe(true);
     for (const status of ["done", "missed", "cancelled"] as const) expect(isLate({ ...v, status }, ms("2026-12-30", "10:00"))).toBe(false);
     expect([lateText(v, ms(TODAY, "10:40")), lateText(v, ms(TODAY, "13:10")), lateText(v, ms("2026-12-26", "10:00")), lateText(night, ms("2026-12-24", "08:00")), lateText(v, ms(TODAY, "09:00"))])
       .toEqual(["40 min late", "3 h late", "3 days late", "Not finished", ""]);

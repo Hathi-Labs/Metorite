@@ -170,6 +170,9 @@ export interface Standing {
   engineer: string;
 }
 
+/** What tells if a visit is late. `arrivedAt` is the time of the press "I am on site", or "". */
+type Timed = Pick<Standing, "status" | "startsAt" | "minutes"> & { arrivedAt?: string };
+
 /** A visit that nobody finished, missed or cancelled. */
 export const isLive = (v: Pick<Standing, "status">): boolean => v.status === "planned" || v.status === "on the way" || v.status === "on site";
 
@@ -178,17 +181,17 @@ export const LATE_AFTER = 15;
 
 /**
  * Late: the start is more than 15 minutes ago, and nobody is on site. A visit that is still on site is late when its length
- * is over and the day of the member is a later one, because its report is missing. So a night visit is not late in its hours,
- * and an engineer who works longer on the same day is not late.
+ * is over and the day of the member is a later one, because its report is missing. Its start is then the time of arrival. So a
+ * night visit is not late in its hours, and neither is an engineer who works longer, or who came a day after the plan.
  */
-export function isLate(v: Pick<Standing, "status" | "startsAt" | "minutes">, now: number): boolean {
-  const start = timeOf(v.startsAt);
+export function isLate(v: Timed, now: number): boolean {
+  const start = (v.status === "on site" ? timeOf(v.arrivedAt) : null) ?? timeOf(v.startsAt);
   if (start === null || !isLive(v)) return false;
   return v.status === "on site" ? now > start + v.minutes * MINUTE && isoDay(start) < isoDay(now) : now > start + LATE_AFTER * MINUTE;
 }
 
 /** How late it is, in words: "40 min late", "3 h late", "2 days late" or "Not finished". */
-export function lateText(v: Pick<Standing, "status" | "startsAt" | "minutes">, now: number): string {
+export function lateText(v: Timed, now: number): string {
   if (!isLate(v, now)) return "";
   if (v.status === "on site") return "Not finished";
   const minutes = Math.floor((now - (timeOf(v.startsAt) ?? now)) / MINUTE);

@@ -75,6 +75,9 @@ async function readFollowers(door: StudioDataDoor, ids: readonly string[]): Prom
   return out;
 }
 
+/** `readFollowers`, or null when it failed. The visits themselves are read then, so the page keeps them and says what is not sure. */
+const followersOrNull = (door: StudioDataDoor, ids: readonly string[]): Promise<Row[] | null> => readFollowers(door, ids).catch(() => null);
+
 /** The ids of the reports that ask for more work. Each one needs its follower, or the page shows a follow-up that is planned as open. */
 const asking = (rows: readonly Row[]): string[] => distinct(rows).filter((r) => r.asks_follow_up === "yes").map((r) => String(r.id));
 
@@ -153,6 +156,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const today = isoDay(now);
 
   const [records, setRecords] = useState<Row[] | null>(null);
+  // True when the page could not read which reports have their follow-up. The badge, and the list under To plan, can be wrong.
+  const [badgesOld, setBadgesOld] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   // True after the first read that worked. Before it, the page does not know which visits the engineer has.
   const [loaded, setLoaded] = useState(false);
@@ -235,10 +240,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setWeekLoading(true);
     try {
       const read = await readPages(door, weekFilter(from), "asc", PAGES, () => at === weekRun.current);
-      const next = read && await readFollowers(door, asking(read.rows));
-      if (!read || !next || at !== weekRun.current) return;
+      if (!read) return;
+      const next = await followersOrNull(door, asking(read.rows));
+      if (at !== weekRun.current) return;
+      if (!next) setBadgesOld(true);
       setWeekCapped(read.more);
-      setRecords((all) => distinct([...(all ?? []), ...next, ...read.rows]));
+      setRecords((all) => distinct([...(all ?? []), ...(next ?? []), ...read.rows]));
     } catch {
       if (at === weekRun.current) setNotice({ tone: "error", title: "This week did not load whole", text: "A visit that is done or cancelled can be missing. Check the connection, then choose the week again." });
     } finally {
@@ -261,7 +268,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const from = week.current;
       const days = asks && await readPages(door, weekFilter(from), "asc", PAGES, current);
       if (!work || !over || !asks || !days) return;
-      const followers = await readFollowers(door, asking([...over.rows, ...asks.rows, ...days.rows]));
+      const followers = await followersOrNull(door, asking([...over.rows, ...asks.rows, ...days.rows]));
       if (!current()) return;
       await recount();
       if (!current()) return;
@@ -270,8 +277,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setCapped({ open: work.more, closed: over.more, asks: asks.more });
       setWeekCapped(days.more);
       // A visit that moved between two reads is in both. The later read is the right one.
-      const all = distinct([...work.rows, ...over.rows, ...asks.rows, ...days.rows, ...followers]);
+      const all = distinct([...work.rows, ...over.rows, ...asks.rows, ...days.rows, ...(followers ?? [])]);
       setRecords(all);
+      setBadgesOld(!followers);
       setLoaded(true);
       setFailed(null);
       if (choosing.current) {
@@ -823,6 +831,17 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             <div className="min-w-0">
               <AlertTitle>The visits did not load</AlertTitle>
               <AlertDescription>{failed} Check the connection, then try again.</AlertDescription>
+            </div>
+            <Button variant="secondary" size="sm" icon="RotateCw" onClick={() => void load()}>Try again</Button>
+          </div>
+        </Alert>
+      ) : null}
+      {badgesOld && !failed ? (
+        <Alert icon="Info">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <AlertTitle>A Follow-up badge can be wrong</AlertTitle>
+              <AlertDescription>The page could not read which follow-ups are planned, so To plan can list one that is. The visits themselves are right.</AlertDescription>
             </div>
             <Button variant="secondary" size="sm" icon="RotateCw" onClick={() => void load()}>Try again</Button>
           </div>
