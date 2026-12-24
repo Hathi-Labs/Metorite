@@ -249,6 +249,8 @@ export function DataTable(raw: DataTableProps): ReactElement {
                 <TableRow
                   key={i}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  // Task 6667: the end-of-build check opens one row that opens a record (viewWalk.ts).
+                  data-cc-open={onRowClick ? "row" : undefined}
                   className={cx("group/row", onRowClick && "cursor-pointer")}
                 >
                   {columns.map((c, ci) => {

@@ -729,6 +729,10 @@ export interface RunMessageResult {
   unavailable?: boolean;
 }
 
+/** What a mail is, for its signature (WS-17 SG-5): the kinds of `signature.py`
+ *  and of `email_messages.draft_kind`. */
+export type MailKind = "new" | "reply" | "forward";
+
 /** One link or image that the server's signature clean removed. */
 export interface SignatureRemoved {
   kind: "link" | "image";

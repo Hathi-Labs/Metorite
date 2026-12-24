@@ -4,6 +4,8 @@
 
 > **Amended 2026-11-30 by D241.14 and D241.15 (owner).** No "My WhatsApp" connects the WhatsApp of a person, and the inbox of a person stays on hold. WhatsApp in Metorite is the channel of the organization, on org numbers. D241.15 amends the founder decision below ("official WhatsApp Business Platform only", "unofficial linked-device routes dropped") for one bounded internal trial only.
 
+> **One item is open, 2026-12-23.** The owner cleared WA-C4a and WA-C4b on task 664 (answer `5e26970f`): "Yes, build it switched off". §12.4.2 owns the scope. WA-C4a and WA-C4b are BUILT DARK (2026-12-24) behind `WHATSAPP_REAUTH_ORGS`. The flip is next (task 6694). The rest of this spec stays on hold.
+
 > **The trial (D241.15).** The trial is for the team of Hathi Labs, on a company SIM, in a separate service. It reuses nothing of the retired bridge of §12 ("One official way in"): not its env file, its secret, its ingest or the `wa_*` tables. `front_office_apps.md` §2.7 holds its rules. The owner decided QW-4 (D241.18, 2026-11-30, `front_office_apps.md` §8.2). The "My WhatsApp" pane of WA-C6 is now `preview`.
 
 > **Product:** Metorite · **Feature:** WhatsApp channel vertical (channel #2, after email)
@@ -922,7 +924,10 @@ Each slice is one PR. Each one ships dark where it changes behaviour.
 | **WA-C1b** | **Bind the tenant on the other service paths.** The enrichment scheduler (`scheduler.py:60,77`, `groups.py:201`, `transcription.py:153`) loops per org in the shape of `email_ingestion/scheduler.py:396-434`, with no DEFINER. The GET verify fallback (`webhook.py:64`) is removed, because a Tech Provider app has one verify token, `WHATSAPP_VERIFY_TOKEN`. The broadcast handler (`outbound.py:72`) takes the org from the account row of its proposal | AGENT-SAFE | With live accounts in two orgs, one enrichment cycle reads and writes each account's rows under its own org (R8). The GET answers 403 for any token but the env token. A broadcast writes under its account's org (R8) |
 | **WA-C2** | **Coexistence in Embedded Signup.** `featureType: "whatsapp_business_app_onboarding"`. A listener that reads `event` (FINISH, FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING, CANCEL, ERROR). No phone `/register` for a coexistence number. The WABA subscribe is a hard step. `sync_status` moves to `live`, and an error shows as an error. **P1:** the coexistence event returns no `phone_number_id`, so the backend reads the WABA numbers (`list_waba_phone_numbers`) and selects one. Coexistence picks the number with `is_on_biz_app`. `verify_cloud_number` then confirms it. **P2:** no migration. `onboarding` (`cloud` or `coexistence`) goes in the encrypted credentials, and `provider` stays `cloud_api`. **P3:** the order is exchange, find and confirm, subscribe, then save. A failed subscribe answers 400 and saves no row | AGENT-SAFE | A hermetic test per event type. A subscribe failure shows an error and saves no live account. The connect screen names the limits of §12.2. **BUILT 2026-10-07** |
 | **WA-C3** | **History and contacts.** Call `smb_app_data` for `smb_app_state_sync` and `history` right after connect, and record the phase. Parse the `history`, `smb_app_state_sync` and `smb_message_echoes` fields. An echo is `direction="out"`, and its chat is the `to` number. Save statuses. The picks P1 to P12 bind the build, and §12.4.1 holds them with the out-of-scope list | AGENT-SAFE. The production flip of `WHATSAPP_HISTORY_SYNC` waits on WA-C0 only (Q1 answered 2026-10-07: triage normally) | Meta's sample payload for each field persists the right rows (R8). A history batch is idempotent on `wa_message_id`. An echo threads into the right chat. The nine acceptance tests of §12.4.1 pass. **BUILT 2026-10-07** (migration 232). The R8 suite `test_whatsapp_history_under_rls.py` is 14 passed, and eight mutations of the persist rules each turn it red |
-| **WA-C4** | The Graph version comes from one setting, at the current version. Keep `expires_in`. Mark an account `reauth_needed` when Meta refuses its token | AGENT-SAFE | One constant, read by all four sites. A 190 error from Meta moves the account to `reauth_needed`, and the UI offers Reconnect |
+| **WA-C4a** | Rung 1. Error 190 marks the number, stops its calls and lets its owner connect it again in place. Dark behind `WHATSAPP_REAUTH_ORGS`. No migration. Demo: a fake Meta refuses the token, the number stops, and a new token brings it back (§12.4.2) | AGENT-SAFE on fakes | A1 to A13 of §12.4.2. Task 664. **BUILT DARK 2026-12-24**, no migration |
+| **WA-C4b** | **BUILT DARK 2026-12-24.** Rung 1. The bell row, the state on two screens and the company dialog. Demo: the bell and the Numbers page ask to connect again (§12.4.2) | AGENT-SAFE. The flip is OWNER-GATE (`enforcement-flip`, task 6694) | B1 to B6 of §12.4.2. Task 6693 |
+| **WA-C4c** | No rung yet. One setting for the Graph version. The version number is open, because "the current version" names none | Not dispatchable | An owner or a reader of Meta's page names the version |
+| `expires_in` | Moved to WB-3 as `token_expires_at` (`whatsapp_bots.md` §6.2, task 2654) | WB-3 | T9 of `whatsapp_bots.md` |
 | **WA-C5** | **Chat over the messages** inside `/whatsapp`, through the one shared chat rail that Projects uses. No second chat seam | AGENT-SAFE | A member asks "who is waiting on me" in the rail, and the WhatsApp assistant answers from their own chats only |
 | **WA-C0** | **Meta Tech Provider setup** (§12.5) | **OWNER-GATE** | The app ID, the app secret, the Embedded Signup configuration ID and the verify token are on the box. The owner's own number connects through the popup |
 | **WA-C6** | Promote WhatsApp from `preview` to `live` (`launch_surface.md` §2 and `nav.ts`) | **OWNER-GATE** (H-21) | **DONE 2026-10-08, by owner decision.** The owner promoted it before the one-week soak. The pane is "My WhatsApp", and Email is "My Email", so a later shared team inbox gets its own name. **Reversed on 2026-11-30 (D241.18, QW-4, task 4535):** the pane is `preview` again (`launch_surface.md` §2) |
@@ -933,7 +938,7 @@ Each slice is one PR. Each one ships dark where it changes behaviour.
 
 **Order.** WA-C1 comes first, because nothing else can work on production
 without it. WA-C1b comes before `WHATSAPP_ENRICHMENT` is turned on. Then WA-C2 and WA-C3, which the Meta App Review needs for its
-videos. Then WA-C4 and WA-C5. WA-C0 runs beside them.
+videos. Then WA-C4a, WA-C4b and WA-C5. WA-C0 runs beside them.
 
 ### 12.4.1 WA-C3 picks (spec-auditor, 2026-10-07)
 
@@ -1098,6 +1103,127 @@ and that is the design, not a gap. The production flip of
   decline code as an int or a string.
 - Still open: the embedding pass reads history rows when `WHATSAPP_ENRICHMENT`
   is on. Transcription skips them.
+
+### 12.4.2 WA-C4a and WA-C4b: a number whose token Meta refuses
+
+Verified against code, 2026-12-24. The spec audit of task 664 returned GO-NARROWED: two slices, dark, with no migration. The owner decided it on 2026-12-23 (task 664, answer `5e26970f`): "Yes, build it switched off", for company numbers and for the numbers of members.
+
+**What it is.** Meta can refuse the stored token of a number at any time. Today each call then fails in its own way, and a member has no way back without a loss of each chat. WA-C4a marks the number, stops its calls and lets its owner connect it again in place. WA-C4b tells the owner.
+
+**The signal.** "Token refused" means one thing: a 4xx answer of Graph with `error.code` 190, for any subcode or none.
+
+- `whatsapp_ingestion.providers.failure.token_refusal` is the ONE classifier. No other module compares the code.
+- HTTP 401 alone is no proof. `type` `OAuthException` alone is no proof, because Meta puts it on many other errors.
+- [GAP] No one read the meaning of the subcodes (458, 460, 463 and 467) in Meta's documentation. The code logs the number and decides nothing on it.
+
+**The state.** `wa_accounts.sync_status` takes the value `reauth_needed`, and `sync_error` takes the fixed code `token_refused`. The column has no CHECK, so no migration is needed. `account_state` keeps the account events of Meta, and this item never writes it.
+
+**The mark.** `gateway.routes.whatsapp.reauth.note_refusal` is the one writer.
+
+- It writes in its own `tenant_session` of the org of the row, after the session of the caller closes. So a rollback of the request keeps the mark.
+- The UPDATE matches the row id, `provider` `cloud_api` and the exact ciphertext that the call used. Each save gives a new ciphertext. So a late failure of an old token matches no row.
+- Only a driver from `core._provider_for_account` carries the row and its ciphertext (`account_ref`). A token that is not stored can never mark a number.
+- `updated_at` moves on the first mark only.
+- It returns `not_refused`, `marked`, `stale` or `mark_failed`, and it raises only a cancel. `mark_failed` means that the database refused the write. The caller acts as for `marked`, and the next call tries again.
+
+**The stop.** With the flag on, `core._provider_for_account` answers 409 for a marked number, before it decrypts. `org_send` refuses with `number_reauth`. The media sweep leaves out the rows of a marked number, and a 190 adds no try. A voice note stays `pending`. A broadcast that sent nothing answers `ok: False` with the fixed words, so its approval row ends `failed`.
+
+**The way back.** Neither path needs the flag, so a flip back leaves no number stuck.
+
+- **Member.** Both member connect routes find the member's own marked row first, after Meta confirms the new token. They save the token in that row and set `live`. The chats and the history state stay. The history sync never starts, and the embedded answer says `reconnected: true`. A `history_sync_error` with the fixed words goes to NULL, and another text stays. A number that is not marked still answers 409.
+- **Company.** `POST /whatsapp/org/numbers/{account_id}/reconnect` takes only `{access_token}`. It reads both ids from the row. Then it uses the steps, the lock, the right and the flag `WHATSAPP_BOTS_ORGS` of the first connect (`whatsapp_bots.md` §14.3 WB-1b). The state goes to `importing`, and `account_state` keeps a ban.
+
+**The flag.** `WHATSAPP_REAUTH_ORGS` holds org ids, or `*` for each org. It is empty by default. `reauth.reauth_enabled` is its one reader. Only the gateway reads it, so the env file of the edge does not need it. It gates the mark, the refusal before a call, the media hold, the bell and the fixed words for a new token in the older connect routes. It does not gate the display of a marked row or the clear on a connect.
+
+⚠️ If the flag goes off while a company number is marked, the sweep spends its three tries and the open media ends `failed`. Connect the number again first.
+
+**The security rules.** No 422 of a `/whatsapp` route sends a refused value back (`gateway/no_echo.py`). No log line, response, `sync_error` or audit row holds a token, a ciphertext or the text of Meta. A log line holds the account id, the numeric code, the numeric subcode and the outcome.
+
+**Acceptance of WA-C4a.**
+
+- A1. A 4xx with code 190 on a stored token sets `sync_status='reauth_needed'` and `sync_error='token_refused'` on that row only. Any subcode, or none, gives the same result.
+- A2. Codes 10, 200, 4, 80007, 100 and 131047, a 401 with no JSON body, 429, 5xx and a timeout mark nothing.
+- A3. After the mark, a member send, a company send, a transcription, a broadcast and a history retry make zero Graph calls.
+- A4. A member send that meets a 190 answers 409 with the fixed words, never 500. The mark survives the rollback of the request.
+- A5. A company send answers `number_reauth`, and it calls no driver after the mark. A hand-over row ends `failed` with that code. Nothing sends again.
+- A6. A 190 in the media sweep adds no try and ends no row. The rest of that number waits. After a new token, the next pass fetches the same row.
+- A7. A 190 leaves a voice note `pending`, not `failed`.
+- A8. A call that started with the old token and fails after a new token was saved marks nothing.
+- A9. A member connects a marked number again. The row id, the chats and the messages stay, and the state is `live`. A number that is not marked still answers 409.
+- A10. An admin connects a marked company number again. The state is `importing`, and `account_state` keeps a ban. A caller without `integrations:manage` gets 403. A row of another org gets 404.
+- A11. A check of a new token in any connect path never marks a row.
+- A12. With the flag empty, each path answers as before and no row is marked.
+- A13. No log line, response, `sync_error` or audit row holds a token, Meta's text or the ciphertext.
+
+**Acceptance of WA-C4b.**
+
+- B1. A marked number gives one bell row with the id `whatsapp:reauth:<account id>`. A second read gives the same id. A new token removes the row.
+- B2. The owner of a member number sees its row. An admin does not. A person who holds both `integrations:manage` and `feature:whatsapp` sees a company row, and other members do not.
+- B3. The kind is `connection_attention`, its Reach class is `none`, and nothing is pushed or mailed.
+- B4. With the flag off, the source reads `absent` and runs no SQL.
+- B5. The Numbers page and the Connections view show the words below. No raw state word shows in the UI or in the answer of the assistant.
+- B6. The dialog clears the token field after a save and when it closes. The token is in no URL and in no browser storage.
+
+**The words.** The product shows this text and no other.
+
+| Place | Text |
+|---|---|
+| Send refused, member | "WhatsApp no longer accepts the sign-in for this number, so nothing was sent. Connect it again in WhatsApp, Numbers. Your chats stay." |
+| Send during a change of token | "This number was just connected again. Send your message again." |
+| Other call, member | "WhatsApp no longer accepts the sign-in for this number. Connect it again in WhatsApp, Numbers." |
+| A new token that Meta refuses | "Meta did not accept this token. Make a new one and try again." |
+| Numbers page, badge | "Needs reconnect" |
+| Numbers page, line | "WhatsApp no longer accepts the sign-in for this number. New messages may not arrive and you can't send. Connect it again to continue. Your chats stay." |
+| Button | "Connect again" |
+| Connect page, last step of a number that came back | "This number is connected again. Your chats stay." |
+| Bell, title | "Reconnect your WhatsApp number" (member) or "Reconnect the company WhatsApp number" (company) |
+| Bell, detail | "{name or number}: WhatsApp no longer accepts the sign-in." |
+| Bell, link | `/whatsapp/numbers` (member) or `/integrations?view=connections` (company) |
+| Company dialog | Title "Connect {name} again". Text "Paste a new access token from Meta for this number. Chats and settings stay." Field "Access token". Buttons "Cancel" and "Connect again" |
+| Connections panel, the owner of a member number | "You manage this connection. Connect it again in WhatsApp, Numbers. Your chats stay." |
+| Connections panel, another viewer of a member number | "{owner} connects it again in WhatsApp, Numbers." |
+| Connections panel, a company number with no button for the viewer | "An admin with the WhatsApp app can connect this number again." |
+| Dialog, success | "{name} is connected again." |
+| Assistant tool | "not connected: WhatsApp needs a new sign-in" |
+
+**Files of WA-C4a.** `whatsapp_ingestion/providers/base.py`, `cloud_api.py` and `failure.py`. Under `gateway/routes/whatsapp/`: `reauth.py` (new), `core.py`, `org_send.py`, `org_media.py`, `org_numbers.py`, `transport/accounts.py`, `transport/connect.py`, `transport/send.py`, `automation/transcription.py` and `automation/outbound.py`. Also `routes/whatsapp_channel/readback.py` and the flag in `acb_common/flag_registry.py`.
+
+**Files of WA-C4b.** `routes/shell/needs.py`, `routes/integrations_connections.py`, the Numbers page, the Connections panel with a new dialog, `acb_skills/chat_parity.py` and the WhatsApp assistant. WA-C4b also owns the read of the bell.
+
+**What WA-C4b built.**
+
+- **The bell.** `reauth.marked_numbers` is the one read, under `tenant_session`. The needs source `whatsapp_numbers` turns it into rows. It needs `feature:whatsapp`, as each connect route does. `countsByApp` in the client leaves its rows out of the count of Integrations.
+- **One rule of a marked number.** `reauth.needs_reconnect` reads the row and not the flag. A retired number wins over the mark. The Numbers page, the Connections view and the assistant all use it.
+- **The company button.** It shows only to a person who holds both `integrations:manage` and `feature:whatsapp`, because the route asks for both. A member row in the Connections view has no such button. Its owner uses the Numbers page. A row with no button for the viewer says the way back in one line (`numberAgainNote`).
+- **The bell after a save.** The dialog, the connect page and the Numbers page drop the bell key, so the row goes at once.
+- **The last step of a connect.** Both member connect routes answer `reconnected`. For true, the page never says that older chats are not imported.
+- **The other state words.** The Numbers page shows words for each stored state. A state with no words shows "State not known".
+
+**Not in scope.** The inbox banner, the shared bot number, the unbound loops (WA-C1b), the Graph version (WA-C4c), `expires_in` (WB-3), and any mail, push or real send.
+
+**Commands.** A SKIP is not a pass.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_wa_reauth.py tests/unit/test_wa_reauth_r8.py tests/unit/test_wa_reauth_bell.py
+uv run pytest -q -rs tests/unit/test_wa_send_function.py tests/unit/test_wa_send_function_r8.py tests/unit/test_wa_media_fetch.py tests/unit/test_wa_media_fetch_r8.py tests/unit/test_wa_account_events_r8.py tests/unit/test_wa_handover_r8.py
+uv run pytest -q tests/unit/test_whatsapp_connect.py tests/unit/test_whatsapp_transcription.py tests/unit/test_whatsapp_outbound.py tests/unit/test_whatsapp_routes.py tests/unit/test_flag_reload.py tests/unit/test_flag_flip.py
+uv run pytest -q -rs tests/unit/test_shell_needs.py tests/unit/test_shell_feed.py tests/unit/test_shell_feed_r8.py tests/unit/test_my_day_cache_r8.py tests/unit/test_integrations_connections.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/whatsapp src/app/integrations src/lib/shell
+```
+
+**Fences (R7).**
+
+- `tests/unit/test_wa_reauth.py` holds the table of the classifier, the words, the log scan and the structural rules.
+  - Each module that builds a stored driver is on a fixed list and calls `reauth.note_refusal`.
+  - Only `reauth.py` writes the state, and only the two connect statements clear it.
+  - Only `failure.py` compares the code 190.
+  - Two encrypts of one text by the real key store give two ciphertexts. The race guard depends on it.
+- `tests/unit/test_wa_reauth_r8.py` runs as a role that is not a superuser. It holds the mark, the two orgs, the race, both connects, the sweep, the company send and the flag off. It also holds the bell of WA-C4b: the owner, another member, an admin, the other org and the flag off.
+- `tests/unit/test_wa_reauth_bell.py` holds the WA-C4b rules on the server: the one bell seam, the words of the bell, the class `none`, and the plain words of the assistant.
+- `src/app/whatsapp/lib/numberState.test.ts` holds the words of the Numbers page and of the last step of the connect.
+- `src/app/integrations/components/whatsappReconnect.test.tsx` holds the company button and the token field.
+- `src/lib/shell/needs.test.ts` holds the count of the Integrations app.
 
 ### 12.5 The Meta side (WA-C0, OWNER-GATE)
 
