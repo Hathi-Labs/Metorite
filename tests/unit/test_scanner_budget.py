@@ -77,7 +77,6 @@ from scanner_budget import (  # noqa: E402
 OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_affected_tests.py": "task 3074, follow-up after PR 2205 (CIV-33c-1)",
     "tests/unit/test_data_engine.py": "task 3074, tmp-dir listings in many tests",
-    "tests/unit/test_agent_run_exclusive.py": "task 3074, f-string migration globs",
     "tests/unit/test_no_person_present.py": "task 3074, every test is a scan",
     "tests/unit/test_flag_reload.py": "task 3074, every test is a scan",
     "tests/unit/test_email_self_reader_tenant_fence.py": "task 3074, every test is a scan",
@@ -85,12 +84,9 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_auto_revert.py": "task 3074, dated 2026-11-19, 61 s",
     "tests/unit/test_merge_bot.py": "task 3074, dated 2026-11-19, 36 s",
     # Over the budget in the refresh of 2026-11-26 (CIV-33b).
-    "tests/unit/test_service_identity_and_webhook_auth.py": "task 4037, dated 2026-11-26, 39 s",
     # Over the budget in the refresh of 2026-12-01 (CIV-4e-1).
     "tests/unit/test_aroh_sql_test_script.py": "task 4495, new in the refresh of 2026-12-01, 41 s",
     "tests/unit/test_fold_keeps_frames_whole.py": "task 4495, new in the refresh of 2026-12-01, 43 s",
-    "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-01, 42 s",
-    "tests/unit/test_no_direct_ai_vendor_calls_web.py": "task 4495, new in the refresh of 2026-12-01, 39 s",
     # Over the budget in the refresh of 2026-12-03 (CIV-4e-1).
     # Over the budget in the refresh of 2026-12-04 (CIV-4e-1).
     "tests/unit/test_background_ai_member.py": "task 4495, new in the refresh of 2026-12-04, 64 s",
@@ -98,25 +94,23 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_run_member_address.py": "task 4495, new in the refresh of 2026-12-04, 60 s",
     # Over the budget in the refresh of 2026-12-13 (CIV-4e-1).
     "tests/unit/test_brand_backend.py": "task 4495, new in the refresh of 2026-12-13, 69 s",
-    "tests/unit/test_crm_form_pictures.py": "task 4495, new in the refresh of 2026-12-13, 143 s",
     "tests/unit/test_mail_text_linear.py": "task 4495, new in the refresh of 2026-12-13, 83 s",
     "tests/unit/test_r8_shared_base_replay.py": "task 4495, new in the refresh of 2026-12-13, 75 s",
     "tests/unit/test_tenant_redis.py": "task 4495, new in the refresh of 2026-12-13, 68 s",
     # Over the budget in the refresh of 2026-12-17 (CIV-4e-1).
     "tests/unit/test_flag_flip.py": "task 4495, new in the refresh of 2026-12-17, 80 s",
     "tests/unit/test_r8_owner_parity_static.py": "task 4495, new in the refresh of 2026-12-17, 62 s",
-    "tests/unit/test_sandbox_capability.py": "task 4495, new in the refresh of 2026-12-17, 67 s",
     # Over the budget in the refresh of 2026-12-21 (CIV-4e-1).
-    "tests/unit/test_make_spreadsheet_r8.py": "task 4495, new in the refresh of 2026-12-21, 63 s",
-    "tests/unit/test_studio_package_routes.py": "task 4495, new in the refresh of 2026-12-21, 67 s",
     # Over the budget in the refresh of 2026-12-22 (CIV-4e-1).
     "tests/unit/test_box_connect_served.py": "task 4495, new in the refresh of 2026-12-22, 56 s",
-    "tests/unit/test_studio_live_preview.py": "task 4495, new in the refresh of 2026-12-22, 62 s",
     # Over the budget in the refresh of 2026-12-23 (CIV-4e-1).
     "tests/unit/test_attachment_ocr_allow_list.py": "task 4495, new in the refresh of 2026-12-23, 58 s",
     "tests/unit/test_crm_upsert_from_source_fence.py": "task 4495, new in the refresh of 2026-12-23, 71 s",
-    "tests/unit/test_task_refs_text_links.py": "task 4495, new in the refresh of 2026-12-23, 66 s",
     "tests/unit/test_workflow_runs_record_link.py": "task 4495, new in the refresh of 2026-12-23, 70 s",
+    # Over the budget in the refresh of 2026-12-24 (CIV-4e-1).
+    "tests/unit/test_affected_tests_real_tree.py": "task 4495, new in the refresh of 2026-12-24, 104 s",
+    "tests/unit/test_email_insights_store.py": "task 4495, new in the refresh of 2026-12-24, 57 s",
+    "tests/unit/test_team_channel_structure.py": "task 4495, new in the refresh of 2026-12-24, 53 s",
 }
 
 

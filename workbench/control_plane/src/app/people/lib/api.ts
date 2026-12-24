@@ -13,6 +13,7 @@
  */
 
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import { joinedNotice } from "@/lib/joinedNotice";
 
 /** The §3.1 half of a person that every `feature:people` holder may read. */
 export interface PersonProfileFields {
@@ -498,15 +499,17 @@ export const peopleApi = {
    *
    * The PUT replaces the whole set, so the existing assignees ride along —
    * helping with a task must not silently unassign its holder.
+   *
+   * The answer says who the write added to the project, or null (WS-64 PJM-4).
    */
-  assignHelper: async (taskId: string, helper: string) => {
+  assignHelper: async (taskId: string, helper: string): Promise<string | null> => {
     const read = await fetch(`/api/projects/tasks/${taskId}`);
     const task = read.ok ? await read.json() : null;
     const current: string[] = (task?.assignees ?? []).map((a: string) =>
       a.trim().toLowerCase()
     );
     const wanted = helper.trim().toLowerCase();
-    if (current.includes(wanted)) return;
+    if (current.includes(wanted)) return null;
     const res = await fetch(`/api/projects/tasks/${taskId}/assignees`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -520,6 +523,10 @@ export const peopleApi = {
         res.status
       );
     }
+    const saved = readJsonBody(await res.text()).value as {
+      members_added?: { subject: string }[];
+    } | null;
+    return joinedNotice(saved?.members_added);
   },
 
   suggestions: () =>

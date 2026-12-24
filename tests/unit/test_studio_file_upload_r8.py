@@ -2498,10 +2498,20 @@ def test_r8_an_app_that_reads_core_records_takes_no_upload(shared, monkeypatch) 
                              grants=PUBLISHER)
         assert moved[0] in (200, 201), moved
         save = await _save(w, ANA, "bill_create", {"data": {"title": "x"}})
-        return [*out, save[0], await _up(w, ANA), await _up(w, ANA, "att", "memo"),
+        out += [save[0], await _up(w, ANA), await _up(w, ANA, "att", "memo"),
                 (await _up(w, OWEN))[0]]
+        # BRAIN-8b: a version with no core read does not open the upload again.
+        assert (await _route("save_draft", w.a, OWEN, w.app,
+                             payload=_shared_manifest(w.smid)))[0] == 200
+        assert (await _route("publish", w.a, OWEN, w.app, payload={}))[0] == 200
+        moved = await _route("install_package", w.a, OWEN, w.app, payload={"scope": OPS},
+                             grants=PUBLISHER)
+        assert moved[0] in (200, 201), moved
+        save = await _save(w, ANA, "bill_create", {"data": {"title": "x"}})
+        return [*out, save[0], await _up(w, ANA)]
 
-    assert _run(w, go) == [201, 403, (403, "read_only"), (403, "read_only"), 201]
+    assert _run(w, go) == [201, 403, (403, "read_only"), (403, "read_only"), 201,
+                           403, (403, "read_only")]
 
 
 def test_r8_an_approved_org_account_opens_the_own_file_only_with_the_flag_on(
