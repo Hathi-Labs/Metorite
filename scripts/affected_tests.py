@@ -691,7 +691,7 @@ R8_REDIS_VARS = (
 )
 
 
-def r8_files(root: Path = ROOT) -> list[str]:
+def r8_files(root: Path = ROOT, variables: tuple[str, ...] = (*R8_VARS, *R8_REDIS_VARS)) -> list[str]:
     """The unit test files that need a real database or a real Redis (R8).
 
     A file is an R8 file when its text holds ``_DB_GATE``, names an R8
@@ -705,9 +705,11 @@ def r8_files(root: Path = ROOT) -> list[str]:
     helpers = [
         p.stem
         for p in sorted((root / TESTS).glob("_*.py"))
-        if any(v in p.read_text(encoding="utf-8", errors="replace") for v in (*R8_VARS, *R8_REDIS_VARS))
+        if any(v in p.read_text(encoding="utf-8", errors="replace") for v in variables)
     ]
-    marks = [re.escape(GATE_DB_MARK), *(re.escape(v) for v in (*R8_VARS, *R8_REDIS_VARS))]
+    marks = [re.escape(v) for v in variables]
+    if set(R8_VARS) & set(variables):
+        marks.append(re.escape(GATE_DB_MARK))
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)
@@ -1683,28 +1685,30 @@ def file_durations(root: Path = ROOT) -> dict[str, float]:
 
 
 def quick_selection(changed: list[str], root: Path = ROOT) -> tuple[list[str], list[str]]:
-    """(files to run, the ones of them whose database tests skip, because there is no database).
+    """(files to run, the ones of them whose gated tests skip: no database, or no Redis).
 
     `r8_files` over-selects on purpose: such a file can hold many tests that need no
-    database. So the file runs, and pytest skips only its gated tests."""
+    service. So the file runs, and pytest skips only its gated tests."""
     import red_fences  # scripts/red_fences.py, standard library only
 
     own = {c for c in changed if c.startswith(TESTS.as_posix()) and Path(c).name.startswith("test_")}
     listed = set(red_fences.read_list(root / "tests" / "red_fences.txt"))
     picked = sorted(p for p in own | listed if p.endswith(".py") and (root / p).is_file())
-    if all(os.environ.get(v, "").strip() for v in R8_VARS):
-        return picked, []
-    need_db = set(r8_files(root))
-    return picked, [p for p in picked if p in need_db]
+    gone = tuple(v for v in (*R8_VARS, *R8_REDIS_VARS) if not os.environ.get(v, "").strip())
+    if os.environ.get("R8_REDIS_URL", "").strip():
+        # tests/conftest.py fills each Redis variable from it, except the one of the link suites.
+        gone = tuple(v for v in gone if v in R8_VARS or v == "LINK_R8_REDIS_URL")
+    skips = set(r8_files(root, gone)) if gone else set()
+    return picked, [p for p in picked if p in skips]
 
 
 def quick_plan(changed: list[str], extra: list[str]) -> tuple[list[str], list[str]]:
-    """(files, pytest arguments) for --quick. It names the files whose database tests skip."""
-    picked, no_db = quick_selection(changed)
-    if no_db:
+    """(files, pytest arguments) for --quick. It names the files whose gated tests skip."""
+    picked, gated = quick_selection(changed)
+    if gated:
         print(
-            f"quick: no database, so the R8 tests in these {len(no_db)} files skip. "
-            f"A skip is no check (scripts/dev_db.sh): {' '.join(no_db)}"
+            f"quick: a database or Redis is missing, so R8 tests in these {len(gated)} files skip. "
+            f"A skip is no check (scripts/dev_db.sh): {' '.join(gated)}"
         )
     if not any(a.startswith("--dist") for a in extra):
         extra = ["--dist", "loadfile", *extra]  # one file on one worker, as in pr-check

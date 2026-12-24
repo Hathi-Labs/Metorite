@@ -35,6 +35,7 @@ def tree(tmp_path: Path) -> Path:
 def test_quick_takes_the_changed_tests_and_the_list(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for v in sel.R8_VARS:
         monkeypatch.setenv(v, "postgresql://x")
+    monkeypatch.setenv("R8_REDIS_URL", "redis://x/1")
     assert sel.quick_selection([C, "docs/x.md", "tests/unit/_helper.py"], tree) == ([A, B, C], [])
 
 
@@ -43,6 +44,22 @@ def test_a_database_file_runs_and_is_named_with_no_database(tree: Path, monkeypa
     for v in sel.R8_VARS:
         monkeypatch.delenv(v, raising=False)
     assert sel.quick_selection([C], tree) == ([A, B, C], [B])
+
+
+def test_a_file_that_needs_redis_is_named_when_only_the_database_is_there(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Task 1856 put the Redis suites in the R8 list. With a database alone they still skip."""
+    for v in sel.R8_VARS:
+        monkeypatch.setenv(v, "postgresql://x")
+    for v in ("R8_REDIS_URL", *sel.R8_REDIS_VARS):
+        monkeypatch.delenv(v, raising=False)
+    (tree / A).write_text(f"X = '{sel.R8_REDIS_VARS[0]}'\n", encoding="utf-8")
+    link = next(v for v in sel.R8_REDIS_VARS if v.startswith("LINK"))  # in full, it puts this file in the list
+    (tree / C).write_text(f"X = '{link}'\n", encoding="utf-8")
+    assert sel.quick_selection([C], tree)[1] == [A, C]
+    monkeypatch.setenv("R8_REDIS_URL", "redis://x/1")  # it fills each one but the link one
+    assert sel.quick_selection([C], tree)[1] == [C]
 
 
 def test_the_command_runs_the_list_with_workers(monkeypatch: pytest.MonkeyPatch) -> None:
