@@ -35,6 +35,8 @@ from pathlib import Path
 
 from acb_skills import narrowing
 
+from tests.unit._word_check import may_hold
+
 REPO = Path(__file__).resolve().parents[2]
 ROOTS = ("apps", "packages")
 SEAM = Path("packages/acb_skills/acb_skills/narrowing.py")
@@ -65,9 +67,13 @@ def _py_files(repo: Path) -> list[Path]:
     return out
 
 
-def _tree(path: Path) -> ast.AST | None:
+def _tree(path: Path, *words: str) -> ast.AST | None:
+    """The tree of *path*, or None. With *words*, None also when no word can be there."""
     try:
-        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        text = path.read_text(encoding="utf-8")
+        if words and not may_hold(text, words):
+            return None
+        return ast.parse(text, filename=str(path))
     except (SyntaxError, UnicodeDecodeError):
         return None
 
@@ -95,7 +101,7 @@ def tool_definitions(repo: Path) -> list[str]:
     for path in _py_files(repo):
         if _rel(repo, path) == SEAM.as_posix():
             continue
-        tree = _tree(path)
+        tree = _tree(path, TOOL)
         if tree is None:
             continue
         for node in ast.walk(tree):
@@ -117,7 +123,7 @@ def direct_builds(repo: Path) -> list[str]:
     for path in _py_files(repo):
         if _rel(repo, path) == SEAM.as_posix():
             continue
-        tree = _tree(path)
+        tree = _tree(path, "make_narrow_tool")
         if tree is None:
             continue
         for node in ast.walk(tree):
@@ -143,7 +149,7 @@ def holders_without_the_line(repo: Path) -> list[str]:
     for path in _py_files(repo):
         if _rel(repo, path) == SEAM.as_posix():
             continue
-        tree = _tree(path)
+        tree = _tree(path, "narrow_tool_for", "make_narrow_tool")
         if tree is None:
             continue
         holds = any(
