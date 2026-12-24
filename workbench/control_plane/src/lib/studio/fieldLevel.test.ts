@@ -170,7 +170,9 @@ describe("a title on a card, in a list and in the calendar", () => {
     const [name] = specs;
     const buf = fromStored([{ id: "l1", name: "Ada" }]);
     const cleared = setCell(buf, buf.rows[0].uid, name, "").buf;
-    expect(syncStored(cleared, [{ id: "l1" }], specs).rows[0].edits).toEqual({ name: null });
+    const once = syncStored(cleared, [{ id: "l1" }], specs);
+    expect(once.rows[0].edits).toEqual({ name: null });
+    expect(syncStored(once, [{ id: "l1" }], specs).rows[0].edits).toEqual({ name: null });
     expect(syncStored(cleared, [{ id: "l1" }], fieldsOf()).rows[0].edits).toEqual({});
   });
 });
@@ -216,6 +218,19 @@ describe("a member who reads the field (the owner)", () => {
   });
 });
 
+describe("a new record with prefilled values", () => {
+  const list = (level?: string) => [f("name", "text", { sensitivity: level, reads: true }), f("ok", "checkbox", { sensitivity: level, required: true, reads: true })];
+  it("sends a prefilled value, and a required tick that nobody pressed, as main does", () => {
+    const given = { name: "Ada" };
+    for (const level of ["personal", "restricted", undefined]) {
+      const out = checkForm(list(level), initialDrafts(list(level), given), given, { create: true });
+      expect(out.ok && out.value).toEqual({ name: "Ada", ok: false });
+    }
+    const edit = checkForm(list("personal"), initialDrafts(list("personal"), given), given, { opened: given });
+    expect(edit.ok && edit.value).toEqual({});
+  });
+});
+
 describe("a form that saves twice", () => {
   it("compares with what it saved, so a value that goes back to the first one still goes out", () => {
     const mail = f("mail", "text", { sensitivity: "personal", reads: true });
@@ -224,7 +239,7 @@ describe("a form that saves twice", () => {
     expect(back.ok && back.value).toEqual({ mail: "a" });
     const src = readFileSync(new URL("../../components/studio/StudioForm.tsx", import.meta.url), "utf8");
     expect(src).toContain("if (out.ok) setBase((prev) => prev && { ...prev, ...check.value });");
-    expect(src.match(/\{ opened: base \}/g)).toHaveLength(3);
+    expect(src.match(/\{ opened: base, create \}/g)).toHaveLength(3);
   });
 });
 

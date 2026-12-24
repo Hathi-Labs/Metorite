@@ -185,11 +185,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
 15. **Save GitHub runs.** A red run costs a full set of jobs.
     - Before each push, run the tests that your diff can affect on this box:
       `timeout 2400 uv run python scripts/affected_tests.py --run`. For
-      frontend files, also run `npx tsc --noEmit` and the `vitest related`
-      command that it prints. Rule 11 still applies.
+      frontend files, also run the type check and the `vitest related`
+      command that it prints. The type check of `workbench/control_plane` is
+      `node scripts/typecheck.mjs`. Rule 11 still applies.
     - Never replace that run with tests that you pick by hand alone. When the
       full list is too slow, run your own tests and
-      `timeout 900 uv run python scripts/affected_tests.py --quick --run`. It
+      `timeout 1800 uv run python scripts/affected_tests.py --quick --run`. It
       runs your changed files of `tests/unit` and the cheap fences that turned pr-check red
       lately (task 2329).
     - Push only on a pass. Push once for each round of fixes, not once for

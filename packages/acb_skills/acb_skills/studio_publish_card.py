@@ -36,6 +36,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from acb_common.studio_consent import consent, widens
+from acb_common.studio_sensitivity import Levels
 
 from acb_skills.hidden_text import strip_hidden
 
@@ -535,6 +536,15 @@ def access_line(line: str, names: _Names, workflows: Mapping[str, str] | None = 
     m = re.fullmatch(r"Changes the `([^`]*)` rules of `([^`]*)`: (.*)\.", line)
     if m:
         return f"Changes the {_spaced(m.group(1))} rules of {names.of('table', m.group(2))}: {_plain(m.group(3))}"
+    m = re.fullmatch(r"Shows the field `([^`.]*)\.([^`]*)` to the role `([^`]*)`\.", line)
+    if m:
+        return f"The role {_plain(m.group(3))} can now read the sensitive field {_field(m, names)}"
+    m = re.fullmatch(r"Shows the field `([^`.]*)\.([^`]*)` to every member who reaches the app\.", line)
+    if m:
+        return f"Every member who reaches the app can read the sensitive field {_field(m, names)}"
+    m = re.fullmatch(r"Lowers the level of the field `([^`.]*)\.([^`]*)` from (\w+) to (\w+)\.", line)
+    if m:
+        return f"The field {_field(m, names)} is less protected: it goes from {m.group(3)} to {m.group(4)}"
     for pattern, kind, words in _LINES:
         m = re.fullmatch(pattern, line)
         if m:
@@ -542,6 +552,10 @@ def access_line(line: str, names: _Names, workflows: Mapping[str, str] | None = 
             return words.format(names.of(kind, raw) if kind else _service(raw) if raw.startswith("mcp:") else _spaced(raw))
     plain = re.sub(r"`([^`]*)`", lambda x: _spaced(x.group(1)), line)
     return _plain(plain.replace("the consent", "this card")).rstrip(".")
+
+
+def _field(m: re.Match[str], names: _Names) -> str:
+    return f"{names.of('field', m.group(1), m.group(2))} of {names.of('table', m.group(1))}"
 
 
 def _spaced(raw: str) -> str:
@@ -569,12 +583,13 @@ class _Widened:
     """What *new* widens from *old*: the rows of "New access", and the names that a row of another group
     says. Each line of ``studio_consent.widens`` is in exactly one of them."""
 
-    def __init__(self, old: Any, new: Any, names: _Names, workflows: Mapping[str, str] | None) -> None:
+    def __init__(self, old: Any, new: Any, names: _Names, workflows: Mapping[str, str] | None,
+                 levels: Levels | None = None) -> None:
         self.rows: list[str] = []
         self.tables: set[str] = set()
         self.keys: set[str] = set()
         self.workflows = False
-        for line in widens(old, new):
+        for line in widens(old, new, levels):
             if m := re.fullmatch(r"Adds or changes the field `([^`.]*)\..*`\.", line):
                 self.tables.add(m.group(1))
             elif m := re.fullmatch(r"Changes the app `([^`]*)`\.", line):
@@ -639,13 +654,15 @@ def _new_screen_views(new: Any, code: list[dict[str, Any]], names: _Names) -> li
 
 
 def groups_of(old: Any, new: Any, old_files: Mapping[str, str], new_files: Mapping[str, str], *,
-              first: bool, workflows: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+              first: bool, workflows: Mapping[str, str] | None = None,
+              levels: Levels | None = None) -> list[dict[str, Any]]:
     """The groups of the card: what a publish of *new* changes from the live version *old*. Each row is
-    whole (:func:`_row`), and a row of code holds its state and its line counts too."""
+    whole (:func:`_row`), and a row of code holds its state and its line counts too. *levels* are the
+    stored levels of the fields, which a manifest can leave out (``studio_consent.widens``)."""
     names = _Names(new, old)
     before = {} if first else old
     ch = _Changes(parts_of(before, old_files), parts_of(new, new_files))
-    wide = _Widened(before, new, names, workflows)
+    wide = _Widened(before, new, names, workflows, levels)
     code = code_rows(old_files, new_files, names)
     data = _data_rows(ch, names, wide.tables)
     rows: dict[str, list[dict[str, Any]]] = {
@@ -714,11 +731,12 @@ def _short_name(name: Any) -> str:
 
 def publish_card_data(old: Any, new: Any, old_files: Mapping[str, str], new_files: Mapping[str, str], *,
                       version: int, replaces: int | None, notes: str = "", since: list[str] | None = None,
-                      workflows: Mapping[str, str] | None = None) -> dict[str, Any]:
+                      workflows: Mapping[str, str] | None = None,
+                      levels: Levels | None = None) -> dict[str, Any]:
     """The whole card: every row, whole. :func:`payload` makes the event from it, and :func:`card_text`
     the text. *replaces* is the live version, or None for the first publish."""
     first = replaces is None
-    groups = groups_of(old, new, old_files, new_files, first=first, workflows=workflows)
+    groups = groups_of(old, new, old_files, new_files, first=first, workflows=workflows, levels=levels)
     doc = new if isinstance(new, Mapping) else {}
     effect = ("This is the first version of the app." if first
               else f"This replaces version {replaces}.")
