@@ -40,6 +40,16 @@ def test_no_job_uses_the_self_hosted_label() -> None:
     assert not bad, f"`self-hosted` is banned (D201): {bad}"
 
 
+def test_no_job_uses_the_moving_ubuntu_label() -> None:
+    """`ubuntu-latest` moved to Ubuntu 26.04 with no commit (task 884).
+
+    A label that moves can break a release with no change on `main`. Name the
+    image, and change it in a pull request, so `pr-check` sees the change first.
+    """
+    bad = [f"{w}:{j}" for w, j, r in _jobs() if "ubuntu-latest" in r]
+    assert not bad, f"name the image, such as ubuntu-26.04 (task 884): {bad}"
+
+
 def test_a_box_job_has_the_switch_and_the_same_repo_check() -> None:
     box = [(w, j, r) for w, j, r in _jobs() if _BOX in r]
     assert box, "no job routes to the box: remove this fence or restore CIV-23"

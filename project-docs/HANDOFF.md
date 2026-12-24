@@ -1877,11 +1877,6 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** Metorite tasks #48 and #50 are not Done.
 - **Added:** 2026-10-27 · WS-64 session
 
-### H-428 · Pin the other CI jobs to ubuntu-24.04, and look at one flaky browser test · [AGENT]
-- **Metorite:** #884. The task holds the full entry (moved 2026-10-28, D118).
-- **Check:** `git grep -n "ubuntu-latest" origin/main -- .github/workflows` prints lines.
-- **Added:** 2026-10-27 · WS-64 session
-
 ### H-429 · Small gaps that wave 2 left · [AGENT]
 - **Metorite:** #885. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** `git grep -n "no-offset\|without an offset" origin/main -- apps/services/gateway/gateway/routes/projects/due.py` prints nothing.
