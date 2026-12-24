@@ -102,7 +102,7 @@ Three new tables. Each has FORCE ROW LEVEL SECURITY, on the pattern of migration
 | `sender_address` | `text` | The digits of the phone, when the source gives them. The member is found at read time and never stored |
 | `sender_id` | `text` | The id of the sender at the provider, such as a WhatsApp LID or a Slack user id. At most 255 characters. A LID is never a phone, so it never goes in `sender_address` |
 | `body` | `text NOT NULL`, default `''` | At most 65,536 characters |
-| `media_name` | `text` | The name only. This store keeps no file |
+| `media_name` | `text` | The name only. This table holds no bytes. `team_channel_files` holds the file (§7.15) |
 | `edited` | `boolean NOT NULL`, default false | |
 | `from_bot` | `boolean NOT NULL`, default false | For FO-74, later |
 | `reply_to_key` | `text` | For FO-74, later |
@@ -142,6 +142,8 @@ One message gives one row of each kind at most. The table holds no quote, no sen
 **`team_channels.insight_seq`** and **`team_channels.insight_tries`** (TC-5a): the `seq` up to which the job read the group, and the failed tries at the next batch. `store.py` writes both.
 
 **`team_channels.keep_days`**, a nullable `int`. NULL means "until I remove the group". A new row of this spec sets 365.
+
+**`team_channel_files`** (FILES-1a, §7.15), at most one row for each message: the file that a person shared, or the reason why there is none. §7.15 owns the rules.
 
 **The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers`, `add_readers`, `remove_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
 
@@ -398,6 +400,15 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-9c** | 3 | The Daily brief on the page, and Summarize with Mira (§7.13.3). **Built** | STANDARD, UI | TC-9b | 6322 |
 | **TC-9d** | 3 | The morning push of the groups: counts only (D-TCH-13, §7.13.5). **Built dark** | HIGH, migration | TC-9c | 6328 |
 | **Demo 4** | 3 | The owner asks "What happened in my groups today?" and gets each group that the owner reads, with a link to each point | | TC-9a to TC-9c | at rung 3 |
+
+| **FILES-1a** | 3 | The gateway half of a shared file: the table, the door, the store, and each remove (§7.15) | HIGH, migration | TC-8b | 6748 |
+| **FILES-1b** | 3 | The service half: fetch the file that the gateway asks for (§7.15) | HIGH | FILES-1a | 6748 |
+| **FILES-2** | 3 | A named reader opens a file, and finds it in Files and in search (§7.15) | HIGH | FILES-1a | 6748 |
+| **FILES-3** | 3 | Mira lists, opens, reads and saves the files of a group (§7.15) | HIGH | FILES-2 | 6748 |
+| **FILES-4** | 3 | The page shows the picture and the file, and a Files tab (§7.15) | STANDARD, UI, owner preview | FILES-2 | 6748 |
+| **FILES-6** | 3 | An export with media brings its files (§7.15) | HIGH | FILES-1a | 6748 |
+
+FILES-5 is the bot number. `whatsapp_assistant_channel.md` §5.4 and §5.7 own it.
 
 The tag and the answer in the group stay on CH-TEAM and FO-76 (rung 4). The confirm belongs to FO-43c-2.
 
@@ -961,6 +972,79 @@ Fences: `src/lib/sharedFile.test.ts`, `src/app/manifest.test.ts`, `src/proxy.tes
 ⚠️ **Known limits.** The app also shows in the share sheet of a member who is no admin, because the manifest is the same for everybody. Safari on iPhone has no share target, so an iPhone keeps the steps of today. No real phone tested this yet. A phone that has the app already shows it in the sheet only after Android reads the new manifest, which can take a day or more. A person who shares while signed out and never opens Team chats again leaves the file in the storage of the browser. WhatsApp can use another file type for "Include media", and then the app does not show for that choice.
 
 
+### 7.15 FILES: the photos and the files of a group (task 6748)
+
+**Why.** The owner, 2026-12-24: "I'm able to also read WhatsApp images, get files and folders, and everything that's shared in WhatsApp as artifacts as well, which I can use and think on top of." Until this section, Team chats kept the name of a file and no file.
+
+**Ends the rule "This store keeps no file".** That rule kept the first store small. A member asks "what does the photo say", and a name cannot answer that.
+
+**One flag.** `TEAM_CHATS_FILES_ORGS`, an org list, is empty by default. It also needs `team_chats_connect_allowed`. The flip is the owner's, and the group notice must say first that Metorite keeps the files of the group.
+
+#### 7.15.1 The bytes
+
+1. **One seam.** The bytes go to `acb_common.object_store` under the slug `team-chats`. The key is in the row of the file.
+2. **A box with no bucket.** Production has no files bucket yet (MT-1g-2, task 701). With `OBJECT_STORE_ENABLED` off, the bytes go to the column `content` of the row, as `studio_record_files` keeps a render. A CHECK holds that a stored row has exactly one home. A read asks the row where the bytes are, so an old row opens after the bucket comes. MT-1g moves the old rows.
+3. **The cap of an org.** With the bytes in Postgres, an org holds 500 MB of files at most. With the object store on, it holds 5 GB. Past the cap, the file gets the state `org_full` and no bytes.
+4. **Not in `artifacts`.** A row of `artifacts` has one owner, or it is open to the whole org (`can_read`). A file of a group has named readers, and that list changes. So a group file is no artifact until a reader saves it (FILES-3). The copy is then a file of that member, and `acb_memory.artifacts` registers it.
+
+#### 7.15.2 The table `team_channel_files`
+
+| Column | Rule |
+|---|---|
+| `id`, `organization_id` | As each table of §3, with FORCE ROW LEVEL SECURITY |
+| `channel_id`, `message_id` | `(organization_id, channel_id, message_id)` references `team_channel_messages`, `ON DELETE CASCADE`. One row for each message |
+| `state` | `stored`, `too_large`, `org_full` or `failed` |
+| `kind` | `image`, `video`, `audio` or `document`. The gateway reads it from the bytes, and the claim of the sender decides nothing |
+| `name`, `mime` | The name that the source gives, cleaned. The type comes from the bytes |
+| `size_bytes`, `sha256` | Of the stored bytes |
+| `object_key`, `content` | One of them for `stored`, none for each other state |
+| `created_at` | |
+
+`gateway/team_channels/files.py` is its one writer and its one reader.
+
+#### 7.15.3 How a file comes in (FILES-1a and FILES-1b)
+
+The path is the path of a voice note (§7.11), with these differences.
+
+1. **Who asks.** A signed ingest answer may hold `files`, the ids whose file the gateway wants. It asks for a message of the kind `media` with no row in `team_channel_files`, on the flag, below the cap of the day and below the cap of the org. The sender must be the sender of the stored message, as for a voice note. It asks with no payer, because nothing here costs a credit.
+2. **What the service fetches.** An image, a video, an audio file and a document of 16 MB at most each. The service counts the real bytes, needs the key and both hashes, and follows no redirect. It never fetches a view-once message, a disappearing message, a sticker or a message of a group with Advanced Chat Privacy. Each of those never leaves the process today (`messages.go`).
+3. **Why 16 MB.** The service has 512 MiB for the devices of all orgs. Two large notes of 16 MB took 430 MiB (`TestMeasureTwoNotes`), so one large file runs at a time. A file and a voice note share those places. FILES-1b measures one file of each kind before it sets the cap, and writes the numbers in the README.
+4. **The door.** `/internal/team-chats/file` takes the body `file.schema.json`: `device`, `group_id`, `id`, `name`, and either `data` in base64 or `too_large`. The limits are the ones of the voice path: 30 MiB, and two requests at one time over both paths. The answer is a signed 200 `{}`, also for a repeat.
+5. **The order of the gateway.** The flag, the device and the link. Then the message: of the kind `media`, not edited to nothing, not deleted, with no row. Then the cap of the day and of the org. Then the type of the bytes. Then the object, with no session open. Then a session asks the flag, the device, the link and the message again, and writes the row. When one of them changed, the gateway deletes the object and writes no row.
+6. **The type.** The gateway keeps a file of any type, and it runs none. A type that a browser can run (HTML, SVG, XML, a script) is stored as `application/octet-stream`, so it only downloads.
+7. **The cap of the day.** 300 files for each org, through `daily_cap.py`, before the bytes are stored.
+8. **No second try.** A lost file stays a label, as a lost note does. The page then says "File not brought in". A media row from before the flip has no key, so its file never comes.
+9. **No log line** holds a name of a file, a text, a person, a group or a key of an object.
+
+#### 7.15.4 How a file goes away
+
+The row goes in the same transaction as its cause, and no read finds the file after that.
+
+| Cause | How the row goes |
+|---|---|
+| The sender or a group admin deletes the message | `ingest.apply_change` deletes the row, because the message row stays as a mark |
+| `forget-sender` (§5.1) | The cascade of the message |
+| `keep_days` | The cascade of the message |
+| The group is removed | The cascade of the message |
+| An admin unlinks the group | `wa_link.unlink_group` deletes each row of the channel. The messages stay (§7.12.6). A link again brings no old file |
+| The admin removes the number (forget the device) | The same delete, for each group of that device |
+
+**The bytes.** A row with `content` takes its bytes with it. For an object, a sweep each hour lists the keys of the slug `team-chats` of each org, and deletes each key that no row names and that is more than one hour old. So the bytes of a deleted photo stay one to two hours at most. This sweep needs no 30-day wait of `files_sweep.py`, because a person asked for the delete. It keeps the brake: when no row of the org names any key and the org has more than 20 keys, it deletes nothing and writes one error line.
+
+#### 7.15.5 Done when
+
+1. FILES-1a, on a real database: a photo and a PDF come through the signed door and are stored, once with the object store on and once with it off. A second send of the same id changes nothing.
+2. A file for a group that is not linked, of another device, of an org off the flag, or with the id of a message of another person is not stored.
+3. Each cause of §7.15.4 removes the row. A delete that comes during the store leaves no row and no object.
+4. A file over the cap of its kind, of the day or of the org gets its state and no bytes.
+5. An org never reads the row of another org, as a role that RLS binds.
+6. The sweep deletes the object of a removed row, keeps each named object, keeps a young object, and stops at the brake.
+7. FILES-1b: `go test` of the service with a fake device. Each kind of item 2 is fetched after an ask, and nothing without one. View-once media is never asked for. The memory test holds under 512 MiB.
+
+Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_files.py` and `files_test.go`.
+
+FILES-2, FILES-3, FILES-4 and FILES-6 each get their "done when" here from their own audit, before their build.
+
 ## 8. The page and the Shell manifest (R9)
 
 Rung 1 holds the list, the messages and the dialog. Rung 2 adds "What happened" (TC-5b).
@@ -1007,6 +1091,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 - The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).
 - A lawyer reads the notice before a customer uses it.
 - The flip of `TEAM_CHATS_VOICE_ORGS` (TC-8b, §7.11). The flip asks one question. The group notice says only that Mira reads the group, and a voice note goes to a speech service. Must the notice say so, and must a group that is linked already post it again? The recommendation is yes to both.
+- The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first. The notice in the group must say that Metorite keeps the photos and the files.
 - The flip of `TEAM_CHATS_DAY_PUSH_ORGS` (TC-9d, §7.13.5), after the owner sees the push on a phone.
 - The build flag `NEXT_PUBLIC_TEAM_CHATS_SHARE` (TC-L7, §7.14), after one test on a real Android phone. The test is: "Export chat", "Without media", the app in the sheet, and the dialog with the file.
 
