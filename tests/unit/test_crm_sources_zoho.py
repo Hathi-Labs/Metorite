@@ -1214,6 +1214,8 @@ async def test_the_reads_of_the_normal_sync_send_no_approved_parameter() -> None
     # A row that nobody asked for says that Zoho did not apply ``ids``.
     (200, {"data": [{"id": "999"}]}),
     (304, {}),
+    # Task 6467: an answer that says it is cut.
+    (200, {"data": [], "info": {"more_records": True}}),
 ])
 async def test_a_read_in_any_state_never_takes_an_odd_answer_as_empty(
     status: int, body: dict[str, Any],
@@ -1222,6 +1224,12 @@ async def test_a_read_in_any_state_never_takes_an_odd_answer_as_empty(
     fake = Fake([ok(body, status=status)])
     with pytest.raises(SourceError):
         await fake.source().list_by_ids("module:Quotes", ["1"], any_state=True)
+
+
+async def test_a_whole_answer_in_any_state_passes_also_with_more_records() -> None:
+    fake = Fake([ok({"data": [{"id": "1"}], "info": {"more_records": True}})])
+    got = await fake.source().list_by_ids("module:Quotes", ["1"], any_state=True)
+    assert [r.ext_id for r in got] == ["1"]
 
 
 async def test_a_read_by_ids_refuses_more_than_the_cap_and_an_odd_id() -> None:
