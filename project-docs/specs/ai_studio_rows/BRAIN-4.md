@@ -74,7 +74,7 @@ An owner can name a member on an org or group install (`run_as`). A run of the a
 4. `draft_changed`, `revert_drops_live`, the 403 of the code right and the 404 of the flag change nothing. The answer carries the text of the server.
 5. Another member and another organization get the answer of an app that does not exist.
 6. The two revision routes are `COVERED` in `chat_parity.py`, and `DEBT_CEILING` of studio was 11 after act 1.
-7. The two run-as rows are `COVERED`, and `DEBT_CEILING` of studio is 9.
+7. The two run-as rows are `COVERED`, and `DEBT_CEILING` of studio is 10 after STU-ART-4 added one row.
 8. Only the named member changes the stamp and the audit row, after one card and a second read.
 
 ## Verify with
