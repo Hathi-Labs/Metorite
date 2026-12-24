@@ -21,10 +21,11 @@
  * `integrations:manage`. The gateway refuses each org route anyway.
  *
  * INT-UX (§3.10, task 4698): while the shell read says `integrations_catalog`,
- * the rail holds Browse (the home), Connected, Keys and AI agents
+ * the rail holds Browse (the home), Connected and AI agents
  * (`CATALOG_VIEWS`). An address with an ask or a provider return opens
  * Connected. INT-SHAPE (§3.12): how a tool connects is a filter of Browse, so
- * `?view=mcp` and `?view=apis` open Browse on that filter.
+ * `?view=mcp` and `?view=apis` open Browse on that filter. Rung 2: the key panel
+ * of a service (`?service=`) opens over Browse and over Connected.
  *
  * WS-STU I8a (Connect in place): `?add=mcp&name=<server>&return=<path>` opens the Add form with the
  * server name filled in, for a member who may add a server. After the add, the browser goes to the
@@ -58,11 +59,12 @@ import ConnectorDownloadButton from "./components/ConnectorDownloadButton";
 import ConnectorPairModal from "./components/ConnectorPairModal";
 import ConnectGuideModal from "./components/ConnectGuideModal";
 import AgentsView from "./components/AgentsView";
-import ApiKeysView from "./components/ApiKeysView";
+import ApiKeysView, { DiscoverModal } from "./components/ApiKeysView";
 import CatalogView from "./components/CatalogView";
 import * as api from "./lib/api";
 import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections, refreshConnectionsList } from "./components/ConnectionsView";
 import IntegrationsRail from "./components/IntegrationsRail";
+import KeyDrawer from "./components/KeyDrawer";
 import OnPremView from "./components/OnPremView";
 import AssistantView from "./components/AssistantView";
 import {
@@ -77,10 +79,10 @@ import {
 } from "./lib/connectGuide";
 import { downloadUrl, programName } from "./lib/connectorPairing";
 import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
-import { isReturnAddress, parseKind, parseView, viewEntry, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
+import { SERVICE_PARAM, isReturnAddress, kindHref, parseKind, parseView, serviceHref, viewEntry, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
-/** The views that both rails hold, so an address that names one needs no wait. */
-const NAMED_VIEWS: readonly string[] = ["connections", "keys", "agents", "skills", "onprem"];
+/** The views that both rails hold, so an address that names one needs no wait. Keys is in the old rail only. */
+const NAMED_VIEWS: readonly string[] = ["connections", "agents", "skills", "onprem"];
 
 function IntegrationsPageInner() {
   const router = useRouter();
@@ -200,6 +202,12 @@ function IntegrationsPageInner() {
   }, [askKey, pathname, router, searchParams]);
   const addRef = useRef<HTMLDivElement | null>(null);
 
+  // INT-SHAPE rung 2: the key panel is in the address, so Back closes it and a reload keeps it.
+  const service = catalog && hasFeature && (view === "browse" || view === "connections") ? searchParams.get(SERVICE_PARAM) : null;
+  const openService = (name: string) => router.push(serviceHref(searchParams, view, name), { scroll: false });
+  const closeService = () => router.replace(serviceHref(searchParams, view, null), { scroll: false });
+  const [addingApi, setAddingApi] = useState(false);
+
   function choose(next: ViewId): void {
     setCameBack(false);
     router.push(viewHref(next, {}, catalog), { scroll: false });
@@ -309,6 +317,8 @@ function IntegrationsPageInner() {
               canRead={canRead}
               canManage={canManage}
               onAddCustom={() => setAddingMcp(true)}
+              onAddApi={() => setAddingApi(true)}
+              onService={openService}
               guides={guides}
               guideReads={onpremReads ? "waiting" : onpremFailed ? "failed" : "done"}
               onGuide={(kind) => {
@@ -344,6 +354,8 @@ function IntegrationsPageInner() {
                   setGuideAgain(row.detail?.name ?? null);
                 }}
                 onAddOffice={linkOn ? setAnotherOf : undefined}
+                onOpenKey={catalog ? openService : undefined}
+                onAddApi={catalog ? () => setAddingApi(true) : undefined}
               />
             ) : (
               <EmptyState icon="Lock" message={READ_DENIED} />
@@ -387,11 +399,18 @@ function IntegrationsPageInner() {
             {
               kind: "item" as const,
               label: "API key",
-              onSelect: () => router.push(viewHref("keys", {}, catalog)),
+              onSelect: () => router.push(catalog ? kindHref("apis") : viewHref("keys")),
             },
           ]}
         />
       )}
+
+      {service ? (
+        <KeyDrawer key={service} service={service} canRead={canRead} canManage={canManage} onClose={closeService} />
+      ) : null}
+      {addingApi && canManage ? (
+        <DiscoverModal onClose={() => setAddingApi(false)} onSaved={invalidateConnections} />
+      ) : null}
 
       {mcpOpen && (
         <ShellJob
