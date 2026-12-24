@@ -68,7 +68,8 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
   const labels = isObject(raw.labels) ? raw.labels : {};
   const named = (table: string): string => text(labels[table]) ?? table;
   // A server line names a table or a field in backticks. The page shows its label.
-  const worded = (line: string): string => line.replace(/`([^`]+)`/g, (_, id: string) => `“${named(id)}”`);
+  // \x60 is a backtick. A bare one here hides the requests below from the scan of test_chat_parity.py.
+  const worded = (line: string): string => line.replace(/\x60([^\x60]+)\x60/g, (_, id: string) => `“${named(id)}”`);
   const names = flows.map((w) => text(w.name)).filter((n): n is string => n !== null);
   return {
     backupId, version, consentHash, filesSha: text(raw.files_sha256),
