@@ -18,7 +18,7 @@
 # passes Row Level Security and can read or delete every object in every
 # bucket of the project. So it lives in /etc/acb/backup-offbox.env (root:root,
 # 0600), and only acb-backup.service loads that file. /opt/acb/app/.env is the
-# env file of acb-gateway (User=acb) and of the WhatsApp bridge, and the
+# env file of acb-gateway (User=acb), and the
 # gateway's in-process Copilot CLI inherits that env (H-270). This script
 # refuses to run as any user but root, and refuses a key file that is not
 # root:root 0600. It reads the key file itself, and drops the same names from

@@ -765,7 +765,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - ⚠️ `signup.py` refuses a reserved label. `subdomain.ts` owns the set. Fence: `test_subdomain_host_vocabulary.py`.
    - Fences: `test_signin_resolve_route.py`, `test_signup_provision_route.py`, `test_seat_admin_proxy_route.py`, `test_invite_console_mirror.py`.
 18. routes/whatsapp_channel/ -- **Chat on WhatsApp, the assistant channel** (`whatsapp_assistant_channel.md`). `routes/whatsapp/` keeps the inbox app.
-   - 🔴 **The secret of the retired bridge fails closed** (task 4119). `routes/whatsapp/transport/bridge.bridge_refusal` is the one check of the six push routes under `/whatsapp/bridge/`. An unset `WHATSAPP_BRIDGE_SECRET` answers 503, and a wrong header answers 403. ⚠️ `call-event` is not in `PUBLIC_ROUTES`, so the app gate answers 401 to the bridge there first. The call audio token uses the same secret and has no fallback key. Do not add a second check. Fence: `test_whatsapp_bridge_door.py`.
+   - **FO-70d deleted the personal-number bridge and the WhatsApp calls** (task 6492, `front_office_apps.md` §2.7 TR9). Add no route under `/whatsapp/bridge` or `/whatsapp/calls`. An old `wa_accounts` row can still say `whatsmeow`. Call `factory.retired_reason` before you use its provider. Fence: `test_wa_retired_personal_number.py`.
    - `flags.py` is the ONE reader of the `WHATSAPP_ASSISTANT_*` settings. A dark channel answers 404 and opens no session.
    - `inbound.py` does nothing without `WHATSAPP_APP_SECRET`. Its two unbound reads go through SECURITY DEFINER functions. ⚠️ The failed-code limit lives in the process.
    - Only the insert that wrote the `whatsapp_bot_messages` row starts a run. That table holds no message text. A message gets at most one reply. The bot never touches a shared room.
@@ -1393,7 +1393,7 @@ from each inbound request (`deploy/hostinger/caddy/Caddyfile`). A change to
 those lines is an owner action, and `tests/unit/test_caddy_auth_gate.py` fences it.
 
 Every on-box caller reaches the gateway over loopback (`GATEWAY_BASE_URL`,
-`GATEWAY_URL`, `COPILOT_LLM_BASE_URL`, `WHATSAPP_BRIDGE_GATEWAY_URL`). That is
+`GATEWAY_URL`, `COPILOT_LLM_BASE_URL`). That is
 why the strip is safe. Do not point one of them at the public hostname.
 
 **The sandbox door (SBX-2, `agent_sandbox.md` §12.2).** Code in the sandbox

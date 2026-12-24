@@ -324,7 +324,6 @@ write by hand.
 | Meeting bot | its own container | Not wired. It imports no `acb_*` package and reads `MEETING_BOT_TOKEN` itself |
 | Mutation runner | the sandbox container | Not wired. It imports no `acb_*` package and keeps its own env allowlist |
 | Reconciler, ingestion scheduler, Zoho webhook `standalone` app | none | Not wired. No unit on the box runs them |
-| WhatsApp bridge | `acb-whatsapp-bridge` | Not wired. It is a Go binary with no `acb_*` package. It reads `/opt/acb/app/.env` and holds `WHATSAPP_BRIDGE_SECRET` |
 | Operator Console | `acb-operator-console` | Not wired. It is a Next.js app with no Python. It reads `workbench/operator_console/.env.local` |
 | Workbench | `acb-workbench` | Not wired. It is a Next.js app with no Python. It reads `workbench/control_plane/.env.local`, and that file holds a copy of `GATEWAY_INTERNAL_TOKEN` |
 | Pull, backup, health watchdog, chat smoke, `acb` | `acb-pull`, `acb-backup`, `acb-health-watchdog`, `acb-smoke-chat`, `acb` | Not wired. Each is a one-shot unit that runs a shell script or `docker compose` |
@@ -373,7 +372,7 @@ Each other secret-like setting of `Settings` is optional. `OPTIONAL` in
 These names are read with `os.getenv`, outside `Settings`, so the check does
 not see them. Nobody traced their defaults yet.
 
-- Gateway and the workers: `MEETING_BOT_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_BRIDGE_SECRET`, `AGENT_WEBHOOK_SECRET`, `GATEWAY_OPERATOR_TOKEN`, `GATEWAY_API_KEY`, `COPILOT_GITHUB_TOKEN`, `GITHUB_COPILOT_TOKEN`, `AUTH_MICROSOFT_ENTRA_ID_SECRET`, `ASSEMBLYAI_API_KEY`, `DEEPGRAM_API_KEY`, `RECALL_API_KEY`, `PIXELLAB_API_KEY`, `MEET_GOOGLE_PASSWORD`.
+- Gateway and the workers: `MEETING_BOT_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `AGENT_WEBHOOK_SECRET`, `GATEWAY_OPERATOR_TOKEN`, `GATEWAY_API_KEY`, `COPILOT_GITHUB_TOKEN`, `GITHUB_COPILOT_TOKEN`, `AUTH_MICROSOFT_ENTRA_ID_SECRET`, `ASSEMBLYAI_API_KEY`, `DEEPGRAM_API_KEY`, `RECALL_API_KEY`, `PIXELLAB_API_KEY`, `MEET_GOOGLE_PASSWORD`.
 - Customer Console: `CUSTOMER_CONSOLE_OPERATOR_TOKEN`, `CUSTOMER_CONSOLE_INTERNAL_TOKEN`, `CUSTOMER_CONSOLE_ENCRYPTION_KEY`.
 - The workbench (Next.js) reads its own, such as `AUTH_SECRET`.
 
