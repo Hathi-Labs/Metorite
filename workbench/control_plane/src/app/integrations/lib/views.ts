@@ -31,13 +31,12 @@ export const INTEGRATION_VIEWS: RailView[] = [
 
 /**
  * The rail of the catalog console (INT-UX, §3.10.1), while the gateway says
- * `integrations_catalog`. Browse is the home. Connections reads "Connected" and
- * API keys reads "Keys".
+ * `integrations_catalog`. Browse is the home, and Connections reads "Connected".
+ * Keys has no entry (rung 2): the key panel opens over Browse and Connected.
  */
 export const CATALOG_VIEWS: RailView[] = [
   { id: "browse", label: "Browse", icon: "Search", line: "Find a tool to connect", org: true },
   { id: "connections", label: "Connected", icon: "Plug", line: "Every tool your company has connected", org: true },
-  { id: "keys", label: "Keys", icon: "KeyRound", line: "Service keys for your company", org: true },
   { id: "agents", label: "AI agents", icon: "Bot", line: "Outside AI agents that act as you", org: false },
 ];
 
@@ -135,6 +134,8 @@ export const KIND_PARAM = "kind";
 export function parseKind(search: { get(name: string): string | null }): KindFilter {
   const view = search.get("view");
   if (view === "mcp" || view === "apis") return view;
+  // Keys was a view until rung 2. An address that names a service opens its panel over every tool.
+  if (view === "keys") return search.get(SERVICE_PARAM) ? "all" : "apis";
   return KINDS.find((k) => k === search.get(KIND_PARAM)) ?? "all";
 }
 
@@ -144,11 +145,21 @@ export function kindHref(kind: KindFilter): string {
 }
 
 /**
- * The query key of `?view=keys` that names one service tile. The view opens the
- * panel of that tile. The gateway sends it with the link of a WhatsApp number
+ * The query key that names one service. The key panel of that service opens
+ * over Browse or Connected (`KeyDrawer`). With the catalog off, `?view=keys`
+ * opens the panel of its tile. The gateway sends it with the link of a WhatsApp number
  * (`_SETUP_HREF` in `routes/integrations_connections.py`).
  */
 export const SERVICE_PARAM = "service";
+
+/** The same address with the key panel of `service` open, or closed for null. */
+export function serviceHref(search: { toString(): string }, view: ViewId, service: string | null): string {
+  const q = new URLSearchParams(search.toString());
+  q.set("view", view);
+  if (service === null) q.delete(SERVICE_PARAM);
+  else q.set(SERVICE_PARAM, service);
+  return `/integrations?${q.toString()}`;
+}
 
 /** With the catalog on, Connections is not the home, so its address names it. */
 export function viewHref(view: ViewId, extra: Record<string, string> = {}, catalog: boolean = false): string {

@@ -2507,6 +2507,21 @@ class FlagRegistry(BaseSettings):
     # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
     mail_health_orgs: str = ""
 
+    # `MAIL_SEARCH_BITS_ORGS` (task 6214) lists the organization ids whose
+    # vector read of a scope of more than 5,000 vectors computes the Hamming
+    # distance of each vector of the mailboxes, from `email_embedding_bits`,
+    # in place of the HNSW index of migration 733. `*` opens every org.
+    # Empty: off, the default, and the read sends the SQL of before. It
+    # changes only a read that `mail_search_vector_orgs` or
+    # `mail_sent_vector_orgs` turned on. The one reader is
+    # `gateway.routes.email.transport.search.bits_read_allowed`. A SIGHUP
+    # reload applies a change. 🔴 A flip on a box is gate `enforcement-flip`,
+    # and it needs `scripts/backfill_email_embedding_bits.py --count` at 0
+    # first: a vector with no row is a mail that the read cannot find. Fences:
+    # tests/unit/test_email_vector_bits_read.py and
+    # tests/unit/test_email_embedding_bits_r8.py.
+    mail_search_bits_orgs: str = ""
+
     # `MAIL_SEARCH_INDEX_ORGS` (FS-5b, task 5873, D264) lists the organization
     # ids whose keyword mail read (`GET /email/messages` with `query`, and the
     # text query of `GET /email/search`) takes its candidates from the GIN

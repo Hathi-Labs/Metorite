@@ -59,7 +59,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import acb_llm as decide_mod
 import acb_llm.context as llm_context
@@ -589,13 +589,6 @@ class FakeTenantRedis:
         return True
 
 
-def _brief_db() -> AsyncMock:
-    db = AsyncMock()
-    db.execute.return_value = MagicMock(
-        fetchone=MagicMock(return_value=SimpleNamespace(morning_brief_enabled=True)))
-    return db
-
-
 BACKLOG = [{"subject": "Quote for 200 brackets", "who": "Priya", "age_days": 2}]
 
 
@@ -616,15 +609,15 @@ def brief_env(monkeypatch):
 class TestTheBriefCache:
 
     async def test_a_second_load_reads_the_cache(self, brief_env, tenant) -> None:
-        first = await digest_mod._digest_brief(_brief_db(), ACC, BACKLOG, [])
-        second = await digest_mod._digest_brief(_brief_db(), ACC, BACKLOG, [])
+        first = await digest_mod._digest_brief(ACC, BACKLOG, [])
+        second = await digest_mod._digest_brief(ACC, BACKLOG, [])
         assert first == second == "Reply to Priya first (1)."
         assert len(brief_env.calls) == 1, "the second load asked the model again"
 
     async def test_new_mail_refreshes_the_brief(self, brief_env, tenant) -> None:
-        await digest_mod._digest_brief(_brief_db(), ACC, BACKLOG, [])
+        await digest_mod._digest_brief(ACC, BACKLOG, [])
         more = [*BACKLOG, {"subject": "Invoice 4471", "who": "Accounts", "age_days": 0}]
-        out = await digest_mod._digest_brief(_brief_db(), ACC, more, [])
+        out = await digest_mod._digest_brief(ACC, more, [])
         assert out == "Reply to Priya first (2)."
         assert len(brief_env.calls) == 2
 
@@ -633,13 +626,13 @@ class TestTheBriefCache:
     ) -> None:
         """Review round 1: a deploy that changes the prompt does not serve
         the brief of the old prompt."""
-        await digest_mod._digest_brief(_brief_db(), ACC, BACKLOG, [])
+        await digest_mod._digest_brief(ACC, BACKLOG, [])
         monkeypatch.setattr(digest_mod, "_BRIEF_SYSTEM", "Write one sentence.")
-        await digest_mod._digest_brief(_brief_db(), ACC, BACKLOG, [])
+        await digest_mod._digest_brief(ACC, BACKLOG, [])
         assert len(brief_env.calls) == 2
 
     async def test_the_key_is_the_tenant_mailbox_and_day(self, brief_env, tenant) -> None:
-        await digest_mod._digest_brief(_brief_db(), ACC, BACKLOG, [])
+        await digest_mod._digest_brief(ACC, BACKLOG, [])
         (stored,) = brief_env.redis.store
         day = datetime.now(UTC).strftime("%Y-%m-%d")
         assert stored.startswith(f"cc:{ORG}:{digest_mod.BRIEF_CACHE_NAMESPACE}:{ACC}:{day}:")
@@ -649,20 +642,21 @@ class TestTheBriefCache:
         for org in (ORG, OTHER_ORG):
             token = bind_tenant(org)
             try:
-                await digest_mod._digest_brief(_brief_db(), ACC, BACKLOG, [])
+                await digest_mod._digest_brief(ACC, BACKLOG, [])
             finally:
                 release_tenant(token)
         assert len(brief_env.calls) == 2
 
     async def test_with_no_tenant_the_brief_still_comes(self, brief_env) -> None:
-        out = await digest_mod._digest_brief(_brief_db(), ACC, BACKLOG, [])
+        out = await digest_mod._digest_brief(ACC, BACKLOG, [])
         assert out and brief_env.redis.store == {}
 
     async def test_a_brief_that_is_off_costs_no_call(self, brief_env, tenant) -> None:
-        db = AsyncMock()
-        db.execute.return_value = MagicMock(fetchone=MagicMock(
-            return_value=SimpleNamespace(morning_brief_enabled=False)))
-        assert await digest_mod._digest_brief(db, ACC, BACKLOG, []) == ""
+        facts = {"period_days": 1, "totals": {
+            "inbox": 0, "unread": 0, "attachments": 0, "needs_reply": 1},
+            "by_category": [], "top_senders": [], "awaiting": [],
+            "commitments": [], "backlog": BACKLOG, "brief_on": False}
+        assert (await digest_mod._finish_digest(ACC, facts))["brief"] == ""
         assert brief_env.calls == []
 
 

@@ -229,6 +229,7 @@ fi
 for i in $(seq 1 "$SHARDS"); do
   job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS" \
     --set LINK_R8_REDIS_URL=redis://127.0.0.1:6379/0 \
+    --set R8_REDIS_URL=redis://127.0.0.1:6379/1 \
     "--replace=-n 4 --dist loadfile=>-n 0"
 done
 job lint "" lint
