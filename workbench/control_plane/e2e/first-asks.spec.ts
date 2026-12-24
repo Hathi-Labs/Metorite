@@ -32,6 +32,8 @@ interface Options {
   layout?: Record<string, unknown>;
   card?: boolean;
   chats?: unknown[];
+  /** The layout read fails, so nobody knows whether the member answered. */
+  failLayout?: boolean;
 }
 
 async function setup(page: Page, opts: Options = {}) {
@@ -63,6 +65,7 @@ async function setup(page: Page, opts: Options = {}) {
       });
     }
     if (path === "/api/auth/me/shell") {
+      if (opts.failLayout) return json({ detail: "down" }, 500);
       if (req.method() !== "GET") layout = { ...layout, ...(req.postDataJSON() as object) };
       return json(layout);
     }
@@ -149,6 +152,26 @@ test.describe("the three first asks (OB-10)", () => {
     await setup(page, { layout: { preset: null, answered: "skipped", pins: null, known: null } });
     await page.goto("/");
     await expect(asks(page)).toHaveText(NEW_HIRE, { timeout: 60_000 });
+  });
+
+  test("a new member answers the question, and the asks of that answer show", async ({ page }) => {
+    await setup(page, { layout: { preset: null, answered: null, pins: null, known: null } });
+    await page.goto("/");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("first-asks")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Plan campaigns and content" }).click();
+    // One dialog (OB-4): the answer closes it, and My Day shows the asks.
+    await expect(dialog).toHaveCount(0);
+    await expect(asks(page)).toHaveText(["Plan a campaign with me", "Give me ten content ideas", "Draft a launch announcement"]);
+  });
+
+  test("a layout that does not load gives the fixed list, never the asks of a guess", async ({ page }) => {
+    await setup(page, { failLayout: true });
+    await page.goto("/");
+    await openPanel(page);
+    await expect(panelPills(page)).toHaveText(FIXED, { timeout: 30_000 });
+    await expect(page.getByTestId("first-asks")).toHaveCount(0);
   });
 
   test("a member with an older chat sees no asks on My Day", async ({ page }) => {

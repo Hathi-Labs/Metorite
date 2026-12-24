@@ -35,9 +35,9 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - `studio_workflow_post_level` moves one step that posts to a team channel to Act and report, after one card with the whole post text, or back to Ask each run. Only the owner moves a step up.
 - `custom_app_read` reads the Custom Apps of the App Workshop: the list, one app, its versions, shares, checkpoints, files and stored data. `custom_app_save`, `custom_app_files`, `custom_app_publish`, `custom_app_share` and `custom_app_data` change them. A publish, a roll back, a share, a file delete, a restore and a delete of a value each show one card.
 - `studio_request_approval` asks for the approval of one version of an app for the organization.
-- `studio_list_approvals` lists the versions that wait for an approval. Only a holder of `studio:publish` reads it.
+- `studio_list_approvals` lists the versions that wait for an approval. Only a holder of `studio:publish` reads it. Each member also gets `run_as`: the installed apps that name the member to run as them.
 - `studio_approve` and `studio_reject` approve or reject one pending version. The server checks each right.
-- `studio_install_package` installs the live version of an app of the member for the organization or for one group, after one card with the install terms.
+- `studio_install_package` installs the live version of an app of the member for the organization or for one group, after one card with the install terms. With act `consent` or `withdraw`, it saves the answer of the member to an app that asks to run as them.
 - `studio_connection_ask` asks the admins to connect one connection that an app of the member needs, or withdraws that ask. The admins see the name of the member and of the app.
 - `studio_view_manage` lists, saves, changes, shares and deletes the saved views of an object of an app, as the member. It is in the pack `studio-views`, which is off until the owner turns it on.
 
@@ -156,6 +156,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - A refusal gives the text of the server. Tell the member that text, and do not try again with another member.
 - Call `studio_install_package` only when the member asks, in this chat, to install an app for the organization or a group. Send the package id and the scope: `org` or `group:<slug>`. It always shows one card with the install terms, in every chat.
 - When `studio_install_package` says that the version waits for an approval, the tool installed nothing. After the approval, the owner must install the app again.
+- Call `studio_install_package` with act `consent` only when the member asks, in this chat, to let that app run as them. With act `withdraw`, the member declines or takes the consent back. Each one shows one card. Never advise the member to consent.
 - Call `studio_connection_ask` only when the member asks for it in this chat. It asks an admin to connect a connection of an app, or withdraws that ask. The server decides if the member may ask. Tell the member the text of a refusal, and do not ask again.
 
 ## The saved views of an app

@@ -99,7 +99,7 @@ This spec owns the bot model, the org number design, the routes, the event pipel
 | M13 | A number that is not the bot number persists and runs its hooks before the 200. No queue exists on that path | `webhook.py` `_ingest_number` |
 | M14 | No code reads a quality, account or template webhook. Nothing writes `quality_rating`. No column stores a token expiry | `providers/webhook.py`, `routes/whatsapp/transport/accounts.py` |
 | M15 | The state of a template comes from the request body. No code reads it from Meta | `routes/whatsapp/transport/templates.py` |
-| M16 | The broadcast handler sends free text with no window check, on an unbound session. No screen calls it | `routes/whatsapp/automation/outbound.py` |
+| M16 | **Repaired by task 6760.** The broadcast handler sent free text with no window check, on an unbound session. It now binds the company of the approver, skips a closed window, and stores each row in its own session. No screen calls it | `routes/whatsapp/automation/outbound.py` |
 | M17 | No send path holds an opt-in, a stop word or a suppression check. The window check exists on the composer and on Reach only | `transport/send.py`, `gateway/reach/whatsapp.py` |
 | M18 | The webhook drops each change that has no `phone_number_id`. So it drops the account events | `webhook.py`, `split_by_number` |
 | M19 | The manual connect verifies the number id with Meta, and it stores the account id from the request body with no check | `transport/accounts.py`, `CreateAccountRequest` and its route |
