@@ -34,6 +34,7 @@ from gateway.routes.projects.agent_review import close_review_bells_many, restor
 from gateway.routes.projects.authority import (
     ASSIGN_ADD_REFUSED,
     GRANT_IN_USE,
+    REMOVED_REFUSED,
     assert_admin_remains,
     assert_may_add_grant,
     assert_may_archive_project,
@@ -1637,8 +1638,10 @@ async def create_node_in(
     name = values["name"]
     parent_id = values.get("parent_project_id")
     parent_row = None
-    # PJM-7: the account of the lead comes before the project, as in a removal.
-    gone = await removed_among(db, user.organization_id, [values.get("lead")])
+    # PJM-7: the accounts of the lead and of the creator, who both get a role,
+    # come before the project, as in a removal.
+    gone = await removed_among(db, user.organization_id, [
+        values.get("lead"), actor(user) if members_on(user) else None])
     if parent_id:
         # Creating INSIDE a project requires seeing it — otherwise a caller
         # could graft a subtree onto another department by guessing an id,
@@ -2582,6 +2585,11 @@ async def read_project_audience(
             answer["may_add"] = scope.may_add
             # The chat quotes the reason, and it never writes its own.
             answer["refused"] = "" if scope.may_add else ASSIGN_ADD_REFUSED
+            if scope.may_add and (gone := await removed_among(
+                    db, user.organization_id, answer["joins"], hold=False)):
+                # PJM-7: a Confirm could only fail.
+                answer["may_add"] = False
+                answer["refused"] = REMOVED_REFUSED.format(who=", ".join(gone))
         return answer
 
 

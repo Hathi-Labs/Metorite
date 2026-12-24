@@ -17,6 +17,11 @@ real door.
   ``test_only_the_account_of_this_organization_counts``.
 * R8. ``assignees.py``: no line for the removed people.
   ``test_the_picker_leaves_a_removed_person_out``.
+* R9. ``candidates.py``: no removed people in ``exclude``, or R10. ``T``
+  ``read_project_audience``: no read of the removed people.
+  ``test_suggested_and_the_chat_card_know_a_removed_person``.
+* R11. ``T`` ``create_node_in``: no lock on the creator.
+  ``test_a_create_waits_for_the_removal_of_its_creator``.
 """
 
 from __future__ import annotations
@@ -163,3 +168,50 @@ async def test_the_picker_leaves_a_removed_person_out(on, clean, removed) -> Non
     assert not await listed()
     _status(on, "active")
     assert await listed()
+
+
+async def test_suggested_and_the_chat_card_know_a_removed_person(on, clean, removed) -> None:
+    from gateway.routes.projects import candidates as c_mod
+
+    t = a._closed(on)
+    task = m._task(on, t, t.sub)
+    seen: list[set[str]] = []
+
+    async def spy(*_a, exclude, **_k):
+        seen.append(set(exclude))
+        return {"hr_visible": True, "candidates": []}
+    real, c_mod.candidates_body = c_mod.candidates_body, spy
+    try:
+        assert (await m._as(on, m.PADMIN, "GET", f"/tasks/{task}/candidates")).status_code == 200
+        _status(on, "active")
+        assert (await m._as(on, m.PADMIN, "GET", f"/tasks/{task}/candidates")).status_code == 200
+    finally:
+        c_mod.candidates_body = real
+    assert GONE in seen[0] and GONE not in seen[1]
+
+    card = f"/nodes/{t.sub}/audience?people={GONE}"
+    ok = (await m._as(on, m.PADMIN, "GET", card)).json()
+    assert ok["joins"] == [GONE] and ok["may_add"] is True and ok["refused"] == ""
+    _status(on, "removed")
+    no = (await m._as(on, m.PADMIN, "GET", card)).json()
+    assert no["may_add"] is False and "Removed from the organization" in no["refused"]
+
+
+async def test_a_create_waits_for_the_removal_of_its_creator(on) -> None:
+    t = a._closed(on)
+    name = f"n {uuid.uuid4().hex[:6]}"
+    with on.admin.connect() as held:
+        held.execute(text("UPDATE app_user SET status = 'removed' WHERE lower(email) = :e"),
+                     {"e": m.PADMIN.lower()})
+        act = asyncio.create_task(m._as(on, m.PADMIN, "POST", "/nodes", {
+            "name": name, "parent_project_id": t.sub}))
+        await asyncio.sleep(1.5)
+        assert not act.done(), "the create did not wait"
+        held.commit()
+        r = await asyncio.wait_for(act, 20)
+    with on.admin.begin() as c:
+        c.execute(text("UPDATE app_user SET status = 'active' WHERE lower(email) = :e"),
+                  {"e": m.PADMIN.lower()})
+        assert not c.execute(text("SELECT 1 FROM pm_projects WHERE name = :n"),
+                             {"n": name}).fetchall()
+    assert r.status_code in (401, 403, 422), r.text

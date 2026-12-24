@@ -46,7 +46,12 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from fastapi import HTTPException
-from gateway.routes.projects.authority import grant_creator
+from gateway.routes.projects.authority import (
+    REMOVED_REFUSED,
+    grant_creator,
+    project_members_allowed,
+    removed_among,
+)
 from gateway.routes.projects.core import (
     ACTOR_VIA,
     _log,
@@ -529,6 +534,10 @@ async def _write_nodes(
                     },
                 )
                 # PJM-5 (D-OP-18 rule 11). The person who imports runs the space.
+                # PJM-7: not when an admin removed them since the start.
+                if project_members_allowed(str(organization_id)) and (
+                        gone := await removed_among(db, organization_id, [admin])):
+                    raise ImportRefused(REMOVED_REFUSED.format(who=", ".join(gone)))
                 await grant_creator(db, organization_id, node_id, admin)
                 await record_activity(
                     db,

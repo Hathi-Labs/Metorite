@@ -564,6 +564,16 @@ async def removed_among(
     return sorted(str(r.email) for r in rows if r.status == "removed")
 
 
+async def removed_people(db: Any, organization_id: Any) -> list[str]:
+    """Each address that an admin removed, for a list that leaves them out."""
+    rows = (await db.execute(
+        text("SELECT lower(email) AS email FROM app_user"
+             " WHERE organization_id = CAST(:org AS uuid) AND status = 'removed'"),
+        {"org": str(organization_id)},
+    )).fetchall()
+    return [str(r.email) for r in rows]
+
+
 def refuse_removed(gone: list[str]) -> None:
     if gone:
         raise HTTPException(
@@ -603,10 +613,11 @@ async def admit_assignees(
     from gateway.routes.projects.core import record_activity, validate_grant_subject
 
     subjects = [validate_grant_subject(who) for who in joiners]
-    # The create and the move hold the project already. It is no deadlock: a
-    # removal locks only the projects where the person has a role, and a joiner
-    # has none here.
-    refuse_removed(await removed_among(db, user.organization_id, subjects, hold=write))
+    # The create and the move hold the project already. A removal locks only the
+    # projects where the person has a role, and a joiner has none here. So two
+    # acts cannot deadlock. A chain of three can, and Postgres then stops one.
+    # The first check of the bulk door holds too, so the second cannot fail.
+    refuse_removed(await removed_among(db, user.organization_id, subjects))
     if not write:
         return []
     # No `lock_grants` here. The insert only adds a `member`, so it can never
