@@ -199,6 +199,50 @@ def test_two_sign_ins_race_for_the_last_pro_seat(make_org):
     assert org.grid()["pro"]["oversubscribed"] is False
 
 
+def test_a_sign_in_waits_for_the_seat_that_another_one_takes(make_org, eng):
+    """The race with a fixed order, so a missing lock always turns this red."""
+    from customer_console import store
+
+    org = make_org(pro=1)
+    first, second = org.invite("pro"), org.invite("pro")
+    codes: list[int] = []
+    with eng.connect() as conn:
+        trans = conn.begin()
+        store.lock_seat_capacity(conn, org_id=org.id, plan_slug="pro")
+        who = store.ensure_identity(conn, email=first)
+        assert store.try_assign_seat(conn, org_id=org.id, plan_slug="pro", identity_id=who)
+        t = threading.Thread(
+            target=lambda: codes.append(org.sign_in(second).status_code), daemon=True)
+        t.start()
+        t.join(timeout=1.5)
+        waited = t.is_alive()
+        trans.commit()
+    t.join(timeout=30)
+    assert waited, "the sign-in did not wait for the lock of its tier"
+    assert codes == [409]
+
+
+def test_each_seat_door_names_the_full_tier(client, make_org, eng):
+    from customer_console.auth import SEAT_ADMIN_CAPABILITY
+
+    org = make_org(pro=1)
+    org.sign_in(org.invite("pro"))
+    late = org.invite()
+    owner = f"owner@{org.slug}.example"
+    with eng.begin() as conn:
+        dep = conn.execute(text("SELECT id FROM deployment WHERE label = :l"),
+                           {"l": DEFAULT_DEPLOYMENT_LABEL}).scalar_one()
+        key = mint_deployment_key(
+            conn, deployment_id=str(dep), capabilities=[SEAT_ADMIN_CAPABILITY])
+    operator = client.post("/billing/seats", headers=_OP, json={
+        "org_slug": org.slug, "email": late, "plan_slug": "pro"})
+    admin = client.post("/registry/seats", headers={"Authorization": f"Bearer {key}"}, json={
+        "member_email": late, "plan_slug": "pro", "actor_email": owner})
+    for r in (operator, admin):
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["buy_more"]["plan_name"] == "Pro"
+
+
 def test_a_member_of_two_orgs_reads_a_pro_seat_as_held(make_org):
     """Two orgs allocate nothing. The answer still says which seat is held."""
     one, two = make_org(pro=1), make_org()
@@ -236,7 +280,41 @@ def test_a_second_invite_does_not_change_the_tier_of_a_member(make_org):
     email = org.invite("pro")
     org.sign_in(email)
     org.invite("max", email=email)
-    assert org.membership(email) == ("active", "pro")
+    # The first sign-in spent the named tier, and an invite of a member writes none.
+    assert org.membership(email) == ("active", None)
+    assert org.seats(email) == [("pro", "plan")]
+
+
+def test_a_released_seat_does_not_come_back_at_the_next_sign_in(make_org, eng):
+    """The admin takes the Pro seat away, and another person takes it. The first
+    person must still get in, on Standard."""
+    from customer_console import store
+
+    org = make_org(pro=1)
+    email = org.invite("pro")
+    org.sign_in(email)
+    with eng.begin() as conn:
+        who = store.ensure_identity(conn, email=email)
+        assert store.release_seat(conn, org_id=org.id, plan_slug="pro", identity_id=who)
+    assert org.sign_in(org.invite("pro")).status_code == 200
+    r = org.sign_in(email)
+    assert r.status_code == 200, r.text
+    assert org.seats(email) == [("core", "core")]
+
+
+def test_a_refused_sign_in_keeps_the_named_tier(make_org, eng):
+    """The person tries again when a Pro seat is free, and gets that one."""
+    from customer_console import store
+
+    org = make_org(pro=1)
+    org.sign_in(org.invite("pro"))
+    late = org.invite("pro")
+    assert org.sign_in(late).status_code == 409
+    assert org.membership(late) == ("invited", "pro")
+    with eng.begin() as conn:
+        store.grant_seats(conn, org_id=org.id, plan_slug="pro", quantity=1, reason="test")
+    assert org.sign_in(late).status_code == 200
+    assert org.seats(late) == [("pro", "plan")]
 
 
 def test_only_a_seat_tier_can_be_named(make_org):

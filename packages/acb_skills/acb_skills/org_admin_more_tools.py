@@ -1275,6 +1275,9 @@ _NOT_SEAT_ADMIN = ("The Customer Console does not know you as an active owner or
                    "manages the seats.")
 _TWO_ORGS = ("Your address is a member of more than one organization here, and the Customer "
              "Console does not guess which one, so {what}.")
+_OTHER_TIER = ("{email} already holds a seat of another tier, and one person holds one tier. "
+               "The chat cannot move a person to another tier yet. Ask Metorite support to "
+               "do it. Nothing changed.")
 _BAD_ACTION = ("action is assign (give the member a seat) or release (free the seat). "
                "Nothing changed.")
 _BAD_PLAN = ("plan_slug is the short name of a plan, as read_seats shows it. Send none when "
@@ -1551,6 +1554,9 @@ def _seat_sent(sent: oa._Reply, decision: str, target: str, act: str,
             status=409, buy_on_page=True, decision=decision)
     if sent.status == 404:
         return oa._refusal(_SEAT_GONE.format(email=target), status=404, decision=decision)
+    detail = sent.data.get("detail") if isinstance(sent.data, dict) else None
+    if isinstance(detail, dict) and detail.get("reason") == "holds_another_tier":
+        return oa._refusal(_OTHER_TIER.format(email=target), status=409, decision=decision)
     return (_seat_words(sent, what, decision=decision)
             or _console_said(sent, decision=decision))
 

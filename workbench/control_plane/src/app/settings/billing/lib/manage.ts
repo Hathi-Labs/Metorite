@@ -144,6 +144,11 @@ function isBuyMore(v: unknown): v is BuyMore {
   );
 }
 
+/** The Console's 409 `holds_another_tier`: one person holds one seat tier. */
+export const HOLDS_ANOTHER_TIER =
+  "This person already holds a seat of another tier, and one person holds one tier. " +
+  "Nothing changed. Ask Metorite support to move them.";
+
 /**
  * Interpret an assign/release response.
  *
@@ -167,6 +172,10 @@ export function interpretSeatAction(status: number, body: unknown): SeatActionRe
     isBuyMore((detail as { buy_more?: unknown }).buy_more)
   ) {
     return { kind: "cap", buyMore: (detail as { buy_more: BuyMore }).buy_more };
+  }
+
+  if (status === 409 && (detail as { reason?: unknown } | null)?.reason === "holds_another_tier") {
+    return { kind: "error", message: HOLDS_ANOTHER_TIER };
   }
 
   const message =

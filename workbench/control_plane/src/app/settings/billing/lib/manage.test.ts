@@ -38,6 +38,7 @@ import {
   type Member,
   type MembersPayload,
   ASSIGN_SOURCE,
+  HOLDS_ANOTHER_TIER,
   assignBody,
   buyMoreMessage,
   canAssign,
@@ -235,6 +236,15 @@ describe("done-when — the cap 409 relays buy_more verbatim, no client arithmet
     expect(buyMoreMessage(buyMore({ plan_slug: "core", plan_name: undefined }))).toMatch(
       /^core is at capacity/,
     );
+  });
+
+  it("says why a second tier is refused, and what to do next", () => {
+    const body = { detail: { reason: "holds_another_tier", buy_more: null } };
+    expect(interpretSeatAction(409, body)).toEqual({
+      kind: "error",
+      message: HOLDS_ANOTHER_TIER,
+    });
+    expect(HOLDS_ANOTHER_TIER).toContain("Metorite support");
   });
 
   it("omits the price cleanly when the server sends none", () => {

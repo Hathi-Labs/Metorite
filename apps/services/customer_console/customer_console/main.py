@@ -6556,7 +6556,7 @@ def resolve(
     caller: ResolveCaller,
     request: Request,
 ) -> dict[str, Any]:
-    """Resolve a person against the registry at sign-in, consuming a Core seat.
+    """Resolve a person against the registry at sign-in, consuming a seat of their tier.
 
     **This is what makes the seat cap real.** A person cannot become a user of
     an organization without the Customer Console allocating them a seat, because
@@ -6612,7 +6612,7 @@ def _resolve_for_operator(
         identity_id = store.ensure_identity(conn, email=req.email, display_name=req.display_name)
 
         # The SAME allocation path the deployment arm takes — one
-        # implementation of "may this person have a Core seat", so the two
+        # implementation of "may this person have a seat", so the two
         # schemes cannot drift on the answer that costs money. It also carries
         # the advisory lock that makes the cap hold under concurrency.
         #
@@ -7012,14 +7012,19 @@ def _holds_another_tier() -> HTTPException:
     )
 
 
-def _member_seat_tier(conn, *, org_id: str, identity_id: str) -> str:
+def _member_seat_tier(conn, *, org_id: str, identity_id: str, for_update: bool = False) -> str:
     """The one tier that this person's sign-in may take (PLN-2).
 
     The tier that the invite named, else ``core``, the lowest one. This is the
     one place that turns "no tier named" into a default, so PLN-4 adds the
     default of a role or a group here.
     """
-    return store.named_seat_tier(conn, org_id=org_id, identity_id=identity_id) or CORE_PLAN_SLUG
+    return (
+        store.named_seat_tier(
+            conn, org_id=org_id, identity_id=identity_id, for_update=for_update
+        )
+        or CORE_PLAN_SLUG
+    )
 
 
 def _holds_seat_tier(conn, *, org_id: str, identity_id: str) -> bool:
@@ -7071,15 +7076,15 @@ def _allocate_member_seat(conn, *, org_id: str, identity_id: str, seats_locked: 
         held = _holds_seat_tier(conn, org_id=org_id, identity_id=identity_id)
         return _SEAT_ALREADY_HELD if held else _SEAT_NOT_ALLOCATED
 
-    tier = _member_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+    tier = _member_seat_tier(conn, org_id=org_id, identity_id=identity_id, for_update=True)
 
     # BEFORE the count, not between the count and the insert — see the
     # function's own note in `store.lock_seat_capacity`. Everything from here
     # to the INSERT is one serialised critical section per (org, plan).
     #
-    # One tier lock per transaction, and the invite promotion locks the
-    # membership row first. PLN-3 locks two tiers: it must take the membership
-    # row first and then the tiers by rising rank.
+    # One tier lock per transaction, and the membership row comes first. PLN-3
+    # locks two tiers: it must take the membership row first and then the tiers
+    # by rising rank.
     store.lock_seat_capacity(conn, org_id=org_id, plan_slug=tier)
 
     held = _holds_seat_tier(conn, org_id=org_id, identity_id=identity_id)
@@ -7098,6 +7103,9 @@ def _allocate_member_seat(conn, *, org_id: str, identity_id: str, seats_locked: 
             detail={"reason": decision.reason, "buy_more": decision.buy_more},
         )
 
+    # A refusal above keeps the named tier, so the person can try again. From here
+    # the person holds a seat, and the name of the invite is spent.
+    store.spend_named_seat_tier(conn, org_id=org_id, identity_id=identity_id)
     if held:
         return _SEAT_ALREADY_HELD
     took = store.try_assign_seat(

@@ -124,6 +124,7 @@ __all__ = [
     "set_deployment_app",
     "set_order_status",
     "set_provider_order_id",
+    "spend_named_seat_tier",
     "try_assign_seat",
     "upsert_org_app",
     "usage_billed",
@@ -340,19 +341,43 @@ def holds_another_tier(conn: Connection, *, org_id: str, plan_slug: str, identit
     )
 
 
-def named_seat_tier(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
+def named_seat_tier(
+    conn: Connection, *, org_id: str, identity_id: str, for_update: bool = False
+) -> str | None:
     """The seat tier that the invite named (043), or None when nobody named one.
 
     It fetches and decides nothing. ``main._member_seat_tier`` picks the default.
-    A person with no membership row reads None too.
+    A person with no membership row reads None too, and so does a person who
+    already spent the tier (:func:`spend_named_seat_tier`).
+
+    ``for_update`` locks the row of a person with a named tier. The sign-in sends
+    it, so it always locks the membership before the tier.
     """
     return conn.execute(
         text(
             "SELECT seat_tier FROM org_membership "
-            "WHERE organization_id = :org AND user_identity_id = :i"
+            "WHERE organization_id = :org AND user_identity_id = :i "
+            "AND seat_tier IS NOT NULL" + (" FOR UPDATE" if for_update else "")
         ),
         {"org": org_id, "i": identity_id},
     ).scalar_one_or_none()
+
+
+def spend_named_seat_tier(conn: Connection, *, org_id: str, identity_id: str) -> None:
+    """Clear the named tier, because the person holds a seat now.
+
+    The name of an invite counts for ONE seat. If it stayed, a released Pro seat
+    would come back at the next sign-in, and a full Pro pool would refuse a member
+    whom the admin had moved off Pro. From here the seat row says the tier.
+    """
+    conn.execute(
+        text(
+            "UPDATE org_membership SET seat_tier = NULL "
+            "WHERE organization_id = :org AND user_identity_id = :i "
+            "AND seat_tier IS NOT NULL"
+        ),
+        {"org": org_id, "i": identity_id},
+    )
 
 
 def seat_label(conn: Connection, *, plan_slug: str) -> str | None:
@@ -3202,7 +3227,7 @@ def add_invited_member(
     second grant vocabulary root ``CLAUDE.md`` §5 forbids by name — as well as
     letting a customer admin create registry admins through an invite.
 
-    **``seat_tier``** (PLN-2) is the tier that the first sign-in takes. None
+    **``seat_tier``** (PLN-2) is the tier that the first sign-in takes, once. None
     means that nobody named one. A reinstatement writes it again, so an old
     invite to a higher tier never comes back. No HTTP door sends it yet: PLN-4
     adds that field, with a gate on who may name a paid seat.
@@ -3553,7 +3578,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
 
     **Bounded queries, never N+1.** Four statements regardless of how many
     organizations exist: the org/subscription/balance join, the effective seat
-    grants, the live assignment counts, and the active catalog. A per-org loop
+    grants, the live assignment counts, and the plans of a seat grid. A per-org loop
     that called :func:`billing_summary`'s helpers would issue O(orgs * plans)
     round trips on a staff surface that lists every customer.
 
