@@ -3419,6 +3419,45 @@ class TestAnotherMailOnTheRow:
         assert row.insights_at is not None and row.tries == 0
         assert (await self._run(w)).read == 0
 
+    async def test_an_id_in_other_letters_is_another_mail(self, w, monkeypatch):
+        """Upper and lower case make two ids, for the sync and for the job."""
+        async with _as_app(w.p, w.org):
+            await self._sync(w, self._parsed(self._OLD, "<a1b2@acme.test>"))
+        w.swap = self._parsed(self._NEW, "<A1B2@acme.test>")
+        self._hook(w, monkeypatch, email_core, "_llm_json")
+        assert (await self._run(w)).facts == 0
+        row = self._mail_row(w)
+        assert w.swap is None and row.mid == "<A1B2@acme.test>"
+        assert (row.insights_at, row.tries, _facts(w.a, w.box.aid)) == (None, 0, [])
+        assert (await self._run(w)).facts == 1
+        assert [f["ref"] for f in _facts(w.a, w.box.aid)] == ["INV-2"]
+
+    async def test_each_empty_mail_of_a_batch_has_its_own_mark(self, w, monkeypatch):
+        """Three empty mails in one batch. The row of one gets another mail
+        during the read, so the other two are read and that one waits."""
+        from dataclasses import replace
+
+        async with _as_app(w.p, w.org):
+            for uid in ("1", "2", "3"):
+                await self._sync(w, replace(
+                    self._parsed("<p> </p>", f"<m{uid}@acme.test>", html=True),
+                    provider_message_id=uid))
+        w.swap = replace(self._parsed(self._NEW, "<new@acme.test>"), provider_message_id="2")
+        self._hook(w, monkeypatch, job, "_words_of")
+        stats = await self._run(w)
+        assert (stats.read, dict(stats.skipped)) == (3, {"empty": 3})
+
+        def _marked() -> dict[str, bool]:
+            with w.a.connect() as c:
+                return {r.uid: r.read for r in c.execute(text(
+                    "SELECT provider_message_id AS uid, insights_at IS NOT NULL AS read "
+                    "FROM email_messages WHERE account_id = CAST(:a AS uuid)"),
+                    {"a": w.box.aid})}
+        assert _marked() == {"1": True, "2": False, "3": True}
+        stats = await self._run(w)
+        assert (stats.read, stats.facts) == (1, 1)
+        assert _marked() == {"1": True, "2": True, "3": True}
+
     async def test_the_old_mail_comes_back_during_the_call(self, w, monkeypatch):
         """The row goes to another mail and back. The mail keeps its facts, and
         its files, which have new rows, come as late files."""
