@@ -3955,9 +3955,25 @@ async def package_lifetime(
 # ── The audience of an app (WS-STU SHARE-3a-1) ─────────────────────────────
 
 
+BAD_PERSON_CURSOR = ("after is the next_after value of the page before. Send it as it is, or "
+                     "leave it out for the first page.")
+
+
+def _person_cursor(raw: str | None) -> str | None:
+    """The ``after`` cursor of the audience: the id of a member, or None."""
+    if raw is None:
+        return None
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        raise _unprocessable(BAD_PERSON_CURSOR, [
+            {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+
+
 @router.get("/packages/{package_id}/audience")
 async def package_audience(
     package_id: str,
+    after: str | None = None,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Who can use a package of the caller (``ai_studio_rows/SHARE-3a-1.md``).
@@ -3966,9 +3982,13 @@ async def package_audience(
     answer holds the names and the addresses of people, so an agent, a
     dispatched run and a sandbox get the 404 of an app that does not exist.
     So do a viewer, an admin who does not own the app, and another org. The
-    handler takes no body and no query (R5). ``store.read_audience`` reads one
-    snapshot, and ``audience.audience_out`` gives the words. It is a read, so it
-    writes no audit row and no log line."""
+    handler takes no body. ``store.read_audience`` reads one snapshot, and
+    ``audience.audience_out`` gives the words. It is a read, so it writes no
+    audit row and no log line.
+
+    ``after`` is the ``next_after`` of the page before: the ``user_id`` of a
+    person, and never an address, because a server logs the query. An ``after``
+    that is no id, or that names no member of the org, is 422."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -3977,7 +3997,12 @@ async def package_audience(
         raise _not_found()
     pid = _package_id(package_id)
     async with _tenant_session() as db:
-        rows = await host_store.read_audience(db, app_id=pid, owner=user.email or "")
+        try:
+            rows = await host_store.read_audience(
+                db, app_id=pid, owner=user.email or "", after=_person_cursor(after))
+        except host_store.AudienceCursorUnknown:
+            raise _unprocessable(BAD_PERSON_CURSOR, [
+                {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
     if rows is None:
         raise _not_found()
     return {"package_id": pid, **audience.audience_out(rows, user.email or "")}

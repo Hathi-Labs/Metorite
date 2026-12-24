@@ -1108,15 +1108,21 @@ class AudienceInstall:
 @dataclass(frozen=True)
 class AudiencePerson:
     """One person that one private install reaches: its holder (``shared``
-    False), or a grantee of ``sharing.SHARE_ROW``. ``teams`` holds the ids of
-    the live group installs of the app that reach the person. A person whose
-    status is ``removed`` never comes back."""
+    False), or a grantee of ``sharing.SHARE_ROW``. A holder who is not the
+    owner has a repair pin, which nobody shared. A person whose status is
+    ``removed`` never comes back.
+
+    ``teams`` holds the ids of the live group installs that reach the person.
+    ⚠️ For a person with ``on_page`` False it holds one of them only. That is
+    enough for the KIND of the install that wins, and not for its version."""
 
     install_id: str
+    user_id: str
     email: str
     name: str | None
     status: str
     shared: bool
+    on_page: bool = False
     teams: tuple[str, ...] = ()
 
 
@@ -1130,17 +1136,33 @@ class AudienceRows:
     people: tuple[AudiencePerson, ...] = ()
 
 
+class AudienceCursorUnknown(ValueError):
+    """The ``after`` of :func:`read_audience` names no member of the bound org."""
+
+
+#: The most people of one page of the audience.
+AUDIENCE_PAGE = 50
+
+
 def _group_members_sql() -> str:
     """Each ACTIVE member of each group of the bound org, as ``subject`` and
-    ``email``. It is ``core._MY_GROUPS_SQL`` with the address in the answer and
-    not in the filter, so the store keeps no copy of its rule. One set-based
-    read, because the query for each person of a big org is quadratic."""
+    ``user_id``. It is ``core._MY_GROUPS_SQL`` with the member in the answer
+    and not in the filter, so the store keeps no copy of its rule."""
     one, subject = "lower(au.email) = :email AND ", "AS subject"
     if _MY_GROUPS_SQL.count(one) != 1 or _MY_GROUPS_SQL.count(subject) != 1:
         raise RuntimeError("routes/projects/core._MY_GROUPS_SQL changed shape. It must hold "
                            f"{one!r} and {subject!r} once.")
-    body = _MY_GROUPS_SQL.replace(one, "").replace(subject, f"{subject}, lower(au.email) AS email")
+    body = _MY_GROUPS_SQL.replace(one, "").replace(subject, f"{subject}, au.id AS user_id")
     return f"{body.strip()} AND g.organization_id = {_BOUND_ORG}"
+
+
+#: The plan of :func:`_audience_sql`, for this transaction only. A new org has
+#: no table statistics. The planner then guesses one member for each team, and
+#: it scans each membership of the org again for each team. One hash pass has
+#: the same cost with and without statistics. JIT off, because the compile
+#: takes longer than the read. ``crm/funnel.py`` uses the same two settings.
+_AUDIENCE_PLAN_SQL = (
+    "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)")
 
 
 def _groups_of_org_sql() -> str:
@@ -1157,12 +1179,20 @@ def _groups_of_org_sql() -> str:
 def _audience_sql() -> str:
     """The ONE statement of :func:`read_audience`.
 
-    It gives four sorts of rows, by ``part``: the ``app``, each ``install``,
-    each ``person`` of a private install, and for each ``member`` of a team
-    the ids of the live team installs. One snapshot holds them, so a publish
-    or a promotion between two reads never mixes. Each table names the bound
-    org beside RLS. The members are rows and not a join, because the planner
-    guesses one row for a CTE and then compares each person with each member.
+    It gives five sorts of rows, by ``part``: the ``app``, each ``install``,
+    each ``reach`` (one private install and one address), each ``person`` of
+    such an address, and for each ``member`` of a team the live team installs.
+    One snapshot holds them, so a publish or a promotion between two reads
+    never mixes. Each table names the bound org beside RLS.
+
+    ⚠️ The parts are rows and not joins, and ``(x IN (SELECT ..)) IS TRUE``
+    keeps each test a hash. Row security takes the index on ``lower(email)``
+    away, and the planner guesses one row for a CTE. So a join compares each
+    person with each member of the org. Only the people of the page get each
+    team. The others get one team, so 100 teams make no long answer.
+    A lookup for each person took 87 s for 5,000 people in 100 teams with no
+    table statistics, so the members are one set.
+
     With no ``app`` row, no other part runs. The function is lazy, because
     ``resolve`` imports this module."""
     from gateway.package_host.resolve import INSTALL_LIVE_FROM_SQL
@@ -1172,62 +1202,96 @@ def _audience_sql() -> str:
             " AND package_install.state <> 'archived'")
     private = f"{mine} AND package_install.scope_kind = 'private'"
     owned = "EXISTS (SELECT 1 FROM app)"
+    cursor = ("(SELECT lower(c.email) FROM app_user AS c"
+              f" WHERE c.organization_id = {_BOUND_ORG} AND c.id = CAST(:after AS uuid))")
     return (
         "WITH app AS (SELECT a.live_version, a.paused_at IS NOT NULL AS paused FROM apps AS a"
         f" WHERE a.organization_id = {_BOUND_ORG} AND a.id = CAST(:app AS uuid)"
         " AND a.owner_email = :owner AND a.format = 'manifest' AND a.status <> 'archived'),"
-        " inst AS (SELECT package_install.id, package_install.scope_kind,"
+        " inst AS MATERIALIZED (SELECT CAST(row_number() OVER () AS integer) AS n,"
+        " package_install.id, package_install.scope_kind,"
         " package_install.scope_subject, package_install.version, package_install.state,"
         " package_install.ends_at, package_install.created_at,"
         " package_install.ends_at IS NOT NULL AND package_install.ends_at <= now() AS ended,"
         f" package_install.id IN (SELECT package_install.id{INSTALL_LIVE_FROM_SQL}"
         " AND package_install.app_id = CAST(:app AS uuid)) AS live"
         f" FROM package_install WHERE {mine}),"
-        " reached AS (SELECT package_install.id AS install_id,"
+        " reached AS MATERIALIZED (SELECT package_install.id AS install_id,"
         " package_install.scope_subject AS email, false AS shared"
         f" FROM package_install WHERE {private}"
         " UNION SELECT package_install.id, lower(g.subject), true"
         f" FROM package_install JOIN app_grants AS g ON g.organization_id = {_BOUND_ORG}"
-        f" AND {SHARE_ROW} WHERE {private})"
+        f" AND {SHARE_ROW} WHERE {private}),"
+        " person AS MATERIALIZED (SELECT u.id, lower(u.email) AS email, u.display_name, u.status,"
+        " (lower(u.email) IN (SELECT r.email FROM reached AS r WHERE r.shared)) IS TRUE AS shared"
+        f" FROM app_user AS u WHERE u.organization_id = {_BOUND_ORG}"
+        " AND u.status <> 'removed'"
+        " AND (lower(u.email) IN (SELECT r.email FROM reached AS r)) IS TRUE),"
+        " page AS MATERIALIZED (SELECT p.id FROM person AS p WHERE p.shared"
+        " AND p.status = 'active' AND p.email <> :owner"
+        f" AND p.email COLLATE \"C\" > COALESCE({cursor}, '')"
+        " ORDER BY p.email COLLATE \"C\" LIMIT :page)"
         # The columns: part, id, kind, subject, version, state, ends_at,
-        # created_at, ended, live, name, email, status, flag, teams.
+        # created_at, ended, live, name, email, flag, n, teams.
         " SELECT 'app' AS part, NULL AS id, NULL AS kind, NULL AS subject,"
         " app.live_version AS version, NULL AS state, CAST(NULL AS timestamptz) AS ends_at,"
         " CAST(NULL AS timestamptz) AS created_at, CAST(NULL AS boolean) AS ended,"
-        " CAST(NULL AS boolean) AS live, NULL AS name, NULL AS email, NULL AS status,"
-        " app.paused AS flag, CAST(NULL AS text[]) AS teams FROM app"
+        f" CAST(NULL AS boolean) AS live, NULL AS name, {cursor} AS email,"
+        " app.paused AS flag, CAST(NULL AS integer) AS n, CAST(NULL AS integer[]) AS teams"
+        " FROM app"
         " UNION ALL SELECT 'install', CAST(inst.id AS text), inst.scope_kind,"
         " inst.scope_subject, inst.version, inst.state, inst.ends_at, inst.created_at,"
-        " inst.ended, inst.live, team.display_name, NULL, NULL, NULL, NULL"
+        " inst.ended, inst.live, team.display_name, NULL, NULL, inst.n, NULL"
         f" FROM inst LEFT JOIN ({_groups_of_org_sql()}) AS team"
         " ON 'group:' || lower(team.slug) = inst.scope_subject"
         f" WHERE {owned}"
-        " UNION ALL SELECT 'person', CAST(reached.install_id AS text), NULL, NULL, NULL, NULL,"
-        " NULL, NULL, NULL, NULL, u.display_name, reached.email, u.status, reached.shared, NULL"
-        f" FROM reached JOIN app_user AS u ON u.organization_id = {_BOUND_ORG}"
-        f" AND lower(u.email) = reached.email AND u.status <> 'removed' WHERE {owned}"
-        " UNION ALL SELECT 'member', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,"
-        " NULL, gm.email, NULL, NULL, array_agg(CAST(inst.id AS text))"
-        f" FROM inst JOIN ({_group_members_sql()}) AS gm ON gm.subject = inst.scope_subject"
-        f" WHERE inst.live AND inst.scope_kind = 'group' AND {owned} GROUP BY gm.email"
+        " UNION ALL SELECT 'reach', CAST(reached.install_id AS text), NULL, NULL, NULL, NULL,"
+        " NULL, NULL, NULL, NULL, NULL, reached.email, reached.shared, NULL, NULL"
+        f" FROM reached WHERE {owned}"
+        " UNION ALL SELECT 'person', CAST(person.id AS text), NULL, NULL, NULL, person.status,"
+        " NULL, NULL, NULL, NULL, person.display_name, person.email,"
+        " (person.id IN (SELECT page.id FROM page)) IS TRUE, NULL, NULL"
+        f" FROM person WHERE {owned}"
+        " UNION ALL SELECT 'member', CAST(gm.user_id AS text), NULL, NULL, NULL, NULL, NULL,"
+        " NULL, NULL, NULL, NULL, NULL, NULL, min(inst.n), array_agg(inst.n)"
+        " FILTER (WHERE (gm.user_id IN (SELECT page.id FROM page)) IS TRUE)"
+        f" FROM inst JOIN ({_group_members_sql()}) AS gm"
+        " ON lower(gm.subject) = inst.scope_subject"
+        " WHERE inst.live AND inst.scope_kind = 'group'"
+        " AND (gm.user_id IN (SELECT person.id FROM person)) IS TRUE"
+        f" AND {owned} GROUP BY gm.user_id"
     )
 
 
-async def read_audience(db: Any, *, app_id: str, owner: str) -> AudienceRows | None:
+async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None = None
+                        ) -> AudienceRows | None:
     """Who the installs of *app_id* reach, for its owner (WS-STU SHARE-3a-1).
 
     *db* is a session that the caller opened with ``tenant_session(org)``, and
     *owner* is the session member, never request input. None when *owner* owns
     no such app in the bound org, so the route answers 404. A plain read in
     ONE statement: no lock and no write. ``package_host/audience.py`` turns the
-    rows into the answer and the words."""
+    rows into the answer and the words. The first statement sets the plan, for
+    the transaction of *db*, and it reads no row.
+
+    *after* is the ``user_id`` of the last person of the page before, as a
+    UUID. A page holds :data:`AUDIENCE_PAGE` people by address. The person may
+    have lost the share since, but an id with no member in the bound org raises
+    :class:`AudienceCursorUnknown`."""
     app = _app_id(app_id)
+    await db.execute(text(_AUDIENCE_PLAN_SQL))
     rows = (await db.execute(text(_audience_sql()), {
-        "app": app, "owner": (owner or "").strip().lower()})).all()
+        "app": app, "owner": (owner or "").strip().lower(), "after": after,
+        "page": AUDIENCE_PAGE})).all()
     mine = next((r for r in rows if r.part == "app"), None)
     if mine is None:
         return None
-    teams = {str(r.email): tuple(str(t) for t in r.teams) for r in rows if r.part == "member"}
+    if after is not None and mine.email is None:
+        raise AudienceCursorUnknown(after)
+    by_n = {r.n: str(r.id) for r in rows if r.part == "install"}
+    teams = {str(r.id): tuple(by_n[n] for n in (r.teams or [r.n]))
+             for r in rows if r.part == "member"}
+    members = {str(r.email): r for r in rows if r.part == "person"}
     return AudienceRows(
         live_version=None if mine.version is None else int(mine.version),
         paused=bool(mine.flag),
@@ -1238,9 +1302,11 @@ async def read_audience(db: Any, *, app_id: str, owner: str) -> AudienceRows | N
             team=None if r.name is None else str(r.name))
             for r in rows if r.part == "install"),
         people=tuple(AudiencePerson(
-            install_id=str(r.id), email=str(r.email), name=None if r.name is None else str(r.name),
-            status=str(r.status), shared=bool(r.flag), teams=teams.get(str(r.email), ()))
-            for r in rows if r.part == "person"))
+            install_id=str(r.id), user_id=str(who.id), email=str(who.email),
+            name=None if who.name is None else str(who.name), status=str(who.state),
+            shared=bool(r.flag), on_page=bool(who.flag), teams=teams.get(str(who.id), ()))
+            for r in rows if r.part == "reach"
+            and (who := members.get(str(r.email))) is not None))
 
 
 async def install_at_scope(

@@ -8,7 +8,8 @@ and ``package_host/audience.py``. The hermetic twin is
 The real handlers run on a phase-4 promoted scratch database, as the
 non-privileged app role, so FORCE RLS binds each statement. Org A has Owen,
 who owns the app, Adam (an admin), Ana (mixed case), Ben, Cat, Sue and Rob.
-Ben is in the team Sales. Org B has Zed, and a team of the same slug.
+Ben is in the team Sales. Gus is a guest
+with no AI Studio, and Deb has a deny on it. Org B has Zed, and a team of the same slug.
 
 Run (a PRIVATE ladder database, one R8 suite at a time)::
 
@@ -53,16 +54,18 @@ from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_auth import UserContext, UserRole, build_access
+from acb_auth import UserContext, UserRole, build_access, get_current_user
+from acb_auth.access import resolve_access_in_org
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from gateway.package_host import audience, promotion, resolve, store
-from gateway.routes.studio import packages
+from gateway.routes.studio import actions, packages
 from gateway.studio import packages_store
 from sqlalchemy import text
 
@@ -84,11 +87,18 @@ _NAMES = {
     "cat": "Cat Moss",
     "sue": "Sue Spender",
     "rob": "Rob Gone",
+    "gus": "Gus Guest",
+    "deb": "Deb Denied",
     "zed": "Zed Other",
 }
 MAIL = {k.lower(): f"{k}.{TAG}@s3a1.test" for k in _NAMES}
 OWEN, ADAM, ANA, BEN = MAIL["owen"], MAIL["adam"], MAIL["ana"], MAIL["ben"]
 CAT, SUE, ROB, ZED = MAIL["cat"], MAIL["sue"], MAIL["rob"], MAIL["zed"]
+GUS, DEB = MAIL["gus"], MAIL["deb"]
+ROLE = f"s3a1{TAG}"
+STUDIO_WORDS = (
+    "People without AI Studio cannot open this app, and this list does not check who has it."
+)
 SALES = f"group:sales{TAG}"
 NOT_FOUND = (404, "Not found")
 STUDIO = ("feature:studio",)
@@ -121,6 +131,7 @@ async def _call(
     pid: str | None = None,
     payload: Any = None,
     grants: tuple[str, ...] = STUDIO,
+    **query: Any,
 ) -> tuple[int, Any]:
     kwargs: dict[str, Any] = {
         "user": UserContext(
@@ -134,6 +145,7 @@ async def _call(
         kwargs["package_id"] = pid
     if payload is not None:
         kwargs["request"] = _Request(payload)
+    kwargs.update(query)
     token = bind_tenant(org)
     try:
         return 200, await getattr(packages, route)(**kwargs)
@@ -224,6 +236,39 @@ def world(promoted, monkeypatch) -> Iterator[Any]:  # noqa: F811
                 {"o": org, "s": f"sales{TAG}", "e": member},
             )
 
+        # Each member of org A but Gus holds a role with AI Studio. Deb also has a deny.
+        role = c.execute(
+            text(
+                "INSERT INTO org_role (organization_id, slug, display_name, is_system, rank) "
+                "VALUES (CAST(:o AS uuid), :s, 'Studio', false, 50) RETURNING id"
+            ),
+            {"o": w.a, "s": ROLE},
+        ).scalar_one()
+        c.execute(
+            text(
+                "INSERT INTO org_role_permission (role_id, permission, organization_id) "
+                "VALUES (:r, 'feature:studio', CAST(:o AS uuid))"
+            ),
+            {"r": role, "o": w.a},
+        )
+        c.execute(
+            text(
+                "INSERT INTO user_role (user_id, role_id, organization_id) "
+                "SELECT id, :r, organization_id FROM app_user "
+                "WHERE organization_id = CAST(:o AS uuid) AND email LIKE :e AND email <> :g"
+            ),
+            {"r": role, "o": w.a, "e": f"%.{TAG}@s3a1.test", "g": GUS},
+        )
+        c.execute(
+            text(
+                "INSERT INTO user_permission_override "
+                "(user_id, permission, effect, organization_id) "
+                "SELECT id, 'feature:studio', 'deny', organization_id FROM app_user "
+                "WHERE email = :e"
+            ),
+            {"e": DEB},
+        )
+
     async def setup() -> None:
         status, got = await _call("create_package", w.a, OWEN, payload=_manifest())
         assert status == 200, got
@@ -251,12 +296,33 @@ def world(promoted, monkeypatch) -> Iterator[Any]:  # noqa: F811
                 text(f"DELETE FROM {table} WHERE {col} = ANY(CAST(:ids AS uuid[]))"), {"ids": ids}
             )
         c.execute(text("DELETE FROM org_group WHERE slug LIKE :s"), {"s": f"%{TAG}"})
+        c.execute(text("DELETE FROM org_role WHERE slug = :s"), {"s": ROLE})
         c.execute(text("DELETE FROM app_user WHERE email LIKE :e"), {"e": f"%.{TAG}@s3a1.test"})
 
 
+async def _open(w: Any, email: str) -> tuple[int, int | None]:
+    """The status and the version of the real ``GET /studio/packages/{id}``,
+    with the gate of the router, for a member with the access of the rows."""
+    access = await resolve_access_in_org(email, w.a)
+    app = FastAPI()
+    app.include_router(actions.router)
+    app.dependency_overrides[get_current_user] = lambda: UserContext(
+        email=email, role=UserRole.EMPLOYEE, access=access, organization_id=w.a
+    )
+    token = bind_tenant(w.a)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            got = await client.get(f"/studio/packages/{w.pid}")
+    finally:
+        release_tenant(token)
+    return got.status_code, got.json()["package"].get("version") if got.is_success else None
+
+
 def _agrees(w: Any, got: dict[str, Any]) -> None:
-    """Each person of the answer sees what ``resolve.visible_installs`` shows,
-    and a member who sees the app is in the answer, by name, team or org."""
+    """The answer against what each member of org A really gets: the sidebar
+    (``resolve.visible_installs``) and the open route."""
 
     async def seen(email: str) -> Any:
         async with tenant_session(w.a) as db:
@@ -266,27 +332,37 @@ def _agrees(w: Any, got: dict[str, Any]) -> None:
         return found[0] if found else None
 
     async def go() -> dict[str, Any]:
-        return {e.lower(): await seen(e) for e in (OWEN, ADAM, ANA, BEN, CAT, SUE, ROB)}
+        everybody = (ADAM, ANA, BEN, CAT, SUE, ROB, GUS, DEB)
+        return {e.lower(): (await seen(e), await _open(w, e)) for e in everybody}
 
-    shown = _run(w, go)
     named = {p["email"]: p for p in got["people"]}
-    for email, person in named.items():
-        real = shown[email]
-        assert person["can_use"] is (real is not None), person
-        assert person["version"] == (None if real is None else real.version), person
-        assert (person["through"] is None) is (real is None or real.scope_kind == "private")
     kinds = {i["scope_kind"] for i in got["installs"] if i["shows_now"]}
-    for email, real in shown.items():
-        if real is not None and email not in named and email != OWEN and email not in w.hidden:
-            assert real.scope_kind in kinds - {"private"}, (email, real)
+    copies = 0
+    for email, (real, (status, version)) in _run(w, go).items():
+        # The one thing that the answer does not read, and says so.
+        studio = email not in (GUS, DEB)
+        assert got["not_checked"] == ["ai_studio"]
+        assert status == (403 if not studio else 404 if real is None else 200), email
+        if status == 200:
+            assert version == real.version, email
+        person = named.get(email)
+        if person is not None:
+            assert person["can_use"] is (real is not None), person
+            assert person["version"] == (None if real is None else real.version), person
+            assert person["through"] == (
+                None if real is None or real.scope_kind == "private" else real.scope_kind
+            )
+        elif real is not None and real.scope_kind == "private":
+            copies += 1
+        elif real is not None:
+            assert real.scope_kind in kinds, (email, real)
+    assert got["private_copies"] == copies
 
 
 # ── 1. The installs and the people of org A only ───────────────────────────
 
 
 def test_r8_the_read_names_the_teams_and_the_people_of_org_a(world) -> None:
-    world.hidden = set()
-
     async def go() -> None:
         await _install(world, SALES)
         await _share(world, ANA, BEN)
@@ -305,10 +381,11 @@ def test_r8_the_read_names_the_teams_and_the_people_of_org_a(world) -> None:
         )
     got = _read(world)
     assert got["words"] == [
-        "The team Sales can use this app.",
+        "Members of the team Sales who have AI Studio can use this app.",
         "The team Sales stays on version 1. The newest version is 2.",
         "Ana Diaz can use this app.",
         "Ben Ito gets this app through a team, at the version of that team.",
+        STUDIO_WORDS,
     ]
     assert [
         (i["scope"], i["name"], i["version"], i["older_version"], i["state"], i["shows_now"])
@@ -317,7 +394,7 @@ def test_r8_the_read_names_the_teams_and_the_people_of_org_a(world) -> None:
     assert [
         (p["email"], p["name"], p["version"], p["through"], p["shared_by_you"])
         for p in got["people"]
-    ] == [(ANA.lower(), "Ana Diaz", 2, None, True), (BEN, "Ben Ito", 1, "Sales", True)]
+    ] == [(ANA.lower(), "Ana Diaz", 2, None, True), (BEN, "Ben Ito", 1, "group", True)]
     for other in ("zed", "Other company", CAT, "helper"):
         assert other not in json.dumps(got)
     _agrees(world, got)
@@ -343,7 +420,10 @@ def test_r8_the_statement_holds_one_org_with_no_rls(world) -> None:
     with world.p.admin_engine.begin() as c:
         for org, want in ((world.a, {"Sales"}), (world.b, None)):
             c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
-            rows = c.execute(text(store._audience_sql()), {"app": world.pid, "owner": OWEN}).all()
+            rows = c.execute(
+                text(store._audience_sql()),
+                {"app": world.pid, "owner": OWEN, "after": None, "page": 50},
+            ).all()
             if want is None:
                 assert rows == []
             else:
@@ -390,6 +470,7 @@ def test_r8_a_removed_person_never_shows_and_a_suspended_one_is_a_count(world) -
     assert got["people_without_access"] == 1
     assert got["words"] == [
         "Ana Diaz can use this app.",
+        STUDIO_WORDS,
         "1 person has a share but no access, because the account is not active.",
     ]
     for gone in (SUE, ROB, "Sue Spender", "Rob Gone"):
@@ -401,8 +482,6 @@ def test_r8_a_removed_person_never_shows_and_a_suspended_one_is_a_count(world) -
 
 
 def test_r8_the_org_install_is_in_front_and_an_ended_one_is_not(world) -> None:
-    world.hidden = set()
-
     async def go() -> None:
         await _share(world, ANA)
         await _install(world, SALES)
@@ -412,7 +491,7 @@ def test_r8_the_org_install_is_in_front_and_an_ended_one_is_not(world) -> None:
     _run(world, go)
     got = _read(world)
     assert got["words"][:3] == [
-        "Everyone in the company can use this app.",
+        "Everyone in the company who has AI Studio can use this app.",
         "Everyone stays on version 1. The newest version is 2.",
         "The team Sales has its own install, but it is hidden, because everyone in the company "
         "has the app.",
@@ -437,7 +516,7 @@ def test_r8_the_org_install_is_in_front_and_an_ended_one_is_not(world) -> None:
         ("Sales", None),
     ]
     assert got["installs"][0]["ends_at"] is not None
-    assert "The team Sales can use this app." in got["words"]
+    assert "Members of the team Sales who have AI Studio can use this app." in got["words"]
     assert (
         "The install for everyone in the company does not show now, because its end date passed."
     ) in got["words"]
@@ -445,8 +524,6 @@ def test_r8_the_org_install_is_in_front_and_an_ended_one_is_not(world) -> None:
 
 
 def test_r8_a_paused_an_ended_and_an_archived_install(world) -> None:
-    world.hidden = set()
-
     async def go() -> None:
         await _share(world, ANA)
         world.sales = await _install(world, SALES)
@@ -493,8 +570,6 @@ def test_r8_a_paused_an_ended_and_an_archived_install(world) -> None:
 
 
 def test_r8_a_paused_app_shows_to_nobody(world) -> None:
-    world.hidden = set()
-
     async def go() -> None:
         await _share(world, ANA)
         await _install(world, "org")
@@ -514,7 +589,6 @@ def test_r8_a_paused_app_shows_to_nobody(world) -> None:
 
 
 def test_r8_a_team_that_is_gone_is_never_a_live_team(world) -> None:
-    world.hidden = set()
     _run(world, lambda: _install(world, SALES))
     # The team of org B keeps the slug, and it never lends its name.
     _admin(
@@ -533,6 +607,90 @@ def test_r8_a_team_that_is_gone_is_never_a_live_team(world) -> None:
         audience.TEAM_GONE,
     )
     _agrees(world, got)
+
+
+def test_r8_a_guest_and_a_denied_member_are_named_with_the_limit(world) -> None:
+    """The answer does not read the right to AI Studio. It must say so, and the
+    open route refuses both of them."""
+    _run(world, lambda: _share(world, ANA, GUS, DEB))
+    got = _read(world)
+    assert [p["name"] for p in got["people"]] == ["Ana Diaz", "Deb Denied", "Gus Guest"]
+    assert got["words"][-1] == STUDIO_WORDS
+    _agrees(world, got)
+
+
+def test_r8_a_repair_pin_is_no_share_and_decides_the_version(world) -> None:
+    """Cat holds a pin that Owen never shared. Ana holds a pin and a share."""
+
+    async def go() -> None:
+        await _install(world, CAT)
+        await _install(world, ANA.lower())
+        await _share(world, ANA)
+        await _publish(world)
+
+    _run(world, go)
+    # The pin of Ana is older than the install of Owen, so it is in front.
+    _admin(
+        world,
+        "UPDATE package_install SET created_at = created_at - interval '1 day' "
+        "WHERE scope_subject = :e AND app_id = CAST(:p AS uuid)",
+        e=ANA.lower(),
+    )
+    got = _read(world)
+    copy = "1 person keeps a private copy of this app, which you did not share."
+    assert got["words"] == ["Ana Diaz can use this app.", STUDIO_WORDS, copy]
+    assert [(p["name"], p["version"]) for p in got["people"]] == [("Ana Diaz", 1)]
+    _agrees(world, got)
+    for sql in (
+        "UPDATE app_user SET status = 'suspended' WHERE email = :e",
+        "UPDATE package_install SET ends_at = now() - interval '1 minute' "
+        "WHERE scope_subject = :e AND app_id = CAST(:p AS uuid)",
+    ):
+        _admin(world, sql, e=CAT)
+        got = _read(world)
+        assert got["words"] == ["Ana Diaz can use this app.", STUDIO_WORDS]
+        assert (got["people_without_access"], got["private_copies"]) == (0, 0)
+        assert CAT not in json.dumps(got) and "Cat Moss" not in json.dumps(got)
+        _admin(world, "UPDATE app_user SET status = 'active' WHERE email = :e", e=CAT)
+    _run(world, lambda: _install(world, "org"))
+    assert "Cat" not in json.dumps(_read(world))
+
+
+def test_r8_a_person_and_a_team_with_no_name(world) -> None:
+    async def go() -> None:
+        await _share(world, ANA)
+        await _install(world, SALES)
+
+    _run(world, go)
+    _admin(world, "UPDATE org_group SET display_name = '  ' WHERE slug LIKE :s", s=f"%{TAG}")
+    for name in (None, "   ", ANA):
+        _admin(world, "UPDATE app_user SET display_name = :n WHERE email = :e", n=name, e=ANA)
+        got = _read(world)
+        assert got["words"] == [
+            "Members of a team with no name who have AI Studio can use this app.",
+            "A person with no name can use this app.",
+            STUDIO_WORDS,
+        ]
+        assert (got["people"][0]["name"], got["people"][0]["email"]) == (None, ANA.lower())
+
+
+def test_r8_the_slug_of_a_team_folds_as_in_the_sidebar(world) -> None:
+    async def go() -> None:
+        await _share(world, BEN)
+        await _install(world, SALES)
+        await _publish(world)
+
+    _run(world, go)
+    _admin(
+        world,
+        "UPDATE org_group SET slug = upper(slug) WHERE organization_id = :o AND slug LIKE :s",
+        o=world.a,
+        s=f"%{TAG}",
+    )
+    got = _read(world)
+    assert (got["people"][0]["version"], got["people"][0]["through"]) == (1, "group")
+    _agrees(world, got)
+    _admin(world, "UPDATE org_group SET slug = lower(slug) WHERE slug ILIKE :s", s=f"%{TAG}")
 
 
 # ── 5. One snapshot, and a big org ─────────────────────────────────────────
@@ -557,7 +715,7 @@ def test_r8_a_publish_during_the_read_never_mixes_the_versions(world) -> None:
 
     rows = _run(world, go)
     [own] = rows.installs
-    assert published and rows.live_version == own.version == 1
+    assert rows.live_version == own.version == len(published) == 2
     assert _read(world)["live_version"] == 1 + len(published)
 
 
@@ -589,15 +747,112 @@ def test_r8_an_org_with_5000_people_gives_a_small_answer(world) -> None:
             ),
             {"o": world.a, "s": f"sales{TAG}"},
         )
-        # As autovacuum does, so the plan is the plan of a real org.
-        c.execute(text("ANALYZE app_user, app_grants, org_group_member"))
     _run(world, lambda: _install(world, SALES))
     got = _read(world)
     assert "Person 2501, Person 2502" in " ".join(got["words"])
-    assert (len(got["people"]), got["people_more"]) == (audience.MAX_PEOPLE_SHOWN, 4950)
-    assert got["people"][0]["name"] == "Person 0001"
+    assert (len(got["people"]), got["people_more"]) == (store.AUDIENCE_PAGE, 4950)
+    assert got["people"][0]["email"].startswith("p1.")
     assert len(json.dumps(got)) < 20_000
     assert _read(world) == got
+
+
+def _many(world: Any, people: int, teams: int) -> None:
+    """*people* shared members of org A, each in each of *teams* teams that hold
+    the app."""
+    tail = {"tail": f".{TAG}@s3a1.test", "o": world.a, "p": world.pid, "n": people, "t": teams}
+    with world.p.admin_engine.begin() as c:
+        for sql in (
+            "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+            "SELECT 'p' || n || :tail, 'Person ' || n, 'employee', 'active', CAST(:o AS uuid) "
+            "FROM generate_series(1, :n) n",
+            "INSERT INTO app_grants (organization_id, app_id, subject, role, granted_by) "
+            f"SELECT CAST(:o AS uuid), CAST(:p AS uuid), 'p' || n || :tail, 'use', '{OWEN}' "
+            "FROM generate_series(1, :n) n",
+            "INSERT INTO org_group (organization_id, slug, display_name) "
+            f"SELECT CAST(:o AS uuid), 't' || n || '{TAG}', 'Team ' || n "
+            "FROM generate_series(1, :t) n",
+            "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+            "SELECT g.id, u.id, g.organization_id FROM org_group g, app_user u "
+            "WHERE g.organization_id = CAST(:o AS uuid) AND g.display_name LIKE 'Team %' "
+            "AND u.organization_id = g.organization_id AND u.display_name LIKE 'Person %'",
+            "INSERT INTO package_install (organization_id, app_id, version, scope_kind, "
+            "scope_subject, installed_by) SELECT CAST(:o AS uuid), CAST(:p AS uuid), 1, 'group', "
+            f"'group:t' || n || '{TAG}', '{OWEN}' FROM generate_series(1, :t) n",
+        ):
+            c.execute(text(sql), {k: v for k, v in tail.items() if f":{k}" in sql})
+
+
+def test_r8_the_pages_give_each_person_once(world) -> None:
+    _many(world, 120, 3)
+    _run(world, lambda: _install(world, CAT))  # a pin takes no place on a page
+
+    async def page(after: str | None) -> tuple[int, Any]:
+        return await _call("package_audience", world.a, OWEN, world.pid, after=after)
+
+    seen: list[str] = []
+    after, words = None, None
+    for size, more in ((50, 70), (50, 20), (20, 0)):
+        status, got = _run(world, lambda at=after: page(at))
+        assert status == 200, got
+        assert (len(got["people"]), got["people_more"]) == (size, more)
+        assert words in (None, got["words"])
+        words, after = got["words"], got["next_after"]
+        seen += [p["email"] for p in got["people"]]
+        assert {p["through"] for p in got["people"]} == {"group"}
+        if more == 70:
+            # The last person of the page loses the share. The next page still follows.
+            gone = got["people"][-1]["email"]
+    assert after is None and seen == sorted(set(seen)) and len(seen) == 120
+    status, got = _run(world, lambda: page(None))
+    _admin(world, "DELETE FROM app_grants WHERE subject = :e", e=gone)
+    status, got = _run(world, lambda: page(got["next_after"]))
+    assert status == 200 and [p["email"] for p in got["people"]] == seen[50:100]
+    # The id of a member of org B, an unknown id, and an owner of nothing.
+    with world.p.admin_engine.connect() as c:
+        zed = c.execute(text("SELECT CAST(id AS text) FROM app_user WHERE email = :e"), {"e": ZED})
+        zed_id = zed.scalar_one()
+    for bad in (zed_id, str(uuid.uuid4()), "p1@s3a1.test"):
+        assert _run(world, lambda at=bad: page(at))[0] == 422
+    assert (
+        _run(world, lambda: _call("package_audience", world.a, ANA, world.pid, after=zed_id))
+        == NOT_FOUND
+    )
+
+
+def test_r8_the_plan_holds_with_no_statistics(world) -> None:
+    """Soon after an import the tables have no statistics. No part of the read
+    may then scan the memberships once for each person or each team. No case of
+    this file runs ANALYZE, because this case is then green without the plan."""
+    _many(world, 300, 20)
+    query = {"app": world.pid, "owner": OWEN, "after": None, "page": store.AUDIENCE_PAGE}
+
+    async def go() -> str:
+        async with tenant_session(world.a) as db:
+            await db.execute(text(store._AUDIENCE_PLAN_SQL))
+            sql = "EXPLAIN (ANALYZE, TIMING OFF) " + store._audience_sql()
+            return "\n".join(r[0] for r in (await db.execute(text(sql), query)).all())
+
+    plan = _run(world, go)
+    scans = [
+        line for line in plan.splitlines() if "on org_group_member" in line or "app_user au" in line
+    ]
+    assert len(scans) >= 2 and all("loops=1)" in line for line in scans), plan
+
+
+def test_r8_many_people_in_many_teams_give_few_rows(world) -> None:
+    """The people of the page get each team, and each other person gets one."""
+    _many(world, 1000, 20)
+
+    async def go() -> Any:
+        async with tenant_session(world.a) as db:
+            return await store.read_audience(db, app_id=world.pid, owner=OWEN)
+
+    rows = _run(world, go)
+    assert sorted({len(p.teams) for p in rows.people if p.shared}) == [1, 20]
+    assert sum(len(p.teams) == 20 for p in rows.people) == store.AUDIENCE_PAGE
+    got = _read(world)
+    assert {p["through"] for p in got["people"]} == {"group"}
+    assert "995 more people get this app through a team" in " ".join(got["words"])
 
 
 def test_r8_the_read_writes_nothing(world) -> None:
