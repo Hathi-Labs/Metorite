@@ -28,6 +28,8 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | P16 | ``match`` takes a person with no LID | ``test_a_person_with_no_id_gets_no_match`` |
 | P18 | ``GUEST_SQL`` reads ``guest_at`` alone | ``test_no_guest_mark_comes_back_after_a_verified_member_goes`` |
 | P19 | ``keep`` ends no guest mark | ``test_a_list_that_shows_who_a_guest_is_ends_the_guest_mark`` |
+| P20 | the remove of a group ends no old mark | ``test_no_guest_mark_comes_back_with_the_remove_of_another_group`` |
+| P21 | a list that nobody kept leaves the old one known | ``test_a_list_that_nobody_can_keep_pauses_the_group`` |
 | P17 | ``VERIFIED_SQL`` reads a group with no open link | ``test_an_unlinked_group_blocks_nobody_in_another_one`` |
 | P10 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
 
@@ -45,6 +47,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
@@ -296,6 +299,23 @@ async def test_an_older_answer_never_replaces_a_newer_one(grp) -> None:
         # The caller hears that this answer did not count.
         assert await people.keep(db, cid, early, [(ASHA, None)]) is False
     assert (await _audience(grp, cid)).reason == "people_unknown"
+
+
+@_DB_GATE
+@pytest.mark.parametrize("held", ("turn", "group"))
+async def test_a_list_that_nobody_can_keep_pauses_the_group(grp, held) -> None:
+    """A stranger joins while another change holds the turn of the org, or the group."""
+    cid = await _link(grp)
+    assert not (await _audience(grp, cid)).paused
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA})
+    async with _as(grp) as db:
+        await (db.execute(text(people._TURN_SQL)) if held == "turn"
+               else store.lock_channel(db, cid))
+        r = await _post(grp, "refresh", chat_id=cid)
+        assert r.status_code == 200, r.text
+        assert (await _audience(grp, cid)).reason == "people_unknown"
+    await _post(grp, "refresh", chat_id=cid)
+    assert (await _audience(grp, cid)).reason == "outsider"
 
 
 # ── The id with no phone ────────────────────────────────────────────────────
@@ -555,6 +575,28 @@ async def test_no_guest_mark_comes_back_after_a_verified_member_goes(
     # An admin who knows it can approve the person again.
     assert (await _post(grp, "guest", person_id=pid, guest=True)).status_code == 200
     assert not (await _audience(grp, cid)).paused
+
+
+@_DB_GATE
+async def test_no_guest_mark_comes_back_with_the_remove_of_another_group(grp, request) -> None:
+    """The group that goes held the proof that the guest was Ben."""
+    def status(to: str) -> None:
+        _admin(grp.p, grp.a, "UPDATE app_user SET status = :s WHERE organization_id = "
+                             "CAST(:o AS uuid) AND lower(email) = :e", s=to, e=_email("ben"))
+
+    request.addfinalizer(lambda: status("active"))
+    _in_group(grp, {"lid": BINA_LID})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, group=GROUP_B)
+    cid, other = await _link(grp), await _link(grp, GROUP_B, "Ops")
+    pid = (await _seen(grp, cid))["people"][0]["id"]
+    await _post(grp, "guest", person_id=pid, guest=True)
+    _verify(grp, "ben", BINA)
+    status("suspended")
+    assert (await _audience(grp, cid)).reason == "outsider"
+    async with _as(grp) as db:
+        assert await store.archive_channel(db, other) is not None
+    aud = await _audience(grp, cid)
+    assert (aud.reason, aud.guests) == ("outsider", ())
 
 
 @_DB_GATE
