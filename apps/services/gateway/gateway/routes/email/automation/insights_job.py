@@ -847,15 +847,26 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
     return checked.facts
 
 
-async def _stored_orders(db: Any, account_id: str, message_id: str) -> list[Order]:
+async def _stored_orders(db: Any, account_id: str, message_id: str, *,
+                         last_try: bool, failed: list[str]) -> list[Order]:
     """The stored facts of the mail, for a late scan (MIQ-9k). A fact of a scan
-    is marked as one, because it proves no figure."""
+    is marked as one, because it proves no figure.
+
+    On the last try, an error goes into *failed*, as the one of a source does. The
+    files keep their facts, and a scan counts as it does with no text beside it."""
     from gateway.routes.email.transport.attachment_texts import read_by_ocr
 
-    orders = await stored_orders(db, account_id, message_id)
-    files = {o.source for o in orders if o.source}
-    scans = await read_by_ocr(db, files) if files else set()
-    return [o._replace(scan=o.source in scans) for o in orders]
+    try:
+        async with _savepoint(db):
+            orders = await stored_orders(db, account_id, message_id)
+            files = {o.source for o in orders if o.source}
+            scans = await read_by_ocr(db, files) if files else set()
+    except Exception as exc:
+        if not last_try:
+            raise
+        failed.append(type(exc).__name__)
+        return []
+    return [o._replace(scan=o.scan or o.source in scans) for o in orders]
 
 
 async def _write_mail(account_id: str, row: _Mail,
@@ -947,7 +958,8 @@ async def _write_mail(account_id: str, row: _Mail,
 
         # ⚠️ Before the writes. A late file with a number takes the equal row of the
         # body, and that row shows that the order has its document.
-        texts = (await _stored_orders(db, account_id, message_id)
+        texts = (await _stored_orders(db, account_id, message_id,
+                                      last_try=last_try, failed=failed)
                  if scans and row.mark is not None else [])
         for att_id, facts in sources:
             if await write(att_id, facts):

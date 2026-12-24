@@ -229,7 +229,8 @@ class Fact:
     amount: Decimal | None = None
     currency: str | None = None
     due_on: date | None = None
-    #: Only :func:`doubt_scans` sets it. The row then gets :data:`CONF_DOUBT`.
+    #: Only :func:`doubt_scans` sets it. The row then gets :data:`CONF_DOUBT`, but
+    #: not when the order has a clear row from another mail (:func:`_doubt_keys`).
     doubt: bool = False
 
 
@@ -353,7 +354,7 @@ def _clean(fact: Fact) -> dict[str, Any] | None:
     row: dict[str, Any] = {
         "domain": domain, "fact_type": fact.fact_type, "title": title,
         "quote": quote,
-        "confidence": CONF_DOUBT if fact.doubt else round(float(conf), _CONFIDENCE_PLACES),
+        "confidence": round(float(conf), _CONFIDENCE_PLACES),
         "direction": None, "counterpart": None, "ref": None,
         "amount": None, "currency": None, "due_on": None,
     }
@@ -424,8 +425,15 @@ def order_of(source: str | None, fact: Fact, *, scan: bool = False) -> Order | N
     return Order(source, scan, row["fact_type"], row["ref"], row["amount"], row["currency"])
 
 
-#: Two shorter numbers, such as 7 and 8, are no sign of a wrong read.
-_MIN_NUMBER = 4
+#: The fewest letters and digits of a number after its prefix. PO-7 and PO-8 are
+#: two orders of a new customer more often than one wrong read. So a wrong read of
+#: such a short number counts two times.
+_MIN_NUMBER = 2
+
+
+def _core(number: str) -> int:
+    """The count of the letters and digits after the prefix: 2 for ``po-77``."""
+    return sum(ch.isalnum() for ch in re.sub(r"^[^0-9]*", "", number))
 
 
 def _one_apart(a: str, b: str) -> bool:
@@ -448,6 +456,13 @@ def _agree(a: Order, b: Order) -> bool:
     return _comparable(a, b) and a.amount == b.amount and (not x or not y or x == y)
 
 
+def _one_number(a: Order, b: Order) -> bool:
+    """The two have the same number, so they are one document, whatever the amounts.
+    ⚠️ Not for money that moved, because one invoice can have two payments."""
+    return (_comparable(a, b) and bool(_number(a)) and _number(a) == _number(b)
+            and a.fact_type not in MONEY_MOVED)
+
+
 def _misread(scan: Order, partner: Order) -> bool:
     """*scan* looks like a wrong read of *partner*: only one of the two values
     differs. When the amount AND the number differ, they are two orders."""
@@ -455,15 +470,20 @@ def _misread(scan: Order, partner: Order) -> bool:
     if not _comparable(scan, partner):
         return False
     if scan.amount == partner.amount:
-        return len(x) >= _MIN_NUMBER and _one_apart(x, y)
+        return min(_core(x), _core(y)) >= _MIN_NUMBER and _one_apart(x, y)
     if x and y and x != y:
         return False
-    if (_one_apart(f"{scan.amount:.2f}", f"{partner.amount:.2f}")
-            and (scan.amount < 0) == (partner.amount < 0)):
-        return True
-    # One number with two amounts: a lost digit, or a point that moved. ⚠️ Not for
-    # money that moved, because one invoice can have two payments.
-    return bool(x) and x == y and scan.fact_type not in MONEY_MOVED
+    return (_one_apart(f"{scan.amount:.2f}", f"{partner.amount:.2f}")
+            and (scan.amount < 0) == (partner.amount < 0))
+
+
+def _has_its_document(text: Order, scan: Order, known: list[Order]) -> bool:
+    """Another source of the mail is the document of *text*, so *scan* is another
+    order. It repeats *text*, or it gives the number of *text* with a wrong amount.
+    The second one helps a scan with a number of its own only. With none, *scan* can
+    be one more copy of that wrong read."""
+    return any(o.source != text.source and (
+        _agree(o, text) or (bool(scan.ref) and _one_number(o, text))) for o in known)
 
 
 def doubt_scans(
@@ -477,20 +497,20 @@ def doubt_scans(
     (``Order.scan``). It is no partner. It only shows that a text fact has its
     document already.
 
-    A scan that equals a fact of the text is not in doubt. A text fact that
-    another source of the mail repeats is no partner: that order has its document,
-    so the scan is another one."""
+    A scan that equals a fact of the text is not in doubt. A scan with the number of
+    a fact of the text and another amount always is. For each other scan, a text fact
+    with its document already proves nothing (:func:`_has_its_document`)."""
     texts = list(texts)
     read = [(source, fact, order_of(source, fact, scan=True))
             for source, facts in scans for fact in facts]
     known = [*texts, *(o for _s, _f, o in read if o is not None)]
     words = [t for t in texts if not t.scan]
-    partners = [t for t in words
-                if not any(o.source != t.source and _agree(o, t) for o in known)]
 
     def doubt(order: Order | None) -> bool:
-        return (order is not None and not any(_agree(order, t) for t in words)
-                and any(_misread(order, p) for p in partners))
+        if order is None or any(_agree(order, t) for t in words):
+            return False
+        return any(_one_number(order, t) or (
+            _misread(order, t) and not _has_its_document(t, order, known)) for t in words)
 
     marked: dict[str | None, list[Fact]] = {source: [] for source, _facts in scans}
     for source, fact, order in read:
@@ -660,21 +680,25 @@ _HELD_SQL = text(
     "WHERE g.account_id = CAST(:aid AS uuid) "
     f"AND g.dedupe_key = ANY(CAST(:keys AS text[])) AND {_HOLDS}")
 
-# The numbers of this write that have a clear row from ANOTHER mail (MIQ-9k). That
-# mail proves the read of the scan, so the scan is not in doubt.
+# The numbers of this write that have a clear row from ANOTHER mail (MIQ-9k). The
+# scan reads what is in the total already, so it is a repeat and adds nothing. That
+# row can be a scan too, so it does not prove the figure. The sender rule is the one
+# of _HOLDS: PO-1 of two people at a free mail host is one key and two orders.
 _PROVEN_SQL = text(
     "SELECT g.dedupe_key FROM email_insights g "
     "WHERE g.account_id = CAST(:aid AS uuid) "
     "AND g.message_id <> CAST(:mid AS uuid) "
+    f"AND {_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} "
     "AND g.dedupe_key = ANY(CAST(:keys AS text[]))")
 
-# The clear facts of one mail with an amount, for :func:`doubt_scans`.
+# The facts of one mail with an amount, for :func:`doubt_scans`.
 _ORDERS_SQL = text(
-    "SELECT g.attachment_id, g.fact_type, g.ref, g.amount, g.currency "
+    "SELECT g.attachment_id, g.fact_type, g.ref, g.amount, g.currency, "
+    f"NOT ({_CLEAR.format(t='g')}) AS doubt "
     "FROM email_insights g "
     "WHERE g.account_id = CAST(:aid AS uuid) "
     "AND g.message_id = CAST(:mid AS uuid) "
-    f"AND g.amount IS NOT NULL AND {_CLEAR.format(t='g')}")
+    "AND g.amount IS NOT NULL")
 
 # The number of THIS write takes the equal facts with none of the other sources
 # of its mail (MIQ-9j). Its own row is in another mail. A row that the member
@@ -798,12 +822,12 @@ async def _joined_key(
 
 
 async def stored_orders(db: Any, account_id: str, message_id: str) -> list[Order]:
-    """The stored facts of one mail with an amount, in each ``state``, with no
-    scan in doubt. The job reads them for a LATE scan, because it does not read the
-    body again. ``scan`` is False in each one, and the caller knows the scans."""
+    """The stored facts of one mail with an amount, in each ``state``. The job reads
+    them for a LATE scan, because it does not read the body again. ``scan`` is True for
+    a scan in doubt only, and the caller knows the other scans."""
     rows = (await db.execute(_ORDERS_SQL, {
         "aid": _uuid_or_none(account_id), "mid": _uuid_or_none(message_id)})).fetchall()
-    return [Order(str(r.attachment_id) if r.attachment_id else None, False,
+    return [Order(str(r.attachment_id) if r.attachment_id else None, r.doubt,
                   r.fact_type, r.ref, r.amount, r.currency) for r in rows]
 
 
@@ -813,7 +837,7 @@ async def _doubt_keys(
     """The rows of *doubtful* that stay in doubt, each with a key of its own.
 
     A scan whose number and amount have a row from another mail is not in doubt.
-    It is a normal repeat, and that row stays as it is.
+    It is a normal repeat, with the confidence of the extractor. That row stays as it is.
 
     ⚠️ The key ends with ``|doubt``, so it is never the key of a clear order. With no
     number it also names the mail (:func:`_group_suffix`), so the scan of each month
@@ -823,6 +847,7 @@ async def _doubt_keys(
         _PROVEN_SQL, {**joins, "keys": keys})).fetchall()} if keys else set()
     out = [row for row in doubtful if row["dedupe_key"] not in proven]
     for row in out:
+        row["confidence"] = CONF_DOUBT
         row["dedupe_key"] += "|doubt"
         if row["ref"] is None:
             row["dedupe_key"] += "|" + _group_suffix(

@@ -4,7 +4,7 @@
 
 > **Status: ACTIVE, 2026-12-08.** Each slice builds dark. The owner asked for this spec and its tasks in chat: "yes write the spec and tasks for steps 2-4". The steps come from the agent's answer to an owner question. The owner asked for the best way to query a large inbox for insights, and whether we have it.
 
-> **Owner questions.** §10 holds four. The flips of MIQ-2, MIQ-8 and MIQ-10 wait on them.
+> **Owner questions.** §10 holds five. The flips of MIQ-2, MIQ-8 and MIQ-10 wait on the first four. Q-MIQ-5 has a default, and it stops nothing.
 
 > **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1, the MIQ-1 gain, task 6595 and the RELEASE of task 6500. MIQ-3 (task 5657) is built dark on 2026-12-22, behind the same flag. Its run on production waits for that flip.
 
@@ -208,28 +208,35 @@ Each row needs an amount, the same type and the same currency. "Agree" means tha
 |---|---|---|
 | The scan agrees with the text, with the same number, or neither has one | One row, the fact of the text | Counts once |
 | The scan agrees, and only the scan has a number | The scan takes the open fact of the text (§6.2) | Counts once |
+| The number is the same, and the amount differs by any size. Also when another source of the mail repeats the fact of the text. Not for a `payment_confirmation` or a `credit_note`, because one invoice can have two payments | **In doubt** | The text only |
 | Only the amount differs, by exactly one digit (one length with two decimals). The numbers are equal, or one is missing | **In doubt** | The text only |
-| Only the amount differs, by any size, and both have the same number. Not for a `payment_confirmation` or a `credit_note`, because one invoice can have two payments | **In doubt** | The text only |
-| Only the number differs, by exactly one character. The two have one length, 4 or more | **In doubt** | Counts once |
+| Only the number differs, by exactly one character. The two have one length, and 2 or more letters and digits after the prefix | **In doubt** | Counts once |
 | The amount and the number both differ | Two orders | Counts two |
-| The text gives both orders, or another source of the mail agrees with the fact of the text | Two orders | Counts two |
+| The text gives both orders | Two orders | Counts two |
+| Another source of the mail repeats the fact of the text, and the scan has no number or another number | Two orders | Counts two |
+| The scan has another number, and another source gives the number of the text with a wrong amount. That source is the document of the text. Not for a payment or a credit | Two orders | Counts two |
 | No fact of the text to compare with, such as "see attached" | As before, with "check this" | Counts |
 | A late scan (§5.1a) | The same rules, against the stored rows of the mail, in each `state`. A row of another scan is no text | The same |
-| A scan whose number and amount have a clear row from another mail | No doubt. It is a repeat | No change |
+| A scan whose number and amount have a clear row from another mail of the same company, or of the same address at a free-mail host | No doubt. It is a repeat | No change |
 
+- The prefix is each character before the first digit. PO-7 and PO-8 are two orders of a new customer more often than one wrong read, so they are never in doubt. A wrong read of such a short number counts twice.
 - A file with real words is never in doubt. A text whose write failed on the last try is no partner, because its figure is not in the total.
 - The job never compares a scan with ANOTHER mail. A PO that comes again with a new amount can be a real change.
 - **The mark** is a confidence of 0.1. No other fact has it, so there is no column and no migration. The column is REAL, so each reader compares with `< 0.2`.
 - **The key** ends with `|doubt`, and with the mail when the scan has no number. So a scan in doubt never holds the key of a clear order. It joins no row and removes no row, and no other fact joins or removes it. A later clear order of INR 6,000 counts by itself.
-- **The answer.** The route gives `doubtful: {count, rows}`, with at most 5 scans, for the filters of the request. It comes only when one exists. `query_insights` says "Not in the totals: 1 fact from a scan: INR 6000.00 (email_id ...)". A total with facts under 0.5 says how many, such as "8000.00 (2 facts, 1 to check)". This holds for a cut file too, also with the text flag off.
+- **The answer.** The route gives `doubtful: {count, rows}`, with at most 5 scans, for the filters of the request. It comes only when one exists. `query_insights` says "Not in the totals: 1 fact from a scan: INR 6000.00 (email_id ...)". A total with facts under 0.5 says how many, such as "8000.00 (2 facts, 1 to check)". This holds for a cut file too, also with the text flag off. The number of a scan is text of a sender, so it stands inside the frame of the rows only.
 - **There is no act that puts a scan back into the total.** The member reads the mail, and the answer gives both figures. A later mail or file with the right figure in real words counts by itself. A button needs a write route of its own.
 
 ⚠️ **The limits of a scan.** Each one can give a wrong or a missing answer:
 
-- Too low: a real second order looks like a wrong read. The body gives PO-77, and the scan is the real PO-78 with the same amount. Or its amount differs by one digit. The answer names the scan.
+- ⚠️ Too low, and the most likely way to lose a real order: **quoted history**. A customer replies in an old thread with "next PO attached". The quoted text says PO-1041 for INR 50,000, and the scan is the real PO-1042 for INR 50,000. The scan is in doubt, so the real order leaves the total. The answer names it.
+- Too low: each other real second order that looks like a wrong read. Its number differs by one character, or its amount by one digit. The answer names the scan.
 - Too low: one fact of the text can put more than one scan in doubt. The body says INR 5,000, and two scans say INR 6,000 and INR 7,000. The answer names both.
 - Too low: a late scan of a second order, when the body and its file joined into one row. That row does not show that the order had its document. The answer names the scan.
 - Too low: two requests for parts of one invoice, one in the text and one in a scan. They have one number and two amounts. The answer names the scan.
+- A scan is judged one time. When its true document comes later, it stays in doubt. A late file with real words that says INR 6,000 gets its own clear row, and the row in doubt stays beside it. The total is then right for that order, and the answer still names the scan.
+- Not named: two people at one free-mail host each send a scan in doubt with one number and one amount. The two have one key, so the answer names the first one only.
+- Too high: the body gives INR 5,000 with no number, a good scan gives PO-77 for 5,000, and a second copy reads PO-77 for 6,000. No text gives the number, so the second copy counts.
 - With a body such as "see attached", only the wrong figure exists. The total holds it, and the total line says that a fact needs a check.
 - Too high: the scan and the text have two different types, or they are in two mails.
 - Too high: the amount has two wrong digits or a lost digit, and one of the two facts has no number.
@@ -246,10 +253,10 @@ Each row needs an amount, the same type and the same currency. "Agree" means tha
 1. A body of INR 5,000 and a scan of INR 6,000 give a total of 5,000. The answer names INR 6,000 with its mail, also when the row is not in the page.
 2. One number with 5,000 and 50,000 gives 5,000. Two payments of one invoice, 2,000 and 35,000, count two.
 3. PO-77 in the text and PO-71 in the scan, with one amount, count once.
-4. Two real orders count two: both in the text, a fact of the text with its own file, or both values different.
+4. Two real orders count two: both in the text, a fact of the text with its own file, or both values different. One number with two amounts is one document, also when the fact of the text has its own file.
 5. A file with real words is never in doubt.
 6. A late scan follows the same rules, with no new read of the body.
-7. When the write of the text fails on the last try, the scan counts as before.
+7. When the write of the text fails on the last try, the scan counts as before. The same is true for a failed read of the stored rows, and a late file with real words keeps its facts.
 8. A scan in doubt removes no row and holds no key of a clear order. It joins no reminder.
 9. A marked fact keeps its row and its `state`.
 10. One mail in two pooled mailboxes shows the scan once.
@@ -1043,7 +1050,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 
 ## 10. Questions for the owner
 
-On 2026-12-08 the owner answered two questions for the facts job (task 5644): facts read history mail, and facts are on by default. Those answers cover facts only. These four need their own answers. Open note: the history answer goes past the 90 days of D-EM-38, which D-EM-50 already amended.
+On 2026-12-08 the owner answered two questions for the facts job (task 5644): facts read history mail, and facts are on by default. Those answers cover facts only. These five need their own answers. Open note: the history answer goes past the 90 days of D-EM-38, which D-EM-50 already amended.
 
 | Id | Question | Recommended default | Why |
 |---|---|---|---|
@@ -1051,6 +1058,7 @@ On 2026-12-08 the owner answered two questions for the facts job (task 5644): fa
 | Q-MIQ-2 | May a background job send thread text to a model for digests and rollups, on by default, history included? | Yes, the same as facts | The customer question needs it. The cost is small (§6.5). A member can turn it off for each mailbox. This also reverses MCP-Q8 (`external_agent_access.md` §19.14, 2026-10-30: no stored thread summary in v1). §1.2 is the evidence that the signals are not enough |
 | Q-MIQ-3 | OCR in the history pass: scans only, or images too? | Scanned PDFs only, and images in new mail only | Most images are logos and photos. Scans hold orders |
 | Q-MIQ-4 | Does a shared mailbox give its digests and rollups to each member with the grant? | Yes, the same as its mail | A digest says no more than the mail that the member can read |
+| Q-MIQ-5 | A scan reads INR 6,000 and its mail says INR 5,000. Leave the scan out of the total, and name it in the answer (D-EM-78, §5.1)? | Yes | Without the rule the total is too high, and nothing says so. ⚠️ The price: a customer replies in an old thread with "next PO attached". The quoted text says PO-1041 for INR 50,000, and the scan is the real PO-1042 for INR 50,000. The real order then leaves the total, and only the answer names it |
 
 ---
 

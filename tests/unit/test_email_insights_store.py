@@ -167,7 +167,10 @@ class TestTheDoubt:
         (("INV-204", "5000", _PAID), ("INV-205", "5000", _PAID), True),
         (("PO-77", "5000"), ("PO-81", "5000"), False),
         (("PO-77", "5000"), ("PO-7", "5000"), False),
-        (("P-7", "5000"), ("P-8", "5000"), False),
+        # The prefix does not count: PO-7 has one digit, and PO-77 has two.
+        (("PO-7", "5000"), ("PO-8", "5000"), False),
+        (("P-10", "5000"), ("P-11", "5000"), True),
+        (("INV/2026/0041", "5000"), ("INV/2026/0047", "5000"), True),
         # The amount and the number both differ: two orders.
         (("PO-77", "5000"), ("PO-71", "6000"), False),
         # Another type or another currency, and a fact with no amount.
@@ -187,13 +190,40 @@ class TestTheDoubt:
         assert _doubts({None: [five, six]}, {"s": [six]}) == [False]
         # The order of the text has its document: a file with words, or a scan.
         assert _doubts({None: [five], "w": [five]}, {"s": [six]}) == [False]
-        assert _doubts({None: [five], "w": [_said("PO-7", "5000")]}, {"s": [six]}) == [False]
+        assert _doubts({None: [five], "w": [_said("PO-77", "5000")]}, {"s": [six]}) == [False]
+        assert _doubts({None: [five], "w": [five]}, {"s": [_said("PO-77", "6000")]}) == [False]
+        seven = _said("PO-77", "5000")
+        assert _doubts({None: [seven], "w": [seven]}, {"s": [_said("PO-71", "5000")]}) == [False]
         assert _doubts({None: [five]}, {"s": [five], "t": [six]}) == [False, False]
         assert _doubts({None: [five]}, {"s": [six, five]}) == [False, False]
         # A file for another order is no document of this one.
         assert _doubts({None: [five], "w": [_said(None, "90")]}, {"s": [six]}) == [True]
         # One source that gives an order two times has no second document.
         assert _doubts({None: [five, five]}, {"s": [six]}) == [True]
+
+    def test_the_same_number_is_always_a_doubt(self):
+        """Review of 13c6261c00, P1. One number with two amounts is one document, also
+        when another source repeats the fact of the text."""
+        five, seven, bad = _said(None, "5000"), _said("PO-77", "5000"), _said("PO-77", "6000")
+        assert _doubts({None: [five], "w": [seven]}, {"s": [bad]}) == [True]
+        assert _doubts({None: [seven], "w": [seven]}, {"s": [bad]}) == [True]
+        assert _doubts({None: [seven]}, {"s": [seven], "t": [bad]}) == [False, True]
+        assert _doubts({None: [seven], "w": [five]}, {"s": [_said("PO-77", "50")]}) == [True]
+        # A payment of one invoice, beside the advice of another one.
+        paid = _said("INV-9", "5000", _PAID)
+        assert _doubts({None: [paid], "w": [paid]}, {"s": [_said("INV-9", "6000", _PAID)]}) \
+            == [False]
+
+    def test_a_wrong_amount_is_the_document_of_its_number(self):
+        """The body and a bad scan give INV-1001. So the scan of INV-1002 is a second
+        order. A scan with no number can be one more copy of the bad one."""
+        body = _said("INV-1001", "5000")
+        bad, second = _said("INV-1001", "6000"), _said("INV-1002", "5000")
+        assert _doubts({None: [body]}, {"s": [bad], "t": [second]}) == [True, False]
+        assert _doubts({None: [body]}, {"s": [second], "t": [bad]}) == [False, True]
+        assert _doubts({None: [body]}, {"t": [second]}, stored={"s": [bad]}) == [False]
+        assert _doubts({None: [body]}, {"s": [bad], "t": [_said(None, "6000")]}) == [True, True]
+        assert _doubts({None: [body]}, {"t": [second]}) == [True]
 
     def test_a_scan_with_no_partner_is_as_today(self):
         five, six = _said(None, "5000"), _said(None, "6000")
@@ -205,12 +235,14 @@ class TestTheDoubt:
         assert _doubts({None: [five]}, {"t": [six]}, stored={"s": [five]}) == [False]
 
     def test_the_fact_keeps_its_values(self):
-        """The mark is the only change, and a bad fact goes on as it is."""
+        """The mark is the only change, and a bad fact goes on as it is. The writer
+        gives the level, because it knows the rows of the other mails."""
         scan, bad = _said("PO-77", "6000"), _invoice(title=" ")
         ((src, facts),) = store.doubt_scans(
             [store.order_of(None, _said("PO-77", "5000"))], [("s", [scan, bad])])
         assert src == "s" and facts[1] == bad
-        assert store._clean(facts[0]) == {**store._clean(scan), "confidence": 0.1}
+        assert facts[0] == replace(scan, doubt=True) and scan.doubt is False
+        assert store._clean(facts[0]) == store._clean(scan)
 
     def test_the_mark_has_its_own_level(self):
         from gateway.routes.email.automation import insights_extract as extract
@@ -1625,6 +1657,32 @@ class TestSentAgainOrOrderedAgain:
         assert self._shape(b) == [("PO-77", 6000, False), ("PO-9", 6000, True)]
         assert await b.write(b.mail(41), self.doubt("PO-9")) == store.WriteResult(kept=1)
 
+    async def test_a_proven_scan_keeps_its_own_level(self, b, monkeypatch):
+        """The sync deletes the first mail between the two statements. The scan then
+        gets the clear key, so it must be a clear row and never one of 0.1."""
+        first, second = b.mail(0), b.mail(40)
+        await b.write(first, self.order("PO-77", amount=Decimal(6000)))
+        real = store._doubt_keys
+
+        async def _then_a_delete(*args: Any) -> Any:
+            out = await real(*args)
+            with b.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM email_messages WHERE id = CAST(:m AS uuid)"),
+                          {"m": first})
+            return out
+        monkeypatch.setattr(store, "_doubt_keys", _then_a_delete)
+        assert (await b.write(second, self.doubt("PO-77"))).written == 1
+        (row,) = b.rows()
+        assert row["confidence"] == pytest.approx(0.3) and "doubt" not in row["dedupe_key"]
+
+    @pytest.mark.parametrize(("sender", "doubt"), [
+        ("zed@gmail.com", True), ("amy@gmail.com", False)], ids=["other", "same"])
+    async def test_two_customers_at_a_free_host_with_one_number(self, b, sender, doubt):
+        """PO-1 of one person is no repeat of PO-1 of another one."""
+        await b.write(b.mail(0, sender="amy@gmail.com"), self.order("PO-1", amount=Decimal(6000)))
+        await b.write(b.mail(40, sender=sender), self.doubt("PO-1"))
+        assert self._shape(b) == [("PO-1", 6000, False), *([("PO-1", 6000, True)] if doubt else [])]
+
     async def test_two_mailboxes_make_one_key_of_a_doubt(self, b):
         """The fold of All inboxes reads the key."""
         other = _mailbox(b.p, b.p.org_b, b.tag)
@@ -1634,7 +1692,8 @@ class TestSentAgainOrOrderedAgain:
         assert {r["dedupe_key"] for r in b.rows()} == {r["dedupe_key"] for r in b.rows(other)}
 
     async def test_the_stored_orders_of_a_mail(self, b):
-        """In each state, with no doubt, no other mail and no other mailbox."""
+        """In each state, and no other mail and no other mailbox. A row in doubt says
+        that it is a scan."""
         mail = b.mail(0)
         pdf = b.pdf(mail)
         await b.write(mail, self.order(), self.doubt(), self.order("PO-5", amount=None))
@@ -1647,6 +1706,7 @@ class TestSentAgainOrOrderedAgain:
             assert await store.stored_orders(db, other.aid, mail) == []
         assert sorted(got, key=str) == sorted([
             store.Order(None, False, _PO, None, Decimal("5000.00"), "INR"),
+            store.Order(None, True, _PO, None, Decimal("6000.00"), "INR"),
             store.Order(pdf, False, _PO, "PO-77", Decimal("70.00"), "INR")], key=str)
 
     async def _overlap(self, b, first, second) -> bool:
