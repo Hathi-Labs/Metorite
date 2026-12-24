@@ -691,10 +691,11 @@ async def provision_org_on_console(
 
 # ── The seat-admin client (WS-30 SC-2a / customer_console.md §6 item (h), CP-2h) ─
 #
-# ⚠️ **Still the ONE Console httpx client** (the note above): these three functions
+# ⚠️ **Still the ONE Console httpx client** (the note above): these functions
 # are the gateway's path to the Console's deployment-key `seat_admin` door
 # (`POST /registry/seats`, `/registry/seats/release` and — since CP-2h slice 1,
-# D-SEAT-4 — the READ `/registry/seats/overview`), and they live HERE —
+# D-SEAT-4 — the READ `/registry/seats/overview`, and `/registry/seats/tier` since
+# PLN-3), and they live HERE —
 # beside `_post_provision`/`_post_resolve`, reusing `_new_http_client` /
 # `is_wired` / the settings reads — because a second Console client anywhere is
 # root `CLAUDE.md` §5's defect by name. The gateway route
@@ -883,6 +884,22 @@ async def release_seat_on_console(
             plan_slug=plan_slug,
             source=None,
         ),
+    )
+
+
+async def change_seat_tier_on_console(
+    *, actor_email: str, member_email: str, seat_tier: str
+) -> tuple[int, dict[str, Any]]:
+    """Move a member to another seat tier via the ``seat_admin`` door (PLN-3).
+
+    Returns the Console's ``(status_code, body)`` verbatim; raises
+    :class:`ConsoleSeatWriteUnavailable` on an unwired box or a no-answer status.
+    """
+    if not is_wired():
+        raise ConsoleSeatWriteUnavailable("unwired")
+    return await _post_seat_call(
+        "/registry/seats/tier",
+        {"actor_email": actor_email, "member_email": member_email, "seat_tier": seat_tier},
     )
 
 

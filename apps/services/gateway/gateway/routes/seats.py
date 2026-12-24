@@ -1,4 +1,4 @@
-"""The customer seat-admin proxy: ``POST /seats/{assign,release}`` + ``GET /seats/overview``.
+"""The customer seat-admin proxy: ``POST /seats/{assign,release,tier}`` + ``GET /seats/overview``.
 
 Spec: ``project-docs/specs/subscription_console.md`` SC-2a (the gateway-tier
 transport) · ``customer_console.md`` §6 item (h) / §9 residual 7 (RESOLVED
@@ -76,6 +76,7 @@ from acb_auth import UserContext, get_current_user
 from acb_auth.console_resolve import (
     ConsoleSeatWriteUnavailable,
     assign_seat_on_console,
+    change_seat_tier_on_console,
     is_wired,
     release_seat_on_console,
     seat_overview_on_console,
@@ -278,5 +279,35 @@ async def release_seat(
         )
     except ConsoleSeatWriteUnavailable as exc:
         _log.warning("seats.release_unavailable", error=str(exc)[:200])
+        return JSONResponse(status_code=503, content=dict(_UNAVAILABLE))
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+@router.post("/tier")
+async def change_seat_tier(
+    request: Request,
+    user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
+) -> Any:
+    """Move a member to another seat tier — relays the Console answer (PLN-3).
+
+    Same posture as :func:`assign_seat`. The body is ``{member_email, seat_tier}``.
+    The Console decides who may do it, and whether the tier has a free seat.
+    """
+    if not is_wired():
+        return _unwired_refusal()
+
+    body = await _read_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+
+    actor_email = (user.email or "") if user else ""
+    try:
+        status_code, payload = await change_seat_tier_on_console(
+            actor_email=actor_email,
+            member_email=str(body.get("member_email") or ""),
+            seat_tier=str(body.get("seat_tier") or ""),
+        )
+    except ConsoleSeatWriteUnavailable as exc:
+        _log.warning("seats.tier_unavailable", error=str(exc)[:200])
         return JSONResponse(status_code=503, content=dict(_UNAVAILABLE))
     return JSONResponse(status_code=status_code, content=payload)

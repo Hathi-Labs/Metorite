@@ -70,7 +70,9 @@ __all__ = [
     "insert_sandbox_step",
     "issue_deployment_key",
     "issue_discount_code",
+    "live_seat_tier",
     "lock_discount_capacity",
+    "lock_membership",
     "lock_org_owners",
     "lock_seat_capacity",
     "locked_balance",
@@ -121,6 +123,7 @@ __all__ = [
     "seat_grid_plans",
     "seat_label",
     "seat_rows",
+    "seat_tier_ranks",
     "set_deployment_app",
     "set_order_status",
     "set_provider_order_id",
@@ -419,6 +422,41 @@ def seat_grid_plans(conn: Connection) -> list[dict[str, Any]]:
         )
     )
     return [{"slug": r[0], "price_inr": r[1]} for r in rows]
+
+
+def lock_membership(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
+    """Lock the membership row and return its status, or None when there is none.
+
+    A tier change takes it before any tier lock (PLN-3). Two changes of one
+    person then run one after the other.
+    """
+    return conn.execute(
+        text(
+            "SELECT status FROM org_membership "
+            "WHERE organization_id = :org AND user_identity_id = :i FOR UPDATE"
+        ),
+        {"org": org_id, "i": identity_id},
+    ).scalar_one_or_none()
+
+
+def seat_tier_ranks(conn: Connection) -> dict[str, int]:
+    """Each seat tier and its rank, the lowest first. ``active`` does not matter."""
+    return {
+        str(r[0]): int(r[1])
+        for r in conn.execute(text("SELECT plan_slug, rank FROM seat_tier ORDER BY rank"))
+    }
+
+
+def live_seat_tier(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
+    """The tier of the member's live seat, or None. Migration 042 allows only one."""
+    return conn.execute(
+        text(
+            "SELECT plan_slug FROM seat_assignment "
+            "WHERE organization_id = :org AND user_identity_id = :i "
+            "AND released_at IS NULL AND is_seat_tier"
+        ),
+        {"org": org_id, "i": identity_id},
+    ).scalar_one_or_none()
 
 
 def try_assign_seat(

@@ -21,6 +21,7 @@ export const ACTION_WORDS: Record<string, string> = {
   "credits.starter": "Added starter credits",
   "credits.starter_skipped": "Skipped starter credits",
   "seat.assign": "Gave a seat",
+  "seat.tier_change": "Changed a seat tier",
   "seat.release": "Released a seat",
   "seat.count": "Changed the seat count",
   "app.set": "Changed a customer's Aroh seats",

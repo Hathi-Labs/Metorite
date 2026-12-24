@@ -673,6 +673,14 @@ class SeatAdminRequest(AdminSchemeRequest):
     source: str = "alacarte"
 
 
+class SeatTierRequest(AdminSchemeRequest):
+    """The body of ``POST /registry/seats/tier`` (PLN-3)."""
+
+    member_email: str
+    #: The tier that the member must hold after the call: ``core``, ``pro``, ``max``.
+    seat_tier: str
+
+
 class MemberAdminRequest(AdminSchemeRequest):
     """The customer-authenticated MEMBER write's body (CP-2f, D50.2).
 
@@ -8429,6 +8437,122 @@ def assign_seat_admin(
         )
 
     return {"assigned": True, "plan_slug": req.plan_slug}
+
+
+def _tier_refusal(reason: str, message: str) -> HTTPException:
+    """A 409 of the tier door. ``reason`` is for code and ``message`` for a person."""
+    return HTTPException(
+        status_code=409, detail={"reason": reason, "message": message, "buy_more": None}
+    )
+
+
+@app.post("/registry/seats/tier")
+def change_seat_tier_admin(
+    req: SeatTierRequest,
+    caller: SeatAdminCaller,
+    request: Request,
+) -> dict[str, Any]:
+    """Move one member to a higher seat tier, now (PLN-3a, ``seat_plans.md`` §5.4).
+
+    The same two schemes and the same role gate as :func:`assign_seat_admin`.
+
+    **One transaction** releases the old seat and takes the new one, so nobody
+    reads two live tiers or none. A refusal raises, and the old seat stays.
+
+    **It moves no money and buys no seat.** The cap limits it to seats that the
+    org already holds. PLN-12 owns the checkout and the proration.
+
+    A downgrade answers 409 until PLN-3b, because it applies at the end of the
+    paid period and nothing can schedule it yet.
+    """
+    with get_engine().begin() as conn:
+        if caller is not None and store.deployment_app(conn, deployment_id=caller.deployment_id):
+            raise HTTPException(status_code=400, detail="this box has no seat tiers")
+        ranks = store.seat_tier_ranks(conn)
+        if req.seat_tier not in ranks:
+            raise HTTPException(status_code=400, detail="unknown seat tier")
+
+        org_id, actor = _admin_scheme_context(
+            conn, req, caller, roles=_SEAT_ADMIN_ROLES, request=request
+        )
+        state = conn.execute(
+            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
+        ).scalar_one()
+        if not capabilities_of(state).can_write_seats:
+            raise HTTPException(
+                status_code=403, detail=f"organization is {state}; seats are locked"
+            )
+        target_id = _seat_admin_target(conn, org_id=org_id, member_email=req.member_email)
+        before = _raise_seat_tier(
+            conn, org_id=org_id, identity_id=target_id, to_tier=req.seat_tier, ranks=ranks
+        )
+        changed = before != req.seat_tier
+        if changed:
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_change",
+                {"email": req.member_email, "from": before, "to": req.seat_tier},
+                actor=actor,
+            )
+    return {"changed": changed, "from_tier": before, "seat_tier": req.seat_tier}
+
+
+def _raise_seat_tier(
+    conn, *, org_id: str, identity_id: str, to_tier: str, ranks: dict[str, int]
+) -> str:
+    """Switch the member's live seat to ``to_tier``. Returns the tier before it.
+
+    **The lock order:** the membership row, then EVERY tier of the org by rising
+    rank. All of them, because the present tier is only known for sure under its
+    lock. A sign-in takes the same row before its one tier, so the two never wait
+    on each other in a circle.
+    """
+    status = store.lock_membership(conn, org_id=org_id, identity_id=identity_id)
+    if status is None or status in _SEATLESS_MEMBERSHIP_STATUSES:
+        raise _tier_refusal("member_inactive", "This person is not an active member.")
+    for tier in sorted(ranks, key=ranks.__getitem__):
+        store.lock_seat_capacity(conn, org_id=org_id, plan_slug=tier)
+
+    present = store.live_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+    if present is None:
+        raise _tier_refusal(
+            "no_seat", "This person holds no seat yet. A seat is taken at the first sign-in."
+        )
+    if present == to_tier:
+        return present
+    if ranks[to_tier] < ranks[present]:
+        raise _tier_refusal(
+            "downgrade_not_available", "A move to a lower tier is not available yet."
+        )
+
+    grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=to_tier)
+    decision = decide_assignment(
+        seat_counts(to_tier, grants, assigned),
+        price_inr=store.plan_price(conn, plan_slug=to_tier),
+        plan_name=store.seat_label(conn, plan_slug=to_tier),
+    )
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=decision.status,
+            detail={"reason": decision.reason, "buy_more": decision.buy_more},
+        )
+    # The release door takes no tier lock, so the seat can go between the read and
+    # here. A False must raise: a return would keep half of the switch.
+    if not store.release_seat(
+        conn, org_id=org_id, plan_slug=present, identity_id=identity_id
+    ) or not store.try_assign_seat(
+        conn,
+        org_id=org_id,
+        plan_slug=to_tier,
+        identity_id=identity_id,
+        source="core" if to_tier == CORE_PLAN_SLUG else "plan",
+    ):
+        raise _tier_refusal(
+            "seat_changed", "The seat of this person changed at the same moment. Try again."
+        )
+    store.spend_named_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+    return present
 
 
 @app.post("/registry/seats/release")
