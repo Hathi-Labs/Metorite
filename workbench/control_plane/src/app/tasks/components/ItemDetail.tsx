@@ -854,7 +854,7 @@ export function TaskDetail({
         <EditableTaskTitle
           value={item.title}
           onSave={(t) => updateItem(item.id, { title: t })}
-          refResolver={taskRefResolverFor(item.rootProjectId)}
+          refResolver={taskRefResolverFor(item.rootProjectId, item.id)}
         />
         {/* AI affordances — re-clarify (break down / refine) + fill missing
             details. Available for every task, local or ClickUp. Hidden for
