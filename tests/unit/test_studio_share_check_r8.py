@@ -41,7 +41,6 @@ from gateway.routes.studio import packages
 from sqlalchemy import text
 
 from tests.unit import test_studio_package_audience_r8 as aud
-from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_studio_package_audience_r8 import (  # noqa: F401
     _DB_GATE,
     ANA,
@@ -154,15 +153,17 @@ def test_r8_the_owner_checks_shares_and_the_person_opens(world) -> None:  # noqa
     assert _grants(world) == sorted([ANA_LOW, CAT, GUS])
 
 
+def _make_guests(w: Any, *emails: str) -> None:
+    _admin(w, "INSERT INTO org_role (organization_id, slug, display_name, is_system, rank) VALUES "
+              "(CAST(:o AS uuid), 'guest', 'Guest', true, 40) ON CONFLICT DO NOTHING", o=w.a)
+    for email in emails:
+        _admin(w, "INSERT INTO user_role (user_id, role_id, organization_id) SELECT u.id, r.id, "
+                  "u.organization_id FROM app_user u JOIN org_role r ON r.slug = 'guest' "
+                  "AND r.organization_id = u.organization_id WHERE u.email = :e", e=email)
+
+
 def test_r8_a_guest_says_so_and_two_roles_make_no_guest(world) -> None:  # noqa: F811
-    role = ("INSERT INTO org_role (organization_id, slug, display_name, is_system, rank) VALUES "
-            "(CAST(:o AS uuid), 'guest', 'Guest', true, 40) ON CONFLICT DO NOTHING")
-    give = ("INSERT INTO user_role (user_id, role_id, organization_id) SELECT u.id, r.id, "
-            "u.organization_id FROM app_user u JOIN org_role r ON r.slug = 'guest' "
-            "AND r.organization_id = u.organization_id WHERE u.email = :e")
-    _admin(world, role, o=world.a)
-    for email in (GUS, ANA):
-        _admin(world, give, e=email)
+    _make_guests(world, GUS, ANA)
     card = _ok(_run(world, lambda: _check(world, GUS, ANA)))
     assert [(p["guest"], p["has_studio"]) for p in card["people"]] == [(True, False), (False, True)]
 
@@ -473,6 +474,9 @@ def test_r8_case_12_an_unshare_says_who_keeps_the_app(world) -> None:  # noqa: F
     _run(world, go)
     team = {"through": "group", "team": "Sales", "version": 1}
     copy = {"through": "copy", "team": None, "version": 1}
+    _admin(world, "DELETE FROM user_role WHERE user_id = "
+                  "(SELECT id FROM app_user WHERE email = :e)", e=SUE)
+    _make_guests(world, SUE)
     _status(world, SUE, "suspended")
     assert _keeps(world, "ana", "ben ito", CAT, SUE) == {
         ANA_LOW: None, BEN: team, CAT: copy, SUE: None}

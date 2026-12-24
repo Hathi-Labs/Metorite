@@ -58,7 +58,7 @@ ROUTES = (
         ("jose", "José Müller", True),
         ("José", "Jose Muller", True),
         ("strasse", "Straße", True),
-        ("O'Brien", "Sean O’Brien", True),
+        ("O'Brien", "Sean O\u2019Brien", True),
         ("Jean", "Jean-Luc Picard", True),
         ("A\u200bna", "Ana Diaz", True),
         ("विजय", "विजय कुमार", True),
