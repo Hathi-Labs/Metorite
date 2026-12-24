@@ -1393,3 +1393,802 @@ class TestTheStudioWriteOfAWorkflowNodeOnARealDatabase:
         assert _run(w, run_id).status == "failed"
         assert f"({invoke.WORKFLOW_NO_FEATURE})" in _error_of(w, run_id)
         assert _records(w, w.obj_a) == 0 and _audit(w) == []
+
+
+# ══ BRAIN-5b: the write of a run that a record change started ═══════════════
+#
+# Task 6687, row ``ai_studio_rows/BRAIN-5.md``. The rules are in
+# ``routes/workflows/record_write.py``. Mutations that turn a case red:
+#
+# * B1. ``scheduler.scan_decided_pauses``: resume on each answer (the no case).
+# * B2. ``record_write.refusal_at_write``: drop the ``_owner_in_org`` check and
+#   the read of ``park._approved_value`` (the owner-left case).
+# * B3. ``record_write._workflow_refusal``: drop the status check (off, draft).
+# * B4. ``invoke._bind_workflow_write``: drop the digest compare (values).
+# * B5. ``invoke._bind_workflow_write``: drop the version compare (new version).
+# * B6. ``record_write.hold``: drop the count, or its row lock (the cap cases).
+# * B7. ``record_write._claim``: answer True always (two writers at one time).
+# * B8. ``record_write.repark_unwritten``: return 0 (the restart case).
+# * B9. ``record_write.hold``: return None on a flag that is off (flag cases).
+# * B10. ``record_write._from_record_change``: drop the record link (webhook).
+
+from gateway.routes.workflows import record_write, triggers  # noqa: E402
+
+_ORDER = {
+    "name": "order", "label": "Purchase order",
+    "fields": [
+        {"key": "title", "type": "text", "label": "Order title", "required": True},
+        {"key": "qty", "type": "number", "label": "Quantity"},
+        {"key": "urgent", "type": "checkbox", "label": "Urgent"},
+        {"key": "note", "type": "longText", "label": "Note"},
+        {"key": "salary", "type": "number", "label": "Salary", "sensitivity": "personal"},
+    ],
+}
+_FULL = {"title": "Bolts for Plant 4", "qty": 12, "urgent": True, "note": "Call first"}
+
+
+def _event_graph(config: dict, *, extra: bool = False) -> dict:
+    """start -> gate -> write. With *extra*, a second step below the gate."""
+    nodes = [_node("start", "trigger", config={"kind": "event"}),
+             _node("gate", "approval", "Approve the write"),
+             _node("write", "studio_write", config=config)]
+    pairs = [("start", "gate"), ("gate", "write")]
+    if extra:
+        nodes.append(_node("side", "output", config={"value": "x"}))
+        pairs.append(("gate", "side"))
+    fixed = json.loads(json.dumps(config).replace("{{", "<<"))
+    nodes[2]["data"]["config"] = fixed
+    out = compile_graph({"nodes": nodes, "edges": _edges(*pairs)})
+    # A publish refuses a `{{ref}}`, so a test puts one past the publish.
+    out["blocks"][2]["config"] = config
+    return out
+
+
+@pytest.fixture
+def c(w, monkeypatch):
+    """The write switch on for A and B, the real event door, and one target app
+    of the owner in each org. ``visit`` of ``pkg_a`` and ``pkg_b`` is the source."""
+    from gateway.db import tenant_session
+    from gateway.studio import objects_store, packages_store, preview
+    from ingestion import event_hooks
+
+    from tests.unit.test_studio_draft_live_r8 import go_live
+
+    monkeypatch.setattr(get_settings(), "workflow_studio_write_orgs", w.listed, raising=False)
+    monkeypatch.setattr(event_hooks, "_SINKS", [triggers.dispatch_event])
+    w.emit = preview.emit_record_event
+
+    async def apps() -> None:
+        shop: dict[str, tuple[str, str]] = {}
+        for org, member in ((w.org_a, OWNER_A), (w.org_b, OWNER_B)):
+            async with tenant_session(org) as db:
+                manifest = {**_manifest(), "id": f"shop-{uuid.uuid4().hex[:6]}", "name": "Shop",
+                            "objects": [_ORDER], "actions": [
+                                {"id": "add", "uses": "object:order.create"},
+                                {"id": "edit", "uses": "object:order.update"}]}
+                made = await packages_store.create_package(
+                    db, member, manifest, author=packages_store.NO_HISTORY)
+                await go_live(db, member, made.id)
+                obj = await objects_store.define_object(
+                    db, member, package_id=made.id, name="order", label=_ORDER["label"],
+                    fields=[{k: v for k, v in f.items() if k != "sensitivity"}
+                            for f in _ORDER["fields"]])
+                assert obj is not None
+                shop[org] = (made.id, obj.id)
+        w.shop = shop
+
+    if not hasattr(w, "shop"):
+        _on_app_role(w, apps)
+        with w.admin_engine.begin() as conn:
+            conn.execute(text("UPDATE studio_object_fields SET spec = spec || "
+                              "'{\"sensitivity\": \"personal\"}' WHERE key = 'salary'"))
+    yield w
+    with w.admin_engine.begin() as conn:
+        conn.execute(text("DELETE FROM workflow_triggers"))
+        conn.execute(text("UPDATE workflows SET status = 'disabled'"))
+        conn.execute(text("UPDATE workflows SET status = 'published' WHERE name = ANY(:n)"),
+                     {"n": ["Write in A", "Write twice gated in A", "A writes into B", "Write in B"]})
+
+
+def _flow(w: Any, data: dict | None = None, *, org: str | None = None, name: str = "",
+          config: dict | None = None, source: str | None = None, obj: str = "visit",
+          extra: bool = False) -> str:
+    """A published workflow that hears the record changes of one app of the org
+    and writes one order. Answers its id."""
+    org = org or w.org_a
+    owner = OWNER_A if org == w.org_a else OWNER_B
+    cfg = config or {"package_id": w.shop[org][0], "action": "add", "data": data or _FULL}
+    serialized = _event_graph(cfg, extra=extra)
+    name = name or f"Order it {uuid.uuid4().hex[:4]}"
+    with w.admin_engine.begin() as conn:
+        wid = _seed_workflow(conn, org, owner, name, serialized)
+        conn.execute(text(
+            "INSERT INTO workflow_triggers (workflow_id, kind, config, enabled, organization_id) "
+            "VALUES (CAST(:wid AS uuid), 'event', CAST(:c AS jsonb), true, CAST(:o AS uuid))"),
+            {"wid": wid, "o": org, "c": json.dumps({"source": "studio", "filter": {
+                "package_id": source or (w.pkg_a if org == w.org_a else w.pkg_b),
+                "object": obj}})})
+    w.wf[wid] = (wid, org, serialized)
+    return wid
+
+
+async def _emit_change(w: Any, org: str, kind: str = "created", pkg: str = "") -> None:
+    pkg = pkg or (w.pkg_a if org == w.org_a else w.pkg_b)
+    rec = str(uuid.uuid4())
+    await w.emit(f"studio.record.{kind}", {
+        "package_id": pkg, "object": "visit", "record_id": rec, "op": "create",
+        "actor": "someone@else.test", "changed": ["site"]}, link=(pkg, rec, None))
+
+
+def _change(w: Any, n: int = 1, *, org: str | None = None, drain: bool = True,
+            kind: str = "created") -> None:
+    """*n* record changes of the source app, each through the real event door."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    org = org or w.org_a
+
+    async def body() -> None:
+        token = bind_tenant(org)
+        try:
+            for _ in range(n):
+                await _emit_change(w, org, kind)
+                if drain:
+                    await _drain_runs()
+        finally:
+            release_tenant(token)
+
+    _on_app_role(w, body)
+
+
+def _runs_of(w: Any, wid: str) -> list[Any]:
+    return _all(w, "SELECT id::text AS id, status, error FROM workflow_runs "
+                   "WHERE workflow_id = CAST(:wid AS uuid) ORDER BY started_at", wid=wid)
+
+
+def _card(w: Any, wid: str) -> tuple[str, Any]:
+    """One record change of the workflow *wid*, parked on its card."""
+    _change(w, org=w.wf[wid][1])
+    runs = _runs_of(w, wid)
+    assert [r.status for r in runs] == ["paused"], runs
+    made = _decisions_of(w, runs[0].id)
+    assert len(made) == 1
+    return runs[0].id, made[0]
+
+
+def _open(w: Any, wid: str) -> int:
+    return int(_one(w, "SELECT count(*) AS n FROM workflow_run_pauses p JOIN workflow_runs r "
+                       "ON r.id = p.run_id WHERE r.workflow_id = CAST(:wid AS uuid) "
+                       "AND p.status = 'pending'", wid=wid).n)
+
+
+def _orders(w: Any, org: str | None = None) -> int:
+    return _records(w, w.shop[org or w.org_a][1])
+
+
+def _sql(w: Any, sql: str, **params: Any) -> None:
+    with w.admin_engine.begin() as conn:
+        conn.execute(text(sql), params)
+
+
+def _refused_plainly(w: Any, run_id: str, code: str, status: str = "failed") -> None:
+    run = _run(w, run_id)
+    # At the write, the engine names the step in front of the reason.
+    assert run.status == status, run
+    assert run.error.removeprefix("node 'write' failed: ") == record_write.words(code)
+    assert "Nothing was written" in run.error
+    assert w.proposals == [], "the gate took the broker door"
+
+
+def test_each_refusal_of_a_record_write_has_one_plain_sentence() -> None:
+    for code, said in record_write.WORDS.items():
+        assert re.fullmatch(r"[a-z_]+", code) and said.endswith(".") and ";" not in said
+        assert record_write.words(code).endswith(f"Nothing was written ({code}).")
+    # The codes of the door that a write of a record change can meet.
+    for code in (invoke.WORKFLOW_NO_FEATURE, invoke.WORKFLOW_MISMATCH, invoke.WORKFLOW_NO_PACKAGE,
+                 invoke.WORKFLOW_NEW_VERSION, invoke.WORKFLOW_NO_DELETE, invoke.WORKFLOW_STUDIO_OFF,
+                 invoke.WORKFLOW_VERB_MISMATCH, invoke.PACKAGE_PAUSED, invoke.NOT_PUBLISHED,
+                 invoke.NOT_DECLARED, invoke.READ_ONLY, invoke.NEEDS_CONNECTION,
+                 invoke.ACCESS_DENIED, invoke.FIELD_INVALID, invoke.RULE_REFUSED,
+                 invoke.RECORD_INVALID, invoke.STORE_BUSY, invoke.SET_CONFLICT,
+                 invoke.OBJECT_MISSING, service.STUDIO_NOT_APPROVED, service.STUDIO_SPENT):
+        assert code in record_write.WORDS, code
+
+
+@pytest.mark.parametrize(("key", "hidden"), [
+    ("password", True), ("api_key", True), ("card_pin", True), ("x-token", True),
+    ("shipping", False), ("author", False), ("keyboard", False), ("monkey", False)])
+def test_a_card_hides_only_a_whole_secret_word(key: str, hidden: bool) -> None:
+    assert record_write._must_hide(None, key) is hidden
+
+
+def test_a_card_names_related_records_and_shows_each_line(monkeypatch) -> None:
+    from acb_common.studio_fields import FieldSpec
+    from gateway.studio import objects_store
+
+    seen: list[str] = []
+    line = SimpleNamespace(id="l", fields=(FieldSpec("part", "text", label="Part"),
+                                           FieldSpec("pay", "number", sensitivity="personal")))
+    order = SimpleNamespace(id="o", fields=(
+        FieldSpec("vendor", "relation", label="Vendor", to="vendor"),
+        FieldSpec("company", "relation", label="Company", to="crm.company"),
+        FieldSpec("lines", "relation", label="Lines", to="line", lines="order"),
+        FieldSpec("tags", "multiSelect", label="Tags"),
+        FieldSpec("sent", "checkbox", label="Sent"), FieldSpec("why", "text", label="Reason")))
+
+    async def _object(_db: Any, name: str, *, package_id: str) -> Any:
+        seen.append(name)
+        return line if name == "line" else SimpleNamespace(id=name, fields=())
+
+    async def _names(_db: Any, _oid: str, ids: list[str], **_k: Any) -> dict:
+        return dict.fromkeys(ids, "Acme")
+
+    monkeypatch.setattr(objects_store, "get_object_by_name", _object)
+    monkeypatch.setattr(objects_store, "record_titles", _names)
+
+    def show(data: dict) -> list[str]:
+        return asyncio.run(record_write._value_lines(None, "o@a.test", PKG, order, data))
+
+    assert show({"why": "One\nTwo", "sent": False, "tags": ["a", "b"], "company": "c1",
+                 "vendor": "v1", "lines": [{"data": {"part": "Nut"}},
+                                           {"id": "x9", "data": {"part": None}}]}) == [
+        "- Vendor: Acme (v1)",
+        "- Company: c1",
+        "- Lines, line 1:", "  - Part: Nut",
+        "- Lines, line 2, the line x9:", "  - Part: (empty)",
+        "- Tags: a, b", "- Sent: No", "- Reason: One\n  Two"]
+    assert "crm.company" not in seen
+    with pytest.raises(park.ParkRefused) as refused:
+        show({"lines": [{"data": {"pay": 5}}]})
+    assert refused.value.reason == record_write.CANNOT_SHOW
+
+
+@_DB_GATE
+class TestTheWriteOfARecordChangeOnARealDatabase:
+    # ── The card and the one write ──────────────────────────────────────
+
+    def test_the_card_shows_the_app_the_action_and_each_value(self, c):
+        wid = _flow(c, name="Order it")
+        _run_id, made = _card(c, wid)
+        assert _orders(c) == 0 and c.proposals == []
+        assert made.decider == OWNER_A
+        assert made.question == 'Let "Order it" add a record of order in "Shop"?'
+        shown = _one(c, "SELECT description, owner_email FROM pm_tasks t LEFT JOIN LATERAL "
+                        "(SELECT NULL::text AS owner_email) x ON true WHERE id = :t",
+                     t=made.subject_id).description
+        assert shown.split("\n\n", 1)[1] == (
+            "Workflow: Order it\n"
+            "App: Shop (version 1)\n"
+            "Action: add a record in Purchase order\n"
+            "Values (4):\n"
+            "- Order title: Bolts for Plant 4\n"
+            "- Quantity: 12\n"
+            "- Urgent: Yes\n"
+            "- Note: Call first")
+        assert made.payload[park.APP_VERSION] == 1 and made.payload[park.WRITE_DIGEST]
+
+    @pytest.mark.parametrize("kind", ["created", "updated", "deleted"])
+    def test_one_yes_gives_one_record_and_the_audit_names_run_step_and_approver(self, c, kind):
+        wid = _flow(c)
+        _change(c, kind=kind)
+        [run] = _runs_of(c, wid)
+        [made] = _decisions_of(c, run.id)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        with pytest.raises(Exception, match="decision_answered"):
+            _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _scan(c) == 0
+        assert _run(c, run.id).status == "succeeded", _error_of(c, run.id)
+        assert _orders(c) == 1
+        [row] = _audit(c)
+        assert (row["run_id"], row["node_id"], row["approver"], row["user"], row["outcome"]) == (
+            run.id, "write", OWNER_A, OWNER_A, "ran")
+        assert [t for t, _ in c.events] == ["studio.record.created"]
+
+    def test_nobody_but_the_owner_can_answer(self, c):
+        wid = _flow(c)
+        run_id, made = _card(c, wid)
+        with pytest.raises(Exception, match="404"):
+            _answer(c, c.org_b, OWNER_B, str(made.id), "yes")
+        assert _scan(c) == 0 and _run(c, run_id).status == "paused" and _orders(c) == 0
+
+    @pytest.mark.parametrize("end", ["no", "expire"])
+    def test_a_no_and_an_expiry_write_nothing(self, c, end):
+        run_id, made = _card(c, _flow(c))
+        if end == "no":
+            _answer(c, c.org_a, OWNER_A, str(made.id), "no")
+        else:
+            _expire(c, str(made.id))
+        assert _scan(c) == 1
+        assert _run(c, run_id).status == "cancelled"
+        assert _orders(c) == 0 and _audit(c) == []
+
+    # ── A restart and two writers ───────────────────────────────────────
+
+    def _die_after_the_yes(self, c, run_id: str) -> None:
+        """What a process leaves when it dies after ``resume_run`` committed."""
+        _sql(c, "UPDATE workflow_runs SET status = 'running' WHERE id = CAST(:r AS uuid)", r=run_id)
+        _sql(c, "UPDATE workflow_run_pauses SET status = 'resolved', resolved_at = now() "
+                "WHERE run_id = CAST(:r AS uuid)", r=run_id)
+
+    def test_a_restart_between_the_yes_and_the_write_still_writes_once(self, c):
+        run_id, made = _card(c, _flow(c))
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        self._die_after_the_yes(c, run_id)
+        assert _on_app_role(c, service.reconcile_orphaned_runs) == 0
+        assert _run(c, run_id).status == "paused"
+        assert _scan(c) == 1
+        assert _run(c, run_id).status == "succeeded", _error_of(c, run_id)
+        assert _orders(c) == 1
+
+    def test_a_restart_after_the_write_never_writes_again(self, c):
+        run_id, made = _card(c, _flow(c))
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _orders(c) == 1
+        _sql(c, "UPDATE workflow_runs SET status = 'running', finished_at = NULL "
+                "WHERE id = CAST(:r AS uuid)", r=run_id)
+        assert _on_app_role(c, service.reconcile_orphaned_runs) == 1
+        assert _run(c, run_id).status == "failed" and _scan(c) == 0 and _orders(c) == 1
+
+    @pytest.mark.parametrize("why", ["another_step", "flag_off", "schedule"])
+    def test_a_restart_fails_each_other_run_as_before(self, c, monkeypatch, why):
+        if why == "schedule":
+            run_id, made = _park(c)
+        else:
+            run_id, made = _card(c, _flow(c, extra=why == "another_step"))
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        self._die_after_the_yes(c, run_id)
+        if why == "flag_off":
+            monkeypatch.setattr(get_settings(), "workflow_studio_write_orgs", "")
+        assert _on_app_role(c, service.reconcile_orphaned_runs) == 1
+        assert _run(c, run_id).status == "failed" and _scan(c) == 0
+        assert _orders(c) == 0 and _records(c, c.obj_a) == 0
+
+    def test_two_processes_with_one_yes_write_once(self, c):
+        """An old process still runs the write when the new one takes the run
+        back. Both pass each check, and the mark of the pause picks one."""
+        wid = _flow(c)
+        run_id, made = _card(c, wid)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        self._die_after_the_yes(c, run_id)
+        pause = str(_one(c, "SELECT id FROM workflow_run_pauses WHERE run_id = CAST(:r AS uuid)",
+                         r=run_id).id)
+
+        async def both() -> list[Any]:
+            def seam() -> Any:
+                return service._studio_writer(
+                    run_id=run_id, workflow_id=wid, organization_id=c.org_a,
+                    trigger_kind="event", serialized=c.wf[wid][2],
+                    parked=service.ParkedApproval(str(made.id), pause, "gate"))
+            with no_person_scope():
+                return await asyncio.gather(*(seam()("write", {}) for _ in range(3)),
+                                            return_exceptions=True)
+
+        got = _on_app_role(c, both)
+        assert _orders(c) == 1
+        assert sorted(isinstance(g, NodeExecutionError) for g in got) == [False, True, True], got
+        assert {str(g) for g in got if isinstance(g, Exception)} == {
+            record_write.words(record_write.SPENT)}
+
+    # ── The state at the write ──────────────────────────────────────────
+
+    @pytest.mark.parametrize(("change", "code"), [
+        ("off", record_write.WORKFLOW_OFF),
+        ("draft", record_write.WORKFLOW_OFF),
+        ("deleted", record_write.WORKFLOW_GONE),
+        ("other_value", record_write.STEP_CHANGED),
+        ("other_gate", record_write.STEP_CHANGED),
+        ("other_owner", record_write.NOT_APPROVED),
+        ("owner_left", record_write.NOT_APPROVED),
+        ("no_feature", invoke.WORKFLOW_NO_FEATURE),
+        ("not_the_apps_owner", invoke.WORKFLOW_NO_PACKAGE),
+        ("app_paused", invoke.PACKAGE_PAUSED),
+        ("app_version", invoke.WORKFLOW_NEW_VERSION),
+        ("snapshot_value", invoke.WORKFLOW_MISMATCH),
+    ])
+    def test_a_change_after_the_yes_writes_nothing(self, c, change, code):
+        wid = _flow(c)
+        pkg = c.shop[c.org_a][0]
+        run_id, made = _card(c, wid)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        other = _event_graph({"package_id": pkg, "action": "add",
+                              "data": {**_FULL, "qty": 9000}})
+        gate = json.loads(json.dumps(c.wf[wid][2]).replace('"gate"', '"door"'))
+        feature = ("UPDATE user_permission_override SET effect = '{}' WHERE permission = "
+                   "'feature:studio' AND user_id = (SELECT id FROM app_user WHERE email = :e)")
+        version = ("INSERT INTO workflow_versions (workflow_id, version, serialized, "
+                   "published_by, organization_id) VALUES (CAST(:wid AS uuid), 2, "
+                   "CAST(:s AS jsonb), 'seed', CAST(:o AS uuid))")
+        do, undo = {
+            "off": (["UPDATE workflows SET status = 'disabled' WHERE id = CAST(:wid AS uuid)"], []),
+            "draft": (["UPDATE workflows SET status = 'draft' WHERE id = CAST(:wid AS uuid)"], []),
+            "deleted": (["DELETE FROM workflows WHERE id = CAST(:wid AS uuid)"], []),
+            "other_value": ([version, "UPDATE workflows SET latest_version = 2 "
+                                      "WHERE id = CAST(:wid AS uuid)"], []),
+            "other_gate": ([version, "UPDATE workflows SET latest_version = 2 "
+                                     "WHERE id = CAST(:wid AS uuid)"], []),
+            "other_owner": (["UPDATE workflows SET owner_email = 'x@a.test' "
+                             "WHERE id = CAST(:wid AS uuid)"], []),
+            "owner_left": (["UPDATE app_user SET status = 'suspended' WHERE email = :e"],
+                           ["UPDATE app_user SET status = 'active' WHERE email = :e"]),
+            "no_feature": ([feature.format("deny")], [feature.format("allow")]),
+            "not_the_apps_owner": (
+                ["UPDATE apps SET owner_email = 'x@a.test' WHERE id = CAST(:p AS uuid)"],
+                ["UPDATE apps SET owner_email = :e WHERE id = CAST(:p AS uuid)"]),
+            "app_paused": (["UPDATE apps SET paused_at = now(), paused_by = :e "
+                            "WHERE id = CAST(:p AS uuid)"],
+                           ["UPDATE apps SET paused_at = NULL, paused_by = NULL "
+                            "WHERE id = CAST(:p AS uuid)"]),
+            "app_version": (
+                ["INSERT INTO app_versions (app_id, version, manifest, bundle_html, "
+                 "bundle_sha256, published_by, organization_id) SELECT app_id, 2, manifest, "
+                 "bundle_html, bundle_sha256, published_by, organization_id FROM app_versions "
+                 "WHERE app_id = CAST(:p AS uuid) AND version = 1",
+                 "UPDATE apps SET live_version = 2 WHERE id = CAST(:p AS uuid)"],
+                ["UPDATE apps SET live_version = 1 WHERE id = CAST(:p AS uuid)",
+                 "DELETE FROM app_versions WHERE app_id = CAST(:p AS uuid) AND version = 2"]),
+            "snapshot_value": (
+                ["UPDATE workflow_run_pauses SET snapshot = replace(snapshot::text, "
+                 "'Bolts for Plant 4', 'Nuts')::jsonb WHERE run_id = CAST(:r AS uuid)",
+                 "UPDATE workflow_versions SET serialized = replace(serialized::text, "
+                 "'Bolts for Plant 4', 'Nuts')::jsonb WHERE workflow_id = CAST(:wid AS uuid)"], []),
+        }[change]
+        params = {"wid": wid, "e": OWNER_A, "p": pkg, "o": c.org_a, "r": run_id,
+                  "s": json.dumps(gate if change == "other_gate" else other)}
+
+        def each(statements: list[str]) -> None:
+            for sql in statements:
+                names = set(re.findall(r"(?<!:):([a-z]+)\b", sql))
+                _sql(c, sql, **{k: v for k, v in params.items() if k in names})
+
+        each(do)
+        try:
+            assert _scan(c) == 1
+        finally:
+            each(undo)
+        _refused_plainly(c, run_id, code)
+        assert _orders(c) == 0 and c.events == []
+        assert _scan(c) == 0 and _orders(c) == 0
+
+    def test_a_new_version_with_the_same_step_keeps_the_yes(self, c):
+        wid = _flow(c)
+        run_id, made = _card(c, wid)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        _sql(c, "INSERT INTO workflow_versions (workflow_id, version, serialized, published_by, "
+                "organization_id) SELECT workflow_id, 2, serialized, published_by, organization_id "
+                "FROM workflow_versions WHERE workflow_id = CAST(:wid AS uuid)", wid=wid)
+        _sql(c, "UPDATE workflows SET latest_version = 2 WHERE id = CAST(:wid AS uuid)", wid=wid)
+        assert _scan(c) == 1 and _orders(c) == 1, _error_of(c, run_id)
+
+    def test_an_owner_who_left_before_the_card_gets_none_and_nobody_else_does(self, c):
+        """The event door starts nothing for an author who left. This run started
+        before the owner left."""
+        wid = _flow(c)
+        rec = str(uuid.uuid4())
+
+        async def body() -> str:
+            return await service.start_run(
+                workflow_id=wid, workflow_name="x", version=1, serialized=c.wf[wid][2],
+                trigger_kind="event", started_by="event:studio", organization_id=c.org_a,
+                trigger_payload={"source": "studio", "event_type": "studio.record.created"},
+                package_id=c.pkg_a, record_id=rec)
+
+        _sql(c, "UPDATE app_user SET status = 'suspended' WHERE email = :e", e=OWNER_A)
+        try:
+            run_id = _on_app_role(c, body)
+        finally:
+            _sql(c, "UPDATE app_user SET status = 'active' WHERE email = :e", e=OWNER_A)
+        _refused_plainly(c, run_id, record_write.OWNER_GONE)
+        assert _decisions_of(c, run_id) == [] and _pauses(c, run_id) == 0
+        assert _all(c, "SELECT id FROM pm_tasks WHERE source = 'automation'") == []
+
+    # ── The rights and the values ───────────────────────────────────────
+
+    @pytest.mark.parametrize(("data", "code", "field"), [
+        ({"qty": 1}, "field_invalid", "title"),
+        ({"title": "A", "qty": "many"}, "field_invalid", "qty"),
+        ({"title": "A", "nope": 1}, "field_invalid", "nope"),
+    ])
+    def test_a_write_that_the_app_refuses_says_why(self, c, data, code, field):
+        run_id, made = _card(c, _flow(c, data))
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1
+        run = _run(c, run_id)
+        assert run.status == "failed", run
+        assert run.error == f"node 'write' failed: {record_write.words(code, field)}"
+        assert _orders(c) == 0
+
+    @pytest.mark.parametrize(("data", "code"), [
+        ({"title": "{{trigger.record_id}}"}, record_write.NOT_FIXED),
+        ({**_FULL, "salary": 5}, record_write.CANNOT_SHOW),
+        ({**_FULL, "note": "long " * 2000}, record_write.CARD_TOO_LONG),
+    ])
+    def test_a_write_that_a_card_cannot_show_gets_no_card(self, c, data, code):
+        wid = _flow(c, data)
+        _change(c)
+        [run] = _runs_of(c, wid)
+        _refused_plainly(c, run.id, code)
+        assert _decisions_of(c, run.id) == [] and _pauses(c, run.id) == 0
+
+    def test_the_card_of_a_change_names_the_record_and_its_new_value(self, c):
+        rec = _seed_record(c, c.org_a, OWNER_A, c.pkg_a, c.obj_a, "Plant 4")
+        wid = _flow(c, config={"package_id": c.pkg_a, "action": "edit", "record_id": rec,
+                               "data": {"site": "Plant 9"}})
+        run_id, made = _card(c, wid)
+        shown = _one(c, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
+        assert shown.description.endswith(
+            "Action: change a record in visit\n"
+            f"Record: Plant 4 ({rec})\nValues (1):\n- site: Plant 9")
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1 and _site(c, rec) == "Plant 9", _error_of(c, run_id)
+
+    def test_no_disable_and_no_publish_comes_between_the_checks_and_the_write(
+        self, c, monkeypatch,
+    ):
+        from sqlalchemy.exc import OperationalError
+
+        wid = _flow(c)
+        run_id, made = _card(c, wid)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        real, held = invoke._do_object_write, []
+
+        async def write(*a: Any, **k: Any) -> None:
+            for sql, params in (
+                ("UPDATE workflows SET status = 'disabled' WHERE id = CAST(:x AS uuid)", wid),
+                ("UPDATE apps SET live_version = 2 WHERE id = CAST(:x AS uuid)",
+                 c.shop[c.org_a][0]),
+            ):
+                lock = "SELECT id FROM apps WHERE id = CAST(:x AS uuid) FOR UPDATE"
+                try:
+                    with c.admin_engine.begin() as conn:
+                        conn.execute(text("SET LOCAL lock_timeout = '300ms'"))
+                        conn.execute(text(lock if "apps" in sql else sql), {"x": params})
+                except OperationalError:
+                    held.append(sql.split()[1])
+            await real(*a, **k)
+
+        monkeypatch.setattr(invoke, "_do_object_write", write)
+        assert _scan(c) == 1
+        assert held == ["workflows", "apps"]
+        assert _orders(c) == 1, _error_of(c, run_id)
+
+    def test_the_app_of_another_org_gets_no_card(self, c):
+        wid = _flow(c, config={"package_id": c.shop[c.org_b][0], "action": "add", "data": _FULL})
+        _change(c)
+        [run] = _runs_of(c, wid)
+        _refused_plainly(c, run.id, park.WRITE_UNRESOLVED)
+        assert _orders(c, c.org_b) == 0 and _decisions_of(c, run.id) == []
+
+    def test_the_two_orgs_stay_apart(self, c):
+        mine, theirs = _flow(c), _flow(c, org=c.org_b)
+        run_id, made = _card(c, theirs)
+        assert _runs_of(c, mine) == [] and made.decider == OWNER_B
+        _answer(c, c.org_b, OWNER_B, str(made.id), "yes")
+        assert _scan(c) == 1 and _run(c, run_id).status == "succeeded"
+        assert (_orders(c, c.org_a), _orders(c, c.org_b)) == (0, 1)
+
+    # ── The cap of open cards ───────────────────────────────────────────
+
+    def test_twenty_five_changes_make_five_cards_and_one_skipped_row(self, c):
+        wid = _flow(c)
+        _change(c, 25)
+        runs = _runs_of(c, wid)
+        assert [r.status for r in runs] == ["paused"] * 5 + ["cancelled"]
+        assert runs[-1].error == record_write.CAP_REASON
+        assert _open(c, wid) == 5
+        # An answer frees one place, and the next change takes it.
+        [made] = _decisions_of(c, runs[0].id)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "no")
+        assert _scan(c) == 1 and _open(c, wid) == 4
+        _change(c, 2)
+        assert _open(c, wid) == 5
+
+    def test_one_call_with_twenty_five_changes_never_passes_the_cap(self, c, monkeypatch):
+        """A logic module emits one event for each write of one call. Here no run
+        ends between two events, and the limit of live runs is out of the way."""
+        monkeypatch.setattr(service, "MAX_CONCURRENT_RUNS_PER_WORKFLOW", 100)
+        monkeypatch.setattr(service, "MAX_CONCURRENT_RUNS", 100)
+        wid = _flow(c)
+        out = invoke._Outcome(action="post")
+        for _ in range(25):
+            rec = str(uuid.uuid4())
+            out.logic_events.append(("studio.record.created", {
+                "package_id": c.pkg_a, "object": "visit", "record_id": rec, "op": "create",
+                "actor": OWNER_A, "changed": []}, None))
+        monkeypatch.setattr(invoke, "emit_record_event", c.emit)
+        from acb_common.db import bind_tenant, release_tenant
+
+        async def body() -> None:
+            token = bind_tenant(c.org_a)
+            try:
+                await invoke._emit_logic_events(out, c.org_a)
+            finally:
+                release_tenant(token)
+
+        _on_app_role(c, body)
+        assert _open(c, wid) == 5
+        assert {r.status for r in _runs_of(c, wid)} == {"paused", "cancelled"}
+        assert _orders(c) == 0
+
+    def test_two_changes_at_one_time_cannot_make_six(self, c, monkeypatch):
+        """Both events pass the door at four cards. The lock on the row of the
+        workflow makes the second count wait for the first card."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        wid = _flow(c)
+        _change(c, 4)
+        assert _open(c, wid) == 4
+        barrier: dict[str, Any] = {}
+        real = record_write._workflow_refusal
+
+        async def held(*a: Any, **k: Any) -> Any:
+            gate = barrier.setdefault("b", asyncio.Barrier(2))
+            await asyncio.wait_for(gate.wait(), 30)
+            return await real(*a, **k)
+
+        monkeypatch.setattr(record_write, "_workflow_refusal", held)
+
+        async def body() -> None:
+            token = bind_tenant(c.org_a)
+            try:
+                await asyncio.gather(_emit_change(c, c.org_a), _emit_change(c, c.org_a))
+            finally:
+                release_tenant(token)
+
+        _on_app_role(c, body)
+        runs = _runs_of(c, wid)
+        assert _open(c, wid) == 5
+        assert sorted(r.status for r in runs) == ["cancelled"] + ["paused"] * 5
+        assert [r.error for r in runs if r.status == "cancelled"] == [record_write.CAP_REASON]
+
+    # ── Two workflows that start each other ─────────────────────────────
+
+    def test_two_workflows_that_start_each_other_stop_at_the_limit(self, c, monkeypatch):
+        """The write goes out as each other record event. The owner sees ONE card
+        at a time, and the loop goes on only while the owner says yes. Here the
+        owner always says yes, and the limit of 5a stops it."""
+        monkeypatch.setattr(triggers, "CRM_EVENT_RUNS_PER_WINDOW", 3)
+        monkeypatch.setattr(invoke, "emit_record_event", c.emit)
+        there = _flow(c, name="there")
+        back = _flow(c, name="back", source=c.shop[c.org_a][0], obj="order",
+                     config=_write_config(c.pkg_a))
+        _change(c)
+
+        async def settle() -> int:
+            done = await scheduler.scan_due_waits(None)
+            for _ in range(3):  # the resumed run writes, and its event starts a run
+                await _drain_runs()
+            return done
+
+        yeses = 0
+        for _ in range(12):
+            waiting = _all(c, "SELECT id::text AS id FROM pm_decisions WHERE answered_at IS NULL")
+            assert len(waiting) <= 1
+            if not waiting:
+                break
+            _answer(c, c.org_a, OWNER_A, waiting[0].id, "yes")
+            assert _on_app_role(c, settle) == 1
+            yeses += 1
+        assert yeses == 6
+        assert (_orders(c), _records(c, c.obj_a)) == (3, 3)
+        assert [r.status for r in _runs_of(c, back)] == ["succeeded"] * 3
+        last = _runs_of(c, there)[-1]
+        assert (last.status, last.error) == ("cancelled", triggers.RECORD_WINDOW_REASON)
+
+    # ── The runs that stay refused ──────────────────────────────────────
+
+    @pytest.mark.parametrize(("kind", "by", "event", "linked"), [
+        ("manual", OWNER_A, "", False),
+        ("api", "agent", "", False),
+        ("webhook", "hook", "studio.record.created", False),
+        ("event", "event:studio", "studio.record.created", False),
+        ("event", "event:studio.form", "studio.form.submitted", False),
+        ("event", "scheduler:timer", "studio.record.breached", True),
+        ("event", "event:crm", "crm.lead.created", False),
+    ], ids=["manual", "api", "webhook", "signed_webhook", "form", "breach", "crm"])
+    def test_each_other_run_gets_no_card_and_writes_nothing(self, c, kind, by, event, linked):
+        wid = _flow(c)
+
+        async def body() -> str:
+            link = {"package_id": c.pkg_a, "record_id": str(uuid.uuid4())} if linked else {}
+            return await service.start_run(
+                workflow_id=wid, workflow_name="x", version=1, serialized=c.wf[wid][2],
+                trigger_kind=kind, started_by=by, organization_id=c.org_a,
+                trigger_payload={"source": "studio", "event_type": event}, **link)
+
+        run_id = _on_app_role(c, body)
+        _refused_plainly(c, run_id, record_write.NOT_A_CHANGE)
+        assert _decisions_of(c, run_id) == [] and _pauses(c, run_id) == 0 and _orders(c) == 0
+
+    def test_the_write_itself_refuses_a_breach_run_with_a_yes(self, c):
+        """Past the gate, the write reads the stored run again."""
+        run_id, made = _card(c, _flow(c))
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        _sql(c, "UPDATE workflow_runs SET started_by = 'scheduler:timer' "
+                "WHERE id = CAST(:r AS uuid)", r=run_id)
+        assert _scan(c) == 1
+        _refused_plainly(c, run_id, record_write.NOT_A_CHANGE)
+        assert _orders(c) == 0
+
+    # ── The other switches ──────────────────────────────────────────────
+
+    @pytest.mark.parametrize(("flag", "code"), [
+        ("auto_park_orgs", record_write.CARDS_OFF),
+        ("decisions_orgs", record_write.CARDS_OFF),
+        ("studio_orgs", record_write.STUDIO_OFF),
+    ])
+    def test_a_switch_that_is_off_refuses_and_never_takes_the_broker_door(
+        self, c, monkeypatch, flag, code,
+    ):
+        wid = _flow(c)
+        # The event door asks STUDIO_ORGS too, so this run starts past the door.
+        rec = str(uuid.uuid4())
+
+        async def body() -> str:
+            return await service.start_run(
+                workflow_id=wid, workflow_name="x", version=1, serialized=c.wf[wid][2],
+                trigger_kind="event", started_by="event:studio", organization_id=c.org_a,
+                trigger_payload={"source": "studio", "event_type": "studio.record.created"},
+                package_id=c.pkg_a, record_id=rec)
+
+        run_id = _on_app_role(c, body)
+        [made] = _decisions_of(c, run_id)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        monkeypatch.setattr(get_settings(), flag, c.org_b)
+        at_the_gate = _on_app_role(c, body)
+        _refused_plainly(c, at_the_gate, code)
+        assert _decisions_of(c, at_the_gate) == [] and _pauses(c, at_the_gate) == 0
+        assert _scan(c) == 1
+        _refused_plainly(c, run_id, code)
+        assert _orders(c) == 0
+
+    def test_with_the_unattended_list_empty_no_run_starts_and_a_yes_waits(self, c):
+        wid = _flow(c)
+        run_id, made = _card(c, wid)
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        c.listed = ""
+        _change(c)
+        assert len(_runs_of(c, wid)) == 1 and _scan(c) == 0
+        assert _run(c, run_id).status == "paused" and _orders(c) == 0
+
+    # ── The flag off, and the schedule run ──────────────────────────────
+
+    def test_with_the_flag_off_an_event_run_is_as_before(self, c, monkeypatch):
+        monkeypatch.setattr(get_settings(), "workflow_studio_write_orgs", c.org_b)
+        run_id, made = _card(c, _flow(c, name="Order it"))
+        plan = SimpleNamespace(uses="object:order.create", package_name="Shop")
+        shown = _one(c, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
+        stored = {k: _FULL[k] for k in sorted(_FULL, key=lambda k: (len(k), k))}  # jsonb order
+        assert shown.description == park.park_write_detail(plan, None, stored)
+        assert set(made.payload) == {"run_id", "pause_id", "node_id", "workflow_id",
+                                     park.WRITE_DIGEST}
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        assert _scan(c) == 1
+        assert _run(c, run_id).error == (
+            "node 'write' failed: the Studio write did not run (not_scheduled)")
+        assert _orders(c) == 0
+        # No cap, and with the park off the broker door takes the gate.
+        wid = _flow(c)
+        _change(c, 7)
+        assert _open(c, wid) == 7
+        monkeypatch.setattr(get_settings(), "auto_park_orgs", "")
+        _change(c)
+        assert [p.action for p in c.proposals] == ["workflow.resume_run"] * 2
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_a_schedule_run_does_not_change(self, c, monkeypatch, on):
+        if not on:
+            monkeypatch.setattr(get_settings(), "workflow_studio_write_orgs", "")
+        run_id, made = _park(c)
+        shown = _one(c, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
+        plan = SimpleNamespace(uses="object:visit.create", package_name="Visits")
+        assert shown.description == park.park_write_detail(
+            plan, None, _write_config(c.pkg_a)["data"])
+        assert park.APP_VERSION not in made.payload
+        _answer(c, c.org_a, OWNER_A, str(made.id), "yes")
+        # A disable after the card does not stop a schedule run (a known gap).
+        _sql(c, "UPDATE workflows SET status = 'disabled' WHERE id = CAST(:wid AS uuid)",
+             wid=c.wf["Write in A"][0])
+        assert _scan(c) == 1
+        assert _run(c, run_id).status == "succeeded" and _records(c, c.obj_a) == 1
+        mark = _one(c, "SELECT snapshot ->> :k AS m FROM workflow_run_pauses "
+                       "WHERE run_id = CAST(:r AS uuid)", k=record_write.WRITTEN, r=run_id)
+        assert mark.m is None

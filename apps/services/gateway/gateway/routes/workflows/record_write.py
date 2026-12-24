@@ -360,12 +360,14 @@ async def _titles(db: Any, member: str, package_id: str, field: Any, value: Any)
 async def _value_lines(
     db: Any, member: str, package_id: str, obj: Any, data: dict[str, Any], indent: str = "",
 ) -> list[str]:
-    """One line for each value of *data*, with the label of the field."""
+    """One line for each value of *data*, with the label of the field, in the
+    order of the fields of the app."""
     from gateway.studio import objects_store
 
     fields = {f.key: f for f in obj.fields} if obj is not None else {}
     out: list[str] = []
-    for key, value in data.items():
+    for key in [k for k in fields if k in data] + [k for k in data if k not in fields]:
+        value = data[key]
         field = fields.get(key)
         name = str(getattr(field, "label", None) or key)
         if _must_hide(field, str(key)):
