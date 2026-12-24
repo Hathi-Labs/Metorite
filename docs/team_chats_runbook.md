@@ -121,7 +121,7 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | `unknown_reader`, `inactive_reader`, `no_readers` | 422 | A person on the list is not an active member, or the list is empty. |
 | `store_failed` | 503 | "That did not save. Try again in a minute." |
 
-The codes of the files of a group (`team_chats.md` §7.15.6). `team_chats.file_send_slow` means that a reader did not take a file in 120 seconds.
+The codes of the files of a group (`team_chats.md` §7.15.6). `team_chats.file_send_slow` means that a reader did not take a file in 120 seconds. The server then also writes "ASGI callable returned without completing response". A line under 1.1 Mbit/s is too slow for a file of 16 MB.
 
 | Code | Status | What it means |
 |---|---|---|

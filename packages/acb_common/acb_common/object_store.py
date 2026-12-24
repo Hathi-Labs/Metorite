@@ -411,13 +411,19 @@ def _cap(max_bytes: int | None) -> int:
     return min(limit, max_bytes) if max_bytes else limit
 
 
+def _code_of(exc: Exception) -> str:
+    """The code of the store, or "". An error of the connection holds a
+    ``response`` of None: the store gave no answer."""
+    response = getattr(exc, "response", None) or {}
+    return str(response.get("Error", {}).get("Code", ""))
+
+
 def _missing(exc: Exception) -> bool:
-    code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", ""))
-    return code in ("404", "NoSuchKey", "NotFound")
+    return _code_of(exc) in ("404", "NoSuchKey", "NotFound")
 
 
 def _fail(op: str, exc: Exception) -> ObjectStoreError:
-    code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", "")) or type(exc).__name__
+    code = _code_of(exc) or type(exc).__name__
     _log.warning("object_store.failed", op=op, code=code)
     return ObjectStoreError(f"the object store refused {op}: {code}")
 
