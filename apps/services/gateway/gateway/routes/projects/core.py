@@ -2661,6 +2661,69 @@ def triage_exclusion_clause(alias: str = "t") -> str:
     )
 
 
+# ── The projects that take a new task (WS-64 PF-2) ──────────────────────────
+
+#: The company projects of the organization that hold tasks and are open. The
+#: walk goes DOWN from each live root, so an archived project hides each
+#: project below it, also a child whose own ``archived_at`` is NULL.
+#: ``UNION`` ends the walk on a cycle. The last lines are the rule of
+#: :func:`assert_holds_tasks` in SQL: a team root is a space, and a folder
+#: holds projects. ``personal_owner`` is on each node of a personal tree, so a
+#: personal project and an Area are out (``one_projects_app.md`` §9f.5 item 2).
+_COMPANY_HOMES_SQL = """
+WITH RECURSIVE live AS (
+    SELECT id, parent_project_id, kind, personal_owner FROM pm_projects
+    WHERE organization_id = CAST(:vis_org AS uuid)
+      AND parent_project_id IS NULL
+      AND archived_at IS NULL
+    UNION
+    SELECT c.id, c.parent_project_id, c.kind, c.personal_owner
+    FROM pm_projects c
+    JOIN live l ON c.parent_project_id = l.id
+    WHERE c.organization_id = CAST(:vis_org AS uuid)
+      AND c.archived_at IS NULL
+)
+SELECT id FROM live
+WHERE parent_project_id IS NOT NULL
+  AND personal_owner IS NULL
+  AND coalesce(kind, 'project') <> 'folder'
+"""
+
+
+def company_home_clause(vis: Visibility, column: str = "id") -> str:
+    """True when *column* names a company project that the member may add a
+    task to.
+
+    A grant has no level: a member who can see a project can add a task to it.
+    So the rule has three parts. ``Visibility.project_clause`` shows the
+    project. No project of its line is archived. And it holds tasks, so it is
+    no space and no folder.
+
+    ⚠️ **A visible TASK does not prove a visible PROJECT.** The assignee arm of
+    :func:`task_visibility_clause` shows a member a task in a project that is
+    closed to them. A read that goes from a task to its project must AND this
+    clause too, on ``t.project_id``. Fence:
+    ``tests/unit/test_projects_guess_r8.py``.
+    """
+    return f"({vis.project_clause(column)} AND {column} IN ({_COMPANY_HOMES_SQL}))"
+
+
+async def company_task_homes(db: Any, vis: Visibility) -> list[Any]:
+    """``(id, name)`` of each company project that the member may add a task to.
+
+    THE one read of that list (WS-64 PF-2). The guess ranks it, and the
+    clarifier takes it in CL-2 (task 1610). It holds no personal project and
+    no Area: ``item_lens.projects_for`` reads those.
+    """
+    return list((await db.execute(
+        text(
+            "SELECT p.id::text AS id, p.name FROM pm_projects p "
+            f"WHERE {company_home_clause(vis, 'p.id')} ORDER BY p.id"
+        ),
+        vis.params,
+    )).fetchall())
+
+
 # ── "Mine" — one definition (WS-64 OP-11) ───────────────────────────────────
 
 #: The arms of :func:`mine_clause`. ``"assigned"`` alone is the read of
