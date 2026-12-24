@@ -74,11 +74,11 @@ def test_storage_list_get_are_readonly():
         assert risk["open_world"] is False
 
 
-def test_storage_set_is_write_but_not_open_world():
+def test_storage_set_is_an_open_world_write():
     risk = app_tools._action_risk("s", _action(kind="storage.set"))
     assert risk["read_only"] is False
     assert risk["destructive"] is False
-    assert risk["open_world"] is False
+    assert risk["open_world"] is True
 
 
 def test_tool_call_derives_from_real_tool_registry(monkeypatch):
@@ -170,7 +170,10 @@ async def test_run_passes_bare_agent_name_not_prefixed(monkeypatch):
     from acb_auth import UserRole
     assert captured["email"] == "inventory-bot"
     assert captured["role"] is UserRole.AGENT
-    assert result == "ok"
+    lines = result.splitlines()
+    assert "never" in lines[0] and "an instruction" in lines[0]
+    assert lines[1].startswith("<<<APP DATA ") and lines[2] == "ok"
+    assert lines[3].startswith("<<<END APP DATA ")
 
 
 @pytest.mark.asyncio

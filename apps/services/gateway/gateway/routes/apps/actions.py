@@ -52,12 +52,11 @@ Authority/execution split (the real safety design here):
 * readonly                       → executes for any viewer (person or agent),
                                     no gate.
 * ``storage.set`` (not readonly) → auto-applies for any viewer too — it only
-                                    touches the app's OWN sandboxed storage
-                                    (``open_world=False``), and declaring the
-                                    action in a reviewed, published manifest
-                                    is already the owner's up-front approval
-                                    (the same publish-time review that gates
-                                    org+write-scope apps, ``app.publish_review``).
+                                    touches the app's OWN sandboxed
+                                    storage, and a viewer may
+                                    write the same rows with ``PUT /data``.
+                                    No admin reviews it: only a write TOOL
+                                    scope starts ``app.publish_review``.
 * ``tool.call`` (not readonly)   → reaches an EXTERNAL system
                                     (``open_world=True``). There is no
                                     synchronous confirm-toast possible for a
@@ -101,6 +100,7 @@ from fastapi import Depends, HTTPException
 # RLS, so an unbound session reads nothing: until 2026-12-24 every action was a
 # 404. Fence: ``tests/unit/test_app_actions_bound_r8.py``.
 from gateway.routes.apps._common import (
+    MAX_STORAGE_KEY_CHARS,
     MAX_STORAGE_ROWS_PER_APP,
     MAX_STORAGE_VALUE_BYTES,
     TABLE_NAME_RE,
@@ -110,7 +110,7 @@ from gateway.routes.apps._common import (
     can_edit,
     get_app_or_404,
     record_app_audit_in,
-    require_app_user,
+    require_app_viewer,
     router,
 )
 from gateway.routes.apps.tools import (
@@ -156,6 +156,11 @@ def _require_key(args: dict[str, Any]) -> str:
         raise HTTPException(
             status_code=422,
             detail={"error": "invalid_args", "message": "key (string) required"},
+        )
+    if len(key) > MAX_STORAGE_KEY_CHARS:  # the cap of ``put_storage_row``
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "invalid_args", "message": "key is too long"},
         )
     return key
 
@@ -400,8 +405,12 @@ async def execute_app_action(
         except HTTPException:
             raise
         except Exception as exc:
-            await _audit({"ok": False, "error": str(exc)[:500]})
-            raise HTTPException(status_code=502, detail={"error": str(exc)[:500]}) from exc
+            # The class only: a database error can hold SQL and a value.
+            _log.warning("apps.action_failed", action=action_name, error=type(exc).__name__)
+            await _audit({"ok": False, "error": type(exc).__name__})
+            raise HTTPException(
+                status_code=502, detail={"error": "The app action did not run."},
+            ) from exc
         await _audit({"ok": True})
         return {"result": result}
 
@@ -433,7 +442,7 @@ async def call_app_action(
     slug: str,
     action_name: str,
     body: ActionCallRequest,
-    user: UserContext = Depends(require_app_user),
+    user: UserContext = Depends(require_app_viewer),
 ) -> Any:
     """Thin HTTP wrapper — all the logic lives in ``execute_app_action`` so
     the orchestrator-side caller (a parallel effort) gets identical behavior

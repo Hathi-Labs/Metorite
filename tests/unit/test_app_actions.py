@@ -36,7 +36,7 @@ import pytest
 from acb_auth import UserContext, UserRole
 from action_broker import AuthorityTier, Disposition, decide_disposition
 from fastapi import HTTPException
-from gateway.routes.apps import actions
+from gateway.routes.apps import _common, actions
 from gateway.routes.apps.actions import (
     ActionCallRequest,
     call_app_action,
@@ -481,3 +481,59 @@ async def test_route_delegates_to_execute_app_action(
         "myapp", "get_low_stock", ActionCallRequest(), user=VIEWER,
     )
     assert resp == {"result": [{"key": "s1", "value": {"remaining_g": 10}}]}
+
+
+# ── The org-level off switch and the limits of the data route ───────────
+
+
+@pytest.mark.parametrize("path", ["/apps/myapp/actions/get_note", "/apps/myapp/tools/demo.read"])
+def test_a_member_denied_apps_use_is_refused(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    """``apps:use:*`` turns off every custom app, so it guards these doors too."""
+    from acb_auth import build_access, get_current_user
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes.apps import tools
+
+    async def _reached(*_a: Any, **_k: Any) -> Any:
+        raise HTTPException(status_code=418)
+
+    @asynccontextmanager
+    async def _session(*_a: Any) -> AsyncIterator[None]:
+        yield None
+
+    monkeypatch.setattr(actions, "execute_app_action", _reached)
+    monkeypatch.setattr(tools, "_tenant_session", _session)
+    monkeypatch.setattr(tools, "get_app_or_404", _reached)
+    app = FastAPI()
+    app.include_router(_common.router)
+    seen = {}
+    for name, rules in (("allowed", []), ("denied", [("apps:use:*", "deny")])):
+        user = UserContext(email="member@example.test", role=UserRole.EMPLOYEE,
+                           access=build_access(["apps:use:*"], rules))
+        app.dependency_overrides[get_current_user] = lambda u=user: u
+        seen[name] = TestClient(app).post(path, json={"args": {}}).status_code
+    assert seen == {"allowed": 418, "denied": 403}
+
+
+async def test_a_key_over_the_cap_of_the_data_route_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = {"actions": [{"name": "log_usage", "kind": "storage.set", "table": "spools"}]}
+    _, db = _patch_common(monkeypatch, manifest=manifest, db=_FakeDB())
+    with pytest.raises(HTTPException) as exc:
+        await execute_app_action(
+            "myapp", "log_usage", {"key": "k" * 257, "value": 1}, VIEWER)
+    assert exc.value.status_code == 422
+    assert db.data == {}
+
+
+async def test_a_database_error_does_not_reach_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = {"actions": [{"name": "get_low_stock", "kind": "storage.list", "table": "spools"}]}
+    _patch_common(monkeypatch, manifest=manifest)
+
+    async def _boom(*_a: Any) -> Any:
+        raise RuntimeError("SELECT secret FROM app_data")
+
+    monkeypatch.setattr(actions, "_run_storage_list", _boom)
+    with pytest.raises(HTTPException) as exc:
+        await execute_app_action("myapp", "get_low_stock", {}, VIEWER)
+    assert exc.value.status_code == 502
+    assert "SELECT" not in str(exc.value.detail)

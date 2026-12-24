@@ -108,8 +108,8 @@ def _action_risk(slug: str, action: dict[str, Any]) -> dict[str, bool]:
     """Risk hints for one action — DERIVED, never the manifest's own
     (untrusted) ``readonly`` field. Mirrors ``actions.py``'s own authority
     derivation: ``storage.list``/``storage.get`` are read-only by
-    construction; ``storage.set`` touches only the app's own sandboxed
-    storage (never open-world); ``tool.call`` inherits the REAL wrapped
+    construction; ``storage.set`` is not destructive, but other people read
+    what it writes, so it is open-world; ``tool.call`` inherits the REAL wrapped
     tool's registered risk from ``_TOOL_REGISTRY`` (an unrecognised/removed
     tool is treated as destructive + open-world — fail conservative, not
     permissive).
@@ -119,8 +119,11 @@ def _action_risk(slug: str, action: dict[str, Any]) -> dict[str, bool]:
         return {"read_only": True, "destructive": False,
                 "idempotent": True, "open_world": False}
     if kind == "storage.set":
+        # Open world (task 566): each viewer of the app, and a later run, reads
+        # these rows. So a run that holds mail or other outside text treats the
+        # write as a way out (``acb_skills.egress.is_egress_tool``).
         return {"read_only": False, "destructive": False,
-                "idempotent": False, "open_world": False}
+                "idempotent": False, "open_world": True}
     try:
         from gateway.routes.apps.tools import _TOOL_REGISTRY  # noqa: PLC0415
         spec = _TOOL_REGISTRY.get(str(action.get("tool") or ""))
@@ -160,7 +163,11 @@ def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any
                 f"Sent for human review (action_id={result.get('action_id')}) "
                 "— this action reaches an external system and needs approval."
             )
-        return str(result.get("result"))
+        # A person or another run wrote these rows, so the text is data.
+        from acb_skills.untrusted import UntrustedFrame  # noqa: PLC0415
+        frame = UntrustedFrame.new()
+        return (frame.note(f"The data of the app {slug} follows.") + "\n"
+                + frame.wrap("APP DATA", str(result.get("result"))))
 
     _run.__name__ = tool_name
     _run.__doc__ = f"[Custom App: {slug}] {description}"

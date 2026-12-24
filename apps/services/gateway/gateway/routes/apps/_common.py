@@ -33,8 +33,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 
 # The tenant-bound seam (BO-10 → MT-1c/H2). `_tenant_session` IS
-# `acb_common.db.tenant_session`, aliased per-package: every submodule imports it from here BY NAME, which is the
-# per-module seam the hermetic tests patch. The tenant comes from the request
+# `acb_common.db.tenant_session`, aliased per-package: every submodule
+# imports it from here BY NAME, which is the per-module seam the hermetic tests patch. The tenant comes from the request
 # context — bound once in `_with_resolved_access` — so no call site passes
 # one (H2). A call outside a bound request raises `TenantUnbound` rather than
 # defaulting: fail closed, never "the usual org".
@@ -50,6 +50,7 @@ router = APIRouter(prefix="/apps", tags=["apps"])
 MAX_SOURCE_FILE_BYTES = 2 * 1024 * 1024        # per workspace file (read/write)
 MAX_BUNDLE_BYTES = 5 * 1024 * 1024             # published entry-file snapshot
 MAX_STORAGE_VALUE_BYTES = 64 * 1024            # one app_data value (JSON)
+MAX_STORAGE_KEY_CHARS = 256                    # one app_data key
 MAX_STORAGE_ROWS_PER_APP = 5000                # total app_data rows per app
 MAX_AI_OUTPUT_TOKENS = 2000                    # cc.ai.complete max_tokens clamp
 DEFAULT_AI_BUDGET_TOKENS = 2_000_000           # monthly tokens when manifest is silent

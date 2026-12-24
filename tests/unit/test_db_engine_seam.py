@@ -584,7 +584,7 @@ def test_routes_whatsapp_holds_at_its_named_remainder() -> None:
 
 def test_routes_apps_is_converted_and_stays_converted() -> None:
     """The Custom Apps package acquires sessions through `tenant_session`,
-    except the named H4 sites — pinned by EXACT count, both directions.
+    with no exception since task 566 S1 — pinned by EXACT count.
 
     A count above an entry (or a new file) is a handler whose queries will
     silently return nothing under RLS; a count below it is banked progress

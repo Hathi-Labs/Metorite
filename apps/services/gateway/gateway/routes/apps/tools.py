@@ -68,7 +68,7 @@ from gateway.routes.apps._common import (
     manifest_scopes,
     parse_db_manifest,
     record_app_audit_in,
-    require_app_user,
+    require_app_viewer,
     router,
 )
 from pydantic import BaseModel
@@ -161,7 +161,10 @@ async def _apply_publish_review(proposal: ActionProposal) -> dict[str, Any]:
     ``pending_actions`` gives that request only the rows of that tenant. So the
     write runs in ``_tenant_session(<that org>)``, never in an org of the
     payload. A proposal that changes no row raises, so the queue never says
-    "applied" for a publish that did not happen. Until 2026-12-24 the session was
+    "applied" for a publish that did not happen. The approval can come long after
+    the publish, so it also raises when the version no longer waits, the app is
+    archived, a newer version is live, or the visibility changed since then. The
+    row lock, as in ``publish.lock_app_row``, keeps that state still. Until 2026-12-24 the session was
     unbound, FORCE RLS hid both rows, and each approval did nothing.
     Fence: ``tests/unit/test_app_actions_bound_r8.py``.
 
@@ -189,17 +192,32 @@ async def _apply_publish_review(proposal: ActionProposal) -> dict[str, Any]:
         sets += ", visibility = :visibility"
         params["visibility"] = visibility
     async with _tenant_session(org) as db:
+        # A raise anywhere in this block rolls the whole write back.
+        locked = (await db.execute(
+            text("SELECT visibility, live_version, status FROM apps "
+                 "WHERE id = :app_id FOR NO KEY UPDATE"),
+            {"app_id": app_id},
+        )).fetchone()
+        if locked is None:
+            raise ToolExecutionError("the app of this review does not exist")
+        if locked.status == "archived":
+            raise ToolExecutionError("the app is archived. Publish again")
+        if locked.live_version is not None and locked.live_version > int(version):
+            raise ToolExecutionError("a newer version is live. Publish again")
+        if visibility and locked.visibility not in (
+                visibility, payload.get("visibility_before")):
+            raise ToolExecutionError("the sharing of the app changed. Publish again")
         approved = await db.execute(
             text(
                 "UPDATE app_versions SET review_status = 'approved' "
-                "WHERE app_id = :app_id AND version = :version"
+                "WHERE app_id = :app_id AND version = :version "
+                "AND review_status = 'pending'"
             ),
             {"app_id": app_id, "version": version},
         )
-        moved = await db.execute(text(f"UPDATE apps SET {sets} WHERE id = :app_id"), params)
-        # The raise is inside the block, so a half write rolls back.
-        if approved.rowcount != 1 or moved.rowcount != 1:
-            raise ToolExecutionError("the app version of this review does not exist")
+        if approved.rowcount != 1:
+            raise ToolExecutionError("this version does not wait for a review")
+        await db.execute(text(f"UPDATE apps SET {sets} WHERE id = :app_id"), params)
     _log.info("apps.publish_review_approved", app_id=app_id, version=version)
     return {"app_id": app_id, "version": version, "review_status": "approved"}
 
@@ -393,7 +411,7 @@ async def call_app_tool(
     slug: str,
     tool: str,
     body: ToolCallRequest,
-    user: UserContext = Depends(require_app_user),
+    user: UserContext = Depends(require_app_viewer),
 ) -> Any:
     """``cc.tools.call(tool, args)`` — the App Runtime API's integration proxy.
 

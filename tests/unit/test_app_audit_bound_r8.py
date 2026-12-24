@@ -29,8 +29,8 @@ b. Grant upsert, grant revoke and consent (``grants.py``).
 c. Storage put, storage delete and an AI call with its tokens (``runtime.py``).
 d. Sync and restore (``durability.py``).
 e. A read-only tool and a destructive tool (``tools.py``).
-f. An app action from a request, and from an agent run with no bound tenant
-   (``actions.py``). The row goes to the org of the app row.
+f. An app action (``actions.py``). The row goes to the bound org. With no bound
+   tenant the action is a 404 and writes no row (task 566).
 g. The source fence (R7): no unbound ``record_app_audit(`` call remains.
 h. (STU-J3c-2) A disable and an enable of a workflow, with the org on
    ``WORKFLOW_STOP_ORGS``, each write one ``action`` row in the org of the

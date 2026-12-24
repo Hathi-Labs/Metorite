@@ -16,7 +16,7 @@ approval raises. An approval that changes no row raises too.
 **The mutations (R7).** Each one makes this suite red:
 
 * ``_tenant_session(org)`` back to an unbound session, in any one function.
-* The ``rowcount`` check of ``_apply_publish_review`` removed.
+* Any one refusal of ``_apply_publish_review`` removed.
 * The ``if not org`` check of ``execute_app_action`` removed.
 
 Run::
@@ -179,7 +179,8 @@ def _pending(world: Any, org: str) -> ActionProposal:
 def _proposal(app_id: str, version: int) -> ActionProposal:
     return ActionProposal(id=str(uuid.uuid4()),
         actor="app:x", action="app.publish_review", target="app:x",
-        payload={"app_id": app_id, "version": version, "visibility": "org"},
+        payload={"app_id": app_id, "version": version, "visibility": "org",
+                 "visibility_before": "private"},
         authority=AuthorityTier.SUGGEST, destructive=True)
 
 
@@ -219,6 +220,32 @@ def test_r8_an_approval_of_a_missing_version_does_not_move_the_app(world) -> Non
     with pytest.raises(tools.ToolExecutionError):
         _run(world, world.a, lambda: tools._apply_publish_review(_proposal(app.id, 99)))
     assert _state(world, app.id) == (1, "private", "pending")
+
+
+@_DB_GATE
+@pytest.mark.parametrize("change", [
+    "UPDATE apps SET status = 'archived' WHERE id = CAST(:id AS uuid)",
+    "UPDATE apps SET live_version = 3 WHERE id = CAST(:id AS uuid)",
+    "UPDATE apps SET visibility = 'people' WHERE id = CAST(:id AS uuid)",
+    "UPDATE app_versions SET review_status = 'approved' "
+    "WHERE app_id = CAST(:id AS uuid) AND version = 2",
+], ids=["archived", "newer-live", "sharing-changed", "not-pending"])
+def test_r8_a_stale_approval_changes_nothing(world, change: str) -> None:
+    """The owner acts between the publish and the approval, and the owner wins."""
+    proposal = _pending(world, world.a)
+    app = world.apps[world.a]
+    with world.p.admin_engine.begin() as c:
+        c.execute(text(change), {"id": app.id})
+    before = (_state(world, app.id), _status(world, app.id))
+    with pytest.raises(tools.ToolExecutionError):
+        _run(world, world.a, lambda: tools._apply_publish_review(proposal))
+    assert (_state(world, app.id), _status(world, app.id)) == before
+
+
+def _status(world: Any, app_id: str) -> str:
+    with world.p.admin_engine.connect() as c:
+        return str(c.execute(text("SELECT status FROM apps WHERE id = CAST(:id AS uuid)"),
+                             {"id": app_id}).scalar_one())
 
 
 def test_the_seam_still_refuses_an_unbound_session() -> None:
