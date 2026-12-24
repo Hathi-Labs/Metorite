@@ -653,6 +653,16 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_celebrations.py.
     celebrations_orgs: str = ""
 
+    # ── Keep the act, and no promise with no act (task 2874) ────────────────
+    #
+    # CHAT_ACT_RULES_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and the rules of the email pack are byte-identical.
+    # On, the pack adds six rules about the acts of the chat. It is prompt
+    # text only, and it changes no tool and no card. The one reader is
+    # `acb_skills.tool_packs._act_rules_on`. A SIGHUP reload applies a change
+    # (`gateway/flag_reload.py`). Fence: tests/unit/test_email_act_rules.py.
+    chat_act_rules_orgs: str = ""
+
     # ── A card checks that its object did not change (HRD-10a) ──────────────
     #
     # CHAT_CARD_PRECONDITION_ORGS: a comma list of organization ids, or `*`.

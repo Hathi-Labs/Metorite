@@ -1,5 +1,5 @@
 -- ============================================================================
--- 830_team_channel_files_sent_at.sql: the time of the message on its file, and
+-- 833_team_channel_files_sent_at.sql: the time of the message on its file, and
 -- the index of the list of files (FILES-2, task 6748).
 --
 -- Why:  project-docs/specs/team_chats.md §7.15.6 item 3. A list of the files of
