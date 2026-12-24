@@ -706,3 +706,89 @@ def test_a_coded_value_is_pure_and_keeps_a_many_list() -> None:
     assert sf.max_entry_bytes(f) > sf.max_entry_bytes(_field("coded"))
     packed = sf.record_json({"f_key": {"system": "X-SYS", "code": "c" * sf.MAX_CODED_CHARS}})
     assert len(packed.encode("utf-8")) <= sf.max_entry_bytes(_field("coded")) + 2
+
+
+def test_a_create_drops_a_blank_text_of_an_optional_field() -> None:
+    """Task 6674 (round 5 of the Studio build eval). A form gives "" for an empty input, and an optional phone or
+    email refused "", so three apps that Mira built could not save a customer or a quote with no phone. On a CREATE
+    the store drops such a key before any rule reads it. A required field keeps its "" and still refuses it, and
+    validate_record itself does not change (the review of PR 4901: a stored blank must not read as a change on an
+    update). Mutation: drop the `isinstance(v, str)` test -> a blank number keeps; drop the helper call -> the
+    source fence below is red."""
+    import re
+    from pathlib import Path
+
+    import pytest
+    from acb_common.studio_fields import FieldError, FieldSpec, drop_blank_texts, validate_record
+
+    fields = [FieldSpec("name", "text", required=True), FieldSpec("phone", "phone"), FieldSpec("email", "email"),
+              FieldSpec("visits", "number"), FieldSpec("tags", "text", many=True)]
+    sent = {"name": "Asha", "phone": "", "email": "  ", "visits": 0, "tags": []}
+    assert drop_blank_texts(fields, sent) == {"name": "Asha", "visits": 0, "tags": []}
+    assert validate_record(fields, drop_blank_texts(fields, sent)) == {"name": "Asha", "visits": 0, "tags": []}
+    with pytest.raises(FieldError) as e:
+        validate_record(fields, drop_blank_texts(fields, {"name": "", "phone": ""}))
+    assert e.value.field == "name"
+    # validate_record keeps main's rule: an optional phone "" is still refused there.
+    with pytest.raises(FieldError):
+        validate_record(fields, {"name": "Asha", "phone": ""})
+    assert drop_blank_texts(fields, ["not", "a", "mapping"]) == ["not", "a", "mapping"]
+    # A sensitive field keeps its "": a write to it needs the right, whatever the value (SHARE-2b,
+    # test_studio_sensitivity_r8.py). Mutation: drop the level test -> red.
+    secret = [FieldSpec("iban", "text", sensitivity="restricted")]
+    assert drop_blank_texts(secret, {"iban": ""}) == {"iban": ""}
+    # The fence: the create branch of the store drops blanks before its first rule reads the data.
+    src = (Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway/studio/objects_store.py").read_text(
+        encoding="utf-8")
+    create = src[src.index('    if step.op == "create":'):]
+    assert re.search(r"step = replace\(step, data=drop_blank_texts\(held\.fields, step\.data\)\)\s+"
+                     r"_refuse_hidden_write\(held, step\.data, create=True\)", create)
+
+
+def test_an_update_drops_a_resent_blank_that_the_field_cannot_hold() -> None:
+    """Task 6685 (round 5 rescore). A Mira edit screen resends every field, so a quote with no email sent
+    ``email: ""`` on each save, and the store refused every edit. Now such a blank is no change: the key drops, the
+    stored value stays. A text field holds "" and keeps it (a blanked note clears the note). A required or a
+    sensitive field keeps its "". Mutation: drop the check_value test -> a blank note drops; drop the helper call
+    -> the source fence below is red."""
+    import re
+    from pathlib import Path
+
+    from acb_common.studio_fields import FieldSpec, drop_unsaveable_blanks
+
+    fields = [FieldSpec("title", "text", required=True), FieldSpec("email", "email"), FieldSpec("phone", "phone"),
+              FieldSpec("note", "text"), FieldSpec("visits", "number"), FieldSpec("due", "date"),
+              FieldSpec("iban", "text", sensitivity="restricted"), FieldSpec("pin", "phone", sensitivity="personal")]
+    sent = {"title": "", "email": "", "phone": "  ", "note": "", "visits": "", "due": "", "iban": "", "pin": ""}
+    assert drop_unsaveable_blanks(fields, sent) == {"title": "", "note": "", "iban": "", "pin": ""}
+    assert drop_unsaveable_blanks(fields, {"email": "a@x.test", "visits": 0}) == {"email": "a@x.test", "visits": 0}
+    assert drop_unsaveable_blanks(fields, None) is None
+    src = (Path(__file__).resolve().parents[2] / "apps/services/gateway/gateway/studio/objects_store.py").read_text(
+        encoding="utf-8")
+    # The drop comes after the hidden-key and mark refusals, so a hidden key answers the same for every type
+    # (review of PR 4929), and before the other refusals and the merge.
+    assert re.search(r"_refuse_hidden_write\(held, changes\)\s+refuse_mark\(held\.fields, changes\)\s+(#[^\n]*\s+)*"
+                     r"changes = dict\(drop_unsaveable_blanks\(held\.fields, changes\)\)\s+"
+                     r"_refuse_autonumber_keys\(held, changes\)", src)
+
+
+def test_the_ask_card_names_no_file_removal_for_a_resent_blank_on_an_update() -> None:
+    """Review of PR 4929 (P1). The store reads ``photo: ""`` on an update as no change and keeps the file, so the
+    approval card must not say "Remove 1 file". Mutation: drop the drop_unsaveable_blanks call in _file_places ->
+    the update names the photo."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.studio.invoke import _file_places
+
+    obj = SimpleNamespace(fields=[FieldSpec("name", "text"), FieldSpec("photo", "file")])
+    package = SimpleNamespace(id="p1")
+    update = {"id": "r1", "data": {"name": "Visit", "photo": ""}}
+    assert asyncio.run(_file_places(None, package, obj, update, [])) == []
+    # A real new file still names the field, and a create keeps today's card.
+    real = {"id": "r1", "data": {"photo": ["11111111-1111-1111-1111-111111111111"]}}
+    assert [f.key for f in asyncio.run(_file_places(None, package, obj, real, []))[0].fields] == ["photo"]
+    create = {"data": {"name": "Visit", "photo": ""}}
+    assert [f.key for f in asyncio.run(_file_places(None, package, obj, create, []))[0].fields] == ["photo"]
+

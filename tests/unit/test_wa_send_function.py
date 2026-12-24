@@ -786,12 +786,10 @@ async def test_no_log_line_holds_the_text_the_phone_the_wamid_or_the_token(world
 def test_each_driver_names_its_own_capability_set():
     from whatsapp_ingestion.providers import factory
     from whatsapp_ingestion.providers.base import BaseWhatsAppProvider
-    from whatsapp_ingestion.providers.bridge import BridgeProvider
     from whatsapp_ingestion.providers.cloud_api import WhatsAppCloudProvider
 
     assert BaseWhatsAppProvider.capabilities == frozenset()
     assert WhatsAppCloudProvider.capabilities == frozenset({"templates", "interactive"})
-    assert BridgeProvider.capabilities == frozenset()
     for name, cls in factory._PROVIDERS.items():
         assert "capabilities" in vars(cls), f"{name} does not name its own set"
         assert isinstance(cls.capabilities, frozenset)

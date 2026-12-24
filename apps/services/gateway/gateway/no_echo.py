@@ -1,14 +1,19 @@
-"""A route class whose 422 never sends a refused value back (FLEET-8).
+"""A route class whose refused body never comes back.
 
-FastAPI puts the refused ``input`` in each error of a 422. A body can hold a
-token, an account or a note, so a router that takes one uses this class. The
-body stays a typed model, so the docs still read its fields.
-``hide_input_in_errors`` of pydantic does not help: it hides the input in the
-text of the exception only, and FastAPI builds its answer from ``errors()``.
+FastAPI puts the refused value in the ``input`` of a 422, and the name of an
+extra key in its ``loc``. So the answer holds text that the caller typed. A
+lone surrogate in that text is worse: the answer cannot be encoded, the route
+answers 500, and uvicorn writes the traceback with the text into the log.
 
-Users: the box health writes, the foreman sync, and each ``/whatsapp`` route
-(WS-20 WA-C4a). Fence: ``wa-reauth-422`` in
-``tests/unit/test_wa_reauth_r8.py``.
+:class:`NoEchoRoute` keeps :data:`ERROR_KEYS` of each error and no text of the
+caller. Put it on a route whose body holds private text: ``route_class=`` of a
+router, or ``route_class_override=`` of one ``add_api_route``.
+
+Users: ``routes/box_health.py`` (FLEET-8), ``routes/foreman_sync.py``,
+``routes/projects/guess.py`` (WS-64 PF-2) and each ``/whatsapp`` route (WS-20
+WA-C4a). Fences: ``tests/unit/test_projects_guess_body.py``,
+``tests/unit/test_wa_reauth_r8.py`` and
+``tests/unit/test_agent_box_health_r8.py``.
 """
 
 from __future__ import annotations
@@ -18,14 +23,27 @@ from typing import Any
 from fastapi import Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException
 
-#: The keys of an error item that the answer keeps. ``input`` holds the
-#: refused value, and ``ctx`` can hold a part of it.
+#: The keys of an error that go back. The ``input`` and the ``ctx`` are left
+#: out, because they hold the refused value.
 ERROR_KEYS: tuple[str, ...] = ("type", "loc", "msg")
+
+#: The detail of FastAPI's 400 for bytes that are no text, or JSON that is too
+#: deep. It is a body error too, so it becomes the 422 of a body with no JSON.
+_UNREADABLE = "There was an error parsing the body"
+
+
+def _quiet(error: Any) -> dict[str, Any]:
+    kept = {key: error[key] for key in ERROR_KEYS if key in error}
+    if kept.get("type") == "extra_forbidden":
+        kept["loc"] = tuple(kept["loc"])[:-1]  # the last part is the caller's own key
+    return kept
 
 
 class NoEchoRoute(APIRoute):
-    """A 422 of this route keeps :data:`ERROR_KEYS` only."""
+    """A route that answers 422 for each body error, with no text of the body.
+    The body stays a typed model, so the docs still read its fields."""
 
     def get_route_handler(self) -> Any:
         handler = super().get_route_handler()
@@ -34,8 +52,15 @@ class NoEchoRoute(APIRoute):
             try:
                 return await handler(request)
             except RequestValidationError as exc:
-                raise RequestValidationError([
-                    {key: error[key] for key in ERROR_KEYS if key in error}
-                    for error in exc.errors()]) from None
+                raise RequestValidationError([_quiet(e) for e in exc.errors()]) from None
+            except HTTPException as exc:
+                if exc.status_code == 400 and exc.detail == _UNREADABLE:
+                    raise RequestValidationError([{
+                        "type": "json_invalid", "loc": ("body",),
+                        "msg": "The body is not JSON."}]) from None
+                raise
 
         return run
+
+
+__all__ = ["ERROR_KEYS", "NoEchoRoute"]

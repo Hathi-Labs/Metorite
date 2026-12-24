@@ -17,7 +17,7 @@ import {
 export const FILE_TYPES = "image/*,.pdf";
 
 /** The words of a page that cannot take a file: the door has no picker. */
-export const NO_FILES_HERE = "This page cannot attach a file, because file uploads are off for this workspace.";
+export const NO_FILES_HERE = "This page cannot attach a file here. File uploads are off for this workspace, or this is a test view of the app.";
 
 /** The words where a member writes a reply: the app sends nothing. */
 export const NO_MAIL =

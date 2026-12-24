@@ -399,7 +399,7 @@ def defer_chat_sweep(counts: dict[str, int], *, has_progress: bool) -> bool:
     The chunk that completes the import, and any history chunk after it,
     runs `classify_chats` once, so every imported chat gets its reply state
     (Q1, "triage normally"). A batch with a live message runs the hooks as
-    before. WS-20 WA-C3 fix round P2-2, after `bridge.py`'s backfill rule.
+    before. WS-20 WA-C3 fix round P2-2.
     """
     if counts.get("messages", 0):
         return False
@@ -455,11 +455,10 @@ async def _ingest_number(phone_number_id: str, sub_payload: dict[str, Any]) -> N
                           account_id=account_id, **org_counts)
             return
 
-        # Fire the shared post-sync pipeline (same brain the whatsmeow bridge uses).
+        # Fire the shared post-sync pipeline.
         # A batch of history alone counts no `messages`, so it does not fire
         # `on_new_messages` (WS-20 WA-C3 P8). It also skips the chat sweep
-        # until the import is complete (fix round P2-2, the bridge's backfill
-        # rule): the sweep reads every chat, and on a large import Meta would
+        # until the import is complete (fix round P2-2): the sweep reads every chat, and on a large import Meta would
         # time out and send the chunk again.
         if defer_chat_sweep(counts, has_progress=bool(result.history_progress)):
             _log.info("whatsapp.webhook.chat_sweep_deferred",

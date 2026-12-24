@@ -2,10 +2,8 @@
 
 The gateway and ingestion code call these methods and consume these dataclasses
 without knowing the transport details — the same contract the email vertical
-draws with ``BaseEmailProvider``. Two transports implement it: the official Meta
-Cloud API (:class:`~whatsapp_ingestion.providers.cloud_api.WhatsAppCloudProvider`)
-and the personal-number whatsmeow bridge
-(:class:`~whatsapp_ingestion.providers.bridge.BridgeProvider`).
+draws with ``BaseEmailProvider``. One transport implements it: the official Meta
+Cloud API (:class:`~whatsapp_ingestion.providers.cloud_api.WhatsAppCloudProvider`).
 """
 
 from __future__ import annotations
@@ -179,8 +177,8 @@ class SyncResult:
 class BaseWhatsAppProvider(ABC):
     """Abstract WhatsApp provider interface.
 
-    The Cloud API and the whatsmeow bridge both implement it; keeping the ABC
-    means the gateway send/media paths never import a concrete provider directly.
+    The Cloud API implements it. The ABC means that the gateway send and media
+    paths never import a concrete provider directly.
     """
 
     #: What a number on this driver can do (WS-WB WB-1c, ``whatsapp_bots.md``

@@ -93,6 +93,15 @@ export interface MachineAccount {
 }
 
 /**
+ * CLI-3a (task 6676, `metorite_forge.md` §20.5): one coding CLI of a machine.
+ * `agent` is the key of the Foreman adapter. `null`: no version reported.
+ */
+export interface MachineCli {
+  agent: string;
+  version: string | null;
+}
+
+/**
  * One row of the read. The MCAP-1 fields and the MCAP-4 fields are optional:
  * an old server sends none of them.
  */
@@ -132,6 +141,8 @@ export interface AgentMachine {
   // FLEET-8. `null`: the box sent no list, or the list is older than 30 minutes. An empty list: no login.
   accounts?: MachineAccount[] | null;
   accounts_at?: string | null;
+  // CLI-3a. Absent: the flag is off. `null`: the machine sent no list.
+  clis?: MachineCli[] | null;
 }
 
 export interface AgentMachines {
@@ -249,6 +260,30 @@ function parseAccounts(raw: unknown): MachineAccount[] | null {
   return out;
 }
 
+/** The names of the known CLI keys, as `foreman agents` names them. */
+const CLI_LABELS: ReadonlyMap<string, string> = new Map([
+  ["claude", "Claude Code"],
+  ["codex", "Codex CLI"],
+  ["gemini", "Gemini CLI"],
+  ["antigravity", "Antigravity CLI"],
+  ["copilot", "Copilot CLI"],
+  ["opencode", "OpenCode"],
+]);
+
+/** The CLIs of one row: each item with a key, one time for each key. No list reads `null`. */
+function parseClis(raw: unknown): MachineCli[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: MachineCli[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const agent = str(r.agent);
+    if (agent === null || out.some((c) => c.agent === agent)) continue;
+    out.push({ agent, version: str(r.version) });
+  }
+  return out;
+}
+
 function parseMachine(raw: unknown): AgentMachine | null {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw as Record<string, unknown>;
@@ -297,6 +332,7 @@ function parseMachine(raw: unknown): AgentMachine | null {
     last_switch: parseLastSwitch(r.last_switch),
     accounts: parseAccounts(r.accounts),
     accounts_at: validTime(r.accounts_at),
+    ...("clis" in r ? { clis: parseClis(r.clis) } : {}),
   };
 }
 
@@ -317,6 +353,13 @@ export const MACHINES_COPY = "Your machines. An admin sees every machine in the 
 export const MACHINES_EMPTY = "No machine reports yet.";
 export const MACHINES_READ_FAILED = "The machines could not be read. Try again in a moment.";
 export const MACHINE_NOT_REPORTED = "Not reported";
+export const MACHINE_CLIS_TITLE = "Coding CLIs";
+
+/** "Claude Code 2.1.357". An unknown key shows as it is. No claim that a version is the newest. */
+export function cliWords(cli: MachineCli): string {
+  const name = CLI_LABELS.get(cli.agent) ?? cli.agent;
+  return cli.version === null ? `${name}, version not reported` : `${name} ${cli.version}`;
+}
 
 /** "Machines (3)": the words of the button. Without a count, a failed read says only "Machines". */
 export function machinesButtonText(count: number | null): string {

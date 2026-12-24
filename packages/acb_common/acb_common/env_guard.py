@@ -5,8 +5,8 @@ Integrations routes (``gateway/routes/integrations.py``), the OAuth token
 writer (``gateway/routes/oauth.py``), the Models routes
 (``gateway/routes/settings.py::_write_env_key``), and the startup load of the
 credential store (``acb_llm/key_store.py``). On the box the env file is
-``/opt/acb/app/.env``. It is the ``EnvironmentFile`` of ``acb-gateway.service``
-and ``acb-whatsapp-bridge.service``. Since WS-49 BH-6 no root unit loads it:
+``/opt/acb/app/.env``. It is the ``EnvironmentFile`` of ``acb-gateway.service``.
+Since WS-49 BH-6 no root unit loads it:
 ``scripts/root_env.sh`` copies the names of
 ``deploy/hostinger/root_env_names.txt`` from it into ``/etc/acb/root.env``,
 which ``acb-backup.service`` and compose read. One process env and one file
@@ -596,6 +596,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-64 PF-2: PLAIN_FLOW_ORGS opens the guess of a capture for an org. A
+    # tenant must not open it for another org, so only the owner writes it.
+    "PLAIN_FLOW_ORGS",
     # WS-64 PJM-1: PROJECT_MEMBERS_ORGS changes who may delete and administer
     # a project in an org. A tenant must not set it, so only the owner writes it.
     "PROJECT_MEMBERS_ORGS",
@@ -625,6 +628,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TEAM_CHATS_VOICE_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
+    # FO-70d: the other three names of the link service. The env fence reads
+    # its Go code now.
+    "WA_GROUP_TRIAL_GATEWAY", "WA_GROUP_TRIAL_KEY_FILE", "WA_GROUP_TRIAL_MAX_DEVICES",
     # AROH-WA (task 6398): WA_BUILD, WA_APP_ENV and WA_UNIT_DROPINS steer the
     # root install of the link service. Only the Aroh deploy sets them, so
     # only the operator writes them.
@@ -705,6 +711,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # agent on a machine. A tenant must not open it for another org, so only
     # the owner writes it.
     "FORGE_ORGS",
+    # CLI-3a: FORGE_CLI_ORGS shows the CLI versions of each machine of an org.
+    # A tenant must not open it for another org, so only the owner writes it.
+    "FORGE_CLI_ORGS",
     # FORGE-12: FORGE_FIX_ORGS opens the fix of a bug for an org, and binds
     # the claim of a fix to a pinned box connection. A tenant must not change
     # it for another org, so only the owner writes it.

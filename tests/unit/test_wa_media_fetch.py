@@ -1043,13 +1043,10 @@ def test_no_driver_error_holds_the_token_the_url_or_a_graph_body(make):
 
 def test_download_media_keeps_its_call_shape_for_the_member_path():
     from whatsapp_ingestion.providers.base import BaseWhatsAppProvider
-    from whatsapp_ingestion.providers.bridge import BridgeProvider
 
     sig = inspect.signature(WhatsAppCloudProvider.download_media)
     assert sig.parameters["max_bytes"].kind is inspect.Parameter.KEYWORD_ONLY
     assert sig.parameters["max_bytes"].default == MEDIA_MAX_BYTES
-    assert list(inspect.signature(BridgeProvider.download_media).parameters) == [
-        "self", "wa_media_id"]
     assert list(inspect.signature(BaseWhatsAppProvider.download_media).parameters) == [
         "self", "wa_media_id"]
     p, seen = _provider(_graph())
@@ -1059,9 +1056,14 @@ def test_download_media_keeps_its_call_shape_for_the_member_path():
 
 
 def test_the_base_driver_has_no_two_step_fetch():
-    from whatsapp_ingestion.providers.bridge import BridgeProvider
+    from whatsapp_ingestion.providers.base import BaseWhatsAppProvider
 
-    b = BridgeProvider.__new__(BridgeProvider)
+    class _NoSteps(BaseWhatsAppProvider):
+        """A driver that builds only what the base class demands."""
+
+        send_text = send_template = download_media = None  # type: ignore[assignment]
+
+    b = _NoSteps({})
     for call in (lambda: b.resolve_media("1"), lambda: b.fetch_media_url(_URL, max_bytes=1)):
         with pytest.raises(MediaFetchError) as err:
             asyncio.run(call())

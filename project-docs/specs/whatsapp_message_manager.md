@@ -16,7 +16,7 @@
 > `apps/services/gateway/gateway/routes/whatsapp/`, migrations 102–111, 227 backend unit
 > tests; activation gated on env config (`WHATSAPP_ENRICHMENT`, `WHATSAPP_APP_SECRET`,
 > `WHATSAPP_PUBLIC_URL`, …) and Meta app review (Embedded Signup). §1–§10 are the design
-> record; §11 is the build log and current state. · sibling surface: `whatsapp_calls_note_taker.md` Surface C (calls + recording) SHIPPED 2026-08-02 on this stack *(cross-ref added 2026-08-09)*
+> record. §11 is the build log and current state. · sibling surface: `whatsapp_calls_note_taker.md` Surface C (calls + recording) shipped on 2026-08-02, and FO-70d deleted it on 2026-12-23
 > *(Update 2026-08-01, doc-truth pass: header previously said "PLANNING — no code yet",
 > contradicting §11's own build log; verified against the repo.)*
 > 🆕 **2026-10-06: §12 is the self-serve connect (owner directive).** A member connects their own WhatsApp Business account through Embedded Signup with coexistence. 🔴 §12.3 F1: on production the webhook drops every inbound batch, because it binds no tenant under FORCE RLS. WA-C1 fixes it (BUILT 2026-10-07). WA-C2 adds coexistence to Embedded Signup (BUILT 2026-10-07). WA-C3 adds the history import, the contacts and the echoes (BUILT 2026-10-07, migration 232). Its sync call stays dark behind `WHATSAPP_HISTORY_SYNC`, and the flip waits on WA-C0 only. The owner answered Q1 on 2026-10-07: triage normally.
@@ -932,9 +932,9 @@ Each slice is one PR. Each one ships dark where it changes behaviour.
 | **WA-C0** | **Meta Tech Provider setup** (§12.5) | **OWNER-GATE** | The app ID, the app secret, the Embedded Signup configuration ID and the verify token are on the box. The owner's own number connects through the popup |
 | **WA-C6** | Promote WhatsApp from `preview` to `live` (`launch_surface.md` §2 and `nav.ts`) | **OWNER-GATE** (H-21) | **DONE 2026-10-08, by owner decision.** The owner promoted it before the one-week soak. The pane is "My WhatsApp", and Email is "My Email", so a later shared team inbox gets its own name. **Reversed on 2026-11-30 (D241.18, QW-4, task 4535):** the pane is `preview` again (`launch_surface.md` §2) |
 
-**One official way in (owner decision, 2026-10-08).** The connect screen no longer offers the personal-number QR route. It breaks WhatsApp's terms and can get a number banned. A member on plain WhatsApp moves the number to the free WhatsApp Business app first, which keeps the chats, and then connects it here. The bridge code, its routes and its systemd unit are still in the tree, switched off. Retiring them is a follow-up.
+**One official way in (owner decision, 2026-10-08).** The connect screen no longer offers the personal-number QR route. It breaks WhatsApp's terms and can get a number banned. A member on plain WhatsApp moves the number to the free WhatsApp Business app first, which keeps the chats, and then connects it here. FO-70d (task 6492, 2026-12-23) deleted the bridge code, its routes and its systemd unit. `front_office_apps.md` §2.7 TR9 owns that rule, and it says what an old personal number does now.
 
-**The bridge routes are out of §12.** §12 is official only, and the bridge stays off. Five of their push routes are public. Task 4119 closed them: `bridge_refusal` answers 503 when `WHATSAPP_BRIDGE_SECRET` is unset, in every environment. FORCE RLS also blocks their writes, but only because they bind no tenant. A tenant binding taken from the `account_id` in the body would let one holder of the secret write into any org. So no slice binds a tenant there.
+**The bridge routes are gone.** FO-70d deleted them on 2026-12-23, so no slice of §12 works on them. F2 above names a path of the deleted file, and it is history.
 
 **Order.** WA-C1 comes first, because nothing else can work on production
 without it. WA-C1b comes before `WHATSAPP_ENRICHMENT` is turned on. Then WA-C2 and WA-C3, which the Meta App Review needs for its

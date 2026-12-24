@@ -34,10 +34,10 @@ or C op asks the member for each call (§19.5). No op is a proposal, and no
 op sends.
 
 * Status editing stays off the door. The chat client holds guards that the
-  routes lack: the PST-4 guard of a shared status set, the counts of the
-  preview, and the visibility check of ``copy_from``. The read
-  ``GET .../status-set`` names projects with no visibility check. The
-  registration slice (MCP-G24b) moves each guard to the route first.
+  routes lack: the PST-4 guard of a shared status set, and the counts of the
+  preview. The route itself checks that the member can see ``copy_from``
+  (task 6484), and ``GET .../status-set`` masks a hidden project (task 3885).
+  The registration slice (MCP-G24b) moves each guard to the route first.
 * Template apply stays off the door (EA3-53). An MCP write of a template
   needs a preview and a confirm step, and the apply adds vocabulary to the
   whole space.
@@ -130,12 +130,12 @@ STATUS_GUARD = (
     "door opens it."
 )
 
-#: The chat client shows the preview counts and checks the copy_from project.
+#: The chat client shows the preview counts.
 STATUS_SET_GUARDS = (
-    "The chat client shows the counts of the preview on its card, and it checks "
-    "that the member can see the copy_from project (skill_projects/guarded.py). "
-    "This route does neither. The registration slice (MCP-G24b) adds both before "
-    "the door opens it."
+    "The chat client shows the counts of the preview on its card "
+    "(skill_projects/guarded.py), and this route does not. The route checks that "
+    "the member can see the copy_from project. The registration slice (MCP-G24b) "
+    "adds the counts before the door opens it."
 )
 
 #: SF-7a (task 4380): the GitHub repository of a project.
@@ -144,12 +144,12 @@ REPO_LINK = (
     "integrations:manage. The chat sets it behind one card. No MCP tool does."
 )
 
-#: The status-set read names projects with no visibility check.
+#: The status-set read waits with the rest of status editing.
 STATUS_SET_NAMES = (
-    "The answer names the owner project and the project to inherit from, and "
-    "the route reads them with no visibility check (admin.py, _inherit_target). "
-    "A pinned connection could learn a name outside its pin (D-EA-12). The "
-    "registration slice (MCP-G24b) fixes the read before the door opens it."
+    "The answer names the owner project and the project to inherit from. The "
+    "route masks each one that the caller cannot see (task 3885), so a pinned "
+    "connection learns no name outside its pin (D-EA-12). The registration "
+    "slice (MCP-G24b) decides the door op of status editing."
 )
 
 #: EA3-53: a template write needs a preview and a confirm step.
@@ -342,6 +342,13 @@ _FOCUS_LOG = (
     "WS-MDC CC-5a: the dark focus-session log of the member "
     "(my_day_command_centre.md §9.3). No chat tool reaches it yet. CC-10 adds "
     "the tools, and the door adds nothing before then."
+)
+#: WS-64 PF-2 (task 6577). The guess under the capture box.
+_GUESS = (
+    "WS-64 PF-2: the guess that the capture box shows while a member types "
+    "(one_projects_app.md §9f.5). The chat finds the project itself, through "
+    "projects_tree and find_tasks, and then files the task. An agent names the "
+    "project of its task."
 )
 #: SW-121a: the stand-in record. SW-121c (task 5039) gives the chat its three
 #: tools (one read, and two class C writes with one card each: a stand-in is a
@@ -757,6 +764,8 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
         Route("PATCH", "/projects/my/focus-sessions/{session_id}", "", "X", reason=_FOCUS_LOG),
         Route("GET", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
+        # ── guess.py (WS-64 PF-2) ────────────────────────────────────────────
+        Route("POST", "/projects/my/guess", "", "X", reason=_GUESS),
         # ── calendar.py · search.py · export.py · delta.py ───────────────────
         Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),

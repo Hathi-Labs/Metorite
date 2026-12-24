@@ -65,7 +65,8 @@ ALL_TARGETS = {"lead": "crm.lead", "contact": "crm.contact", "company": "crm.acc
 
 def _manifest(mid: str, *, customer: bool = True, read: bool = True,
               search_list: list[str] | None = None,
-              connection: bool = False, every: bool = False) -> dict[str, Any]:
+              connection: bool = False, every: bool = False,
+              quiet: bool = False) -> dict[str, Any]:
     fields: list[dict[str, Any]] = [{"key": "title", "type": "text"}]
     if customer:
         fields += [{"key": "customer", "type": "relation", "to": "crm.company"},
@@ -85,7 +86,8 @@ def _manifest(mid: str, *, customer: bool = True, read: bool = True,
         "actions": [{"id": "claims", "uses": "object:claim.list"}] if read else
                    [{"id": "tasks", "uses": "object:task.list"}],
     }
-    doc["shell"] = {"search": ["claim"] if search_list is None else search_list}
+    if not quiet:  # BRAIN-6: a quiet app says nothing about search
+        doc["shell"] = {"search": ["claim"] if search_list is None else search_list}
     if connection:
         doc["connections"] = [f"mcp:tally-{base.TAG}"]
     return doc
@@ -459,6 +461,29 @@ def test_r8_only_an_object_that_the_app_opens_to_search_shows(world, crm) -> Non
         return out
 
     assert _run(world, go) == [0, 0, 0, 1]
+
+
+def test_r8_an_app_that_the_default_search_reads_opens_no_record(
+        world, crm, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-6. The words find the record of an app that says nothing, and the
+    graph does not open it. Mutation: put the default in ``search_objects``."""
+    from gateway.studio import search as studio_search
+
+    for flag in ("studio_search_default_orgs", "studio_field_sensitivity_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*")
+    monkeypatch.setattr(studio_search, "BUDGET_S", 30.0)
+
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN, quiet=True)
+        rid = await base._write(world.a, OWEN, pid, "claim",
+                                {"title": base.WORD, "customer": {"id": crm["one"]}})
+        await _sweep(world.a)
+        return (rid, await base._search(world.a, OWEN), await _opened(world.a, OWEN, rid),
+                await _seen(world.a, OWEN, crm["one"]))
+
+    rid, words, opened, seen = _run(world, go)
+    assert base._ids(words) == {rid}
+    assert opened == [] and seen == []
 
 
 def test_r8_a_connection_that_the_member_lacks_hides_the_edge(

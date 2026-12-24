@@ -90,7 +90,10 @@ def history_sync_deadline(created_at: Any) -> datetime | None:
 
 def _account_model(row: Any) -> WhatsAppAccountModel:
     from gateway.routes.whatsapp.transport.connect import history_sync_enabled
+    from whatsapp_ingestion.providers.factory import retired_reason
 
+    # A row of a retired provider can still store 'live'. It says so no more.
+    retired = retired_reason(getattr(row, "provider", None))
     state = getattr(row, "history_sync_state", None)
     deadline = history_sync_deadline(getattr(row, "created_at", None))
     progress = getattr(row, "history_import_progress", None)
@@ -101,8 +104,8 @@ def _account_model(row: Any) -> WhatsAppAccountModel:
         waba_id=row.waba_id,
         display_name=row.display_name or "",
         avatar_color=row.avatar_color or "#25D366",
-        sync_status=row.sync_status or "idle",
-        sync_error=row.sync_error,
+        sync_status="disconnected" if retired else row.sync_status or "idle",
+        sync_error=retired or row.sync_error,
         history_import_phase=row.history_import_phase or 0,
         quality_rating=row.quality_rating,
         last_synced_at=row.last_synced_at.isoformat() if row.last_synced_at else None,

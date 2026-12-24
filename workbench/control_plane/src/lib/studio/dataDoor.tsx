@@ -135,6 +135,17 @@ export interface ActionResult {
   ok: boolean;
   message?: string;
   data?: unknown;
+  /**
+   * Task 6499. True when the answer was lost, so the change may be stored. `ok` is false. Read the record again
+   * before a second try: a second create can store the record twice.
+   */
+  unsure?: boolean;
+}
+
+/** Task 6459. What the page can still send. `card` is true while an approval card waits for the member. */
+export interface PageChanges {
+  left: number;
+  card: boolean;
 }
 
 /**
@@ -191,6 +202,8 @@ export interface StudioDataDoor {
    * when the member cancels. No byte goes from the frame to the parent.
    */
   pickFile?(req: PickRequest): Promise<PickedFile | null>;
+  /** Task 6459. The door of a screen frame only: ask the parent how many changes this page can still send. Read it with `useChangesLeft`. */
+  changes?(): Promise<PageChanges>;
   /** STU-FILE Q6. The door of a screen frame only: ask the parent to save the file to the disk of the member. */
   download?(ref: FileRef): Promise<boolean>;
   /**
@@ -433,7 +446,7 @@ export function gridData(
   // A Table of a Studio object names its `fields` (STU-D2a). A column is a
   // field: its label, its cell kind and its words come from the field type.
   const fields = parseFields(data.fields);
-  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows, names) };
+  if (fields.length > 0) return { openBase: "", ...data, ...fieldGrid(fields, rows, names, data.buffer !== true) };
   let columns = Array.isArray(data.columns) ? data.columns.map((c) => text(c)) : [];
   const clean = rows.filter((r) => r && typeof r === "object");
   if (columns.length === 0 && clean.length > 0) {
