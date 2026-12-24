@@ -3,9 +3,9 @@
 -- Task 5110 (FO-77), FO-71b part 2. Spec: whatsapp_assistant_channel.md §19.3.
 --
 -- What: `team_chat_member_matches`, one row for each PERSON that an admin
---         matched to a member: the phone, the LID or both. It holds for each
---         group of the org. A number that moved to another person shows another
---         LID, and then the match counts no more.
+--         matched to a member, by the LID, the id of one WhatsApp account. It
+--         holds for each group of the org. It holds no phone, because a number
+--         can move to another person.
 --       `team_channel_participants` gets the LID beside the phone, and the
 --         mark of a guest. A guest is a guest of ONE group. The source `list`
 --         is a row that the link service named.
@@ -71,18 +71,13 @@ CREATE TABLE IF NOT EXISTS team_chat_member_matches (
     organization_id  UUID NOT NULL
                      REFERENCES organization (id) ON DELETE CASCADE
                      DEFAULT current_setting('app.tenant_id', true)::uuid,
-    phone            TEXT NULL,
-    lid              TEXT NULL,
+    lid              TEXT NOT NULL,
     user_id          UUID NOT NULL
                      REFERENCES app_user (id) ON DELETE CASCADE,
     set_by           UUID NULL
                      REFERENCES app_user (id) ON DELETE SET NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT team_chat_member_matches_phone_key UNIQUE (organization_id, phone),
     CONSTRAINT team_chat_member_matches_lid_key   UNIQUE (organization_id, lid),
-    CONSTRAINT team_chat_member_matches_person
-        CHECK (phone IS NOT NULL OR lid IS NOT NULL),
-    CONSTRAINT team_chat_member_matches_phone CHECK (phone ~ '^[0-9]{6,20}$'),
     CONSTRAINT team_chat_member_matches_lid
         CHECK (char_length(lid) BETWEEN 1 AND 254)
 );

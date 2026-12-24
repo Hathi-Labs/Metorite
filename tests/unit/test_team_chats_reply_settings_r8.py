@@ -467,7 +467,7 @@ async def test_the_list_says_when_mira_waits(ans) -> None:
 @_DB_GATE
 async def test_a_match_shows_the_name_of_the_member(ans) -> None:
     cid = await _link(ans)
-    _in_group(ans, {"phone": BINA})
+    _in_group(ans, {"phone": BINA, "lid": "777000111@lid"})
     await _post(ans, "refresh", chat_id=cid)
     person = (await _seen(ans, cid))["people"][0]
     assert (person["member"], person["member_name"]) == (None, None)

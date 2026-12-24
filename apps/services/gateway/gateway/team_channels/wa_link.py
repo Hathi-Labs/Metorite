@@ -628,6 +628,7 @@ async def forget_member(db: Any, user_id: Any) -> int:
     if uid is None:
         return 0
     done = 0
-    for sql in (_FORGET_DEVICE_SQL, _FORGET_LINKS_SQL):
+    # The link comes before the device, as in each writer of the two.
+    for sql in (_FORGET_LINKS_SQL, _FORGET_DEVICE_SQL):
         done += int((await db.execute(text(sql), {"uid": uid})).rowcount or 0)
     return done

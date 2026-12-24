@@ -20,15 +20,14 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | P7 | ``match`` raises no version | ``test_a_match_holds_in_each_group_and_raises_each_version`` |
 | P8 | ``people.ask`` drops its flag | ``test_off_the_flag_nothing_is_asked_and_nothing_is_stored`` |
 | P9 | ``people_heard`` takes an older answer | ``test_an_older_answer_never_replaces_a_newer_one`` |
-| P11 | ``_same_person`` keeps a row whose LID changed | ``test_a_number_that_moved_never_hides_a_person`` |
-| P12 | ``MATCHED_SQL`` ignores a LID that differs | ``test_the_next_owner_of_a_number_gets_no_match_and_no_guest_mark`` |
+| P11 | ``_same_person`` keeps a row whose LID went | ``test_the_store_holds_what_the_newest_list_shows`` |
+| P12 | a row keeps the LID that the newest list hides | ``test_a_match_is_of_the_id_and_never_of_the_phone`` |
 | P13 | ``VERIFIED_SQL`` reads no other group | ``test_one_person_in_two_groups_is_one_person`` |
 | P14 | ``match`` leaves the guest mark | ``test_a_match_ends_the_guest_mark_and_a_member_is_no_guest`` |
 | P15 | ``whole_people`` takes one address twice | ``test_a_list_that_does_not_say_who_is_there_pauses`` |
-| P16 | ``_addresses`` gives a match no LID from another group | ``test_a_match_keeps_the_id_that_another_group_shows`` |
+| P16 | ``match`` takes a person with no LID | ``test_a_person_with_no_id_gets_no_match`` |
 | P18 | ``GUEST_SQL`` reads ``guest_at`` alone | ``test_no_guest_mark_comes_back_after_a_verified_member_goes`` |
-| P19 | ``keep`` ends no guest mark | ``test_a_match_that_learns_the_id_ends_the_guest_mark`` |
-| P20 | ``MATCHED_SQL`` gives the first of two members | ``test_two_matches_that_disagree_name_nobody`` |
+| P19 | ``keep`` ends no guest mark | ``test_a_list_that_shows_who_a_guest_is_ends_the_guest_mark`` |
 | P17 | ``VERIFIED_SQL`` reads a group with no open link | ``test_an_unlinked_group_blocks_nobody_in_another_one`` |
 | P10 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
 
@@ -85,6 +84,7 @@ from tests.unit.test_wa_connect_routes_r8 import (  # noqa: F401 - the fixture t
 BASE = "/team-chats/people"
 ASHA, BINA, CARL = "919800000001", "919800000002", "919800000003"
 ASHA_LID, HIDDEN_LID = "300000000000001@lid", "300000000000009@lid"
+BINA_LID, NEW_LID = "300000000000002@lid", "300000000000008@lid"
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
@@ -201,7 +201,8 @@ async def test_the_link_keeps_the_people_and_a_verified_phone_is_a_member(grp) -
 async def test_a_person_with_no_match_pauses_the_group_until_the_admin_matches(grp) -> None:
     """Done-when 5 and 7. The name of a member is no match."""
     cid = await _link(grp)
-    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID}, {"phone": BINA})
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID},
+              {"phone": BINA, "lid": BINA_LID})
     assert (await _post(grp, "refresh", chat_id=cid)).status_code == 200
     _admin(grp.p, grp.a, "INSERT INTO team_channel_messages (organization_id, channel_id, source, "
                          "source_key, sent_at, kind, body, sender_label, sender_address) VALUES "
@@ -321,12 +322,28 @@ async def test_a_lid_is_never_a_phone(grp) -> None:
 
 
 @_DB_GATE
-async def test_a_phone_that_whatsapp_hides_for_once_keeps_the_person(grp) -> None:
+async def test_the_store_holds_what_the_newest_list_shows(grp) -> None:
+    """WhatsApp can hide the phone or the id. The gateway remembers neither one,
+    because a number can move. A match holds while the id shows."""
     cid = await _link(grp)
-    before = await _audience(grp, cid)
     _in_group(grp, {"lid": ASHA_LID})
     await _post(grp, "refresh", chat_id=cid)
-    assert await _audience(grp, cid) == before
+    assert (await _audience(grp, cid)).reason == "outsider"
+    _in_group(grp, {"phone": ASHA, "lid": ASHA_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    assert (await _audience(grp, cid)).members == (_email("asha"),)
+
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    pid = (await _seen(grp, cid))["people"][0]["id"]
+    await _post(grp, "match", person_id=pid, member=_email("ben"))
+    for shown in ({"phone": BINA}, {"lid": BINA_LID}):
+        _in_group(grp, shown)
+        await _post(grp, "refresh", chat_id=cid)
+        aud = await _audience(grp, cid)
+        assert aud.members == ((_email("ben"),) if "lid" in shown else ())
+        assert await _tag_by(grp, cid, "wa_user_id", BINA_LID) == (
+            _email("ben") if "lid" in shown else None)
 
 
 # ── The match and the guest ─────────────────────────────────────────────────
@@ -340,7 +357,7 @@ async def test_a_verified_phone_wins_over_a_match(grp) -> None:
     r = await _post(grp, "match", person_id=asha["id"], member=_email("owner"))
     assert (r.status_code, _code(r)) == (409, "verified")
 
-    _in_group(grp, {"phone": ASHA}, {"phone": BINA})
+    _in_group(grp, {"phone": ASHA}, {"phone": BINA, "lid": BINA_LID})
     await _post(grp, "refresh", chat_id=cid)
     bina = next(p for p in (await _seen(grp, cid))["people"] if p["phone"] == BINA)
     await _post(grp, "match", person_id=bina["id"], member=_email("owner"))
@@ -360,7 +377,7 @@ async def test_a_verified_phone_wins_over_a_match(grp) -> None:
 @_DB_GATE
 async def test_a_match_holds_in_each_group_and_raises_each_version(grp) -> None:
     for group in (GROUP_A, GROUP_B):
-        _in_group(grp, {"phone": BINA}, group=group)
+        _in_group(grp, {"phone": BINA, "lid": BINA_LID}, group=group)
     one, two = await _link(grp), await _link(grp, GROUP_B, "Ops")
     before = [(await _audience(grp, c)).participants_version for c in (one, two)]
     bina = (await _seen(grp, one))["people"][0]
@@ -372,7 +389,7 @@ async def test_a_match_holds_in_each_group_and_raises_each_version(grp) -> None:
 
 @_DB_GATE
 async def test_a_match_to_a_member_who_is_not_active_fails_and_ends(grp) -> None:
-    _in_group(grp, {"phone": BINA})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
     cid = await _link(grp)
     bina = (await _seen(grp, cid))["people"][0]
     for member in ("nobody@else.test", _email("bea"), ""):
@@ -414,7 +431,7 @@ async def test_a_guest_is_a_guest_of_one_group(grp) -> None:
 
 @_DB_GATE
 async def test_each_change_of_a_person_raises_the_version(grp) -> None:
-    _in_group(grp, {"phone": BINA})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
     cid = await _link(grp)
     pid = (await _seen(grp, cid))["people"][0]["id"]
     last = (await _audience(grp, cid)).participants_version
@@ -447,7 +464,7 @@ async def test_the_admin_sees_the_last_name_also_with_no_phone(grp) -> None:
 
 # ── One person, two addresses ───────────────────────────────────────────────
 
-BINA_LID, NEW_LID = "300000000000002@lid", "300000000000008@lid"
+
 
 
 @_DB_GATE
@@ -466,14 +483,12 @@ async def test_a_number_that_moved_never_hides_a_person(grp, turned) -> None:
 
 @_DB_GATE
 async def test_the_next_owner_of_a_number_gets_no_match_and_no_guest_mark(grp) -> None:
-    _in_group(grp, {"phone": BINA}, {"phone": CARL, "lid": HIDDEN_LID})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID},
+              {"phone": CARL, "lid": HIDDEN_LID})
     cid = await _link(grp)
     who = {p["phone"]: p["id"] for p in (await _seen(grp, cid))["people"]}
     await _post(grp, "match", person_id=who[BINA], member=_email("ben"))
     await _post(grp, "guest", person_id=who[CARL], guest=True)
-    # The match had no id yet. It learns the one that WhatsApp shows.
-    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, {"phone": CARL, "lid": HIDDEN_LID})
-    await _post(grp, "refresh", chat_id=cid)
     assert not (await _audience(grp, cid)).paused
     assert await _tag_by(grp, cid, "wa_id", BINA) == _email("ben")
     _in_group(grp, {"phone": BINA, "lid": NEW_LID}, {"phone": CARL, "lid": "3000001@lid"})
@@ -548,64 +563,60 @@ async def test_no_guest_mark_comes_back_after_a_verified_member_goes(
 
 
 @_DB_GATE
-async def test_a_match_that_learns_the_id_ends_the_guest_mark(grp) -> None:
+async def test_a_list_that_shows_who_a_guest_is_ends_the_guest_mark(grp) -> None:
     _in_group(grp, {"phone": BINA})
     _in_group(grp, {"lid": BINA_LID}, group=GROUP_B)
     one, two = await _link(grp), await _link(grp, GROUP_B, "Ops")
-    pid = (await _seen(grp, two))["people"][0]["id"]
-    await _post(grp, "guest", person_id=pid, guest=True)
     pid = (await _seen(grp, one))["people"][0]["id"]
-    await _post(grp, "match", person_id=pid, member=_email("ben"))
+    await _post(grp, "guest", person_id=pid, guest=True)
+    await _post(grp, "match", person_id=(await _seen(grp, two))["people"][0]["id"],
+                member=_email("ben"))
+    # Nobody knows yet that the guest is Ben.
+    assert (await _audience(grp, one)).members == ()
     _in_group(grp, {"phone": BINA, "lid": BINA_LID})
     await _post(grp, "refresh", chat_id=one)
-    assert (await _audience(grp, two)).members == (_email("ben"),)
+    assert (await _audience(grp, one)).members == (_email("ben"),)
     await _post(grp, "unmatch", person_id=pid)
-    aud = await _audience(grp, two)
+    aud = await _audience(grp, one)
     assert (aud.reason, aud.guests) == ("outsider", ())
 
 
 @_DB_GATE
-async def test_a_match_keeps_the_id_that_another_group_shows(grp) -> None:
-    """WhatsApp hides the id in the first group. The next owner of the number
-    gets no match, also when no list came between the two."""
-    _in_group(grp, {"phone": BINA})
-    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, group=GROUP_B)
+@pytest.mark.parametrize("now", [
+    [{"phone": BINA}, {"phone": CARL, "lid": BINA_LID}],
+    [{"phone": BINA}, {"lid": BINA_LID}],
+    [{"phone": BINA, "lid": NEW_LID}, {"lid": BINA_LID}],
+], ids=("ben_has_a_new_number", "ben_hides_his_number", "the_next_owner_shows_an_id"))
+async def test_a_match_is_of_the_id_and_never_of_the_phone(grp, now) -> None:
+    """Ben gives up his number, and a stranger gets it. Both are in the group."""
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
+    _in_group(grp, {"phone": BINA}, group=GROUP_B)
     one, two = await _link(grp), await _link(grp, GROUP_B, "Ops")
     pid = (await _seen(grp, one))["people"][0]["id"]
     await _post(grp, "match", person_id=pid, member=_email("ben"))
-    assert (await _audience(grp, two)).members == (_email("ben"),)
-    _in_group(grp, {"phone": BINA, "lid": NEW_LID}, group=GROUP_B)
-    await _post(grp, "refresh", chat_id=two)
-    assert (await _audience(grp, two)).reason == "outsider"
+    assert await _tag_by(grp, one, "wa_id", BINA) == _email("ben")
+    assert (await _audience(grp, two)).members == ()
+    _in_group(grp, *now)
+    await _post(grp, "refresh", chat_id=one)
+    aud = await _audience(grp, one)
+    assert aud.reason == "outsider" and [o.address for o in aud.outsiders] == [BINA]
+    assert aud.member_of("wa_id", BINA) is None
+    assert aud.member_of("wa_user_id", BINA_LID) == _email("ben")
 
 
 @_DB_GATE
-async def test_a_phone_with_two_accounts_gets_no_match(grp) -> None:
-    three = "120363000000000003@g.us"
-    grp.svc.device(grp.a)["groups"].append({"id": three, "title": "Third", "size": 2})
-    _in_group(grp, {"phone": BINA})
-    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, group=GROUP_B)
-    _in_group(grp, {"phone": BINA, "lid": NEW_LID}, group=three)
-    one = await _link(grp)
-    await _link(grp, GROUP_B, "Ops")
-    await _link(grp, three, "Third")
-    pid = (await _seen(grp, one))["people"][0]["id"]
-    r = await _post(grp, "match", person_id=pid, member=_email("ben"))
-    assert (r.status_code, _code(r)) == (409, "unclear")
-
-
-@_DB_GATE
-async def test_two_matches_that_disagree_name_nobody(grp) -> None:
+async def test_a_person_with_no_id_gets_no_match(grp) -> None:
     _in_group(grp, {"phone": BINA})
     cid = await _link(grp)
-    for phone, lid, who in ((BINA, None, "ben"), (CARL, BINA_LID, "owner")):
-        _admin(grp.p, grp.a, "INSERT INTO team_chat_member_matches (organization_id, phone, lid, "
-                             "user_id) VALUES (CAST(:o AS uuid), :ph, :l, CAST(:u AS uuid))",
-               ph=phone, l=lid, u=grp.uid[who])
+    pid = (await _seen(grp, cid))["people"][0]["id"]
+    r = await _post(grp, "match", person_id=pid, member=_email("ben"))
+    assert (r.status_code, _code(r)) == (409, "no_id")
+    assert (await _post(grp, "unmatch", person_id=pid)).status_code == 200
+    # The two ways that stay: a guest, and a phone that the person verified.
+    await _post(grp, "guest", person_id=pid, guest=True)
+    assert not (await _audience(grp, cid)).paused
+    _verify(grp, "ben", BINA)
     assert (await _audience(grp, cid)).members == (_email("ben"),)
-    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
-    await _post(grp, "refresh", chat_id=cid)
-    assert (await _audience(grp, cid)).reason == "outsider"
 
 
 @_DB_GATE
@@ -623,7 +634,7 @@ async def test_an_unlinked_group_blocks_nobody_in_another_one(grp) -> None:
 
 @_DB_GATE
 async def test_a_match_ends_the_guest_mark_and_a_member_is_no_guest(grp) -> None:
-    _in_group(grp, {"phone": BINA})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
     cid = await _link(grp)
     bina = (await _seen(grp, cid))["people"][0]["id"]
     await _post(grp, "guest", person_id=bina, guest=True)
@@ -694,8 +705,8 @@ async def test_only_an_admin_reads_and_changes_the_people(grp) -> None:
 @_DB_GATE
 async def test_an_admin_of_b_sees_and_changes_no_person_of_a(grp) -> None:
     """Both companies are in the same WhatsApp group."""
-    _in_group(grp, {"phone": BINA})
-    _in_group(grp, {"phone": BINA}, org=grp.b)
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, org=grp.b)
     cid = await _link(grp)
     other = await _link(grp, who="bea", readers=("bea",))
     bina = (await _seen(grp, cid))["people"][0]
@@ -725,7 +736,7 @@ async def test_the_remove_of_a_group_takes_the_people(grp) -> None:
 
 @_DB_GATE
 async def test_the_purge_of_an_admin_keeps_the_match_with_no_name(grp) -> None:
-    _in_group(grp, {"phone": BINA}, {"phone": CARL})
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, {"phone": CARL})
     cid = await _link(grp)
     by_phone = {p["phone"]: p for p in (await _seen(grp, cid))["people"]}
     bina, carl = by_phone[BINA], by_phone[CARL]
