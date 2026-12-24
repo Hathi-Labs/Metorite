@@ -7065,7 +7065,7 @@ Fence: `tests/unit/test_team_channel_summary_r8.py` (planned, FO-75). Until FO-7
 
 Owner ask in chat, 2026-12-04, and an accepted recommendation, recorded on epic 5078. Owning spec: **`specs/agent_coordination.md` §3.14**. It fits D237.5 and D186.6.
 
-1. The outside orchestrator holds the reach to each machine, and it does the connection, the handshake and the logging. Metorite gives the tools and the skills.
+1. The outside orchestrator holds the reach to each machine, and it does the connection, the handshake and the logging. Metorite gives the tools and the skills. **Amended by D268 (owner, task 5960, FORGE-7b):** on a machine with a Foreman, the orchestrator needs no reach for a start or a stop. The Foreman calls Metorite and gets the order. Metorite still calls no machine.
 2. Metorite holds no SSH key and no provider login, and it switches nothing by itself.
 3. A login token never leaves its machine.
 4. Metorite stores only the masked account, the provider, the plan, the use and the reset time.
@@ -7316,7 +7316,7 @@ D268 (2026-12-10, owner, in chat: "ok, i like the shape, go ahead with the built
 9. **The screens stay simple** (owner, 2026-12-10). "Ask an agent" is the one start. No new screen, and no new button on a task (`specs/metorite_forge.md` §11).
 10. **The chat starts an agent too, each place and session has a clear name, and the results come back to the task card** (owner, 2026-12-10, in chat). `specs/metorite_forge.md` §11.4 to §11.7 hold it. The chat uses the one route, with one card and a person present.
 
-**What it amends.** Each amendment waits for its slice, and until then the older rule binds. `specs/metorite_forge.md` §13 lists all of them. The owner decided the first one, D237.5 (point 8), and it starts with FORGE-W1. The others wait: D252.1, the owner decision on task 1731, and the thought each minute of D135. The owner approved the shape, and not that list.
+**What it amends.** Each amendment waits for its slice, and until then the older rule binds. `specs/metorite_forge.md` §13 lists all of them. The owner decided the first one, D237.5 (point 8), and it starts with FORGE-W1. FORGE-7b amends D252.1. The others wait: the owner decision on task 1731, and the thought each minute of D135. The owner approved the shape, and not that list.
 
 Fence: `tests/unit/test_foreman_wire.py` and `tests/unit/test_forge_checks_r8.py` (planned, FORGE-3 and FORGE-4). Until they exist, it is advisory (R7). D267 sits in open PR 4239 on 2026-12-10. **Re-check this number at merge.**
 
