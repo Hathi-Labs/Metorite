@@ -58,8 +58,9 @@ from gateway.routes.team_chats.core import (
     require_team_chats,
     write_session,
 )
+from gateway.routes.team_chats.people_refresh import refresh as refresh_people
 from gateway.routes.team_chats.upload import read_json
-from gateway.team_channels import chat_admin, store, wa_control, wa_link
+from gateway.team_channels import chat_admin, policy, store, wa_control, wa_link
 from gateway.team_channels.flags import team_chats_connect_allowed
 from gateway.team_channels.store import TeamChannelError
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
@@ -361,6 +362,13 @@ async def _link(request: Request, user: UserContext) -> dict[str, Any]:
     # A joined group keeps the period of its channel, so the audit row holds
     # the period of the channel and not the asked one.
     wa_link.record_link(by, linked, chat.get("keep_days") if isinstance(chat, dict) else None)
+    # FO-77: who is in the group. The link stands without it, and Mira then
+    # posts nothing there. Off its flag it asks for nothing.
+    try:
+        await refresh_people(linked.channel_id)
+    except Exception as exc:  # the link is committed
+        _log.warning("team_chats.people_at_link", channel_id=linked.channel_id,
+                     error=type(exc).__name__)
     return {"chat": chat, "joined": linked.joined}
 
 
@@ -384,7 +392,13 @@ async def _unlink(request: Request, user: UserContext) -> dict[str, Any]:
         raise refuse(422, "bad_request", "The request holds a value that is not good.") from None
     async with write_session(turn=False) as db:
         channel = await wa_link.linked_channel(db, store.group_jid(asked.group_id))
+        if channel:
+            await store.lock_channel(db, channel)
         ended = await wa_link.unlink_group(db, asked.group_id)
+        if ended and channel:
+            # FO-71b part 5: what Mira may share ends with the link, so a new
+            # link starts with nothing and no old policy locks its team.
+            await policy.delete_policy(db, channel)
     if not ended:
         raise refuse(404, "not_linked", "This group is not linked.")
     record_admin_change(user.email, "org.team_chat_unlinked",

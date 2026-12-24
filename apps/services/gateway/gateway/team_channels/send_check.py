@@ -37,6 +37,9 @@ from typing import Any
 
 from gateway.retrieval.sources import CRM_KINDS as _LINK_KINDS
 from gateway.retrieval.sources import crm_href
+from gateway.team_channels.acts import read_act, waiting_line
+from gateway.team_channels.answers import MAX_TEXT
+from gateway.team_channels.chat_admin import names_of
 from gateway.team_channels.policy import CRM_KINDS
 from gateway.team_channels.read_scope import (
     TASK_KIND,
@@ -64,6 +67,9 @@ _CRM_URL = re.compile(
     "(?P<id>" + _UUID + ")")
 #: The link of a task: ``/projects?task=<id>``.
 _TASK_URL = re.compile(r"/projects\?task=(?P<id>" + _UUID + ")")
+
+#: A guest came after the run opened, so the whole post stops.
+GUEST_JOINED = "guest_joined"
 
 #: Only this module holds the seal. ``CheckedMessage`` refuses any other.
 _SEAL = object()
@@ -147,6 +153,20 @@ def typed_references(text: str, returned: dict[str, str]) -> list[tuple[int, Typ
     return found
 
 
+async def _with_waiting(db: Any, run: Any, kept: str) -> str:
+    """*kept* with one line for each act that the run parked (FO-76). The server
+    writes the line after the check, because the check removes a link to a
+    private task from the words of the model. The words give way to the link."""
+    # A rollback after the park took the act, and its card is not there.
+    acts = [act for act in run.parked if await read_act(db, act.act_id) is not None]
+    if not acts:
+        return kept
+    name = (await names_of(db, [run.asker])).get(run.asker.lower(), "")
+    lines = "\n".join(waiting_line(name, act, run.organization_id) for act in acts)
+    room = MAX_TEXT - len(lines) - 2
+    return f"{kept[:max(room, 0)].rstrip()}\n\n{lines}".strip()
+
+
 async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
     """Check *text* of the channel run *run* before a send.
 
@@ -161,6 +181,10 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         # Fail closed: a pause, no channel, no policy, no group and a reader
         # who left the org each stop the whole post (CH-TEAM-1b fix round).
         return SendVerdict(None, scope.reason, (), version, changed)
+    if scope.guest and not run.scope.guest:
+        # The run could read records before the guest came, and a sentence of
+        # Mira can hold one with no reference. So nothing goes (FO-77).
+        return SendVerdict(None, GUEST_JOINED, (), version, changed)
     refs = typed_references(text, run.pin.returned)
     failed: set[TypedRef] = set()
     seen: dict[TypedRef, bool] = {}
@@ -175,6 +199,8 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         line for index, line in enumerate(text.splitlines()) if index not in dropped
     ).strip()
     removed = tuple(sorted(failed, key=lambda r: (r.kind, r.id)))
+    if run.answer:
+        kept = await _with_waiting(db, run, kept)
     if not kept:
         return SendVerdict(None, "empty", removed, version, changed)
     message = CheckedMessage(

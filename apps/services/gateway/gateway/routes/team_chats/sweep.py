@@ -3,7 +3,8 @@
 Spec: ``project-docs/specs/team_chats.md`` §7.2 item 8 and D-TCH-6. An admin
 picks how long the org keeps the messages of a group
 (``team_channels.keep_days``). Each hour this sweep deletes the messages that
-are older. NULL means "until I remove the group", so it deletes nothing there.
+are older. It also deletes the old rows of the answers of Mira, which hold no
+text (FO-71b). NULL means "until I remove the group", so it deletes nothing there.
 
 Rules that must stay true:
 
@@ -30,7 +31,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.db import mark_background
 from gateway.db import tenant_session
-from gateway.team_channels import chat_admin
+from gateway.team_channels import answers, chat_admin
 
 _log = get_logger("gateway.team_chats.sweep")
 
@@ -51,6 +52,7 @@ async def sweep_org(organization_id: str) -> int:
     """Delete the old messages of ONE org. Returns the count."""
     async with tenant_session(organization_id) as db:
         periods = await chat_admin.periods(db)
+        await answers.delete_old(db)
     deleted = 0
     for channel_id, days in periods:
         for _ in range(MAX_BATCHES):

@@ -175,7 +175,12 @@ def test_the_gateway_serves_each_route_of_the_list() -> None:
         for method in ctx.methods if ctx.path.startswith("/team-chats")
         # TC-WA-3: Connect WhatsApp has its own router and its own fence,
         # `test_wa_connect_routes_r8.py`.
-        and not ctx.path.startswith("/team-chats/whatsapp")
+        # FO-77: the people of a linked group do too,
+        # `test_team_channel_unmatched_r8.py`.
+        # FO-71b part 5: what Mira answers does too,
+        # `test_team_chats_reply_settings_r8.py`.
+        and not ctx.path.startswith(("/team-chats/whatsapp", "/team-chats/people"))
+        and "/answers" not in ctx.path
     }
     assert served == PAIRS
 

@@ -60,6 +60,7 @@ import {
 } from "../lib/connect";
 import { keepDays, type Keep, type Person } from "../lib/words";
 import { KeepSelect, Notice } from "./FileDialog";
+import { UnknownPeople } from "./GroupPeople";
 import PeoplePicker from "./PeoplePicker";
 
 export default function WhatsAppDialog({
@@ -194,7 +195,10 @@ export default function WhatsAppDialog({
                 ) : null}
                 {screen === "banned" ? <RiskList /> : null}
                 {screen === "connected" ? (
-                  <Groups onPick={setPicked} />
+                  <>
+                    <Groups onPick={setPicked} />
+                    <UnknownPeople />
+                  </>
                 ) : null}
                 {error ? (
                   <p role="alert" className="text-xs text-destructive">

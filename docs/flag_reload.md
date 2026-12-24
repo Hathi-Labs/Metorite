@@ -3042,6 +3042,17 @@ Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
 D4), because the store holds the words of real people.
 
+`TEAM_CHATS_REPLY_ORGS` lets Mira answer in a linked WhatsApp group, when a
+person of the company tags her (`whatsapp_assistant_channel.md` §19.3, FO-71b).
+It needs `TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too, and it needs no
+`TEAM_CHANNELS_ORGS`. On, the gateway stores who tagged her. Off, it stores no
+tag, so a later flip answers no old message. `*` lists every org, and the
+default is empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_reply_allowed`. A
+reload applies a change. Any value other than empty is OWNER-ONLY
+(`work_plan.md` §6 D4), because an answer reaches real people.
+
 `TEAM_CHATS_VOICE_ORGS` turns the voice notes of a linked WhatsApp group into
 text for each listed org (`team_chats.md` §7.11, TC-8b). It needs
 `TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. On, the audio goes to a

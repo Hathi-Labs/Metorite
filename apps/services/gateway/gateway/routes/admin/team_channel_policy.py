@@ -47,6 +47,7 @@ from gateway.team_channels.policy import (
     save_policy,
 )
 from gateway.team_channels.store import TeamChannel, resolve_channel
+from gateway.team_channels.wa_link import is_linked
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 #: The right that each route needs (A4). A policy is an access write.
@@ -161,7 +162,12 @@ async def put_team_channel_policy(
 
     async with _tenant_session() as db:
         await get_org_id(db, admin)
-        await _active_channel(db, channel_id)
+        channel = await _active_channel(db, channel_id)
+        # The page of that group shows what Mira may share, and it asks for the
+        # notice. A save here would change it with neither (FO-71b part 5).
+        if await is_linked(db, channel):
+            raise HTTPException(
+                status_code=409, detail="Change this on the page of the group in Team chats.")
         try:
             policy = await save_policy(
                 db, channel_id, group_subject=subject, scope=scope, actions=actions,
