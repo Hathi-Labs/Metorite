@@ -1,10 +1,14 @@
 # Sign-in and joining: a person signs in and lands in the right company (WS-SGN)
 
-**Status: PROPOSED, 2026-12-23. No slice is built. Verified against code on
-2026-12-23, at `origin/main` `880e935bcd`.** Ishaan asked for this plan on
-2026-12-23 (task 6610), after a live Aroh customer could not get in (task
-6592). §6 holds five questions that wait for an answer. A slice that depends
-on a question does not start before its answer.
+**Status: ACTIVE for SGN-1 only, 2026-12-23. The rest is PROPOSED, and it
+waits for the answers of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
+built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
+flip is an owner act, after the report of §4.8. Verified against code on
+2026-12-23, at `origin/main` `125d17f534`.
+
+Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
+customer could not get in (task 6592). A slice that depends on a question does
+not start before its answer.
 
 **What this spec owns.** What happens between "Continue with Google" and the
 first screen of the right company. It owns the landing decision, join by
@@ -207,6 +211,39 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 - **One alias function.** Today only three operator doors read `GATEWAY_OPERATOR_ORG_ALIASES` (`routes/operator.py:241-294`). The landing, the bootstrap sweep and the doors call one shared function. So the seat step asks the Console for the right org when a Console slug differs from the tenant slug.
 - **`GET /auth/me` returns the state.** A new field `membership_state` holds `none`, `invited`, `suspended` or `removed`. `AccessGate` picks the screen from it. `no_membership` stays for old clients (R6). The waiting card is not in this list: it shows on the sign-in page, from the `seat-waiting` code.
 
+**Four readings that SGN-1 uses.** The text above left four points open. The
+audit of task 6614 cleared a safe reading for each one.
+
+- **A1. The flag on one side only.** The landing call carries a marker, the object `landing`. A gateway with its flag off answers `landing: "off"`. It makes no Console call and no write. The control plane then runs its old path, with the old resolve flag and the two old proof variables. A call with no marker gets the old answer, byte for byte.
+- **A2. Cases 4, 5, 7 and 8 start a session with no company.** `AccessGate` shows those screens, and it needs a session. Cases 4 and 5 make no seat step. Until SGN-2, a paused or removed person sees the no-company screen of today. ⚠️ Such a session stays open. When an admin makes the person active in cases 4, 5 or 8, the company opens in that session, with no Console seat step. The seat step runs at the next sign-in.
+- **A3. A person with no row also gets the Console step.** A Console refusal refuses that person. An answer with no org gives case 7 or 8. The step also repairs a lost shadow row, so the landing reads the row again after it.
+- **A4. The Console org is not the org of the row.** The landing refuses with `ConsoleUnavailable`, writes nothing in the tenant plane, and logs an error. The report of §4.8 lists each such member. The Console has already answered, so it may have given a seat in the other org.
+
+**No seat is a refusal, in each form of the answer.** The Console admits a
+person whose Console membership is removed or suspended, and it gives no seat
+(`not_allocated`). The landing refuses that person as case 3, and it forgets an
+older cached admission. When the state of the company locks seat writes, the
+same word refuses nobody.
+
+**"Open" means that the next request also works.** With `IDENTITY_CUTOVER` on,
+the gate of a request reads the `org_membership` row. One failed mirror can
+leave that row at `invited` for an active member. The landing repairs it with
+the one promotion, and it reads that row again before it says "open".
+
+**One gap stays.** Each table can hide a person at once: the shadow row is
+lost, and the Console lists the person nowhere. That person reads as case 7,
+so the sign-up form opens. A read of the hidden row needs a scan of each
+tenant, or the `SECURITY DEFINER` function that §4.2 rules out. The form makes
+no second company, because the database refuses an address that has one.
+The same lost shadow row can hide a paused or a removed person. The seat step
+then runs, and it can take a seat. No company opens, and the tenant row does
+not change.
+
+**A refusal never opens the sign-up form.** The Console can list no org for a
+person who holds a row. That answer is a refusal here, and `signup_eligible` is
+false. A session would open the company with no seat, because the gateway gates
+each request on the row only.
+
 ### 4.2 The domain claim
 
 - **One new table**, `organization_domain`. It holds the org, the domain in lower case, the join mode (`on` or `off`) and the proof (`founder_address` or `dns`). It holds when the row was set. The audit row holds who set it, so the table holds no address of a person.
@@ -227,6 +264,10 @@ claims of the provider's ID token: the provider, `email_verified`, `hd`, `tid`,
 `xms_edov` and the provider's own id. It sends them to the gateway with the
 internal bearer. The gateway cannot check them itself, and it trusts that
 bearer (`gw/routes/signin.py:21-35`).
+
+SGN-1 sends three of them: the provider, `email_verified` and `xms_edov`. The
+slice that reads another claim adds it. For Google and Microsoft the address
+is the `email` claim itself, because the proof covers that claim only.
 
 So a fence must hold: no route of the control plane passes a browser body to
 `/signin/`. SGN-1 adds that structural test. Rung 4 sends the raw ID token,
@@ -291,18 +332,26 @@ waits for the person who decides (§7).
 | The same, on Aroh | The Console lifecycle rule starts. A company that the Console holds as suspended or deleted cannot sign in |
 | The same, on Aroh | A member whom the Console lists in no org gets no company. The Console answers "no org" for that address |
 | The same | A Microsoft sign-in with no `xms_edov` is refused. That person signs in with Google or the email code |
+| The same, on Aroh | The first sign-in writes the Console state of the company and the end of its trial (`registry_status`, `registry_trial_ends_at`). Its admins then see `AccountStateBanner` on each page: "Free trial", "Your free trial has ended", a late payment, a suspension or a cancellation. No other member sees it, and it locks nothing |
+| The same, on Aroh | A member whom the Console holds as removed or suspended is refused, although the tenant row is active |
 | The same | A paused or removed person sees the new screens |
 | `DOMAIN_JOIN_ORGS` for a company | Nothing, until the owner of that company turns the join on |
 | The next release after SGN-9 merges | On Aroh, the operator acts `member_add` and `member_make_owner` stop. An operator can no longer add a member or make an owner by hand |
 
-**No flip before the report is clean.** SGN-1 ships one read-only report. It lists
-three things. The first is each member who would get the waiting card. The
-second is each member whom the Console does not list. The third is each org
-that the Console would refuse.
+**No flip before the report is clean.** SGN-1 ships one read-only report,
+`scripts/signin_landing_report.py`. It lists these things:
 
-Before the first flip on a box, Ishaan
-reads that report and decides for each line, for example more seats for a
-company. No slice changes those companies. The flip waits for his yes.
+- Each member who would get the waiting card. When more members have no seat than there are free seats, the sign-in order decides. The report then lists each of them, with both counts.
+- Each member whom the Console does not list.
+- Each member whom the Console lists in another company, or in more than one.
+- Each member whose Console membership is removed or suspended, with no seat.
+- Each org that the Console would refuse.
+- The Console state and the end of the trial of each org, for the banner.
+
+The report stops on an app box, because the resolve takes no seat there. Before
+the first flip on a box, Ishaan reads the report. He decides for each line, for
+example more seats for a company. No slice changes those companies. The flip
+waits for his yes.
 
 ---
 

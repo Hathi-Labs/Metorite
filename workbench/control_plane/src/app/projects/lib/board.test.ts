@@ -12,6 +12,7 @@ import {
   buildCellDropPatch,
   buildColumnDropUpdate,
   currentAxisKey,
+  dropBoardView,
   dropRefusal,
   optimisticDrop,
   orderBearingView,
@@ -297,6 +298,45 @@ describe("orderBearingView", () => {
   it("is null for a project with no board at all, rather than throwing", () => {
     expect(orderBearingView([])).toBeNull();
     expect(orderBearingView([seeded[0]])).toBeNull();
+  });
+});
+
+describe("dropBoardView (task 6656)", () => {
+  const board = (id: string) => ({ id, view_type: "board" });
+  const asked: string[] = [];
+  const read = async (id: string) => {
+    asked.push(id);
+    if (id === "locked") throw new Error("404");
+    return { rows: [board(`board-of-${id}`)] };
+  };
+  const drop = async (root: string | null, open: string | null, project = "p") => {
+    asked.length = 0;
+    return (await dropBoardView({ project_id: project, root_project_id: root }, open, read))?.id ?? null;
+  };
+
+  it("writes into the board of the task's space", async () => {
+    expect(await drop("space", "p")).toBe("board-of-space");
+    expect(asked).toEqual(["space"]);
+  });
+
+  it("uses the open board, then the task's project, when the space is hidden", async () => {
+    expect(await drop(null, "open")).toBe("board-of-open");
+    expect(await drop(null, null)).toBe("board-of-p");
+    expect(asked).toEqual(["p"]);
+  });
+
+  it("answers null, not an error, when no board can be read", async () => {
+    expect(await drop(null, "locked")).toBeNull();
+    // A space that the member can see keeps its error.
+    await expect(drop("locked", "p")).rejects.toThrow("404");
+  });
+
+  it("no path of the page reads a root id with no fallback", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8");
+    expect(page).not.toMatch(/projectsApi\.\w+\([^)]*root_project_id/);
+    expect(page.match(/dropBoardView\(task, selected\?\.id \?\? null/g)).toHaveLength(2);
   });
 });
 

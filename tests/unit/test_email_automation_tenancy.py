@@ -2058,8 +2058,8 @@ _B1_RAISE_SITES = {"_decide_rule_match", "_llm_pick_rule", "_llm_pick_rules",
                    "_decide_thread_status"}
 
 #: The model calls of the apply. Each one catches every error today.
-_B1_APPLY_MODEL_CALLS = {"_render_template", "_llm_is_cold",
-                         "_ai_confirms_sender_pattern"}
+#: The sender pin left the apply in EM-T4a-3 item 8: it asks after the commit.
+_B1_APPLY_MODEL_CALLS = {"_render_template", "_llm_is_cold"}
 
 _UNAVAILABLE = {"LLMUnavailable", "DecisionUnavailable"}
 
@@ -2133,6 +2133,8 @@ def test_the_apply_raises_no_llm_unavailable():
     reached = _reach(index, _B1_APPLY_ROOTS)
     assert set(reached) >= _B1_APPLY_MODEL_CALLS, (
         f"the walk lost a model call of the apply: {sorted(reached)}")
+    assert "_ai_confirms_sender_pattern" not in reached, (
+        "the sender pin is asked inside the block of the apply again")
     assert not _B1_RAISE_SITES & set(reached), sorted(_B1_RAISE_SITES & set(reached))
     assert _raises_by_name(reached) == {}
 
