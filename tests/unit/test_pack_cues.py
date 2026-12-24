@@ -167,6 +167,10 @@ WHEN = {
     "whatsapp-groups": (
         "Load for an admin who wants to link or unlink a WhatsApp group of the company, or to "
         "see which groups can be linked."),
+    # Task 6764: hidden off TEAM_CHATS_REPLY_ORGS.
+    "whatsapp-answers": (
+        "Load to let Mira answer in a WhatsApp group, to pause her there, or to say who a "
+        "person of a group is."),
 }
 
 

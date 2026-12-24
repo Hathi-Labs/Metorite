@@ -30,7 +30,9 @@ part a, task 4012), and its eight tools of who is in a chat are in
 pack ``team-chats`` are in ``acb_skills.team_chat_tools`` (TC-3b, task 6037). The one
 tool of the pack ``maps`` is in ``acb_skills.map_tools`` (STU-MAPS MAPS-1b-i, task
 6256). The three tools of the pack ``whatsapp-groups`` are in
-``acb_skills.whatsapp_group_tools`` (TC-WA-3b, task 6231). This module keeps no copy. They call the admin and Integrations routes over
+``acb_skills.whatsapp_group_tools`` (TC-WA-3b, task 6231), and the
+five of the pack ``whatsapp-answers`` are in ``acb_skills.whatsapp_answer_tools`` (task
+6764). This module keeps no copy. They call the admin and Integrations routes over
 HTTP as the member, and take no org or member argument. The routes decide
 each right.
 
@@ -64,6 +66,7 @@ from acb_skills.org_admin_more_tools import ORG_ADMIN_MORE_TOOLS, ORG_ADMIN_SEAT
 from acb_skills.org_admin_tools import ORG_ADMIN_TOOLS
 from acb_skills.people_tools import PEOPLE_TOOLS
 from acb_skills.team_chat_tools import TEAM_CHAT_TOOLS
+from acb_skills.whatsapp_answer_tools import WHATSAPP_ANSWER_TOOLS
 from acb_skills.whatsapp_group_tools import WHATSAPP_GROUP_TOOLS
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
@@ -91,7 +94,8 @@ _TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPL
           *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
           *NOTES_MEETING_WRITE_TOOLS, *NOTES_MEETING_LIFECYCLE_TOOLS, *NOTES_AI_TOOLS,
           *TEAM_CHAT_TOOLS, *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *CHAT_WORKSPACE_TOOLS,
-          *MAP_TOOLS, *WHATSAPP_GROUP_TOOLS, *AGENT_REGISTRY_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
+          *MAP_TOOLS, *WHATSAPP_GROUP_TOOLS, *WHATSAPP_ANSWER_TOOLS, *AGENT_REGISTRY_TOOLS,
+          *INTEGRATIONS_ADMIN_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

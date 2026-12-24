@@ -560,6 +560,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
     "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),
     "unlink_whatsapp_group": ("unlink the WhatsApp group Dispatch",),
+    # -- whatsapp-answers: what Mira answers in a linked group (task 6764) --
+    "whatsapp_answers": ("does Mira answer in the WhatsApp group Dispatch?",),
+    "set_whatsapp_answers": ("let Mira answer in the WhatsApp group Dispatch",),
+    "pause_whatsapp_answers": ("pause Mira in every WhatsApp group",),
+    "whatsapp_people": ("who is in the WhatsApp group Dispatch?",),
+    "say_who_is": ("approve the guest in the WhatsApp group Dispatch",),
     # -- maps: the map card of the chat (STU-MAPS MAPS-1b-i, task 6256) --
     "show_map": ("show our customers on a map", "sales by state for this quarter",
                  "where are our customer sites?"),

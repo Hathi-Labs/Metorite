@@ -3407,7 +3407,26 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 - A save takes only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`. A run reads no archived project, so it never shares more than the page shows. This holds for every channel with a policy, also with the new flag empty. It only takes something away.
 - The page says why Mira is silent. The reason is a pause, an unknown person, a number that is not connected, or a cap of Part 3.
 - A disconnect of the number does not turn the answers off. The links stay, and no answer goes out without a connected number.
-- The chat tools for these acts are task 6764.
+
+**The chat tools of Part 5** (task 6764). Code: `acb_skills/whatsapp_answer_tools.py`. The pack is `whatsapp-answers`, of the owner `org-admin`. It is a pack of its own, because `whatsapp-groups` can be on while the answers are dark.
+
+| Tool | What |
+|---|---|
+| `whatsapp_answers` | If Mira answers in each linked group, and why she is silent. With one group: its settings, and what its team can share |
+| `set_whatsapp_answers` | Turns the answers of one group on or off, or changes what she may share, after one card |
+| `pause_whatsapp_answers` | Pauses one group or every group, or ends that pause, after one card |
+| `whatsapp_people` | Who is in the groups. It can ask WhatsApp again for one group |
+| `say_who_is` | Says that one person is a member, a guest or not known, after one card |
+
+1. The pack is hidden for an org off `TEAM_CHATS_REPLY_ORGS`. A sub-agent and a read-only turn hold none of the tools.
+2. Each tool calls the route of the page as the member. A member without the admin right gets a refusal and no card.
+3. The card is the consent. A turn-on shows the whole notice, and only Approve sends `notice_confirmed`.
+4. The tool reads the settings or the person again after Approve. When one changed, it sends nothing.
+5. No tool suggests a member from the name in WhatsApp. The card says that the name proves nothing.
+6. The model gets the last four digits of a phone number, and never the whole number.
+7. A chat that read a message or a mail changes nothing. The tool says so.
+8. The eight rows leave the debt of `team_chats` in `chat_parity.py` (14 to 6).
+
 
 **Gate of Part 5.** The owner approves the page before the merge.
 

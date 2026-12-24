@@ -116,6 +116,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "chat-threads", "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
         "maps",  # STU-MAPS MAPS-1b-i
         "whatsapp-groups",  # TC-WA-3b
+        "whatsapp-answers",  # task 6764
     )
     for slug in ("email", "email-setup"):
         assert sf.SKILL_FAMILIES[slug]["owner"] == EA
@@ -1134,12 +1135,13 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # TC-3b (task 6037): the hidden team-chats pack of org-admin sits after notes.
     # CRX 10f-1 (task 6199): the dark crm-prices pack comes after crm-form-drafts.
     # STU-MAPS MAPS-1b-i (task 6256): the hidden maps pack of org-admin comes next.
-    # TC-WA-3b (task 6231): the hidden whatsapp-groups pack of org-admin is last, so the cap drops it first.
-    assert list(tp.PACKS)[-27:-14] == list(STUDIO_PACKS)
-    assert list(tp.PACKS)[-14:] == ["org-admin", "people", "calendar-connections", "notes",
+    # TC-WA-3b (task 6231): the hidden whatsapp-groups pack of org-admin comes next.
+    # Task 6764: the hidden whatsapp-answers pack is last, so the cap drops it first.
+    assert list(tp.PACKS)[-28:-15] == list(STUDIO_PACKS)
+    assert list(tp.PACKS)[-15:] == ["org-admin", "people", "calendar-connections", "notes",
                                     "team-chats", "chat-threads", "chat-files", "agent-registry",
                                     "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "maps",
-                                    "whatsapp-groups"]
+                                    "whatsapp-groups", "whatsapp-answers"]
     assert "studio-share" not in tp.FOLLOWS
     assert "studio-repair" not in tp.FOLLOWS
     assert "studio-apps" not in tp.FOLLOWS
@@ -1733,6 +1735,8 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                           # TC-WA-3b: the three tools of the whatsapp-groups pack.
                                           | {"whatsapp_groups", "link_whatsapp_group",
                                              "unlink_whatsapp_group"}
+                                          # Task 6764: the five tools of the whatsapp-answers pack.
+                                          | set(sf.SKILL_FAMILIES["whatsapp-answers"]["tools"])
                                           | set(sf.SKILL_FAMILIES["agent-registry"]["tools"]))
     # TC-3b: a pack that an org can have hidden (team-chats) moves no hand-off.
     assert tp.owner_packs(ORG_ADMIN) == ("org-admin", "people", "calendar-connections",
