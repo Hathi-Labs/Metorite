@@ -191,7 +191,9 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
 }
 #: The places that may name the surface `app`.
 APP_PLACES = {("packages/acb_common/acb_common/studio_sensitivity.py", "readers"),  # it reads no record
-              ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
+              ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk"),
+              # SHARE-1f-2: it answers NAMES of keys for the screens of the app. It reads no record.
+              ("studio/objects_store.py", "unread_keys")}
 #: A call that builds a viewer, and the place of its positional surface.
 _BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
 
@@ -305,7 +307,20 @@ def test_one_place_of_the_store_decides_the_right(call: str) -> None:
         bare = [ast.unparse(n) for _, n in found if "sensitive" not in {k.arg for k in n.keywords}]
         assert len(bare) == (2 if call == "scope_for" else 0), bare
     if call == "_View":
-        assert len(found) == 2, "`_build_view` and `_Held.view` build a view"
+        assert len(found) == 3, "`_build_view`, `_Held.view` and `unread_keys` build a view"
+
+
+def test_the_unread_keys_read_no_value() -> None:
+    """R7. SHARE-1f-2. `unread_keys` names the surface `app` with no proof of the BFF. So it takes no
+    session, and its answer is the set of names. Only the package read of a viewer calls it."""
+    fn = next(n for n in ast.parse(Path(store.__file__).read_text(encoding="utf-8")).body
+              if getattr(n, "name", "") == "unread_keys")
+    assert isinstance(fn, ast.FunctionDef) and ast.unparse(fn.returns) == "frozenset[str]"
+    assert [a.arg for a in fn.args.args] == ["obj", "scope", "rows", "sources"]
+    root = Path(store.__file__).parents[1]
+    assert {p.relative_to(root).as_posix() for p in root.rglob("*.py")
+            if "unread_keys(" in p.read_text(encoding="utf-8")} == {
+        "studio/objects_store.py", "package_host/viewer.py"}
 
 
 def _pay(a: str | None, total: str | None = None, **more: Any) -> LevelObject:

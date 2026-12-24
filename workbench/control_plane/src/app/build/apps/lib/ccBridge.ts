@@ -1388,9 +1388,10 @@ const OBJECT_WRITE = /^object:([a-z][a-z0-9_]{0,47})\.(create|update|delete)$/;
 /**
  * SHARE-1f-2. A refusal as a screen shows it to a viewer with a role. The server puts the name of a field in
  * backticks, and the frame reads a backtick as a note for the author (`DEV_REASON_SOURCE`). So the marks go.
+ * ⚠️ Write it as an escape here, because a lone backtick blinds the reader of `tests/unit/test_chat_parity.py`.
  */
 function plainRefusal(err: unknown): unknown {
-  return err instanceof BridgeCallError && err.reason ? new BridgeCallError(err.code, err.reason.replace(/`/g, "")) : err;
+  return err instanceof BridgeCallError && err.reason ? new BridgeCallError(err.code, err.reason.split("\u0060").join("")) : err;
 }
 
 /**

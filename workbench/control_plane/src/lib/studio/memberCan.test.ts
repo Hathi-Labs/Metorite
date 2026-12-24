@@ -78,7 +78,7 @@ const WRITER = page(RAW);
 const READER = page(NO_ROLE);
 type Page = ReturnType<typeof page>;
 const view = (block: string, more: object = {}) => ({ id: "v", block, object: "job", ...more }) as never;
-const props = (p: Page, v: never) => (mapView(v, p) as { node: { props: { data: Record<string, unknown> } } }).node.props.data;
+const props = (p: Page, v: never) => (mapView(v, p) as unknown as { node: { props: { data: Record<string, unknown> } } }).node.props.data;
 
 describe("package.can", () => {
   it("no key means the flag is off, and a bad answer gives no write", () => {
