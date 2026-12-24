@@ -1893,8 +1893,8 @@ def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(row: dict) 
     ``_signed_draft`` does. Else the box shows a second signature, or it hides
     one that the server adds."""
     old = tuple(row.get("earlier", ()))
-    # The resolver gives no form of one line, so no row holds one.
-    assert all("\n" in form for form in old)
+    # The resolver gives a form of one line only when the renderer joined it.
+    assert all("\n" in form or signature_render._SEP in form for form in old)
     boxes = {"pasted": sig.SignatureForms(row["pasted"], row["pasted"], earlier=old)}
     for mode in ("full", "short", "none"):
         boxes[mode] = sig.SignatureForms(
@@ -2212,16 +2212,16 @@ async def _forms(monkeypatch: pytest.MonkeyPatch, row: Any, stored: str = "") ->
     return await sig.signature_forms(_Db(stored, row), _ACC)
 
 
+@pytest.mark.parametrize("old", [_OLD_FULL, _OLD_SHORT], ids=["full", "short"])
 @pytest.mark.parametrize("kind", sig.SIGNATURE_KINDS)
 @pytest.mark.parametrize("row", [_edited(), _edited("short"), _edited("none"),
                                  _edited(mode="custom"), _edited("none", mode="custom")],
                          ids=["full", "short", "none", "custom", "custom-none"])
 async def test_sg3d_a_send_keeps_the_old_signature_and_adds_none(
-        monkeypatch: pytest.MonkeyPatch, row: Any, kind: str) -> None:
+        monkeypatch: pytest.MonkeyPatch, row: Any, kind: str, old: str) -> None:
     """The recipient gets the text that the window shows, once, and its own
     HTML once, above the quote."""
     _flag(monkeypatch, "*")
-    old = _OLD_FULL
     body = f"Hi Kim.\n\n{old}\n\nOn Mon, Kim wrote:\n> Hi."
     sent = await _send(monkeypatch, _Db("<p>Jane, by hand</p>", row), body, None, kind)
     assert sent["body_text"] == body
@@ -2298,7 +2298,7 @@ async def test_sg3d_a_wrong_match_never_drops_the_signature_of_now(
     # The full form has more lines, and the compact form is only the name.
     {"name": "Ravi Kumar", "email": "ravi@acme.test", "website": "https://acme.test"},
 ], ids=["name", "name-email-website"])
-async def test_sg3d_a_form_of_one_line_never_counts(
+async def test_sg3d_a_form_with_only_a_name_never_counts(
         monkeypatch: pytest.MonkeyPatch, fields: dict[str, str]) -> None:
     """A member ends a text with a name too, so a name is no sure signature.
     The cost: an old draft with only that name gets the new signature under it."""
@@ -2313,15 +2313,58 @@ async def test_sg3d_a_form_of_one_line_never_counts(
         assert not sig.html_holds_a_form(forms, f"<div>{body.replace(chr(10), '<br>')}</div>")
 
 
-async def test_sg3d_a_compact_form_is_one_line_so_it_never_counts(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    """The known limit: a compact draft from before an edit goes as before."""
-    forms = await _forms(monkeypatch, _edited("short"))
-    assert "\n" not in _OLD_SHORT
-    assert [signature_text(f) for f in forms.earlier] == [_OLD_FULL]
-    body = f"Hi.\n\n{_OLD_SHORT}"
-    now = signature_text(forms.short)
-    assert drafting._signed_draft(forms, body, "reply") == f"{body}\n\n{now}"
+_TWO = {"name": "Ravi Kumar", "title": "Lead"}
+
+
+@pytest.mark.parametrize("fields", [_TWO, _FIELDS], ids=["two", "four"])
+@pytest.mark.parametrize("kind", ["reply", "forward"])
+@pytest.mark.parametrize("mode", ["template", "custom"])
+async def test_sg3d_a_compact_form_of_two_fields_counts(
+        monkeypatch: pytest.MonkeyPatch, mode: str, kind: str, fields: dict[str, str]) -> None:
+    """The renderer put its separator between the fields, so no member types
+    that line by accident. Each other condition holds for it too."""
+    old = {"layout": "classic", "fields": fields}
+    form, short = signature_render.render("compact", fields)
+    forms = await _forms(monkeypatch, _edited("short", mode=mode, earlier_renders=[old]),
+                         "Jane, by hand")
+    assert "\n" not in short and short in [signature_text(f) for f in forms.earlier]
+    for tail in ("", "\n\nOn Mon, Kim wrote:\n> Hi."):
+        body = f"Hi.\n\n{short}{tail}"
+        held = forms.for_body(kind, body)
+        text_, html = build_signed_bodies(held, body, None, above_quote=forms.rendered)
+        assert (text_, html.count(form)) == (body, 1)
+        assert strip_signature_text(held, body) == f"Hi.{tail}"
+        assert signature_text(forms.for_body(kind, body, spaced=True)) == short
+    assert sig.html_holds_a_form(forms, f"Hi.<br><br>{form}")
+    now = signature_text(forms.of(kind))
+    for body in (f"Thanks,\n{short}", f"Ask {short}", f"{short} will call.", f"Hi.\n\n{short}\n\nPS",
+                 f"{_HEADER}\n\nHi.\n\n{short}", f"Yes\ufeff.\n\n{short}"):
+        assert drafting._signed_draft(forms, body, kind) == f"{body}\n\n{now}"
+
+
+@pytest.mark.parametrize("layout", ["classic", "compact", "minimal"])
+async def test_sg3d_a_name_that_holds_the_separator_is_one_field(
+        monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
+    name = f"Ravi{signature_render._SEP}Kumar"
+    forms = await _forms(monkeypatch, _edited(
+        earlier_renders=[{"layout": layout, "fields": {"name": name}}]))
+    assert forms.earlier == ()
+    assert drafting._signed_draft(forms, f"Hi.\n\n{name}", "new") == (
+        f"Hi.\n\n{name}\n\n{_NEW_FULL}")
+
+
+def test_the_renderer_says_where_it_joined_two_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    joins = signature_render.joins_values
+    assert joins("compact", _TWO) and not joins("compact", {"name": "Ravi", "email": "a@b.test"})
+    assert joins("classic", {"phone": "+91 98450 12345", "email": "a@b.test"})
+    assert not joins("classic", _TWO) and joins("minimal", {"title": "Lead", "company": "Contoso"})
+    # A value that goes out for the size limit joins nothing.
+    links = {"name": "Ravi", "links": [{"label": x, "url": f"https://{x}.test"} for x in "ab"]}
+    assert joins("classic", links)
+    monkeypatch.setattr(signature_render, "MAX_HTML_BYTES",
+                        len(signature_render.render("classic", {"name": "Ravi"})[0]))
+    assert signature_render.render("classic", links)[1] == "Ravi"
+    assert not joins("classic", links)
 
 
 async def test_sg3d_an_attribution_above_the_last_quote_block_is_a_part_of_it(
@@ -2351,11 +2394,13 @@ async def test_sg3d_the_last_copy_is_the_signature(monkeypatch: pytest.MonkeyPat
         assert drafting.held_form(forms, body) == held
 
 
+@pytest.mark.parametrize("layout", ["classic", "compact"])
 async def test_sg3d_each_writer_puts_a_blank_line_above_the_signature(
-        monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
     """The rule asks for that line, so a draft of each writer counts. The text
     can come back from Gmail or Outlook as HTML."""
-    before = sig.SignatureForms("", _OLD_HTML, rendered=True)
+    old = signature_render.render(layout, _FIELDS)[0]
+    before = sig.SignatureForms("", old, rendered=True)
     after = await _forms(monkeypatch, _edited())
     quote = "On Mon, Kim wrote:\n> Hi."
     for new in ("Hi Kim.", "Hi Kim.\nYes.\n", "Hi Kim.\n\n\n", ""):
@@ -2365,12 +2410,13 @@ async def test_sg3d_each_writer_puts_a_blank_line_above_the_signature(
                 text_ = drafting._signed_draft(before, body, kind)
                 assert drafting._signed_draft(after, text_, kind) == text_
             # The note of a forward, a send, and the HTML that a provider keeps.
-            text_, html = build_signed_bodies(_OLD_HTML, body, None, above_quote=True)
+            text_, html = build_signed_bodies(old, body, None, above_quote=True)
             assert drafting._signed_draft(after, text_, "forward") == text_
             exchange = '<div class="PlainText">' + text_.replace("\n", "<br>\n") + "</div>"
             for live in (html, exchange):
                 read = draft_body.live_html_text(live)
-                assert signature_text(after.for_body("reply", read, spaced=True)) == _OLD_FULL
+                assert signature_text(after.for_body("reply", read, spaced=True)) == (
+                    signature_text(old))
             if not tail:
                 assert sig.html_holds_a_form(after, html)
 
@@ -2379,16 +2425,16 @@ def _sg3d_texts() -> Iterator[tuple[str, bool]]:
     """Texts from parts that a mail can hold, in many orders. True: the old
     form ends the new text under a blank line, and no quote header is above."""
     plain = ["", "Hi.", "Thanks,", "I wrote last week:", "> Hi.", "Call at 10:30.", _OLD_FULL,
-             "Ravi Kumar", "On Mon, Kim wrote:\n> Hi."]
+             _OLD_SHORT, "Ravi Kumar", "On Mon, Kim wrote:\n> Hi."]
     quotes = ["", "On Mon, Kim wrote:\n> Hi.", f"On Mon, Kim wrote:\n{_OLD_FULL}",
-              f"{_HEADER}\n\nHi.\n\n{_OLD_FULL}"]
+              f"{_HEADER}\n\nHi.\n\n{_OLD_SHORT}"]
     for first, second, form, gap, last in itertools.product(
             [*plain, *_QUOTE_HEADERS.values()], ["", "Old words."],
             [_OLD_FULL, _OLD_SHORT, "Ravi Kumar"], ["\n\n", "\n", " "],
             [*quotes, "Still true?", "PS: yes."]):
         start = "\n\n".join(p for p in (first, second) if p)
         body = "\n\n".join(p for p in (start + gap + form, last) if p)
-        yield body, (form == _OLD_FULL and last in quotes and first in plain
+        yield body, (form in (_OLD_FULL, _OLD_SHORT) and last in quotes and first in plain
                      and (gap == "\n\n" or not start))
 
 
@@ -2467,14 +2513,15 @@ async def test_sg3d_the_old_form_in_a_quote_never_takes_the_html(
 
 
 async def test_sg3d_the_forms_of_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each form of two or more lines, the longest first, and none that is of now.
+    """Both forms of each entry, the longest first, and none that is of now.
     A list that does not read gives none, so a send never fails on it."""
     forms = await _forms(monkeypatch, _edited())
-    assert [signature_text(f) for f in forms.earlier] == [_OLD_FULL]
+    assert [signature_text(f) for f in forms.earlier] == sorted(
+        (_OLD_FULL, _OLD_SHORT), key=len, reverse=True)
     more = {"layout": "minimal", "fields": {**_FIELDS, "company": "Contoso Limited"}}
     two = await _forms(monkeypatch, _edited(earlier_renders=[_OLD, more]))
     seen = [signature_text(f) for f in two.earlier]
-    assert len(seen) == 2 and seen == sorted(seen, key=len, reverse=True)
+    assert len(seen) == 4 and seen == sorted(seen, key=len, reverse=True)
     assert not set(forms.earlier) & set(forms.held())
     as_text = await _forms(monkeypatch, _edited(earlier_renders=json.dumps([_OLD])))
     assert as_text == forms

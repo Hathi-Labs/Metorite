@@ -1785,5 +1785,105 @@
     "moves": {
       "none": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
     }
+  },
+  {
+    "id": "o1: an earlier compact form above a quote",
+    "text": "Yes.\n\nRavi Kumar · Acme\n\nOn Mon, Lee wrote:\n> Hi.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "full": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "short": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "none": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi."
+    }
+  },
+  {
+    "id": "o2: an earlier compact form with no blank line above it",
+    "text": "Thanks,\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Thanks,\nRavi Kumar · Acme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "o3: an earlier compact form under a Greek header",
+    "text": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "o4: two copies of an earlier compact form, and the last one counts",
+    "text": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\n-- Ravi, Home",
+      "full": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\n-- Ravi, Home",
+      "short": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\n-- Ravi, Home",
+      "none": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "o5: a known limit, a list of people that ends with the earlier compact form",
+    "text": "Attendees:\n\nLee Park · Contoso\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Attendees:\n\nLee Park · Contoso\n\n-- Ravi, Home",
+      "full": "Attendees:\n\nLee Park · Contoso\n\n-- Ravi, Home",
+      "short": "Attendees:\n\nLee Park · Contoso\n\n-- Ravi, Home",
+      "none": "Attendees:\n\nLee Park · Contoso\n\n-- Ravi, Home"
+    }
   }
 ]

@@ -999,14 +999,20 @@ def _with_earlier(forms: SignatureForms, value: Any) -> SignatureForms:
     first. A form with the text of a form of now is not earlier: the text
     finds the form of now.
 
-    A form of ONE line is not here. It can be a name, and a member also ends a
-    text with a name: "Thanks,", and "Ravi Kumar" under it. The settings
-    answer names the texts of this list, so the composer follows."""
+    A form of ONE line is here only when the renderer put its separator between
+    two values, as in the compact "Ravi Kumar · Lead". Any other line can
+    be a name, and a member also ends a text with a name: "Thanks,", and "Ravi
+    Kumar" under it. The settings answer names the texts of this list, so the
+    composer follows."""
+    from gateway.routes.email.signature_render import SHORT_LAYOUT, joins_values
+
     known = {signature_text(f) for f in forms.held()} | {""}
     found: dict[str, str] = {}
     for entry in _entries_of(value):
-        for form in _drawn(entry["layout"], entry["fields"]) or ():
-            if (seen := signature_text(form)) not in known and "\n" in seen:
+        drawn = _drawn(entry["layout"], entry["fields"]) or ()
+        for form, layout in zip(drawn, (entry["layout"], SHORT_LAYOUT), strict=False):
+            if (seen := signature_text(form)) not in known and (
+                    "\n" in seen or joins_values(layout, entry["fields"])):
                 found.setdefault(seen, form)
     return replace(forms, earlier=tuple(
         found[t] for t in sorted(found, key=len, reverse=True)))

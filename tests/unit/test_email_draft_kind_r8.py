@@ -900,15 +900,6 @@ async def test_a_draft_from_before_an_edit_goes_with_the_one_signature_it_shows(
     want = _signed("Drafted.", _FORM[was])
     assert row.body_text == want
     await _edit(m, **{"reply_mode": was, **_EDITS[edit]})
-    if was == "short":
-        # The known limit: a compact form is one line, so it never counts, and
-        # the draft goes as before SG-3d. The mail always has the one of now.
-        await _send(m, row.id)
-        assert left[0].startswith(want)
-        now = {"fields": _NEW_SHORT, "to-custom": "Asha, by hand", "then-short": _NEW_SHORT,
-               "then-none": None}.get(edit, "Contoso Ltd")
-        assert left == [want] if now is None else now in left[0][len(want):]
-        return
     await _save(m, draft_id=row.id, to=[RAVI], subject="Re: Quote", body=want)
     [saved] = _drafts(m)
     assert (saved.id, saved.body_text) == (row.id, want)
@@ -955,20 +946,31 @@ async def test_a_draft_goes_with_its_signature_after_three_edits(
         put = await assistant.put_assistant_settings(assistant.AssistantSettingsModel(
             account_id=m.aid, signature="Asha, by hand"), user=m.me)
     assert _FULL in got["signature_texts_earlier"]
-    assert _SHORT not in got["signature_texts_earlier"]
+    assert _SHORT in got["signature_texts_earlier"]
     assert put["signature_texts_earlier"] == got["signature_texts_earlier"]
     assert _FULL not in got["signature_texts_held"]
     await _send(m, row.id)
     assert left == [_signed("Drafted.", _FULL)]
 
 
-@_DB_GATE
-@pytest.mark.parametrize("path", ["card", "schedule"])
-async def test_a_card_and_a_schedule_from_before_an_edit_go(m, monkeypatch, path) -> None:
-    """The member approved the text with the old signature, and that text goes."""
+async def _send_later(m: SimpleNamespace, mp: pytest.MonkeyPatch, local: str,
+                      people: dict[str, list[str]], seal: str) -> None:
     from gateway.routes.email.automation import send_later
 
-    _template(m, monkeypatch, "full")
+    _schedule(m, local, people, seal, "Re: Quote")
+    mp.setattr(send_later, "_member", AsyncMock(return_value=m.me))
+    async with _as_member(m):
+        [due] = await send_later._claim(m.org)
+        why, _tasks = await send_later._send_one(m.org, due)
+    assert why is None
+
+
+@_DB_GATE
+@pytest.mark.parametrize("path", ["card", "schedule"])
+@pytest.mark.parametrize("was", ["full", "short"])
+async def test_a_card_and_a_schedule_from_before_an_edit_go(m, monkeypatch, was, path) -> None:
+    """The member approved the text with the old signature, and that text goes."""
+    _template(m, monkeypatch, was)
     left = _sender(m, monkeypatch)
     monkeypatch.setattr(core, "provider_session", drafting.provider_session)
     await _draft_reply_signed(m, monkeypatch)
@@ -976,20 +978,91 @@ async def test_a_card_and_a_schedule_from_before_an_edit_go(m, monkeypatch, path
     people = {**NOBODY, "to": [RAVI]}
     async with _as_member(m):
         seal = await held_card.seal_of(m.owner, m.aid, row.id)
-    await _edit(m)
+    await _edit(m, reply_mode=was)
     if path == "card":
         async with _as_member(m):
             await held_card._act_draft(
                 {"kind": "draft", "account_id": m.aid, "draft_id": row.id,
                  "held": people, "seal": seal}, people, BackgroundTasks(), m.me)
     else:
-        _schedule(m, row.id, people, seal, "Re: Quote")
-        monkeypatch.setattr(send_later, "_member", AsyncMock(return_value=m.me))
+        await _send_later(m, monkeypatch, row.id, people, seal)
+    assert left == [_signed("Drafted.", _FORM[was])]
+
+
+_ANSWERS: dict[str, dict[str, Any]] = {
+    "reply": {"kind": "reply"},
+    "reply-all": {"kind": "reply", "cc": ["lee@example.com"]},
+    "forward": {"kind": "forward"},
+}
+
+
+@_DB_GATE
+@pytest.mark.parametrize("fields", [{"name": "Asha Rao", "title": "Sales Lead"}, _FIELDS],
+                         ids=["two", "four"])
+@pytest.mark.parametrize("path", ["send", "later", "composer"])
+@pytest.mark.parametrize("answer", list(_ANSWERS))
+async def test_a_compact_signature_from_before_an_edit_goes_once(
+        m, monkeypatch, answer, path, fields) -> None:
+    """``reply_mode`` ``short``: the save signs the text, the member edits the
+    signature, and the text and the HTML carry the old compact form once."""
+    from gateway.routes.email.transport import send as send_mod
+
+    _template(m, monkeypatch, "short")
+    await _edit(m, fields=fields, reply_mode="short")
+    form, short = signature_render.render("compact", fields)
+    left, extra = _sender(m, monkeypatch), _ANSWERS[answer]
+    people = {**NOBODY, "to": [RAVI], "cc": extra.get("cc", [])}
+    sent: list[dict[str, Any]] = []
+    make = m.box.provider
+
+    def provider() -> Any:
+        box = make()
+        write = box.update_draft.side_effect
+
+        async def update(pmid: str, **kw: Any) -> str:
+            sent.append(kw)
+            return await write(pmid, **kw)
+
+        async def send(**kw: Any) -> str:
+            sent.append(kw)
+            return "sent-1"
+
+        box.update_draft = AsyncMock(side_effect=update)
+        box.send_message = AsyncMock(side_effect=send)
+        box.get_draft_recipients = AsyncMock(return_value=people)
+        return box
+
+    monkeypatch.setattr(m.box, "provider", provider)
+    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(send_mod, "provider_session", drafting.provider_session)
+    quote = _FWD if answer == "forward" else _CHAIN
+    want = _signed("Hi.", short, quote)
+    await _save(m, to=[RAVI], subject="Quote", body=_signed("Hi.", "", quote), **extra)
+    [row] = _drafts(m)
+    assert row.body_text == want
+    async with _as_member(m):
+        seal = await held_card.seal_of(m.owner, m.aid, row.id)
+    await _edit(m, reply_mode="short")
+    await _save(m, draft_id=row.id, to=[RAVI], subject="Quote", body=want, **extra)
+    [row] = _drafts(m)
+    assert row.body_text == want
+    sent.clear()
+    if path == "send":
+        await _send(m, row.id)
+    elif path == "later":
+        await _send_later(m, monkeypatch, row.id, people, seal)
+    else:
         async with _as_member(m):
-            [due] = await send_later._claim(m.org)
-            why, _tasks = await send_later._send_one(m.org, due)
-        assert why is None
-    assert left == [_signed("Drafted.", _FULL)]
+            await send_mod.send_email(send_mod.SendEmailRequest(
+                account_id=m.aid, to=[RAVI], subject="Quote", body_text=want, **extra),
+                BackgroundTasks(), user=m.me)
+    if path != "composer":
+        assert left == [want]
+    [mail] = [kw for kw in sent if kw.get("body_html")]
+    assert mail["body_text"] == want
+    assert mail["body_html"].count(form) == 1
+    assert mail["body_html"].count('role="presentation"') == 1
+    assert mail["body_html"].index(form) < mail["body_html"].index("Can you check?")
 
 
 @_DB_GATE

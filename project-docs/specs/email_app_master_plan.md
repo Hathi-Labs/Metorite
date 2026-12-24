@@ -25993,13 +25993,15 @@ none, and the HTML had the signature block inside the sentence.
 - `LOCK_SETTINGS_SQL` is an upsert that changes no value. It locks the row before the read, also for
   the first save. So two saves at one time lose no signature. A shared mailbox has one row, and its
   members share the list.
-- `SignatureForms.earlier` holds the forms of each entry that have two lines or more. `for_body`
+- `SignatureForms.earlier` holds the full and the compact form of each entry. A form of one line is
+  there only when the renderer put its separator between two values
+  (`signature_render.joins_values`). So "Ravi Kumar · Lead" counts, and a name does not. `for_body`
   asks for them after the forms of now. So each reader of `for_body` knows them. These are the send,
   the draft saves, the seals, send later, the reply card, "Draft with AI" and the learning.
 - **In doubt an earlier form does not count.** A wrong match drops the signature of now, and the
   mail carries none. Two signatures, as before SG-3d, is a known limit. No signature is a defect.
-- **What counts** (`_earlier_place`). The form has two lines or more. It ends the new text, on lines
-  of its own. A blank line, or nothing, stands directly above it. No line above it can be the header
+- **What counts** (`_earlier_place`). The form is in `SignatureForms.earlier`. It ends the new text, on
+  lines of its own. A blank line, or nothing, stands directly above it. No line above it can be the header
   of a quote. The text holds none of the characters U+FEFF, U+0085 and U+001C to U+001F, because
   Python and JavaScript trim them in different ways.
 - **The blank line.** Each writer puts one. The composer seeds it, and `build_signed_bodies` adds it
@@ -26027,20 +26029,21 @@ none, and the HTML had the signature block inside the sentence.
 - The settings answer names the texts in `signature_texts_earlier`. It is not a part of
   `signature_texts_held`, because it has another rule. The composer has one copy of the rule
   (`earlierAt` in `signature.ts`, `earlierEnd` and `canHoldAQuote` in `quoting.ts`).
-  `signatureCases.json` rows m1 to m9 and n1 to n12 run both.
+  `signatureCases.json` rows m1 to m9, n1 to n12 and o1 to o5 run both.
 - With the flag off, or with no row, no code reads the list, and each byte is the one of main.
 - **Known limit, a pasted signature.** A `custom` mailbox has no list. So an edit of a pasted
   signature still gives an old draft two signatures, as on main. An entry of another shape, such as
   `{html}`, fits the CHECK. The change needs its own slice, because it adds a second writer.
   `test_known_limit_an_edit_of_a_pasted_signature_gives_a_draft_two` holds it.
-- **Known limit, one line.** A form of one line never counts, because a member also ends a text with
-  a name. So a draft with a name-only signature shows that name above the signature of now. The
-  compact form is always one line. So a draft with a compact signature goes as before SG-3d.
+- **Known limit, one field.** A form with one field never counts, because a member also ends a text
+  with a name. This is a compact form with only a name, also when the name holds " · ". So such a
+  draft shows the old name above the signature of now.
 - **Known limit.** An edit from before this release is not in the list. Nor is a fourth edit back.
 - **Known limit.** Words under the old signature, such as a "PS", hide it. So does a deleted blank
   line above it. The send then adds the signature of now, as before.
 - **Known limit.** An old mail of the member can end the new text with no header above it. So can a
-  typed contact with the words of the old signature. The form then counts, and the send adds none.
+  typed contact with the words of the old signature. "Ravi Kumar · Lead · Contoso" as the last line
+  of a list of people, under a blank line, is one. The form then counts, and the send adds none.
   The member sees that text in the window. An attribution with no digit and no `@`, such as
   "Lee schrieb:", is no header.
 - **Known limit.** A browser tab from before the release does not know the list. It shows the
@@ -26077,7 +26080,7 @@ person who flips it names the flag and the box in the same message.
 | The composers ask by kind, and a From change asks for `new`. A late read of an ended turn writes nothing | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | "Draft with AI" and `/email/send` sign by the kind that the composer names. With the flag off, the kind changes no byte | `tests/unit/test_email_signature_resolver.py` section 11 (SG-5c) |
 | A request that names no kind keeps the body of before. A mail that comes back keeps its kind | `src/app/email/lib/composeAssistBody.test.ts`, `src/app/email/lib/sendFailure.test.ts` (SG-5c) |
-| A text from before an edit keeps its one signature in each send, save, card and schedule. In doubt an earlier form does not count, and no mail loses the signature of now | `tests/unit/test_email_signature_resolver.py` section 13, `tests/unit/test_email_draft_kind_r8.py` (R8), `signatureCases.json` rows m1 to m9 and n1 to n12 (SG-3d) |
+| A text from before an edit keeps its one signature in each send, save, card and schedule. In doubt an earlier form does not count, and no mail loses the signature of now | `tests/unit/test_email_signature_resolver.py` section 13, `tests/unit/test_email_draft_kind_r8.py` (R8), `signatureCases.json` rows m1 to m9, n1 to n12 and o1 to o5 (SG-3d) |
 | A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
