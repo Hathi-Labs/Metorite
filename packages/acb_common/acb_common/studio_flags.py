@@ -56,7 +56,7 @@ Default OFF, and off means that a member who does not own an app only reads it.
 field a new ``sensitivity``, or a grant a new ``reveal``:
 :func:`field_sensitivity_on`. The object store reads it. A stored level binds
 with the flag on or off. Default OFF, and no org gets it before SHARE-2c-1 and
-both parts of SHARE-2c-2 (``docs/flag_reload.md``).
+SHARE-2c-2a, 2b and 2c (``docs/flag_reload.md``).
 """
 
 from __future__ import annotations

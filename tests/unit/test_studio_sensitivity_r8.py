@@ -26,6 +26,7 @@ from acb_common.studio_access import EDITOR, AccessError, Viewer, parse_access
 from acb_common.studio_fields import FieldError
 from acb_common.studio_query import QueryError
 from acb_common.studio_rules import ConstraintError
+from acb_common.studio_sensitivity import field_reads
 from gateway.studio import objects_store as store
 from gateway.studio import packages_store
 from gateway.studio.objects_store import Write
@@ -88,19 +89,20 @@ def w(promoted, monkeypatch):  # noqa: F811
         c.execute(text("DELETE FROM apps WHERE id = ANY(CAST(:ids AS uuid[]))"), ids)
 
 
-def _sync(w: Any, *objects: dict[str, Any], org: Any = None) -> Any:
+def _sync(w: Any, *objects: dict[str, Any], org: Any = None, views: Any = (), actions: Any = ()) -> Any:
     org = org or w.a
 
     async def go() -> Any:
         async with tenant_session(org) as db:
-            return await store.sync_objects(db, OWNER, package_id=w.pkg[org], objects=objects)
+            return await store.sync_objects(db, OWNER, package_id=w.pkg[org], objects=objects,
+                                            reads=field_reads(views, actions))
     return _run(w.p, go)
 
 
-def _refused(w: Any, *objects: dict[str, Any], org: Any = None) -> list[tuple[str, str, Any]]:
+def _refused(w: Any, *objects: dict[str, Any], org: Any = None, **doc: Any) -> list[tuple[str, str, Any]]:
     before = _specs(w, org)
     with pytest.raises(store.ObjectsOutOfSync) as bad:
-        _sync(w, *objects, org=org)
+        _sync(w, *objects, org=org, **doc)
     assert _specs(w, org) == before, "a refused publish wrote a row"
     return [(p.kind, p.object, p.field) for p in bad.value.problems]
 
@@ -203,6 +205,55 @@ def test_r8_a_manifest_with_no_level_keeps_the_stored_one(w) -> None:
     assert _levels(w) == {"pay.a": "restricted"}
     assert _refused(w, _pay(access=HR, hot=True)) == [(KIND, "pay", "a")]
     assert _refused(w, _pay()) == [(KIND, "pay", "a")]
+
+
+def test_r8_a_view_reads_no_field_that_only_the_stored_level_restricts(w) -> None:
+    """SHARE-2c-2. The manifest names no level, so A2 passes it. The formula raises ``total`` too."""
+    views = [{"id": "big", "block": "table", "object": "pay",
+              "source": {"args": {"filter": [{"field": "total", "op": "gte", "value": 771177}]}}}]
+    # An older app may hold the view. The publish that raises the level is refused, with the path and no value.
+    _sync(w, _pay(access=HR, rules=SUM), views=views)
+    with pytest.raises(store.ObjectsOutOfSync) as bad:
+        _sync(w, _pay("restricted", access=HR, rules=SUM), views=views)
+    [problem] = bad.value.problems
+    assert (problem.kind, problem.object, problem.field) == (KIND, "pay", "total")
+    assert "$.views[0].source.args.filter[0].field" in problem.message and "771177" not in problem.message
+    _sync(w, _pay("restricted", access=HR, rules=SUM))
+    assert _refused(w, _pay(access=HR, rules=SUM), views=views) == [(KIND, "pay", "total")]
+    # A column and a personal field stay.
+    _sync(w, _pay(access=HR, rules=SUM), views=[{"id": "all", "object": "pay", "columns": ["total"]}])
+
+
+def test_r8_the_sync_names_each_new_reveal_and_each_lower_level(w) -> None:
+    def shown(*keys: str) -> list[dict[str, Any]]:
+        return [{**HR[0], "reveal": list(keys)}]
+    first = _sync(w, _pay("restricted", access=shown("a")))
+    assert first.revealed == (("pay", "hr", "a"),) and first.lowered == ()
+    assert _sync(w, _pay("restricted", access=shown("a"))).revealed == ()
+    more = _sync(w, _pay("personal", access=shown("a", "b")))
+    assert more.revealed == ()  # `b` is a normal field
+    assert more.lowered == (("pay", "a", "restricted", "personal"),)
+    raised = _sync(w, _pay("restricted", access=shown("a", "b")))
+    assert raised.revealed == raised.lowered == () and raised.levels_set == (("pay", "a", "restricted"),)
+
+
+def test_r8_the_sync_names_each_right_that_no_new_reveal_gives(w) -> None:
+    """Fix round, P1: the rights before and after. Mutation: compare the ``reveal`` pairs alone -> red."""
+    def grant(*reveal: str, hide: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        return [{**HR[0], "reveal": list(reveal), "hide": list(hide)}]
+    # A ``reveal`` that ``hide`` takes back gives nothing, and one of a normal field is not sensitive.
+    assert _sync(w, _pay("personal", access=grant("a", "b", hide=("a",)))).revealed == ()
+    assert _sync(w, _pay("personal", access=grant("a", "b"))).revealed == (("pay", "hr", "a"),)
+    assert _sync(w, _pay("personal", access=HR)).revealed == ()
+    # The object opens, and the manifest names no level: the stored one counts.
+    opened = _sync(w, _pay(rules=SUM))
+    assert opened.revealed == (("pay", "*", "a"), ("pay", "*", "total")) and opened.access_set == ("pay",)
+    # Each member read it before, so the role gets nothing new.
+    assert _sync(w, _pay("personal", rules=SUM, access=grant("a"))).revealed == ()
+
+
+def test_r8_a_first_publish_of_an_open_object_names_each_member(w) -> None:
+    assert _sync(w, _pay("personal")).revealed == (("pay", "*", "a"),)
 
 
 def test_r8_a_derived_level_is_stored_and_stays_after_its_rule_goes(w) -> None:
@@ -320,7 +371,8 @@ def test_r8_a_target_below_its_source_is_refused(w) -> None:
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_r8_the_publish_refuses_each_case_of_the_shared_table(w, case) -> None:
-    kinds = {k for k, _, _ in _refused(w, *case["objects"])}
+    kinds = {k for k, _, _ in _refused(w, *case["objects"], views=case.get("views", ()),
+                                         actions=case.get("actions", ()))}
     assert kinds <= {KIND, store.FIELD_REFUSED, store.ACCESS_REFUSED}
     assert _specs(w) == {}
 
