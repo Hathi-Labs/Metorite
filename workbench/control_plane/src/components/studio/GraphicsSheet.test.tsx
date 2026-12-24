@@ -79,6 +79,9 @@ describe("the writes", () => {
     expect(await makeArt(PKG, "hero", "icon", "", seen(504, { detail: { code: "art_pending" } }).fetchImpl))
       .toEqual({ ok: false, pending: true, message: ART_PENDING });
     expect(await makeArt(PKG, "hero", "icon", "", seen(500).fetchImpl)).toEqual({ ok: false, message: ART_FAILED });
+    // Task 6691: a send that drops waits for the draft, because the gateway may still bill and keep the picture.
+    const down = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
+    expect(await makeArt(PKG, "hero", "icon", "", down)).toEqual({ ok: false, pending: true, message: ART_PENDING });
     const b = seen();
     const big = new Blob([new Uint8Array(ART_UPLOAD_BYTES + 1)]);
     expect(await uploadArt(PKG, "hero", "icon", big, b.fetchImpl)).toEqual({ ok: false, message: ART_TOO_LARGE });
