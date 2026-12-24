@@ -5295,7 +5295,13 @@ async def assert_grant_group_exists(db: Any, organization_id: Any, subject: str)
         return
     slug = subject.split(":", 1)[1]
     groups = await org_groups(db, organization_id)
-    if any(g["slug"].lower() == slug.lower() for g in groups):
+    # PJM-6: the delete of a group holds its row, and it drops the grants of the
+    # slug. The lock waits for that delete, so no grant outlives its group.
+    if any(g["slug"].lower() == slug.lower() for g in groups) and (await db.execute(
+        text("SELECT id FROM org_group WHERE organization_id = CAST(:org AS uuid)"
+             " AND lower(slug) = lower(:slug) FOR KEY SHARE"),
+        {"org": str(organization_id), "slug": slug},
+    )).fetchone():
         return
     raise HTTPException(status_code=422, detail=unknown_group_sentence(slug, groups))
 
