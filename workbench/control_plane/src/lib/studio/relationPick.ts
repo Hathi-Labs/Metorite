@@ -3,7 +3,7 @@
  *
  * A relation whose target is an object of this app picks its record by name. The picker reads
  * `object:<to>.list` through the page's data door, so the viewer sees only what the door gives
- * them. The search is `contains` on the title field of the target (`titleKeyOf`, the REL-R1
+ * them. The search is `contains` on the title field of the target (`titleFieldOf`, the REL-R1
  * rule that `studio_fields.title_key_of` twins). A title field that is not text takes no
  * `contains` (`studio_query.OPS_BY_TYPE`), so the picker then reads the first page and keeps the
  * records whose name holds the words.
@@ -21,7 +21,8 @@ import { type CorePickTarget, corePickFailed, corePickTarget, searchCore } from 
 import { coreKindOf } from "./coreTargets";
 import { type Row, type StudioDataDoor, type StudioSource, rowsMeta } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
-import { fieldSpecs, isSensitive, recordTitle, titleKeyOf } from "./packagePreview";
+import { idName, isSensitive, titleFieldOf } from "./fieldLevel";
+import { fieldSpecs, recordTitle } from "./packagePreview";
 import { type DeclaredAction, DoorReadError, type ObjectRow, verbMap } from "./realDoor";
 import { type RelatedPickTarget, relatedPickTarget, relatedPicker } from "./relatedPick";
 
@@ -128,8 +129,7 @@ export function samplePicker(to: string, label: string): Picker {
 
 /** The title field of the target when it takes `contains`. A sensitive one names no record (SHARE-2b). */
 function searchable(target: RelationTarget): string | null {
-  const key = titleKeyOf(target.fields);
-  const f = target.fields.find((x) => x.key === key);
+  const f = titleFieldOf(target.fields);
   return f && (f.type === "text" || f.type === "email") && !f.many && !isSensitive(f) ? f.key : null;
 }
 
@@ -141,9 +141,11 @@ export function pickSource(to: string, target: RelationTarget, query: string): S
   return { action: `object:${to}.list`, args: { limit: key ? PICK_PAGE : PICK_SCAN } };
 }
 
-/** The name of one listed record, and never its id. */
+/** The name of one listed record, and never its whole id. A sensitive title gives `idName` (SHARE-2c-2). */
 export function hitName(target: RelationTarget, row: Row, rows: readonly Row[]): string {
   const id = String(row.id ?? "");
+  const title = titleFieldOf(target.fields);
+  if (isSensitive(title)) return idName({ record: title?.record ?? target.label }, id);
   const words = recordTitle(target.fields, row, rowsMeta(rows)?.names);
   return words && words !== id ? words : LINKED_RECORD;
 }

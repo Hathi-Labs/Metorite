@@ -75,6 +75,9 @@ The ``chat`` source reads the member's own solo chats with Mira through
 ``gateway.chat_search``, after ``feature:chat`` and ``CHAT_SEARCH_ORGS``. It
 declares ``current``, so it takes the id of the chat that the search runs in,
 and it never answers that chat.
+
+**The time** (BRAIN-6). ``studio`` declares ``timed``, so it takes the seconds
+until the route cancels it, and it answers with what it found before that.
 """
 
 from __future__ import annotations
@@ -358,6 +361,10 @@ class Source:
     #: the search runs in, which the reader never answers (HRD-21, D-FIND-5).
     #: Only the ``chat`` source. The id only takes a chat away.
     current: bool = False
+    #: True when the app's reader takes ``budget_s=``: the seconds until the
+    #: route cancels it (BRAIN-6). It stops by itself before that, so the hits
+    #: that it found stay. Only the ``studio`` source.
+    timed: bool = False
     #: The kinds of record whose names ``resolve_name`` reads (FIND-5,
     #: ``find_engine.md`` §4.2 ``names``).
     names: tuple[str, ...] = ()
@@ -447,6 +454,7 @@ class Source:
         verified_only: bool = False, vector: VectorOf | None = None,
         sender: str | None = None,
         sender_words: str | None = None, current: str | None = None,
+        budget_s: float | None = None,
     ) -> list[Hit]:
         """At most *k* hits for *q*, as *user*. No feature, no call and no hit.
 
@@ -464,7 +472,8 @@ class Source:
         the other words of the query, which still filter the mail (round 3,
         P2-1). The sender stands for the near word, so the words leave it out.
         *current* (HRD-21) gives a source with ``current`` the id of the chat
-        that the search runs in, which it never answers.
+        that the search runs in, which it never answers. *budget_s* (BRAIN-6)
+        gives a source with ``timed`` the seconds until the caller cancels it.
         """
         if not holds(user, self.feature) or agent_closed(user, self.key):
             return []
@@ -482,6 +491,8 @@ class Source:
                 options["verified_only"] = True
         if self.current:
             options["current"] = current
+        if self.timed and budget_s is not None:
+            options["budget_s"] = budget_s
         if vector is not None:
             if self.by_meaning is None:
                 return []
@@ -980,7 +991,8 @@ async def _knowledge_by_meaning(
 
 # ── studio ──────────────────────────────────────────────────────────────────
 
-async def _studio(user: UserContext, q: str, k: int) -> list[Hit]:
+async def _studio(user: UserContext, q: str, k: int, *,
+                  budget_s: float | None = None) -> list[Hit]:
     """The records of Studio apps (WS-STU C5a, ``ai_studio.md`` §14 C5).
 
     The source applies the two switches, ``STUDIO_ORGS`` and
@@ -988,14 +1000,15 @@ async def _studio(user: UserContext, q: str, k: int) -> list[Hit]:
     module reads only the objects that a manifest names in ``shell.search``,
     through the one record reader, as the member. A hit has ``kind`` of
     ``studio`` and an ``id`` of ``<package id>/<object>/<record id>``. So a
-    follow-up read goes through the action door of that package.
+    follow-up read goes through the action door of that package. *budget_s* is
+    the time that the route gives this source.
     """
     from gateway.studio import search
 
     if not _studio_open(user):
         return []
     out = []
-    for f in await search.search_records(user, q, k):
+    for f in await search.search_records(user, q, k, budget_s=budget_s):
         out.append(Hit(
             app="studio", kind="studio", id=f"{f.package_id}/{f.object_name}/{f.record_id}",
             title=_title(f.title),
@@ -1516,7 +1529,7 @@ REGISTRY: dict[str, Source] = {
                by_meaning=_knowledge_by_meaning, reviewed=True, gate=_knowledge_open, open=_knowledge_opened,
                kinds=("page",)),
         Source("studio", "studio", "Studio apps", _studio, gate=_studio_open,
-               open=_studio_opened, kinds=("studio_record",)),
+               open=_studio_opened, kinds=("studio_record",), timed=True),
         # HRD-21: last, and never in the command bar (BAR_APPS). The route asks
         # it only when its switch is open and the request names the current chat.
         Source("chat", "chat", "Past chats", _chat, gate=_chat_open, current=True),

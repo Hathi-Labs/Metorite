@@ -13,6 +13,15 @@ INSTALLED while ``PACKAGE_HOST_ORGS`` holds the org. This is the rule of the
 action door (``routes/studio/invoke.py::_check``). A paused package of the
 member is skipped, as the door refuses its actions.
 
+**An app that says nothing (BRAIN-6, task 6539).** While
+``STUDIO_SEARCH_DEFAULT_ORGS`` holds the org, an app with no ``shell.search``
+key joins too: :func:`_default_objects` picks its objects from the manifest.
+An empty list is still a no. An app with a list comes first, in the caps and in
+the read order. The graph asks :func:`search_objects`, so it opens no such app.
+The choice never reads a ``sensitivity``. A sensitive field takes its place
+among the objects and the fields, and the store then refuses it. So the hits of
+the other fields are the same with a level and without one.
+
 **One reader.** Each read goes through ``objects_store.query_records`` with a
 ``Viewer`` of the session member. The store joins the row rules (C8a) into its
 one statement. This module writes no SQL and builds no second predicate. A
@@ -25,7 +34,7 @@ object, at most :data:`MAX_FIELDS`, each with the ``contains`` op. A field that
 the store refuses (not indexed, hidden from the member) is skipped.
 
 **The snippet.** The title and the snippet come ONLY from those text fields
-of the objects that ``shell.search`` names. For a viewer of an install they
+of the searched objects. For a viewer of an install they
 come only from the fields that the installed version declares
 (``InstalledApp.project_record``). Row rules and hidden keys of C8a apply.
 SHARE-2c: the viewer has the surface ``search``, so the store refuses the filter
@@ -36,6 +45,12 @@ object is searched only when the INSTALLED manifest declares a read action on
 it: ``object:<name>.list`` or ``object:<name>.get``. Without one, the door
 refuses the read (``not_declared``), so the search shows no record of it.
 
+**The connections (I1a).** The door refuses each action of an app whose
+connection the member does not have. So the search reads no such app, with a
+list or without one: ``invoke.connected_apps`` asks the one rule of the door,
+behind ``STUDIO_CONNECTION_GATE_ORGS``. C5a did not ask it before BRAIN-6. The
+test runs before the caps, so a closed app takes no place.
+
 **Limits.** At most :data:`PER_PACKAGE` records for each package, at most
 *k* in all, and at most :data:`MAX_PACKAGES` packages. The owner gets at most
 :data:`MAX_PACKAGES` minus :data:`INSTALLED_SHARE` of them when installs
@@ -43,17 +58,15 @@ exist, so an owner of many apps still reaches the installs.
 
 **Time.** One clock of :data:`BUDGET_S` starts BEFORE the packages load.
 It is lower than the 1.5 s that the route gives a source. The route gives a
-source ``min(1.5 s, time left)``. When less than :data:`BUDGET_S` is left,
-the route cancels the source and the source answers nothing. The ``Source``
-contract passes the time left (``budget_s``) only to a source that declares
-vectors, so this module keeps its own clock.
+source ``min(1.5 s, time left)``, and hands that time over (``budget_s``,
+``Source.timed``). The clock takes :data:`BUDGET_SHARE` of it, so the search
+stops before the route cancels it. BRAIN-6: the apps with a list are read
+first, so slow default apps never cost their hits.
 
 **A slow or failed read of one search does not cancel a statement from
-outside.** (One exception: in the second pass of a zero answer, KR-ZERO gives
-each word a share of about 1.2 s and ``Source`` passes no ``budget_s`` to a
-source that has no vectors, so the route's timeout can cancel a slow read from
-outside. ``_stop_if_cancelled`` handles that cancel, and the hits of the
-other apps stay.) Each
+outside.** (One exception: a member who leaves, or a stall of the database
+longer than the spare time, cancels the search. ``_stop_if_cancelled`` handles
+that cancel, and the search stops at once with no hit.) Each
 statement passes the time that is left to ``query_records`` (``budget_s``),
 and the store sets the ``statement_timeout`` of that statement. A timeout
 ends in a SAVEPOINT, so the session stays usable and its commit succeeds.
@@ -95,6 +108,9 @@ MAX_FIELDS = 4
 MAX_TOTAL = 20
 #: Seconds for the whole read. The route gives the source 1.5 s.
 BUDGET_S = 1.2
+#: The part of the time of the route that the search uses: 1.2 s of its 1.5 s.
+#: The rest covers the end of the last read and the commit.
+BUDGET_SHARE = 0.8
 #: The text types that the search asks.
 TEXT_TYPES = frozenset({"text", "email"})
 
@@ -117,7 +133,8 @@ class Found:
 
 def search_objects(manifest: Any) -> list[str]:
     """Each object name of ``shell.search`` of *manifest*, the author's yes to
-    a find. Fails closed. The graph asks it too (BRAIN-7), with no cut."""
+    a find. Fails closed. The graph asks it too (BRAIN-7), with no cut. ⚠️ Never
+    add the default of BRAIN-6 here, or the graph opens an app that said nothing."""
     shell = manifest.get("shell") if isinstance(manifest, dict) else None
     named = shell.get("search") if isinstance(shell, dict) else None
     if not isinstance(named, list):
@@ -125,9 +142,39 @@ def search_objects(manifest: Any) -> list[str]:
     return [n for n in named if isinstance(n, str)]
 
 
-def _names(manifest: Any) -> list[str]:
-    """The names of :func:`search_objects` that one search reads."""
-    return search_objects(manifest)[:MAX_OBJECTS]
+def _says_nothing(manifest: Any) -> bool:
+    """BRAIN-6. True when *manifest* has no ``shell.search`` key. An empty list
+    is the author's no. A shape that is not a manifest gives False (fail closed)."""
+    if not isinstance(manifest, dict):
+        return False
+    shell = manifest.get("shell")
+    return shell is None or (isinstance(shell, dict) and "search" not in shell)
+
+
+def _default_objects(manifest: Any) -> list[str]:
+    """BRAIN-6. The objects that a search reads in an app that says nothing: the
+    first :data:`MAX_OBJECTS` objects of *manifest* with a single ``text`` field
+    and a declared read, for the owner too. The notes of another object
+    (``notes_of``) are left out. It never looks at a ``sensitivity``."""
+    objects = manifest.get("objects") if _says_nothing(manifest) else None
+    found: list[str] = []
+    for entry in objects if isinstance(objects, list) else []:
+        if not isinstance(entry, dict) or entry.get("notes_of") is not None:
+            continue
+        name, fields = entry.get("name"), entry.get("fields")
+        if isinstance(name, str) and isinstance(fields, list) and any(
+                isinstance(f, dict) and f.get("type") == "text" and f.get("many") is not True
+                for f in fields) and _reads_declared(manifest, name):
+            found.append(name)
+    return found[:MAX_OBJECTS]
+
+
+def _names(manifest: Any, default: bool = False) -> list[str]:
+    """The objects of *manifest* that one search reads: the names of
+    :func:`search_objects`. With *default*, an app that says nothing gives
+    :func:`_default_objects`."""
+    return search_objects(manifest)[:MAX_OBJECTS] or (
+        _default_objects(manifest) if default else [])
 
 
 def _flat(value: Any) -> str:
@@ -149,29 +196,53 @@ def _reads_declared(manifest: Any, object_name: str) -> bool:
     return False
 
 
-async def _candidates(db: Any, member: str, org: str | None) -> list[tuple[Any, bool]]:
+def _share(packages: list[Any], apps: list[Any], places: int) -> list[tuple[Any, bool]]:
+    """At most *places* of the owned *packages* and the installed *apps*, as
+    ``(package, is_viewer)``. Installs keep up to :data:`INSTALLED_SHARE` places,
+    and at most half of a smaller number."""
+    kept = min(len(apps), INSTALLED_SHARE, places // 2)
+    take_owned = min(len(packages), places - kept)
+    return [(p, False) for p in packages[:take_owned]] + [
+        (a, True) for a in apps[:places - take_owned]]
+
+
+async def _candidates(db: Any, member: str, org: str | None,
+                      default: bool = False) -> list[tuple[Any, bool]]:
     """The packages that *member* reads, as ``(package, is_viewer)``, at most
     :data:`MAX_PACKAGES`. The owner wins over an install of the same app, as
-    in the door. Installs keep up to :data:`INSTALLED_SHARE` places."""
+    in the door. BRAIN-6: with *default*, an app that says nothing takes only a
+    place that no app with a ``shell.search`` list takes, and it comes after them."""
     from gateway.package_host.flags import package_host_allowed
+    from gateway.package_host.viewer import InstalledApp
+
+    # The one gate of the door. Lazy: the route module imports this one.
+    from gateway.routes.studio.invoke import connected_apps
 
     # BRAIN-1: the one merge of the owned apps and the installs.
     packages, apps = await app_index.live_apps(db, member, host=package_host_allowed(org))
-    owned = [(pkg, False) for pkg in packages if _names(pkg.manifest)]
-    installed = [(app, True) for app in apps if _names(app.manifest)]
-    take_owned = min(len(owned), MAX_PACKAGES - min(len(installed), INSTALLED_SHARE))
-    take_installed = min(len(installed), MAX_PACKAGES - take_owned)
-    return owned[:take_owned] + installed[:take_installed]
+    opened = await connected_apps(db, member, org, [
+        a for a in (*packages, *apps) if _names(a.manifest, default)])
+    packages = [a for a in opened if not isinstance(a, InstalledApp)]
+    apps = [a for a in opened if isinstance(a, InstalledApp)]
+    named = _share([p for p in packages if _names(p.manifest)],
+                   [a for a in apps if _names(a.manifest)], MAX_PACKAGES)
+    if not default:
+        return named
+    return named + _share([p for p in packages if _default_objects(p.manifest)],
+                          [a for a in apps if _default_objects(a.manifest)],
+                          MAX_PACKAGES - len(named))
 
 
 async def _read_package(db: Any, package: Any, is_viewer: bool, who: Viewer,
-                        words: str, room: int, deadline: float) -> list[Found]:
-    """Up to *room* records of the searched objects of one package. Each
+                        words: str, room: int, deadline: float,
+                        default: bool = False) -> list[Found]:
+    """Up to *room* records of the searched objects of one package
+    (:func:`_names` with *default*). Each
     statement runs in a SAVEPOINT with the time left as its deadline. An error
     of one statement skips it, and the records found so far stay."""
     found: dict[tuple[str, str], Found] = {}
     name = str(getattr(package, "name", "") or "")
-    for object_name in _names(package.manifest):
+    for object_name in _names(package.manifest, default):
         if len(found) >= room or deadline - time.monotonic() <= 0:
             break
         if is_viewer and (object_name not in package.object_names
@@ -239,11 +310,17 @@ def _stop_if_cancelled(exc: BaseException) -> None:
         raise asyncio.CancelledError() from exc
 
 
-async def search_records(user: Any, q: str, k: int) -> list[Found]:
+async def search_records(user: Any, q: str, k: int, *,
+                         budget_s: float | None = None) -> list[Found]:
     """The records that match *q* in the searched objects of the packages that
-    *user* reads. Flag off, no member or no words: no read at all."""
+    *user* reads. Flag off, no member or no words: no read at all. *budget_s* is
+    the time until the caller cancels the search."""
     from gateway.package_host.viewer import row_viewer
-    from gateway.routes.studio.flags import search_allowed, studio_allowed
+    from gateway.routes.studio.flags import (
+        search_allowed,
+        search_default_allowed,
+        studio_allowed,
+    )
 
     org = getattr(user, "organization_id", None)
     member = str(getattr(user, "email", "") or "").strip().lower()
@@ -252,12 +329,14 @@ async def search_records(user: Any, q: str, k: int) -> list[Found]:
     if not (studio_allowed(org) and search_allowed(org)) or "@" not in member \
             or not words or not total:
         return []
-    deadline = time.monotonic() + BUDGET_S
+    deadline = time.monotonic() + (
+        BUDGET_S if budget_s is None else min(BUDGET_S, budget_s * BUDGET_SHARE))
+    default = search_default_allowed(org)
     hits: list[Found] = []
     async with _tenant_session() as db:
         try:
             async with db.begin_nested():
-                candidates = await _candidates(db, member, org)
+                candidates = await _candidates(db, member, org, default)
         except Exception as exc:
             _stop_if_cancelled(exc)
             _log.warning("studio.search.candidates_failed", error=type(exc).__name__)
@@ -271,7 +350,7 @@ async def search_records(user: Any, q: str, k: int) -> list[Found]:
                 hits += await _read_package(db, package, is_viewer,
                                             row_viewer(member, package, org,
                                                        surface=SURFACE_SEARCH), words, room,
-                                            deadline)
+                                            deadline, default)
             except Exception as exc:  # one package never fails the search
                 _stop_if_cancelled(exc)
                 _log.warning("studio.search.package_failed", package=str(package.id),

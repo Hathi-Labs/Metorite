@@ -18030,7 +18030,8 @@ owner-scope fence then covers each reader outside `routes/email` (§13.1).
 tabs. `(message_id)` for the cascade and the rewrite.
 
 **Two progress columns on `email_messages`.** `insights_at timestamptz NULL` records that the job
-read the message, with facts or with none. `insights_tries smallint NOT NULL DEFAULT 0` counts the
+read the message, with facts or with none. A message that a free filter skips keeps NULL (MIQ-9h).
+`insights_tries smallint NOT NULL DEFAULT 0` counts the
 failures. A partial index, `(account_id, received_at DESC) WHERE insights_at IS NULL`, serves the
 batch read.
 
@@ -18068,23 +18069,28 @@ eval set before the build.
      calls `as_mailbox_owner`, because `mailbox_owner` opens a session (`scheduler_hooks.py`
      ~:38). With the flag off, the hook opens no session.
    - The account id comes from the loop. The loop reads it from `email_accounts`, never from mail.
-2. **The batch.** The job selects at most 10 messages of the mailbox, newest first. Each one has
+2. **The batch.** The job selects at most 10 messages of the mailbox. Mail of the last 24 hours
+   goes first, newest first. The backlog follows, OLDEST first (§13.9.2 "As built"). Each one has
    `insights_at IS NULL`, `insights_tries < 3` and a `received_at` at or after the sync floor of
    the mailbox. The floor is `import_window.sync_floor` with
    `max_days = window_policy.window_max_days(row)` (§14.4.5 item 1). *Amended by D-EM-50,
    2026-10-07.* D-EM-38 read "inside 90 days".
    - Each one also has `rules_processed_at IS NOT NULL`, so its labels and its cold verdict exist.
+   - Its text or its HTML is stored. A mail that was stored more than 14 days ago needs only a file
+     (WS-MIQ MIQ-9h, `mail_intelligence.md` §5.1a).
    - It reads in one tenant session. It calls the model with no session open. It writes in a
      second session (the rule of EM-T4a).
-3. **The free filters.** A message that matches one filter is marked read with no model call:
+3. **The free filters.** A message that matches one filter makes no model call. *Amended by MIQ-9h
+   (task 6692):* the batch leaves it out and does not mark it. So a mail that leaves Junk is read
+   later (`mail_intelligence.md` §5.1a). Only the last filter below marks its mail:
    - Its folder is not `inbox` or `archive`. Finance reads inbound mail only.
    - Its sender is an address of the member (D-EM-27, `identity.SELF_ADDRESSES_SQL`).
    - It has the label `Newsletter`, `Marketing`, `Notification`, `Calendar` or `Cold Email`.
      `Receipt` stays in, because a receipt is a finance fact.
    - Its sender has `AI_LABELED_COLD` in `email_cold_senders`, or a row in `email_newsletters`.
    - It has an `unsubscribe_link` and no file.
-   - It has no stored body and no supported file. The job never fetches a body live, so the
-     storage limit holds (D-EM-14, Q3).
+   - Its fetched body has no words, and it has no supported file. The job never fetches a body
+     live, so the storage limit holds (D-EM-14, Q3).
 
 3a. **Stage 1, the screen (D-EM-43).** Each mail that passes the free filters gets ONE `decide`
    request, through `decide_features.ask` with the feature `email.insights_screen`.
@@ -18266,7 +18272,7 @@ add two currencies. Name the source mail of each item.
 
 | Route | Input | Answer |
 |---|---|---|
-| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}` and `undated` |
+| `GET /email/insights` | `account_id` (optional), `domain`, `fact_type`, `window`, `counterpart`, `state` (default `open`), `limit` (at most 500), `offset`, `since`, `until` | `{available, enabled, rows, total_count, truncated, totals: [{currency, direction, amount, count}]}`. `available` is the flag, and `enabled` is the opt-in. With a date, also `period: {since, until, zone}`, `undated` and `unread: {waiting, more, gave_up, off}`, or `unread: null` for a slow count |
 | `PATCH /email/insights/{id}` | `state` | The row |
 
 - The list reads through `_account_scope(account_id, params, pooled_only=True)`, with
@@ -18278,6 +18284,8 @@ add two currencies. Name the source mail of each item.
   one row. Each sum counts it once.
 - The window uses UTC dates. The mail period uses the zone of the member
   (`mail_intelligence.md` §6.2).
+- `unread` counts the mail of the period that the job has not read, in the mailboxes of the total
+  (WS-MIQ MIQ-9d, `mail_intelligence.md` §6.2).
 
 ### 13.9 Slices
 
@@ -18904,6 +18912,8 @@ are the departures from the text above, and the reason for each.
 9. **The budget.** `llm_cap.calls_today` reads the one counter. The job checks it again before each
    message, so at 100 % it makes no more calls. `run_batch(max_calls=...)` is a hard cap for the
    script.
+    `backfill_email_insights.py` fetches no text. It reports the mail that waits for its text and
+    the mail with no text after 14 days. When mail waits, its last line says to run it again (MIQ-9h, `mail_intelligence.md` §5.1a).
 10. **A screen with no decision.** `_screen_outcome` reads `decide_features.last_no_answer`.
     - An answer that does not parse adds a try (§13.5 item 8).
     - A cool-down, or another path with no Router call, adds no try and counts no call.
@@ -18935,7 +18945,8 @@ waits for a stack where `decide` answers. Record the pass rate and the tier choi
 - The injection mail of the eval set gives no fact in `--scripted` mode.
 - R8: the batch read returns only rows at or after the sync floor with `insights_at IS NULL`,
   newest first. *Amended by D-EM-50, 2026-10-07.* D-EM-38 read "inside 90 days".
-- R8: each free filter marks its message read, and makes no model call.
+- R8: each free filter makes no model call. *Amended by MIQ-9h (task 6692):* it leaves its message
+  with no mark, and only an empty mail gets one.
 - With the flag off, the hook opens no session.
 - With the mailbox not opted in, the job makes no model call.
 - A mail that the screen does not pass gets no extraction call. An undecided screen leaves
