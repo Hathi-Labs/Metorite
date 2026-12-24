@@ -2079,7 +2079,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). PR 2, PR 4 and PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). PR 2, PR 4 and PR 5 of EM-T4a-3 are not built. 🔨 EM-T4a-4 slice 1 (the owned fetch of an attachment, item 5) is BUILT on branch `em-t4a4-attach` (task 599, 2026-12-24). The rest of EM-T4a-4 is not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -2089,7 +2089,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
    follow. They do not depend on each other.
 2. EM-T4b waits for EM-T5 to merge, because it wraps the shadow helper.
 3. EM-T4a-2 waits for EM-T5, because both change `engine.py` and `replyzero.py`.
-4. EM-T4a-3 waits for EM-T4a-2. EM-T4a-4 waits for EM-T4a-0, EM-T4a-3 and EM-T4b.
+4. EM-T4a-3 waits for EM-T4a-2. EM-T4a-4 waits for EM-T4a-0 and EM-T4b. Only its request jobs that reach the action tail also wait for EM-T4a-3.
 5. EM-T4d waits for EM-T4c and EM-T6b. EM-T4c also changes `_get_client` in `outlook.py`, and EM-T6b also changes `sync_messages` (§10.4.7).
 6. EM-T4e waits for EM-T2a, because both change `transport/accounts.py`. It takes the next free migration number at build time (R1).
 
@@ -2904,17 +2904,28 @@ A rejected pattern of the sender for this rule, of either kind, refuses the pin 
 
 ##### EM-T4a-4 — the request jobs
 
+**Status.** 🔨 Slice 1 (item 5, the attachments) is BUILT on branch `em-t4a4-attach` (task 599, 2026-12-24), not merged. It has no flag and no migration. The other items are not built.
+
+**What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
+
 1. EM-T4a-0 already moved the 12 sites to `_tenant_session()`. This part adds the split only.
 2. `mailbox_owner` keeps its one discovery read (`scheduler_hooks.py:41`).
 3. Each job gets the split of EM-T4a-2 and EM-T4a-3.
 4. Lower `H2_BASELINE_ELSEWHERE` by the measured count.
-5. The owned fetch of an attachment, `transport/attachments.py::_fetch_owned_attachment` (EM-T11).
-   The download route and the text route hold one session across `authenticate()` and the
-   provider download. Split it as the jobs are split, and keep the commit that stores a rotated
-   token (EM-T4c). §10.4.12 records it as a known limit.
+5. ✅ BUILT as slice 1. The owned fetch of an attachment, `transport/attachments.py::_fetch_owned_attachment`
+   (EM-T11). The download route and the text route held one session across `authenticate()` and
+   the provider download. See "Slice 1, as built" below.
 6. **Moved to EM-T17 PR-A1 (2026-10-12).** The session split of `_compose_assist_run`
    (`drafting.py:1820`). Its docstring (`drafting.py:1835-1836`) says that EM-T4a-4 owns the
    I/O inside its block. EM-T17 PR-A1 owns it now (§17.3.7), so EM-T4a-4 does not touch it.
+
+**Slice 1, as built (2026-12-24).** The fetch checks the owner, reads the cache and loads the provider in the session of its caller. It then gives a `pending` read, as an IMAP file did since task 6029. The caller closes its session and calls `imap_files.read_pending`.
+
+- `attachments._signed_in` signs in and gives the provider with no session open. The download, the text route, the large read, the draft image, the held card and the insights job use it.
+- A new session stores a rotated token, also when the download fails. A failed store never fails the read.
+- The owner check still runs before the cache. The cache key, the size caps and the two time limits of OCR do not change. `BACKGROUND_FETCH_LIMIT_S` now covers the whole background fetch of a file.
+- A provider that does not answer the sign-in check of a download gives the 503 of `main.py`. Before, a download from Gmail or Outlook gave 500.
+- A send and a forward still hold their session across the fetch of a file (`owned_attachment_files` and `forward._fetch_files`). They store the token in that session, so they take no second connection. A later slice owns them.
 
 **Non-goals.** No change to what a job does, or to its progress tracker.
 
@@ -2924,6 +2935,20 @@ A rejected pattern of the sender for this rule, of either kind, refuses the pin 
 - The watched fakes get each call with zero open sessions in each job.
 - R8: "Process past emails" over a seeded range in org B stamps `rules_processed_at` in org B. Org A reads none of it.
 - R8: `_compose_assist_run` for a member of org B finds the account of that member. EM-T17 PR-A1 owns this clause since 2026-10-12, with its fence `test_email_draft_store_rls.py` (§17.8, A4).
+
+**Verify with** (slice 1, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q tests/unit/test_email_attachment_no_session_r8.py \
+  tests/unit/test_email_attachment_download.py tests/unit/test_email_attachment_text.py \
+  tests/unit/test_email_attachment_cache_tenancy.py tests/unit/test_email_attachment_large_read.py \
+  tests/unit/test_email_attachment_refs.py tests/unit/test_email_attachment_refs_r8.py \
+  tests/unit/test_email_imap_files.py tests/unit/test_email_imap_files_source.py \
+  tests/unit/test_email_forward.py tests/unit/test_email_forward_r8.py \
+  tests/unit/test_held_send_files.py tests/unit/test_attachment_ocr.py \
+  tests/unit/test_email_insights_job.py
+```
 
 ⚠️ **Cost note.** EM-T4a-0 turns these jobs on. "Process past emails" keeps its own ceiling in the
 API, and EM-T4b adds the shared cap and the budget.
@@ -5694,7 +5719,7 @@ onto `origin/main` first, which holds #663 (NS-11) and its 503 for a refused con
 **Known limit of EM-T11 (review round 1).** The helper holds one pooled connection, in an open
 transaction, across `authenticate()` and the provider download. The download route on main has the
 same shape. Since #662 the async pool of a process holds 9 connections, 7 and an overflow of 2.
-EM-T4a-4 owns the split, and its list names the helper (item 5).
+EM-T4a-4 slice 1 removed this limit for each reader but a send and a forward (§10.4.6, 2026-12-24).
 
 **The fences of round 1.** `test_email_attachment_text.py` holds 68 cases in six classes now. The
 new class `TestTheSessionFaultsReachTheHandlers` mounts both routes on a bare app with the two real
