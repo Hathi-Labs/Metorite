@@ -494,8 +494,7 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
             except (store.PackageStoreError, objects_store.ObjectsOutOfSync):
                 if not fitted.ledgers:
                     raise
-                raise data_publish.Refused("append_only", data_restore.LEDGER.format(
-                    names=", ".join(f"`{n}`" for n in fitted.ledgers))) from None
+                raise data_restore.ledger_refused(before, fitted.ledgers) from None
             if made:
                 await _keep_install(db, user, pid, version, ORIGIN_IDE)
                 await _move_installs(db, user, pid, version, moves)

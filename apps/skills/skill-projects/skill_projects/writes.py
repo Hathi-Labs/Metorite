@@ -5604,13 +5604,17 @@ class _Space:
 
     ``name`` is ``None`` when the member cannot see the root, so the card says
     :data:`HIDDEN_SPACE`. ``projects`` is N, the projects of the tree that
-    hold tasks, or ``None`` when the read failed.
+    hold tasks, or ``None`` when the read failed. ``hidden`` is true only when
+    the gateway said that the member cannot see the root. A read that failed
+    also gives no name, and it is not that.
     """
 
-    def __init__(self, root_id: str | None, name: Any, projects: int | None) -> None:
+    def __init__(self, root_id: str | None, name: Any, projects: int | None,
+                 *, hidden: bool = False) -> None:
         self.id = root_id
         self.name = name
         self.projects = projects
+        self.hidden = hidden
 
     @property
     def words(self) -> str:
@@ -5651,10 +5655,13 @@ async def _space_of(pid: str, node: dict[str, Any]) -> _Space:
     n = _reach_count(body)
     if n is not None:
         root = body.get("root_id")
-        return _Space(str(root) if root else None, body.get("root_name"), n)
+        return _Space(str(root) if root else None, body.get("root_name"), n,
+                      hidden=body.get("root_hidden") is True)
     try:
         root = await _root_of(pid, node)
-    except Exception:  # a hidden parent ends the walk: the card names no space
+    except LookupError:  # a hidden parent ends the walk: the card names no space
+        return _Space(None, None, None, hidden=True)
+    except Exception:
         return _Space(None, None, None)
     root_id = root.get("id")
     return _Space(str(root_id) if root_id else None, root.get("name"), None)
@@ -6162,6 +6169,16 @@ async def create_field(
         return f"A field called {data(label)} already exists here."
     # An org-wide row keeps its card of today, so it reads no space (HRD-9a).
     space = None if org_wide else await _space_of(pid, node)
+    if required and space is not None and space.hidden:
+        # Task 6656. The create works, and the PATCH that sets `required` is
+        # 404 for a root that the member cannot see. So one approved card
+        # would end half done. Refused before the card.
+        return (
+            f"{data(label)} cannot be a required field here. It belongs to the space "
+            f"above {data(node.get('name'))}, and that space is not visible to you. "
+            "Nothing was done. Add the field without required, or ask a person who can "
+            "open that space to add it."
+        )
     payload: dict[str, Any] = {"name": label, "field_type": kind}
     if choices:
         payload["options"] = choices

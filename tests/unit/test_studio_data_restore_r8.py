@@ -594,7 +594,7 @@ def _paid(d: Any, currency: str | None = None) -> None:
         d["objects"] += [
             {"name": "acct", "fields": [{"key": "name", "type": "text"}, {"key": "paid", **kind}],
              "rules": [total]},
-            {"name": "pay", "append_only": True, "fields": [
+            {"name": "pay", "label": "Payments made", "append_only": True, "fields": [
                 {"key": "acct", "type": "relation", "to": "acct", "hot": True}, amount]}]
         return
     d["objects"] += [
@@ -606,7 +606,7 @@ def _paid(d: Any, currency: str | None = None) -> None:
                     "agg": "count", "target": "n"},
                    {"name": "twice", "kind": "formula", "target": "twice", "rounding": "half_up",
                     "expr": {"fn": "add", "args": [{"ref": "paid"}, {"ref": "paid"}]}}]},
-        {"name": "pay", "append_only": True, "fields": [
+        {"name": "pay", "label": "Payments made", "append_only": True, "fields": [
             {"key": "acct", "type": "relation", "to": "acct", "hot": True}, amount]}]
 
 
@@ -688,7 +688,7 @@ def test_r8_a_total_that_the_old_version_refuses_stops_the_restore(world) -> Non
         assert _state(world) == mark
         return no
 
-    assert "`pay`" in _no(_run(world, go), "append_only")["message"]
+    assert "tables Payments made changed" in _no(_run(world, go), "append_only")["message"]
 
 
 def test_r8_a_money_total_follows_the_ledger_in_one_currency(world) -> None:  # noqa: F811
@@ -794,7 +794,7 @@ def test_r8_a_ledger_keeps_a_formula_that_came_later(world) -> None:  # noqa: F8
 def test_r8_a_ledger_that_names_a_newer_table_stops_the_restore(world) -> None:  # noqa: F811
     def first(d: Any) -> None:
         _case(d)
-        _object(d, "led")["append_only"] = True
+        _object(d, "led").update(append_only=True, label="Stock moves")
 
     def second(d: Any) -> None:
         d["objects"].append({"name": "rate", "fields": [{"key": "name", "type": "text"}]})
@@ -810,7 +810,7 @@ def test_r8_a_ledger_that_names_a_newer_table_stops_the_restore(world) -> None: 
         return bid, no
 
     bid, no = _run(world, go)
-    assert "`led`" in _no(no, "append_only")["message"]
+    assert "tables Stock moves changed" in _no(no, "append_only")["message"]
     assert _admin(world, "SELECT expires_at = 'infinity' FROM studio_data_backups "
                          "WHERE id = CAST(:b AS uuid)", b=bid)[0][0] is True
 
