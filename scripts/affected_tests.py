@@ -1605,7 +1605,9 @@ def frontend_commands(frontend: list[str], limit: int = CMD_LIMIT) -> list[str]:
     out = []
     for app in FRONTEND_APPS:
         rel = [f[len(app) :] for f in frontend if f.startswith(app)]
-        head = f"cd {app.rstrip('/')} && npx tsc --noEmit && npx vitest related --run"
+        # The web app needs over 4 GB in one `tsc` (task 6684), so it has its own script.
+        check = "node scripts/typecheck.mjs" if app == "workbench/control_plane/" else "npx tsc --noEmit"
+        head = f"cd {app.rstrip('/')} && {check} && npx vitest related --run"
         chunk: list[str] = []
         size = len(head)
         for f in rel:
