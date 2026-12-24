@@ -694,11 +694,11 @@ export function StudioForm({
   // A field that no write of the member sets has no control here, and no save holds it.
   const fields = useMemo(() => all.filter((f) => !f.closed), [all]);
   const locked = useMemo(() => new Set(all.filter((f) => f.closed).map((f) => f.key)), [all]);
-  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(all, initial));
   const [opened] = useState(initial);
   // SHARE-2c-2: what the member last saw or saved. "Touched" compares with it (`leaveOut`), so a second save counts too.
   // An update names its record in `extraArgs.id`. Without one, `initial` holds the prefilled values of a new record.
   const create = action.endsWith(".create") || extraArgs?.id === undefined;
+  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(all, initial, create));
   const [base, setBase] = useState(create ? undefined : initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus | null>(null);

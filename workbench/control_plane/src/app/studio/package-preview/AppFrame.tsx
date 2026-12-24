@@ -98,7 +98,7 @@ import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/stud
 import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
-import { mayRead, readOnlyWords, writesAny } from "@/lib/studio/memberCan";
+import { linesOf, mayRead, readOnlyWords, writesAny } from "@/lib/studio/memberCan";
 import { type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
@@ -347,6 +347,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     views: detail.views, pages: detail.pages, actions: detail.actions, objects: detail.objects,
   }), [detail.views, detail.pages, detail.actions, detail.objects]);
   // REL-R3. A relation field of a form picks its record from these objects, through the door.
+  // A code screen also names the object of each lines field, so its guard reads the keys of a line.
+  const screenRights = useMemo(() => ({ ...controls, childOf: linesOf(detail.objects) }), [controls, detail.objects]);
   const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
   // STU-LAND review P0c of PR 4156: a code view takes the full row only on the code-first fact.
@@ -717,7 +719,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         return (
           <div className={PANEL} data-code-view={view!.id}>
             <CodeScreenCell pkg={pkg} access={detail.access} from={draft || detail.draft ? "draft" : "live"} screen={model.screen} door={door} version={draft ? filesKey : liveScreenVersion(detail.liveVersion)}
-              stay={inside} rights={controls} pickWords={pickWordsOf(detail.name, detail.objects)} />
+              stay={inside} rights={screenRights} pickWords={pickWordsOf(detail.name, detail.objects)} />
           </div>
         );
       case "recordPdf":

@@ -223,7 +223,7 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
           This app does not declare an update of {parent.label ?? parent.name}, so the lines are read only.
         </p>
       ) : !canAdd ? (
-        <p className={NOTE}>Click a cell to edit it. Your role adds no new line here. Nothing saves until you press Save.</p>
+        <p className={NOTE}>Click a cell to edit it. Your role cannot add a line here. Nothing saves until you press Save.</p>
       ) : (
         <p className={NOTE}>Click a cell to edit it, or click a cell and paste rows from a spreadsheet. Nothing saves until you press Save.</p>
       )}

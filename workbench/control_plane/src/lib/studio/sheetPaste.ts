@@ -75,7 +75,7 @@ export type PasteResult =
   | { ok: false; message: string };
 
 /** SHARE-1f-2. The refusal of a paste that would make a line, for a member whose role adds none. */
-export const NO_NEW_LINES = "Your role changes the lines that are here and adds no new line. Click a cell of a line first, and paste no more rows than there are lines from it down.";
+export const NO_NEW_LINES = "Your role cannot add a line here. Click a cell of a line first, and paste no more rows than there are lines from it down.";
 
 const norm = (s: string) => s.trim().toLowerCase();
 

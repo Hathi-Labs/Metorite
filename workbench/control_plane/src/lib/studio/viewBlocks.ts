@@ -350,7 +350,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     const update = `object:${name}.update`;
     const canMove = mayWrite(ctx, name, "update") && maySet(ctx, name, rule.field) && verbs[update] !== undefined;
     return {
-      kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, ...(first && !labelSpec ? { labelWithheld: first } : {}), metaFields: meta,
+      kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, ...(first && (!labelSpec || first.reads === false) ? { labelWithheld: first } : {}), metaFields: meta,
       source: { action, args: { limit: MAX_TREE_NODES } }, canMove, update: canMove ? update : null,
     };
   }
@@ -431,7 +431,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       return {
         kind: "calendar", object: name, start: startField.key, startType: startField.type, end, titleField,
         ...(named?.type === "relation" && titleField === named.key ? { titleRelation: named } : {}),
-        ...(isSensitive(titleSpec) ? { titleWithheld: titleSpec } : {}),
+        ...(titleSpec && (isSensitive(titleSpec) || titleSpec.reads === false) ? { titleWithheld: titleSpec } : {}),
         source: { action: list.action, args: { limit: VIEW_LIMIT, ...(own.length ? { filter: own } : {}) } },
         openBase: ctx.recordBase?.(name) ?? null, title: view.title ?? object.label ?? object.name,
       };

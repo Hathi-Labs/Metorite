@@ -20,9 +20,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  NO_CARD_REASON, PRESS_AGAIN_REASON, SCREEN_CALL_LIMITS, SECOND_WRITE_REASON, closedKeyReason, oldScreenReason, screenDispatcher,
+  NO_CARD_REASON, NO_DELETE_REASON, PRESS_AGAIN_REASON, SCREEN_CALL_LIMITS, SECOND_WRITE_REASON, closedKeyReason, oldScreenReason, screenDispatcher,
 } from "@/app/build/apps/lib/ccBridge";
 import StudioForm from "@/components/studio/StudioForm";
+import { rowSubject } from "@/components/studio/StudioTable";
 
 import { displayValue, parseFields } from "./blocks";
 import { bulkActionsFor } from "./bulkAction";
@@ -32,7 +33,7 @@ import { newButtons, recordButtons } from "./dialogModel";
 import { withheldWord } from "./fieldLevel";
 import { blurProblem, checkForm, initialDrafts } from "./formModel";
 import { createEditor } from "./inlineEdit";
-import { type MemberCan, type Rights, ROLE_SENTENCE, asOpened, mayAddLine, mayRead, mayRun, mayWrite, parseCan, readOnlyWords, writesAny } from "./memberCan";
+import { type MemberCan, type Rights, ROLE_SENTENCE, asOpened, linesOf, mayAddLine, mayRead, mayRun, mayWrite, parseCan, readOnlyWords, writesAny } from "./memberCan";
 import { fieldSpecs, previewControls, readableDetail, recordName } from "./packagePreview";
 import { railFor, visibleRail } from "./railModel";
 import { type DeclaredAction, NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, type ObjectRow, getLivePackage, uploadRefusal } from "./realDoor";
@@ -228,6 +229,14 @@ describe("a closed field leaves each write", () => {
     // A record with a hidden name reads as its object and the marks of its id, and one with a value reads its value.
     expect(recordName(fieldSpecs(cost.objects[0]), { id: "r-12345678" })).toBe("Job 12345678");
     expect(recordName(fieldSpecs(cost.objects[0]), { id: "r-12345678", title: "Roof" })).toBe("Roof");
+    // A tree, a calendar and the subject of a row action name such a record the same way.
+    const text = cost.objects[0].fields.find((x) => x.key === "title")!;
+    expect(rowSubject(fieldSpecs(cost.objects[0]), { id: "r-12345678" })).toBe("Job 12345678");
+    expect(rowSubject(fieldSpecs(cost.objects[0]), { id: "r-12345678", title: "Roof" })).toBe("Roof");
+    const treed = { ...cost.objects[0], fields: [text, f("up", "relation", { to: "job" }), f("day", "date")], rules: [{ kind: "hierarchy", name: "h", field: "up" }] } as unknown as ObjectRow;
+    const drawn = { owner: false, can: cost.can, objects: [treed], actions: [{ id: "t", uses: "object:job.tree" }, { id: "l", uses: "object:job.list" }] };
+    expect(mapView({ id: "t", block: "tree", object: "job" } as never, drawn as never)).toMatchObject({ labelField: "title", labelWithheld: { key: "title", record: "Job" } });
+    expect(mapView({ id: "c", block: "calendar", object: "job", start: "day" } as never, drawn as never)).toMatchObject({ titleField: "title", titleWithheld: { key: "title", record: "Job" } });
     // A row action copies no hidden value: null would say that it is empty.
     const copy = rowActionsFor({ row_actions: [{ action: "job_update", label: "Copy", args: { id: "row.id", title: "row.cost" } }] } as never,
       { ...cost, can: { ...cost.can, job: { ...cost.can!.job, closed: [] } } }, ["title", "cost"], fieldSpecs(cost.objects[0]));
@@ -328,7 +337,7 @@ describe("a code screen of a member with no app of their own", () => {
     expect(await why(ended.d(run("object:job.update")))).toBe(PRESS_AGAIN_REASON);
     expect(PRESS_AGAIN_REASON).toContain("Press Save again");
     // A delete needs a card, and so does each write of an org with no click writes. No card opens for a viewer.
-    expect(await why(ended.d(run("object:job.delete")))).toBe(NO_CARD_REASON);
+    expect(await why(ended.d(run("object:job.delete")))).toBe(NO_DELETE_REASON);
     expect(await why(frame(WRITER, true, false).d(run("object:job.update")))).toBe(NO_CARD_REASON);
     expect(await why(ended.d(run("object:line.delete")))).toBe(ROLE_SENTENCE);
     expect(await why(frame(READER, true).d(run("object:job.update")))).toBe(NO_ROLE_SENTENCE);
@@ -346,28 +355,66 @@ describe("a code screen of a member with no app of their own", () => {
       expect(await why(one.d(run("object:job.update")))).toBe(words);
     }
   });
-  it("sends no closed key, and names the field", async () => {
-    const save = (data: object) => ({ method: "door.run", args: ["object:job.update", { id: "r1", data }] });
-    const one = frame(WRITER, true);
-    expect(await why(one.d(save({ title: "a", cost: 1 })))).toBe(closedKeyReason("cost"));
+  const save = (data: object, verb = "update") => ({ method: "door.run", args: [`object:job.${verb}`, verb === "update" ? { id: "r1", data } : { data }] });
+  /** `salary` is closed and hidden, and `cost` is closed and readable. */
+  const BLIND = role(["cost", "salary"]);
+  it("refuses an update that names a hidden closed key, and the door decides each other closed key", async () => {
+    const one = frame(BLIND, true);
+    // `salary` is closed and hidden. `cost` is closed, and the member reads it: the door takes it when it is unchanged.
+    expect(await why(one.d(save({ title: "a", salary: 1 })))).toBe(closedKeyReason("salary"));
+    expect(await why(one.d(save({ title: "a", salary: null })))).toBe(closedKeyReason("salary"));
     expect(one.ask).not.toHaveBeenCalled();
-    expect(await why(one.d(save({ title: "a" })))).toBe("ran");
+    expect(await why(one.d(save({ title: "a", cost: 1200 })))).toBe("ran");
+    expect(one.ask.mock.calls[0][1]).toEqual({ id: "r1", data: { title: "a", cost: 1200 } });
+    // A gateway with no `unread` list: each closed key counts as hidden.
+    const old: Rights = { owner: false, can: parseCan({ job: { verbs: ["update"], closed: ["cost"] } }) };
+    expect(await why(frame(old, true).d(save({ cost: 1200 })))).toBe(closedKeyReason("cost"));
     const pick = frame(role(["photo"]), true);
     expect([await why(pick.d(pickFile)), pick.pick.mock.calls.length]).toEqual([closedKeyReason("photo"), 0]);
     // The owner and the flag off send each key, as before.
-    for (const p of [OWNER, OFF]) expect(await why(frame(p, false).d(save({ cost: 1 })))).toBe("ran");
+    for (const p of [OWNER, OFF]) expect(await why(frame(p, false).d(save({ salary: 1 })))).toBe("ran");
   });
-  it("a role that grows while the screen is open still sends no key that the screen read as closed", async () => {
-    const who = { now: WRITER as Rights };
-    const ask = vi.fn(async () => ({ ok: true }) as unknown);
-    const d = screenDispatcher({ door: { scope: "t" } as never, navigate: () => undefined, ask, clickWrites: true,
-      clickGate: { take: () => true, stamp: () => undefined }, rights: () => who.now });
-    who.now = role([]);
-    expect(await why(d({ method: "door.run", args: ["object:job.update", { id: "r1", data: { title: "a", cost: null } }] }))).toBe(oldScreenReason("cost"));
-    expect(ask).not.toHaveBeenCalled();
+  it("a create takes a blank closed value, and refuses one with a value", async () => {
+    for (const blank of [null, "", "  ", []]) expect(await why(frame(BLIND, true).d(save({ title: "a", salary: blank, cost: blank }, "create")))).toBe("ran");
+    for (const key of ["salary", "cost"]) expect(await why(frame(BLIND, true).d(save({ title: "a", [key]: 5 }, "create")))).toBe(closedKeyReason(key));
+    expect(await why(frame(BLIND, true).d({ method: "door.run", args: ["object:job.create", { title: "a", cost: 5 }] }))).toBe(closedKeyReason("cost"));
+  });
+  it("a role that grows while the screen is open: an update sends no key that the screen could not show", async () => {
+    const LINES = linesOf(WRITER.objects);
+    expect(LINES).toEqual({ "job.lines": "line" });
+    const RIGHTS = (closed: string[]): Rights => ({ owner: false, childOf: LINES, can: parseCan({
+      job: { verbs: ["create", "update"], closed: [...closed, ...(closed.length ? ["title"] : [])], unread: closed },
+      line: { verbs: [], closed: closed.length ? ["price"] : [], unread: closed.length ? ["price"] : [] } }) });
+    const grown = (then = RIGHTS(["cost"])) => {
+      const who = { now: then };
+      const ask = vi.fn(async (..._a: unknown[]) => ({ ok: true }) as unknown);
+      const d = screenDispatcher({ door: { scope: "t", read: async () => [] } as never, navigate: () => undefined, ask, clickWrites: true,
+        clickGate: { take: () => true, stamp: () => undefined }, rights: () => who.now });
+      return { d, ask, who };
+    };
+    const send = async (args: unknown[]) => { const g = grown(); g.who.now = RIGHTS([]); return why(g.d({ method: "door.run", args })); };
+    const update = "object:job.update";
+    expect(await send([update, { id: "r1", data: { note: "a", cost: null } }])).toBe(oldScreenReason("cost"));
+    // A bare row, which the door wraps later. And the line of a save.
+    expect(await send([update, { id: "r1", note: "a", cost: null }])).toBe(oldScreenReason("cost"));
+    expect(await send([update, { id: "r1", data: { lines: [{ data: { price: 1 } }, { id: "l1", data: { price: null } }] } }])).toBe(oldScreenReason("price"));
+    // A new line and a new record have nothing to lose. `title` was closed and the member read it, so the screen shows it.
+    expect(await send([update, { id: "r1", data: { title: "a", lines: [{ data: { price: 1 } }] } }])).toBe("ran");
+    expect(await send(["object:job.create", { note: "a", cost: null }])).toBe("ran");
+    expect(await send(["object:job.create", { data: { note: "a", cost: 4 } }])).toBe("ran");
+    // The line of a role that did not grow.
+    const same = grown();
+    expect(await why(same.d({ method: "door.run", args: [update, { id: "r1", data: { lines: [{ id: "l1", data: { price: null } }] } }] }))).toBe(closedKeyReason("price"));
+    // A role that shrinks and grows between two writes: the read of the screen in between counts.
+    const g = grown(RIGHTS([]));
+    g.who.now = RIGHTS(["cost"]);
+    await g.d({ method: "door.read", args: [{ action: "job_list" }] });
+    g.who.now = RIGHTS([]);
+    expect(await why(g.d({ method: "door.run", args: [update, { id: "r1", cost: null }] }))).toBe(oldScreenReason("cost"));
+    expect(g.ask).not.toHaveBeenCalled();
   });
   it("each reason is one that a screen shows", () => {
-    for (const r of [PRESS_AGAIN_REASON, SECOND_WRITE_REASON, NO_CARD_REASON, NO_ROLE_SENTENCE, ROLE_SENTENCE, closedKeyReason("cost"), oldScreenReason("cost")]) {
+    for (const r of [PRESS_AGAIN_REASON, SECOND_WRITE_REASON, NO_CARD_REASON, NO_DELETE_REASON, NO_ROLE_SENTENCE, ROLE_SENTENCE, closedKeyReason("cost"), oldScreenReason("cost")]) {
       expect(isMemberReason(r), r).toBe(true);
     }
   });
@@ -410,24 +457,31 @@ describe("a code screen of a member with no app of their own", () => {
 /**
  * THE fence: each line of the Studio that names the owner is transport, or it is in this list with its reason. A new
  * test of the owner turns this red, in each file and in each form (`x && owner`, `if (owner)`, `editable: owner`).
+ * ⚠️ A limit: the scan reads these three folders. It does not see a helper in another folder that tests the owner and
+ * gives the answer under another name. A review must find that.
  * A write asks `memberCan.ts`. Add a line here only when it decides no create, no update and no delete of a record.
  */
 describe("no block reads the owner for a write", () => {
   const ROOT = resolve(__dirname, "../..");
-  /** Sample data and demo pages. They have a field or a column with the name `owner`, and no member. */
+  /**
+   * Demo pages and their sample data. They write to a door in memory. `sampleRecordPdf.ts` and `blocks-preview` take the
+   * member as an input of the demo, to show both states of a block. The others have a field or a column named `owner`.
+   */
   const DEMO = new Set(["lib/studio/kitGalleryFixture.tsx", "lib/studio/sampleDoor.ts", "lib/studio/sampleRecordPdf.ts", "lib/studio/sampleRows.ts",
     "lib/studio/kit/renderCases.tsx", "app/studio/blocks-preview/page.tsx", "app/studio/page-preview/page.tsx"]);
   /** The prop on its way with `can`, and the types. */
   const TRANSPORT = [/controls\.owner, controls\.can\b/g, /\bowner: controls\.owner, can: controls\.can\b/g, /owner=\{(controls\.)?owner\} can=\{(controls\.)?can\}/g,
     /(?<=[({,]\s*)owner, can\b/g, /\bowner: boolean[;,)]/g, /"owner" \| "viewer"/g, /"owner" \| "can"/g];
+  /** The code of a file: a string gives `""`, and a comment goes. One pass, so a `"image/*"` opens no comment. */
+  const PARTS = /"(?:[^"\\\n]|\\.)*"|\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/[^\n]*/gm;
   const RULE = "memberCan.ts is the rule itself";
   const DOOR = "the package read: it picks the version and the manifest, and writes nothing";
   const BAR = "the bar of the owner: install, share, connect and delete the app";
   const VIEWS = "a saved view: the server lets each member save one, and only the owner shares one";
   const PDF = "a PDF stays for the owner";
-  const ALLOWED: readonly [file: string, line: string, reason: string][] = [
-    ["components/studio/CodeScreenCell.tsx", 'author={access === "owner"}', "the author reads the fault of the code"],
-    ["components/studio/CodeScreenCell.tsx", 'author={access === "owner"} onRetry', "the author reads the fault of the code"],
+  /** `times` is the count of such lines in the file. Default: 1. */
+  const ALLOWED: readonly [file: string, line: string, reason: string, times?: number][] = [
+    ["components/studio/CodeScreenCell.tsx", 'author={access === "owner"}', "the author reads the fault of the code", 2],
     ["components/studio/DraftScreenChecker.tsx", 'const owner = detail.data?.access === "owner";', "it reads the draft files, and only the owner has a draft"],
     ["components/studio/DraftScreenChecker.tsx", "useCachedResource(owner ?", "it reads the draft files"],
     ["components/studio/DraftScreenChecker.tsx", "const polling = owner &&", "it reads the draft files"],
@@ -440,6 +494,7 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/draftFrame.ts", 'draftName(manifest), "owner", manifest', "a draft has its owner only"],
     ["lib/studio/draftFrame.ts", "return { owner: true, actions:", "a draft has its owner only"],
     ["lib/studio/draftScreens.ts", '!pkg.failed && pkg.access === "owner"', "a draft has its owner only"],
+    ["lib/studio/draftScreens.ts", 'if (pkg.access === "viewer") return { kind: "viewer" };', "a draft has its owner only"],
     ["lib/studio/fieldLevel.ts", 'if (access === "owner") return sensitive ? true : undefined;', "a read: the owner reads each field"],
     ["lib/studio/memberCan.ts", "return who.owner || !!entry(who, object)?.verbs", RULE],
     ["lib/studio/memberCan.ts", "who.owner || !entry(who, object)?.closed", RULE],
@@ -457,6 +512,7 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/railModel.ts", "if (owner) return true;", "a read: the rail"],
     ["lib/studio/railModel.ts", "objectReadable(ctx.objects.get(name), ctx.owner)", "a read: the rail"],
     ["lib/studio/realDoor.ts", 'pkg.access === "owner" ? "owner" : "viewer"', DOOR],
+    ["lib/studio/realDoor.ts", 'const can = access === "viewer" ? parseCan(pkg.can) : undefined;', DOOR],
     ["lib/studio/realDoor.ts", 'if (detail.access === "owner" && detail.liveVersion', DOOR],
     ["lib/studio/realDoor.ts", 'if (access === "owner" && pkg.live === true', DOOR],
     ["lib/studio/realDoor.ts", 'const hash = access === "owner"', DOOR],
@@ -478,43 +534,54 @@ describe("no block reads the owner for a write", () => {
     ["app/studio/package-preview/page.tsx", 'look && d.access === "owner" ? draftDoorFor', "a draft has its owner only"],
     ["app/studio/package-preview/page.tsx", "const ownerBar = controls.owner ? (", BAR],
     ["app/studio/package-preview/page.tsx", "above={controls.owner || RUN_AS_LINE", BAR],
-    ["app/studio/package-preview/page.tsx", "{controls.owner ? <AppConnectCard", BAR],
-    ["app/studio/package-preview/page.tsx", "INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent", BAR],
+    ["app/studio/package-preview/page.tsx", "{controls.owner ? <AppConnectCard", BAR, 3],
+    ["app/studio/package-preview/page.tsx", "INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent", BAR, 2],
     ["app/studio/package-preview/page.tsx", '<EmptyState icon="PackageOpen" message={controls.owner', "the words of an app with no object"],
     ["app/studio/workflows/[id]/page.tsx", 'studioWriteOffered={studioRole === "owner"}', "a workflow node of the owner (SHARE-1e)"],
   ];
-  /** The lines of `src` that test or use the owner. A comment and a sentence are no code. */
+  /** The lines of `src` that test or use the owner. A comment, a sentence and the text between two tags are no code. */
   function ownerLines(src: string): string[] {
-    const bare = src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, "")).split("\n");
+    let code = src;
+    for (const re of TRANSPORT) code = code.replace(re, "");
+    code = code.replace(PARTS, (m) => (m === '"owner"' || m === '"viewer"' ? m : m[0] === '"' ? '""' : m.replace(/[^\n]/g, "")));
     const raw = src.split("\n");
-    return bare.flatMap((line, i) => {
-      let code = line.replace(/(^|\s)\/\/.*$/, "");
-      for (const re of TRANSPORT) code = code.replace(re, "");
-      code = code.replace(/"([^"\\]|\\.)*"/g, (m) => (m === '"owner"' ? m : '""')).replace(/>[^<>{}]*</g, "><");
-      return /\b(owner|isOwner)\b/.test(code) ? [raw[i].trim()] : [];
+    return code.split("\n").flatMap((line, i) => (
+      /\b(owner|isOwner)\b|[!=]==?\s*"viewer"|"viewer"\s*[!=]==?/.test(line.replace(/>[A-Za-z][A-Za-z ,.']* [A-Za-z ,.']*</g, "><")) ? [raw[i].trim()] : []));
+  }
+  /** The lines of a file that have no reason, and the reasons with a wrong count of lines. */
+  function judge(p: string, src: string): { open: string[]; left: string[] } {
+    const mine = ALLOWED.filter(([file]) => file === p).map(([, text, , times]) => ({ text, left: times ?? 1 }));
+    const open = ownerLines(src).filter((line) => {
+      const at = mine.find((x) => x.left > 0 && line.includes(x.text));
+      if (at) at.left -= 1;
+      return !at;
     });
+    return { open: open.map((line) => `${p}: ${line}`), left: mine.filter((x) => x.left > 0).map((x) => `${p}: ${x.text}`) };
   }
   const files = ["components/studio", "lib/studio", "app/studio"].flatMap((dir) => readdirSync(resolve(ROOT, dir), { recursive: true })
     .map((p) => `${dir}/${String(p).replace(/\\/g, "/")}`).filter((p) => /\.tsx?$/.test(p) && !/\.test\.tsx?$/.test(p) && !DEMO.has(p)));
   it("each line is transport or has a reason, and the list holds no old line", () => {
-    const used = new Set<number>();
-    const open = files.flatMap((p) => ownerLines(readFileSync(resolve(ROOT, p), "utf-8").replace(/\r\n/g, "\n")).filter((line) => {
-      const at = ALLOWED.flatMap(([file, text], i) => (file === p && line.includes(text) ? [i] : []));
-      at.forEach((i) => used.add(i));
-      return at.length === 0;
-    }).map((line) => `${p}: ${line}`));
-    expect(open).toEqual([]);
-    expect(ALLOWED.filter((_, i) => !used.has(i))).toEqual([]);
+    const all = files.map((p) => judge(p, readFileSync(resolve(ROOT, p), "utf-8").replace(/\r\n/g, "\n")));
+    expect(all.flatMap((x) => x.open)).toEqual([]);
+    expect(all.flatMap((x) => x.left)).toEqual([]);
+    expect(ALLOWED.filter(([file]) => !files.includes(file))).toEqual([]);
     expect(files.length).toBeGreaterThan(200);
   });
   it("the scan sees each form", () => {
     for (const line of ["if (!ctx.owner) return;", "const canWrite = updateDeclared && owner;", "if (owner) save();", "x = { editable: owner };",
-      "editable={isOwner}", 'const may = access === "owner";', "edit={controls.owner}", "{controls.owner ? <Edit /> : null}", "f(a && owner, can)"]) {
+      "editable={isOwner}", 'const may = access === "owner";', "edit={controls.owner}", "{controls.owner ? <Edit /> : null}", "f(a && owner, can)",
+      'if (d.access !== "viewer") save();', 'const may = "viewer" === access;', "const may = n > 0 && owner && n < 9;", 'pick("image/*") || owner; /* all */',
+      'const url = "https://x"; if (owner) save();']) {
       expect(ownerLines(line), line).toEqual([line]);
     }
     for (const line of ["// the owner writes", 'const s = "Only its owner can change it.";', "mayWrite({ owner, can }, n)", "owner: boolean;", "<p>Tell the owner of the app.</p>"]) {
       expect(ownerLines(line), line).toEqual([]);
     }
+  });
+  it("one reason covers one line, so a copy of an allowed line in the same file is open", () => {
+    const line = "if (owner) return true;";
+    expect(judge("lib/studio/railModel.ts", line).open).toEqual([]);
+    expect(judge("lib/studio/railModel.ts", `${line}\n${line}`).open).toEqual([`lib/studio/railModel.ts: ${line}`]);
   });
   it("the page puts each write control behind `may`, and the frame gives `can` to each block", () => {
     const src = (p: string) => readFileSync(resolve(ROOT, p), "utf-8").replace(/\r\n/g, "\n");
@@ -528,7 +595,8 @@ describe("no block reads the owner for a write", () => {
     expect(frame.match(/can: controls\.can/g)).toHaveLength(2);
     expect(frame).toContain("controls.actions, controls.owner, controls.can),");
     expect(frame).toContain("owner={controls.owner} can={controls.can} tab=");
-    expect(frame).toContain("rights={controls}");
+    expect(frame).toContain("rights={screenRights}");
+    expect(frame).toContain("({ ...controls, childOf: linesOf(detail.objects) })");
     expect(frame).toContain("writesAny(controls) || said ? null");
     expect(src("components/studio/StudioRecord.tsx").match(/owner=\{owner\} can=\{can\}/g)).toHaveLength(3);
   });

@@ -14,7 +14,7 @@ import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
 import { doorPrefix, type RunOptions, type StudioDataDoor } from "./dataDoor";
 import { type FieldSpec, isBlank, validateRecord } from "./fieldCheck";
-import { isWithheld, onlyTouched } from "./fieldLevel";
+import { isSensitive, isWithheld, onlyTouched } from "./fieldLevel";
 import { FORM_KEY, MAX_FORM_LINES, type FormInputDef, type ViewDef } from "./manifest";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
 
@@ -26,14 +26,21 @@ export type Drafts = Record<string, Draft>;
  */
 const UNTOUCHED = "";
 
-/** A draft for each field, from the stored record when there is one. */
+/**
+ * Does a save send this field only when the member touched it? `stored` is true for a form over a stored record. A new
+ * record has no value to lose, so there each field but a sensitive one goes out for a member as for the owner.
+ */
+const keeps = (f: FieldSpec, stored: boolean): boolean => (stored ? onlyTouched(f) : isSensitive(f));
+
+/** A draft for each field, from the stored record when there is one. With `create`, `initial` holds prefilled values. */
 export function initialDrafts(
   fields: readonly FieldSpec[],
   initial?: Record<string, unknown>,
+  create = false,
 ): Drafts {
   const out: Drafts = {};
   for (const f of fields) {
-    const open = onlyTouched(f) && (initial ? initial[f.key] == null || isWithheld(f, initial[f.key]) : !f.required);
+    const open = keeps(f, !!initial && !create) && (initial ? initial[f.key] == null || isWithheld(f, initial[f.key]) : !f.required);
     out[f.key] = f.type === "checkbox" && open ? UNTOUCHED : initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
   }
   return out;
@@ -62,7 +69,7 @@ export interface LeaveOut {
  * so. The form opens blank then, and a later read can show the value.
  *
  * One field is not touched and stays in: a required field that both reads show as empty. It gets the normal refusal.
- * SHARE-1f-2: with `can`, each field of the member obeys this rule (`onlyTouched`), not only a sensitive one.
+ * SHARE-1f-2: with `can`, each field of a stored record obeys this rule (`onlyTouched`), not only a sensitive one.
  * On a new record (`create`, or no `initial`) only an untouched optional tick is left out, so a prefilled value goes. `checkForm` and `blurProblem` both ask this function.
  */
 export function leaveOut(
@@ -71,7 +78,7 @@ export function leaveOut(
   const out = new Set<string>();
   for (const f of fields) {
     if (opts.locked?.has(f.key)) out.add(f.key);
-    if (!onlyTouched(f)) continue;
+    if (!keeps(f, !!initial && !opts.create)) continue;
     const d = drafts[f.key] ?? emptyDraft(f);
     const noPress = f.type === "checkbox" && d === UNTOUCHED;
     if (!initial || opts.create) {

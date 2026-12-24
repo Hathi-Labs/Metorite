@@ -22,9 +22,11 @@ Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
 
 **Also in SHARE-1f-2.** An empty field reads as empty for a member who may read it, and as "Hidden" for one who may not. This holds for a field with a level and for a field with none.
 
-A field that was closed or hidden when a form opened stays so until the form opens again. An edit form of a member sends only the keys that the member touched. A code screen has the same rule for a key that was closed at any time in its frame.
+A field that was closed or hidden when a form opened stays so until the form opens again. An edit form of a member sends only the keys that the member touched. A new record goes out as the one of the owner, less the closed keys.
 
-A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to ask the owner. A write that names a closed field is refused, and the words name the field.
+A code screen refuses an update that names a key which was closed and hidden at any time in its frame. It reads a bare row and the lines of a save too. The door decides each other key. A create has no stored value to lose, so only a closed key with a value stops there.
+
+A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to use the page of the record, or to ask the owner. A write that the frame refuses names the field.
 
 **The owner reads these points before the flag goes on.**
 
@@ -33,6 +35,7 @@ A code screen of such a member opens no approval card, because the server refuse
 - A table can say "Hidden" for an empty field that is not hidden on that record, because `unread` speaks of some record. This is the accepted safe side. No screen says "empty" for a value that exists.
 - `unread` names too much when two grants with one `where` hide different keys. The door shows a key that one of the two shows. The screen then says "Hidden" for an empty value.
 - A line whose parent the member only reads still shows New, Edit and Delete. Each one fails with the words of the server.
+- `can` can promise a create that always fails. Two roles read the object with one `where`, one of them writes and hides a key, and the other hides nothing. This holds for a new line too (`no_new`). The door refuses it with words, and nothing leaks.
 
 **The app draws what the member may do (task 6600, from SHARE-1b).** `_viewer_out` (`routes/studio/packages.py`) gives `can`. It is an answer only. No route takes it, and no table stores it, so D12 holds.
 

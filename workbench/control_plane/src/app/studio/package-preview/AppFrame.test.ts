@@ -482,7 +482,7 @@ describe("the code view (L1b)", () => {
     const src = (rel: string) => readFileSync(path.resolve(__dirname, "../../..", rel), "utf8");
     const frame = src("app/studio/package-preview/AppFrame.tsx");
     const cell = src("components/studio/CodeScreenCell.tsx");
-    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} from=\{draft \|\| detail\.draft \? "draft" : "live"\} screen=\{model\.screen\} door=\{door\} version=\{draft \? filesKey : liveScreenVersion\(detail\.liveVersion\)\}\s+stay=\{inside\} rights=\{controls\} pickWords=\{pickWordsOf\(detail\.name, detail\.objects\)\} \/>/);
+    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} from=\{draft \|\| detail\.draft \? "draft" : "live"\} screen=\{model\.screen\} door=\{door\} version=\{draft \? filesKey : liveScreenVersion\(detail\.liveVersion\)\}\s+stay=\{inside\} rights=\{screenRights\} pickWords=\{pickWordsOf\(detail\.name, detail\.objects\)\} \/>/);
     // STU-RUN-2: inside the editor, in Draft and in Live, a link of a screen does not leave. Else it loses unsaved code.
     expect(frame).toContain("const inside = draft || embedded;");
     for (const text of [frame, cell]) {

@@ -30,6 +30,8 @@ export type MemberCan = Readonly<Record<string, ObjectCan>>;
 export interface Rights {
   owner: boolean;
   can?: MemberCan;
+  /** For a code screen: `<object>.<lines key>` to the object of its lines ({@link linesOf}). */
+  childOf?: Readonly<Record<string, string>>;
 }
 
 /** The words for a member with a write role, on a change that the role does not make. */
@@ -64,6 +66,16 @@ export function mayWrite(who: Rights, object: string, verb: WriteVerb): boolean 
 /** May a write of the member set `key` of `object`? */
 export const maySet = (who: Rights, object: string, key: string): boolean =>
   who.owner || !entry(who, object)?.closed.includes(key);
+
+/** Is `key` closed, and hidden from the member on some record? A screen can then hold an empty value for a stored one. */
+export function isBlind(who: Rights, object: string, key: string): boolean {
+  const unread = entry(who, object)?.unread ?? null;
+  return !maySet(who, object, key) && (unread === null || unread.includes(key));
+}
+
+/** The object of the lines of each lines field, for {@link Rights}. */
+export const linesOf = (objects: readonly { name: string; fields?: readonly { key: string; to?: string | null; lines?: string | null }[] }[]): Readonly<Record<string, string>> =>
+  Object.fromEntries(objects.flatMap((o) => (o.fields ?? []).flatMap((f) => (f.lines && f.to ? [[`${o.name}.${f.key}`, f.to]] : []))));
 
 /** May a save of the member add a line under the lines field `key` of `object`? `maySet` answers for the lines there. */
 export const mayAddLine = (who: Rights, object: string, key: string): boolean =>

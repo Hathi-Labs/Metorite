@@ -128,7 +128,7 @@ describe("the sheet of lines", () => {
   it("a lines key that takes no new line has no Add row, and a paste that makes one says why", () => {
     const s = sheet(writer({ no_new: ["lines"] }));
     expect([s.button("Add row"), !!s.button("Save"), s.grid()!.can(0)]).toEqual([undefined, true, true]);
-    expect(s.text()).toContain("Your role adds no new line here.");
+    expect(s.text()).toContain("Your role cannot add a line here.");
     s.paste("New");
     expect(s.text()).toContain(NO_NEW_LINES);
     s.grid()!.open("s:l1", 0);
@@ -175,6 +175,24 @@ describe("an open form", () => {
       await Promise.resolve();
       expect((run.mock.calls[0][1] as { data: object }).data).toEqual({ title: "Wall" });
     });
+  it("a new record of a member goes out as the one of the owner, less the closed keys, also with a prefilled value", async () => {
+    const SEVEN = { ...JOB, fields: [f("title"), f("paid", "checkbox"), f("done", "checkbox"), f("must", "checkbox", { required: true }), f("n", "number"), f("vip", "checkbox")] } as unknown as ObjectRow;
+    const specs = (who: Rights) => fieldSpecs(readableDetail({ access: who.owner ? "owner" : "viewer", objects: [SEVEN], ...(who.can ? { can: who.can } : {}) }).objects[0]);
+    const save = async (who: Rights, initial?: Record<string, unknown>) => {
+      start();
+      const run = vi.fn(async (..._a: unknown[]) => ({ ok: true }));
+      const draw = () => render(StudioForm, { fields: specs(who), door: { scope: "t", run } as never, action: "object:job.create", initial }).props as unknown as Parameters<typeof FormView>[0];
+      draw().onDraft("title", "new");
+      draw().onSubmit();
+      await Promise.resolve();
+      return (run.mock.calls[0][1] as { data: object }).data;
+    };
+    const who: Rights = { owner: false, can: parseCan({ job: { verbs: ["create"], closed: ["vip"], unread: ["vip"] } }) };
+    expect(await save(OWNER)).toEqual({ title: "new", paid: false, done: false, must: false, vip: false });
+    expect(await save(who)).toEqual({ title: "new", paid: false, done: false, must: false });
+    expect(await save(OWNER, { n: 3 })).toEqual({ title: "new", paid: false, done: false, must: false, n: 3, vip: false });
+    expect(await save(who, { n: 3 })).toEqual({ title: "new", paid: false, done: false, must: false, n: 3 });
+  });
   it("a role that shrinks takes the field out of the save too", async () => {
     const { run, draw } = form({ id: "r1", title: "Roof" });
     draw(of([])).onDraft("grade", "4");

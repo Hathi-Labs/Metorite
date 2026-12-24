@@ -376,6 +376,8 @@ def can_do(app: InstalledApp, viewer: Viewer,
       (``_block_children``)
     * a delete that a rule over unread data refuses (``_check_delete``)
     * a write of an attached line whose parent record the member only reads
+    * each create, when two grants read with one ``where``, one of them writes and
+      hides a key, and the other hides nothing. ``no_new`` misses it too
     * a write of a relation to a roll-up parent that the member only reads. When
       the access of that parent changed, the refusal is ``app_changed``
     * an action whose ``set`` pins a key of ``closed``."""
