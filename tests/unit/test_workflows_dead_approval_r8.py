@@ -1,6 +1,7 @@
 """Task 6742: a run whose approval ended with no resume stops, on a REAL database (R8).
 
-Spec: ``project-docs/specs/workflows_app.md`` row F11, and ``waiting_on_me.md`` §8 (AP-BUG-4) has the approval row. Code:
+Spec: ``project-docs/specs/workflows_app.md`` row F11. The approval row is
+``waiting_on_me.md`` §8 (AP-BUG-4). Code:
 ``runs._reconcile_rejected_pause``.
 
 The person approves a step and the resume fails. The approval row then reads

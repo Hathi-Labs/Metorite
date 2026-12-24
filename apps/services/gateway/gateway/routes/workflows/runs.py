@@ -56,7 +56,6 @@ from gateway.routes.workflows.service import (
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-
 #: What a run says when its approval ended with no resume. The person of the
 #: approval reads the reason on the Approvals page.
 APPROVAL_REJECTED = "approval rejected"
