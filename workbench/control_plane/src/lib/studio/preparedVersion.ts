@@ -25,7 +25,7 @@ export interface PreparedVersion {
   installs: PreparedInstall[];
   removedTables: string[];
   moves: TableMove[];
-  /** The sensitive fields that the press opens, in the words of a publish. */
+  /** The sensitive fields that the press opens, before anything is live. */
   opens: string[];
   staleViews: string[];
   /** The workflows of this member, and the count of those of other members. */
@@ -91,7 +91,7 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
       const c = n as Record<string, unknown>;
       return { table, label: named(table), kept: whole(c.kept), changed: whole(c.changed), added: whole(c.added), removed: whole(c.removed) };
     }),
-    opens: openedLines(isObject(raw.sync) ? raw.sync : {}),
+    opens: openedLines(isObject(raw.sync) ? raw.sync : {}, named),
     staleViews: list(raw.stale_views).filter(isObject).map((v) => text(v.name)).filter((n): n is string => n !== null),
     staleWorkflows: [...new Set(names)], otherWorkflows: flows.length - names.length,
     dataChanged: raw.data_changed === true, review: text(raw.review_status),

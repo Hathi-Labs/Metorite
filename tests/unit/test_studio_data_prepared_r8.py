@@ -409,7 +409,8 @@ def test_r8_the_counts_use_the_labels_of_the_live_version(world) -> None:  # noq
 
 def test_r8_no_run_and_no_press_lowers_a_level(world, monkeypatch) -> None:  # noqa: F811
     """SHARE-2. The records are out of the tables in the sync, and it must know that the
-    tables held a value. The owner reads each new reader in the terms."""
+    tables held a value. The history of a record is a value too, so it goes first here.
+    Mutation: no ``held=`` in ``_land`` -> red."""
     monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
 
     def level() -> Any:
@@ -421,6 +422,7 @@ def test_r8_no_run_and_no_press_lowers_a_level(world, monkeypatch) -> None:  # n
 
     async def go() -> Any:
         await _install(world, "org")
+        _admin(world, "DELETE FROM studio_record_changes WHERE object_id = CAST(:o AS uuid)", o=world.inv)
         bid = (await _export(world))["backup_id"]
         sha = await _draft(world, lower)
         rows = [{"id": world.r1, "data": {}}, {"id": world.r2, "data": {}}]

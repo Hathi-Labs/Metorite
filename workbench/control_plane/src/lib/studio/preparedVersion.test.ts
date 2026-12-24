@@ -45,7 +45,7 @@ describe("the read", () => {
   it("names each sensitive field that the press opens", () => {
     expect(parsed().opens).toEqual([]);
     expect(parsed({ sync: { revealed: [["visit", "sales", "phone"]], lowered: [["visit", "notes", "personal", "normal"]] } }).opens)
-      .toEqual(["The role «sales» reads the field «phone» in «visit» now.", "The field «notes» in «visit» went from personal to normal."]);
+      .toEqual(["The role «sales» will read the field «phone» in «Visit».", "The field «notes» in «Visit» goes from personal to normal."]);
   });
   it("is gone for a 404, and failed for a body it cannot read", async () => {
     expect(await readPrepared("p", "b1", answers([404, {}]))).toEqual({ kind: "gone" });
