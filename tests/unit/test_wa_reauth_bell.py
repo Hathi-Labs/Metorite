@@ -115,15 +115,15 @@ def test_the_rows_hold_the_words_of_the_spec(reads):
     base = {"app": "integrations", "kind": "connection_attention", "at": _AT.isoformat(),
             "act": None, "act_ref": None}
     assert answer["items"] == [
-        {**base, "id": "whatsapp:reauth:a1", "title": "Connect your WhatsApp number again",
-         "detail": "WhatsApp no longer accepts the sign-in for +91 98765 43210.",
+        {**base, "id": "whatsapp:reauth:a1", "title": "Reconnect your WhatsApp number",
+         "detail": "+91 98765 43210: WhatsApp no longer accepts the sign-in.",
          "href": "/whatsapp/numbers"},
-        {**base, "id": "whatsapp:reauth:a2", "title": "Connect the company WhatsApp number again",
-         "detail": "WhatsApp no longer accepts the sign-in for Front desk.",
+        {**base, "id": "whatsapp:reauth:a2", "title": "Reconnect the company WhatsApp number",
+         "detail": "Front desk: WhatsApp no longer accepts the sign-in.",
          "href": "/integrations?view=connections"}]
     spec = (_ROOT / "project-docs/specs/whatsapp_message_manager.md").read_text(encoding="utf-8")
     for words in (*needs.WHATSAPP_REAUTH_TITLE.values(),
-                  "WhatsApp no longer accepts the sign-in for {name or number}."):
+                  "{name or number}: WhatsApp no longer accepts the sign-in."):
         assert f'"{words}"' in spec
     for href in needs.WHATSAPP_REAUTH_HREF.values():
         assert f"`{href}`" in spec

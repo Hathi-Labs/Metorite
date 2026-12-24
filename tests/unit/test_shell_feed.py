@@ -363,7 +363,7 @@ class TestOneRegistry:
         # ORG-USAGE-4a adds the gated `org_usage`, after `idle_work`.
         assert list(shell.REGISTRY) == ["tasks", "projects", "email", "integrations",
                                         "studio_connections", "mcp_health", "whatsapp_numbers",
-                                         "studio", "studio_timers",
+                                        "studio", "studio_timers",
                                         "crm_forms", "providers",
                                         "reminders", "approvals", "decisions", "calendar",
                                         "tasks_followups",

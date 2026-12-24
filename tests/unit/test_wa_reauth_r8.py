@@ -1406,9 +1406,9 @@ async def test_the_owner_of_a_member_number_sees_one_row_and_no_other_person(wor
     assert first[_bell_id(n)] == again[_bell_id(n)], "a second read changed the row"
     row = first[_bell_id(n)]
     assert (row["title"], row["href"], row["kind"], row["app"], row["act"]) == (
-        "Connect your WhatsApp number again", "/whatsapp/numbers",
+        "Reconnect your WhatsApp number", "/whatsapp/numbers",
         "connection_attention", "integrations", None)
-    assert row["detail"] == "WhatsApp no longer accepts the sign-in for Front desk."
+    assert row["detail"] == "Front desk: WhatsApp no longer accepts the sign-in."
     assert row["at"] == n.row().updated_at.isoformat()
     for email, perms in ((_OTHER, ()), ("admin@wac4-r8.test", (_MANAGE,)),
                          ("owner@wac4-r8.test", ("*",))):
@@ -1423,7 +1423,7 @@ async def test_a_company_number_goes_to_each_holder_of_the_right_and_to_no_other
         seen, _ = await _bell(world.p, world.org, email, _MANAGE)
         row = seen[_bell_id(n)]
         assert (row["title"], row["href"]) == (
-            "Connect the company WhatsApp number again", "/integrations?view=connections")
+            "Reconnect the company WhatsApp number", "/integrations?view=connections")
     seen, state = await _bell(world.p, world.org, _MEMBER)
     assert state == "ok" and _bell_id(n) not in seen
 

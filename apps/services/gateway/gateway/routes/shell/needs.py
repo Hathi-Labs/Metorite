@@ -1866,7 +1866,8 @@ async def _servers_down(user: UserContext) -> Found:
 #   - a number of a member: to its owner only. An admin never sees it.
 #   - a company number: to each holder of `integrations:manage`.
 # The gate is `feature:whatsapp`, the gate of each route that connects a number
-# again. So a row never goes to a person who cannot act on it.
+# again. So a person without the app gets no row. The reconnect of a company
+# number also needs `WHATSAPP_BOTS_ORGS`. This source does not read that flag.
 #
 # The id is `whatsapp:reauth:<account id>`, and `at` is the time of the mark. So
 # each read gives the same row. A new token clears the mark, and the row goes.
@@ -1880,8 +1881,8 @@ async def _servers_down(user: UserContext) -> Found:
 # `tests/unit/test_wa_reauth_r8.py` (R8).
 
 WHATSAPP_REAUTH_TITLE = {
-    "member": "Connect your WhatsApp number again",
-    "org": "Connect the company WhatsApp number again",
+    "member": "Reconnect your WhatsApp number",
+    "org": "Reconnect the company WhatsApp number",
 }
 WHATSAPP_REAUTH_HREF = {
     "member": "/whatsapp/numbers",
@@ -1903,8 +1904,9 @@ async def _whatsapp_numbers(user: UserContext) -> Found:
     items = [
         _item(id=f"whatsapp:reauth:{r.id}", app="integrations", kind="connection_attention",
               title=WHATSAPP_REAUTH_TITLE[r.owner_kind],
-              detail="WhatsApp no longer accepts the sign-in for "
-                     f"{r.display_name or r.phone_number}.",
+              # The name comes first, because the bell cuts a long line.
+              detail=f"{r.display_name or r.phone_number}: "
+                     "WhatsApp no longer accepts the sign-in.",
               href=WHATSAPP_REAUTH_HREF[r.owner_kind], at=r.updated_at)
         for r in rows
     ]

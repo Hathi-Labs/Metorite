@@ -1158,7 +1158,7 @@ Verified against code, 2026-12-24. The spec audit of task 664 returned GO-NARROW
 **Acceptance of WA-C4b.**
 
 - B1. A marked number gives one bell row with the id `whatsapp:reauth:<account id>`. A second read gives the same id. A new token removes the row.
-- B2. The owner of a member number sees its row. An admin does not. Holders of `integrations:manage` see a company row, and other members do not.
+- B2. The owner of a member number sees its row. An admin does not. A person who holds both `integrations:manage` and `feature:whatsapp` sees a company row, and other members do not.
 - B3. The kind is `connection_attention`, its Reach class is `none`, and nothing is pushed or mailed.
 - B4. With the flag off, the source reads `absent` and runs no SQL.
 - B5. The Numbers page and the Connections view show the words below. No raw state word shows in the UI or in the answer of the assistant.
@@ -1176,10 +1176,13 @@ Verified against code, 2026-12-24. The spec audit of task 664 returned GO-NARROW
 | Numbers page, line | "WhatsApp no longer accepts the sign-in for this number. New messages may not arrive and you can't send. Connect it again to continue. Your chats stay." |
 | Button | "Connect again" |
 | Connect page, last step of a number that came back | "This number is connected again. Your chats stay." |
-| Bell, title | "Connect your WhatsApp number again" (member) or "Connect the company WhatsApp number again" (company) |
-| Bell, detail | "WhatsApp no longer accepts the sign-in for {name or number}." |
+| Bell, title | "Reconnect your WhatsApp number" (member) or "Reconnect the company WhatsApp number" (company) |
+| Bell, detail | "{name or number}: WhatsApp no longer accepts the sign-in." |
 | Bell, link | `/whatsapp/numbers` (member) or `/integrations?view=connections` (company) |
 | Company dialog | Title "Connect {name} again". Text "Paste a new access token from Meta for this number. Chats and settings stay." Field "Access token". Buttons "Cancel" and "Connect again" |
+| Connections panel, the owner of a member number | "You manage this connection. Connect it again in WhatsApp, Numbers. Your chats stay." |
+| Connections panel, another viewer of a member number | "{owner} connects it again in WhatsApp, Numbers." |
+| Connections panel, a company number with no button for the viewer | "An admin with the WhatsApp app can connect this number again." |
 | Dialog, success | "{name} is connected again." |
 | Assistant tool | "not connected: WhatsApp needs a new sign-in" |
 
@@ -1191,7 +1194,8 @@ Verified against code, 2026-12-24. The spec audit of task 664 returned GO-NARROW
 
 - **The bell.** `reauth.marked_numbers` is the one read, under `tenant_session`. The needs source `whatsapp_numbers` turns it into rows. It needs `feature:whatsapp`, as each connect route does. `countsByApp` in the client leaves its rows out of the count of Integrations.
 - **One rule of a marked number.** `reauth.needs_reconnect` reads the row and not the flag. A retired number wins over the mark. The Numbers page, the Connections view and the assistant all use it.
-- **The company button.** It shows only to a person who holds both `integrations:manage` and `feature:whatsapp`, because the route asks for both. A member row in the Connections view has no such button. Its owner uses the Numbers page.
+- **The company button.** It shows only to a person who holds both `integrations:manage` and `feature:whatsapp`, because the route asks for both. A member row in the Connections view has no such button. Its owner uses the Numbers page. A row with no button for the viewer says the way back in one line (`numberAgainNote`).
+- **The bell after a save.** The dialog, the connect page and the Numbers page drop the bell key, so the row goes at once.
 - **The last step of a connect.** Both member connect routes answer `reconnected`. For true, the page never says that older chats are not imported.
 - **The other state words.** The Numbers page shows words for each stored state. A state with no words shows "State not known".
 

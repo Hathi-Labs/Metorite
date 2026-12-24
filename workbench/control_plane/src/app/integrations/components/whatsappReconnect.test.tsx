@@ -9,11 +9,20 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import { NO_ACCESS, type Access } from "@/lib/access";
+import { needsKey } from "@/lib/shell/needs";
 
-import { EMPTY_TOKEN, companyNumberCopy, companyNumberToReconnect, tokenStep, type Connection } from "../lib/connections";
+import {
+  EMPTY_TOKEN,
+  companyNumberCopy,
+  companyNumberToReconnect,
+  numberAgainNote,
+  tokenStep,
+  type Connection,
+} from "../lib/connections";
 import { row } from "../lib/testRows";
 import ConnectionList from "./ConnectionList";
 import ConnectionSheet, { SheetBody } from "./ConnectionSheet";
@@ -138,6 +147,65 @@ describe("who may connect a company number again (wa-reauth-company-button)", ()
   });
 });
 
+describe("a marked number with no button says the way back (wa-reauth-way-back)", () => {
+  const MEMBER: Connection = { ...COMPANY, scope: "member", owner: "A@x.test" };
+  const words = (r: Connection, access: Access) => {
+    const n = numberAgainNote(r, access);
+    return n && [n.before + n.link.label + n.after, n.link.href];
+  };
+  const OWNER = "You manage this connection. Connect it again in WhatsApp, Numbers. Your chats stay.";
+  const COMPANY_LINE = "An admin with the WhatsApp app can connect this number again.";
+
+  it("tells the owner where to go, with a link to a person who has the app", () => {
+    expect(words(MEMBER, who())).toEqual([OWNER, "/whatsapp/numbers"]);
+    expect(words(MEMBER, who({ features: ["integrations"] }))).toEqual([OWNER, null]);
+  });
+
+  it("tells another person who connects it, with no link", () => {
+    const other = who({ email: "b@x.test" });
+    expect(words(MEMBER, other)).toEqual(["A@x.test connects it again in WhatsApp, Numbers.", null]);
+    expect(words({ ...MEMBER, owner: null }, who({ email: "" }))).toEqual([
+      "The owner connects it again in WhatsApp, Numbers.", null]);
+  });
+
+  it("tells a person with no act on a company number who can do it", () => {
+    expect(words(COMPANY, who())).toBeNull();
+    expect(words(COMPANY, who({ features: ["integrations"] }))).toEqual([COMPANY_LINE, null]);
+    expect(words(COMPANY, who({ capabilities: [] }))).toEqual([COMPANY_LINE, null]);
+  });
+
+  it("says nothing for a healthy or a retired number, or for another kind", () => {
+    for (const r of [MEMBER, { ...COMPANY, scope: "org" as const }]) {
+      for (const status of ["connected", "error"] as const) {
+        expect(numberAgainNote({ ...r, status }, who({ capabilities: [] }))).toBeNull();
+      }
+    }
+    expect(numberAgainNote({ ...MEMBER, kind: "mailbox" }, who())).toBeNull();
+  });
+
+  it("draws the line in the panel in place of the member note, with no button", () => {
+    const draws = (r: Connection, access: Access) =>
+      renderToStaticMarkup(createElement(SheetBody, {
+        row: r, canManage: true, viewer: access.email, onNavigate: noop, onDisconnect: noop, onTest: noop,
+        numberNote: numberAgainNote(r, access),
+      }));
+    const mine = draws(MEMBER, who());
+    expect(mine).toMatch(/Connect it again in <a[^>]*href="\/whatsapp\/numbers"[^>]*>WhatsApp, Numbers<\/a>\. Your chats stay\./);
+    expect(mine.match(/You manage this connection/g)).toHaveLength(1);
+    expect(mine).not.toMatch(/Connect again</);
+    expect(draws(COMPANY, who({ features: [] }))).toContain(COMPANY_LINE);
+    expect(draws({ ...MEMBER, status: "connected" }, who())).toContain("You manage this connection.");
+  });
+
+  it("uses the words of the spec", () => {
+    const spec = readFileSync(
+      join(__dirname, "../../../../../../project-docs/specs/whatsapp_message_manager.md"), { encoding: "utf-8" });
+    for (const w of [OWNER, COMPANY_LINE, "{owner} connects it again in WhatsApp, Numbers."]) {
+      expect(spec).toContain(`"${w}"`);
+    }
+  });
+});
+
 describe("the token dialog (wa-reauth-token-field)", () => {
   const open = (onSave: (t: string) => Promise<string | null>, onClose = noop) => {
     const tree = draw(WhatsAppReconnectDialog, { name: "Front desk", onSave, onClose });
@@ -190,7 +258,38 @@ describe("the token dialog (wa-reauth-token-field)", () => {
       .toContain("Meta did not accept this token.");
   });
 
-  it("does not close while the save runs", () => {
+  it("saves on Enter: the first submit button of the form is Connect again", () => {
+    // Enter in a field clicks the first button of the form that has no `type`
+    // or has `type="submit"`. Cancel had no type, so Enter closed the dialog.
+    const all = <P,>(node: unknown, of: unknown): P[] => {
+      if (Array.isArray(node)) return node.flatMap((n) => all<P>(n, of));
+      if (!node || typeof node !== "object" || !("props" in node)) return [];
+      const el = node as ReactElement<{ children?: unknown }>;
+      return [...(el.type === of ? [el.props as P] : []), ...all<P>(el.props.children, of)];
+    };
+    const { tree } = open(vi.fn(async () => null));
+    const buttons = all<{ type?: string; children: string }>(on<{ children: unknown }>(tree, Modal).children, Button);
+    expect(buttons.map((b) => [b.children, b.type])).toEqual([["Cancel", "button"], ["Connect again", "submit"]]);
+  });
+
+  it("sends one request and stays open while the save runs", async () => {
+    let end: (words: string | null) => void = noop;
+    const save = vi.fn(() => new Promise<string | null>((resolve) => (end = resolve)));
+    const close = vi.fn();
+    type(save);
+    const first = open(save, close).submit();
+    // A second Enter, the X, the backdrop and Escape do nothing now.
+    void open(save, close).submit();
+    open(save, close).modal.onClose();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    expect(open(save).input.value).toContain(TOKEN);
+    end(null);
+    await first;
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("empties the state on each end of a save", () => {
     const busy = tokenStep({ ...EMPTY_TOKEN, token: TOKEN }, { type: "sent" });
     expect(busy).toMatchObject({ busy: true, token: TOKEN });
     expect(tokenStep(busy, { type: "saved" })).toEqual(EMPTY_TOKEN);
@@ -235,7 +334,7 @@ describe("the view (wa-reauth-company-save)", () => {
     expect(sent[0].url).toBe("/api/whatsapp/org/numbers/w1/reconnect");
     expect(sent[0].init).toMatchObject({ method: "POST", body: JSON.stringify({ access_token: TOKEN }) });
     expect(hooks.toasts).toMatchObject([{ variant: "success", title: "Front desk is connected again." }]);
-    expect(hooks.invalidated).toContain("integrations:");
+    expect(hooks.invalidated).toEqual(["integrations:", needsKey()]);
     expect(JSON.stringify([hooks.cells, hooks.toasts])).not.toContain(TOKEN);
     dialog.onClose();
     expect(find(view(), WhatsAppReconnectDialog)).toBeNull();
@@ -250,6 +349,7 @@ describe("the view (wa-reauth-company-save)", () => {
     gateway(status, body);
     expect(await openDialog().onSave(TOKEN)).toBe(words);
     expect(hooks.toasts).toEqual([]);
+    expect(hooks.invalidated).toEqual([]);
   });
 
   it("opens the same dialog from the panel, and the panel waits under it", () => {
@@ -264,6 +364,8 @@ describe("the view (wa-reauth-company-save)", () => {
   it("gives the panel no act for a person without the WhatsApp app", () => {
     hooks.access = who({ features: ["integrations"] });
     on<{ onOpen: (id: string) => void }>(view(), ConnectionList).onOpen(COMPANY.id);
-    expect(on<{ onNumberReconnect?: () => void }>(view(), ConnectionSheet).onNumberReconnect).toBeUndefined();
+    const sheet = on<{ onNumberReconnect?: () => void; numberNote: unknown }>(view(), ConnectionSheet);
+    expect(sheet.onNumberReconnect).toBeUndefined();
+    expect(sheet.numberNote).toEqual(numberAgainNote(COMPANY, hooks.access as Access));
   });
 });

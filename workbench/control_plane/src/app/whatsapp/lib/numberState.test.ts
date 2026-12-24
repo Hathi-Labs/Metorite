@@ -65,7 +65,10 @@ describe("the last step of a connect that brought a number back", () => {
 
   it("reads the answer of both connect paths", () => {
     const page = readFileSync(join(__dirname, "../connect/page.tsx"), { encoding: "utf-8" });
-    expect(page).toContain("setReconnected(result?.reconnected === true)");
+    expect(page).toContain("noteReconnect(result?.reconnected === true)");
+    expect(page).toContain("noteReconnect(again)");
+    // The bell row goes at once.
+    expect(page).toContain("if (again) invalidate(needsKey())");
     expect(page).toContain("onConnected(res.data?.reconnected === true)");
     expect(page).toContain("connectHistoryCopy(historySync, reconnected)");
   });

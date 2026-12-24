@@ -189,7 +189,7 @@ describe("readFeed", () => {
   it("shows a WhatsApp number that needs a new sign-in, and keeps it out of the Integrations count", () => {
     const number = item({
       id: "whatsapp:reauth:a1", app: "integrations", kind: "connection_attention",
-      title: "Connect your WhatsApp number again", detail: "WhatsApp no longer accepts the sign-in for Front desk.",
+      title: "Reconnect your WhatsApp number", detail: "Front desk: WhatsApp no longer accepts the sign-in.",
       href: "/whatsapp/numbers", act: null, act_ref: null,
     });
     const link = item({ ...number, id: "integrations:link:tally-office:needs_pairing" });

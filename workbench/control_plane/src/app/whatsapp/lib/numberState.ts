@@ -20,8 +20,9 @@ export interface NumberState {
   needsReconnect: boolean;
 }
 
-/** `importing` and `idle` are numbers that Meta accepted and that no history
- *  import finished. Each one sends and receives, so it reads "Connected". */
+/** Meta accepted a number that reads `importing`, but nothing proved yet that its
+ *  live messages arrive (§12.3 F6). `idle` is the default of the column. So each
+ *  one reads "Connected" with no green check, and only `live` reads "Live". */
 const LABEL: Record<string, string> = {
   live: "Live",
   importing: "Connected",

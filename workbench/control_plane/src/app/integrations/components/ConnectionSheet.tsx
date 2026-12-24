@@ -26,6 +26,7 @@
  * draws nothing new while the used-by route is dark.
  */
 
+import Link from "next/link";
 import { useState } from "react";
 
 import Icon from "@/components/Icon";
@@ -59,6 +60,7 @@ import {
   tickSwitch,
   type Connection,
   type McpSwitches,
+  type NumberNote,
 } from "../lib/connections";
 import { Textarea } from "@/components/ui/Input";
 
@@ -181,6 +183,8 @@ export interface SheetBodyProps {
    * for a marked number and a person who may connect it (`companyNumberToReconnect`).
    */
   onNumberReconnect?: () => void;
+  /** WS-20 WA-C4b: the way back of a marked number with no button for this viewer. */
+  numberNote?: NumberNote | null;
 }
 
 /** LCJ-6: the two link-row acts. Own component, so the note state is a hook of its own. */
@@ -235,6 +239,7 @@ export function SheetBody({
   chat,
   onAddOffice,
   onNumberReconnect,
+  numberNote,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
@@ -334,7 +339,19 @@ export function SheetBody({
       {row.kind === "mcp" && canManage && chat && mcpName(row) ? (
         <McpModelSection name={mcpName(row) ?? ""} label={row.label} canManage={canManage} />
       ) : null}
-      {plan.memberNote ? (
+      {numberNote ? (
+        <p className="break-words rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-number-note="">
+          {numberNote.before}
+          {numberNote.link.href ? (
+            <Link href={numberNote.link.href} className="text-primary hover:underline">
+              {numberNote.link.label}
+            </Link>
+          ) : (
+            numberNote.link.label
+          )}
+          {numberNote.after}
+        </p>
+      ) : plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>
       ) : null}
       {offer === "ask" ? (

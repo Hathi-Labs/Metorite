@@ -83,7 +83,9 @@ export default function WhatsAppReconnectDialog({
           ) : null}
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2">
-          <Button variant="secondary" size="sm" onClick={close} disabled={field.busy}>
+          {/* `type` on purpose. Enter clicks the first submit button of a form, and a
+              button with no type is one. Without it, Enter closed the dialog. */}
+          <Button type="button" variant="secondary" size="sm" onClick={close} disabled={field.busy}>
             {copy.cancel}
           </Button>
           <Button

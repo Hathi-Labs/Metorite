@@ -366,7 +366,7 @@ export function consoleAccess(access: Access): ConsoleAccess {
 // Spec: whatsapp_message_manager.md §12.4.2. The gateway asks for
 // `feature:whatsapp` and `integrations:manage` on the reconnect route, so the
 // button shows only to a person who holds both. A member row has no button
-// here: its owner connects it in WhatsApp, Numbers, and the bell opens it.
+// here: its owner connects it in WhatsApp, Numbers. `numberAgainNote` says so.
 
 /** The account id of the company number that this person may connect again, or null. */
 export function companyNumberToReconnect(
@@ -377,6 +377,42 @@ export function companyNumberToReconnect(
   if (row.kind !== "whatsapp" || row.scope !== "org" || row.status !== "needs_reconnect") return null;
   if (!hasCapability(access, "integrations:manage") || !access.features.includes("whatsapp")) return null;
   return row.id.startsWith(prefix) ? row.id.slice(prefix.length) || null : null;
+}
+
+/** One line of the panel. `link` is a part of the line that the viewer may open. */
+export interface NumberNote {
+  before: string;
+  link: { label: string; href: string | null };
+  after: string;
+}
+
+/**
+ * The way back of a marked number that has no button for this viewer. Without
+ * it, the owner sees only "Disconnect in API keys", and that deletes the chats.
+ * It takes the place of `memberNote`. Null for each other row.
+ */
+export function numberAgainNote(
+  row: Pick<Connection, "id" | "kind" | "scope" | "status" | "owner" | "owning_app">,
+  access: Access,
+): NumberNote | null {
+  if (row.kind !== "whatsapp" || row.status !== "needs_reconnect") return null;
+  if (row.scope === "org") {
+    if (companyNumberToReconnect(row, access)) return null;
+    return {
+      before: "An admin with the WhatsApp app can connect this number again.",
+      link: { label: "", href: null },
+      after: "",
+    };
+  }
+  const label = "WhatsApp, Numbers";
+  if (row.owner && row.owner.toLowerCase() === access.email.toLowerCase()) {
+    return {
+      before: `${managesLine(row, access.email)} Connect it again in `,
+      link: { label, href: access.features.includes("whatsapp") ? "/whatsapp/numbers" : null },
+      after: ". Your chats stay.",
+    };
+  }
+  return { before: `${row.owner || "The owner"} connects it again in `, link: { label, href: null }, after: "." };
 }
 
 /** The words of the dialog and of its toast. */
@@ -506,7 +542,9 @@ export function panelPlan(row: Connection, canManage: boolean, viewer = ""): Pan
     openLabel: row.setup_href && row.owning_app !== "integrations" ? openAppLabel(row.owning_app) : null,
     href: row.setup_href,
     // An MCP consent replaces the link: it would only open this page again.
-    // A WhatsApp row offers no "Connect again": no page connects one (D241.18).
+    // A WhatsApp row offers no "Connect again" here (D241.18). Its link opens the
+    // API keys view, which only disconnects. `companyNumberToReconnect` holds the
+    // button of a company number, and `numberAgainNote` says the way back.
     // API-10a: only a manager can connect an API again.
     reconnect:
       !link && Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp" &&

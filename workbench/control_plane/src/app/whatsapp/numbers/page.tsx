@@ -18,6 +18,8 @@ import { accountHistoryLine, type HistoryTone } from "../lib/historySync";
 import type { WaAccount } from "../lib/types";
 import { ReconnectNotice, SyncBadge } from "./NumberState";
 import { productName } from "@/lib/brand";
+import { invalidate } from "@/lib/dataCache";
+import { needsKey } from "@/lib/shell/needs";
 
 /** The token class of each history tone. No new colour (WS-20 WA-C3 P12). */
 const HISTORY_TONE: Record<HistoryTone, string> = {
@@ -56,7 +58,11 @@ export default function NumbersPage() {
       setError(null);
       const res = await disconnectAccount(a.id);
       setBusy(null);
-      if (res.ok) await load();
+      if (res.ok) {
+        // A refused number leaves the bell with its row (WS-20 WA-C4b).
+        if (a.needs_reconnect) invalidate(needsKey());
+        await load();
+      }
       else setError(res.error ?? "Couldn't disconnect that number.");
     },
     [load]
@@ -128,7 +134,7 @@ export default function NumbersPage() {
                 >
                   <Icon name="Smartphone" className="h-4 w-4" />
                 </span>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 @container">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-[13px] font-semibold">
                       {a.display_name || a.phone_number || "WhatsApp number"}
@@ -139,10 +145,15 @@ export default function NumbersPage() {
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                  {/* In a narrow card the state goes under the number, and no dot hangs. */}
+                  <div className="mt-0.5 flex flex-col items-start gap-1 text-[11.5px] text-muted-foreground @2xs:flex-row @2xs:items-center @2xs:gap-1.5">
                     <span>{a.phone_number || "—"}</span>
-                    {/* The badge has a shape of its own. At 390 it wraps, and a dot would hang. */}
-                    {a.needs_reconnect ? null : <span aria-hidden>·</span>}
+                    {/* The badge has a shape of its own, so it needs no dot. */}
+                    {a.needs_reconnect ? null : (
+                      <span aria-hidden className="hidden @2xs:inline">
+                        ·
+                      </span>
+                    )}
                     <SyncBadge account={a} />
                   </div>
                   {/* A refused token cannot start an import, so no line offers one. */}

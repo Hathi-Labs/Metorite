@@ -8,6 +8,8 @@
 // configured.
 
 import Icon from "@/components/Icon";
+import { invalidate } from "@/lib/dataCache";
+import { needsKey } from "@/lib/shell/needs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -53,6 +55,11 @@ export default function ConnectPage() {
   const [historySync, setHistorySync] = useState<ConnectHistorySync>(null);
   // WS-20 WA-C4b: the number came back in place, so its older chats are here.
   const [reconnected, setReconnected] = useState(false);
+  // The bell row of the number goes away at once, not at the next poll.
+  const noteReconnect = (again: boolean) => {
+    setReconnected(again);
+    if (again) invalidate(needsKey());
+  };
 
   useEffect(() => {
     fetchConnectionInfo().then((i) => {
@@ -98,7 +105,7 @@ export default function ConnectPage() {
           }}
           onDone={(result) => {
             setHistorySync(result?.history_sync ?? null);
-            setReconnected(result?.reconnected === true);
+            noteReconnect(result?.reconnected === true);
             setMode("done");
           }}
         />
@@ -125,7 +132,7 @@ export default function ConnectPage() {
               <StepCredentials
                 onBack={() => setStep(1)}
                 onConnected={(again) => {
-                  setReconnected(again);
+                  noteReconnect(again);
                   setMode("done");
                 }}
               />

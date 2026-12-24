@@ -62,6 +62,7 @@ import {
   heldSwitches,
   mcpConnect,
   mcpName,
+  numberAgainNote,
   serverToOpen,
   OWN_APP_NEEDED,
   ownClientBody,
@@ -105,6 +106,7 @@ import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./W
 import { viewHref } from "../lib/views";
 import { hasUsersList, usersKey, usersStatus } from "../lib/usedBy";
 import { productName } from "@/lib/brand";
+import { needsKey } from "@/lib/shell/needs";
 import { mcpBriefKey, mcpUseKey, panelRead } from "../lib/mcpUse";
 
 export const CONNECTIONS_KEY = "integrations:connections";
@@ -342,6 +344,8 @@ export default function ConnectionsView({
       title: companyNumberCopy(rowLabel(row)).done,
     });
     invalidateConnections();
+    // The bell row of the number goes away at once, not at the next poll.
+    invalidate(needsKey());
     return null;
   }
 
@@ -706,6 +710,7 @@ export default function ConnectionsView({
           onApiReconnect={() => void reconnectApi(open.provider)}
           reconnecting={reconnecting === open.provider}
           onNumberReconnect={companyNumberToReconnect(open, access) ? () => setNumberAgain(open) : undefined}
+          numberNote={numberAgainNote(open, access)}
           onAddOffice={onAddOffice ? () => onAddOffice(mcpName(open) ?? open.label) : undefined}
         />
       )}
