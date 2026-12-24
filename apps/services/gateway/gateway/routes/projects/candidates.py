@@ -64,6 +64,7 @@ from gateway.routes.projects.analytics_capacity import (
     capacity_dated_sql,
     capacity_totals_sql,
 )
+from gateway.routes.projects.assignees import picker_scope
 from gateway.routes.projects.core import (
     STARTED_CATEGORY,
     _tenant_session,
@@ -470,7 +471,7 @@ async def task_candidates(
             ),
             {"task_id": str(task.id)},
         )).fetchall()
-        return await candidates_body(
+        body = await candidates_body(
             db, vis,
             hr_visible=can_read_hr_fields(user),
             title=task.title,
@@ -479,6 +480,13 @@ async def task_candidates(
             due_on=_due_of(task.due_at),
             exclude={str(r.who) for r in rows if r.who},
         )
+        scope = await picker_scope(db, user, task.project_id)
+        if scope is not None and body.get("candidates"):
+            # PJM-4 (rule 10): the picker greys a person the caller may not add.
+            body["may_add"] = scope.may_add
+            for row in body["candidates"]:
+                row["member"] = str(row.get("email") or "").lower() in scope.people
+        return body
 
 
 @router.get("/candidates")

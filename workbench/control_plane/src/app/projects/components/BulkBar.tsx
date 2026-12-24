@@ -47,6 +47,8 @@ const PRIORITY = [{ value: "", label: "Priority…" }, ...BULK_FLAG_OPTIONS];
 
 interface Props {
   count: number;
+  /** PJM-4: the one project of the selection, for the assign picker. */
+  projectId?: string | null;
   statuses: StatusRow[];
   /**
    * The project's tag registry, for the two tag pickers.
@@ -110,6 +112,7 @@ interface Props {
 
 export function BulkBar({
   count,
+  projectId = null,
   statuses,
   tags = [],
   busy,
@@ -224,6 +227,7 @@ export function BulkBar({
             label="Assign to…"
             value={draft.assigneeAdd}
             busy={busy}
+            projectId={projectId}
             onChange={(next) => set({ assigneeAdd: next })}
           />
           <PeopleField
@@ -374,12 +378,14 @@ function PeopleField({
   busy,
   onChange,
   personLabels,
+  projectId = null,
 }: {
   label: string;
   value: string;
   busy: boolean;
   onChange: (next: string) => void;
   personLabels?: ReadonlyMap<string, string>;
+  projectId?: string | null;
 }) {
   const [query, setQuery] = useState("");
   const people = asList(value);
@@ -426,6 +432,7 @@ function PeopleField({
         // on the same row, not finishing this one — see the prop's note.
         commitOnBlur={false}
         disabled={busy}
+        projectId={projectId}
         placeholder={label}
         ariaLabel={label.replace(/…$/, "")}
         className={people.length ? "mt-1" : ""}
