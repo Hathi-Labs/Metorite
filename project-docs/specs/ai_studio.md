@@ -1229,6 +1229,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 8. When the rules of today refuse the old version, the backup stays readable, and it does not expire until the owner deletes it. A newer export never replaces it.
    - The new version and the draft hold the old manifest as the tables are now. So an undo and the next publish find a manifest that equals the rows.
    - A level is never lower than the stored one. A table with a restricted field stays closed.
+   - A table that must close needs one role. An old version that names 16 roles already has no room for it, so the restore is 422 and the backup stays.
 9. A record that a member made after the migration goes from the app. The answer gives that count, and the backup of step 1 holds the record.
 
 **The page.** Studio shows the backups of an app in its menu, with the date, the counts, the expiry and Restore. The entry shows only for the owner of the app, while `STUDIO_DATA_HANDOVER_ORGS` holds the org. Restore needs `STUDIO_DATA_MIGRATE_ORGS` too. A person sends no `tree_sha`, because the dialog says that an unsaved edit goes. The owner can also delete a backup. It uses the shared `ConfirmDialog`. This is part of S3c, and it needs the captures of a UI change.
