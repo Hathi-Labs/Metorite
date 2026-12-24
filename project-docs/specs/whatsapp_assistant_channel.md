@@ -12,6 +12,8 @@
 
 **CH-TEAM-3c-1 is built on branch `ch-team-3c1` (2026-12-23, task 6436)**: the switch "Leave my line out of team standups" on My Profile, and the same key from the chat. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`. Task 6495 parks **CH-TEAM-3c-2**, the template.
 
+**The plain answer of FILES-5 is built (2026-12-24, PR 4974, task 6748)**: a linked member who sends a photo, a file or a voice note gets one plain answer (§5.4). Mira does not read the file yet. It has no migration and no flag.
+
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged

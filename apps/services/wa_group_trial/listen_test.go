@@ -19,7 +19,7 @@ import (
 // None of them sends a message, a read receipt or a presence, or joins a
 // group. The pairing and the logout are the two exceptions: GetQRChannel and
 // Connect pair a device, and Logout ends one at WhatsApp (D272). Download gets
-// a voice note that the gateway asked for, and no other file (section 7.11).
+// a voice note or a file that the gateway asked for (sections 7.11 and 7.15).
 var allowed = []string{
 	"AddEventHandlerWithSuccessStatus", "Connect", "DecryptSecretEncryptedMessage",
 	"Disconnect", "Download", "GetJoinedGroups", "GetQRChannel", "Logout", "SetMediaHTTPClient",

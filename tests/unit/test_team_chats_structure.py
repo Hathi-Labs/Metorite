@@ -36,7 +36,9 @@ def _sources() -> Iterator[tuple[Path, str]]:
     ("team_channel_forgotten_senders", "chat_admin.py"),
     # TC-WA-1 (task 4485, §7.12.1): the device, the links and the holes.
     ("team_chat_wa_devices", "wa_link.py"), ("team_chat_wa_links", "wa_link.py"),
-    ("team_channel_gaps", "ingest.py")])
+    ("team_channel_gaps", "ingest.py"),
+    # FILES-1a (task 6748, §7.15): a trigger writes `team_channel_file_drops`.
+    ("team_channel_files", "files.py")])
 def test_each_table_has_one_writer(table: str, writer: str) -> None:
     """One module adds a row. A second one is a second seam."""
     pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)

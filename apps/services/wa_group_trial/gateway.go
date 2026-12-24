@@ -18,8 +18,9 @@ const (
 	ingestPath = "/internal/team-chats/ingest"
 	eventPath  = "/internal/team-chats/wa-event"
 	voicePath  = "/internal/team-chats/voice"
+	filePath   = "/internal/team-chats/file"
 
-	maxVoiceRequest = 30 << 20 // bytes of one body of the voice path
+	maxVoiceRequest = 30 << 20 // bytes of one body of the voice path and the file path
 	// The gateway decodes the note and waits for the speech service.
 	voiceWait = 240 * time.Second
 )
@@ -37,13 +38,14 @@ type batch struct {
 	Messages []message `json:"messages,omitempty"`
 	Gap      *gap      `json:"gap,omitempty"`
 
-	note *voiceNote // of the one message, and only for a voice note
+	note *voiceNote // of the one message, and only for a voice note or a file
 }
 
 // stored is the plain answer to an ingest (contract/v2/stored.schema.json).
 type stored struct {
 	Stored []string `json:"stored"`
 	Voice  []string `json:"voice"` // the notes whose audio the gateway wants
+	Files  []string `json:"files"` // the media messages whose file it wants
 }
 
 // deviceEvent is the plain body of a wa-event request
@@ -90,9 +92,9 @@ type gateway struct {
 	base string
 	keys *keys
 	http *http.Client
-	slow *http.Client // for the voice path only
+	slow *http.Client // for the voice path and the file path only
 	now  func() time.Time
-	// voice holds one entry for each note that runs, over all devices.
+	// voice holds one entry for each note or file that runs, over all devices.
 	voice chan struct{}
 	large chan struct{} // one entry while a large note runs
 }
@@ -144,9 +146,9 @@ func (g *gateway) ingest(ctx context.Context, org string, b batch) (verdict, sto
 	return answer, said, code
 }
 
-// sendVoice sends one voice note.
-func (g *gateway) sendVoice(ctx context.Context, org string, b voiceBody) (verdict, string) {
-	answer, _, code := g.send(ctx, g.slow, maxVoiceRequest, voicePath, org, b)
+// sendMedia sends one voice note or one file.
+func (g *gateway) sendMedia(ctx context.Context, org, path string, b any) (verdict, string) {
+	answer, _, code := g.send(ctx, g.slow, maxVoiceRequest, path, org, b)
 	return answer, code
 }
 

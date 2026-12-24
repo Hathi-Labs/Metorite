@@ -42,7 +42,7 @@ from typing import Any
 from acb_common import get_logger
 from sqlalchemy import text
 
-from gateway.team_channels import store
+from gateway.team_channels import files, store
 from gateway.team_channels.store import (
     _BOUND_ORG,
     TeamChannelError,
@@ -239,6 +239,11 @@ SELECT l.channel_id::text
    AND c.state = 'active'
 """
 
+#: The channel and the open link of one group (FILES-1a, §7.15.3).
+_OPEN_LINK_SQL = _LINKED_SQL.replace(
+    "SELECT l.channel_id::text", "SELECT l.channel_id::text, l.id::text", 1
+) + " AND l.group_jid = :jid"
+
 _WAL_OF_ORG = f"'{store.WAL_PREFIX}' || {_BOUND_ORG}::text || ':'"
 _KEPT_SQL = f"""
 SELECT substr(c.provider_id, length({_WAL_OF_ORG}) + 1), c.id::text
@@ -268,7 +273,7 @@ UPDATE team_chat_wa_links
  WHERE organization_id = {_BOUND_ORG}
    AND group_jid = :jid
    AND unlinked_at IS NULL
-RETURNING id
+RETURNING channel_id::text
 """
 
 _OPEN_GAPS_SQL = f"""
@@ -399,11 +404,13 @@ async def apply_event(db: Any, device: str, event: str, name: str | None = None)
     return changed is not None
 
 
-async def device_is(db: Any, device: str) -> bool:
-    """True when *device* is the JID of the device row of the bound org."""
+async def device_is(db: Any, device: str, *, lock: bool = False) -> bool:
+    """True when *device* is the JID of the device row of the bound org. With
+    *lock*, a Disconnect waits for the end of this transaction."""
     if not isinstance(device, str) or not device or len(device) > _MAX_DEVICE:
         return False
-    return (await db.execute(text(_DEVICE_IS_SQL), {"device": device})).first() is not None
+    sql = _DEVICE_IS_SQL + (" FOR SHARE" if lock else "")
+    return (await db.execute(text(sql), {"device": device})).first() is not None
 
 
 async def touch(db: Any, device: str) -> None:
@@ -414,7 +421,10 @@ async def touch(db: Any, device: str) -> None:
 async def set_disconnected(db: Any) -> bool:
     """Disconnect the device of the bound org: the state reads
     ``disconnected``, and the row forgets the JID. So no message of the old
-    device comes in after it. The history stays. True when a row changed."""
+    device comes in after it. The history stays. True when a row changed.
+
+    The caller deletes the files of the groups after the COMMIT of this one,
+    in a new transaction (``files.drop_all``, §7.15.4)."""
     return (await _execute(db, _DISCONNECT_SQL, {})).first() is not None
 
 
@@ -447,6 +457,17 @@ async def linked_channel(db: Any, jid: str) -> str | None:
         return None
     row = (await db.execute(text(_LINKED_SQL + " AND l.group_jid = :jid"), {"jid": jid})).first()
     return str(row[0]) if row is not None else None
+
+
+async def open_link(db: Any, jid: str, *, lock: bool = False) -> tuple[str, str] | None:
+    """The active channel and the id of the open link of the group *jid*, or
+    None. With *lock*, an unlink waits for the end of this transaction. The
+    caller then holds the lock of the channel already (``ingest.lock_open``)."""
+    if not isinstance(jid, str) or not jid:
+        return None
+    sql = _OPEN_LINK_SQL + (" FOR SHARE OF l" if lock else "")
+    row = (await db.execute(text(sql), {"jid": jid})).first()
+    return (str(row[0]), str(row[1])) if row is not None else None
 
 
 async def linked_groups(db: Any) -> set[str]:
@@ -520,10 +541,18 @@ async def link_group(
 
 
 async def unlink_group(db: Any, jid: str) -> bool:
-    """End the open link of the group *jid*. The channel and its history stay.
-    True when a link ended."""
+    """End the open link of the group *jid*. The channel and its history stay,
+    and each photo and file of the group goes (§7.15.4). True when a link
+    ended."""
     group = store.group_jid(jid)
-    return (await _execute(db, _UNLINK_SQL, {"jid": group})).first() is not None
+    link = await open_link(db, group)
+    if link is not None:
+        await files.lock_channel(db, link[0])
+    row = (await _execute(db, _UNLINK_SQL, {"jid": group})).first()
+    if row is None:
+        return False
+    await files.drop_channel(db, str(row[0]))
+    return True
 
 
 def record_link(actor: str, linked: Linked, keep_days: int | None) -> None:

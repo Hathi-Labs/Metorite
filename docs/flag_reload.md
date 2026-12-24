@@ -3000,6 +3000,18 @@ Its one reader is `gateway.team_channels.flags.team_chats_day_push_allowed`. The
 send step asks it again, so a reload also stops a push that is planned. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`TEAM_CHATS_FILES_ORGS` keeps the photos and the files of a linked WhatsApp
+group for each listed org (`team_chats.md` §7.15, FILES-1a). It needs
+`TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. Off, no file is asked for,
+and the door of the files answers a signed 404. The files of before stay, and
+the sweep of the removed files reads no flag. `*` lists every org, and the
+default is empty. Never set `*` while `OBJECT_STORE_ENABLED` is off, because the
+bytes then go to Postgres.
+
+Its one reader is `gateway.team_channels.flags.team_chats_files_allowed`. The
+gateway asks it again before it writes a file, so a reload applies at once. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when
 `TEAM_CHATS_ORGS` is `*` (task 6174). The org loses the page, the routes, the
 chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every

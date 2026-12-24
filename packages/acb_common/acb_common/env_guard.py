@@ -626,6 +626,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # TC-8b (task 6464): TEAM_CHATS_VOICE_ORGS sends the voice notes of a group
     # to a speech service, and the org pays. Only the owner writes it.
     "TEAM_CHATS_VOICE_ORGS",
+    # FILES-1a (task 6748): TEAM_CHATS_FILES_ORGS keeps the photos and the files
+    # of a group. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_FILES_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
     # FO-70d: the other three names of the link service. The env fence reads

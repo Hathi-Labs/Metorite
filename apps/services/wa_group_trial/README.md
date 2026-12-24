@@ -99,7 +99,7 @@ docker run --rm -v "$PWD:/src" -w /src golang:1.26 go test -run TestMeasureTheMe
 
 It keeps the text of a group message, a caption, the question of a poll, an edit and a delete. A file and a voice note come as a message with no file.
 
-**The one download is a voice note, on a request of the gateway.** The answer to a message may hold `voice`, the ids of the notes whose audio the gateway wants. With no such answer, the service downloads nothing. `TEAM_CHATS_VOICE_ORGS` of the gateway is the switch, and it is empty by default.
+**It downloads a voice note or a file only on a request of the gateway.** The answer to a message may hold `voice`, the ids of the notes whose audio the gateway wants. With no such answer, the service downloads nothing. `TEAM_CHATS_VOICE_ORGS` of the gateway is the switch, and it is empty by default.
 
 - A note holds 10 minutes and 16 MB at most. The service reads the claims of the sender, and it cuts the download at the size that the sender claimed. For a note over a limit, it sends `too_long` and no audio.
 - The audio, its key and its path live in memory only. No log and no file gets them.
@@ -107,6 +107,19 @@ It keeps the text of a group message, a caption, the question of a poll, an edit
 - A note never holds a message. A failed note gets no second try, and its message stays a label.
 - A delete that the gateway took ends the fetch of its note.
 - `state.json` counts `voice_sent` and `voice_lost`, with the short code of the last loss in `last_voice_error`.
+
+**A photo, a video, an audio file and a document** travel the same way (`files.go`, `team_chats.md` §7.15). The answer to a message may hold `files`, the ids whose file the gateway wants. `TEAM_CHATS_FILES_ORGS` of the gateway is the switch, and it is empty by default.
+
+- A file holds 16 MB at most. For a larger one, the service sends `too_large` and no bytes. The same goes for a file over 4 MB whose sender claims a smaller one.
+- A file and a voice note share the places above. So one large item runs at a time, of either kind.
+- 100 files and 50 notes of one device may wait. An album never takes the place of a note. But one device runs one item at a time, so a note waits for the files before it. One more file gets no download, and `file_lost` counts it.
+- `state.json` counts `file_sent` and `file_lost`, with the last code in `last_file_error`.
+- `TestMeasureTwoFiles` ran a file of 16 MB beside one of 4 MB (2026-12-24, `GOMEMLIMIT=400MiB`). In 60 runs over the five kinds, the most at one time was 358 MB. One kind varies by about 120 MB between runs, because the clean-up of Go comes at another time. So one run proves nothing. CI skips this measure, so run it by hand after a change of the path:
+
+```bash
+docker run --rm -e GOMEMLIMIT=400MiB -v "$PWD:/src" -w /src golang:1.26 go test -run 'TestMeasureTwoFiles/song' -v . -args -measure
+```
+
 
 It drops the rest, and keeps a count of each:
 
