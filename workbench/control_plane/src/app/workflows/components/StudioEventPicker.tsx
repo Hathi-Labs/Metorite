@@ -20,7 +20,7 @@ import { SelectButton } from "@/components/ui/SelectButton";
 import { getLivePackage, listSeenApps, type PackageDetail } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
 
-import { EVERY_KIND_NOTE, pickerProblem, studioAppOptions, studioRecordOptions } from "../lib/eventTriggers";
+import { EVERY_KIND_NOTE, pickerProblem, pickerRead, studioAppOptions, studioRecordOptions } from "../lib/eventTriggers";
 
 const PACKAGES_KEY = "/api/studio/packages";
 
@@ -35,10 +35,10 @@ export default function StudioEventPicker({
   onApp: (packageId: string) => void;
   onObject: (object: string) => void;
 }) {
-  const apps = useCachedResource(`${PACKAGES_KEY}?scope=seen`, () => listSeenApps());
+  const apps = useCachedResource(`${PACKAGES_KEY}?scope=seen`, () => pickerRead(listSeenApps()));
   // `getLivePackage` answers a stored value that is no id as an app that is gone.
   const app = useCachedResource<PackageDetail>(
-    packageId ? `${PACKAGES_KEY}/${packageId}` : null, () => getLivePackage(packageId));
+    packageId ? `${PACKAGES_KEY}/${packageId}` : null, () => pickerRead(getLivePackage(packageId)));
   const listProblem = !apps.data && apps.error ? pickerProblem("list", apps.error) : null;
   const appProblem = packageId && !app.data && app.error ? pickerProblem("app", app.error) : null;
   const problem = listProblem ?? appProblem;

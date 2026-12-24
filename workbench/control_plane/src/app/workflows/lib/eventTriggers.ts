@@ -8,7 +8,7 @@
  * gateway/routes/workflows/triggers.py), so the panel writes only these.
  */
 
-import { PackageReadError, StudioOff } from "@/lib/studio/realDoor";
+import { PackageReadError, STUDIO_OFF, StudioOff } from "@/lib/studio/realDoor";
 
 import type { TriggerSpec } from "./types";
 
@@ -364,12 +364,21 @@ export interface PickerProblem {
 }
 
 /**
- * The words of a failed read. A 404 or a 403 is an answer, so a retry never
- * helps. Each other fault can pass.
+ * One read of the picker. A 403 becomes the error of a 404, because
+ * `useCachedResource` keeps only the message of an error, and no status.
  */
-export function pickerProblem(what: "list" | "app", error: unknown): PickerProblem {
-  const closed = error instanceof StudioOff || (error instanceof PackageReadError && error.status === 403);
-  if (!closed) return { text: "Could not load your apps. Check the connection, then try again.", retry: true };
+export async function pickerRead<T>(read: Promise<T>): Promise<T> {
+  return read.catch((e: unknown) => {
+    throw e instanceof PackageReadError && e.status === 403 ? new StudioOff() : e;
+  });
+}
+
+/**
+ * The words of a failed read, from its message. A 404 or a 403 is an answer,
+ * so a retry never helps. Each other fault can pass.
+ */
+export function pickerProblem(what: "list" | "app", message: string): PickerProblem {
+  if (message !== STUDIO_OFF) return { text: "Could not load your apps. Check the connection, then try again.", retry: true };
   return {
     text: what === "app"
       ? "This app is gone, or you cannot open it, so it starts nothing. Pick another app, or ask its owner to share it."

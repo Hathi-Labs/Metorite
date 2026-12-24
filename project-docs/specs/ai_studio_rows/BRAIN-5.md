@@ -112,19 +112,21 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 1. **How the browser learns the flag.** `GET /workflows/catalog` carries `record_write` for an org on the flag, and the key is absent for each other org. It holds the cap of open cards. It also holds the sentence of the first other switch that is off. `record_write.py` owns both.
 2. **The search.** The editor of the owner sends `record_write=true` to `GET /workflows/catalog/search`. The answer then holds "Add a record" and "Change a record". Each one drops the approval and the write.
 3. **The workflow helper of Mira.** Its offer does not change. The chat tool and the Copilot send no `record_write`, and `node_types` holds no Studio write. 5e owns that offer.
-4. **The step.** The form says that a record change or a schedule starts it. It says that the owner approves each write, and that at most 5 cards wait. With another flag off, it says that the step cannot run yet, and why. It names no flag.
+4. **The step.** The form says that a record change or a schedule starts it. It says that the owner approves each write, and that at most 5 cards of record changes wait. With another flag off, it says that the step cannot run yet, and why. It names no flag.
 5. **No start.** With no schedule and no Studio record event, the form says that nothing starts the step.
 6. **A value of the record.** A `{{` shows its message at the field at once. A stored one shows when the form opens. The server still refuses it, and 5d adds it.
 7. **A linked record.** The owner picks it by name, as in the app. The step stores `{"id": "<uuid>"}`. The form shows the name, and never the id. Another member reads "Linked item".
-8. **The approval.** Above a Studio write, its text says that the card is in My Tasks. The approvals inbox does not get this card.
-9. **The trigger.** The owner picks the app and the kind of record by name. Another member keeps the text fields.
-10. **The flag off.** Both answers have the bytes of `main`, and each screen is as before.
+8. **A field that a card hides.** The card never shows a sensitive field or a secret name, so the run stops. The form says it at the field. The level comes with the app, and the secret names come in `record_write`.
+9. **The approval.** Above a Studio write, its text says that the card is in My Tasks. The approvals inbox does not get this card.
+10. **The trigger.** The owner picks the app and the kind of record by name. Another member keeps the text fields. The list holds the owned and the installed apps (`GET /studio/packages?scope=seen`), as `_author_may_hear` takes them. With no kind chosen, the panel says that each kind starts the workflow.
+11. **The flag off.** Both answers have the bytes of `main`, and each screen is as before.
 
 The offer is no security boundary. The save, the publish and the run keep their checks.
 
 **The limits that stay.**
 
 - The form names one switch at a time. With two of them off, the second shows after the first is on.
+- With `STUDIO_APP_INDEX_ORGS` off, the picker lists the owned apps only. A stored installed app keeps its name.
 - The editor does not say that `WORKFLOW_SCHEDULER_ENABLED` is off. Then an answered card waits.
 - The local stack sets `WORKFLOW_UNATTENDED_ORGS` to `*`, and that list takes no `*`. So a local step always says that it cannot run yet.
 

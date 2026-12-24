@@ -1,5 +1,5 @@
 import { clearAll, put } from "@/lib/dataCache";
-import { PackageReadError, StudioOff, listSeenApps } from "@/lib/studio/realDoor";
+import { getLivePackage, listSeenApps } from "@/lib/studio/realDoor";
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -25,6 +25,7 @@ import {
   setStudioApp,
   EVERY_KIND_NOTE,
   pickerProblem,
+  pickerRead,
   studioAppOptions,
   studioRecordOptions,
 } from "./eventTriggers";
@@ -397,16 +398,21 @@ describe("the pickers of a Studio trigger (BRAIN-5c)", () => {
     expect(html(other)).not.toContain(EVERY_KIND_NOTE);
   });
 
-  // Mutation: `closed = false`. The connection text comes back for an app that is gone.
-  it("tells an app that is gone or closed from a lost connection", () => {
-    for (const closed of [new StudioOff(), new PackageReadError("no", 403)]) {
-      const gone = pickerProblem("app", closed);
-      expect(gone.retry).toBe(false);
-      expect(gone.text).toContain("gone, or you cannot open it");
-      expect(pickerProblem("list", closed)).toMatchObject({ retry: false, text: expect.stringContaining("administrator") });
+  // The hook keeps only the message of an error, so each case goes through the
+  // real read. Mutations: drop the 403 of `pickerRead`, or the test of STUDIO_OFF.
+  it("tells an app that is gone or closed from a lost connection", async () => {
+    const said = async (what: "app" | "list", answer: () => Promise<Response>) => {
+      const get = answer as unknown as typeof fetch;
+      const read: Promise<unknown> = what === "app" ? getLivePackage(PID, get) : listSeenApps(get);
+      return pickerProblem(what, await pickerRead(read).then(() => "no error", (e: Error) => e.message));
+    };
+    for (const status of [404, 403]) {
+      const closed = async () => new Response("{}", { status });
+      expect(await said("app", closed)).toMatchObject({ retry: false, text: expect.stringContaining("gone, or you cannot open it") });
+      expect(await said("list", closed)).toMatchObject({ retry: false, text: expect.stringContaining("administrator") });
     }
-    for (const lost of [new TypeError("Failed to fetch"), new PackageReadError("no", 502)]) {
-      expect(pickerProblem("app", lost)).toMatchObject({ retry: true, text: expect.stringContaining("Check the connection") });
+    for (const lost of [async () => { throw new TypeError("Failed to fetch"); }, async () => new Response("{}", { status: 502 })]) {
+      expect(await said("app", lost)).toMatchObject({ retry: true, text: expect.stringContaining("Check the connection") });
     }
   });
 
