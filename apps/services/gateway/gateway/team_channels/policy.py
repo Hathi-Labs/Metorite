@@ -24,7 +24,7 @@ Rules that must stay true:
 * A CRM field is a core field of the kind only (A9): a field of the record
   model, and not a field of ``MirrorFields`` or a projected field.
 * A policy row does not turn the answers of Mira on. Only :func:`set_answers_on`
-  does (FO-71b part 5, migration 831), and its caller has the confirmed notice.
+  does (FO-71b part 5, migration 838), and its caller has the confirmed notice.
 """
 
 from __future__ import annotations

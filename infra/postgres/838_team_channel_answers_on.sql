@@ -1,5 +1,5 @@
 -- ============================================================================
--- 831_team_channel_answers_on.sql — Mira answers in a linked WhatsApp group
+-- 838_team_channel_answers_on.sql — Mira answers in a linked WhatsApp group
 -- Task 6753, FO-71b part 5. Spec: whatsapp_assistant_channel.md §19.3.
 --
 -- What: `team_channel_policies.answers_on_at`, the time that an admin turned
