@@ -3404,8 +3404,8 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 - Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
 - Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.
 - The page shows an admin the names of the projects that the chosen team can open. This includes a project that the admin cannot open, because the same admin can give that access.
-- A save takes only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`. A run reads no archived project, so it never shares more than the page shows.
-- The page says why Mira is silent: a pause, a person whom she does not know, a number that is not connected, or a cap of Part 3.
+- A save takes only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`. A run reads no archived project, so it never shares more than the page shows. This holds for every channel with a policy, also with the new flag empty. It only takes something away.
+- The page says why Mira is silent. The reason is a pause, an unknown person, a number that is not connected, or a cap of Part 3.
 - A disconnect of the number does not turn the answers off. The links stay, and no answer goes out without a connected number.
 - The chat tools for these acts are task 6764.
 
