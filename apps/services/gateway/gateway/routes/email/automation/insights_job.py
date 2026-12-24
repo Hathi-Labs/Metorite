@@ -35,10 +35,12 @@ while the screen is off.
    whose text never came, and whose files give no words, gets a try and no
    model call.
 3. For each other message: fetch and parse up to
-   ``insights_screen.FILE_LIMIT`` files (each fetch in its own session, each
-   parse with no session), then the screen (stage 1), then one extraction
-   for each file and the body (stage 2). Then the writes, in one transaction
-   through ``write_facts``, the ONE writer of ``email_insights``:
+   ``insights_screen.FILE_LIMIT`` files, a PDF first and then by name
+   (:func:`_file_order`), and ``drop_files_left_out`` of the log line counts the
+   others. Each fetch has its own session, and a parse has none. Then the screen
+   (stage 1), then one extraction for each file and the body (stage 2). Then the
+   writes, in one transaction through ``write_facts``, the ONE writer of
+   ``email_insights``:
    the files with real words, the body, and the files that OCR read.
 
 **One mail, one transaction** (WS-MIQ MIQ-9l, ``mail_intelligence.md`` §5.1).
@@ -484,18 +486,23 @@ _LATE_FILE = f"ea.message_id = em.id AND ea.created_at > em.insights_at AND {_RE
 # A mail that the job read, with a late file. ⚠️ Keep it out of _NOT_READ: that
 # rule names mail with no mark, and a mail must be in one of the two only. A mail
 # that the job gave up is in ``gave_up``, and no batch reads its late files.
-# ⚠️ Keep the form. It reads the newest file of each mail ONE time (OFFSET 0 keeps
-# that a step of its own), and the array finds the late mails before the costly
-# skip filter runs. With an EXISTS for each mail, it took 13 s on 56,000 mails
-# with old statistics. It reads the file rows of the whole organization.
+# ⚠️ Keep the form. ``m`` holds the read mails of THIS mailbox, so the cost does not
+# grow with the other mailboxes of the organization. The inner array makes Postgres
+# read their files in one step. The mark and the files meet in a GROUP BY and not in
+# a join, so no plan reads one side again for each row of the other. With old
+# statistics, an EXISTS, an IN or a join did that: 13 to 34 s on 56,000 mails.
+# IS TRUE keeps the outer IN a hash that is made one time. Without it, Postgres can
+# make a join of it. As an array, each late mail was compared with each mail: 4 s.
 _LATE = (
-    "em.account_id = CAST(:aid AS uuid) AND em.id = ANY(ARRAY("
-    "SELECT lm.id FROM email_messages lm JOIN ("
-    "SELECT ea.message_id, max(ea.created_at) AS newest FROM email_attachments ea "
-    f"WHERE {_READ_FILE} GROUP BY ea.message_id OFFSET 0) f "
-    "ON f.message_id = lm.id AND f.newest > lm.insights_at "
+    "em.account_id = CAST(:aid AS uuid) AND (em.id IN ("
+    "WITH m AS MATERIALIZED (SELECT lm.id, lm.insights_at FROM email_messages lm "
     "WHERE lm.account_id = CAST(:aid AS uuid) "
-    "AND lm.insights_at IS NOT NULL AND lm.insights_tries < :max_tries)) ")
+    "AND lm.insights_at IS NOT NULL AND lm.insights_tries < :max_tries) "
+    "SELECT u.id FROM ("
+    "SELECT m.id, m.insights_at AS mark, CAST(NULL AS timestamptz) AS newest FROM m "
+    "UNION ALL SELECT ea.message_id, NULL, ea.created_at FROM email_attachments ea "
+    f"WHERE ea.message_id = ANY(ARRAY(SELECT m.id FROM m)) AND {_READ_FILE}) u "
+    "GROUP BY u.id HAVING max(u.newest) > max(u.mark))) IS TRUE ")
 
 _COLUMNS = (
     "SELECT em.id, em.subject, em.from_address->>'email' AS sender, "
@@ -549,8 +556,7 @@ _FILES_SQL = text(
     "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes, ea.created_at "
     "FROM email_attachments ea "
     f"WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) AND {_READ_FILE} "
-    "AND (ea.created_at > now()) IS NOT TRUE "
-    "ORDER BY ea.message_id, ea.created_at, ea.id")
+    "AND (ea.created_at > now()) IS NOT TRUE")
 
 # A mark with no facts: an empty mail, a screen with no domain, or the last
 # failed try. Only the job's own progress columns (D-EM-42).
@@ -565,13 +571,6 @@ _MARK_READ_SQL = text(
     f"UPDATE email_messages SET insights_at = {_READ_AT}, insights_busy_since = NULL "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
     f"AND {_SAME_MARK}")
-
-# A mail with more late files than one pass reads (MIQ-9i). One mark cannot name
-# the files that are left, because the files of one open have one ``created_at``.
-# So the mail counts as one that lost a part, in ``gave_up``.
-_FILES_LEFT_SQL = text(
-    "UPDATE email_messages SET insights_tries = GREATEST(insights_tries, :max_tries) "
-    "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid)")
 
 _ADD_TRY = (
     "UPDATE email_messages SET insights_tries = insights_tries + 1, "
@@ -630,6 +629,15 @@ def _suffix(name: Any) -> str:
     return ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
 
 
+def _file_order(file: Any) -> tuple[bool, str, str]:
+    """The order in which a mail gives its files: each PDF first, then by name.
+
+    It decides which files stay out above ``insights_screen.FILE_LIMIT``. The
+    files of one open share one ``created_at``, so the date cannot decide it. A
+    picture and a sheet are not in :data:`FILE_SUFFIXES`, so they take no place."""
+    return _suffix(file.filename) != ".pdf", str(file.filename or "").lower(), str(file.id)
+
+
 def _daily_limit() -> int:
     try:
         return int(get_settings().email_llm_daily_calls or 0)
@@ -665,8 +673,6 @@ class _Mail(NamedTuple):
     mark: datetime | None = None
     #: The start of the batch read. It is the next mark.
     read_at: datetime | None = None
-    #: A late mail has more files than one pass reads (:data:`_FILES_LEFT_SQL`).
-    files_left: bool = False
 
 
 async def _mark_read(account_id: str, mails: list[_Mail]) -> None:
@@ -674,11 +680,9 @@ async def _mark_read(account_id: str, mails: list[_Mail]) -> None:
         return
     async with _tenant_session() as db:
         for mail in mails:
-            ids = {"aid": account_id, "mid": str(mail.id)}
-            marked = (await db.execute(_MARK_READ_SQL, {
-                **ids, "mark": mail.mark, "read_at": mail.read_at})).rowcount
-            if marked and mail.files_left:
-                await db.execute(_FILES_LEFT_SQL, {**ids, "max_tries": MAX_TRIES})
+            await db.execute(_MARK_READ_SQL, {
+                "aid": account_id, "mid": str(mail.id), "mark": mail.mark,
+                "read_at": mail.read_at})
 
 
 async def _note_busy(account_id: str, mail: _Mail) -> bool:
@@ -832,8 +836,10 @@ async def _write_mail(account_id: str, row: _Mail,
     the backfill script). Then the mark is not the one that this batch read, and
     this write stores nothing and adds no try. Two answers of a model can name one
     order in two ways. When the other runner GAVE UP a new mail, this write goes
-    on. It does not for a late file (MIQ-9i): the tries there can also say that
-    the other runner read three files and left the rest.
+    on. It does not for a late file (MIQ-9i): the mail has facts, and ``gave_up``
+    says that one can be missing. ⚠️ The tries do not say WHICH read failed. So a
+    runner that is still on the first read, while a second one finished it and a
+    third one gave up a late file, stores its facts too (§5.1a, the limits).
 
     * An error with tries left raises, and rolls back each source. The caller
       adds the try, and a later batch reads the whole mail again.
@@ -892,8 +898,6 @@ async def _write_mail(account_id: str, row: _Mail,
         else:
             # The mail is read: its wait, if any, is over.
             await db.execute(_CLEAR_BUSY_SQL, ids)
-            if row.files_left:
-                await db.execute(_FILES_LEFT_SQL, {**ids, "max_tries": MAX_TRIES})
     for att_id, result in done:
         stats.facts += result.written
         stats.kept += result.kept
@@ -1079,10 +1083,9 @@ async def count_unread(
     holds the mail in the grace time of the rules and the mail that waits for
     its text, because that mail can hold a fact too. It also holds the mail
     with a late file (:data:`_LATE`, MIQ-9i). ``gave_up``: the job stopped after
-    :data:`MAX_TRIES` tries, or it left some late files of the mail, or the wait
-    is over and there is nothing to read (:data:`_NO_TEXT`). No skip filter runs
-    on the failed mail, so it holds mail that is in the trash now. A mail is in
-    one number at most.
+    :data:`MAX_TRIES` tries, or the wait is over and there is nothing to read
+    (:data:`_NO_TEXT`). No skip filter runs on the failed mail, so it holds mail
+    that is in the trash now. A mail is in one number at most.
 
     ⚠️ It checks no owner and no opt-in. The caller gives only a mailbox that
     the member may read. A fault raises, and never reads as 0."""
@@ -1159,14 +1162,15 @@ async def _plan(
             if not mine:
                 continue  # Its file landed after the read started.
             stats.late += 1
-            if len(mine) > insights_screen.FILE_LIMIT:
-                stats.drops["late_files_left"] += 1
+        mine.sort(key=_file_order)
+        if len(mine) > insights_screen.FILE_LIMIT:
+            # The mark moves past them, so no later batch reads them.
+            stats.drops["files_left_out"] += len(mine) - insights_screen.FILE_LIMIT
         stats.read += 1
         words = await _words_of(r, html.get(str(r.id)))
         mail = _Mail(
             r.id, r.subject, r.sender, r.received_at, words, r.has_text,
-            mark=r.insights_at, read_at=r.read_at,
-            files_left=r.insights_at is not None and len(mine) > insights_screen.FILE_LIMIT)
+            mark=r.insights_at, read_at=r.read_at)
         if words.strip() or mine:
             todo.append((mail, mine[: insights_screen.FILE_LIMIT]))
         elif r.has_text:
