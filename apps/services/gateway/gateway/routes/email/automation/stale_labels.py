@@ -474,7 +474,7 @@ async def _forget(account_id: str, row: Any, back: set[str]) -> None:
 
 #: The act of a thread, for a repair of its local labels.
 _ACT_SQL = """
-    SELECT status, reason, classified_at, labels_before,
+    SELECT thread_id, status, reason, classified_at, labels_before,
            labels_pushed_at = classified_at AS open
       FROM email_thread_status
      WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
@@ -547,55 +547,64 @@ def canon(labels: Iterable[Any]) -> set[str]:
     return _low(_canon_categories(sorted(labels)))
 
 
-def labels_of(act: Any) -> list[str]:
-    """The labels that *act* puts on: the one of its status, and "Follow-up" for
-    a move back that restored it."""
-    from gateway.routes.email.automation import mark_done
-
-    label = _label_of(act.status)
-    also = act.reason == mark_done.RESTORED_FOLLOW_UP_REASON
-    return [*([label] if label else []), *([_FOLLOW_UP] if also else [])]
-
-
 def replacement(
-    act: Any, worn: Iterable[str], carries: bool,
+    act: Any, worn: Iterable[str], mine: Iterable[str],
 ) -> tuple[list[str], list[str]]:
     """``(add, remove)`` for ONE message that wears *worn* now. 🔴 It only
-    REPLACES: the label of the act comes on where a STATUS label that the act
+    REPLACES: the labels of the act come on where a STATUS label that the act
     replaced is still there. A message with none can be one that the member took
-    the label off. *carries*: the app puts the label of the thread on this one."""
+    the label off. *mine*: the labels that this message shows after the act
+    (:func:`rows_of`)."""
     from gateway.routes.email.automation import mark_done
 
     before, have = _low(act.labels_before), canon(worn)
     old = have & before & mark_done._CONVERSATION_LOWER - {_FOLLOW_UP.lower()}
-    add = [lab for lab in labels_of(act) if lab.lower() not in have]
-    return (add if carries and old else [],
+    add = [lab for lab in mine if lab.lower() not in have]
+    return (add if old else [],
             [lab for lab in sorted(worn) if canon([lab]) & before])
 
 
 async def rows_of(
     db: Any, account_id: str, thread_id: str, act: Any,
 ) -> list[Any]:
-    """Each message row of the thread, with ``carries`` and ``draft``. The row
-    that shows the label of the act carries it. When none does, it is the newest
-    received mail that is no draft, and that is not newer than the act."""
-    rows = [dict(r._mapping) for r in (await db.execute(text(
+    """Each message row of the thread, with ``mine``: the labels that the act
+    puts on it.
+
+    - The label of the status: the rows that show it. When no row but a draft
+      shows it, also the newest received mail that is not newer than the act.
+      With ``EMAIL_MARK_DONE_ORGS`` off, the app can show the label on a draft
+      only (``replyzero._reconcile_thread_labels``), and the mail of the other
+      person then shows none.
+    - "Follow-up", for a move back that restored it: the rows that show it.
+      When none does, the newest mail that is no draft, also a sent one, as
+      ``mark_done.settle_labels`` does."""
+    from gateway.routes.email.automation import mark_done
+
+    rows = [SimpleNamespace(**r._mapping, mine=[]) for r in (await db.execute(text(
         "SELECT id, provider_message_id, categories, "
-        "LOWER(COALESCE(folder, '')) = 'drafts' AS draft "
+        "LOWER(COALESCE(folder, '')) = 'drafts' AS draft, "
+        "LOWER(COALESCE(folder, '')) = 'sent' AS sent "
         "FROM email_messages "
         "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
-        "ORDER BY LOWER(COALESCE(folder, '')) = 'drafts', "
-        "COALESCE(received_at <= :at, false) DESC, "
-        "LOWER(COALESCE(folder, '')) = 'sent', "
+        "ORDER BY COALESCE(received_at <= :at, false) DESC, "
         "received_at DESC NULLS LAST"
     ), {"aid": account_id, "tid": thread_id,
         "at": act.classified_at})).fetchall()]
-    label = (_label_of(act.status) or "").lower()
-    shown = [r for r in rows
-             if not r["draft"] and label in _low(r["categories"])]
-    for r in rows:
-        r["carries"] = not r["draft"] and r in (shown or rows[:1])
-    return [SimpleNamespace(**r) for r in rows]
+    mails = [r for r in rows if not r.draft]
+    received = [r for r in mails if not r.sent] or mails
+
+    def put(label: str, newest: list[Any]) -> None:
+        shown = [r for r in rows if label.lower() in _low(r.categories)]
+        if not any(not r.draft for r in shown):
+            shown += newest[:1]
+        for r in shown:
+            r.mine.append(label)
+
+    if label := _label_of(act.status):
+        put(label, received)
+    if act.reason == mark_done.RESTORED_FOLLOW_UP_REASON:
+        put(_FOLLOW_UP, mails)
+    return rows
 
 
 async def show_here(db: Any, act: Any, row: Any, after: set[str]) -> None:
@@ -603,7 +612,7 @@ async def show_here(db: Any, act: Any, row: Any, after: set[str]) -> None:
     labels on where the message wears them (*after*, as :func:`canon` gives)."""
     before, have = _low(act.labels_before), _low(row.categories)
     gone = [c for c in row.categories or [] if c.lower() in before]
-    add = [lab for lab in labels_of(act)
+    add = [lab for lab in row.mine
            if lab.lower() in after and lab.lower() not in have]
     if gone or add:
         await db.execute(text(
@@ -620,8 +629,7 @@ async def replace_each(
     """:func:`_repair` that changes only the rows that wear a label that *act*
     replaced. The block holds the rows."""
     for row in await rows_of(db, account_id, thread_id, act):
-        worn = row.categories or []
-        add, gone = replacement(act, worn, row.carries)
+        add, gone = replacement(act, row.categories or [], row.mine)
         if gone:
             await show_here(db, act, row, _low(add))
 

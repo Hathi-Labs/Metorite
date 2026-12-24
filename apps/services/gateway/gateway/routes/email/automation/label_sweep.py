@@ -15,8 +15,12 @@ behind the member, so the app never says what to add.
 
 - It takes off the labels of ``labels_before`` that the message wears, and no
   other one. It puts the label of the act on only where it takes a STATUS label
-  off, on the message that carries the label of the thread. It never adds a
-  cleanup label.
+  off, on the message that the act labelled (``stale_labels.rows_of``). It never
+  adds a cleanup label.
+- An empty row in the app is no evidence about the member: the app writes empty
+  rows itself. No table says that a sync read ONE message after the act.
+  ``email_messages.labels`` holds the last read, with no time. So an old label at
+  the mail server is always replaced, and the status of the act stands.
 - A message that wears none of ``labels_before`` stays as it is, here and there.
   The member may have taken the label off.
 - A status label that is neither the one of the act nor in ``labels_before``, and
@@ -196,8 +200,10 @@ async def _sign_in(account_id: str) -> Any:
 async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
     """One claimed act. Returns how it ended:
 
-    - ``whole``: no message wears a label that the act replaced, and the act is
-      closed;
+    - ``whole``: the act is closed. Each message answered, or it is deleted, or
+      it is a draft that the server does not know. No message refused or changed
+      since the first read. So none wears a label of ``labels_before``, as far as
+      the last read and write of each one tell;
     - ``refused``: a message did not answer or refused. The others are right;
     - ``member``: the member chose another label, and nothing went out;
     - ``left``: a message wears an old label beside a status label that the app
@@ -216,22 +222,25 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
         await _refused(account_id, act, why="member")
     if isinstance(plan, str):
         return plan
-    sent = changed = False
+    sent: set[str] = set()
+    changed = False
     for pmid, (add, gone) in sorted(plan.send.items()):
         try:
             if await provider.message_labels(pmid) != there[pmid]:
                 changed = True
                 continue
-            sent = True
             await provider.set_labels(pmid, add=add, remove=gone)
+            sent.add(pmid)
         except Exception as exc:
             if _stops(exc):
                 raise _MailboxStops from exc
             faults.add(pmid)
+    if sent & plan.later:
+        await _show_later(account_id, plan.act, sent & plan.later)
     clean = not (unknown or faults or plan.left or changed)
     if clean:
         await stale_labels.mark_pushed(account_id, thread_id, stamp, _TALK)
-    if sent:
+    if sent or faults:  # a fault can come after the write
         async with _tenant_session() as db:
             now = await stale_labels._act_of(db, account_id, thread_id)
         if getattr(now, "classified_at", None) != stamp:
@@ -261,15 +270,15 @@ async def _read_labels(
     gives a MOVED mail a new id, and the old one then answers "not found". The
     next sync brings the new id, maybe with the old label. So that id is an
     unknown one, except for a row in the trash. Else the act closes, and that
-    sync undoes it. A draft is not asked: it carries no status label, and it
-    gets a new id at each save."""
+    sync undoes it. A draft gets a new id at each save, so an old one of it counts
+    as deleted. It is asked, because it can wear a status label
+    (``stale_labels.rows_of``)."""
     async with _tenant_session() as db:
         rows = (await db.execute(text(
             "SELECT provider_message_id, LOWER(COALESCE(folder, '')) AS folder "
             "FROM email_messages "
             "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
             "AND provider_message_id IS NOT NULL "
-            "AND LOWER(COALESCE(folder, '')) <> 'drafts' "
             "ORDER BY provider_message_id"
         ), {"aid": account_id, "tid": thread_id})).fetchall()
     moves = getattr(provider, "REKEYS_MESSAGE_IDS", False)
@@ -285,7 +294,7 @@ async def _read_labels(
                 raise _MailboxStops from exc
             faults.add(pmid)
             continue
-        if labels is None and moves and row.folder != "trash":
+        if labels is None and moves and row.folder not in ("trash", "drafts"):
             unknown.add(pmid)
         else:
             there[pmid] = labels or set()
@@ -296,8 +305,13 @@ async def _read_labels(
 class _Plan:
     """What the sweep sends for each message, and whether one stays wrong."""
 
+    act: Any
     send: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)
     left: bool = False
+    #: The messages that show no status label in the app. A sync can have read
+    #: one since the first read of the sweep. So the app shows the new label
+    #: only after the send.
+    later: set[str] = field(default_factory=set)
 
 
 async def _settle_here(
@@ -325,14 +339,14 @@ async def _settle_here(
             return "newer"
         rows = await stale_labels.rows_of(db, account_id, thread_id, act)
         asked = there.keys() | no_answer
-        if any(r.provider_message_id and not r.draft
+        if any(r.provider_message_id
                and r.provider_message_id not in asked for r in rows):
             return "busy"  # a mail came after the read
         third = {r.id: _third(act, there.get(r.provider_message_id, ()))
                  for r in rows}
         if any(third[r.id] - stale_labels._low(r.categories) for r in rows):
             return "member"
-        plan = _Plan()
+        plan = _Plan(act=act)
         for row in rows:
             await _settle_row(db, act, row, there.get(row.provider_message_id),
                               bool(third[row.id]), plan)
@@ -353,24 +367,40 @@ async def _settle_row(
     plan: _Plan,
 ) -> None:
     """One message that wears *worn* at the mail server. None: it did not
-    answer, or it is a draft, so only the local row is repaired."""
+    answer, so only the local row is repaired."""
     here = stale_labels.canon(row.categories or ())
     before = stale_labels._low(act.labels_before)
     add, gone = stale_labels.replacement(
-        act, row.categories or () if worn is None else worn, row.carries)
+        act, row.categories or () if worn is None else worn, row.mine)
     if third:
         plan.left = plan.left or bool(gone)
         return
-    mine = str(stale_labels._label_of(act.status)).lower()
-    if worn is not None and add and not here & ({mine} | before):
-        # The app read this message with no label, so the member put the old
-        # label on after that, or took it off since this read.
-        return
     if worn is not None and gone:
         plan.send[row.provider_message_id] = (add, gone)
-    if add or gone or here & before:
+        if add and not here & (stale_labels._low(row.mine) | before):
+            plan.later.add(row.provider_message_id)
+            return
+    if gone or here & before:
         await stale_labels.show_here(
             db, act, row, stale_labels._low(add) | stale_labels.canon(worn or ()))
+
+
+async def _show_later(account_id: str, act: Any, pmids: set[str]) -> None:
+    """Show the labels of *act* on the local rows of *pmids*, which the mail
+    server has now. When another writer holds a row, or the status is a newer
+    one, it does nothing, and the next sync shows them."""
+    async with _tenant_session() as db:
+        await db.execute(text(
+            f"SET LOCAL lock_timeout = {stale_labels._MARK_LOCK_MS}"))
+        if not await mark_done._take_thread_rows(db, account_id, act.thread_id):
+            return
+        now = await stale_labels._act_of(db, account_id, act.thread_id)
+        if getattr(now, "classified_at", None) != act.classified_at:
+            return
+        for row in await stale_labels.rows_of(db, account_id, act.thread_id, act):
+            if row.provider_message_id in pmids:
+                await stale_labels.show_here(
+                    db, act, row, stale_labels._low(row.mine))
 
 
 async def _refused(account_id: str, act: Any, *, why: str) -> None:

@@ -836,7 +836,10 @@ Limits that stay:
 - A read that began after an open act repairs only a message that wears an old label
   (part 2b). A message with no label can be one that the member took the new label
   off. When the act put the label on a newer mail that wore none, a sync during the
-  push takes it off the app. The next sync brings it back.
+  push takes it off the app. The next sync brings it back. The learner can take that
+  for a label that the member set by hand. It then writes the same status again, and
+  that write ends the act. So a later read that still shows the old label is learned,
+  and the status goes back.
 - A rule ends an act while its push still runs, so the end of that push is not stored.
   A sync can read the mail between the two. That read counts as a new one. It can
   take a cleanup label out of the list, and the next sync then teaches a false exclude.
@@ -867,12 +870,16 @@ With the flag off it opens no session.
 - **Then the app.** Under `_take_thread_rows` it reads the act again and decides for
   each message. It repairs the local row of each message that wears an old label.
   Busy message rows, a busy status row, a newer act, or new mail in the thread: it
-  sends nothing.
+  sends nothing. A row that shows no status label gets the new one after the send. A
+  sync can have read that mail since the first read.
 - **Then the send.** It reads the message again right before the write. When the labels
   changed since the first read, it does not write, and it tries again later.
-- **Then the mark**, for the stamp of the claim only. It comes when each message
-  answered and none wears a label of `labels_before`. So no old label can come back in
-  the next sync. `labels_before` and `classified_at` stay. When a newer write came during the sends, `converge` runs once.
+- **Then the mark**, for the stamp of the claim only. It comes when
+  all of these are true. Each message answered, or it is deleted. No write was refused.
+  No label changed between the two reads of a message. No old label stays beside a
+  third one. A draft that the mail server does not know counts as deleted. So no old
+  label that the sweep saw can come back in the next sync.
+  `labels_before` and `classified_at` stay. When a newer write came during the sends, `converge` runs once.
 - **The end.** After a refusal it waits 1, 4, 12 and 24 hours. After 6 tries it stops.
   It logs `email.label_sweep_gave_up` after a fault of the mail server. It logs
   `email.label_sweep_ended` when the member or a moved mail is the reason. Migration 823 stores the count in `labels_tries`
@@ -885,16 +892,31 @@ With the flag off it opens no session.
 behind the member, so the labels at the mail server decide, message by message.
 
 - It takes off the labels of `labels_before` that a message wears, and no other one.
-- It adds the label of the act only where it takes an old STATUS label off. That is
-  the message on which the app shows the label. It adds no cleanup label, ever. A move
-  back that restored "Follow-up" has two labels, and both go.
+- It adds the label of the act only where it takes an old STATUS label off, on a
+  message that the act labelled (the table below). It adds no cleanup label, ever.
+- A move back can restore "Follow-up" too. It goes only to the message that shows it in
+  the app. An old status label must come off there.
+- A newer Sent copy often shows "Follow-up", and it wears no old label. Then
+  "Follow-up" does not arrive at the mail server.
 - A message with no label of `labels_before` stays as it is, at the mail server and in
   the app. The member may have taken the label off.
 - A status label that is not of the act, not in `labels_before` and not in the app is a
   choice of the member. The sweep sends nothing for the thread, and the next sync
   learns it. When the app shows it too, only that message stays as it is.
-- The app shows no label on a message, and the mail server shows the old one. A sync
-  read that message with no label, so the member put the old one on later. It stays.
+- An empty row in the app says nothing about the member, because the app writes empty
+  rows itself. `email_messages.labels` holds the last read of the mail server, but no
+  time. So nothing tells that a sync read ONE message after the act. An old label at
+  the mail server is always replaced, and the status of the act stands.
+
+Which message carries the label of the status:
+
+| Place | The message | What the sweep does |
+|---|---|---|
+| `_reconcile_thread_labels`, `EMAIL_MARK_DONE_ORGS` off | The newest one that is not sent. A draft counts. | It takes the draft and the newest received mail. Each gets the label only where it wears an old one. |
+| `_reconcile_thread_labels`, the flag on | The newest received mail, never a draft | The same mail. |
+| `settle_labels`, for "Follow-up" | The newest mail that is no draft, also a sent one | It takes the mail that shows "Follow-up", and this one when none does. |
+| The row that showed the label is gone | None | It takes the newest received mail that is not newer than the act. |
+| Only sent mail | The newest one | The same mail. |
 
 ⚠️ **This holds for a Fix, a tick and a dismiss.** With `EMAIL_MARK_DONE_ORGS` on, a
 Done by hand is HELD (task 3995). When the member sets or removes a status label in the
@@ -906,12 +928,13 @@ The cases that stay:
 - **The old label by hand, on an act that arrived with no mark.** The app shows the new
   label, and the mail server shows the same as after a refusal. The sweep takes the old
   label off once, and the next try of the member stays. "The old label" is each label
-  of `labels_before`. After two quick acts these are two status labels, and a
+  of `labels_before`. It is the same when a sync read the message with no label before
+  the member put the old one back. After two quick acts these are two status labels, and a
   Newsletter can be one too. The history of the provider cannot tell, because an older
   job of the app can set that label late.
 - **A thread that wore no status label before the act.** A refusal and a removal by the
   member look the same, so the sweep adds nothing. The same holds when the old label
-  was on an older mail only. The label then never arrives in the mail client. A
+  was on an older mail or on a draft only. The label then never arrives in the mail client. A
   later sync can take it off the app too, and the status stands. This needs a refused act on
   such a thread. Nobody has measured how often that is. The sweep closes the act, or it
   never takes it, so it logs no fault.
