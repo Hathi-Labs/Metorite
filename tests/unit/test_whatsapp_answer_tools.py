@@ -17,6 +17,8 @@ Mutation table (R7).
 | M5 | no second read | ``test_a_change_while_the_card_was_open_sends_nothing`` |
 | M6 | the tool sends after no approve | ``test_no_approve_sends_nothing`` |
 | M7 | an answer holds the whole phone number | ``test_no_answer_holds_a_whole_phone`` |
+| M9 | a 503 of the route says "nothing changed" | ``test_a_refused_write_says_so`` |
+| M10 | no check that a card names one project | ``test_a_card_never_shows_two_things_in_one_way`` |
 | M8 | ``say_who_is`` takes a name for the person | ``test_a_name_is_no_person`` |
 """
 
@@ -401,6 +403,8 @@ async def test_an_admin_says_who_a_person_is(
     ({"person_id": "p1", "who": "not known"}, "A member verified this phone"),
     ({"person_id": "p3", "who": "not known"}, "It is so already"),
     ({"person_id": "p3", "who": "boss"}, "who is member"),
+    ({"person_id": "p1", "who": "member", "member": "Arun Rao"}, "A member verified this phone"),
+    ({"person_id": "p2", "who": "guest"}, "is a member of the company, not a guest"),
 ])
 async def test_a_name_is_no_person(gw: Gateway, card: Any, args: Any, words: str) -> None:  # noqa: F811
     with _main_chat():
@@ -409,6 +413,51 @@ async def test_a_name_is_no_person(gw: Gateway, card: Any, args: Any, words: str
         out = await next(t for t in build.tools if t.__name__ == "say_who_is")(**args)
     _no(out, words)
     assert not card.cards and not gw.writes()
+
+
+@pytest.mark.parametrize("name", ["+91 98000 00003", "919800000003", "Ravi +91-98000.00003 ok"])
+async def test_a_name_that_is_a_phone_is_masked(gw: Gateway, card: Any, name: str) -> None:  # noqa: F811
+    gw.people[0]["people"][2]["name"] = name
+    out = [await _ask("whatsapp_people"), await _ask("say_who_is", **CALLS["say_who_is"])]
+    digits = re.sub(r"[^0-9]", "", json.dumps([out, card.cards]))
+    assert out[1]["ok"] is True and PHONE[2:] not in digits
+    assert "(a phone number)" in out[0]["groups"] and "(a phone number)" in card.cards[0]["context"]
+
+
+async def test_the_card_names_the_member_that_a_match_replaces(gw: Gateway, card: Any) -> None:  # noqa: F811
+    gw.people[0]["people"][1]["member_name"] = "Meena Rao"
+    assert (await _ask("say_who_is", person_id="p2", who="member", member="Arun Rao"))["ok"] is True
+    lines = _lines(card)
+    assert "Now: Meena Rao (meena@par11b.test), a member of the company, matched by an admin" in lines
+    assert any(line.startswith(f"Then: Arun Rao ({ARUN})") for line in lines)
+
+
+async def test_a_card_never_shows_two_things_in_one_way(gw: Gateway, card: Any) -> None:  # noqa: F811
+    start = CALLS["set_whatsapp_answers"]
+    real = gw.page
+
+    def page(gid: str, team: str | None) -> dict[str, Any]:
+        out = real(gid, team)
+        out["choices"]["projects"] += [
+            {"id": "same", "name": "Atlas", "parent": "Operations"},
+            {"id": "long", "name": "Q" * 201, "parent": None}]
+        return out
+
+    gw.page = page  # type: ignore[method-assign]
+    for asked, words in (("Atlas", "Send the id of one"), (ATLAS, "cannot show clearly"),
+                         ("long", "cannot show clearly")):
+        _no(await _ask("set_whatsapp_answers", **start, projects=[asked]), words)
+    gw.chats[1]["title"] = "Dispatch"
+    for name, args in (("set_whatsapp_answers", start),
+                       ("pause_whatsapp_answers", {"paused": True})):
+        _no(await _ask(name, **{**args, "group": DISPATCH}), "More than one linked group")
+    assert not card.cards and not gw.writes()
+
+
+async def test_the_words_of_a_read_work_in_a_write(gw: Gateway, card: Any) -> None:  # noqa: F811
+    out = await _ask("set_whatsapp_answers", **CALLS["set_whatsapp_answers"],
+                     records=["Deals: the name, amount"])
+    assert out["ok"] is True and gw.writes()[0][2]["share"]["records"] == {"deals": ["amount"]}
 
 
 # ── The card, the race and the hold ─────────────────────────────────────────
@@ -420,12 +469,13 @@ async def test_no_approve_sends_nothing(gw: Gateway, card: Any, name: str) -> No
     assert len(card.cards) == 1 and not gw.writes()
 
 
-@pytest.mark.parametrize("name", ["set_whatsapp_answers", "say_who_is"])
+@pytest.mark.parametrize("name", WRITES)
 async def test_a_change_while_the_card_was_open_sends_nothing(
     gw: Gateway, card: Any, name: str,  # noqa: F811
 ) -> None:
     def other() -> None:
         gw.saved[DISPATCH]["seen"] = "t9"
+        gw.saved[DISPATCH]["paused"]["group"] = True
         gw.people[0]["people"][2]["name"] = "Someone else"
 
     card.while_open = other
@@ -436,7 +486,8 @@ async def test_a_change_while_the_card_was_open_sends_nothing(
 @pytest.mark.parametrize("name", WRITES)
 @pytest.mark.parametrize(("status", "body", "words"), [
     (409, {"detail": {"code": "changed", "message": "x"}}, "Another admin changed"),
-    (500, None, "may have worked"), (422, {"detail": {"code": "odd"}}, "was refused"),
+    (500, None, "may have worked"), (0, None, "may have worked"),
+    (503, {"detail": {"code": "db_busy", "message": "x"}}, "may have worked"), (422, {"detail": {"code": "odd"}}, "was refused"),
 ])
 async def test_a_refused_write_says_so(
     gw: Gateway, card: Any, monkeypatch: pytest.MonkeyPatch, name: str, status: int,  # noqa: F811
@@ -464,7 +515,7 @@ async def test_a_chat_that_read_outside_text_changes_nothing(
         assert not (await ti._pack_tools(PACK, ctx)).held, "non-vacuity"
         assert await egress.mark_untrusted_answer(ctx, source=egress.MARK_SOURCE_TEAM_CHAT)
         for name in WRITES:
-            _no(await getattr(wa, name)(**CALLS[name]), "Nothing changed")
+            _no(await getattr(wa, name)(**CALLS[name]), "cannot change what Mira does")
         late = await ti._pack_tools(PACK, ctx)
         assert late.held and not {t.__name__ for t in late.tools} & set(WRITES)
     assert not card.cards and not gw.calls

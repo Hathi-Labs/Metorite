@@ -24,7 +24,10 @@ own chat only, a clear chat for a write, one untrusted block for the text of oth
 * **No match from a name.** A person writes any name in WhatsApp. So no answer suggests a
   member, and :func:`say_who_is` takes the id of the person and a member that the admin
   names. The card says that the name proves nothing.
-* **No whole phone number** goes to the model. It gets the last four digits.
+* **No whole phone number** goes to the model or on a card, also not as a name. They get
+  the last four digits.
+* **One thing, one line.** A card never shows two projects, two teams or two groups in the
+  same words, and it never cuts one. The tool then sends the admin to the page.
 * A log line holds a code and a status only.
 
 Fences: ``tests/unit/test_whatsapp_answer_tools.py`` and
@@ -33,6 +36,7 @@ Fences: ``tests/unit/test_whatsapp_answer_tools.py`` and
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -57,6 +61,11 @@ __all__ = [
 _log = get_logger("acb_skills.whatsapp_answer_tools")
 _Stop = _wg._Stop
 
+#: The characters of a title or a name on a card.
+SHOWN = 200
+#: A run of seven digits or more, with any sign between them: a phone number.
+_PHONE = re.compile(r"\+?\d(?:[\W_]*\d){6,}")
+
 PEOPLE_PATH = "/team-chats/people"
 REFRESH_PATH = "/team-chats/people/refresh"
 MATCH_PATH = "/team-chats/people/match"
@@ -77,23 +86,29 @@ STATES = {
 #: The kinds of record, with the words of the page (``KINDS`` of ``answers.ts``).
 KINDS = {"deals": "Deals", "leads": "Leads", "contacts": "Contacts",
          "organizations": "Companies"}
+_HELD = ("Nothing changed. This chat read text from outside, such as a message of a group or an "
+         "email, so it cannot change what Mira does in a group. Start a new chat and ask there, "
+         "or use the page Team chats.")
+_ON_THE_PAGE = f"Choose it on the page Team chats. {_NOTHING}"
 _NOTE = "The people of each group write its title and their own names. A name proves nothing."
 _NOT_ON = "Mira cannot answer in WhatsApp groups for this organization yet."
 _NO_GROUP = f"No linked group has that name. Read whatsapp_answers for the names. {_NOTHING}"
 _MANY = f"More than one linked group fits that name. Send the id of one. {_NOTHING}"
 _NO_TEAM = f"Say which team of the company the group belongs to. {_NOTHING}"
 _BAD_TEAM = f"The company has no team with that name. {_NOTHING}"
+_TWO_TEAMS = f"More than one team of the company has that name. {_ON_THE_PAGE}"
 _NO_TASKS = f"People cannot ask for a task in this organization yet. {_NOTHING}"
 _NO_PERSON = f"No linked group holds a person with that id. Read whatsapp_people again. {_NOTHING}"
 _NO_MEMBER = (f"Ask the admin which member of the company this is. Never take it from the name in "
               f"WhatsApp. {_NOTHING}")
 _SAME = "It is so already. Nothing changed."
 _CHANGED = "This changed while the card was open, so nothing was sent. Read it again, then ask again."
-_MAYBE = "There was no answer, so the change may have worked. Read it again before you try again."
+_MAYBE = "There was no clear answer, so the change may have worked. Read it again before you try again."
 _NO_ANSWER = "The team chats did not answer. Try again in a minute."
 #: The code of a route -> the sentence of the tool.
 _ROUTE_WORDS = {
     "not_found": _NOT_ON,
+    "no_chat": "This group is not linked to WhatsApp now.",
     "not_linked": "This group is not linked to WhatsApp now.",
     "changed": "Another admin changed this at the same time. Read it again.",
     "no_team": "The company has no such team.",
@@ -145,12 +160,26 @@ async def _post(act: str, path: str, member: str, body: dict[str, Any], *,
     """Send the ONE write, after Approve."""
     status, answer = await _pin._send("POST", path, member, body, timeout=timeout)
     _log.info("whatsapp_answer_tool.sent", act=act, status=status)
-    if status == 200 and isinstance(answer, dict):
-        return answer
-    said = _words(status, answer)
-    if not said and (status == 0 or status >= 500):
+    if status == 200:
+        return answer if isinstance(answer, dict) else {}
+    # A route can commit and then fail on the read of its answer, so a fault of the server
+    # is never "nothing changed", also when it has a code.
+    if status == 0 or status >= 500:
         raise _Stop(_MAYBE)
+    said = _words(status, answer)
     raise _Stop(f"{said or 'The change was refused.'} {_NOTHING}")
+
+
+async def _start() -> str:
+    """The member of a write. It refuses before any request."""
+    member = _wg._member()
+    await _still_clear()
+    return member
+
+
+async def _still_clear() -> None:
+    if await _cr._write_held():
+        raise _Stop(_HELD)
 
 
 async def _linked(member: str) -> list[dict[str, Any]]:
@@ -183,14 +212,24 @@ def _pick(groups: list[dict[str, Any]], asked: Any) -> dict[str, Any]:
     return found[0]
 
 
+def _one_title(groups: list[dict[str, Any]], title: Any) -> str:
+    """The title for a card. It refuses a title that does not name one group."""
+    shown = _shown(title)
+    if not str(title or "").strip():
+        raise _Stop(f"This group has no name to show on a card. {_ON_THE_PAGE}")
+    if [_shown(g.get("title")) for g in groups].count(shown) > 1:
+        raise _Stop(f"More than one linked group has the name «{shown}». {_ON_THE_PAGE}")
+    return shown
+
+
 async def _settings(member: str, gid: str, team: str = "") -> dict[str, Any]:
     more = f"?team={quote(team, safe='')}" if team else ""
     return await _get("settings", f"/team-chats/{gid}/answers{more}", member)
 
 
 def _shown(value: Any) -> str:
-    """The title of a group or the name of a project, whole, as one line of a card."""
-    return _ct._line(value or "", 200).replace("«", "").replace("»", "").strip() or "no name"
+    """The title of a group or the name of a project, as one line of a card."""
+    return _ct._line(value or "", SHOWN).replace("«", "").replace("»", "").strip() or "no name"
 
 
 # ── The settings in words ───────────────────────────────────────────────────
@@ -203,8 +242,11 @@ def _same(a: Any, b: Any) -> bool:
 def _team(page: dict[str, Any], asked: str) -> str:
     """The slug of the team that *asked* names."""
     fits = [t["slug"] for t in page["teams"] if asked == t["slug"] or _same(asked, t["name"])]
-    if len(fits) != 1:
+    if not fits:
         raise _Stop(_BAD_TEAM)
+    name = _team_name(page, fits[0])
+    if len(fits) > 1 or [_shown(t["name"]) for t in page["teams"]].count(name) > 1:
+        raise _Stop(_TWO_TEAMS)
     return fits[0]
 
 
@@ -215,9 +257,12 @@ def _projects(page: dict[str, Any], asked: list[str]) -> list[str]:
         fits = [p["id"] for p in page["choices"]["projects"]
                 if one == p["id"] or _same(one, p["name"])
                 or _same(one, f"{p.get('parent') or ''} {p['name']}")]
-        if len(fits) != 1:
-            raise _Stop(f"{'More than one project fits' if fits else 'This team can open no project with'}"
-                        f" the name {_cr._shown(one)}. {_NOTHING}")
+        if not fits:
+            raise _Stop(f"This team can open no project with the name {_cr._shown(one)}. Read "
+                        f"whatsapp_answers with that team for the names. {_NOTHING}")
+        if len(fits) > 1:
+            raise _Stop(f"More than one project has the name {_cr._shown(one)}. Send the id of "
+                        f"one, from whatsapp_answers. {_NOTHING}")
         out += [i for i in fits if i not in out]
     return out
 
@@ -236,6 +281,8 @@ def _records(page: dict[str, Any], asked: list[str]) -> dict[str, list[str]]:
         for name in filter(None, (n.strip() for n in tail.split(","))):
             key = next((d["key"] for d in page["details"][kind]
                         if name == d["key"] or _same(name, d["label"])), None)
+            if key is None and _same(name, "the name"):
+                continue  # The name of a record is always in, and the read says so.
             if key is None:
                 offered = ", ".join(d["label"] for d in page["details"][kind])
                 raise _Stop(f"The details of {KINDS[kind]} are {offered}. {_NOTHING}")
@@ -243,14 +290,27 @@ def _records(page: dict[str, Any], asked: list[str]) -> dict[str, list[str]]:
     return out
 
 
+def _project_words(project: dict[str, Any]) -> str:
+    parent = f" of «{_shown(project['parent'])}»" if project.get("parent") else ""
+    return f"The tasks of the project «{_shown(project['name'])}»{parent}"
+
+
+def _clear_share(page: dict[str, Any], share: dict[str, Any]) -> None:
+    """Refuse a share that a card cannot show as itself: a project whose words fit
+    another project too, or a name that the card would cut."""
+    lines = [_project_words(p) for p in page["choices"]["projects"]]
+    for p in page["choices"]["projects"]:
+        if p["id"] not in share["projects"]:
+            continue
+        if lines.count(_project_words(p)) > 1 or len(p["name"]) > SHOWN:
+            raise _Stop(f"A card cannot show clearly which project {_cr._shown(p['name'])} is. "
+                        f"{_ON_THE_PAGE}")
+
+
 def _share_words(page: dict[str, Any], share: dict[str, Any]) -> list[str]:
     """One line for each project and each kind that Mira may share."""
     names = {p["id"]: p for p in page["choices"]["projects"]}
-    out = []
-    for pid in share["projects"]:
-        p = names[pid]
-        parent = f" of «{_shown(p['parent'])}»" if p.get("parent") else ""
-        out.append(f"The tasks of the project «{_shown(p['name'])}»{parent}")
+    out = [_project_words(names[pid]) for pid in share["projects"]]
     for kind, keys in share["records"].items():
         labels = {d["key"]: d["label"] for d in page["details"][kind]}
         out.append(f"{KINDS[kind]}: " + ", ".join(["the name", *(labels[k].lower() for k in keys)]))
@@ -264,6 +324,12 @@ def _team_name(page: dict[str, Any], slug: str | None) -> str:
 # ── The people in words ─────────────────────────────────────────────────────
 
 
+def _name(person: dict[str, Any], width: int = 60) -> str:
+    """The name that the person wrote, with no whole phone number. A person with no name in
+    a file from WhatsApp has the number as the name."""
+    return _PHONE.sub("(a phone number)", _ct._line(person.get("name") or "", width))
+
+
 def _phone_end(person: dict[str, Any]) -> str:
     digits = "".join(c for c in str(person.get("phone") or "") if c.isdigit())
     return digits[-4:] if len(digits) > 4 else ""
@@ -272,7 +338,8 @@ def _phone_end(person: dict[str, Any]) -> str:
 def _status(person: dict[str, Any]) -> str:
     if person.get("member"):
         how = "verified by the member" if person.get("how") == "verified" else "matched by an admin"
-        return f"a member of the company, {how}"
+        who = _cr._name(person.get("member_name") or "")
+        return f"{who} ({person['member']}), a member of the company, {how}"
     return "a guest" if person.get("guest") else "not known"
 
 
@@ -351,9 +418,10 @@ async def set_whatsapp_answers(
         tasks: true when a person of the company may ask Mira in the group to make a task.
     """
     try:
-        member = await _wg._start()
-        picked = _pick(await _linked(member), group)
-        gid, title = picked["id"], _shown(picked["title"])
+        member = await _start()
+        groups = await _linked(member)
+        picked = _pick(groups, group)
+        gid, title = picked["id"], _one_title(groups, picked["title"])
         before = await _settings(member, gid)
         if not on:
             if not before["on"]:
@@ -385,6 +453,7 @@ async def set_whatsapp_answers(
             if not starts and (chosen, share, may_ask) == (
                     before["team"], kept, bool(before["tasks"])):
                 raise _Stop(_SAME)
+            _clear_share(before, share)
             lines = _share_words(before, share)
             rows = [("group", f"Group: «{title}»"),
                     ("team", f"The group belongs to the team «{_team_name(before, chosen)}»."),
@@ -409,12 +478,11 @@ async def set_whatsapp_answers(
         await _wg._approved(heading, title, text, rows)
         if await _settings(member, gid, chosen) != before:
             raise _Stop(_CHANGED)
-        if await _cr._write_held():
-            raise _Stop(_wg._HELD)
-        page = await _post("save", f"/team-chats/{gid}/answers", member, body)
+        await _still_clear()
+        await _post("save", f"/team-chats/{gid}/answers", member, body)
     except _Stop as exc:
         return _wg._refusal(str(exc))
-    return {"ok": True, "decision": "approved", "on": page.get("on") is True,
+    return {"ok": True, "decision": "approved", "on": on,
             "answer": "Saved. Read whatsapp_answers to see if Mira answers there now or why she "
                       "is silent." if on else "Saved. Mira does not answer in this group now.",
             "open": f"/team-chats/{gid}"}
@@ -429,16 +497,17 @@ async def pause_whatsapp_answers(paused: bool, group: str = "") -> dict[str, Any
         group: the name or the id of a linked group. Empty means every group of the company.
     """
     try:
-        member = await _wg._start()
+        member = await _start()
         groups = await _linked(member)
         one = bool(str(group or "").strip())
         picked = _pick(groups, group) if one else groups[0]
         where = "group" if one else "company"
         gid = picked["id"]
+        title = _one_title(groups, picked["title"]) if one else "Every group"
         now = (await _settings(member, gid))["paused"]
         if now[where] is paused:
             raise _Stop(_SAME)
-        rows = [("where", f"Group: «{_shown(picked['title'])}»" if one
+        rows = [("where", f"Group: «{title}»" if one
                  else f"Every linked group of the company: {len(groups)}")]
         if paused:
             rows.append(("stop", "Mira stops at once. The settings stay."))
@@ -448,10 +517,10 @@ async def pause_whatsapp_answers(paused: bool, group: str = "") -> dict[str, Any
                 rows.append(("still", "The pause of every group stays, so she is still silent."))
         await _wg._approved(
             "Pause Mira's answers?" if paused else "Let Mira answer again?",
-            _shown(picked["title"]) if one else "Every group",
-            "Approve to do this. Reject to leave it as now.", rows)
-        if await _cr._write_held():
-            raise _Stop(_wg._HELD)
+            title, "Approve to do this. Reject to leave it as now.", rows)
+        if (await _settings(member, gid))["paused"] != now:
+            raise _Stop(_CHANGED)
+        await _still_clear()
         await _post("pause", f"/team-chats/{gid}/answers/pause", member,
                     {"where": where, "paused": paused})
     except _Stop as exc:
@@ -470,7 +539,7 @@ async def whatsapp_people(
     Args:
         group: the name or the id of a linked group. Empty lists every group.
         only_unknown: true lists only the people who are not known.
-        ask_again: true asks WhatsApp who is in this one group now. It needs a group.
+        ask_again: true asks WhatsApp who is in this one group now. It needs a group. When WhatsApp does not answer, Mira is silent there until an ask works.
     """
     try:
         member = _wg._member()
@@ -491,7 +560,7 @@ async def whatsapp_people(
     rows = [{
         "group": _shown(g.get("title")), "list_is_whole": g.get("known") is True,
         "not_known": g.get("unmatched"),
-        "people": [{"id": p.get("id"), "name_in_whatsapp": _ct._line(p.get("name") or "", 60) or None,
+        "people": [{"id": p.get("id"), "name_in_whatsapp": _name(p) or None,
                     "phone_ends_in": _phone_end(p) or None, "is": _status(p),
                     "member": p.get("member")}
                    for p in g.get("people") or ()
@@ -516,13 +585,15 @@ async def say_who_is(
         member: the name or the address of the member, as the admin said it. Only for who = member.
     """
     try:
-        me = await _wg._start()
+        me = await _start()
         pid = str(person_id or "").strip()
-        group, person = _find(await _people(me), pid)
+        everyone = await _people(me)
+        group, person = _find(everyone, pid)
+        title = _one_title(everyone, group.get("title"))
         ends = _phone_end(person)
         rows = [
-            ("group", f"Group: «{_shown(group.get('title'))}»"),
-            ("person", f"Name in WhatsApp: «{_shown(person.get('name'))}»"
+            ("group", f"Group: «{title}»"),
+            ("person", f"Name in WhatsApp: «{_shown(_name(person))}»"
                        + (f", phone ends in {ends}" if ends else ", with no phone number")),
             ("proof", "The person wrote that name, so it proves nothing. Approve only if you know "
                       "this person."),
@@ -530,6 +601,8 @@ async def say_who_is(
         if who == "member":
             if not str(member or "").strip():
                 raise _Stop(_NO_MEMBER)
+            if person.get("how") == "verified":
+                raise _Stop(f"{_ROUTE_WORDS['verified']} {_NOTHING}")
             address, name = await _wg._person(me, str(member).strip())
             if str(person.get("member") or "").lower() == address:
                 raise _Stop(_SAME)
@@ -539,11 +612,13 @@ async def say_who_is(
         elif who == "guest":
             if person.get("guest"):
                 raise _Stop(_SAME)
+            if person.get("member"):
+                raise _Stop(f"{_ROUTE_WORDS['is_member']} {_NOTHING}")
             path, body = GUEST_PATH, {"person_id": pid, "guest": True}
-            rows.append(("then", "Then: a guest of this one group. Mira answers the members again. "
-                                 "While a guest is there, she shares only what people said in the "
-                                 "group."))
+            rows.append(("then", "Then: a guest of this one group. The guest gets no answer. While a "
+                                 "guest is there, Mira shares only what people said in the group."))
         elif who == "not known":
+            where = "this group" if person.get("guest") else "each group of this person"
             if person.get("member"):
                 if person.get("how") == "verified":
                     raise _Stop(f"{_ROUTE_WORDS['verified']} {_NOTHING}")
@@ -552,15 +627,14 @@ async def say_who_is(
                 path, body = GUEST_PATH, {"person_id": pid, "guest": False}
             else:
                 raise _Stop(_SAME)
-            rows.append(("then", "Then: not known. Mira is silent in each group of this person."))
+            rows.append(("then", f"Then: not known. Mira is silent in {where}."))
         else:
             raise _Stop(f"who is member, guest or not known. {_NOTHING}")
-        await _wg._approved("Is this right?", _shown(group.get("title")),
+        await _wg._approved("Is this right?", title,
                             "Approve to save who this person is. Reject to leave it as now.", rows)
         if _find(await _people(me), pid)[1] != person:
             raise _Stop(_CHANGED)
-        if await _cr._write_held():
-            raise _Stop(_wg._HELD)
+        await _still_clear()
         await _post("who", path, me, body)
     except _Stop as exc:
         return _wg._refusal(str(exc))
