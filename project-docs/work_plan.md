@@ -240,7 +240,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 | WS | Workstream | State | Owning spec | Gates · next |
 |---|---|---|---|---|
 | WS-0 | Documentation remediation (the old §5) | ✅ done | none | now in WS-DOC |
-| WS-1 | Action Broker truth and completion (BO-1) | 🟢 open | `specs/waiting_on_me.md` §8 AP-BUG-4 (the failed approve) | now in WS-TO (WS-1e) |
+| WS-1 | Action Broker truth and completion (BO-1) | 🟢 open | `specs/waiting_on_me.md` §8 | now in WS-TO (WS-1e) |
 | WS-2 | Secrets (BO-8): rotate, purge, fail closed | 🟢 open | `docs/secrets_drop.md` §6 (the startup check) | now in WS-TS (WS-2d) · 574: shadow |
 | WS-3 | Isolation ladder (BO-7, HH-6, T0 to T2) | 🟢 open | `specs/permissions_sandbox_b6.md` §P5 | now in WS-TO (WS-3a, WS-3b) |
 | WS-4 | Event-bus consumer and durable queue (BO-20) | 🟢 open | none, the BO checklist is in git | now in WS-BRIEF (BR-1a) |

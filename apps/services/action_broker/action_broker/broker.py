@@ -60,7 +60,7 @@ from uuid import UUID, uuid4
 from acb_audit import AuditEvent, record, refuse_tenantless
 from acb_common import db_busy, get_logger
 from acb_common.failure_fingerprint import code_site_of
-from acb_common.failure_log import record_tool_failure
+from acb_common.failure_log import door_surface, record_tool_failure
 from acb_common.no_person import NO_PERSON_PRESENT, no_person_present, no_person_refusal
 
 _log = get_logger("action_broker")
@@ -613,7 +613,8 @@ def _settle(action_id: str, action: str, status: str, result: dict[str, Any]) ->
     true all the same, so a last write keeps it and drops both. Before that, the
     full result gets a second try, because a fault can be short. The guard on
     ``approved`` makes each write happen once at most. When no write changes
-    the row, one log line names the action, and the row stays ``approved``.
+    the row, one log line names the action. The row is then still ``approved``, or
+    an earlier write landed and its answer was lost.
     """
     for _ in range(2):
         if _mark(action_id, status, result=result, only_from="approved"):
@@ -640,14 +641,16 @@ def _settle_stopped(
     route answers 200, so the gateway door (D1) sees no error. Site D3 writes
     that failure here (``tool_failure_log.md`` §4.2).
     """
-    _log.error("action_broker.handler_failed", action=action, action_id=action_id,
-               error_type=type(exc).__name__, code_site=code_site_of(exc))
-    if cause == "error" and not db_busy.is_db_unavailable(exc):
-        record_tool_failure(exc, source="door_5xx", error_code="unhandled_500",
-                            tool=action, surface="app")
+    # The row comes first, so no fault of the trace can leave it ``approved``.
     _settle(action_id, action, "failed", {
         "ok": False, "error": STOPPED_WITH_ERROR, "outcome": "unknown", "cause": cause,
     })
+    _log.error("action_broker.handler_failed", action=action, action_id=action_id,
+               error_type=type(exc).__name__, code_site=code_site_of(exc))
+    if cause == "error" and not db_busy.is_db_unavailable(exc):
+        # The surface comes from the rule of the door. The approvals page sends no actor.
+        record_tool_failure(exc, source="door_5xx", error_code="unhandled_500",
+                            tool=action, surface=door_surface(""))
     return {"ok": False, "status": "failed", "action_id": action_id,
             "error": STOPPED_WITH_ERROR}
 
