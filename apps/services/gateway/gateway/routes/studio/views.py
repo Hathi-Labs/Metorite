@@ -53,8 +53,12 @@ neither gets 404.
    answer drops each condition on a field that is not ``normal``, for the owner
    too (:func:`_shown`). A condition on a key that is no field of the object now
    goes too, because no level tells if its value is sensitive. A save refuses a
-   condition on a ``restricted`` field, and one on a sensitive field that the
-   member has no right to (:func:`_check_conditions`).
+   condition on ANY sensitive field, and a sort on a ``restricted`` one
+   (:func:`_check_levels`). A stored view gets such a condition when a later
+   publish raises the level.
+7. SHARE-2c-2: a new spec that would drop a condition that this member cannot see
+   is refused (409 ``view_hides_filter``) without ``drop_hidden: true``. The
+   answer names the field and never the value (:func:`_keep_hidden`).
 
 The write right of the app is the package owner now. After C8b, a member
 whose role grants ``write: all`` on the object gets it too. That is not
@@ -102,12 +106,15 @@ LAYOUTS = ("table", "board")
 PROJECTED_KEYS = frozenset({"filter", "sort", "layout", "columns"})
 _CREATE_KEYS = frozenset({"object", "name", "shared", "spec", "position"})
 _PATCH_KEYS = frozenset({"name", "shared", "spec", "position"})
+#: Rule 7. The key of a change that says: drop the conditions that I cannot see.
+DROP_HIDDEN = "drop_hidden"
 _NAME = re.compile(NAME_PATTERN, re.ASCII)
 
 READ_ONLY = "read_only"
 VIEW_CAP = "view_cap"
 VIEW_NAME_TAKEN = "view_name_taken"
 VIEW_INVALID = "view_invalid"
+VIEW_HIDES_FILTER = "view_hides_filter"
 BODY_TOO_LARGE = "body_too_large"
 
 NO_SHARE = ("This app is shared with you to read, so only its owner shares a view or changes "
@@ -116,7 +123,8 @@ BODY_OVER_CAP = "This body is too large, so send a smaller view."
 NOT_JSON = "The body must be a JSON object."
 TOO_DEEP = "The body nests too deep to read. Flatten it."
 BAD_KEYS = "A view takes object, name, shared, spec and position, and no other key."
-BAD_PATCH = "A change takes name, shared, spec or position, and no other key."
+BAD_PATCH = "A change takes name, shared, spec, position or drop_hidden, and no other key."
+BAD_DROP = "drop_hidden is true or false."
 EMPTY_PATCH = "Send at least one of name, shared, spec and position."
 BAD_OBJECT = "object is the name of an object of the app: lower-case letters, digits and _."
 BAD_NAME = "name is text of 1 to 120 characters."
@@ -126,9 +134,12 @@ BAD_SPEC = "spec is an object."
 BAD_SPEC_KEYS = "spec takes filter, sort, layout and columns, and no other key."
 BAD_LAYOUT = "layout is table or board."
 NO_OBJECT = "The app holds no object of this name. Send the name of an object of the app."
-#: SHARE-2c. The two refusals of a condition on a sensitive field. No text holds the value.
-RESTRICTED_CONDITION = "Field `{key}` is restricted, so no view can filter on it."
+#: SHARE-2c. The refusals of a sensitive field in a spec. No text holds the value.
+LEVEL_CONDITION = "Field `{key}` is {level}, so no view can filter on it."
+RESTRICTED_SORT = "Field `{key}` is restricted, so no view can sort on it."
 HIDDEN_CONDITION = "Field `{key}` is hidden from you, so a view of yours cannot filter on it."
+HIDES_FILTER = ("This view has a filter on {keys} that you cannot see, and this change could remove it. "
+                "Nothing changed. Save a new view instead.")
 BAD_COLUMNS = (f"columns is a list of at most {MAX_COLUMNS} field keys, each once: "
                "lower-case letters, digits and _.")
 
@@ -280,6 +291,11 @@ def _shown(view: store.SavedView, spec: Mapping[str, Any] | None = None,
     return out, dropped
 
 
+def _filters(spec: Mapping[str, Any]) -> int:
+    """How many conditions the filter of *spec* holds."""
+    return len(spec["filter"]) if isinstance(spec.get("filter"), list) else 0
+
+
 def _iso(at: datetime | None) -> str | None:
     return None if at is None else at.isoformat()
 
@@ -294,7 +310,10 @@ def _out(view: store.SavedView, member: str, readable: frozenset[str] | None = N
     return {"id": view.id, "object": view.object_name, "name": view.name,
             "shared": view.shared, "mine": view.owner_email == member.strip().lower(),
             "spec": spec, "position": view.position,
-            "dropped": dropped, "created_at": _iso(view.created_at),
+            "dropped": dropped,
+            # SHARE-2c-2. How many of them are filters: a new spec that loses one is refused (rule 7).
+            **({"dropped_filters": lost} if (lost := _filters(view.spec) - _filters(spec)) else {}),
+            "created_at": _iso(view.created_at),
             "updated_at": _iso(view.updated_at)}
 
 
@@ -330,22 +349,45 @@ async def _readable(db: Any, app: _viewer.InstalledApp, user: UserContext, pid: 
     return (app.field_keys(object_name) & {f.key for f in obj.fields}) - hidden
 
 
-async def _check_conditions(db: Any, app: _viewer.InstalledApp | None, user: UserContext,
-                            pid: str, view: store.SavedView) -> None:
-    """SHARE-2c. Refuse the saved *view* (422) when it filters on a ``restricted``
-    field, or on a sensitive field that the member has no right to. It runs after
-    the write, in its session, so a refusal rolls the write back. The levels came
-    with the row, so a view with no such condition costs no statement."""
+async def _check_levels(db: Any, app: _viewer.InstalledApp | None, user: UserContext,
+                        pid: str, view: store.SavedView) -> None:
+    """SHARE-2c. Refuse the saved *view* (422) when it filters on a sensitive field,
+    because every reader of the view would get the value, or sorts on a
+    ``restricted`` one. It runs after the write, in its session, so a refusal
+    rolls the write back. The levels came with the row, so a view with no such
+    field costs no statement."""
     asked = sorted({str(c.get("field")) for c in view.spec.get("filter") or ()
                     if view.levels.get(str(c.get("field")), NORMAL) != NORMAL})
-    if not asked:
+    sort = view.spec.get("sort")
+    by = str(sort.get("field")) if isinstance(sort, Mapping) else ""
+    if not asked and view.levels.get(by) != RESTRICTED:
         return
-    readable = None if app is None else await _readable(db, app, user, pid, view.object_name)
-    for key in asked:
-        if readable is not None and key not in readable:
+    key = asked[0] if asked else by
+    # A member who cannot read the field does not learn its level. A sort holds no value, so a sort on
+    # ANY key that the member cannot read saves, and each answer drops it (rule 5).
+    if app is not None and key not in await _readable(db, app, user, pid, view.object_name):
+        if asked:
             raise _invalid(HIDDEN_CONDITION.format(key=key))
-        if view.levels[key] == RESTRICTED:
-            raise _invalid(RESTRICTED_CONDITION.format(key=key))
+        return
+    raise _invalid((LEVEL_CONDITION if asked else RESTRICTED_SORT).format(key=key, level=view.levels[key]))
+
+
+async def _keep_hidden(db: Any, app: _viewer.InstalledApp | None, user: UserContext, pid: str,
+                       current: store.SavedView) -> None:
+    """Rule 7. Refuse (409) a new spec of a view that holds a condition which no answer
+    showed to this member. ⚠️ It never looks at the new spec: a condition that the new spec
+    also holds would pass, and that answer would tell the member which guess is the stored value."""
+    items = [c for c in current.spec.get("filter") or () if isinstance(c, Mapping)]
+    if not items:
+        return
+    readable = None if app is None else await _readable(db, app, user, pid, current.object_name)
+    seen = _out(current, user.email, readable)["spec"].get("filter") or []
+    lost = sorted({str(c.get("field")) for c in items
+                   if c not in seen})
+    if lost:
+        raise HTTPException(status_code=409, detail={
+            "code": VIEW_HIDES_FILTER,
+            "message": HIDES_FILTER.format(keys=", ".join(f"`{k}`" for k in lost))})
 
 
 def _read_only() -> HTTPException:
@@ -432,7 +474,7 @@ async def create_view(
                                            position=position)
         except store.ViewStoreError as exc:
             raise _store_refusal(exc) from None
-        await _check_conditions(db, app, user, pid, view)
+        await _check_levels(db, app, user, pid, view)
         await _audit(db, user, pid, "view_create", view.shared)
     return {"view": _out(view, user.email)}
 
@@ -457,6 +499,9 @@ async def update_view(
         raise _not_found()
     pid, vid = _uuid(package_id), _uuid(view_id)
     body = _parse(await _raw_body(request))
+    drop_hidden = body.pop(DROP_HIDDEN, False)
+    if not isinstance(drop_hidden, bool):
+        raise _invalid(BAD_DROP)
     if not _PATCH_KEYS.issuperset(body):
         raise _invalid(BAD_PATCH)
     if not body:
@@ -474,6 +519,8 @@ async def update_view(
         after = current.shared if shared is None else shared
         if app is not None and (current.shared or after):
             raise _read_only()
+        if spec is not None and not drop_hidden:
+            await _keep_hidden(db, app, user, pid, current)
         # An unshare makes the view a private view of the package owner.
         owner = user.email if (current.shared and not after) else current.owner_email
         try:
@@ -488,7 +535,7 @@ async def update_view(
         if view is None:
             raise _not_found()
         if spec is not None:
-            await _check_conditions(db, app, user, pid, view)
+            await _check_levels(db, app, user, pid, view)
         await _audit(db, user, pid, _op(current.shared, view.shared), view.shared)
     return {"view": _out(view, user.email)}
 

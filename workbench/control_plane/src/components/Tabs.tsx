@@ -202,6 +202,7 @@ export default function Tabs({
             </Link>
           ) : t.guideAnchor ? (
             <button
+              type="button"
               key={t.id}
               data-guide="crm.timeline-tab"
               role="tab"
@@ -214,6 +215,7 @@ export default function Tabs({
             </button>
           ) : (
             <button
+              type="button"
               key={t.id}
               role="tab"
               id={panelId ? `${panelId}-tab-${t.id}` : undefined}
@@ -250,6 +252,7 @@ export default function Tabs({
           const active = activeTab === t.id;
           return (
             <button
+              type="button"
               key={t.id}
               role="tab"
               aria-selected={active}
