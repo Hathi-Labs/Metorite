@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 219
+-- Tables in this phase: 220
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -2189,6 +2189,13 @@ ALTER TABLE studio_code_favourites ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_code_favourites FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_code_favourites_tenant_isolation ON studio_code_favourites;
 CREATE POLICY studio_code_favourites_tenant_isolation ON studio_code_favourites
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_tags ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_tags FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_tags_tenant_isolation ON team_channel_tags;
+CREATE POLICY team_channel_tags_tenant_isolation ON team_channel_tags
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
