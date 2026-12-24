@@ -364,8 +364,11 @@ _NO_LOOK = re.compile(
 
 def test_the_reference_apps_are_the_folders_and_come_first() -> None:
     folders = {p.name.replace("_", "-") for p in DIR.iterdir()
-               if p.is_dir() and p.name not in ("store", "__pycache__")}
+               if p.is_dir() and p.name not in ("store", "_checks", "__pycache__")}
     assert folders == reg.CODE_TEMPLATE_IDS
+    # `_checks/<id>/` holds the tests that would take the room of an app. No install takes them.
+    checks = {p.name.replace("_", "-") for p in (DIR / "_checks").iterdir() if p.is_dir()}
+    assert checks and checks <= reg.CODE_TEMPLATE_IDS
     assert set(IDS) >= reg.CODE_TEMPLATE_IDS
     # The gallery shows the reference apps before the block templates.
     assert set(IDS[:len(CODE_IDS)]) == reg.CODE_TEMPLATE_IDS
