@@ -1,5 +1,5 @@
 -- ============================================================================
--- 820_agent_box_health_cli_order.sql: "Update now" for a coding CLI, the slot
+-- 822_agent_box_health_cli_order.sql: "Update now" for a coding CLI, the slot
 -- of the order on the machine record
 -- (CLI-3b, Metorite task 6654, epic 5929, metorite_forge.md §20.6).
 --
