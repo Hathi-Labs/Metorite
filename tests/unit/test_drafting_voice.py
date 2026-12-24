@@ -130,7 +130,6 @@ MACHINE_SITES: dict[str, str] = {
     # since task 3542.
     "packages/acb_llm/acb_llm/context.py::_routed_text": "transport to the Router",
     # Embeddings.
-    "apps/services/whatsapp_ingestion/whatsapp_ingestion/wa_embeddings.py::_embed_batch": "embedding",
     GW + "tasks/capability.py::_embed": "embedding",
     # Classifiers, routers and extraction: JSON that code reads.
     GW + "email/automation/drafting.py::_llm_extract_reply_memories": "JSON memories for the drafter",
