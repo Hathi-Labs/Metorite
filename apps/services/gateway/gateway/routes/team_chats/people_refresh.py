@@ -27,8 +27,7 @@ async def refresh(channel_id: Any) -> bool | None:
     bound. True when they are known now. None when the flag leaves the org out,
     or when the channel has no open link.
 
-    A caller that posts goes on for True ONLY. After a fault of the store the
-    old list stays, and the audience still reads it as known."""
+    A caller that posts goes on for True ONLY."""
     async with tenant_session() as db:
         asked = await people.ask(db, channel_id)
     if asked is None:
