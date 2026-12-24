@@ -510,7 +510,7 @@ describe("/studio/build: the one IDE and its leaves (STU-CF-R2)", () => {
     expect(page).toContain("setRestores((n) => n + 1);");
     expect(page).toContain("restores={restores}");
     expect(read("components/OneShell.tsx")).toContain(
-      "versionKey(draft.manifestHash, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores)",
+      'versionKey(`${draft.manifestHash ?? ""}|${picturesOf(draft.manifest) ?? ""}`, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores)',
     );
   });
 });
