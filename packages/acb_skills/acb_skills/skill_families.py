@@ -1442,6 +1442,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         ),
         "tools": (
             "studio_image",
+            "studio_image_delete",
         ),
         "owner": "studio-builder",
         "core": False,

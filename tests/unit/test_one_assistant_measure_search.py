@@ -333,7 +333,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_workflow_post_level" in names
     # BRAIN-4a (task 6662): the saved versions in studio-history (55 to 56).
     assert "studio_revisions" in names
-    assert len(names) == 56
+    # STU-ART (task 6705): the delete of a graphic in studio-art (56 to 57).
+    assert "studio_image_delete" in names
+    assert len(names) == 57
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA

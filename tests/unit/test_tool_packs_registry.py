@@ -823,7 +823,7 @@ CODE_TOOLS = ("studio_files", "studio_file_save", "studio_check_screen")
 LOOK_TOOLS = ("studio_check_look",)
 #: The one tool of the pack of the app logo (WS-STU STU-LOGO, task 5588).
 LOGO_TOOLS = ("studio_logo",)
-ART_TOOLS = ("studio_image",)
+ART_TOOLS = ("studio_image", "studio_image_delete")
 #: The one tool of the pack of the saved versions (WS-STU BRAIN-4a, task 6662).
 HISTORY_TOOLS = ("studio_revisions",)
 #: Each pack of the Studio owner, in the order of ``PACKS``.
