@@ -457,6 +457,12 @@ async def test_the_list_says_when_mira_waits(ans) -> None:
     bina = next(p for p in (await _seen(ans, cid))["people"] if p["phone"] == BINA)
     await _post(ans, "guest", person_id=bina["id"], guest=True)
     assert await _state(ans, cid) == "on"
+    # The guest links the number after the mark and leaves: the mark is old.
+    _admin(ans.p, ans.a, "INSERT INTO whatsapp_member_links (organization_id, member_email, "
+                         "wa_id, status, linked_at) VALUES (CAST(:o AS uuid), :m, :w, "
+                         "'revoked', now() + interval '1 second') RETURNING id",
+           m=_email("ben"), w=BINA)
+    assert await _state(ans, cid) == "waiting"
     _in_group(ans, {"phone": ASHA}, whole=False)
     await _post(ans, "refresh", chat_id=cid)
     assert await _state(ans, cid) == "waiting"

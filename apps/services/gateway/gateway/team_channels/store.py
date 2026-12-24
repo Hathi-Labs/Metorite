@@ -410,7 +410,7 @@ UPDATE team_channel_participants
  WHERE id = CAST(:pid AS uuid)
    AND organization_id = {_BOUND_ORG}
    AND left_at IS NULL
-   AND (guest_at IS NOT NULL) <> :guest
+   AND ((guest_at IS NOT NULL) <> :guest OR :again)
 RETURNING id
 """
 _CLEAR_GUEST_SQL = f"""
@@ -536,35 +536,41 @@ async def set_people(db: Any, channel_id: Any,
 
 async def end_guest(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> None:
     """Take the guest mark off the person in each group. A match does it, so an
-    old mark never comes back when the match goes or the member leaves."""
+    old mark never comes back when the match goes. ``audience.GUEST_SQL`` does
+    the same for a verified link."""
     await db.execute(text(_CLEAR_GUEST_SQL), {"phones": list(phones), "lids": list(lids)})
 
 
 async def set_guest(db: Any, channel_id: Any, participant_id: str, *, guest: bool,
-                    by: str | None) -> bool | None:
+                    by: str | None, again: bool = False) -> bool | None:
     """Mark the live participant as a guest of this ONE channel, or take the
-    mark away. *by* is the id of the admin. False for a repeat, and None when
+    mark away. *by* is the id of the admin. *again* writes a new mark over an
+    old one that says nothing now (``audience.GUEST_SQL``). False for a repeat, and None when
     the channel does not resolve."""
     cid = _channel_uuid(channel_id)
     channel = await _lock_channel(db, cid) if cid else None
     if channel is None:
         return None
     done = (await db.execute(text(_SET_GUEST_SQL), {
-        "pid": participant_id, "guest": guest, "by": by})).first()
+        "pid": participant_id, "guest": guest, "by": by, "again": again})).first()
     if done is None:
         return False
     await _bump(db, channel.id)
     return True
 
 
-async def bump_channels_of(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> int:
-    """Raise ``participants_version`` of each live channel that holds one of the
-    addresses. A match changes who a person is in each of those channels."""
+async def lock_channels_of(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> list[str]:
+    """Take the lock of each live channel that holds one of the addresses, and
+    give their ids. A match changes who a person is in each of them."""
     rows = (await db.execute(text(_CHANNELS_OF_SQL), {
         "phones": list(phones), "lids": list(lids)})).all()
-    for row in rows:
-        await _bump(db, row._mapping["id"])
-    return len(rows)
+    return [row._mapping["id"] for row in rows]
+
+
+async def bump_channels(db: Any, channel_ids: Iterable[str]) -> None:
+    """Raise ``participants_version`` of each channel, which the caller locked."""
+    for cid in channel_ids:
+        await _bump(db, cid)
 
 
 # ── The record of a team chat (TC-2a, task 6036) ─────────────────────────────
