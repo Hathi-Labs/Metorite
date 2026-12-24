@@ -124,7 +124,10 @@ export function rowActionsFor(
     const text = questionText(def.confirm_text);
     if (!declared || !label || !args || !fixed || subject === null || text === null) continue;
     if (!mayRun(ctx, declared, [...Object.keys(args), ...Object.keys(fixed)])) continue;
-    const sensitive = Object.values(args).filter((k) => isSensitive(specs?.find((f) => f.key === k)));
+    const sensitive = Object.values(args).filter((k) => {
+      const s = specs?.find((f) => f.key === k);
+      return isSensitive(s) || s?.reads === false;
+    });
     out.push({
       action: declared.id, label, args, fixed, confirm: def.confirm === true || rowActionWrites(declared.uses),
       ...(subject ? { subject } : {}), ...(text ? { confirmText: text } : {}),
@@ -179,7 +182,7 @@ export function rowArgs(spec: RowAction, row: Row): Record<string, unknown> {
  */
 export function rowActionSubject(spec: RowAction, row: Row, names?: RelationNames): string | null {
   // SHARE-2c-2: a sensitive subject names no row, as a sensitive title does not.
-  if (!spec.subject || isSensitive(spec.subject)) return null;
+  if (!spec.subject || isSensitive(spec.subject) || isWithheld(spec.subject, row[spec.subject.key])) return null;
   const text = displayValue(spec.subject, row[spec.subject.key], names).trim();
   return text || null;
 }

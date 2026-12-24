@@ -6,7 +6,7 @@
  * no view to a node and reads no page of the manifest (PKG-8 owns that).
  */
 import type { FieldSpec } from "./fieldCheck";
-import { cardSlots, idName, isSensitive, readsFor, titleFieldOf, titleSlot, withReads } from "./fieldLevel";
+import { cardSlots, idName, isSensitive, isWithheld, readsFor, titleFieldOf, titleSlot, withReads } from "./fieldLevel";
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
@@ -41,6 +41,12 @@ export function previewControls(
 /** The empty state of a viewer when the installed version has no object. */
 export const VIEWER_NO_OBJECT = "This app has no object to show yet. Its owner adds one in Studio.";
 
+/** SHARE-1f-2. The `reads` mark of `withReads`. A hidden field also names its object, for `idName`. */
+const marksOf = (f: object, record: string | undefined): { reads?: boolean; record?: string } => {
+  const { reads } = f as { reads?: unknown };
+  return typeof reads !== "boolean" ? {} : reads ? { reads } : { reads, ...(record ? { record } : {}) };
+};
+
 /** The fields of an object row of the gateway, as the blocks read them. */
 export function fieldSpecs(object: Pick<ObjectRow, "fields"> & Partial<Pick<ObjectRow, "name" | "label">>): FieldSpec[] {
   const out: FieldSpec[] = [];
@@ -57,7 +63,7 @@ export function fieldSpecs(object: Pick<ObjectRow, "fields"> & Partial<Pick<Obje
       ...extrasOf(f as unknown as Record<string, unknown>),
       ...(typeof f.lines === "string" ? { lines: f.lines } : {}),
       ...(typeof f.sensitivity === "string" ? { sensitivity: f.sensitivity, record: object.label || object.name } : {}),
-      ...((f as { reads?: unknown }).reads === true ? { reads: true } : {}),
+      ...marksOf(f, object.label || object.name),
       ...(f.closed === true ? { closed: true } : {}),
     });
   }
@@ -179,7 +185,7 @@ export function recordName(
   fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
 ): string {
   const field = titleFieldOf(fields);
-  return isSensitive(field) ? idName(field, row.id) : recordTitle(fields, row, names);
+  return isSensitive(field) || (field && isWithheld(field, row[field.key])) ? idName(field, row.id) : recordTitle(fields, row, names);
 }
 
 /**

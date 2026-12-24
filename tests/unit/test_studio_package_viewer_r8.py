@@ -1479,6 +1479,157 @@ def test_r8_a_lines_key_is_closed_when_the_member_writes_no_line(rworld) -> None
     assert _run(w, go) == [(200, []), (422, ["tasks"]), (403, [])]
 
 
+def _lines_manifest(mid: str) -> dict[str, Any]:
+    """`part` and `kid` declare a list only, so no role has a write verb of them. The
+    clerk writes both through `job`. `code` is required and hidden from the clerk, so
+    no new `part` of the clerk saves. The mate hides the lines key `parts` and `memo`."""
+    def link(more: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{"key": "job", "type": "relation", "to": "job", "hot": True},
+                {"key": "text", "type": "text"}, *more]
+
+    return {
+        "studio": 1, "id": mid, "name": "Job parts", "purpose": "Track the parts of a job.",
+        "roles": ["clerk", "chief", "mate", "eye"],
+        "objects": [
+            {"name": "job", "fields": [
+                {"key": "title", "type": "text"}, {"key": "memo", "type": "text"},
+                {"key": "parts", "type": "relation", "to": "part", "lines": "job"},
+                {"key": "kids", "type": "relation", "to": "kid", "lines": "job"}],
+             "access": [_all("clerk"), _all("chief"), {**_all("mate"), "hide": ["memo", "parts"]},
+                        {"role": "eye", "read": "all"}]},
+            {"name": "part", "fields": link([
+                {"key": "code", "type": "text", "required": True}, {"key": "price", "type": "number"}]),
+             "access": [{**_all("clerk"), "hide": ["code", "price"]}, _all("chief"), _all("mate")]},
+            {"name": "kid", "fields": link([]), "access": [_all("clerk"), _all("chief"), _all("mate")]}],
+        "actions": [*({"id": f"job_{v}", "uses": f"object:job.{v}"} for v in _VERBS),
+                    {"id": "part_list", "uses": "object:part.list"},
+                    {"id": "kid_list", "uses": "object:kid.list"}]}
+
+
+@pytest.fixture
+def lworld(world, monkeypatch):
+    """Owen installs the app of :func:`_lines_manifest` for ``ops``, with one job, one
+    part and one kid."""
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    monkeypatch.setattr(get_settings(), "studio_direct_key", DIRECT_KEY)
+    invoke._IN_FLIGHT.clear()
+
+    async def _event(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(invoke, "emit_record_event", _event)
+
+    async def setup() -> None:
+        status, got = await _call("create_package", world.a, OWEN, payload=_lines_manifest(_mid()))
+        assert status == 200, got
+        world.app = str(got["package"]["id"])
+        assert (await _call("publish", world.a, OWEN, world.app, payload={}))[0] == 200
+        status, got = await _call("install_package", world.a, OWEN, world.app,
+                                  payload={"scope": OPS}, grants=PUBLISHER)
+        assert status == 201, got
+        world.job = await _own(world, world.app, "job", {"title": "Roof", "memo": "m"})
+        link = {"job": {"id": world.job}, "text": "a"}
+        world.part = await _own(world, world.app, "part", {**link, "code": "c1", "price": 5})
+        world.kid = await _own(world, world.app, "kid", link)
+
+    _run(world, setup)
+    yield world
+    invoke._IN_FLIGHT.clear()
+
+
+#: A value for each key of a line.
+_LINE = {"text": "x", "code": "c2", "price": 9}
+
+
+def test_r8_can_says_which_lines_take_a_new_line_and_which_keys_they_close(lworld) -> None:
+    """SHARE-1f-2 round 2. For each role and each lines key, the REAL door tries each
+    new line (each subset of the keys) and each key of the line that is there.
+    ``no_new`` equals the lines keys that take no new line, and ``closed`` of the child
+    equals the keys that no line takes, although the child has no write verb.
+    Mutations: answer an empty ``no_new``, or drop the ``lined`` loop of ``can_do``."""
+    w = lworld
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for role in ("clerk", "chief", "mate"):
+            await _map(w, w.app, {role: [ANA]})
+            can = await _can(w, w.app)
+            door: dict[str, Any] = {"no_new": [], "refused": {}}
+            for key, child, rid in (("parts", "part", w.part), ("kids", "kid", w.kid)):
+                values = {k: v for k, v in _LINE.items() if child == "part" or k == "text"}
+
+                async def save(line: dict[str, Any], key: str = key) -> int:
+                    return (await _write_door(w.a, ANA, w.app, "job_update", {
+                        "id": w.job, "data": {key: [line]}}))[0]
+
+                bodies = [{k: v for i, (k, v) in enumerate(values.items()) if n & (1 << i)}
+                          for n in range(1 << len(values))]
+                if 200 not in [await save({"data": b}) for b in bodies]:
+                    door["no_new"].append(key)
+                door["refused"][child] = [
+                    k for k, v in sorted(values.items()) if await save({"id": rid, "data": {k: v}}) != 200]
+            out[role] = (can, door)
+        return out
+
+    got = _run(w, go)
+    for role, (can, door) in got.items():
+        assert can["part"]["verbs"] == ["list"] == can["kid"]["verbs"], role
+        shut = set(can["job"]["closed"])
+        assert sorted({*can["job"]["no_new"], *(shut & {"parts", "kids"})}) == sorted(door["no_new"]), role
+        for key, child in (("parts", "part"), ("kids", "kid")):
+            if key not in shut:
+                assert can[child]["closed"] == door["refused"][child], (role, child)
+    assert got["clerk"][0]["job"]["no_new"] == ["parts"]
+    assert got["clerk"][0]["part"]["closed"] == ["code", "price"]
+    assert got["chief"][1] == {"no_new": [], "refused": {"part": [], "kid": []}}
+
+
+def test_r8_the_door_refuses_a_lines_key_that_the_role_hides(lworld) -> None:
+    """SHARE-1f-2 round 2. The mate hides ``memo`` and ``parts``. The door refuses each
+    of the two with one answer, on a create, on an update, with a line and with no
+    line, and it writes nothing. The chief and the owner write both. Mutation: drop
+    ``lines=`` from the ``Write`` of ``_do_object_write``, or ``set(step.lines)`` from a
+    ``_check_write``."""
+    w = lworld
+    line = [{"data": {"text": "x", "code": "c3"}}]
+    bodies = {"memo": "new", "parts": line}
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for who, email in (("mate", ANA), ("chief", ANA), ("owner", OWEN)):
+            if who != "owner":
+                await _map(w, w.app, {who: [ANA]})
+            before = _records(w, w.app)
+            got = {}
+            for key, value in {**bodies, "none": None}.items():
+                data = {"parts": []} if key == "none" else {key: value}
+                got[key] = [
+                    await _write_door(w.a, email, w.app, "job_update", {"id": w.job, "data": data}),
+                    await _write_door(w.a, email, w.app, "job_create", {"data": {"title": "t", **data}})]
+            out[who] = (got, _records(w, w.app) - before)
+        # With `eye` the member reads both keys, and the one write grant still hides them.
+        await _map(w, w.app, {"mate": [ANA], "eye": [ANA]})
+        can = (await _can(w, w.app))["job"]
+        assert not {"memo", "parts"} & set(can["unread"]) and {"memo", "parts"} <= set(can["closed"])
+        for op, extra in (("job_update", {"id": w.job}), ("job_create", {})):
+            both = [await _write_door(w.a, ANA, w.app, op, {**extra, "data": {key: value}})
+                    for key, value in (("memo", "x"), ("parts", line), ("parts", []))]
+            assert {(s, b["code"]) for s, b in both} == {(both[0][0], both[0][1]["code"])}, both
+            assert both[0][0] in (403, 422), both
+        return out
+
+    got = _run(w, go)
+    mate, made = got["mate"]
+    for key, field in (("memo", "memo"), ("parts", "parts"), ("none", "parts")):
+        for status, body in mate[key]:
+            assert status == 422 and body["code"] == "field_invalid", (key, body)
+            assert body["message"] == f"Field `{field}` is hidden from you, so a write cannot set it."
+    assert made == 0 and _record_data(w, w.job)["memo"] == "new"
+    for who in ("chief", "owner"):
+        assert {s for answers in got[who][0].values() for s, _ in answers} == {200}, got[who]
+        assert got[who][1] == 5, who
+
+
 def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> None:
     """The literal answer, for the renderer. ``phone`` of the open ``note`` is
     sensitive, and the door takes a write of it. So it is not closed. The call has the
@@ -1493,14 +1644,15 @@ def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> Non
 
     can, ben, made = _run(w, go)
     assert can["slip"] == {"verbs": ["list", "get", "create", "update", "delete"],
-                           "closed": ["card", "salary"], "unread": ["card", "salary"]}
+                           "closed": ["card", "salary"], "unread": ["card", "salary"],
+                           "no_new": []}
     assert can["note"]["unread"] == [] == can["log"]["unread"]
     assert ben["slip"]["closed"] == ["boss", "card"]
     assert can["note"]["closed"] == [] and made[0] == 200
     assert made[1]["record"]["data"]["phone"] == "123" and "123" not in json.dumps(can)
     assert _record_data(w, made[1]["record"]["id"])["phone"] == "123"
     assert can["part"]["verbs"] == ["list", "create"]
-    assert can["ledger"] == {"verbs": ["list", "get"], "closed": [], "unread": []}
+    assert can["ledger"] == {"verbs": ["list", "get"], "closed": [], "unread": [], "no_new": []}
 
 
 def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes_nothing(
@@ -1575,8 +1727,8 @@ def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld)
         return await _can(w, pid), door
 
     can, door = _run(w, go)
-    assert can["note"] == {"verbs": [], "closed": [], "unread": ["phone", "text"]}
-    assert can["site_total"] == {"verbs": [], "closed": [], "unread": ["n", "text"]}
+    assert can["note"] == {"verbs": [], "closed": [], "unread": ["phone", "text"], "no_new": []}
+    assert can["site_total"] == {"verbs": [], "closed": [], "unread": ["n", "text"], "no_new": []}
     assert {n: can[n]["verbs"] for n in door} == door
     assert can["part"]["verbs"] == ["list"] and len(can["slip"]["verbs"]) == 5
     assert "newer" not in can and "fresh" not in json.dumps(can)

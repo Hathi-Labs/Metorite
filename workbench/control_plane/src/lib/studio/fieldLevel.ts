@@ -15,7 +15,9 @@
  * 3. A write never sends a withheld value that the member did not type (`isWithheld`, and `leaveOut` of
  *    `formModel.ts`).
  *
- * A field with no level never takes one of these paths. Fence: `fieldLevel.test.ts`.
+ * A field with no level never takes one of these paths, except one that `can` names as hidden (`reads` is false,
+ * SHARE-1f-2). ⚠️ `can` speaks of some record. So such a field can read "Hidden" where it is empty and not hidden. That is
+ * the safe side: no screen says "empty" for a value that exists. Fence: `fieldLevel.test.ts` and `memberCan.test.ts`.
  */
 import type { FieldSpec } from "./fieldCheck";
 import type { MemberCan } from "./memberCan";
@@ -53,7 +55,7 @@ const holdsMark = (v: unknown): boolean =>
 
 /** The word for a value that the server kept back, or null for a value that the screen may show. */
 export function withheldWord(f: Leveled, v: unknown): string | null {
-  if (!isSensitive(f)) return null;
+  if (!isSensitive(f) && f.reads !== false) return null;
   if (v === undefined) return f.reads ? null : HIDDEN_WORD;
   return holdsMark(v) ? RESTRICTED_WORD : null;
 }
@@ -75,23 +77,32 @@ export const idName = (f: Pick<FieldSpec, "record"> | null | undefined, id: unkn
 export const idNameCut = (f: Pick<FieldSpec, "record"> | null | undefined, id: unknown): string =>
   `${String(id ?? "").slice(-ID_MARKS)} ${f?.record || "Record"}`.trim();
 
-/** Does this member read the sensitive field `key` of `object`? */
-export type Reads = (object: string, key: string) => boolean;
+/** Does this member read the field `key` of `object`? Undefined: no answer, so the field gets no mark. */
+export type Reads = (object: string, key: string, sensitive: boolean) => boolean | undefined;
 
 /**
- * THE place that says which sensitive fields a member reads, so that a missing key means "empty" and not
- * "Hidden". The owner reads each one on the app surface (`withheld_keys` of `studio_access.py`). SHARE-1f-2: a viewer
- * reads each key that `unread` of `can` does not name. `closed` cannot say it: it names keys that a member may not
- * write. With no `can`, or no such list, a viewer reads none.
+ * SHARE-1f-2. True for a field that a save of an edit form sends only when the member touched it: a sensitive one, and
+ * each field of a member with `can`. The stored record can hold a value that the form did not show.
  */
-export const readsFor = (access: "owner" | "viewer", can?: MemberCan): Reads => (object, key) =>
-  access === "owner" || (can && Object.hasOwn(can, object) ? can[object].unread?.includes(key) === false : false);
+export const onlyTouched = (f: Leveled): boolean => isSensitive(f) || f.reads !== undefined;
+
+/**
+ * THE place that says which fields a member reads, so that a missing key means "empty" and not
+ * "Hidden". The owner reads each one on the app surface (`withheld_keys` of `studio_access.py`). SHARE-1f-2: a viewer
+ * reads each key that `unread` of `can` does not name, with a level or with none. `closed` cannot say it: it names keys that a member may not
+ * write. With no `can`, or no such list, no field gets a mark, and a sensitive one then reads as hidden.
+ */
+export const readsFor = (access: "owner" | "viewer", can?: MemberCan): Reads => (object, key, sensitive) => {
+  if (access === "owner") return sensitive ? true : undefined;
+  const unread = can && Object.hasOwn(can, object) ? can[object].unread : null;
+  return unread ? !unread.includes(key) : undefined;
+};
 
 interface LeveledObject { name: string; fields: readonly { key: string; sensitivity?: string | null }[] }
 
-/** The objects with `reads` on each sensitive field that the member reads. The same array when there is none. */
+/** The objects with the `reads` mark on each field that has an answer. The same array when there is none. */
 export function withReads<O extends LeveledObject>(objects: readonly O[], reads: Reads): readonly O[] {
-  const mine = (o: O, f: O["fields"][number]) => isSensitive({ sensitivity: f.sensitivity ?? undefined }) && reads(o.name, f.key);
-  if (!objects.some((o) => o.fields?.some((f) => mine(o, f)))) return objects;
-  return objects.map((o) => ({ ...o, fields: o.fields.map((f) => (mine(o, f) ? { ...f, reads: true } : f)) }));
+  const mark = (o: O, f: O["fields"][number]) => reads(o.name, f.key, isSensitive({ sensitivity: f.sensitivity ?? undefined }));
+  if (!objects.some((o) => o.fields?.some((f) => mark(o, f) !== undefined))) return objects;
+  return objects.map((o) => ({ ...o, fields: o.fields.map((f) => { const r = mark(o, f); return r === undefined ? f : { ...f, reads: r }; }) }));
 }

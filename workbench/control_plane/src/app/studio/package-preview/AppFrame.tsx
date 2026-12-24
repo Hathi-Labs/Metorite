@@ -98,8 +98,8 @@ import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/stud
 import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
-import { mayRead, writesAny } from "@/lib/studio/memberCan";
-import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
+import { mayRead, readOnlyWords, writesAny } from "@/lib/studio/memberCan";
+import { type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
 import { liveScreenVersion } from "@/lib/studio/screenFiles";
@@ -794,13 +794,19 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // toolbar above the page there, and the title keeps its room. The floor view draws neither.
   // STU-UX-1 (dark by STU-LAND): with the plain-words dialog on, the install and the end date sit in
   // the owner bar. Off, the toolbar holds the install panel and the end-date bar, as before.
+  // SHARE-1f-2: a page of a member with no role says the sentence once, in the card of its form or here.
+  const said = !!controls.can && cells.some((c) => {
+    const v = detail.views.find((x) => x.id === c.view);
+    const m = v ? mapView(v, ctx) : null;
+    return m?.kind === "problem" && m.reason === readOnlyWords(controls);
+  });
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
       {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />}
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
-  ) : writesAny(controls) ? null : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>;
+  ) : writesAny(controls) || said ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords(controls)}</span>;
   // The floor view has no rail, so its page picker comes first in the toolbar (STU-D23a-2). It
   // offers the rows of the rail and picks through `setPage`, as a row of the rail does.
   const floorPick = floorPages(parts, sections);

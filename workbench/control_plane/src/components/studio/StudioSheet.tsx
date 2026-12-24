@@ -25,7 +25,7 @@ import { type Row, type StudioDataDoor, gridData, moreLine, rowsMeta, sourceKey 
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { isWithheld } from "@/lib/studio/fieldLevel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
-import { type MemberCan, maySet, mayWrite, writesAny } from "@/lib/studio/memberCan";
+import { type MemberCan, mayAddLine, maySet, mayWrite, writesAny } from "@/lib/studio/memberCan";
 import { fieldSpecs } from "@/lib/studio/packagePreview";
 import { type LinesField, relatedArgs } from "@/lib/studio/recordPageModel";
 import { type DeclaredAction, type ObjectRow, verbMap } from "@/lib/studio/realDoor";
@@ -68,6 +68,7 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
   // SHARE-1f-2: one save sends the parent and its lines, so the lines field is closed for a member who writes no line.
   const mayEdit = mayWrite({ owner, can }, parent.name, "update") && maySet({ owner, can }, parent.name, lines.key);
   const canWrite = mayEdit && updateDeclared;
+  const canAdd = canWrite && mayAddLine({ owner, can }, parent.name, lines.key);
 
   const source = useMemo(
     () => ({ action: listAction, args: relatedArgs({ field: lines.back }, recordId) }), [listAction, lines.back, recordId]);
@@ -156,7 +157,7 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
     // One value into an open cell is a normal paste. Many cells are rows of the sheet.
     if (inField && !/[\t\n\r]/.test(text.replace(/[\r\n]+$/, ""))) return;
     e.preventDefault();
-    const out = pasteInto(buf, columns, text, focus.current);
+    const out = pasteInto(buf, columns, text, focus.current, canAdd);
     setEditing(null);
     if (!out.ok) { setAlert(out.message); setNotice(`Not pasted: ${out.message}`); return; }
     setAlert(null);
@@ -215,11 +216,14 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
       {!mayEdit ? (
         <p role="status" className={NOTE}>{writesAny({ owner, can })
           ? "You can read these lines. Your role in this app does not let you change them."
-          : "You can read these lines. Only the owner of the app can change them."}</p>
+          : can ? "You can read these lines. Ask the owner of the app for a role to change them."
+            : "You can read these lines. Only the owner of the app can change them."}</p>
       ) : !updateDeclared ? (
         <p role="status" className={NOTE}>
           This app does not declare an update of {parent.label ?? parent.name}, so the lines are read only.
         </p>
+      ) : !canAdd ? (
+        <p className={NOTE}>Click a cell to edit it. Your role adds no new line here. Nothing saves until you press Save.</p>
       ) : (
         <p className={NOTE}>Click a cell to edit it, or click a cell and paste rows from a spreadsheet. Nothing saves until you press Save.</p>
       )}
@@ -244,9 +248,11 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
       {more ? <p role="status" className={NOTE}>{more}</p> : null}
       {canWrite ? (
         <div data-sheet-bar="" className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-border bg-card py-2">
-          <Button variant="secondary" size="sm" icon="Plus" disabled={saving} onClick={() => setBuf((b) => addRow(b))}>
-            Add row
-          </Button>
+          {canAdd ? (
+            <Button variant="secondary" size="sm" icon="Plus" disabled={saving} onClick={() => setBuf((b) => addRow(b))}>
+              Add row
+            </Button>
+          ) : null}
           <Button size="sm" icon="Save" loading={saving} disabled={count === 0} onClick={save}>Save</Button>
           <span className={NOTE} data-sheet-count="">
             {count === 0 ? "No unsaved lines" : `${count} unsaved line${count === 1 ? "" : "s"} of at most ${MAX_SHEET_LINES}`}

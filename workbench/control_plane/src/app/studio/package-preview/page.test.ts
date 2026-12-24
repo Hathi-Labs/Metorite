@@ -80,7 +80,7 @@ describe("/studio/package-preview", () => {
   it("AppFrame hides the write controls from a viewer (J2a)", () => {
     const frame = readFileSync(new URL("./AppFrame.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     expect(frame).toContain("controls.owner ? (");
-    expect(frame).toContain("READ_ONLY_SENTENCE");
+    expect(frame).toContain("{readOnlyWords(controls)}");
     expect(frame).toContain("owner: controls.owner");
   });
 
@@ -231,7 +231,7 @@ describe("J2a: a viewer gets the reads only", () => {
   });
   it("a viewer reads one plain line, and an empty app names the owner", () => {
     expect(page).toContain("{writesAny(controls) ? null : <span role=\"status\"");
-    expect(page).toContain("{READ_ONLY_SENTENCE}");
+    expect(page).toContain("{readOnlyWords(controls)}");
     expect(page).toContain("VIEWER_NO_OBJECT");
     expect(VIEWER_NO_OBJECT).toMatch(/owner/);
   });

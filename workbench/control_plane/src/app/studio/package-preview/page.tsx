@@ -66,9 +66,9 @@ import { DRAFT_PAGE_LINE, draftDoorFor, pageDoorFor } from "@/lib/studio/draftFr
 import { draftProbeOn } from "@/lib/studio/layoutProbe";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import {
-  READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getLivePackage, getPackage, listPackages, verbMap,
+  STUDIO_OFF, createDoorKeeper, getLivePackage, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
-import { mayWrite, writesAny } from "@/lib/studio/memberCan";
+import { mayWrite, readOnlyWords, writesAny } from "@/lib/studio/memberCan";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { invalidate } from "@/lib/dataCache";
 import { APP_PAGE_KEY_PREFIX } from "@/lib/studio/liveKey";
@@ -234,7 +234,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
         <SelectButton label="Object" value={object.name} widthClass="w-48" options={objectPicks}
           onChange={(v) => router.replace(previewHref(pkg, v))} />
         {note ? <span role="status" className="text-xs text-muted-foreground">{note}</span> : null}
-        {writesAny(controls) ? null : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>}
+        {writesAny(controls) ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords(controls)}</span>}
       </>
     }>
       {draftLine}

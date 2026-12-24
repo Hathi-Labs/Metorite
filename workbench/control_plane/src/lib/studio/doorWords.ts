@@ -14,3 +14,5 @@ export const WAITING_SENTENCE = "This change waits for an approval, so it is not
  * refuses each write of a viewer with 403 `read_only`.
  */
 export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can change it.";
+/** SHARE-1f-2. The same place for a member who has no role that writes, in an app that gives roles (`can`). */
+export const NO_ROLE_SENTENCE = "You can read this app. Ask its owner for a role to change it.";

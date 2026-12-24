@@ -61,7 +61,7 @@ import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeError
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import { ASSET_NAME, type AssetBytes, isClickAction, type PageChanges, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
-import { type Rights, type WriteVerb, mayWrite, readOnlyWords } from "@/lib/studio/memberCan";
+import { type Rights, type WriteVerb, maySet, mayWrite, readOnlyWords, wordsFor } from "@/lib/studio/memberCan";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import {
@@ -1068,8 +1068,16 @@ export type ScreenAskHandler = (
 export const NO_ASK_REASON = "This screen cannot ask for a change here.";
 /** SHARE-1f-2. A write of a member who does not own the app, after the click ended. No card can store it. */
 export const PRESS_AGAIN_REASON = "The save did not start in time. Press Save again.";
+/** SHARE-1f-2. A second write of one press, after the first one was saved. A new press can send the first one again. */
+export const SECOND_WRITE_REASON =
+  "This change was not saved. The change before it was saved. Load the page again before you save, so that nothing is saved twice.";
 /** SHARE-1f-2. A write that needs a card, for a member who does not own the app: a delete, or an org with no click writes. */
-export const NO_CARD_REASON = "This screen cannot make this change for you. Open the record and change it there.";
+export const NO_CARD_REASON = "Nothing was saved. This screen cannot make this change for you. Ask the owner of the app to make it.";
+/** SHARE-1f-2. A write that names a field which the role does not set. `key` is the name of the field in the app. */
+export const closedKeyReason = (key: string): string => `Nothing was saved. Your role in this app cannot set the field ${key}.`;
+/** SHARE-1f-2. The same field after the role grew. The screen can hold an empty value that the member never saw. */
+export const oldScreenReason = (key: string): string =>
+  `Nothing was saved. Your role can set the field ${key} now. Load the page again, and then make the change.`;
 /** STU-FILE Q6. The reason of a `door.pickFile` in a host with no picker. */
 export const NO_PICKER_REASON = "This screen cannot pick a file here.";
 /** STU-FILE Q6. The reason of a `door.file` or a `door.download` on a door that reads no file. */
@@ -1386,12 +1394,13 @@ const ASSET_CALLS_PER_SECOND = 40;
 const OBJECT_WRITE = /^object:([a-z][a-z0-9_]{0,47})\.(create|update|delete)$/;
 
 /**
- * SHARE-1f-2. A refusal as a screen shows it to a viewer with a role. The server puts the name of a field in
+ * SHARE-1f-2. A refusal as a screen shows it to `who`, a viewer with `can`. The server puts the name of a field in
  * backticks, and the frame reads a backtick as a note for the author (`DEV_REASON_SOURCE`). So the marks go.
  * ⚠️ Write it as an escape here, because a lone backtick blinds the reader of `tests/unit/test_chat_parity.py`.
  */
-function plainRefusal(err: unknown): unknown {
-  return err instanceof BridgeCallError && err.reason ? new BridgeCallError(err.code, err.reason.split("\u0060").join("")) : err;
+function plainRefusal(err: unknown, who: Rights): unknown {
+  return err instanceof BridgeCallError && err.reason
+    ? new BridgeCallError(err.code, wordsFor(who, err.reason).split("\u0060").join("")) : err;
 }
 
 /**
@@ -1435,10 +1444,21 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   gate?.stamp();
   let clicks = 0;
   // SHARE-1f-2. The rights of a member who does not own the app, or null for each other member.
+  // The keys that were closed at any time in this frame. The screen read its records then, with no value of such a key.
+  const wasShut = new Set<string>();
   const viewer = (): Rights | null => {
     const who = opts.rights?.();
-    return who?.can ? who : null;
+    if (!who?.can) return null;
+    for (const [object, one] of Object.entries(who.can)) for (const key of one.closed) wasShut.add(`${object}.${key}`);
+    return who;
   };
+  viewer();
+  /** The refusal of a write of `key`, or null. */
+  const shutKey = (who: Rights, object: string, key: string): BridgeCallError | null =>
+    !maySet(who, object, key) ? new BridgeCallError("door_refused", closedKeyReason(key))
+      : wasShut.has(`${object}.${key}`) ? new BridgeCallError("door_refused", oldScreenReason(key)) : null;
+  // The last click write of this member: its answer, and when it ended (infinite while it runs).
+  let last: { saved: Promise<boolean>; endedAt: number } | null = null;
   // STU-FILE Q6. One pick at a time, and at most `uploads_per_mount` for this frame.
   let picking = false;
   let picks = 0;
@@ -1623,26 +1643,42 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       const who = viewer();
       const write = who ? OBJECT_WRITE.exec(action) : null;
       if (who && !(write && mayWrite(who, write[1], write[2] as WriteVerb))) throw new BridgeCallError("door_refused", readOnlyWords(who));
+      if (who && write) {
+        const data = (body as { data?: unknown } | undefined)?.data;
+        for (const key of data && typeof data === "object" ? Object.keys(data) : []) {
+          const no = shutKey(who, write[1], key);
+          if (no) throw no;
+        }
+      }
       if (asking) throw new BridgeCallError("runtime_busy");
       // STU-L1e D4. Read at once, before any wait: the gate asks the activation of the parent now.
       const clicked = gate !== null && isClickAction(action) && clicks < lim.click_writes_per_mount && gate.take();
       if (clicked) clicks += 1;
       else if (who) {
         if (gate === null || !isClickAction(action)) throw new BridgeCallError("door_refused", NO_CARD_REASON);
-        throw clicks < lim.click_writes_per_mount ? new BridgeCallError("door_refused", PRESS_AGAIN_REASON) : new BridgeCallError("runtime_busy");
+        if (clicks >= lim.click_writes_per_mount) throw new BridgeCallError("runtime_busy");
+        // One press gives one write. A screen that sends two after one press gets the truth about the first one.
+        const near = last !== null && now() - last.endedAt < CLICK_SPAN_MS;
+        throw new BridgeCallError("door_refused", near && await last!.saved ? SECOND_WRITE_REASON : PRESS_AGAIN_REASON);
       } else if (asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
       else {
         asking = true;
         asks += 1;
       }
+      let done: (saved: boolean) => void = () => undefined;
+      const mine = { saved: new Promise<boolean>((r) => { done = r; }), endedAt: Infinity };
+      if (who) last = mine;
       try {
         const out = await ask(action, body, gone, clicked || undefined);
+        done((out as { ok?: unknown } | null)?.ok === true);
         if (gone.aborted) throw gone.reason;
         if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
         return out;
       } catch (err) {
-        throw who ? plainRefusal(err) : err;
+        throw who ? plainRefusal(err, who) : err;
       } finally {
+        done(false);
+        mine.endedAt = now();
         if (!clicked) {
           asking = false;
           // STU-L1e D3: a click on Approve or Decline of the card is not a Save.
@@ -1676,6 +1712,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       if (who && !mayWrite(who, req.object, "create") && !mayWrite(who, req.object, "update")) {
         throw new BridgeCallError("door_refused", readOnlyWords(who));
       }
+      const no = who && shutKey(who, req.object, req.field);
+      if (no) throw no;
       if (picking || picks >= lim.uploads_per_mount) throw new BridgeCallError("runtime_busy");
       picking = true;
       picks += 1;
@@ -1705,7 +1743,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
           try {
             up = await upload.call(opts.door, req.object, req.field, file);
           } catch (err) {
-            throw who ? plainRefusal(doorRefusal(err)) : doorRefusal(err);
+            throw who ? plainRefusal(doorRefusal(err), who) : doorRefusal(err);
           }
           if (gone.aborted) throw gone.reason;
           const saved: PickedFile = { id: up.id, name: up.name, mime: up.mime, size: up.size, preview };

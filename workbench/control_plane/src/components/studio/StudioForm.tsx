@@ -42,6 +42,7 @@ import { draftIds, idsDraft } from "@/lib/studio/relationDraft";
 // Types only: the build erases them, so the frame bundle holds no part of the app picker.
 import type { PickTarget, RelationTargets } from "@/lib/studio/relationPick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { asOpened } from "@/lib/studio/memberCan";
 import { HIDDEN_WORD, isWithheld } from "@/lib/studio/fieldLevel";
 import {
   type Drafts, type LogicFormSpec, type LogicState, type StoredLinks, addRow, afterLogicSend, afterSend, blurProblem,
@@ -681,12 +682,16 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields: all, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  fields: now, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
   onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
-  // SHARE-1f-2: a field that no write of the member sets has no control here, and no save holds it.
+  // SHARE-1f-2: a field that was closed or hidden at the open stays so, also when a later read widens the role.
+  const [atOpen, setAtOpen] = useState({ action, fields: now });
+  if (atOpen.action !== action) setAtOpen({ action, fields: now });
+  const all = useMemo(() => asOpened(now, atOpen.fields), [now, atOpen]);
+  // A field that no write of the member sets has no control here, and no save holds it.
   const fields = useMemo(() => all.filter((f) => !f.closed), [all]);
   const locked = useMemo(() => new Set(all.filter((f) => f.closed).map((f) => f.key)), [all]);
   const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(all, initial));

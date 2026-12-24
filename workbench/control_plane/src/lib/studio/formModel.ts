@@ -14,7 +14,7 @@ import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
 import { doorPrefix, type RunOptions, type StudioDataDoor } from "./dataDoor";
 import { type FieldSpec, isBlank, validateRecord } from "./fieldCheck";
-import { isSensitive, isWithheld } from "./fieldLevel";
+import { isWithheld, onlyTouched } from "./fieldLevel";
 import { FORM_KEY, MAX_FORM_LINES, type FormInputDef, type ViewDef } from "./manifest";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
 
@@ -33,7 +33,7 @@ export function initialDrafts(
 ): Drafts {
   const out: Drafts = {};
   for (const f of fields) {
-    const open = isSensitive(f) && (initial ? initial[f.key] == null || isWithheld(f, initial[f.key]) : !f.required);
+    const open = onlyTouched(f) && (initial ? initial[f.key] == null || isWithheld(f, initial[f.key]) : !f.required);
     out[f.key] = f.type === "checkbox" && open ? UNTOUCHED : initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
   }
   return out;
@@ -62,6 +62,7 @@ export interface LeaveOut {
  * so. The form opens blank then, and a later read can show the value.
  *
  * One field is not touched and stays in: a required field that both reads show as empty. It gets the normal refusal.
+ * SHARE-1f-2: with `can`, each field of the member obeys this rule (`onlyTouched`), not only a sensitive one.
  * On a new record (`create`, or no `initial`) only an untouched optional tick is left out, so a prefilled value goes. `checkForm` and `blurProblem` both ask this function.
  */
 export function leaveOut(
@@ -70,7 +71,7 @@ export function leaveOut(
   const out = new Set<string>();
   for (const f of fields) {
     if (opts.locked?.has(f.key)) out.add(f.key);
-    if (!isSensitive(f)) continue;
+    if (!onlyTouched(f)) continue;
     const d = drafts[f.key] ?? emptyDraft(f);
     const noPress = f.type === "checkbox" && d === UNTOUCHED;
     if (!initial || opts.create) {
@@ -171,7 +172,7 @@ export function checkForm(
     if (initial) {
       for (const f of drawn) {
         // SHARE-2c-2: a sensitive value that the form showed clears, also when a later read hides it.
-        if (initial[f.key] == null && (!isSensitive(f) || opts?.opened?.[f.key] == null)) continue;
+        if (initial[f.key] == null && (!onlyTouched(f) || opts?.opened?.[f.key] == null)) continue;
         // D13d point 7: a render deletes the old file row, so the stored id can be stale.
         // An unchanged file leaves the written record, and a merge keeps it on the server.
         if (f.type === "file" && initial[f.key] != null && sameDraft(drafts[f.key] ?? emptyDraft(f), valueToDraft(f, initial[f.key]))) {

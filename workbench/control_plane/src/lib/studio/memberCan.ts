@@ -9,7 +9,7 @@
  * - `can` is about SOME record. The server decides each record, and the screen shows its words.
  * - A PDF and a logic action stay for the owner.
  */
-import { READ_ONLY_SENTENCE } from "./doorWords";
+import { NO_ROLE_SENTENCE, READ_ONLY_SENTENCE } from "./doorWords";
 
 export type WriteVerb = "create" | "update" | "delete";
 
@@ -20,6 +20,8 @@ export interface ObjectCan {
   closed: readonly string[];
   /** The keys that some record hides from the member. Null when the gateway is older than this list. */
   unread: readonly string[] | null;
+  /** The lines keys that take no new line, because the server refuses each new record of the child. */
+  noNew: readonly string[];
 }
 
 export type MemberCan = Readonly<Record<string, ObjectCan>>;
@@ -46,7 +48,7 @@ export function parseCan(raw: unknown): MemberCan | undefined {
     const closed = names(o.closed);
     // With no list of closed keys, a write could send one. So the entry gives the reads only.
     const verbs = (names(o.verbs) ?? []).filter((v) => closed !== null || v === "list" || v === "get");
-    out[name] = { verbs, closed: closed ?? [], unread: names(o.unread) };
+    out[name] = { verbs, closed: closed ?? [], unread: names(o.unread), noNew: names(o.no_new) ?? [] };
   }
   return out;
 }
@@ -62,6 +64,10 @@ export function mayWrite(who: Rights, object: string, verb: WriteVerb): boolean 
 /** May a write of the member set `key` of `object`? */
 export const maySet = (who: Rights, object: string, key: string): boolean =>
   who.owner || !entry(who, object)?.closed.includes(key);
+
+/** May a save of the member add a line under the lines field `key` of `object`? `maySet` answers for the lines there. */
+export const mayAddLine = (who: Rights, object: string, key: string): boolean =>
+  maySet(who, object, key) && (who.owner || !entry(who, object)?.noNew.includes(key));
 
 /**
  * May the member run this declared action? The owner may. A member runs a create, an update or a delete only, and only
@@ -79,7 +85,25 @@ export const writesAny = (who: Rights): boolean =>
   who.owner || Object.keys(who.can ?? {}).some((o) => (["create", "update", "delete"] as const).some((v) => mayWrite(who, o, v)));
 
 /** The sentence in the place of a control that this member may not use. */
-export const readOnlyWords = (who: Rights): string => (writesAny(who) ? ROLE_SENTENCE : READ_ONLY_SENTENCE);
+export const readOnlyWords = (who: Rights): string =>
+  (writesAny(who) ? ROLE_SENTENCE : who.can ? NO_ROLE_SENTENCE : READ_ONLY_SENTENCE);
+
+/** The words of a refusal for this member. The door gives the owner sentence for `read_only`, and it does not know `can`. */
+export const wordsFor = (who: Rights, message: string): string =>
+  (who.can && message === READ_ONLY_SENTENCE ? readOnlyWords(who) : message);
+
+/**
+ * The fields of an open form. A focus read can widen `can` while the form is open, and the form opened with no value of
+ * a closed or a hidden field. So a field that was closed or hidden at the open stays so until the form opens again. Else
+ * the save sends an empty value over a stored one that the member never saw. The same array when nothing widened.
+ */
+export function asOpened<F extends { key: string; closed?: boolean; reads?: boolean }>(fields: readonly F[], opened: readonly F[]): readonly F[] {
+  const was = new Map(opened.map((f) => [f.key, f]));
+  const shut = (f: F) => !f.closed && was.get(f.key)?.closed === true;
+  const blind = (f: F) => f.reads === true && was.get(f.key)?.reads === false;
+  if (!fields.some((f) => shut(f) || blind(f))) return fields;
+  return fields.map((f) => ({ ...f, ...(shut(f) ? { closed: true } : {}), ...(blind(f) ? { reads: false } : {}) }));
+}
 
 /** Does the member read `object`? `keys` are its fields. An app can declare only a sum of it, so the verbs alone do not say. */
 export function mayRead(who: Rights, object: string, keys: readonly string[]): boolean {

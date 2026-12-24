@@ -8,19 +8,31 @@ Gate: AGENT-SAFE. After SHARE-1a. The UI gate of D145 comes with SHARE-1g
 
 🔨 **SHARE-1f-1 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, PR 4905): the server half.** The package read gains `can`, and the upload opens.
 
-🔨 **SHARE-1f-2 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-24, PR number open): the screens.** Each block that writes asks `mayWrite` of `src/lib/studio/memberCan.ts`. With no `can`, each screen behaves as before.
+🔨 **SHARE-1f-2 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-24, PR 5001): the screens.** Each block that writes asks `mayWrite` of `src/lib/studio/memberCan.ts`. With no `can`, each screen behaves as before.
 
-- `can` is `{"<object>": {"verbs": [...], "closed": [...], "unread": [...]}}`. `closed` names each key that no write of the member sets.
+- `can` is `{"<object>": {"verbs": [...], "closed": [...], "unread": [...], "no_new": [...]}}`. `closed` names each key that no write of the member sets.
 - `unread` names each key that some record hides from the member in the app (`objects_store.unread_keys`). A member who reads no record gets each key.
 - `closed` also names a lines field when the member writes no line of it.
+- `closed` of a line object holds its closed keys also with no write verb, because the member writes it with the parent.
+- `no_new` names each lines field that takes no new line. The sheet then has no "Add row", and it refuses a paste that makes a line.
 - `readableDetail` marks each closed field. So a cell, a paste, a drag and a form leave it out.
 - An object that only a logic module writes keeps its read verbs.
 - `create` goes when a save can never work, such as a required field that is closed.
 - A member who does not own the app stores at most 10 percent of the file limit of the org.
 
-**Also in SHARE-1f-2.** An empty sensitive field reads as empty for a member who may read it, and as hidden for one who may not.
+**Also in SHARE-1f-2.** An empty field reads as empty for a member who may read it, and as "Hidden" for one who may not. This holds for a field with a level and for a field with none.
 
-A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A delete from a code screen says to open the record. A `personal` key of an open object goes out only when the member typed in it.
+A field that was closed or hidden when a form opened stays so until the form opens again. An edit form of a member sends only the keys that the member touched. A code screen has the same rule for a key that was closed at any time in its frame.
+
+A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to ask the owner. A write that names a closed field is refused, and the words name the field.
+
+**The owner reads these points before the flag goes on.**
+
+- ⚠️ With click writes on (`STUDIO_SCREEN_CLICK_WRITES_ORGS`), the code of an app writes as the member after one click. It stays within the role of the member. The member sees no approval card, and the code chooses the record and the values. A generated screen gets no other new right.
+- ⚠️ A role that hides a lines field now stops a save of these lines. The door answers 422 `field_invalid`, as for each other hidden key. Before, it saved them.
+- A table can say "Hidden" for an empty field that is not hidden on that record, because `unread` speaks of some record. This is the accepted safe side. No screen says "empty" for a value that exists.
+- `unread` names too much when two grants with one `where` hide different keys. The door shows a key that one of the two shows. The screen then says "Hidden" for an empty value.
+- A line whose parent the member only reads still shows New, Edit and Delete. Each one fails with the words of the server.
 
 **The app draws what the member may do (task 6600, from SHARE-1b).** `_viewer_out` (`routes/studio/packages.py`) gives `can`. It is an answer only. No route takes it, and no table stores it, so D12 holds.
 
