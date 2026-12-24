@@ -1132,7 +1132,7 @@ check of §10.4.2 passed. To change it is gate `enforcement-flip`.
 | **EM-T3b** | 🟢 AGENT-SAFE · promotion by owner decision (2026-10-01, H-21) | ✅ **MERGED #564 (2026-10-02).** **The connect UI, and Email in the sidebar.** The empty state, the guided page for admin approval (mail and copy link), first-sync progress, reconnect, disconnect inside Email, and the promotion from `preview` to `live`. See §10.4.3. | See §10.4.3. |
 | **EM-T3c** | 🟢 AGENT-SAFE · security review | ✅ **MERGED #566 (2026-10-02).** **The return leg of admin consent.** A public landing page for an IT admin with no Metorite session, and a BFF branch for `admin_consent` and `tenant`. It writes nothing. | A return from the admin-consent endpoint lands on a page that says "Approved". It writes no row. |
 | **EM-T3d** | 🟢 AGENT-SAFE · after EM-T2c | ✅ **MERGED #571 (2026-10-02).** **Pre-approval in Settings, and the connected-member count.** An Email tab in Organisation, with a pre-approve link and seven counts from an admin-only route. See §10.4.3. | See §10.4.3. |
-| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** ✅ **EM-T4a-3 PR 3 MERGED (#4808, task 6488, 2026-12-23).** ✅ **The tick of a task from an email MERGED (#4857, task 6520, 2026-12-23).** 🔨 **The late label of a busy Fix BUILT in PR #4903 (task 6488, 2026-12-23).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
+| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** ✅ **EM-T4a-3 PR 3 MERGED (#4808, task 6488, 2026-12-23).** ✅ **The tick of a task from an email MERGED (#4857, task 6520, 2026-12-23).** 🔨 **The late label of a busy Fix BUILT in PR #4903 (task 6488, 2026-12-23).** 🔨 **EM-T4a-3 item 8, the sender pin, BUILT in PR #4950 (task 6488, 2026-12-24).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
 | **EM-T5** | 🟢 build · 🔴 real mail | ✅ **MERGED #569, dark (2026-10-02).** **Triage on Jev.** This is CP-13e (`customer_console.md` §6A.14, and §2.1 here). It is built to shadow mode. Real mail waits for the H-166 owner acts. | See §10.4.4. |
 | **EM-T5b** | AGENT-SAFE build · OWNER "go" for `on` on a box and for the merge of EM-T5b-3 | ✅ **EM-T5b-1 and EM-T5b-2 (narrowed to the rule match) MERGED #576 (2026-10-02).** The owner gave the "go" for `email.rule_match=on` for all organizations (§10.2, decisions (a) to (d)). ✅ PR-B3 of EM-T4a-2, which `email.thread_status=on` waited for, is MERGED (#783, 2026-10-09, §10.4.6). 🔨 **EM-T5b-2 in full (the thread status, the cold check and the sender pin in `on`) BUILT, NOT MERGED (`email-t5b2`, 2026-10-03).** **The rules engine and every triage decision on Jev, with no LLM path** (D-EM-7 to D-EM-9). Four parts: EM-T5b-1 (the questions rebuilt, multi-rule in shadow), EM-T5b-2 (`on`, undecided on failure, no rules-model choice), EM-T5b-3 (hardcode, and delete the old path) and EM-T5b-4 (the "not sorted yet" notice). See §10.4.8. | See §10.4.8. |
 | **EM-T6** | 🟢 AGENT-SAFE | **SPECIFIED (2026-10-02). EM-T6a MERGED #577. EM-T6b MERGED #580. EM-T6d parts 1 and 2 MERGED #579 and #581. EM-T6c MERGED #615 (2026-10-04).** ✅ **EM-T6e MERGED #619 (2026-10-04).** **Guided mailbox onboarding.** A range of 0 to 6 months at the first connect, an import newest first in batches with real progress, and a resume after a pause. A limit of 500 MB for each mailbox, with removal from Metorite only. A guided setup that ends at AI rules. Five parts, each one PR: EM-T6a to EM-T6e. See §10.4.7. | See §10.4.7. |
@@ -2664,7 +2664,7 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 ##### EM-T4a-3 — the action tail on the sync path
 
-**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). PR 2, PR 4 and PR 5 are not built. PR 1, PR 3 and the late label add no setting, no flag and no migration.
+**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). 🔨 Item 8 (the sender pin) BUILT in PR #4950 (task 6488), as a slice of PR 5. PR 2, PR 4 and the rest of PR 5 are not built. PR 1, PR 3, the late label and item 8 add no setting, no flag and no migration.
 
 **Five PRs.** The audit of 2026-12-23 split this part. Each PR is one rung, and each rung ends in a demo on production.
 
@@ -2815,6 +2815,56 @@ In `fixAnswer.test.ts`: the new sentence with `label_later`, and the old busy se
 
 **Fences of PR 3 (R7).** `email-label-settle-no-session-across-io`, `email-label-settle-mirror-first`, `email-label-settle-saved-is-saved` and `email-label-settle-newest-wins`, all in `tests/unit/test_email_label_settle.py`. The R8 class is `TestTheLabelsOnPostgres`.
 
+**Item 8, the sender pin (task 6488).** 🔨 BUILT in PR #4950, a slice of PR 5.
+
+What a member sees: five mails of one newsletter sender match the same rule. The assistant then pins the sender to that rule, as before. The other pages of the member no longer wait for that model call.
+
+Three rules fix the design:
+
+1. **When the ask runs.** The ask runs after the block of the mail commits, with no database session open. That block holds the apply, the audit row and the watermark stamp. The ask runs before the next mail of the run, so the next mail sees the pin.
+2. **What a lost ask costs.** A restart, a failed model call or no database connection costs only the pin. The rule result and the audit rows stand, because they are committed. The learner raises nothing, so the job goes on. The next mail of the sender asks again.
+3. **How the current mail counts.** The bar stays at 5 different messages of the sender in one rule, and the current mail is one of them. Before item 8, the count ran before the audit row of the current mail, and it added one. Now the count runs after the commit. The log then holds that row, so the count adds nothing. `COUNT(DISTINCT message_id)` counts the current mail exactly once.
+
+As built:
+
+- `runner._apply_and_log_match` makes the checks that need no database. It returns a `SenderPin`, or None. `_apply_matches` hands it on, and each caller gives it to `learning.learn_sender_pin` after its block.
+- The callers are the rules job, "Process past emails" and the Apply of one mail. All three use the one apply, so all three moved. The rest of the last two is still EM-T4a-4.
+- The learner reads in one block, asks with no session, and writes in a second block. The write block gets one more try when it gets no connection. The read block gets one try, because no paid work is lost.
+- One case differs from before. When a member applies the same mail again, the old count took that mail twice. So four different mails could pass the bar. Now they do not.
+- A second case differs with `EMAIL_MARK_DONE_ORGS` on. When the member marks the thread done during the apply, `recheck_after_io` adds "Done". The learner now sees that label and refuses the pin. Before, the check ran before that label.
+- Each match that may teach opens one more tenant block, in the two jobs too. That block can wait for a background slot (30 s) and for the pool (10 s).
+
+**Which write wins (item 8).** The write block asks the two history checks again. It also compares each FROM pattern of the sender with the first read. The learner writes no pin when one of these happened during the ask:
+
+- The member taught, approved or rejected a pattern of the sender. A Fix that pins the sender (`pin_sender`) is such an act.
+- The sender got a conversation label, or another rule matched the sender.
+- An undo took the sender below the bar.
+- Another run pinned the sender.
+
+A "never this rule" pattern of the sender refuses the pin at any time. The learner looks for it in the read block, before it pays for the ask, and again in the write block. The job reads the patterns before it applies the rule, so a Fix during the apply is newer than the match. Without this look, the upsert deleted that pattern.
+
+A rejected pattern of the sender for this rule, of either kind, refuses the pin in the same two blocks. `_upsert_rule_pattern` refuses it too, as before. So the read block saves an ask that could write nothing.
+
+**Two runs at once (item 8).** The rules job and "Process past emails" can ask about one sender at the same time, as before. Each run pays for its ask. The second write finds the pin and writes nothing. When both write at the same moment, `uq_email_rule_patterns` and the upsert leave one row.
+
+**Known limits of item 8.**
+
+- A default Fix (`pin_sender` false) writes no pattern, so it does not stop the pin. This is as before.
+- A Fix that pins the sender can still lose its "never this rule" pattern. It must commit between the last pattern read of the learner and its upsert, which is some milliseconds. No lock covers the two writers. Before item 8, the window ran from the pattern read of the job to the upsert, with the apply and the model call in it.
+- A Fix that pins the sender to another rule, and that commits before the first read of the learner, does not stop the pin. The sender then has two patterns, as before.
+- When the pool is full, the Apply of one mail can answer up to 30 s later. That is one read and two tries of the write. The rule is applied by then.
+
+**Done when (item 8).** Hermetic and R8, in `tests/unit/test_email_sender_pin_split.py`:
+
+1. The watched model sees zero open sessions in the three callers, and in `off`, `shadow` and `on` of `email.sender_pin`. No two sessions are open at once.
+2. A sender one below the bar gets no ask. A sender at the bar or above it gets the ask and the pin. The current mail counts once.
+3. A failed ask, a "no" and a full pool write no pin and raise nothing. The audit row and the stamp stand.
+4. An act of the member during the ask wins. A "never this rule" pattern that lands during the apply costs no ask, and it stays.
+5. R8: the pin, the audit rows and the stamps land in org B. Org A reads none of them. Two runs at once leave one pin.
+6. A planted call inside a block shows that the fence can fail.
+
+**Fences of item 8 (R7).** `email-sender-pin-no-session-across-the-ask` and `email-sender-pin-current-mail-counts-once`, in `tests/unit/test_email_sender_pin_split.py`.
+
 **OPEN under PR 2.** The digest asks the model for its brief inside its block: `_digest_brief` (`digest.py:980`), which `_generate_digest` calls. Item 5 does not name this call. The audit of PR 2 decides how the brief moves out.
 
 **OPEN under PR 4.** The audit of PR 4 decides each of these three. PR 1 decides none.
@@ -2832,7 +2882,7 @@ In `fixAnswer.test.ts`: the new sentence with `label_later`, and the old busy se
 5. `_maybe_send_digest` builds the digest in one block and sends with no session. It stamps `last_digest_at` in a new block after the send returns.
 6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids and the reverts in a block after each try.
 7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block.
-8. `_ai_confirms_sender_pattern` (`learning.py:121`) reads in one block and asks with no session (moved from EM-T4a-2, 2026-10-04).
+8. `_ai_confirms_sender_pattern` (`learning.py`) reads in one block and asks with no session (moved from EM-T4a-2, 2026-10-04). 🔨 BUILT, see "Item 8, the sender pin" above.
 9. `_maybe_block_cold` (`senders.py:1400`) asks and blocks the sender at the provider with no session (moved from EM-T4a-2).
 10. `_restore_conversation_messages` (`replyzero.py:1031`) moves mail with no session and writes the new ids in a block (moved from EM-T4a-2).
 
