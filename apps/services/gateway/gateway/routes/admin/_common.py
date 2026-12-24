@@ -1111,7 +1111,8 @@ async def _assert_group_channel_gate(
             status_code=409,
             detail=(
                 f"The team channel {named} binds the team '{slug}'. "
-                "Remove the policy of that channel first."
+                "Remove the policy of that channel first. In a linked WhatsApp "
+                "group, turn off Mira's answers."
             ),
         )
     if not admin.has_permission("admin:access:manage"):

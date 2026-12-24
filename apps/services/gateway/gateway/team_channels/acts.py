@@ -40,8 +40,9 @@ Rules that must stay true:
   of the context (``current_tenant``, a ContextVar) and the bound org of the
   session must both be the org of the run (R5). Each check runs before the
   first write.
-* With ``TEAM_CHANNELS_ORGS`` or ``DECISIONS_ORGS`` off for the org, it
-  writes nothing.
+* With ``DECISIONS_ORGS`` off for the org, or with the channel shut
+  (``flags.channel_open``), it writes nothing. A linked WhatsApp group asks
+  ``TEAM_CHATS_REPLY_ORGS``, and each other channel ``TEAM_CHANNELS_ORGS``.
 * It reads the read rule again (``read_scope.channel_read_scope``), so a
   policy that lost the action, a paused channel or an asker who left the
   org parks nothing.
@@ -56,6 +57,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
@@ -63,9 +66,16 @@ from typing import Any
 
 from sqlalchemy import text
 
-from gateway.team_channels.flags import team_channels_allowed
+from gateway.team_channels.flags import acts_allowed, channel_open
 from gateway.team_channels.policy import CREATE_TASK
-from gateway.team_channels.store import _BOUND_ORG, _channel_uuid
+from gateway.team_channels.store import (
+    _BOUND_ORG,
+    IMPORT_PREFIX,
+    REMOVED_PREFIX,
+    WAL_PREFIX,
+    _channel_uuid,
+    resolve_channel,
+)
 
 #: The question of the card. It names no title (140 characters at most).
 QUESTION = "Make this task in your personal project?"
@@ -90,6 +100,9 @@ ACT_ID, CHANNEL_ID, WRITE_DIGEST = "act_id", "channel_id", "write_digest"
 #: The bounds of the planned task (the CHECKs of migration 725).
 TITLE_MAX = 300
 DESCRIPTION_MAX = 4000
+
+#: The most characters of the name of the asker in :func:`waiting_line`.
+NAME_MAX = 60
 
 #: The first lines of the description of the subject task.
 SUBJECT_TEXT = (
@@ -132,6 +145,10 @@ _SETTLE_COLUMNS = f"organization_id::text AS organization_id, {_ACT_COLUMNS}"
 #: expiry by the DB clock, or when its decision is missing. So a waiting card
 #: never takes a place in the batch, and many open cards cannot hold back a
 #: newer answer. Each org clause holds on its own where a role skips RLS.
+#: ``:groups`` and ``:others`` are the two flags. A group of Team chats asks the
+#: first one, also after its link ended: the asker said Yes, and nothing more
+#: goes to the group. A removed channel no longer says which kind it was, so either
+#: flag settles its act. An act of a shut channel stays out of the batch.
 _PARKED_SQL = f"""
 SELECT a.organization_id::text AS organization_id, a.id::text AS id,
        a.channel_id::text AS channel_id, a.asker,
@@ -142,7 +159,16 @@ SELECT a.organization_id::text AS organization_id, a.id::text AS id,
   LEFT JOIN pm_decisions d
          ON d.organization_id = {_BOUND_ORG}
         AND d.id = a.decision_id
+  LEFT JOIN team_channels c
+         ON c.organization_id = {_BOUND_ORG}
+        AND c.id = a.channel_id
  WHERE a.organization_id = {_BOUND_ORG}
+   AND CASE WHEN starts_with(c.provider_id, '{REMOVED_PREFIX}')
+            THEN CAST(:groups AS boolean) OR CAST(:others AS boolean)
+            WHEN c.kind = 'whatsapp_group'
+                 AND (starts_with(c.provider_id, '{WAL_PREFIX}')
+                      OR starts_with(c.provider_id, '{IMPORT_PREFIX}'))
+            THEN CAST(:groups AS boolean) ELSE CAST(:others AS boolean) END
    AND a.state = '{PARKED}'
    AND (d.id IS NULL OR d.answered_at IS NOT NULL OR d.expires_at <= now())
  ORDER BY a.created_at, a.id
@@ -268,8 +294,8 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
     ``run_tools.ChannelRun`` of a tag, so ``run.asker`` is set. Nothing here
     commits.
 
-    Returns None, and writes nothing, while ``TEAM_CHANNELS_ORGS`` or
-    ``DECISIONS_ORGS`` does not hold the org.
+    Returns None, and writes nothing, while ``DECISIONS_ORGS`` does not hold the
+    org, or while no run may open in the channel (``run_tools.is_open``).
 
     Refusals BEFORE the savepoint raise :class:`ActRefused` before any
     write: no asker, a context tenant or a session org that is not the org
@@ -289,7 +315,7 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
     from gateway.routes.projects.decisions import decisions_allowed
 
     org = str(getattr(run, "organization_id", "") or "").strip().lower()
-    if not team_channels_allowed(org) or not decisions_allowed(org):
+    if not acts_allowed(org) or not decisions_allowed(org):
         return None
     asker = str(getattr(run, "asker", "") or "").strip().lower()
     if not asker or "@" not in asker:
@@ -303,6 +329,12 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
     if cid is None or not bound or str(bound).lower() != org:
         raise ActRefused(WRONG_ORG, "The session is not bound to the org of the run.")
     planned_title, planned_description = clean_task(title, description)
+
+    from gateway.team_channels.run_tools import is_open
+
+    channel = await resolve_channel(db, cid)
+    if channel is None or not await is_open(db, channel):
+        return None
 
     from gateway.team_channels.read_scope import _has_permission, channel_read_scope
 
@@ -351,6 +383,38 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
                      project_id=project_id, write_digest=digest)
 
 
+#: What a name can hold beside its letters, marks and digits.
+_NAME_SIGNS = " .'-\u2019"
+#: The end of a web address: a dot, then two letters or more with no space.
+_WEB_ADDRESS = re.compile(r"\.[^\W\d_]{2,}")
+
+
+def _shown_name(name: str) -> str:
+    """*name* as Mira can write it in a group. A new member has the address as
+    the name, and that never goes out. Neither does a web address or a sign that
+    WhatsApp formats, because Mira would say it as her own words."""
+    if "@" in name or "/" in name:
+        return ""
+    kept = "".join(c for c in " ".join(name.split())
+                   if c.isalnum() or c in _NAME_SIGNS or unicodedata.category(c) in ("Mn", "Mc"))
+    # After the filter: a sign that it took could split an address.
+    return "" if _WEB_ADDRESS.search(kept) else " ".join(kept.split())[:NAME_MAX].rstrip()
+
+
+def waiting_line(name: str, act: ParkedAct, org: str) -> str:
+    """The line that says in the group that *act* waits, with the link of its
+    card. The subject task is private, so the link shows another member nothing."""
+    from acb_common.brand import branded
+
+    from gateway.reach.push_message import task_url
+    from gateway.routes.email.transport.oauth import _workbench_public_url
+
+    who = _shown_name(name)
+    ask = f"confirm in {branded('Metorite')}: "
+    link = _workbench_public_url().rstrip("/") + task_url(act.subject_task_id, org)
+    return (f"{who}, {ask}" if who else ask[0].upper() + ask[1:]) + link
+
+
 async def read_act(db: Any, act_id: Any) -> dict[str, Any] | None:
     """One act of the bound org, or None. A bad id reads nothing."""
     aid = _channel_uuid(act_id)
@@ -372,8 +436,13 @@ SETTLE_BATCH = 100
 async def parked_acts(db: Any, limit: int | None = None) -> list[dict[str, Any]]:
     """The parked acts of the bound org that are ready to settle, the oldest
     first. *limit* defaults to :data:`SETTLE_BATCH`, read on each call."""
+    from acb_common.db import current_tenant
+
+    org = current_tenant()
     cap = SETTLE_BATCH if limit is None else limit
-    rows = (await db.execute(text(_PARKED_SQL), {"limit": int(cap)})).mappings().all()
+    rows = (await db.execute(text(_PARKED_SQL), {
+        "limit": int(cap), "groups": channel_open(org, True),
+        "others": channel_open(org, False)})).mappings().all()
     return [dict(r) for r in rows]
 
 

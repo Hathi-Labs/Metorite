@@ -415,3 +415,18 @@ async def batch_still_good(
         "cid": channel_id, "ids": [i for i, _ in stamps],
         "stamps": [s for _, s in stamps]})).scalar_one()
     return not changed
+
+
+_NAMES_SQL = f"""
+SELECT lower(email) AS email, btrim(display_name) AS name
+  FROM app_user
+ WHERE organization_id = {_BOUND_ORG}
+   AND lower(email) = ANY(CAST(:emails AS text[]))
+   AND NULLIF(btrim(display_name), '') IS NOT NULL
+"""
+
+
+async def names_of(db: Any, emails: Iterable[str]) -> dict[str, str]:
+    """The name of each member of the bound org in *emails* who has one."""
+    rows = await db.execute(text(_NAMES_SQL), {"emails": sorted({e.lower() for e in emails})})
+    return {r.email: r.name for r in rows.all()}

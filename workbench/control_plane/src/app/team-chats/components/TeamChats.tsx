@@ -48,6 +48,7 @@ import { groupOfFile } from "../lib/dialog";
 import { startListPoll } from "../lib/listPoll";
 import { errorWords, type Person } from "../lib/words";
 import { useLate } from "../lib/useLate";
+import AnswersDialog from "./AnswersDialog";
 import DailyBrief from "./DailyBrief";
 import FileDialog from "./FileDialog";
 import { KeepDialog, PeopleDialog, RemoveDialog, RenameDialog } from "./GroupDialogs";
@@ -411,6 +412,18 @@ export default function TeamChats() {
       {dialog?.act === "rename" ? <RenameDialog chat={dialog.chat} onClose={close} onSaved={saved} /> : null}
       {dialog?.act === "people" ? (
         <PeopleDialog chat={dialog.chat} me={access.email} onClose={close} onSaved={saved} />
+      ) : null}
+      {dialog?.act === "answers" ? (
+        <AnswersDialog
+          chat={dialog.chat}
+          me={me}
+          onClose={() => {
+            close();
+            // A match or a save changes what the list says about Mira.
+            invalidate(LIST_KEY);
+          }}
+          onSaved={(said) => toast.show({ key: `team-chat:${dialog.chat.id}`, variant: "success", title: said })}
+        />
       ) : null}
       {dialog?.act === "keep" ? <KeepDialog chat={dialog.chat} onClose={close} onSaved={saved} /> : null}
       {dialog?.act === "remove" ? (

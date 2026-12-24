@@ -44,6 +44,12 @@ type relay struct {
 	onConnected func()
 	// nameOf reads the name of the number from the store of the device.
 	nameOf func() string
+	// mine gives the ids of this device: its phone JID and its LID. WhatsApp
+	// can give the LID later than the pairing, so each message asks again.
+	mine func() []types.JID
+
+	heard     heardList  // the messages that Mira can answer (send.go)
+	answering sync.Mutex // one answer at a time
 
 	who     sync.Mutex
 	jid     string // the device JID, as "<phone>:<device>@s.whatsapp.net"
@@ -294,6 +300,9 @@ func (r *relay) onMessage(e *events.Message) bool {
 		r.state.dropped(dropDisappearing)
 		return true
 	}
+	if msg.Op == "new" && r.mine != nil {
+		msg.MentionsMe = tagged(e.Message, r.mine())
+	}
 	b := batch{GroupID: group, Messages: []message{msg}}
 	if msg.Op == "new" && msg.Kind == "voice" {
 		b.note = noteOf(msg.ID, e.Message)
@@ -392,6 +401,7 @@ func (r *relay) settleAway(from time.Time) {
 // away ends that time in the state file.
 func (r *relay) took(b batch, answer verdict, said stored) {
 	r.count(answer)
+	r.remember(b, said)
 	r.onAnswer(b, said)
 	if b.Gap != nil && b.Gap.Reason == "offline" {
 		r.mu.Lock()

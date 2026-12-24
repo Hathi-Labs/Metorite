@@ -36,9 +36,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from gateway.db import tenant_session
-from gateway.team_channels import chat_admin, wa_link
+from gateway.team_channels import answer_settings, chat_admin, wa_link
 from gateway.team_channels.chat_read import ReadableChannel, readable_channels
-from gateway.team_channels.flags import team_chats_allowed
+from gateway.team_channels.flags import team_chats_allowed, team_chats_reply_allowed
 from gateway.team_channels.ingest import IngestError
 from gateway.team_channels.store import ReaderError, TeamChannelError, TeamStoreError
 from gateway.team_channels.whatsapp_export import ExportError
@@ -141,7 +141,8 @@ def _database_answer(exc: SQLAlchemyError) -> Exception:
     if state == "57014":  # query_canceled: the LOCAL time limit of the search
         return refuse(503, "search_timeout",
                       "This took too long. Choose one group, or fewer days.")
-    if state == "55P03":  # lock_not_available: the LOCAL `lock_timeout` of a write
+    # lock_not_available, the LOCAL `lock_timeout` of a write, or a deadlock.
+    if state in ("55P03", "40P01"):
         return busy()
     if db_busy.is_db_unavailable(exc):
         db_busy.mark()
@@ -274,6 +275,9 @@ async def chat_rows(db: Any, user: UserContext, *, only: str | None = None) -> l
     # A group with an open link of Connect WhatsApp gets new messages live
     # (TC-9a). Only the shown groups, so it tells nobody of another group.
     live = set(await wa_link.linked_channels(db)) if ids else set()
+    # FO-71b part 5: an admin also sees if Mira answers in a linked group.
+    answers = (await answer_settings.states(db)
+               if manage and live and team_chats_reply_allowed(user.organization_id) else {})
     out: list[dict[str, Any]] = []
     for c in shown:
         extent = extents[c.id]
@@ -288,6 +292,8 @@ async def chat_rows(db: Any, user: UserContext, *, only: str | None = None) -> l
             row["keep_days"] = c.keep_days
             row["readers"] = [{"email": r.email, "name": r.name, "active": r.active}
                               for r in readers[c.id]]
+            if c.id in answers:
+                row["answers"] = answers[c.id]
         out.append(row)
     return out
 

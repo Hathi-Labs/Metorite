@@ -175,6 +175,11 @@ BEGIN
   DELETE FROM public.team_channel_forgotten_senders;
   DELETE FROM public.team_channel_insight_marks;
   DELETE FROM public.team_channel_insights;
+  -- Who tagged Mira in a group (FO-71b).
+  DELETE FROM public.team_channel_tags;
+  DELETE FROM public.team_channel_answers;
+  DELETE FROM public.team_channel_participants;
+  DELETE FROM public.team_chat_member_matches;
   DELETE FROM public.team_channel_messages;
   DELETE FROM public.team_channel_imports;
   DELETE FROM public.team_channel_readers;

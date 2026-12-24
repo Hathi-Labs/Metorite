@@ -67,8 +67,12 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from gateway.db import tenant_session
 from gateway.routes.team_chats import voice
 from gateway.routes.team_chats.upload import read_capped
-from gateway.team_channels import ingest, wa_link, wa_wire
-from gateway.team_channels.flags import team_chats_connect_allowed, team_chats_voice_allowed
+from gateway.team_channels import answers, ingest, tags, wa_link, wa_wire
+from gateway.team_channels.flags import (
+    team_chats_connect_allowed,
+    team_chats_reply_allowed,
+    team_chats_voice_allowed,
+)
 from gateway.team_channels.ingest import IngestError, SourceMessage
 from gateway.team_channels.store import TeamChannelError, TeamStoreError
 
@@ -194,17 +198,30 @@ async def _ingest(db: Any, body: dict[str, Any], org: str
     if await _over_cap(org, len(messages)):
         raise _Flood
     stored: set[str] = set()
-    news: list[SourceMessage] = []
+    news: list[tags.Heard] = []
+    tagged = 0
 
     async def flush() -> None:
+        nonlocal tagged
         if news:
-            await ingest.ingest_messages(db, cid, "trial", list(news))
-            stored.update(await ingest.held_keys(db, cid, "trial", [m.source_key for m in news]))
+            new = [h.message for h in news]
+            await ingest.ingest_messages(db, cid, "trial", new)
+            stored.update(await ingest.held_keys(db, cid, "trial", [m.source_key for m in new]))
+            # FO-71b: who tagged Mira. Off the flag no tag is stored, so a
+            # later flip answers no old message.
+            if team_chats_reply_allowed(org):
+                tagged += await tags.record(db, cid, "trial", news)
             news.clear()
 
+    # FO-71b: a person can send a message with the id of an answer of Mira. The
+    # store then holds the words of that person as hers.
+    fresh = [m["id"] for m in messages if m["op"] == "new"]
+    taken = await answers.mine(db, cid, fresh) if fresh else set()
     for m in messages:
+        if m["op"] == "new" and m["id"] in taken:
+            continue
         if m["op"] == "new":
-            news.append(_source(m))
+            news.append(tags.Heard(_source(m), bool(m.get("mentions_me"))))
             continue
         await flush()
         if await ingest.apply_change(
@@ -223,7 +240,8 @@ async def _ingest(db: Any, body: dict[str, Any], org: str
         if m["op"] == "new" and m["kind"] == "voice" and m["id"] in stored])
     if ask:
         answer["voice"] = ask
-    return answer, "stored", {"messages": len(messages), "stored": len(stored), "voice": len(ask)}
+    return answer, "stored", {"messages": len(messages), "stored": len(stored),
+                              "voice": len(ask), "tags": tagged}
 
 
 async def _gap(db: Any, body: dict[str, Any], _org: str
