@@ -36,10 +36,10 @@ import { useState } from "react";
 
 import Icon from "@/components/Icon";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
+import { openAnotherSignIn, SIGN_OUT_FAILED, signOutOf, SWITCH_FAILED } from "@/components/onboarding/accountActs";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { GlassPanel, OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import Button from "@/components/ui/Button";
-import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
 import { arohLook, productName } from "@/lib/brand";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 import {
@@ -61,12 +61,6 @@ export function adminMessage(email: string): string {
     "Please invite it: open Organisation, then Members & roles, then Invite. " +
     "Then tell me, and I will sign in again. Thank you."
   );
-}
-
-/** The other accounts of a read: those that are not this person's address. */
-function othersOf(email: string, { enabled, others }: Accounts): Accounts["others"] {
-  const mine = email.trim().toLowerCase();
-  return enabled ? others.filter((o) => o.email.trim().toLowerCase() !== mine) : [];
 }
 
 /**
@@ -122,33 +116,21 @@ export function NoMembershipActs({
     run(
       "switch",
       async () => {
-        // ⚠️ The read that throws. A read that failed must not look like "no
-        // switcher", because that arm signs out of every account.
-        const held = await readAccounts();
-        if (othersOf(email, held).length > 0) {
-          setShowHeld(true);
-          return false;
-        }
-        // With no switcher there is no slot to keep this account in.
-        if (!held.enabled) await signOutAll();
-        else if (!(await addAccount())) throw new Error("the accounts route refused");
-        return true;
+        const leaves = await openAnotherSignIn(email);
+        if (!leaves) setShowHeld(true);
+        return leaves;
       },
-      "Could not open the sign-in page. Check your connection, then try again.",
+      SWITCH_FAILED,
     );
 
   const signOut = () =>
     run(
       "signout",
       async () => {
-        // A read that failed signs out of every account: a sign-out that
-        // leaves too little is the safe fault (`signOutThis`).
-        const others = othersOf(email, await fetchAccounts(false));
-        if (others.length === 0) await signOutAll();
-        else await signOutThis(email, others[0]);
+        await signOutOf(email);
         return true;
       },
-      "Could not sign out. Check your connection, then try again.",
+      SIGN_OUT_FAILED,
     );
 
   const copyMessage = async () => {
@@ -382,33 +364,21 @@ export function NoMembershipChooserActs({
     run(
       "switch",
       async () => {
-        // ⚠️ The read that throws. A read that failed must not look like "no
-        // switcher", because that arm signs out of every account.
-        const held = await readAccounts();
-        if (othersOf(email, held).length > 0) {
-          setShowHeld(true);
-          return false;
-        }
-        // With no switcher there is no slot to keep this account in.
-        if (!held.enabled) await signOutAll();
-        else if (!(await addAccount())) throw new Error("the accounts route refused");
-        return true;
+        const leaves = await openAnotherSignIn(email);
+        if (!leaves) setShowHeld(true);
+        return leaves;
       },
-      "Could not open the sign-in page. Check your connection, then try again.",
+      SWITCH_FAILED,
     );
 
   const signOut = () =>
     run(
       "signout",
       async () => {
-        // A read that failed signs out of every account: a sign-out that
-        // leaves too little is the safe fault (`signOutThis`).
-        const others = othersOf(email, await fetchAccounts(false));
-        if (others.length === 0) await signOutAll();
-        else await signOutThis(email, others[0]);
+        await signOutOf(email);
         return true;
       },
-      "Could not sign out. Check your connection, then try again.",
+      SIGN_OUT_FAILED,
     );
 
   const copyMessage = async () => {

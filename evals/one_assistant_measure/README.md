@@ -606,6 +606,8 @@ The fence is `tests/unit/test_one_assistant_measure_split.py`. The rule lives in
 
 Each has the tags `t2874` and `case:<k>`. They are in the `email` set, so the E set of the compare rule leaves them out. They run on the `pack` arm only.
 
+The prompt rules of task 2874 are off unless `CHAT_ACT_RULES_ORGS` names the org of the run. So a plain run measures the old prompt. To measure the rules, set `CHAT_ACT_RULES_ORGS=*` in the environment of run A, and leave it empty for run B.
+
 | Case | The defect of the owner chat of 2026-11-11 | New check |
 |---|---|---|
 | 1 | A forward became a new mail | `act_kept` |
