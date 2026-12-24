@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query, Request
@@ -63,6 +63,8 @@ class Search(BaseModel):
     after: str | None = Field(None, max_length=_MAX_ID)
     before: str | None = Field(None, max_length=_MAX_ID)
     before_id: str | None = Field(None, max_length=_MAX_ID)
+    #: FILES-3a: only the messages with a file, of any kind or of one kind.
+    files: Literal["any", "image", "video", "audio", "document"] | None = None
 
 
 def _no_message() -> HTTPException:
@@ -95,13 +97,13 @@ async def _search(request: Request, user: UserContext) -> dict[str, Any]:
         asked = None
     if asked is None:
         # Outside the `except`: the text of that error holds the words.
-        raise refuse(422, "bad_search", "A search holds q, sender, chat, after, before "
-                                        "and before_id, with 200 characters at most.")
+        raise refuse(422, "bad_search", "A search holds q, sender, chat, after, before, "
+                                        "before_id and files, with 200 characters at most.")
     # `clean_text` takes a NUL out. Else a search for one NUL has no word left
     # in the statement, and it gives every message.
     q, sender, chat = (clean_text(v or "", chat_messages.MAX_QUERY).strip()
                        for v in (asked.q, asked.sender, asked.chat))
-    if not q and not sender:
+    if not q and not sender and not asked.files:
         raise refuse(422, "no_words", "Type a word or the name of a person.")
     after, before = moment(asked.after), moment(asked.before)
     async with tenant_session() as db:
@@ -109,7 +111,7 @@ async def _search(request: Request, user: UserContext) -> dict[str, Any]:
                     else await readable_channels(db, user.email or ""))
         found = await chat_messages.search(
             db, channels, q=q, sender=sender, after=after, before=before,
-            before_id=asked.before_id or None)
+            before_id=asked.before_id or None, files=asked.files)
         if found is None:
             raise _no_message()
         with_file = await files.of_messages(db, channels, (m.id for m in found.messages))

@@ -48,12 +48,12 @@ the tenant wrapper (R5). Fences: ``tests/unit/test_tool_packs_registry.py``,
 from __future__ import annotations
 
 import asyncio
-import copy
-import inspect
 import contextlib
 import contextvars
+import copy
 import functools
 import hashlib
+import inspect
 import json
 import re
 import sys
@@ -2663,6 +2663,11 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
 - "Show me the message": search for the word, and for its other words, such as date,
   shift, postpone, kal, parso, agle hafte. Then give the message as it stands, with its
   link.
+- "Which photos did Arun send in Dispatch on Monday?", "the PDF from the group":
+  search with files (any, image, video, audio or document), and with the person, the
+  group and the days. Each row says what the file is, or why it is not kept. You see
+  the name, the type and the size of a file and not what is in it: say so, and give the
+  link of its message.
 - People mix Hindi and English, and they spell freely. Before you say that a thing was
   not said, search with at least two other words: tomorrow and kal, send and bhej,
   dispatch and nikal, paid and payment or paisa, late and der.

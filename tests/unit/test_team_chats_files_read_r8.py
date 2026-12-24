@@ -40,7 +40,7 @@ import structlog
 from acb_common import get_settings, object_store
 from gateway.jobs import daily_cap
 from gateway.routes.team_chats import file_reads
-from gateway.team_channels import files
+from gateway.team_channels import chat_messages, files
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
@@ -517,3 +517,95 @@ async def test_the_list_uses_its_index(wa, app_engine) -> None:  # noqa: F811
                 if n.get("Relation Name") == "team_channel_messages"]
         assert all(n["Actual Rows"] <= 1 for n in read), (name, plan)
         print(f"EXPLAIN {name}: {plan['Execution Time']:.1f} ms")
+
+
+# ── The search for files (FILES-3a, §7.15.7) ────────────────────────────────
+
+async def _find(w: Any, who: str = "asha", **body: Any) -> Any:
+    return await _http(w, who, "POST", "/team-chats/search", json=body)
+
+
+@_DB_GATE
+async def test_a_search_finds_files_by_kind_person_day_and_group(wa) -> None:
+    await intake._link(wa)
+    await _share(wa, "M1", PDF, sent_at="2026-12-01T10:00:00Z")
+    await _share(wa, "M2", JPG, media_name="", sent_at="2026-12-02T10:00:00Z")
+    await intake._say(wa, "M3", sent_at="2026-12-03T10:00:00Z")
+    await intake._send(wa, "M3", too_large=True)
+    other = await _group(wa, "asha", title="Nashik")
+    at = datetime(2026, 12, 4, 10, tzinfo=UTC)
+    await _fill(wa, other, [_msg("a", at, kind="media", body="", media_name="Plan.jpg"),
+                            _msg("b", at, "a text"), _msg("c", at, kind="media", body="", media_name="x")])
+    _admin(wa.p, wa.a,
+           "INSERT INTO team_channel_files (organization_id, channel_id, message_id, state, kind, "
+           "mime, size_bytes, sha256, content, sent_at) SELECT organization_id, channel_id, id, "
+           "'stored', 'image', 'image/jpeg', 1, repeat('a', 64), '\\x00'::bytea, sent_at "
+           "FROM team_channel_messages WHERE channel_id = CAST(:c AS uuid) AND source_key = 'a' "
+           "AND organization_id = CAST(:o AS uuid)", c=other)
+
+    async def days(**body: Any) -> list[int]:
+        got = await _find(wa, **body)
+        assert got.status_code == 200, got.text
+        assert all(m["file"] for m in got.json()["messages"])
+        return [int(m["sent_at"][8:10]) for m in got.json()["messages"]]
+
+    assert await days(files="any") == [4, 3, 2, 1], "a media message with no file row is out"
+    assert await days(files="image") == [4, 2]
+    assert await days(files="document") == [1], "a file with no bytes has no kind"
+    assert await days(files="video") == await days(files="audio") == []
+    assert await days(files="image", sender="asha") == [2]
+    assert await days(files="image", chat=other) == [4]
+    assert await days(files="any", q="offer", before="2026-12-02T00:00:00Z") == [1]
+    assert await days(files="any", after="2026-12-02T00:00:00Z",
+                      before="2026-12-03T00:00:00Z") == [2]
+    first = (await _find(wa, files="any")).json()["messages"][1]["id"]
+    assert await days(files="any", before_id=first) == [2, 1]
+    for bad in ({"files": "zip"}, {"files": "image\x00"}, {"files": ["image"]}):
+        assert (await _find(wa, **bad)).status_code == 422
+    assert _code(await _find(wa)) == _code(await _find(wa, files=None)) == "no_words"
+
+
+@_DB_GATE
+async def test_a_search_for_files_reads_only_the_groups_of_the_member(wa) -> None:
+    chat = await intake._link(wa)
+    await _share(wa, "M1", PDF)
+    assert len((await _find(wa, files="any")).json()["messages"]) == 1
+    for who in ("admin", "owner", "ben", "bob", "bea"):
+        assert (await _find(wa, who, files="any")).json()["messages"] == [], who
+        made = await _find(wa, who, files="any", chat=chat)
+        absent = await _find(wa, who, files="any", chat=MISSING)
+        assert (made.status_code, made.json()) == (absent.status_code, absent.json())
+        assert _code(made) == "no_chat"
+
+
+@_DB_GATE
+async def test_a_search_for_files_ends_in_its_time(wa, app_engine) -> None:  # noqa: F811
+    """As the app role under FORCE RLS, with 200,000 messages and 25,000
+    files of one group. The scan of the newest messages finds none, so it
+    reads all of its 20,000 rows."""
+    chat = await _group(wa, "asha")
+    _admin(wa.p, wa.a,
+           "WITH m AS (INSERT INTO team_channel_messages (organization_id, channel_id, source, "
+           "source_key, sent_at, kind, sender_label, body) SELECT CAST(:o AS uuid), "
+           "CAST(:c AS uuid), 'trial', 'k' || i, now() - i * interval '1 minute', 'media', "
+           "'Asha', '' FROM generate_series(1, 200000) i "
+           "RETURNING organization_id, channel_id, id, sent_at) "
+           "INSERT INTO team_channel_files (organization_id, channel_id, message_id, state, "
+           "sent_at) SELECT organization_id, channel_id, id, 'failed', sent_at FROM m "
+           "ORDER BY sent_at LIMIT 25000", c=chat)
+    _admin(wa.p, wa.a, "ANALYZE team_channel_files")
+    _admin(wa.p, wa.a, "ANALYZE team_channel_messages")
+    for kind in (chat_messages.FILE_ANY, "image"):
+        with app_engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": wa.a})
+            c.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
+                      {"ms": str(chat_messages.SEARCH_TIMEOUT_MS)})
+            got = c.execute(text("EXPLAIN (ANALYZE, FORMAT JSON) "
+                                 + chat_messages.found_sql(files=kind)),
+                            {"ids": [chat], "scan": chat_messages.SEARCH_SCAN,
+                             "matches": 500, "n": 51, "words": ["%"], "sender": None,
+                             **({} if kind == chat_messages.FILE_ANY else {"file_kind": kind})},
+                            ).scalar_one()
+        plan = (got if isinstance(got, list) else json.loads(got))[0]
+        print(f"EXPLAIN {kind}: {plan['Execution Time']:.1f} ms")
+        assert plan["Execution Time"] < chat_messages.SEARCH_TIMEOUT_MS / 2, plan

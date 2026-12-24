@@ -206,6 +206,22 @@ def _holds(row: str) -> str:
              ILIKE CAST(:sender AS text))"""
 
 
+#: FILES-3a (§7.15.7): what a search for files asks of a message. ``any`` is a
+#: message with a row in ``team_channel_files``, with its bytes or with the
+#: reason that there are none. A kind is known only from the bytes.
+FILE_ANY = "any"
+
+
+def _has_file(row: str, kind: bool) -> str:
+    """The clause: the row has a file, and with *kind* a file of ``:file_kind``."""
+    return f"""AND EXISTS (
+         SELECT 1 FROM team_channel_files f
+          WHERE f.organization_id = {_BOUND_ORG}
+            AND f.channel_id = {row}.channel_id
+            AND f.message_id = {row}.id
+            {"AND f.kind = :file_kind" if kind else ""})"""
+
+
 def _dates(row: str, after: bool, before: bool) -> str:
     return (f"{f'AND {row}.sent_at >= :after' if after else ''}"
             f" {f'AND {row}.sent_at < :before' if before else ''}")
@@ -227,7 +243,8 @@ def _scan_sql(*, columns: str, after: bool, before: bool, place: bool, limit: st
      {limit}"""
 
 
-def found_sql(*, after: bool = False, before: bool = False, place: bool = False) -> str:
+def found_sql(*, after: bool = False, before: bool = False, place: bool = False,
+              files: str | None = None) -> str:
     """The statement that finds the messages. The words and the person are
     OUTSIDE the limit of each group.
 
@@ -244,6 +261,7 @@ WITH raw AS MATERIALIZED (
     FROM unnest(CAST(:ids AS uuid[])) AS g (id)
    CROSS JOIN LATERAL ({scan}) n
    WHERE {_holds("n")}
+     {_has_file("n", files != FILE_ANY) if files else ""}
    ORDER BY {NEWEST_FIRST}
    LIMIT CAST(:matches AS integer)
 ), p AS MATERIALIZED (
@@ -437,8 +455,12 @@ async def search(
     after: datetime | None = None,
     before: datetime | None = None,
     before_id: str | None = None,
+    files: str | None = None,
 ) -> Found | None:
     """The messages of *channels* that hold each word of *q*, newest first.
+
+    *files* keeps only a message with a file: :data:`FILE_ANY`, or one kind of
+    ``files.KINDS``. A message with a file is never a double (:func:`_first`).
 
     ``before_id`` is the last message of the page before, and the search goes
     on after it. Many messages share one time, so a time cannot say where a
@@ -465,9 +487,10 @@ async def search(
         base["before"] = before
     if place is not None:
         base.update(at=place.sent_at, seq=place.seq)
+    kind = {"file_kind": files} if files and files != FILE_ANY else {}
     await db.execute(text(_TIMEOUT_SQL), {"ms": str(SEARCH_TIMEOUT_MS)})
-    rows = (await db.execute(text(found_sql(**shape)), {
-        **base, "matches": _MATCHES, "n": SEARCH_ROWS + 1,
+    rows = (await db.execute(text(found_sql(**shape, files=files)), {
+        **base, **kind, "matches": _MATCHES, "n": SEARCH_ROWS + 1,
         "words": [like(w) for w in words] or ["%"], "sender": like(person) if person else None,
     })).all()
     back = (await db.execute(text(read_back_sql(**shape)), base)).scalar_one()

@@ -139,6 +139,7 @@ REFUSALS: dict[str, str] = {
     "no_answer": "The team chats did not answer. Call the same tool again, one time.",
     # The arguments.
     "no_words": "Give the words to look for, or the name of a person, or both.",
+    "bad_files": "files is any, image, video, audio or document. Nothing was read.",
     "too_long": f"The words and the name hold {MAX_QUERY} characters at most, each.",
     "bad_day": ("A day is today, yesterday, or a date such as 2026-12-08 in the last 365 days. "
                 "since and until can also be a time such as 2026-12-08T09:30. Nothing was "
@@ -403,7 +404,6 @@ def _name(value: Any) -> str:
 
 #: The line in place of the text of a message that is no text.
 _KIND_LINES = {
-    "media": "[a file, which is not kept here]",
     "voice": "[a voice note, and nobody turned it into text]",
     "system": "[a notice of the group, such as a person who joined]",
     "deleted": "[this message was deleted]",
@@ -421,6 +421,39 @@ _VOICE_LINES = {
 }
 
 
+#: The kinds of file that a search takes, and the word of each in a row.
+_FILE_KINDS = {"image": "a picture", "video": "a video", "audio": "a sound file",
+               "document": "a document"}
+FILE_FILTERS = ("any", *_FILE_KINDS)
+#: Why a file has no bytes, by its state (``team_chats.md`` §7.15.7 item 3).
+_FILE_LINES = {
+    "too_large": "a file, which is not kept here because it is too large",
+    "org_full": "a file, which is not kept here because the space for group files is full",
+    "failed": "a file, which could not be fetched from WhatsApp",
+}
+
+
+def _size(raw: Any) -> str:
+    if not isinstance(raw, int) or raw < 1:
+        return ""
+    return f"{raw / 1_048_576:.1f} MB" if raw >= 1_048_576 else f"{max(1, round(raw / 1024))} KB"
+
+
+def _file_line(row: dict[str, Any], media: str) -> str:
+    """The line of a message with a file: what it is, or why it is not here.
+    It never holds the id of the file: the link of the message is the handle."""
+    f = row.get("file")
+    name = f": {media}" if media else ""
+    if not isinstance(f, dict):
+        return f"[a file, which is not kept here{name}]"
+    if f.get("state") != "stored":
+        return f"[{_FILE_LINES.get(str(f.get('state')), 'a file, which is not kept here')}{name}]"
+    mime = str(f.get("mime") or "")
+    facts = [_FILE_KINDS.get(str(f.get("kind")), "a file"),
+             mime if re.fullmatch(r"[a-z]+/[a-z0-9.+-]+", mime) else "", _size(f.get("size"))]
+    return f"[{', '.join(x for x in facts if x)}{name}]"
+
+
 def _text_lines(row: dict[str, Any], most: int) -> list[str]:
     """The lines of one message. A line of the text starts with ``|``, so it
     cannot look like the row of another person, or like a note of this tool."""
@@ -429,8 +462,8 @@ def _text_lines(row: dict[str, Any], most: int) -> list[str]:
     out = []
     if kind == "voice" and row.get("voice") in _VOICE_LINES:
         out.append(f"  {_VOICE_LINES[row['voice']]}")
-    elif media:
-        out.append(f"  [a file, which is not kept here: {media}]")
+    elif kind != "deleted" and (media or kind == "media"):
+        out.append(f"  {_file_line(row, media)}")
     elif kind in _KIND_LINES:
         out.append(f"  {_KIND_LINES[kind]}")
     body = "" if kind == "deleted" else strip_hidden(str(row.get("body") or "")).strip()
@@ -567,13 +600,22 @@ _OTHER_WORDS = (
     "hold every word. Or use a person with no words.")
 
 
+#: The last word of each search for files. A file from before the group kept
+#: its files has no row, so the search cannot find it.
+_OLD_FILES = ("The search finds only the files that were kept here. An older file, and a file of a "
+              "group that comes from files, can be only in WhatsApp. Say so.")
+
+
 async def _search(words: str, sender: str, chat: str, since: str, until: str,
-                  before_id: str) -> str:
+                  before_id: str, files: str) -> str:
     member = _own_chat()
+    kind = str(files or "").strip().lower()
+    if kind and kind not in FILE_FILTERS:
+        raise _Stop("bad_files")
     q, person = one_line(words or ""), one_line(sender or "")
     if len(q) > MAX_QUERY or len(person) > MAX_QUERY:
         raise _Stop("too_long")
-    if not q and not person:
+    if not q and not person and not kind:
         raise _Stop("no_words")
     ask = await _begin(member)
     asked = (_group(ask.groups, chat),) if str(chat or "").strip() else ask.groups
@@ -588,6 +630,8 @@ async def _search(words: str, sender: str, chat: str, since: str, until: str,
         body["before"] = before.isoformat()
     if place:
         body["before_id"] = place
+    if kind:
+        body["files"] = kind
     status, data = await _pin._send("POST", SEARCH_PATH, ask.member, body)
     found = _checked(status, data)
     # A group that the route gives and the list does not: the admin changed
@@ -598,8 +642,11 @@ async def _search(words: str, sender: str, chat: str, since: str, until: str,
     covers = _covers(asked, ask.zone)
     if not rows:
         return "\n".join([
-            "No message was found." if not place else "No more message was found.",
-            reach, covers, _OTHER_WORDS if back is None else "", _times(ask.zone)])
+            ("No message was found." if not place else "No more message was found.")
+            if not kind else ("No such file was found." if not place
+                              else "No more such file was found."),
+            reach, covers, _OLD_FILES if kind else "",
+            _OTHER_WORDS if back is None and (q or not kind) else "", _times(ask.zone)])
     blocks = [_block(r, str(r.get("chat_id") or "").lower(),
                      _whole_name(r.get("chat_title")) or "a group", ask.zone, SEARCH_BODY)
               for r in rows]
@@ -613,7 +660,7 @@ async def _search(words: str, sender: str, chat: str, since: str, until: str,
     noun = "message" if high == 1 else "messages"
     return _answer(
         f"Found {high} {noun}, newest first.", blocks[low:high],
-        [more, reach, covers, _times(ask.zone),
+        [more, reach, covers, _OLD_FILES if kind else "", _times(ask.zone),
          "A message alone can mislead. Before you answer, call read_team_chat with around=<the id "
          "of the message> to see what came before it and after it.", _HOW])
 
@@ -969,7 +1016,7 @@ async def list_team_chats() -> str:
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def search_team_chats(
     words: str = "", sender: str = "", chat: str = "", since: str = "", until: str = "",
-    before_id: str = "",
+    before_id: str = "", files: str = "",
 ) -> str:
     """Search the messages of the member's team chats (WhatsApp groups), newest first, 50 at most.
 
@@ -988,9 +1035,10 @@ async def search_team_chats(
         since: the first day, as YYYY-MM-DD in the member's time. Or a time.
         until: the last day, as YYYY-MM-DD, with that day in it. Or a time.
         before_id: the id of the last message of the page before, for the next page.
+        files: any, image, video, audio or document, for the messages with such a file. Then words and sender can be empty.
     """
     return await _run(
-        "search_team_chats", _search(words, sender, chat, since, until, before_id))
+        "search_team_chats", _search(words, sender, chat, since, until, before_id, files))
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)

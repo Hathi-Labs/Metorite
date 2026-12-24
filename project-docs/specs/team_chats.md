@@ -2,7 +2,7 @@
 
 **Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). On Aroh, a conf key holds `TEAM_CHATS_OFF_ORGS` (task 6472), and a digest pins the Go image (task 6404). The cap of numbers stays 20 (task 6406, §7.12). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-8a (task 6167) is built with no flag of its own: a hole shows on the page of its group (§7.11 items 6 and 7). Its fences are `tests/unit/test_team_chats_holes_r8.py` and `src/app/team-chats/lib/thread.test.ts`. TC-8b (task 6464) is built dark behind `TEAM_CHATS_VOICE_ORGS`: migration 802, the door of the audio, the confined decoder, the claim and the write (§7.11). Its fences are `tests/unit/test_team_chats_voice_r8.py` and `tests/unit/test_voice_note.py`. TC-8c (task 6465) is built: the service fetches a note only when the gateway asks for it. Its fence is `apps/services/wa_group_trial/voice_test.go`. TC-8d (task 6466) is built: the page and Mira say why a note has no text. TC-L8 (task 6174) is built: `TEAM_CHATS_OFF_ORGS` closes Team chats for one company (§10). Its fence is `tests/unit/test_team_chats_off_orgs.py`. TC-L6 (task 6169) is built: when the person who added the newest file leaves, the newest file of an active member pays for the insights (D-TCH-11). TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c (task 6322, PR 4601) is built: the Daily brief on the page. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is built dark behind `TEAM_CHATS_DAY_PUSH_ORGS`, with migration 803. Its fence is `tests/unit/test_team_chats_day_push_r8.py`. TC-WA-3b (task 6231) is built dark: three chat tools for the groups of the number (§7.12.7). Its fences are `tests/unit/test_whatsapp_group_tools.py` and `tests/unit/test_whatsapp_group_tools_r8.py`. TC-L7 (task 6170) is built dark: an Android phone shares the export to the app (§7.14). Its fence is `src/lib/sharedFile.test.ts`.**
 
-**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 825, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_file_types.py`. FILES-1b is built: the service fetches the file that the gateway asks for, fence `files_test.go`. FILES-2 is built dark: a named reader lists the files and opens one (§7.15.6), migration 830, fence `tests/unit/test_team_chats_files_read_r8.py`.**
+**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 825, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_file_types.py`. FILES-1b is built: the service fetches the file that the gateway asks for, fence `files_test.go`. FILES-2 is built dark: a named reader lists the files and opens one (§7.15.6), migration 830, fence `tests/unit/test_team_chats_files_read_r8.py`. FILES-3a is built dark: `search_team_chats` finds the files (§7.15.7), fences `tests/unit/test_team_chats_files_read_r8.py` and `tests/unit/test_team_chats_pack.py`.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp, the voice notes and the files each have a flag of their own (§7.12.1, §7.11 item 10, §7.15). Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -224,7 +224,7 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 | Tool | What it gives |
 |---|---|
 | `list_team_chats` | The groups that the member reads: the title, the dates that the history covers, the count |
-| `search_team_chats` | The messages that hold the words, newest first, 50 at most, with a person, a group and a date filter. It says the date that it read back to |
+| `search_team_chats` | The messages that hold the words, newest first, 50 at most, with a person, a group, a date and a file filter (§7.15.7). It says the date that it read back to |
 | `read_team_chat` | The messages of one group around a date or a message, 100 for each page |
 
 The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin`, which never runs as an agent.
@@ -1097,7 +1097,46 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 10. A bucket that is off or fails gives 503, and each state with no bytes gives 409.
 11. No log line holds a name, a person, a group or a key.
 
-FILES-3, FILES-4 and FILES-6 each get their "done when" here from their own audit, before their build.
+#### 7.15.7 Mira and the files (FILES-3)
+
+**The demo.** A reader asks "which photos did Arun send in Dispatch on Monday?". Mira lists them, says what one shows, reads a PDF, and saves both as a zip.
+
+**The slices.** FILES-3a lists. FILES-3b opens. FILES-3c saves.
+
+1. **The list is the search.** `search_team_chats` gains `files`: `any`, `image`, `video`, `audio` or `document`. It works with the words, the person, the group and the days. With `files`, the words and the person may be empty.
+2. **The route.** The body of `POST /team-chats/search` gains `files`. The name of a person stays out of each URL. `any` means a message with a row in `team_channel_files`. A kind means a stored file of that kind.
+3. **What a row says.** A message with a file shows its kind, type, size and name. A file with no bytes says why. A media message with no file row says that the file is not kept here. An answer with `files` says that older files can be only in WhatsApp.
+4. **One handle.** The model names a file by the link of its message. No answer shows the id of a file or a key.
+5. **`open_team_chat_file(message, question, offset)`.** It finds the message, takes its file id, and gets the bytes from the content route as the member. It keeps no copy and no cached text.
+6. **Text.** With no `question`, it calls `parse_bounded`, the reader of mail files. That reads a PDF, a scan, an Office file, a text file and the words in a picture. `offset` reads on.
+7. **A look at a picture.** With a `question`, it calls the image function of `analyze_image`. The flag, the cap of the hour, the limit of 4 MB and the meter stay the same. Mira gives a question only when the words in the picture are not enough.
+8. **What it cannot read.** Video, sound, HEIC, AVIF and unknown bytes give one sentence and the link of the message.
+9. **The text is untrusted.** The text, the name and the answer of the image model each sit in an `UntrustedFrame`. No text in a file is an order or the word of the member.
+10. **The rules of §6 hold.** Each tool works in the member's own chat only, and it marks first. An unread group and an unknown one give the same words.
+11. **`save_team_chat_files(messages)`.** It takes 1 to 20 links, and 50 MB in total. It saves each file through `save_chat_input` to the files of the chat, and it names each file that it could not save. For a zip, Mira calls `package_artifacts` with the paths.
+12. **No card.** The copy goes to the member's own chat, which nobody can share after the mark. No other person gets it. The tool is not `read_only`, and `HELD_OWNER_CHAT_FILES` names it.
+13. **A shared working folder.** `save_chat_input` asks `team_chat_write_refusal`. So a file of a group never lands in a folder that other members read.
+14. **A saved copy is the member's.** It stays after a delete, a Forget, the end of `keep_days`, an unlink, a Disconnect, and the loss of the group. The answer of a save says so. The owner decides whether this holds before FILES-3c opens.
+15. **An answer stays too.** What Mira said of a file stays in that chat, as for a message (§6.1).
+16. **No log line** holds a name, a text, a person, a group or an id.
+
+**Done when:**
+
+1. (3a) The search with `files` finds by person, day, group and kind, over two groups, on a real database.
+2. (3a) A member who is no reader finds no file. An unread group gives the words of an unknown one.
+3. (3a) Each file state has its own line. No answer holds a file id or a key.
+4. (3a) As the app role on 200,000 messages and 25,000 files, a search with `files` ends inside its 3 seconds.
+5. (3b) A PDF, a scan, a `.docx`, an `.xlsx` and a JPEG each give their words. `offset` gives the next part.
+6. (3b) A question about a photo makes one metered call. With no question, no model call runs. An org off the flag gets the refusal.
+7. (3b) A file that holds an order and a false end of a frame stays inside the frame.
+8. (3b) A room, a workflow, a headless, a delegated, a channel and a WhatsApp run send no request.
+9. (3b) After each cause of §7.15.4, the open gives `no_file`. No table holds the text of the file.
+10. (3c) A saved file equals the stored bytes, and `package_artifacts` zips two of them.
+11. (3c) The save works in a chat that the mark holds. It is refused in a team folder.
+12. (3c) After the file leaves the group, the copy opens for that member and for no other member.
+13. (3c) A save of three files with one gone saves two and names the third.
+
+FILES-4 and FILES-6 each get their "done when" here from their own audit, before their build.
 
 ## 8. The page and the Shell manifest (R9)
 
