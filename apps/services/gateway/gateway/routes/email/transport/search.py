@@ -1055,7 +1055,8 @@ def vector_bits_sql(
     ``cand_rows``, the count that :func:`_bits_rows` needs.
 
     ``win`` is a sub-select and not a CTE. So Postgres knows its order, and
-    it stops the lookups of the mail when the pool is full. The vector of the
+    it can stop the lookups of the mail when the pool is full. The answer does
+    not depend on that plan, and no test proves it on a large scope. The vector of the
     query is quantized in a sub-select of its own, so Postgres does it once
     and not once for each row, on a generic plan too.
     """
@@ -1087,7 +1088,8 @@ async def _bits_rows(
     it, such as an old mail of a dated search. The second read then has no
     window, so it loses no mail. A first read with no row carries no count, so
     it reads again too. Both reads share the one limit
-    :data:`VECTOR_STATEMENT_MS`.
+    :data:`VECTOR_STATEMENT_MS`. A second read that passes it keeps the rows
+    of the first, when they fill the answer.
     """
     began = time.monotonic()
     limit = int(params["limit"])
@@ -1099,9 +1101,21 @@ async def _bits_rows(
     if rows and rows[0].cand_rows >= min(pool, max(VECTOR_BITS_MIN, limit)):
         return list(rows)
     left = VECTOR_STATEMENT_MS - int((time.monotonic() - began) * 1000)
-    await db.execute(text(_VECTOR_BITS_SQL), {"ms": str(max(1, left))})
-    return list((await db.execute(text(vector_bits_sql(
-        where_sql, owned_sql, windowed=False, columns=columns)), params)).fetchall())
+    try:
+        # A savepoint, so a cancelled second read leaves the transaction whole.
+        async with db.begin_nested():
+            await db.execute(text(_VECTOR_BITS_SQL), {"ms": str(max(1, left))})
+            return list((await db.execute(text(vector_bits_sql(
+                where_sql, owned_sql, windowed=False, columns=columns)),
+                params)).fetchall())
+    except Exception as exc:
+        from gateway.retrieval.names import _cancelled
+
+        # The first rows are the nearest of the scope, because the window is
+        # in Hamming order. With enough of them for the answer, keep them.
+        if not _cancelled(exc) or len(rows) < limit:
+            raise
+        return list(rows)
 
 
 async def _nearest_rows(
@@ -1279,7 +1293,7 @@ async def _vector_read(
             db, where_sql, owned, params, indexed=indexed,
             bits=bits_read_allowed(getattr(user, "organization_id", None)))
     if indexed and not rows:
-        raise VectorScanShort("the vector index gave no row of the scope")
+        raise VectorScanShort("the vector read gave no row of the scope")
     return _vector_hits(rows)
 
 
@@ -1410,7 +1424,7 @@ async def _nearest_sent_rows(
         db, _SENT_SCOPE, owned, params, indexed=indexed,
         bits=bits_read_allowed(current_tenant()), columns="em.body_text, em.snippet")
     if indexed and not rows:
-        raise VectorScanShort("the vector index gave no row of the scope")
+        raise VectorScanShort("the vector read gave no row of the scope")
     return rows
 
 

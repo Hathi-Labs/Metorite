@@ -336,6 +336,30 @@ async def test_the_two_reads_end_at_the_one_limit(world, monkeypatch, slow_read)
     assert time.monotonic() - began < 3.0 and len(calls) == slow_read
 
 
+async def test_a_slow_second_read_keeps_the_rows_of_the_first(world, monkeypatch) -> None:
+    """The window holds fewer than the least pool, but it fills the answer."""
+    p = world["p"]
+    for _ in range(30):
+        _add_mail(p.admin_engine, p.org_a, world["mine"], _vec(1.0), 0)
+    monkeypatch.setattr(email_search, "VECTOR_BITS_MIN", 40)
+    monkeypatch.setattr(email_search, "VECTOR_STATEMENT_MS", 1000)
+    monkeypatch.setattr(email_search, "VECTOR_BITS_POOL", 40)
+    monkeypatch.setattr(email_search, "VECTOR_BITS_WINDOW", 20)
+    real, calls = email_search.vector_bits_sql, []
+
+    def slow(where_sql: str, owned_sql: str, **kw: Any) -> str:
+        calls.append(kw["windowed"])
+        sql = real(where_sql, owned_sql, **kw)
+        if kw["windowed"]:
+            return sql
+        return (f"SELECT * FROM ({sql}) AS slow"
+                " WHERE (SELECT count(*) FROM pg_sleep(5)) = 1")
+
+    monkeypatch.setattr(email_search, "vector_bits_sql", slow)
+    hits = await _ask(_user(OWNER_A, p.org_a), _Embedder(QUERY))
+    assert calls == [True, False] and hits
+
+
 async def _one(*_a: Any, **_kw: Any) -> int:
     return 1
 
