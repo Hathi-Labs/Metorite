@@ -8,20 +8,19 @@
  *
  * The memory lives as long as the document: `CustomScreen` owns it, and a new dispatcher in the same frame gets the same one.
  * ⚠️ A limit: a role that shrinks and grows between two package reads is not noted.
+ * Fence: `components/studio/customScreenRights.test.ts`.
  */
 import { isBlind, type Rights } from "./memberCan";
 
 export interface HiddenMemory {
   /** Each `<object>.<key>` that some record hid. */
   keys: Set<string>;
-  /** The objects that were in `can` in EACH note, and those of them that had a list or a get. Null before the first note. */
-  named: Set<string> | null;
+  /** The objects that had a list or a get in EACH note, so one that was not in `can` is out too. Null before the first note. */
   read: Set<string> | null;
 }
 
-export const newHiddenMemory = (): HiddenMemory => ({ keys: new Set(), named: null, read: null });
+export const newHiddenMemory = (): HiddenMemory => ({ keys: new Set(), read: null });
 
-const both = (was: Set<string> | null, now: string[]): Set<string> => new Set(was ? now.filter((x) => was.has(x)) : now);
 const readable = (who: Rights, object: string): boolean => {
   const one = who.can && Object.hasOwn(who.can, object) ? who.can[object] : undefined;
   return !!one && (one.verbs.includes("list") || one.verbs.includes("get"));
@@ -36,8 +35,8 @@ export function noteHidden(memory: HiddenMemory, who: Rights | undefined): void 
     // An older gateway has no `unread` list. Then each closed key counts as hidden.
     for (const key of one.unread ?? one.closed) memory.keys.add(`${object}.${key}`);
   }
-  memory.named = both(memory.named, names);
-  memory.read = both(memory.read, names.filter((o) => readable(who, o)));
+  const was = memory.read;
+  memory.read = new Set(names.filter((o) => readable(who, o) && (was === null || was.has(o))));
 }
 
 /**
@@ -51,7 +50,6 @@ export function hiddenStop(memory: HiddenMemory, who: Rights, object: string, ke
   if (isBlind(who, object, key)) return "closed";
   const one = who.can && Object.hasOwn(who.can, object) ? who.can[object] : undefined;
   if (!one || one.closed.includes(key) || one.unread?.includes(key)) return null;
-  const grown = memory.named !== null && !memory.named.has(object)
-    || memory.read !== null && !memory.read.has(object) && readable(who, object);
+  const grown = memory.read !== null && !memory.read.has(object) && readable(who, object);
   return grown || memory.keys.has(`${object}.${key}`) ? "old" : null;
 }

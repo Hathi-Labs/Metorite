@@ -151,6 +151,18 @@ describe("a role that grows while the frame of a code screen stays", () => {
     await only.show();
     expect(await only.save({ text: "x" }, "object:part.update")).toBe("ran");
   });
+  it("a noted key that is now closed and readable goes to the door. An older gateway has no `unread`, so its closed keys count", async () => {
+    const b = block(READS);
+    await b.show();
+    await b.show({ rights: rights({ job: { verbs: VERBS, closed: ["memo"], unread: [] } }) });
+    expect(await b.save({ memo: "x" })).toBe("ran");
+    h.slots = [];
+    const old = block(rights({ job: { verbs: VERBS, closed: ["memo"] } }));
+    await old.show();
+    await old.show({ rights: rights({ job: { verbs: VERBS, closed: [] } }) });
+    expect(await old.save({ title: "a" })).toBe("ran");
+    expect(await old.save({ memo: "" })).toBe(oldScreenReason("memo"));
+  });
   it("the owner and the flag off note nothing and stop nothing", async () => {
     for (const who of [{ owner: true }, { owner: false }] as Rights[]) {
       h.slots = [];
