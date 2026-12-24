@@ -139,6 +139,9 @@ export function filesValue(files: readonly FileItem[]): { id: string }[] {
   return files.filter((f): f is FileItem & { id: string } => !!f.id).map((f) => ({ id: f.id }));
 }
 
+/** The files of `added` that `held` does not hold. The store takes one id twice, and the page would show one file as two. */
+const notHeld = (added: readonly FileItem[], held: readonly FileItem[]) => added.filter((f) => !f.id || !held.some((h) => h.id === f.id));
+
 export function shipRowOf(row: Record<string, unknown>): ShipRow {
   return {
     id: str(row.id), reference: str(row.reference), customer: str(row.customer), carrier: str(row.carrier), tracking: str(row.tracking),
@@ -422,10 +425,15 @@ export function typedIn(given: Boxes, stage?: Stage): Action[] {
   return (Object.keys(empty) as Action[]).filter((a) => !same(boxes[a], empty[a]));
 }
 
-/** The boxes that still fit a shipment: an action that it can no longer take loses its text. `goneText` gives the words for it. */
-export function fitBoxes(boxes: Boxes, s: Standing): Boxes {
+/**
+ * The boxes that still fit a shipment: an action that it can no longer take loses its text. `goneText` gives the words for
+ * it. A picked proof that the shipment holds already leaves its box: it landed with a write that lost its answer.
+ */
+export function fitBoxes(boxes: Boxes, s: Standing & { proof?: readonly FileItem[] }): Boxes {
   let out = boxes;
-  for (const action of typedIn(boxes)) if (!allows(s, action)) out = clearBox(out, action);
+  const fresh = notHeld(boxes.deliver.proof, s.proof ?? []);
+  if (fresh.length < boxes.deliver.proof.length) out = { ...out, deliver: { ...out.deliver, proof: fresh } };
+  for (const action of typedIn(out)) if (!allows(s, action)) out = clearBox(out, action);
   return out;
 }
 
@@ -506,7 +514,7 @@ export function changePlan(s: ShipForm, d: Draft, by: Author): Plan | null {
     : d.action === "update" ? { ...(d.place.trim() ? { last_place: d.place.trim() } : {}), ...(d.due ? { due: d.due } : {}) }
     : d.action === "problem" ? { problem: note, problem_at: isoTime(by.now) }
       : d.action === "solve" ? { problem: null, problem_at: null }
-        : d.action === "deliver" ? { stage: "delivered", receiver: d.receiver.trim(), delivered_at: isoTime(happened), proof: filesValue([...s.proof, ...d.proof]),
+        : d.action === "deliver" ? { stage: "delivered", receiver: d.receiver.trim(), delivered_at: isoTime(happened), proof: filesValue([...s.proof, ...notHeld(d.proof, s.proof)]),
           ...(s.proof.length || s.earlierProof.length ? { earlier_proof: filesValue(s.proof).map((f) => f.id).join(",") || null } : {}) }
           : { stage: d.stage, receiver: null, delivered_at: null };
   return {
@@ -701,7 +709,7 @@ export function settle(writes: readonly Sent[], fresh: ShipForm, just: Plan | nu
  * that did not go. Its stage stays in the box, because the next stage of the changed shipment can be another one, and a
  * second press must never send a move that the member did not read.
  */
-export function settledBoxes(boxes: Boxes, before: Standing, fresh: Standing, clear: readonly Draft[], pressed?: Draft): Boxes {
+export function settledBoxes(boxes: Boxes, before: Standing, fresh: Standing & { proof?: readonly FileItem[] }, clear: readonly Draft[], pressed?: Draft): Boxes {
   let out = boxes;
   for (const draft of clear) if (sameDraft(draftOf(boxes, draft.action, before), draft)) out = clearBox(out, draft.action);
   out = fitBoxes(out, fresh);
