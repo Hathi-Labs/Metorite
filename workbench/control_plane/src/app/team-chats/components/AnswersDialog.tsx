@@ -9,7 +9,7 @@
  * other tab says who is in the group. Off is the default, and off keeps
  * nothing: a later turn-on starts with nothing picked and a new notice.
  *
- * The settings go with Save, all at once. A person changes at once.
+ * The settings go with Save, all at once. A person and a pause change at once.
  */
 
 import { useEffect, useState } from "react";
@@ -26,6 +26,7 @@ import {
   KINDS,
   NOTHING_SHARED,
   answersNotice,
+  pauseLine,
   peopleLine,
   shareLine,
   toggled,
@@ -35,6 +36,7 @@ import {
 import {
   asTeamChatError,
   isAbort,
+  pauseAnswers,
   readAnswers,
   saveAnswers,
   type AnswerSettings,
@@ -74,6 +76,7 @@ export default function AnswersDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadingTeam, setLoadingTeam] = useState(false);
+  const [pausing, setPausing] = useState<"group" | "company" | null>(null);
   const [round, setRound] = useState(0);
 
   const show = (found: AnswerSettings) => {
@@ -110,6 +113,20 @@ export default function AnswersDialog({
       setError(asTeamChatError(err).message);
     } finally {
       setLoadingTeam(false);
+    }
+  }
+
+  /** A pause changes at once, and keeps what the admin picked and did not save. */
+  async function pause(where: "group" | "company", paused: boolean) {
+    setPausing(where);
+    setError(null);
+    try {
+      const { paused: now } = await pauseAnswers(chat.id, where, paused);
+      setSettings((s) => s && { ...s, paused: now });
+    } catch (err) {
+      setError(asTeamChatError(err).message);
+    } finally {
+      setPausing(null);
     }
   }
 
@@ -172,6 +189,9 @@ export default function AnswersDialog({
               <Switch id="mira-answers-on" checked={on} disabled={busy} onChange={setOn} />
             </div>
             {line?.bad ? <Line {...line} /> : null}
+            {settings.on && on ? (
+              <Pauses paused={settings.paused} pausing={pausing} disabled={busy} onPause={(where, next) => void pause(where, next)} />
+            ) : null}
             {!on && settings.on ? (
               <p className={HINT}>Off forgets the team and what Mira may share. To turn it on again, post the notice again.</p>
             ) : null}
@@ -247,6 +267,43 @@ export default function AnswersDialog({
         )}
       </footer>
     </Modal>
+  );
+}
+
+/** The two pauses. A pause keeps the settings and the notice, and off does not. */
+function Pauses({
+  paused,
+  pausing,
+  disabled,
+  onPause,
+}: {
+  paused: AnswerSettings["paused"];
+  pausing: "group" | "company" | null;
+  disabled: boolean;
+  onPause: (where: "group" | "company", paused: boolean) => void;
+}) {
+  const line = pauseLine(paused);
+  const button = (where: "group" | "company", label: string) => (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      icon={paused[where] ? "Play" : "Pause"}
+      loading={pausing === where}
+      disabled={disabled || pausing !== null}
+      onClick={() => onPause(where, !paused[where])}
+    >
+      {label}
+    </Button>
+  );
+  return (
+    <div className="flex flex-col gap-2">
+      {line ? <Line bad words={line} /> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {button("group", paused.group ? "Start again in this group" : "Pause this group")}
+        {button("company", paused.company ? "Start again in every group" : "Pause every group")}
+      </div>
+    </div>
   );
 }
 

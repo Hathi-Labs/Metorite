@@ -93,6 +93,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   changed: "Another admin changed this a moment ago. This is what is saved now, so look at it again.",
   no_team: "Choose a team of your company.",
   team_cannot_open: "This team cannot open all that you chose. Look at the list again.",
+  unclear: "We cannot tell which person this is. Check again who is in the group.",
   no_person: "This person is not in the group now. Check again who is in it.",
   verified: "Someone in your company proved that this phone is theirs, so you cannot match it to another person.",
   is_member: "This person is in your company, so they are not a guest.",

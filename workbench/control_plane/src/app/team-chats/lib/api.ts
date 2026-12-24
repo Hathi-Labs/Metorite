@@ -512,8 +512,7 @@ export interface AnswerSettings {
   teams: { slug: string; name: string }[];
   choices: AnswerChoices;
   details: Record<string, { key: string; label: string }[]>;
-  /** The two pauses. An older server gives none, and the page draws none. */
-  paused?: { group: boolean; company: boolean };
+  paused: { group: boolean; company: boolean };
 }
 
 export interface AnswerSave {
@@ -543,6 +542,18 @@ export async function saveAnswers(chatId: string, change: AnswerSave): Promise<A
   )) as AnswerSettings;
 }
 
+/** Pause the answers of this group, or of every group of the company. */
+export async function pauseAnswers(chatId: string, where: "group" | "company", paused: boolean): Promise<AnswerSettings> {
+  return (await send(() =>
+    fetch(`/api/team-chats/${chatId}/answers/pause`, {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify({ where, paused }),
+      cache: "no-store",
+    }),
+  )) as AnswerSettings;
+}
+
 /** One person of a linked group. The name is what the person gave in WhatsApp. */
 export interface GroupPerson {
   id: string;
@@ -550,6 +561,7 @@ export interface GroupPerson {
   phone: string | null;
   /** The email of the member that this person is, or null. */
   member: string | null;
+  member_name?: string | null;
   how: "verified" | "matched" | null;
   guest: boolean;
 }

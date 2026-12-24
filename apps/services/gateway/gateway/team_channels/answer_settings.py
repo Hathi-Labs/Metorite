@@ -10,8 +10,8 @@ for a run and for a send. It is True only while all of these hold:
 * the group has an open link, and that link is not newer than the turn-on. So a
   group that an admin unlinks and links again starts off again.
 
-It does not read the pauses, the people or the flag. ``audience`` holds the
-people, ``flags`` the flag, and part 3 (task 6751) the pauses.
+It does not read the pauses, the people or the flag. ``answers.claim`` reads
+them again before each answer.
 
 :func:`states` gives the page one word for each linked group. This module
 writes nothing: ``policy.set_answers_on`` is the one writer.
@@ -35,6 +35,8 @@ ON = "on"
 #: The answers are on, and Mira stays silent: the people of the group are not
 #: known, or one of them has no match and is no guest.
 WAITING = "waiting"
+#: The answers are on, and an admin paused them, here or in every group.
+PAUSED = "paused"
 
 _FROM_SQL = f"""
   FROM team_chat_wa_links w
@@ -55,6 +57,10 @@ _ONE_SQL = f"SELECT {_ON} AS answers_on {_FROM_SQL} AND w.channel_id = CAST(:cid
 
 _STATES_SQL = f"""
 SELECT c.id::text AS id, {_ON} AS answers_on,
+       c.answers_paused_at IS NOT NULL OR EXISTS (
+            SELECT 1 FROM team_chat_wa_devices d
+             WHERE d.organization_id = c.organization_id
+               AND d.answers_paused_at IS NOT NULL) AS paused,
        CASE WHEN {_ON} THEN w.people_whole AND NOT EXISTS (
             SELECT 1 FROM team_channel_participants p
              WHERE p.organization_id = c.organization_id
@@ -63,6 +69,17 @@ SELECT c.id::text AS id, {_ON} AS answers_on,
                AND p.guest_at IS NULL
                AND {MEMBER_SQL} IS NULL) END AS ready
 {_FROM_SQL}
+"""
+
+
+_PAUSES_SQL = f"""
+SELECT EXISTS (SELECT 1 FROM team_channels
+                WHERE organization_id = {_BOUND_ORG}
+                  AND id = CAST(:cid AS uuid)
+                  AND answers_paused_at IS NOT NULL) AS here,
+       EXISTS (SELECT 1 FROM team_chat_wa_devices
+                WHERE organization_id = {_BOUND_ORG}
+                  AND answers_paused_at IS NOT NULL) AS everywhere
 """
 
 
@@ -82,7 +99,21 @@ async def answers_on(db: Any, channel_id: Any) -> bool:
     return await linked_answers(db, channel_id) is True
 
 
+async def pauses(db: Any, channel_id: Any) -> tuple[bool, bool]:
+    """If an admin paused the answers in this group, and in every group."""
+    row = (await db.execute(text(_PAUSES_SQL), {"cid": _channel_uuid(channel_id)})).one()
+    return row.here, row.everywhere
+
+
+def _state(row: Any) -> str:
+    if not row.answers_on:
+        return OFF
+    if row.paused:
+        return PAUSED
+    return ON if row.ready else WAITING
+
+
 async def states(db: Any) -> dict[str, str]:
-    """:data:`OFF`, :data:`ON` or :data:`WAITING` for each linked group."""
-    return {r.id: OFF if not r.answers_on else ON if r.ready else WAITING
-            for r in (await db.execute(text(_STATES_SQL))).all()}
+    """:data:`OFF`, :data:`ON`, :data:`WAITING` or :data:`PAUSED` for each
+    linked group."""
+    return {r.id: _state(r) for r in (await db.execute(text(_STATES_SQL))).all()}

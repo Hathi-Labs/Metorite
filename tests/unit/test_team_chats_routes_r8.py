@@ -180,7 +180,7 @@ def test_the_gateway_serves_each_route_of_the_list() -> None:
         # FO-71b part 5: what Mira answers does too,
         # `test_team_chats_reply_settings_r8.py`.
         and not ctx.path.startswith(("/team-chats/whatsapp", "/team-chats/people"))
-        and not ctx.path.endswith("/answers")
+        and "/answers" not in ctx.path
     }
     assert served == PAIRS
 

@@ -73,6 +73,12 @@ export function shareLine(share: AnswerShare): string {
   return `Mira uses what people said in this group, and also: ${list}.`;
 }
 
+/** The pause in words, or null when nothing is paused. */
+export function pauseLine(paused: { group: boolean; company: boolean }): string | null {
+  if (paused.company) return "Mira's answers are paused in every group of your company.";
+  return paused.group ? "Mira's answers are paused in this group." : null;
+}
+
 // ── The people ──────────────────────────────────────────────────────────────
 
 const phoneOf = (person: GroupPerson) => (person.phone ? `+${person.phone.replace(/^\+/, "")}` : null);
@@ -86,7 +92,7 @@ export function personLabel(person: GroupPerson): string {
 export function personLine(person: GroupPerson): string {
   const phone = person.name?.trim() ? phoneOf(person) : null;
   const who = person.member
-    ? `${personDisplayName(null, person.member)} in your company`
+    ? `${personDisplayName(person.member_name, person.member)} in your company`
     : person.guest
       ? "Guest"
       : "Mira does not know this person";

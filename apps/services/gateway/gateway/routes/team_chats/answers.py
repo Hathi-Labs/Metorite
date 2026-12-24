@@ -6,6 +6,8 @@ Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3, FO-71b.
 * ``GET  /team-chats/{chat_id}/answers``: the settings, the teams of the
   company, and what the chosen team can open. ``?team=`` asks for another team.
 * ``POST /team-chats/{chat_id}/answers``: save the whole page.
+* ``POST /team-chats/{chat_id}/answers/pause``: pause the answers of this group,
+  or of every group of the company, or end that pause. It keeps the settings.
 
 Rules that must stay true:
 
@@ -33,7 +35,7 @@ Fence: ``tests/unit/test_team_chats_reply_settings_r8.py``.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -50,7 +52,7 @@ from gateway.routes.team_chats.core import (
 from gateway.routes.team_chats.people import require_reply
 from gateway.routes.team_chats.upload import read_json
 from gateway.routes.team_chats.whatsapp import NoStoreRoute, require_connect
-from gateway.team_channels import answer_settings, policy, store
+from gateway.team_channels import answer_settings, policy, store, wa_link
 from gateway.team_channels.group_read import GROUP_PREFIX, bound_group_read, group_slug
 from gateway.team_channels.store import _BOUND_ORG
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
@@ -137,9 +139,11 @@ async def _page(db: Any, chat_id: str, team: str | None) -> dict[str, Any]:
         raise _no_team()
     projects = await policy.group_project_names(db, read.visibility) if read else []
     records = bool(read and read.crm)
+    here, everywhere = await answer_settings.pauses(db, chat_id)
     return {
         "on": on,
         "seen": seen,
+        "paused": {"group": here, "company": everywhere},
         "team": saved,
         "share": _share(live.scope if live else {}, {p["id"] for p in projects}, records),
         "teams": teams,
@@ -260,3 +264,43 @@ async def save_answers(
     chat_id: str, request: Request, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await answered(_save(request, user, chat_id))
+
+
+# ── The two pauses ──────────────────────────────────────────────────────────
+
+class _Pause(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    where: Literal["group", "company"]
+    paused: StrictBool
+
+
+async def _pause(request: Request, user: UserContext, chat_id: str) -> dict[str, Any]:
+    try:
+        asked = _Pause.model_validate(await read_json(request, MAX_BODY_BYTES))
+    except ValidationError:
+        raise refuse(422, "bad_request", "The request holds a value that is not good.") from None
+    cid = chat_id.strip().lower()
+    async with write_session(turn=False) as db:
+        if await answer_settings.linked_answers(db, cid) is None:
+            raise _not_linked()
+        if asked.where == "group":
+            changed = await store.set_answers_paused(db, cid, paused=asked.paused)
+        else:
+            changed = await wa_link.set_answers_paused(db, paused=asked.paused)
+        page = await _page(db, cid, None)
+        if page["paused"][asked.where] is not asked.paused:  # verify, do not predict
+            raise refuse(503, "store_failed", "This did not work. Try again in a minute.")
+    if changed:
+        record_admin_change(
+            user.email, "org.team_chat_answers_paused",
+            f"team_chat:{cid}" if asked.where == "group" else "team_chat_wa:answers",
+            paused=asked.paused)
+    return page
+
+
+@router.post("/pause", summary="Pause what Mira answers, in one group or in all")
+async def pause_answers(
+    chat_id: str, request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await answered(_pause(request, user, chat_id))

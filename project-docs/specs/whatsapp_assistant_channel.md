@@ -2279,7 +2279,7 @@ FO-43a (task 4448) wrote the channel policy of D241.6 into this section. It is a
 **Non-goals (D-CHT-6).**
 
 - CH-TEAM-1b adds no route and no UI.
-- FO-43b adds no UI. Its admin API is the one surface. No slice owns the policy UI yet. It goes with FO-77, or into a new UI row that the board adds.
+- FO-43b adds no UI. Its admin API is the one surface. FO-71b part 5 (task 6753) builds the page for a linked WhatsApp group. No slice owns the page of another channel yet.
 - No slice of this section sends a live message to a real person. CH-TEAM-2 owns the first live send, and it is an OWNER-GATE.
 - No slice flips a flag. `TEAM_CHANNELS_ORGS` stays off until the owner approves the flip (CLAUDE.md §4, D218).
 - No slice starts a 1:1 turn by itself (D-CHT-5).
@@ -3305,7 +3305,7 @@ Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test f
 
 The rules of every part:
 
-- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. Part 5 moves the policy routes. Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`, and `settle.settle_allowed`. Without the second one, an approved card would do nothing. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
+- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. The policy routes of FO-43b stay on `TEAM_CHANNELS_ORGS`. Their save has no notice, so Part 5 has its own routes, and that save never turns the answers on. Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`, and `settle.settle_allowed`. Without the second one, an approved card would do nothing. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
 - **Hathi Labs first.** TR1 of `front_office_apps.md` §2.7 stays. The code reads the flag and names no company.
 - **A linked group is marked by its link.** Live rows have the kind `whatsapp_group` and a `provider_id` that starts with `wal:`. So the transport kind of TR4 comes from the open row of `team_chat_wa_links`. No CHECK widens, and no live row changes. This replaces the FO-71 note of `front_office_apps.md` §10c.
 - **The build of each part is AGENT-SAFE and dark.** The flip and the first real group are OWNER-GATE.
@@ -3388,6 +3388,17 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 5. The new routes have their rows in the chat parity list.
 6. One list shows the people with no match, for every group. The admin matches a person, approves a guest, or reads how to remove the person in WhatsApp.
 7. The app tells the admin when a group is paused, and why. Nothing about it goes to the group.
+
+**How part 5 stores it** (task 6753).
+
+- `team_channel_policies.answers_on_at` (migration 831) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
+- `team_channels/answer_settings.answers_on` is the one reader. It is true only while the group has an open link that is not newer than the turn-on. For a linked group, the run open, the second read before the send and the claim of the send all ask it.
+- Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
+- Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.
+- The page shows an admin the names of the projects that the chosen team can open. This includes a project that the admin cannot open, because the same admin can give that access.
+- A save keeps only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`.
+- A disconnect of the number does not turn the answers off. The links stay, and no answer goes out without a connected number.
+- The chat tools for these acts are task 6764.
 
 **Gate of Part 5.** The owner approves the page before the merge.
 

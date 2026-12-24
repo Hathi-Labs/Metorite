@@ -82,17 +82,17 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_team_chats_reply_settings_r8.py" in r8_lists.must_run()
 
 
-def test_the_gateway_serves_the_two_routes_behind_each_gate() -> None:
+def test_the_gateway_serves_the_routes_behind_each_gate() -> None:
     from fastapi.routing import APIRoute, iter_route_contexts
     from gateway.main import app
     from gateway.routes.team_chats import core, people, whatsapp
 
     served = {(m, ctx.path) for ctx in iter_route_contexts(app.routes)
               if isinstance(getattr(ctx, "original_route", None), APIRoute)
-              for m in ctx.methods if ctx.path.endswith("/answers")
+              for m in ctx.methods if "/answers" in ctx.path
               and ctx.path.startswith("/team-chats")}
     path = "/team-chats/{chat_id}/answers"
-    assert served == {("GET", path), ("POST", path)}
+    assert served == {("GET", path), ("POST", path), ("POST", f"{path}/pause")}
     deps = [d.dependency for d in routes.router.dependencies]
     order = [core.require_team_chats, whatsapp.require_connect, people.require_reply,
              core.MANAGE.dependency]
@@ -131,7 +131,7 @@ def ans(grp):  # noqa: F811 - a fixture
             w.p, w.a, "INSERT INTO pm_projects (organization_id, name, created_by, "
                       "owns_statuses) VALUES (CAST(:o AS uuid), :n, 'x@example.test', true) RETURNING id::text", n=name)[0]
     _admin(w.p, w.a, "INSERT INTO pm_project_grants (organization_id, project_id, subject, "
-                     "granted_by) VALUES (CAST(:o AS uuid), CAST(:pid AS uuid), :s, "
+                     "created_by) VALUES (CAST(:o AS uuid), CAST(:pid AS uuid), :s, "
                      "'x@example.test')", pid=w.project["Atlas"], s=f"group:{TEAM}")
     _admin(w.p, w.a, "DELETE FROM crm_settings WHERE organization_id = CAST(:o AS uuid)")
     _admin(w.p, w.a, "INSERT INTO crm_settings (organization_id, access, access_groups) VALUES "
@@ -160,6 +160,11 @@ async def _save(w: Any, cid: str, who: str = "admin", **over: Any) -> Any:
         over["seen"] = r.json()["seen"] if r.status_code == 200 else None
     body = {"on": True, "team": TEAM, "share": {}, "notice_confirmed": True, **over}
     return await _http(w, who, "POST", f"/team-chats/{cid}/answers", json=body)
+
+
+async def _pause(w: Any, cid: str, where: str, paused: bool, who: str = "admin") -> Any:
+    return await _http(w, who, "POST", f"/team-chats/{cid}/answers/pause",
+                       json={"where": where, "paused": paused})
 
 
 async def _on(w: Any, cid: str, org: str | None = None) -> bool:
@@ -344,7 +349,8 @@ async def test_an_old_page_never_saves_over_a_newer_one(ans) -> None:
 async def test_a_member_who_is_no_admin_sees_and_changes_nothing(ans) -> None:
     """Done-when 4."""
     cid = await _link(ans)
-    for r in (await _get(ans, cid, "asha"), await _save(ans, cid, "asha")):
+    for r in (await _get(ans, cid, "asha"), await _save(ans, cid, "asha"),
+              await _pause(ans, cid, "group", True, "asha")):
         assert (r.status_code, _code(r)) == (403, "not_allowed")
     assert await _state(ans, cid, "asha") == "no key"
     assert not await _on(ans, cid)
@@ -355,7 +361,8 @@ async def test_off_the_flag_there_is_nothing(ans, monkeypatch) -> None:
     cid = await _link(ans)
     monkeypatch.setattr(get_settings(), "team_chats_reply_orgs", ans.b, raising=False)
     for who in ("admin", "asha"):
-        for r in (await _get(ans, cid, who), await _save(ans, cid, who, seen=None)):
+        for r in (await _get(ans, cid, who), await _save(ans, cid, who, seen=None),
+                      await _pause(ans, cid, "company", True, who)):
             assert (r.status_code, _code(r)) == (404, "not_found")
     assert await _state(ans, cid) == "no key"
 
@@ -363,7 +370,8 @@ async def test_off_the_flag_there_is_nothing(ans, monkeypatch) -> None:
 @_DB_GATE
 async def test_an_admin_of_b_reaches_no_group_of_a(ans) -> None:
     cid = await _link(ans)
-    for r in (await _get(ans, cid, "bea"), await _save(ans, cid, "bea", seen=None)):
+    for r in (await _get(ans, cid, "bea"), await _save(ans, cid, "bea", seen=None),
+              await _pause(ans, cid, "group", True, "bea")):
         assert (r.status_code, _code(r)) == (404, "not_linked")
     assert (await _save(ans, cid)).status_code == 200
     assert not await _on(ans, cid, ans.b)
@@ -378,7 +386,8 @@ async def test_an_admin_of_b_reaches_no_group_of_a(ans) -> None:
 @_DB_GATE
 async def test_a_bad_id_and_a_group_of_a_file_are_not_linked(ans) -> None:
     for cid in ("x", "00000000-0000-0000-0000-000000000000"):
-        for r in (await _get(ans, cid), await _save(ans, cid, seen=None)):
+        for r in (await _get(ans, cid), await _save(ans, cid, seen=None),
+                  await _pause(ans, cid, "group", True)):
             assert (r.status_code, _code(r)) == (404, "not_linked")
 
 
@@ -392,6 +401,32 @@ async def test_no_refusal_and_no_word_shows_an_id(ans) -> None:
     for r in got:
         words = r.json()["detail"]["message"]
         assert not UUID.search(words) and "ORGS" not in words and "group:" not in words, words
+
+
+# ── The pauses ──────────────────────────────────────────────────────────────
+
+@_DB_GATE
+async def test_an_admin_pauses_one_group_or_every_group(ans) -> None:
+    """Done-when 5. A pause keeps the settings, and it is not "off"."""
+    cid = await _link(ans)
+    share = {"projects": [ans.project["Atlas"]], "records": {}}
+    assert (await _save(ans, cid, share=share)).status_code == 200
+    for where in ("group", "company"):
+        r = await _pause(ans, cid, where, True)
+        assert r.status_code == 200, r.text
+        other = "company" if where == "group" else "group"
+        assert r.json()["paused"] == {where: True, other: False}
+        assert (r.json()["on"], r.json()["share"]) == (True, share)
+        assert await _state(ans, cid) == "paused"
+        assert (await _pause(ans, cid, where, True)).status_code == 200, "again changes nothing"
+        r = await _pause(ans, cid, where, False)
+        assert r.json()["paused"] == {"group": False, "company": False}
+        assert await _state(ans, cid) == "on"
+    assert len([e for e in ans.audit if "org.team_chat_answers_paused" in str(e)]) == 4
+    for bad in ({"where": "all", "paused": True}, {"where": "group"}, {"where": "group",
+                "paused": 1}):
+        r = await _http(ans, "admin", "POST", f"/team-chats/{cid}/answers/pause", json=bad)
+        assert _code(r) == "bad_request", bad
 
 
 # ── The people ──────────────────────────────────────────────────────────────
@@ -410,3 +445,15 @@ async def test_the_list_says_when_mira_waits(ans) -> None:
     _in_group(ans, {"phone": ASHA}, whole=False)
     await _post(ans, "refresh", chat_id=cid)
     assert await _state(ans, cid) == "waiting"
+
+
+@_DB_GATE
+async def test_a_match_shows_the_name_of_the_member(ans) -> None:
+    cid = await _link(ans)
+    _in_group(ans, {"phone": BINA})
+    await _post(ans, "refresh", chat_id=cid)
+    person = (await _seen(ans, cid))["people"][0]
+    assert (person["member"], person["member_name"]) == (None, None)
+    await _post(ans, "match", person_id=person["id"], member=_email("ben"))
+    person = (await _seen(ans, cid))["people"][0]
+    assert (person["member"], person["member_name"]) == (_email("ben"), "Ben Member")
