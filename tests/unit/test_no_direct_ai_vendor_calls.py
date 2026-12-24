@@ -164,12 +164,6 @@ _BASELINE: dict[str, _Entry] = {
         {"litellm verb acompletion": 1, "sdk litellm": 1},
         "The prompt-cache warm-up calls litellm, behind PROMPT_CACHE_PREWARM [2449 S2 and S3]",
     ),
-    "apps/services/whatsapp_ingestion/whatsapp_ingestion/wa_embeddings.py": _Entry(
-        {"litellm verb aembedding": 1, "sdk litellm": 1},
-        "WhatsApp embeddings call litellm.aembedding with the LLM key against "
-        "the gateway /v1/embeddings door, and the gate refuses that key "
-        "(S5 step 2) [2449 S2]",
-    ),
     "apps/services/gateway/gateway/routes/tasks/capability.py": _Entry(
         {"litellm verb aembedding": 1, "sdk litellm": 1},
         "Capability embeddings call litellm.aembedding with the LLM key "
