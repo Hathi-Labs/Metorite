@@ -44,7 +44,9 @@ at('connect --runner saves the second token in its own file, and starts nothing'
   const saved = JSON.parse(fs.readFileSync(runnerFile(), 'utf8'));
   assert.deepEqual(Object.keys(saved).sort(), ['kind', 'protection', 'savedAt', 'secret', 'version'], 'the file names no person');
   if (!WIN) assert.equal(fs.statSync(runnerFile()).mode & 0o777, 0o600);
-  assert.ok(!JSON.stringify(mcpConfig()).includes('runner'), 'no job gets the file of the runner');
+  // Not the word "runner": a GitHub runner keeps the checkout under /home/runner.
+  const config = JSON.stringify(mcpConfig());
+  assert.ok(!config.includes('connection-runner') && !config.includes(runner), 'no job gets the file of the runner');
   nothingStarted(f);
 });
 
