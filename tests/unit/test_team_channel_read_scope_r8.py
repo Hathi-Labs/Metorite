@@ -621,11 +621,16 @@ async def test_fo77_a_guest_lets_the_post_go_with_no_record(ns) -> None:
     mark = ("UPDATE team_channel_participants SET guest_at = {} WHERE channel_id = "
             "CAST(:c AS uuid) AND address = :x")
     run = await _run(ns, ns.ch_main, "asha")
+    before = await _run(ns, ns.ch_out, "asha")
     _admin_sql(ns.p, ns.a, mark.format("now()"), c=ns.ch_out, x=OUTSIDER)
     try:
         scope = await _scope(ns, ns.ch_out, "asha")
         assert scope.reason is None and scope.guest and scope.reads_nothing
         assert not scope.projects and not scope.crm_kinds and not scope.actions
+        # A run from before the guest could read records, so nothing goes, also
+        # for a sentence with no reference.
+        late = await _send(ns, before, "The deal is worth 40 lakh.")
+        assert not late.sent and late.reason == "guest_joined" and ns.fake.sent == []
         guest_run = await _run(ns, ns.ch_out, "asha")
         body = f"Ship it: /projects?task={ns.t1}\nThat is all."
         result = await _send(ns, guest_run, body)

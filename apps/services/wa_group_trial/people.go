@@ -52,6 +52,11 @@ func (f *fleet) people(ctx context.Context, org string, group types.JID) (int, a
 	}
 	for _, g := range all {
 		if g.JID == group {
+			if g.ParticipantCount == 0 {
+				// LIVE: only a real group shows if WhatsApp always counts. The
+				// list then proves less, and the log says so.
+				f.log.Print("WhatsApp gave no count of the people of a group")
+			}
 			return http.StatusOK, peopleIn(g, mine)
 		}
 	}
