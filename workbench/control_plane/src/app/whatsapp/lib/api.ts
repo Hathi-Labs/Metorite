@@ -7,6 +7,7 @@ import type {
   WaCategory,
   WaChat,
   WaChatContext,
+  WaConnectedAccount,
   WaConnectionInfo,
   WaEmbeddedResult,
   WaHistorySyncResult,
@@ -148,7 +149,7 @@ export function createAccount(input: {
   webhook_verify_token?: string | null;
   credentials: { access_token: string };
 }) {
-  return postJSON<WaAccount>("accounts", input);
+  return postJSON<WaConnectedAccount>("accounts", input);
 }
 
 export function fetchStreams(accountId?: string): Promise<WaStreams> {
