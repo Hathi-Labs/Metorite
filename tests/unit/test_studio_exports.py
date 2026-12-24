@@ -16,8 +16,9 @@ from acb_common import get_settings, studio_sensitivity
 from acb_common.db import bind_tenant, release_tenant
 from acb_common.env_guard import PLATFORM_ENV_NAMES
 from acb_common.no_person import no_person_scope
-from acb_common.studio_consent import consent
+from acb_common.studio_consent import consent, widens
 from acb_common.studio_fields import stored_field
+from acb_common.studio_folder import unbound_views
 from acb_common.studio_manifest import exported_fields, parse_uses, reads_core, validate_manifest
 from acb_skills import studio_tools as st
 from gateway.routes.studio import actions, invoke, skills
@@ -263,6 +264,37 @@ def test_the_publish_refuses_an_export_of_a_field_that_takes_a_level():
     (bad,) = validate_manifest(doc)
     assert (bad.path, bad.message) == ("$.exports[0].fields[1]", "Field `total` of `item` is "
                                        "personal, so no export gives it. Remove it from `exports`.")
+
+
+def _pays(level, *gives):
+    """A version of the app. *level* None leaves the level out."""
+    field = {"key": "iban", "type": "text", **({} if level is None else {"sensitivity": level})}
+    return {"studio": 1, "id": "pay", "name": "Pay", "purpose": "List the pay.",
+            "objects": [{"name": "pay", "fields": [field, {"key": "note", "type": "text"}]}],
+            "exports": [{"object": "pay", "fields": list(gives)}] if gives else []}
+
+
+def test_a_version_that_lowers_a_level_and_exports_the_field_says_both():
+    """SHARE-2c-2. The publish card and the consent of an update read ``widens``. Mutations: drop
+    ``_export_lines`` or the ``lowered`` lines of ``widens`` -> red. Let ``widens`` compare *new*
+    with no level of *old* -> the last two cases turn red."""
+    lowers = "Lowers the level of the field `pay.iban` from personal to normal."
+    gives = "Lets other apps read `pay`: iban."
+    new = _pays("normal", "iban")
+    assert validate_manifest(new) == []
+    for old, levels in ((_pays("personal"), None), (_pays(None), {"pay": {"iban": "personal"}})):
+        assert {lowers, gives} <= set(widens(old, new, levels))
+        # The level that the new version leaves out stays. No export gives the field then.
+        assert not {lowers, gives} & set(widens(old, _pays(None, "iban"), levels))
+
+
+def test_the_check_of_a_folder_takes_a_view_over_an_export():
+    """STU-MCP S3e. A view of another app names no object of this one, so the page shows no
+    record of it (BRAIN-9b opens it). The check says so once, and it never raises."""
+    doc = {"actions": [{"id": "stock", "uses": USES}],
+           "views": [{"id": "far", "block": "table", "source": {"action": "stock"}},
+                     {"id": "sum", "block": "chart", "source": {"action": "stock"}}]}
+    assert [e.path for e in unbound_views(doc)] == ["$.views[0].object"]
 
 
 @pytest.mark.parametrize("bad", [None, [], {}, {"objects": 1, "exports": 2}])
