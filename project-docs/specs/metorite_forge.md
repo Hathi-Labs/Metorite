@@ -945,9 +945,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | STEER-3 (6528) | Owner preview of STEER-2 | 2 | LOW | AGENT-SAFE | none | STEER-2 | none |
 | CLI-1 (6652) | `foreman agents` shows the install method, the date and the live versions of each CLI (§20) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W2 | none |
 | CLI-2 (6653) | `foreman agents update claude`: the vendor's updater, a check, and a return on a failure (§20.4) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
-| CLI-2b (6663) | The daily check in the Foreman, off by default (§20) | 2 | HIGH | AGENT-SAFE | none | CLI-2 | none |
+| CLI-2b (6663) | The daily check in the Foreman, off by default (§20.7) | 2 | HIGH | AGENT-SAFE | none | CLI-2 | none |
 | CLI-3a (6676) | The machine row shows each reported CLI and its version. BUILT, dark, on `main` (`ae7ae35309`) (§20.5) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-1 | none |
-| CLI-3 (6654) | "Update now" on the machine row, and the chat act. Three slices: CLI-3b the server (BUILT, dark, not merged), CLI-3c the Foreman, CLI-3d the button and the chat (§20.6). The demo waits for the wiring of FORGE-7 (task 5960) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_UPDATE_ORGS`, with `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
+| CLI-3 (6654) | "Update now" on the machine row, and the chat act. Three slices: CLI-3b the server (BUILT, dark, merged as `8d499c2146`), CLI-3c the Foreman, CLI-3d the button and the chat (§20.6). FORGE-7b (`46d6e288e8`) starts the sync loop that the demo needs | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_UPDATE_ORGS`, with `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
 | CLI-4 (6655) | The model picker says "needs an update" (§20) | 2 | STANDARD | AGENT-SAFE | `FORGE_CLI_ORGS` | CLI-3 | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 (5966) | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
@@ -1557,7 +1557,8 @@ models work everywhere (chat, 2026-12-23).
 
 ### 20.4 The update command (CLI-2)
 
-`foreman agents update claude` updates one CLI. A person starts it.
+`foreman agents update claude` updates one CLI. A person starts it, or the daily
+check of §20.7 does.
 
 - Only native Claude Code is in this slice. For each other CLI and each other
   install method, Foreman runs nothing and says why.
@@ -1579,10 +1580,12 @@ models work everywhere (chat, 2026-12-23).
 - A setting of the vendor can block an update, such as `DISABLE_UPDATES`.
   Foreman shows the vendor's answer and changes no setting.
 - One update runs at a time for each Foreman home. The lock is its own file and
-  holds the process id. A live process holds it.
+  holds the process id. A live process holds it. A second file,
+  `agents-update.child`, names the program that the update runs now (§20.7 C8).
 - Foreman stops no session and restarts none. The output shows the live counts
   from §20.2, so a person sees which versions still run.
-- Until CLI-3c (§20.6), Foreman has no wire, chat, job or screen path to this command. An agent with a
+- Until CLI-3c (§20.6), Foreman has no wire, chat, job or screen path to this command. The
+  daily check of §20.7 is a local path, and only a person turns it on. An agent with a
   shell can still run it, so for such an agent the rule is advisory (R7).
 
 Built on 2026-12-23 in `src/cliupdate.mjs`. The build adds these details:
@@ -1665,23 +1668,23 @@ then §16 items 3 and 4.
 
 ### 20.6 Update now (CLI-3, task 6654)
 
-**Status: CLI-3b is BUILT, dark, not merged (2026-12-23). CLI-3c and CLI-3d are
+**Status: CLI-3b is BUILT, dark, and merged as `8d499c2146` (pull request 4957). CLI-3c and CLI-3d are
 not built. Anchors verified against `ae7ae35309`.**
 
 An org admin opens the Machines panel and presses "Update now" on a coding CLI.
 The machine runs the command of §20.4, and the row shows the result. The chat
 has the same act.
 
-**The one blocker of the demo.** No command starts the sync loop of the Foreman
-(§14.2 FORGE-7). Its wiring waits for the four questions on task 5960. Until then no
-machine calls `POST /foreman/sync`, so `clis` of §20.5 is empty too. Each slice
-below can be built and tested dark. The demo and the flip wait for that wiring.
+**What the demo needs.** FORGE-7b (`46d6e288e8`) starts the sync loop in `foreman watch`
+when a runner token is saved (§14.2 FORGE-7). A machine with no runner token does not
+call `POST /foreman/sync`, so its `clis` of §20.5 is empty. The demo needs CLI-3c, CLI-3d
+and a machine with a runner token.
 
 #### Scope
 
 In: Claude Code with the native install, one machine and one CLI for each press.
 
-Out: a schedule (CLI-2b), all machines at once, another CLI, a version choice, a
+Out: a schedule (CLI-2b, §20.7), all machines at once, another CLI, a version choice, a
 return on request, and a stop of an update that runs.
 
 #### Who may ask
@@ -1918,7 +1921,7 @@ from `FORGE_CLI_ORGS`, because that flag opens a read and this one starts a prog
 | CLI-3d | "Update now" on the row, and the chat tool | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | CLI-3b |
 
 Done when, for each slice, its rows of the table below pass. The demo needs all three
-slices and the wiring of FORGE-7. The owner presses "Update now" on production, and
+slices and a machine that runs the sync of FORGE-7b. The owner presses "Update now" on production, and
 the row shows the new version or "no newer version".
 
 #### The checks
@@ -1967,7 +1970,60 @@ Verify, after §16 item 1:
 |---|---|---|---|
 | CQ1 | Must the person of a machine agree on that machine first? | **Yes, off by default, one command.** The other choice: a company machine that an admin approved (FORGE-19) needs no local consent | CLI-3c |
 | CQ2 | May the person of a machine, who is not an admin, press "Update now" for the own machine? | **Not now.** The task names an org admin, and that person has the local command | None |
-| CQ3 | Do you approve the wiring of the Foreman loop, questions 1 to 4 on task 5960? | **Yes, as recommended there.** With no wiring, neither §20.5 nor "Update now" works on a real machine | The demo and the flip |
+| CQ3 | Do you approve the wiring of the Foreman loop, questions 1 to 4 on task 5960? | **Answered: yes** (task 5960). FORGE-7b built the wiring (`46d6e288e8`) | None |
+
+### 20.7 The daily check (CLI-2b, task 6663)
+
+**Status: BUILT on branch `cli-daily` (2026-12-24), and not merged. It is off by default,
+and only a fake Claude Code ran it.**
+
+A machine keeps its Claude Code current with no person. The person of the machine runs
+`foreman config dailyCliUpdate on` one time. From then on, `foreman watch` starts the
+command of §20.4 one time in 24 hours.
+
+**The interaction.** The person turns the setting on in a terminal. `foreman watch --status`
+then shows the setting, the last try and its result.
+
+- `dailyCliUpdate` is not the setting `cliUpdates` of §20.6. That one lets Metorite ask for
+  an update. This one lets the machine start its own update. Neither turns the other on.
+- The watcher starts `foreman agents update claude --json` as a process of its own. The
+  update command takes the signals of its process, so it does not run inside the watcher.
+- One timer in `foreman watch` looks once a minute, so the loop of the read and the loop of
+  the sync have the same check. No order starts it, and no server answer does.
+- **`foreman watch --off` does not stop the daily check.** That switch stops new agents.
+  To stop the daily check, run `foreman config dailyCliUpdate off`, or end the watcher.
+- An npm copy, an unknown install, Windows and an administrator use no attempt. So the check
+  runs soon after the person changes that.
+
+| # | The rule | How |
+|---|---|---|
+| C1 | It is off by default, and then no process starts. Only the exact word `on` turns it on | `dailyCliUpdate` in `src/store.mjs` |
+| C2 | Foreman refuses `on` when the environment shows an agent. `off` always works. No order and no server answer changes the setting | `foreman.mjs`. An agent with a shell can still edit the file, so that part is advisory (R7) |
+| C3 | While it is on, one attempt starts in 24 hours, in the loop of the read and in the loop of the sync. `foreman watch --once` never starts one | The timer in `src/dailyupdate.mjs` |
+| C4 | The attempt is on disk before the process starts. Two watchers or a restart give one attempt. A stamp more than 24 hours in the future counts for nothing | `daily-update.json`, under the lock of the store |
+| C5 | A failure, a limit of time or a busy lock uses the attempt of that day. The watcher goes on | The stamp stays |
+| C6 | Syncs, stops and running jobs go on during an update. A new Claude Code job waits in both loops, with no journal file and no spent attempt | The live lock of the update decides, also after a restart of the watcher |
+| C7 | Ctrl+C ends the watcher at once. The update finishes its checks or its return | A process group of its own |
+| C8 | After a SIGKILL of the update command, no second updater runs beside the one that it left. The next attempt ends that one only when the process id and the start time match | `agents-update.child`. With a start time that Foreman cannot read, the attempt is refused |
+| C9 | On Windows, with an npm copy, with an unknown install and as an administrator, no updater starts. One plain line says why | The check before the attempt |
+| C10 | `foreman watch --status` and `watch/watch.log` show the setting, the last time and the result. They show no output of the vendor and no token | One word of a fixed list, and versions as `N.N.N` |
+
+The fence of each row is `apps/connectors/foreman/test/daily-update.test.mjs`, with a
+fake `claude`.
+
+Known limits.
+
+- The check needs a watcher that runs. Foreman does not start the watcher by itself.
+- An updater that lost its command (C8) holds back no new job, because it has no limit of
+  time. The next attempt, or a person who runs `foreman agents update claude`, ends it.
+- Foreman writes the process id right after the start of a program. A SIGKILL between
+  the two leaves an updater that no file names.
+- A service manager that ends each process of a unit also ends the update. Its result then
+  reads "stopped".
+- A job that started a moment before the update keeps the old version, as each live
+  session does (§20.2).
+
+Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 
 ## Changelog
 
@@ -1997,3 +2053,4 @@ Verify, after §16 item 1:
 - 2026-12-23. CLI-3 (task 6654): §20.6, the design of "Update now", with the slices CLI-3b, CLI-3c and CLI-3d. A new flag `FORGE_CLI_UPDATE_ORGS` gates the act. No code.
 - 2026-12-23. CLI-3b (task 6654): the server of "Update now" is built, dark. §13 row 19 records the change to D268.3 and §5.2, and it waits for the owner. The audit of the spec changed §20.6 in nine places.
 - 2026-12-24. FORGE-7a (task 5960): the inputs of the sync, the runner token, the project of a folder, the machine number and `bad_body`. It starts nothing (§14.2 FORGE-7).
+- 2026-12-24. CLI-2b (task 6663): §20.7, the daily check of Claude Code, off by default. CLI-3b is merged, and FORGE-7b starts the sync loop, so §20.6 says so.
