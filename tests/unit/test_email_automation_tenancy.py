@@ -1027,8 +1027,8 @@ class TestFixRoundOne:
     async def test_a_failed_send_leaves_last_digest_at_and_a_good_one_stamps(
         self, promoted, app_engine, monkeypatch,  # noqa: F811
     ):
-        """The stamp lands only when the send returned. A stamp in a block of
-        its own before the send would land on a failed send."""
+        """The stamp stays only when the send returned. Since EM-T4a-3 PR 2 it
+        lands before the send, as a claim, and a failed send gives it back."""
         _assert_non_priv(app_engine)
         p = promoted
         acc = _seed_account(p.admin_engine, org=p.org_b, owner="b@em-t1b2.test")
