@@ -2663,6 +2663,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
 async def rollback(db: Any, member: str, package_id: str, version: int, *,
                    catalog: Mapping[str, str],
                    author: Author | _NoHistory,
+                   fitted: dict[str, Any] | None = None,
                    studio_held: bool | None = None) -> PackageVersion | None:
     """Roll the package back to *version*. History stays append-only.
 
@@ -2684,6 +2685,9 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
 
     The new version copies ``files`` and ``files_sha256`` of *version* in the
     INSERT itself (SBX-5a). A version with no files gives NULL in both.
+
+    *fitted* (STU-MCP S3c) takes the place of the manifest of the copy. A restore
+    passes the old manifest as the tables are now, and it runs the same checks.
 
     *author* is required (G17). With an :class:`Author`, the rollback first
     appends a draft revision of the copy (:data:`ROLLBACK_TEXT`), so the
@@ -2728,7 +2732,8 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     # STU-LOGO (PR 4187 review P2-1): the copy keeps the stamp of the logo that the store
     # holds now, as a revert does. The rollback writes the copy to the draft and the new version.
     restored = await _held_pictures(
-        db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
+        db, pid, _keep_logo(old.manifest if fitted is None else fitted, current.manifest,
+                       stored_wins=True))
     encoded = _check_publishable(restored, known)
     found = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
         "m": m, "id": pid, "v": version})).first()

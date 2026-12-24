@@ -293,6 +293,10 @@ async def start(db: Any, member: str, package_id: str, *, reason: str = EXPORT,
     When a copy of the app runs already, answer that one with False. The
     caller commits, and then it calls :func:`launch` for a new one."""
     await close_stopped(db, package_id)
+    found = (await db.execute(text(_RUNNING_SQL), {"pid": package_id})).first()
+    if found is not None and found[3] != reason:
+        # A restore holds its row, so the INSERT below would wait for all of it.
+        raise objects_store.StoreBusy(RESTORE_RUNS)
     for _ in range(2):
         row = (await db.execute(text(_START_SQL), {
             "pid": package_id, "reason": reason, "me": member, "via": via,
@@ -305,6 +309,11 @@ async def start(db: Any, member: str, package_id: str, *, reason: str = EXPORT,
                 raise objects_store.StoreBusy(RESTORE_RUNS)
             return _backup(row), False
     raise objects_store.StoreBusy("This app is busy. Try again in a moment.")
+
+
+async def runs(db: Any, package_id: str) -> bool:
+    """True while a copy or a restore of the app runs. It waits for no lock."""
+    return (await db.execute(text(_RUNNING_SQL), {"pid": package_id})).first() is not None
 
 
 async def close_stopped(db: Any, package_id: str | None = None) -> None:

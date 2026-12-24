@@ -90,6 +90,9 @@ async def claim(db: Any, member: str, backup: data_backups.Backup, key: str, *,
     old = await job(db, backup.package_id, key)
     if old is not None:
         return _same(old, backup.id), False
+    # The same wait, for a job with another key.
+    if await data_backups.runs(db, backup.package_id):
+        raise Refused("backup_runs", RUNS)
     made = (await db.execute(text(_CLAIM_SQL), {
         "pid": backup.package_id, "me": member, "via": via, "bid": backup.id, "key": key,
         "days": data_backups.BACKUP_DAYS})).scalar_one_or_none()
@@ -124,19 +127,23 @@ async def begin(db: Any, backup: data_backups.Backup, job_id: str) -> None:
     await data_backups.copy_now(db, backup.package_id, job_id)
 
 
-async def put_back(db: Any, backup: data_backups.Backup, version: int) -> objects_store.PutBack:
-    """Put each row and each file of *backup* back. *version* is live now."""
+async def put_back(db: Any, backup: data_backups.Backup) -> objects_store.PutBack:
+    """Put each row of *backup* back. :func:`put_files_back` is next."""
     try:
-        done = await objects_store.put_copy_back(
+        return await objects_store.put_copy_back(
             db, package_id=backup.package_id, backup_id=backup.id)
     except objects_store.AppendOnly as exc:
         raise Refused("append_only", str(exc)) from None
     except objects_store.CapReached as exc:
         raise Refused("org_full", str(exc), holds=exc.holds, limit=exc.limit) from None
+
+
+async def put_files_back(db: Any, backup: data_backups.Backup, done: objects_store.PutBack,
+                         version: int) -> None:
+    """Put each file of *backup* back. *version* is live now."""
     await files_store.put_copy_back(
         db, package_id=backup.package_id, backup_id=backup.id, stay=done.stay,
         was=int(backup.app_version or 0), version=version)
-    return done
 
 
 async def finish(db: Any, member: str, backup: data_backups.Backup, job_id: str,

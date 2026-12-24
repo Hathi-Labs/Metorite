@@ -8614,7 +8614,7 @@ def file_ids(value: Any) -> list[str]:
 # pass through this process, because :func:`hot_value` makes them.
 #
 # An append-only table of now is a ledger. Its rows and its shape stay as they are,
-# so :func:`fit_to_rows` gives the sync the entry of now for it.
+# so :func:`fit_to_rows` can give it the entry of now.
 
 _BACKUP_SHAPE_SQL = (
     "SELECT kind, object_id::text, body FROM studio_backup_rows "
@@ -8742,49 +8742,99 @@ def _hot_needs(rows: Sequence[StudioObject]) -> set[tuple[str, str]]:
     return out
 
 
-def fit_to_rows(objects: Sequence[Any], now: Sequence[Any], rows: Sequence[StudioObject],
-                before: Sequence[StudioObject], stay: Collection[str]
-                ) -> tuple[list[Any], list[tuple[str, str]]]:
-    """The *objects* of the version of a backup, as the sync can take them after
-    :func:`put_copy_back`, and each field that comes back with no index.
+#: The role of a table that must stay closed when no grant of it is left. No member has
+#: it until the owner of the app gives it to one.
+_CLOSED_ROLE = "restored_closed"
+
+
+@dataclass(frozen=True)
+class Fitted:
+    """What :func:`fit_to_rows` gives."""
+
+    #: The manifest of the version that comes back, as the rows are now.
+    manifest: dict[str, Any]
+    #: Its objects for :func:`sync_objects`, with ``hot`` as the rows have it.
+    objects: list[Any]
+    #: Each field that came back with no index, for want of room.
+    cold: list[tuple[str, str]]
+
+
+def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[StudioObject],
+                before: Sequence[StudioObject], stay: Collection[str]) -> Fitted:
+    """The *manifest* of the version of a backup, as :func:`put_copy_back` left the
+    tables. The new version and the draft hold it, so the next publish and an undo
+    find a manifest that equals the rows.
 
     *rows* are the tables that are in place, *before* the tables before the restore,
-    and *now* the objects of the version that was live. The sync compares with the
-    rows, and it takes no field away and lowers no level. So:
+    and *now* the objects of the version that was live. The sync takes no field away
+    and lowers no level. So:
 
-    - A table of *stay* is a ledger, and it keeps its entry of *now*.
-    - A field declares no level. The stored one stays, and it is the higher one.
-    - A field is hot only where its row is, or where a rule needs it.
-    - An open table with a restricted field keeps the ``access`` of *before*."""
+    - A table of *stay* is a ledger. When its old entry does not hold each field of
+      now, it keeps its entry of *now*.
+    - A declared level is never lower than the stored one.
+    - An open table with a restricted field keeps the ``access`` of *before*, less what
+      names a field that is not there."""
     held = {r.name: r for r in rows}
     ledgers = {e.get("name"): e for e in now if isinstance(e, Mapping)}
     grants = {o.name: o.access for o in before}
     needs = _hot_needs(rows)
-    out: list[Any] = []
+    entries: list[Any] = []
+    synced: list[Any] = []
     cold: list[tuple[str, str]] = []
-    for entry in objects:
-        row = held.get(entry["name"])
+    for old in manifest.get("objects") or []:
+        row = held.get(old["name"])
         if row is None:
-            out.append(entry)
+            entries.append(old)
+            synced.append(old)
             continue
-        entry = dict(ledgers.get(row.name, entry) if row.id in stay else entry)
         stored = {f.key: f for f in row.fields}
-        fields = []
-        for raw in entry.get("fields") or []:
-            f = {k: v for k, v in raw.items() if k != "sensitivity"}
-            at = stored.get(f["key"])
-            if at is not None and f.get("hot") and not at.hot and (row.name, at.key) not in needs:
-                f["hot"] = False
-                cold.append((row.name, at.key))
-            elif at is not None and (row.name, at.key) in needs:
-                f["hot"] = True
-            fields.append(f)
+        keys = {f["key"] for f in old.get("fields") or []}
+        fits = keys >= set(stored) and bool(old.get("append_only")) == row.append_only
+        entry = dict(old if fits or row.id not in stay else ledgers.get(row.name, old))
+        fields = [_fit_field(raw, stored.get(raw["key"])) for raw in entry.get("fields") or []]
         entry["fields"] = fields
         if (entry.get("access") is None and grants.get(row.name) is not None
                 and any(f.level == RESTRICTED for f in row.fields)):
-            entry["access"] = [g.stored() for g in grants[row.name] or ()]
-        out.append(entry)
-    return out, cold
+            entry["access"] = _fit_grants(grants[row.name] or (), {f["key"] for f in fields})
+        entries.append(entry)
+        synced.append({**entry, "fields": [
+            _fit_hot(f, stored.get(f["key"]), (row.name, f["key"]) in needs) for f in fields]})
+        cold += [(row.name, f["key"]) for f in fields
+                 if f.get("hot") and f["key"] in stored and not stored[f["key"]].hot
+                 and (row.name, f["key"]) not in needs]
+    roles = list(manifest.get("roles") or [])
+    for entry in entries:
+        roles += [g["role"] for g in entry.get("access") or [] if g["role"] not in roles]
+    return Fitted({**manifest, "objects": entries, **({"roles": roles} if roles else {})},
+                  synced, cold)
+
+
+def _fit_field(raw: Mapping[str, Any], at: FieldSpec | None) -> dict[str, Any]:
+    """One field entry with the level of its row, when the entry declares a lower one.
+    A restricted field takes no index."""
+    out = dict(raw)
+    if at is not None:
+        declared = out.get("sensitivity")
+        if declared is not None and rank(declared) < rank(at.level):
+            out["sensitivity"] = at.level
+        if at.level == RESTRICTED:
+            out.pop("hot", None)
+    return out
+
+
+def _fit_hot(raw: Mapping[str, Any], at: FieldSpec | None, needed: bool) -> dict[str, Any]:
+    if at is None:
+        return dict(raw)
+    return {**raw, "hot": bool(needed or (raw.get("hot") and at.hot))}
+
+
+def _fit_grants(grants: Sequence[Grant], keys: Collection[str]) -> list[dict[str, Any]]:
+    """The *grants* less each name of a field that is not in *keys*. A row rule on such a
+    field goes with its grant, because a grant with no rule would open each record."""
+    left = [replace(g, hide=tuple(k for k in g.hide if k in keys),
+                    reveal=tuple(k for k in g.reveal if k in keys)).stored()
+            for g in grants if g.where is None or g.where in keys]
+    return left or [{"role": _CLOSED_ROLE, "read": "all"}]
 
 
 def _back_fields(shape: Sequence[Any], live: Sequence[StudioObject], stay: Collection[str],

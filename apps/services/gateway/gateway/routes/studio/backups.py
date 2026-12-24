@@ -440,22 +440,26 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                     if package.live_version is not None else None)
             before = await objects_store.list_objects(db, pid)
             was, made = int(backup.app_version or 0), package.live_version != backup.app_version
+            old = await store.get_version(db, user.email, pid, was)
+            if old is None or old.manifest is None:
+                raise data_publish.Refused("no_version", data_restore.NO_VERSION)
+            done = await data_restore.put_back(db, backup)
+            fitted = objects_store.fit_to_rows(
+                old.manifest, (live.manifest or {}).get("objects") or [] if live is not None else [],
+                await objects_store.list_objects(db, pid), before, done.stay)
             version = (await store.rollback(db, user.email, pid, was, catalog=known,
-                                            author=_draft_author(user), studio_held=held) if made
-                       else await store.get_version(db, user.email, pid, was))
-            if version is None or version.manifest is None:
+                                            author=_draft_author(user), fitted=fitted.manifest,
+                                            studio_held=held) if made else old)
+            if version is None:
                 raise data_publish.Refused("no_version", data_restore.NO_VERSION)
             await _no_install_behind(db, pid, version.version)
-            done = await data_restore.put_back(db, backup, version.version)
-            objects, cold = objects_store.fit_to_rows(
-                version.manifest.get("objects") or [],
-                (live.manifest or {}).get("objects") or [] if live is not None else [],
-                await objects_store.list_objects(db, pid), before, done.stay)
-            await objects_store.sync_objects(db, user.email, package_id=pid, objects=objects)
+            await data_restore.put_files_back(db, backup, done, version.version)
+            await objects_store.sync_objects(
+                db, user.email, package_id=pid, objects=fitted.objects)
             if made:
                 await _keep_install(db, user, pid, version, ORIGIN_IDE)
             keys = {str(o["name"]): {str(f["key"]) for f in o.get("fields") or []}
-                    for o in objects}
+                    for o in fitted.objects}
             answer = jsonable_encoder({
                 "backup_id": backup.id, "before_backup_id": job_id,
                 "version": _version_out(version), "created": made,
@@ -463,7 +467,7 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 "removed_objects": list(done.gone),
                 "kept_objects": sorted(o["name"] for o in backup.summary["objects"]
                                        if o["id"] in done.stay),
-                "unindexed": [{"object": o, "field": k} for o, k in cold],
+                "unindexed": [{"object": o, "field": k} for o, k in fitted.cold],
                 "stale_views": await views_store.stale_views(
                     db, user.email, package_id=pid, tables=keys),
                 **await _reach_out(db, user, pid, version.version)})

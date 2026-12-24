@@ -403,6 +403,13 @@ def test_r8_the_writer_names_each_column(world) -> None:  # noqa: F811
         assert cols(table) - {"released_at"} == named, table
 
 
+async def _publish_again(w: Any) -> None:
+    """The owner changes one label of the restored draft and publishes it."""
+    def label(d: Any) -> None:
+        _object(d, "invoice")["label"] = "Bill"
+    _ok(await _publish(w, await _draft(w, label), None))
+
+
 def _case(d: Any) -> None:
     """`led` is a table of records. `floor` reads two hot fields of `case`."""
     d["objects"] += [
@@ -435,6 +442,12 @@ def test_r8_a_ledger_that_changed_keeps_its_shape(world, was) -> None:  # noqa: 
         got = _ok(await _restore(world, bid))
         assert _data(world, "led") == rows and len(rows) == 2
         await _record(world.a, OWEN, world.pid, "led", {"note": "d", "x": "e"})
+        await _publish_again(world)
+        rows = _data(world, "led")
+        # The undo finds the ledger as it was, with the rows of now.
+        _ok(await _restore(world, got["before_backup_id"], key="undo-0001"))
+        assert _data(world, "led") == rows
+        await _publish_again(world)
         return got
 
     assert "led" in _run(world, go)["kept_objects"]
@@ -460,12 +473,21 @@ def test_r8_a_level_that_rose_does_not_stop_a_restore(
         def second(d: Any) -> None:
             o = _object(d, "case")
             o["fields"][3]["sensitivity"] = new
-            o["access"] = [{"role": "hr", "read": "all", "write": "all"}]
+            o["fields"].append({"key": "owner", "type": "person", "hot": True})
+            o["access"] = [
+                {"role": "hr", "read": "all", "write": "all", "hide": ["owner"], "reveal": ["pay"]},
+                {"role": "staff", "read": {"where": "owner = $me"}}]
             d["roles"] = [*d.get("roles", []), "hr"]
         _ok(await _publish(world, await _draft(world, second), None))
-        return _ok(await _restore(world, bid))
+        _ok(await _restore(world, bid))
+        await _publish_again(world)
 
     _run(world, go)
+    [(access,)] = _admin(world, "SELECT access FROM studio_objects WHERE name = 'case' "
+                                "AND package_id = CAST(:p AS uuid)", p=world.pid)
+    # Only a restricted field keeps the table closed, less what names the new field.
+    assert access == ([{"role": "hr", "read": "all", "write": "all", "reveal": ["pay"]}]
+                      if new == "restricted" else None)
     assert [tuple(r) for r in _admin(
         world, "SELECT f.spec->>'sensitivity' FROM studio_object_fields f JOIN studio_objects o "
                "ON o.id = f.object_id WHERE o.name = 'case' AND f.key = 'pay'")] == [(new,)]
