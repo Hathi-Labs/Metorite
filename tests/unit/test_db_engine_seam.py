@@ -383,7 +383,6 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
-    "apps/services/gateway/gateway/routes/whatsapp/automation/outbound.py": 1,
     # WS-WB WB-1a: the tenant-discovery read of the `wa_event` retention
     # sweep (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/org_events.py": 1,

@@ -37,6 +37,9 @@ R7 fences named here:
 * ``email-insights-job-one-transaction`` (R8, WS-MIQ MIQ-9l, task 6717): all
   the facts of a mail and its mark come in one commit. Each source has a
   savepoint, and the last try keeps the sources that did not fail.
+* ``email-insights-job-late-file`` (R8, WS-MIQ MIQ-9i, task 6695): the text
+  fill stores each file. A file row that comes after the read of its mail is
+  read alone, one time, also when it lands during the model call.
 * ``email-insights-job-text-wait`` (R8, WS-MIQ MIQ-9h, task 6692): a mail
   waits for its text, at most ``TEXT_WAIT_DAYS`` days. The text comes through
   the real fill of the sync.
@@ -88,6 +91,7 @@ from gateway.routes.email.automation import insights_job as job
 from gateway.routes.email.automation import insights_store as store
 from gateway.routes.email.transport import attachment_texts as texts_mod
 from gateway.routes.email.transport import attachments as att_mod
+from gateway.routes.email.transport.messages import _insert_attachments
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
@@ -2180,6 +2184,29 @@ class TestTheStoredText:
             assert [(f["ref"], int(f["amount"])) for f in _facts(w.p.admin_engine, box.aid)] \
                 == [(None, 5000)]
 
+    @pytest.mark.parametrize("at", ["after", "release", None])
+    async def test_a_failed_number_of_an_earlier_mail_keeps_the_text(self, w, monkeypatch, at):
+        """INV-204 has its row in an earlier mail. In the second mail, the write of
+        the scan with the number fails on the last try. The order is one, but a
+        failed write proves nothing, so the text keeps its row. The total is too
+        high, and ``gave_up`` holds the mail. With no fault (None), it is one row."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        scan = {"name": "one.pdf", "ocr": True, "text": "Invoice INV-204 Total INR 5,000"}
+        self._mail(w, **scan)
+        await self._run(w)
+        # The text comes in a second scan, because the scans go in this order.
+        mid, one = self._mail(w, **scan)
+        self._add_file(w, mid, name="two.pdf", ocr=True, text="Invoice for INR 5,000")
+        self._tried(w, mid, 2)
+        if at:
+            self._break(monkeypatch, one, at)
+        assert (await self._run(w)).failed == int(bool(at))
+        rows = {(str(f["message_id"]) == mid, f["ref"], int(f["amount"]))
+                for f in _facts(w.p.admin_engine, w.box.aid)}
+        assert rows == {(False, "INV-204", 5000), *([(True, None, 5000)] if at else [])}
+        async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
+            assert (await job.count_unread(db, w.box.aid, None, None)).gave_up == int(bool(at))
+
     @pytest.mark.parametrize("seed", [*range(6), 116])
     @pytest.mark.parametrize("apart", [True, False], ids=["apart", "mixed"])
     async def test_random_mails_against_a_simple_model(self, w, monkeypatch, seed, apart):
@@ -2289,6 +2316,425 @@ class TestTheStoredText:
             assert {i: states.get(i) for i in marks} == marks
 
 
+@_DB_GATE
+class TestALateFile:
+    """``email-insights-job-late-file`` (WS-MIQ MIQ-9i, task 6695)."""
+
+    _TWO = "Invoice INV-300 for INR 700 is due on 3 Feb 2027."
+
+    w = TestTheStoredText.w
+    _flag = staticmethod(TestTheStoredText._flag)
+    _add_file = staticmethod(TestTheStoredText._add_file)
+    _run = staticmethod(TestTheStoredText._run)
+    _refs = staticmethod(TestTheStoredText._refs)
+    _tried = staticmethod(TestTheStoredText._tried)
+
+    async def _read_mail(self, w, monkeypatch, *, body: str = _INVOICE) -> tuple[str, Model]:
+        """One mail that the job read, and the provider holds a second order.
+        The flag of the stored text is off, as on production."""
+        self._flag(monkeypatch, "")
+        model = Model(monkeypatch)
+        TestTheStoredText._reads_each_line(monkeypatch, model)
+        w.live = self._TWO.encode()
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body)
+        assert (await self._run(w)).read == 1
+        model.calls.clear()
+        model.screens.clear()
+        return mid, model
+
+    @staticmethod
+    def _sql(w, sql: str, **binds: Any) -> None:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(sql), binds)
+
+    @staticmethod
+    async def _count(w) -> tuple[int, int]:
+        async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
+            return tuple(await job.count_unread(db, w.box.aid, None, None))
+
+    async def test_a_late_file_is_read_alone(self, w, monkeypatch):
+        """The body is not read again, so its fact keeps the mark of the member.
+        A second cycle makes no call."""
+        mid, model = await self._read_mail(w, monkeypatch)
+        self._sql(w, "UPDATE email_insights SET state = 'done' WHERE message_id = "
+                     "CAST(:m AS uuid)", m=mid)
+        [body] = _facts(w.p.admin_engine, w.box.aid)
+        first = _row(w.p.admin_engine, mid).insights_at
+        fid = self._add_file(w, mid)
+        stats = await self._run(w)
+        assert (stats.read, stats.late, stats.calls, stats.facts) == (1, 1, 2, 1)
+        [screen], [prompt] = model.screens, model.calls
+        assert _INVOICE in str(screen["state"]) and self._TWO in str(screen["state"])
+        assert self._TWO in prompt[-1]["content"] and _INVOICE not in prompt[-1]["content"]
+        rows = {str(f["ref"]): f for f in _facts(w.p.admin_engine, w.box.aid)}
+        assert dict(rows["INV-204"]) == dict(body) and body["state"] == "done"
+        assert str(rows["INV-300"]["attachment_id"]) == fid
+        row = _row(w.p.admin_engine, mid)
+        assert row.insights_at > first and row.insights_tries == 0
+        assert ("late", 1) in [i for name, kw in w.log if name == "email.insights.batch"
+                               for i in kw.items()]
+        for _ in range(2):
+            stats = await self._run(w)
+            assert (stats.read, stats.calls) == (0, 0)
+        # The upsert of a later open keeps the date of the row.
+        same = SimpleNamespace(filename="inv.txt", mime_type="text/plain", size_bytes=100,
+                               provider_attachment_id="A1", provider_part_id=None, inline=False)
+        async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
+            await _insert_attachments(db, mid, [same])
+        assert (await self._run(w)).read == 0 and len(w.fetched) == 1
+
+    @pytest.mark.parametrize("when", ["first", "late"])
+    async def test_a_file_that_lands_during_the_read(self, w, monkeypatch, when):
+        """The row comes during the model call. The mark is the START of the
+        read, so the next batch finds the file. It reads each file one time."""
+        if when == "first":
+            self._flag(monkeypatch, "")
+            model = Model(monkeypatch)
+            TestTheStoredText._reads_each_line(monkeypatch, model)
+            mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid)
+            before = []
+        else:
+            mid, model = await self._read_mail(w, monkeypatch)
+            before = [self._add_file(w, mid)]
+        w.live = self._TWO.encode()
+        real, landed = email_core._llm_json, []
+
+        async def _then_a_file(*a, **k):
+            if not landed:
+                landed.append(self._add_file(w, mid, name="po.txt"))
+            return await real(*a, **k)
+        monkeypatch.setattr(email_core, "_llm_json", _then_a_file)
+        await self._run(w)
+        assert len(landed) == 1 and w.fetched == before
+        assert await self._count(w) == (1, 0)
+        w.live = self._TWO.replace("INV-300", "INV-400").encode()
+        stats = await self._run(w)
+        assert (stats.late, w.fetched) == (1, [*before, *landed])
+        assert "INV-400" in self._refs(w)
+        assert (await self._run(w)).read == 0 and await self._count(w) == (0, 0)
+
+    @pytest.mark.parametrize("when", ["first", "late"])
+    async def test_a_row_newer_than_the_read_is_read_once(self, w, monkeypatch, when):
+        """A row that lands between the start of the read and the read of the
+        files. The first batch leaves it, because the next one reads it."""
+        mid, _model = await self._read_mail(w, monkeypatch, body=_SEE)
+        if when == "first":
+            self._sql(w, "UPDATE email_messages SET insights_at = NULL WHERE id = "
+                         "CAST(:m AS uuid)", m=mid)
+        fid = self._add_file(w, mid)
+        self._sql(w, "UPDATE email_attachments SET created_at = now() + interval '1 hour' "
+                     "WHERE id = CAST(:f AS uuid)", f=fid)
+        stats = await self._run(w)
+        assert (stats.read, w.fetched) == (int(when == "first"), [])
+        # The hour goes by: the read and the row are both one hour older.
+        self._sql(w, "UPDATE email_messages SET insights_at = insights_at - interval '2 hours' "
+                     "WHERE id = CAST(:m AS uuid)", m=mid)
+        self._sql(w, "UPDATE email_attachments SET created_at = now() - interval '1 hour' "
+                     "WHERE id = CAST(:f AS uuid)", f=fid)
+        assert (await self._run(w)).late == 1
+        assert (await self._run(w)).read == 0
+        assert (w.fetched, self._refs(w)) == ([fid], ["INV-300"])
+
+    async def test_a_late_file_with_no_finance_is_asked_once(self, w, monkeypatch):
+        mid, model = await self._read_mail(w, monkeypatch)
+        first = _row(w.p.admin_engine, mid).insights_at
+        self._add_file(w, mid)
+        model.screen_answer = frozenset()
+        stats = await self._run(w)
+        assert (stats.late, stats.calls, len(model.screens), model.calls) == (1, 1, 1, [])
+        row = _row(w.p.admin_engine, mid)
+        assert row.insights_at > first and row.insights_tries == 0
+        stats = await self._run(w)
+        assert (stats.read, stats.calls, len(model.screens)) == (0, 0, 1)
+        assert self._refs(w) == ["INV-204"] and await self._count(w) == (0, 0)
+
+    @pytest.mark.parametrize("fault", ["scan", "gone"])
+    @pytest.mark.parametrize("body", [_INVOICE, ""], ids=["text", "no-text"])
+    async def test_a_late_scan_costs_no_try(self, w, monkeypatch, fault, body):
+        """With the flag of the stored text off, a scan gives no word. The mail
+        was read before, also from its files alone, so it did not fail."""
+        mid, model = await self._read_mail(w, monkeypatch)
+        self._sql(w, "UPDATE email_messages SET body_text = :b WHERE id = CAST(:m AS uuid)",
+                  b=body, m=mid)
+        self._add_file(w, mid, name="scan.pdf")
+        w.live = pdf(["", ""])
+        if fault == "gone":
+            async def _gone(*_a, **_k):
+                raise FileNotFoundError("gone")
+            monkeypatch.setattr(att_mod, "_bytes_of_row", _gone)
+        stats = await self._run(w)
+        assert (stats.late, stats.calls, stats.failed) == (1, 0, 0)
+        assert dict(stats.skipped) == {"late_no_words": 1}
+        assert _row(w.p.admin_engine, mid).insights_tries == 0
+        assert (await self._run(w)).read == 0
+        assert model.screens == [] and await self._count(w) == (0, 0)
+        assert self._refs(w) == ["INV-204"]
+
+    @pytest.mark.parametrize("at", ["answer", "write"])
+    async def test_a_late_file_that_fails_leaves(self, w, monkeypatch, at):
+        """After 3 tries the mail counts as one that failed. The facts that it
+        had stay, and the route still gives them."""
+        mid, _model = await self._read_mail(w, monkeypatch)
+        first = _row(w.p.admin_engine, mid).insights_at
+        fid = self._add_file(w, mid)
+        if at == "write":
+            TestTheStoredText._break(monkeypatch, fid)
+        else:
+            async def _bad(*_a, **_k):
+                return None, "", "m"
+            monkeypatch.setattr(email_core, "_llm_json", _bad)
+        for n in (1, 2, 3):
+            assert await self._count(w) == (1, 0)
+            stats = await self._run(w)
+            row = _row(w.p.admin_engine, mid)
+            assert (stats.late, stats.failed, row.insights_tries) == (1, 1, n)
+            assert (row.insights_at > first) is (n == 3) and row.insights_at >= first
+        assert await self._count(w) == (0, 1) and self._refs(w) == ["INV-204"]
+        assert "INV-204" in await TestTheStoredText._answer(w, monkeypatch)
+        # A file that comes after that is in the same number, and nobody reads it.
+        self._add_file(w, mid, name="b.txt")
+        assert (await self._run(w)).read == 0 and await self._count(w) == (0, 1)
+
+    async def test_a_late_file_that_waits_has_a_clock(self, w, monkeypatch):
+        mid, _model = await self._read_mail(w, monkeypatch)
+        self._add_file(w, mid)
+        answers = att_mod._bytes_of_row
+
+        async def _slow(*_a, **_k):
+            raise TimeoutError
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _slow)
+        stats = await self._run(w)
+        assert (stats.busy, stats.calls) == (1, 0)
+        assert _busy_since(w.p.admin_engine, mid) is not None
+        assert _row(w.p.admin_engine, mid).insights_tries == 0
+        _age_busy(w.p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+        await self._run(w)
+        assert _row(w.p.admin_engine, mid).insights_tries == 1
+        assert _busy_since(w.p.admin_engine, mid) is None
+        monkeypatch.setattr(att_mod, "_bytes_of_row", answers)
+        await self._run(w)
+        assert self._refs(w) == ["INV-204", "INV-300"]
+
+    def _many(self, w, n: int, *, late: bool, age: timedelta = timedelta(days=9),
+              **kw: Any) -> list[str]:
+        """*n* mails: new ones, or ones that the job read before their file."""
+        mids = [_message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, age=age, **kw)
+                for _ in range(n)]
+        for mid in mids if late else []:
+            self._sql(w, "UPDATE email_messages SET insights_at = now() - interval '1 day' "
+                         "WHERE id = CAST(:m AS uuid)", m=mid)
+            self._add_file(w, mid)
+        return mids
+
+    @pytest.mark.parametrize(("new", "late", "read"), [
+        (12, 3, (10, 2)), (12, 1, (10, 1)), (3, 12, (10, 7)), (0, 12, (10, 10)), (4, 3, (7, 3))])
+    async def test_late_mail_is_not_starved(self, w, monkeypatch, new, late, read):
+        """2 of the 10 places are for late mail, and an unused place goes to the
+        other kind. The late mail is the NEWEST here, so the order of the backlog
+        alone puts it last."""
+        self._flag(monkeypatch, "")
+        Model(monkeypatch, screen=frozenset())
+        self._many(w, new, late=False)
+        self._many(w, late, late=True, age=timedelta(days=3))
+        stats = await self._run(w)
+        assert (stats.read, stats.late) == read
+        async with _as_app(w.p, w.p.org_a):
+            one = await job.run_batch(w.box.aid, limit=1, backlog=True)
+        # A batch of one place takes late mail only when no new mail is left.
+        new, late = new - (read[0] - read[1]), late - read[1]
+        assert (one.read, one.late) == (int(new + late > 0), int(new == 0 and late > 0))
+
+    async def test_a_late_mail_that_waits_stops_no_other(self, w, monkeypatch):
+        """Two late mails wait for their provider, and the third is read."""
+        self._flag(monkeypatch, "")
+        Model(monkeypatch, screen=frozenset())
+        slow = self._many(w, 2, late=True, age=timedelta(days=20))
+        good = self._many(w, 1, late=True)
+        self._many(w, 12, late=False, age=timedelta(days=30))
+        self._sql(w, "UPDATE email_messages SET insights_busy_since = now() "
+                     "WHERE id = ANY(CAST(:m AS uuid[]))", m=slow)
+        await self._run(w)
+        assert _row(w.p.admin_engine, good[0]).insights_at > datetime.now(UTC) - timedelta(hours=1)
+
+    async def test_the_filters_and_the_budget_hold_for_late_mail(self, w, monkeypatch):
+        """A skipped mail is not read and not counted. Over 50 % of the daily
+        calls, only late mail of the last 24 hours is read. At 100 % none is."""
+        self._flag(monkeypatch, "")
+        model = Model(monkeypatch, screen=frozenset())
+        for kw in ({"folder": "junk"}, {"categories": ("Newsletter",)}, {"folder": "sent"}):
+            self._many(w, 1, late=True, **kw)
+        [failed] = self._many(w, 1, late=True)
+        self._tried(w, failed, job.MAX_TRIES)
+        assert await self._count(w) == (0, 1)
+        assert (await self._run(w)).read == 0
+        [old] = self._many(w, 1, late=True)
+        [recent] = self._many(w, 1, late=True, age=timedelta(hours=2))
+        assert await self._count(w) == (2, 1)
+        async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
+            pending = await job.count_pending(db, w.box.aid)
+        assert (pending.rows, pending.candidates, pending.files, pending.late,
+                pending.skipped) == (2, 2, 2, 2, 0)
+
+        async def _used(n: int) -> Any:
+            async def _calls(_aid):
+                return n
+            monkeypatch.setattr(llm_cap, "calls_today", _calls)
+            return await self._run(w)
+        assert (await _used(100)).read == 0
+        assert (await _used(60)).late == 1
+        assert [s["message_id"] for s in model.screens] == [recent]
+        assert (await _used(0)).late == 1
+        assert [s["message_id"] for s in model.screens] == [recent, old]
+
+    @pytest.mark.parametrize("case", ["number", "answer", "gave-up"])
+    async def test_two_runners_on_one_late_file(self, w, monkeypatch, case):
+        """The other runner reads the late file during the model call of this one.
+        The first read wins, and the two answers differ. A read mail gets no try."""
+        mid, _model = await self._read_mail(w, monkeypatch)
+        self._add_file(w, mid)
+        if case == "gave-up":
+            self._tried(w, mid, 2)
+        depth = [0]
+
+        async def _facts_of(_source, _domains, _stats):
+            inner = depth[0] == 1
+            if not depth[0]:
+                depth[0] = 1
+                await job.run_batch(w.box.aid)
+                depth[0] = 2
+            if (case == "answer" and not inner) or (case == "gave-up" and inner):
+                raise job._BadAnswer
+            return [store.Fact(fact_type="invoice", title="Invoice", quote="q", confidence=0.9,
+                               ref="INV-300" if inner else "INV-301", currency="INR",
+                               amount=Decimal(700))]
+        monkeypatch.setattr(job, "_extract", _facts_of)
+        stats = await self._run(w)
+        assert depth == [2] and stats.facts == 0
+        tries = 3 if case == "gave-up" else 0
+        assert _row(w.p.admin_engine, mid).insights_tries == tries
+        assert self._refs(w) == (["INV-204"] if tries else ["INV-204", "INV-300"])
+        assert await self._count(w) == (0, int(bool(tries)))
+        assert (await self._run(w)).read == 0
+
+    @pytest.mark.parametrize("finance", [True, False])
+    @pytest.mark.parametrize("when", ["first", "late"])
+    async def test_a_mail_with_five_files(self, w, monkeypatch, when, finance):
+        """One open stores five files, with one date. One pass reads three: a PDF
+        first, and then by name. The log line counts the other two. The mail did
+        not fail, so it is in no number, and nobody reads it again."""
+        mid, model = await self._read_mail(w, monkeypatch, body="Thank you.")
+        if when == "first":
+            self._sql(w, "UPDATE email_messages SET insights_at = NULL WHERE id = "
+                         "CAST(:m AS uuid)", m=mid)
+        if not finance:
+            model.screen_answer = frozenset()
+        # A picture and a sheet take no place. The ids are random.
+        for name in ("a.png", "a.xlsx"):
+            self._add_file(w, mid, name=name)
+        ids = {name: self._add_file(w, mid, name=name)
+               for name in ("d.txt", "Z.PDF", "c.txt", "B.txt", "a.txt")}
+        self._sql(w, "UPDATE email_attachments SET created_at = now() "
+                     "WHERE message_id = CAST(:m AS uuid)", m=mid)
+        async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
+            assert (await job.count_pending(db, w.box.aid)).files == 3
+        w.log.clear()
+        stats = await self._run(w)
+        assert w.fetched == [ids["Z.PDF"], ids["a.txt"], ids["B.txt"]]
+        assert (stats.read, stats.late, stats.failed) == (1, int(when == "late"), 0)
+        assert [kw["drop_files_left_out"] for name, kw in w.log
+                if name == "email.insights.batch"] == [2]
+        assert _row(w.p.admin_engine, mid).insights_tries == 0
+        assert await self._count(w) == (0, 0)
+        assert (await self._run(w)).read == 0 and len(w.fetched) == 3
+        # A file that comes after that is read as a late file.
+        w.live = self._TWO.encode()
+        self._add_file(w, mid, name="later.txt")
+        stats = await self._run(w)
+        assert (stats.late, stats.drops["files_left_out"], len(w.fetched)) == (1, 0, 4)
+
+    async def test_the_late_files_of_another_mailbox(self, w, monkeypatch):
+        """Two mailboxes of one organization. The count, the estimate and the
+        batch of one never see the late files of the other. The read of the files
+        gives the rows of its mailbox only."""
+        self._flag(monkeypatch, "")
+        Model(monkeypatch, screen=frozenset())
+        other = _box(w.p, w.p.org_a, w.tag)
+        self._many(w, 3, late=True)
+        mine, w.box = w.box, other
+        self._many(w, 1, late=True)
+        read = _message(w.p.admin_engine, org=w.p.org_a, aid=other.aid)
+        self._sql(w, "UPDATE email_messages SET insights_at = now() WHERE id = "
+                     "CAST(:m AS uuid)", m=read)
+        for box, late in ((mine, 3), (other, 1)):
+            w.box = box
+            assert await self._count(w) == (late, 0)
+            async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
+                assert (await job.count_pending(db, box.aid)).late == late
+                assert await self._files_looked_at(db, box.aid) == late
+            stats = await self._run(w)
+            assert (stats.read, stats.late) == (late, late)
+            assert await self._count(w) == (0, 0)
+
+    @staticmethod
+    async def _files_looked_at(db: Any, aid: str) -> int:
+        """The file rows that come OUT of the read of the late rule, from the real
+        plan. It is no proof of the cost: a read that looks at each file of the
+        organization and drops the others gives the same number."""
+        [plan] = (await db.execute(
+            text("EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1 FROM email_messages em "
+                 f"WHERE {job._LATE}"),
+            {"aid": aid, "max_tries": job.MAX_TRIES,
+             "suffixes": sorted(job.FILE_SUFFIXES)})).one()
+        plan = json.loads(plan) if isinstance(plan, str) else plan
+        steps, found = [plan[0]["Plan"]], []
+        while steps:
+            step = steps.pop()
+            steps += step.get("Plans", [])
+            if step.get("Alias") == "ea":
+                found.append(round(step["Actual Rows"] * step["Actual Loops"]))
+        [rows] = found
+        return rows
+
+    @pytest.mark.parametrize(("state", "refs"), [
+        ("open", ["INV-204"]), ("done", ["INV-204", "None"]),
+        ("dismissed", ["INV-204", "None"])])
+    async def test_a_late_number_takes_the_open_text_only(self, w, monkeypatch, state, refs):
+        """MIQ-9j: a number takes the equal text of its mail. A text that the
+        member marked stays."""
+        mid, _model = await self._read_mail(w, monkeypatch, body="Invoice for INR 5,000")
+        assert self._refs(w) == ["None"]
+        self._sql(w, "UPDATE email_insights SET state = :s WHERE message_id = "
+                     "CAST(:m AS uuid)", s=state, m=mid)
+        self._add_file(w, mid)
+        w.live = _INVOICE.encode()
+        await self._run(w)
+        assert self._refs(w) == refs
+        assert {f["state"] for f in _facts(w.p.admin_engine, w.box.aid)} == {"open", state}
+
+    async def test_a_mark_never_moves_back(self, w, monkeypatch):
+        mid, _model = await self._read_mail(w, monkeypatch)
+        first = _row(w.p.admin_engine, mid).insights_at
+        old = first - timedelta(days=2)
+        mail = job._Mail(mid, "s", "x", None, "", True, mark=first, read_at=old)
+        async with _as_app(w.p, w.p.org_a):
+            async with job._tenant_session() as db:
+                await job.write_facts(db, w.box.aid, mid, None, job.VERSION, [], read_at=old)
+            await job._mark_read(w.box.aid, [mail])
+            for _ in range(job.MAX_TRIES):
+                await job._add_try(w.box.aid, mail)
+        row = _row(w.p.admin_engine, mid)
+        assert (row.insights_at, row.insights_tries) == (first, job.MAX_TRIES)
+
+    async def test_the_plan_reads_late_mail_with_no_jit(self, w, monkeypatch):
+        """The late read is in the session that sets ``jit`` off, and before the
+        session ends its transaction."""
+        await self._read_mail(w, monkeypatch)
+        await self._run(w)
+        jit = next(i for i, s in enumerate(w.sql) if "jit = off" in s)
+        late = [i for i, s in enumerate(w.sql) if "max(u.newest)" in s]
+        assert len(late) == 1 and late[0] > jit
+
+
 #: One HTML mail of an invoice, with a text part or with none.
 _HTML = f"<html><body><p>Hello</p><p>{_INVOICE}</p></body></html>"
 
@@ -2305,7 +2751,8 @@ class TestTheMailWaitsForItsText:
                             model=Model(monkeypatch), file=_INVOICE)
 
         async def _bytes(db, row, **_kw):
-            return SimpleNamespace(row=row, content=w.file.encode(), stopped=None)
+            data = w.file if isinstance(w.file, bytes) else w.file.encode()
+            return SimpleNamespace(row=row, content=data, stopped=None)
         monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
         yield w
         _purge(p.admin_engine, tag)
@@ -2478,24 +2925,30 @@ class TestTheMailWaitsForItsText:
         await self._run(w)
         assert self._files_of(w) == [fid] and self._state(w, mid) == (True, 0)
 
-    async def test_html_that_the_drafter_stored_is_read_without_its_file(self, w):
-        """⚠️ What happens today, and not what is right: task 6695 (MIQ-9i)
-        changes it. The drafter stores the HTML of an Outlook mail with no row
-        for its inline PDF. The job reads the HTML at once. The row that the
-        fill brings later is read by nobody."""
+    @pytest.mark.parametrize("inline", [True, False])
+    async def test_the_file_of_html_that_the_drafter_stored(self, w, inline):
+        """The drafter stores the HTML of an Outlook mail with no row for its
+        PDF, and the job reads the HTML at once. The mail stays in the text fill,
+        because it has no text. The row that the fill brings is late (MIQ-9i)."""
         mid = self._mail(w)
         async with _as_app(w.p, w.org), email_core._tenant_session() as db:
             await email_core._store_hydrated_body(db, mid, "", _HTML, stored_bytes=0)
         await self._run(w)
         assert self._files_of(w) == [None] and self._state(w, mid) == (True, 0)
-        inline = SimpleNamespace(filename="po.pdf", mime_type="application/pdf", size_bytes=9,
-                                 provider_attachment_id="A1", provider_part_id="A1",
-                                 inline=True)
-        assert await self._fill(w, body_html=_HTML, attachments=[inline]) == 1
+        file = SimpleNamespace(filename="po.pdf", mime_type="application/pdf", size_bytes=9,
+                               provider_attachment_id="A1", provider_part_id="A1",
+                               inline=inline)
+        assert await self._fill(w, body_html=_HTML, attachments=[file]) == 1
         with w.a.connect() as c:
-            assert c.execute(text("SELECT filename FROM email_attachments WHERE message_id = "
-                                  "CAST(:m AS uuid)"), {"m": mid}).scalar_one() == "po.pdf"
-        assert (await self._run(w)).read == 0 and self._files_of(w) == [None]
+            fid = str(c.execute(text("SELECT id FROM email_attachments WHERE message_id = "
+                                     "CAST(:m AS uuid)"), {"m": mid}).scalar_one())
+        w.file = pdf([_INVOICE.replace("INV-204", "INV-9")])
+        w.model.answer = {"facts": [{
+            "type": "invoice", "quote": _INVOICE.replace("INV-204", "INV-9"), "ref": "INV-9",
+            "amount": "INR 5,000", "due_on": "15 Jan 2027", "direction": "payable"}]}
+        assert (await self._run(w)).late == 1
+        assert set(self._files_of(w)) == {None, fid}
+        assert (await self._run(w)).read == 0
 
     async def test_a_file_with_no_words_takes_no_text_away(self, w):
         """The text is there, so the mail is read, also with a scan beside it."""
@@ -2593,8 +3046,9 @@ class TestTheMailWaitsForItsText:
     # ── each provider and each writer ────────────────────────────────────────
 
     @staticmethod
-    def _parsed(kind: str, html: str, *, listed: bool) -> Any:
-        """One mail through the real parser. *listed*: as the sync gets it."""
+    def _parsed(kind: str, html: str, *, listed: bool, files: Any = None) -> Any:
+        """One mail through the real parser. *listed*: as the sync gets it.
+        *files*: the attachments that Graph gives with an Outlook mail."""
         at = datetime.now(UTC) - timedelta(hours=2)
         if kind == "outlook":
             from email_ingestion.providers.outlook import OutlookProvider
@@ -2606,6 +3060,7 @@ class TestTheMailWaitsForItsText:
                    "bodyPreview": "Hello"}
             if not listed:
                 raw["body"] = {"contentType": "html", "content": html}
+                raw["attachments"] = files or []
             return OutlookProvider({"access_token": "x", "refresh_token": "y"}
                                    )._parse_graph_message(raw)
         if kind == "gmail":
@@ -2624,6 +3079,49 @@ class TestTheMailWaitsForItsText:
         return _parse_imap_raw_message(
             "From: billing@acme.test\r\nSubject: Your invoice\r\nMessage-ID: <m1@acme.test>"
             f"\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n", "m1", [], "")
+
+    async def test_the_fill_stores_each_file(self, w, monkeypatch):
+        """MIQ-9i: a normal PDF of an Outlook mail that nobody opened. The parser
+        and the fill are the real ones, and the fill asks the provider once."""
+        TestTheStoredText._reads_each_line(monkeypatch, w.model)
+        msg = self._parsed("outlook", _HTML, listed=True)
+        msg.folder, msg.received_at = "inbox", datetime.now(UTC) - timedelta(hours=2)
+        async with _as_app(w.p, w.org), job._tenant_session() as db:
+            await upsert_message(db, w.box.aid, msg)
+        assert (await self._run(w)).read == 0
+        full = self._parsed("outlook", _HTML, listed=False, files=[
+            {"id": "A1", "name": "po.pdf", "contentType": "application/pdf", "size": 9,
+             "isInline": False},
+            {"id": "A2", "name": "logo.png", "contentType": "image/png", "size": 9,
+             "isInline": True}])
+        asked: list[str] = []
+
+        async def _get(pmid):
+            asked.append(pmid)
+            return full
+        assert await self._fill(w, SimpleNamespace(get_message=_get)) == 1
+        assert asked == ["m1"]
+
+        def _rows() -> list[Any]:
+            with w.a.connect() as c:
+                return list(c.execute(text(
+                    "SELECT ea.id, ea.filename FROM email_attachments ea JOIN email_messages em "
+                    "ON em.id = ea.message_id WHERE em.account_id = CAST(:a AS uuid)"),
+                    {"a": w.box.aid}))
+        [file] = _rows()
+        assert file.filename == "po.pdf"
+        w.file = pdf(["Invoice INV-9 for INR 900 is due on 3 Feb 2027."])
+        stats = await self._run(w)
+        assert (stats.read, stats.late) == (1, 0)
+        assert set(self._files_of(w)) == {str(file.id), None}
+        assert {f["ref"] for f in _facts(w.a, w.box.aid)} == {"INV-204", "INV-9"}
+        # The open of the mail finds the row, so nothing is late.
+        async with _as_app(w.p, w.org), job._tenant_session() as db:
+            mid = str((await db.execute(text(
+                "SELECT id FROM email_messages WHERE account_id = CAST(:a AS uuid)"),
+                {"a": w.box.aid})).scalar_one())
+            await _insert_attachments(db, mid, full.attachments)
+        assert _rows() == [file] and (await self._run(w)).read == 0
 
     @pytest.mark.parametrize("html", [_HTML, "<img src='x'>", ""], ids=["words", "image", "none"])
     @pytest.mark.parametrize("kind", ["outlook", "gmail", "imap"])
