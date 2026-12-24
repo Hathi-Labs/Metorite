@@ -1081,6 +1081,158 @@ async def reach_of_publish(db: Any, *, app_id: str, version: int
     return [(str(r[0]), None if r[1] is None else int(r[1])) for r in rows], int(shared or 0)
 
 
+# ── The audience of an app (WS-STU SHARE-3a-1, task 6699) ──────────────────
+
+
+@dataclass(frozen=True)
+class AudienceInstall:
+    """One install that is not archived, as :func:`read_audience` reads it.
+
+    ``live`` is the answer of ``resolve.INSTALL_LIVE_FROM_SQL``, the one text
+    that decides which install shows. ``ended`` is the database clock against
+    ``ends_at``. ``team`` is the name of the group of a group install, and
+    None when the group is gone."""
+
+    id: str
+    scope_kind: str
+    scope_subject: str
+    version: int | None
+    state: str
+    ends_at: datetime | None
+    created_at: datetime
+    ended: bool
+    live: bool
+    team: str | None = None
+
+
+@dataclass(frozen=True)
+class AudiencePerson:
+    """One person that one private install reaches: its holder (``shared``
+    False), or a grantee of ``sharing.SHARE_ROW``. ``teams`` holds the ids of
+    the live group installs of the app that reach the person. A person whose
+    status is ``removed`` never comes back."""
+
+    install_id: str
+    email: str
+    name: str | None
+    status: str
+    shared: bool
+    teams: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AudienceRows:
+    """What one statement read of the audience of one app."""
+
+    live_version: int | None
+    paused: bool
+    installs: tuple[AudienceInstall, ...] = ()
+    people: tuple[AudiencePerson, ...] = ()
+
+
+def _group_members_sql() -> str:
+    """Each ACTIVE member of each group of the bound org, as ``subject`` and
+    ``email``. It is ``core._MY_GROUPS_SQL`` with the address in the answer and
+    not in the filter, so the store keeps no copy of its rule. One set-based
+    read, because the query for each person of a big org is quadratic."""
+    one, subject = "lower(au.email) = :email AND ", "AS subject"
+    if _MY_GROUPS_SQL.count(one) != 1 or _MY_GROUPS_SQL.count(subject) != 1:
+        raise RuntimeError("routes/projects/core._MY_GROUPS_SQL changed shape. It must hold "
+                           f"{one!r} and {subject!r} once.")
+    body = _MY_GROUPS_SQL.replace(one, "").replace(subject, f"{subject}, lower(au.email) AS email")
+    return f"{body.strip()} AND g.organization_id = {_BOUND_ORG}"
+
+
+@cache
+def _audience_sql() -> str:
+    """The ONE statement of :func:`read_audience`.
+
+    It gives four sorts of rows, by ``part``: the ``app``, each ``install``,
+    each ``person`` of a private install, and for each ``member`` of a team
+    the ids of the live team installs. One snapshot holds them, so a publish
+    or a promotion between two reads never mixes. Each table names the bound
+    org beside RLS. The members are rows and not a join, because the planner
+    guesses one row for a CTE and then compares each person with each member.
+    With no ``app`` row, no other part runs. The function is lazy, because
+    ``resolve`` imports this module."""
+    from gateway.package_host.resolve import INSTALL_LIVE_FROM_SQL
+
+    mine = (f"package_install.organization_id = {_BOUND_ORG}"
+            " AND package_install.app_id = CAST(:app AS uuid)"
+            " AND package_install.state <> 'archived'")
+    private = f"{mine} AND package_install.scope_kind = 'private'"
+    owned = "EXISTS (SELECT 1 FROM app)"
+    return (
+        "WITH app AS (SELECT a.live_version, a.paused_at IS NOT NULL AS paused FROM apps AS a"
+        f" WHERE a.organization_id = {_BOUND_ORG} AND a.id = CAST(:app AS uuid)"
+        " AND a.owner_email = :owner AND a.format = 'manifest' AND a.status <> 'archived'),"
+        " inst AS (SELECT package_install.id, package_install.scope_kind,"
+        " package_install.scope_subject, package_install.version, package_install.state,"
+        " package_install.ends_at, package_install.created_at,"
+        " package_install.ends_at IS NOT NULL AND package_install.ends_at <= now() AS ended,"
+        f" package_install.id IN (SELECT package_install.id{INSTALL_LIVE_FROM_SQL}"
+        " AND package_install.app_id = CAST(:app AS uuid)) AS live"
+        f" FROM package_install WHERE {mine}),"
+        " reached AS (SELECT package_install.id AS install_id,"
+        " package_install.scope_subject AS email, false AS shared"
+        f" FROM package_install WHERE {private}"
+        " UNION SELECT package_install.id, lower(g.subject), true"
+        f" FROM package_install JOIN app_grants AS g ON g.organization_id = {_BOUND_ORG}"
+        f" AND {SHARE_ROW} WHERE {private})"
+        # The columns: part, id, kind, subject, version, state, ends_at,
+        # created_at, ended, live, name, email, status, flag, teams.
+        " SELECT 'app' AS part, NULL AS id, NULL AS kind, NULL AS subject,"
+        " app.live_version AS version, NULL AS state, CAST(NULL AS timestamptz) AS ends_at,"
+        " CAST(NULL AS timestamptz) AS created_at, CAST(NULL AS boolean) AS ended,"
+        " CAST(NULL AS boolean) AS live, NULL AS name, NULL AS email, NULL AS status,"
+        " app.paused AS flag, CAST(NULL AS text[]) AS teams FROM app"
+        " UNION ALL SELECT 'install', CAST(inst.id AS text), inst.scope_kind,"
+        " inst.scope_subject, inst.version, inst.state, inst.ends_at, inst.created_at,"
+        " inst.ended, inst.live, team.display_name, NULL, NULL, NULL, NULL"
+        f" FROM inst LEFT JOIN org_group AS team ON team.organization_id = {_BOUND_ORG}"
+        " AND 'group:' || lower(team.slug) = inst.scope_subject"
+        f" WHERE {owned}"
+        " UNION ALL SELECT 'person', CAST(reached.install_id AS text), NULL, NULL, NULL, NULL,"
+        " NULL, NULL, NULL, NULL, u.display_name, reached.email, u.status, reached.shared, NULL"
+        f" FROM reached JOIN app_user AS u ON u.organization_id = {_BOUND_ORG}"
+        f" AND lower(u.email) = reached.email AND u.status <> 'removed' WHERE {owned}"
+        " UNION ALL SELECT 'member', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,"
+        " NULL, gm.email, NULL, NULL, array_agg(CAST(inst.id AS text))"
+        f" FROM inst JOIN ({_group_members_sql()}) AS gm ON gm.subject = inst.scope_subject"
+        f" WHERE inst.live AND inst.scope_kind = 'group' AND {owned} GROUP BY gm.email"
+    )
+
+
+async def read_audience(db: Any, *, app_id: str, owner: str) -> AudienceRows | None:
+    """Who the installs of *app_id* reach, for its owner (WS-STU SHARE-3a-1).
+
+    *db* is a session that the caller opened with ``tenant_session(org)``, and
+    *owner* is the session member, never request input. None when *owner* owns
+    no such app in the bound org, so the route answers 404. A plain read in
+    ONE statement: no lock and no write. ``package_host/audience.py`` turns the
+    rows into the answer and the words."""
+    app = _app_id(app_id)
+    rows = (await db.execute(text(_audience_sql()), {
+        "app": app, "owner": (owner or "").strip().lower()})).all()
+    mine = next((r for r in rows if r.part == "app"), None)
+    if mine is None:
+        return None
+    teams = {str(r.email): tuple(str(t) for t in r.teams) for r in rows if r.part == "member"}
+    return AudienceRows(
+        live_version=None if mine.version is None else int(mine.version),
+        paused=bool(mine.flag),
+        installs=tuple(AudienceInstall(
+            id=str(r.id), scope_kind=str(r.kind), scope_subject=str(r.subject),
+            version=None if r.version is None else int(r.version), state=str(r.state),
+            ends_at=r.ends_at, created_at=r.created_at, ended=bool(r.ended), live=bool(r.live),
+            team=None if r.name is None else str(r.name))
+            for r in rows if r.part == "install"),
+        people=tuple(AudiencePerson(
+            install_id=str(r.id), email=str(r.email), name=None if r.name is None else str(r.name),
+            status=str(r.status), shared=bool(r.flag), teams=teams.get(str(r.email), ()))
+            for r in rows if r.part == "person"))
+
+
 async def install_at_scope(
     db: Any, *, app_id: str, scope_kind: str, scope_subject: str,
 ) -> Install | None:

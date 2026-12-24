@@ -1,0 +1,397 @@
+"""Who can use a Studio app, for its owner (WS-STU SHARE-3a-1, task 6699).
+
+Spec: ``project-docs/specs/ai_studio_rows/SHARE-3a-1.md``. The route is
+``GET /studio/packages/{id}/audience`` of ``routes/studio/packages.py``. The
+control on the app page (SHARE-3a-2) and the chat (SHARE-3a-3) read the same
+answer and the same words.
+
+This module is pure. It takes the rows of ``store.read_audience`` and gives
+the answer. It holds no rule of its own about an install:
+
+* ``resolve.INSTALL_LIVE_FROM_SQL`` decides which install shows
+  (``AudienceInstall.live``).
+* ``resolve.widest_per_app``, by ``resolve.order_key``, decides which install
+  wins in front of one person.
+
+**The words** are plain sentences. A sentence never holds a slug, an id or an
+enum. It names at most :data:`NAMES_IN_A_SENTENCE` teams or people, then a
+count of the rest. A name comes from another person, so :func:`_name` puts it
+on one line and cuts it. A reader that gives the words to a model must treat
+them as text that other people wrote.
+
+**The privacy rules.** A ``removed`` person never comes out of the store. A
+person whose account is not active shows only in ``people_without_access``.
+
+Fences: ``tests/unit/test_studio_package_audience.py`` and, on a real
+database, ``tests/unit/test_studio_package_audience_r8.py``. Its parity case
+compares the answer with ``resolve.visible_installs`` of each member.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+from gateway.package_host.resolve import InstallRow, order_key, widest_per_app
+from gateway.package_host.store import AudienceInstall, AudiencePerson, AudienceRows
+
+#: The most people and the most installs of one answer. A count holds the rest.
+MAX_PEOPLE_SHOWN = 50
+MAX_INSTALLS_SHOWN = 100
+#: The most names in one sentence.
+NAMES_IN_A_SENTENCE = 5
+#: The longest name, in characters.
+MAX_NAME_CHARS = 80
+
+EVERYONE = "Everyone in the company"
+
+#: Why an install does not show now.
+APP_PAUSED = "app_paused"
+INSTALL_PAUSED = "install_paused"
+ENDED = "ended"
+TEAM_GONE = "team_gone"
+IN_FRONT = "another_install_in_front"
+NOT_PUBLISHED = "not_published"
+NOT_LIVE = "not_live"
+
+#: The end of a sentence about an install that does not show now.
+_BECAUSE = {
+    INSTALL_PAUSED: "because it is paused",
+    ENDED: "because its end date passed",
+    NOT_PUBLISHED: "because the app is not published yet",
+    NOT_LIVE: "because it is not active",
+}
+
+
+def _name(raw: str | None, fallback: str) -> str:
+    """*raw* on one line and at most :data:`MAX_NAME_CHARS` long."""
+    clean = " ".join((raw or "").split())
+    return clean[:MAX_NAME_CHARS] if clean else fallback
+
+
+def _team(install: AudienceInstall) -> str:
+    return _name(install.team, "a team with no name")
+
+
+def _list(names: Sequence[str], noun: str) -> str:
+    """*names* as a phrase: ``A``, ``A and B``, or ``A, B and 3 more people``."""
+    shown = list(names[:NAMES_IN_A_SENTENCE])
+    more = len(names) - len(shown)
+    if more:
+        shown.append(f"{more} more {noun}")
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def _teams(installs: Sequence[AudienceInstall]) -> str:
+    names = [_team(i) for i in installs]
+    return f"{'team' if len(names) == 1 else 'teams'} {_list(names, 'teams')}"
+
+
+def _row(install: AudienceInstall) -> InstallRow:
+    """*install* as the resolve orders it. Each install is of one app."""
+    return InstallRow(
+        id=install.id,
+        app_id="",
+        scope_kind=install.scope_kind,
+        scope_subject=install.scope_subject,
+        created_at=install.created_at,
+        manifest=None,
+        version=install.version,
+    )
+
+
+def _first(installs: Iterable[AudienceInstall]) -> str | None:
+    """The id of the install that wins, or None. ``resolve`` holds the rule."""
+    kept = widest_per_app(_row(i) for i in installs)
+    return kept[0].id if kept else None
+
+
+class _Audience:
+    """The rows of one app, with the winner for each install and person."""
+
+    def __init__(self, rows: AudienceRows, owner: str) -> None:
+        self.rows = rows
+        self.owner = owner
+        self.installs = sorted(rows.installs, key=lambda i: order_key(_row(i)))
+        self.by_id = {i.id: i for i in self.installs}
+        self.open = {i.id for i in self.installs if i.live}
+        self.org = next((i for i in self.installs if i.scope_kind == "org"), None)
+        self.everyone = self.org is not None and self.org.id in self.open
+        self.reach: dict[str, list[AudiencePerson]] = defaultdict(list)
+        for person in rows.people:
+            if person.status == "active":
+                self.reach[person.email].append(person)
+        self.no_access = len({p.email for p in rows.people if p.status != "active"})
+        #: The install that wins for each active person, or None.
+        self.picked = {email: self._pick(found) for email, found in self.reach.items()}
+        self.reasons = {i.id: self._reason(i) for i in self.installs}
+
+    def _runs_for(self, person: AudiencePerson) -> bool:
+        """A draft install shows to its holder only, as in ``INSTALLS_SQL``."""
+        return not (person.shared and self.by_id[person.install_id].version is None)
+
+    def _pick(self, found: Sequence[AudiencePerson]) -> str | None:
+        ids = {p.install_id for p in found if self._runs_for(p)}
+        ids |= {team for p in found for team in p.teams}
+        if self.org is not None:
+            ids.add(self.org.id)
+        return _first(self.by_id[i] for i in ids if i in self.open)
+
+    def _reason(self, install: AudienceInstall) -> str | None:
+        """Why *install* does not show now, or None when it shows."""
+        if install.scope_kind == "group" and install.team is None:
+            return TEAM_GONE
+        if self.rows.paused:
+            return APP_PAUSED
+        if install.ended:
+            return ENDED
+        if install.state != "active":
+            return INSTALL_PAUSED
+        if install.id not in self.open:
+            return NOT_LIVE
+        if install.scope_kind == "private":
+            emails = [
+                e
+                for e, found in self.reach.items()
+                if any(p.install_id == install.id and self._runs_for(p) for p in found)
+            ]
+            hidden = bool(emails) and all(self.picked[e] != install.id for e in emails)
+        else:
+            rivals = [install] if self.org is None or not self.everyone else [install, self.org]
+            hidden = _first(rivals) != install.id
+        return IN_FRONT if hidden else None
+
+    def yours(self, install: AudienceInstall) -> bool:
+        return install.scope_kind == "private" and install.scope_subject == self.owner
+
+    def older(self, install: AudienceInstall) -> bool:
+        live = self.rows.live_version
+        return install.version is not None and live is not None and install.version < live
+
+    def person_name(self, email: str) -> str:
+        return _name(self.reach[email][0].name, email)
+
+    def person_reason(self, email: str) -> str | None:
+        """Why the person cannot use the app now, or None."""
+        if self.picked[email] is not None:
+            return None
+        found = self.reach[email]
+        first = _first(self.by_id[p.install_id] for p in found)
+        # An open install that does not run for the person is a draft.
+        return NOT_PUBLISHED if first is None or first in self.open else self.reasons[first]
+
+    def share_hidden(self, email: str) -> bool:
+        """True when an open share of the person sits behind the org install."""
+        picked = self.picked[email]
+        return (
+            picked is not None
+            and self.by_id[picked].scope_kind == "org"
+            and any(p.install_id in self.open and self._runs_for(p) for p in self.reach[email])
+        )
+
+
+def _install_name(who: _Audience, install: AudienceInstall) -> str:
+    if install.scope_kind == "org":
+        return EVERYONE
+    if install.scope_kind == "group":
+        return "A team that is gone" if install.team is None else _team(install)
+    return "You" if who.yours(install) else who.person_name(install.scope_subject)
+
+
+def _install_out(who: _Audience, install: AudienceInstall) -> dict[str, Any]:
+    reason = who.reasons[install.id]
+    return {
+        "scope_kind": install.scope_kind,
+        "scope": "private" if install.scope_kind == "private" else install.scope_subject,
+        "name": _install_name(who, install),
+        "yours": who.yours(install),
+        "version": install.version,
+        "older_version": who.older(install),
+        "state": install.state,
+        "ends_at": None if install.ends_at is None else install.ends_at.isoformat(),
+        "shows_now": reason is None,
+        "hidden_reason": reason,
+    }
+
+
+def _person_out(who: _Audience, email: str) -> dict[str, Any]:
+    picked = who.picked[email]
+    install = None if picked is None else who.by_id[picked]
+    wider = install is not None and install.scope_kind != "private"
+    return {
+        "email": email,
+        "name": who.person_name(email),
+        "shared_by_you": any(
+            p.shared and who.yours(who.by_id[p.install_id]) for p in who.reach[email]
+        ),
+        "can_use": install is not None,
+        "version": None if install is None else install.version,
+        "through": (_install_name(who, install) if install is not None and wider else None),
+        "hidden_reason": who.person_reason(email),
+    }
+
+
+def _version_words(who: _Audience, teams: Sequence[AudienceInstall]) -> list[str]:
+    """The sentence about each install that stays on an older version."""
+    newest = f"The newest version is {who.rows.live_version}."
+    if who.everyone and who.org is not None:
+        return (
+            [f"Everyone stays on version {who.org.version}. {newest}"] if who.older(who.org) else []
+        )
+    old = [t for t in teams if who.older(t)]
+    if not old:
+        return []
+    if len(old) == 1:
+        return [f"The team {_team(old[0])} stays on version {old[0].version}. {newest}"]
+    names = _list([f"{_team(t)} (version {t.version})" for t in old], "teams")
+    return [f"These teams stay on an older version: {names}. {newest}"]
+
+
+def _team_words(who: _Audience, teams: Sequence[AudienceInstall]) -> list[str]:
+    out = []
+    shown = [t for t in teams if who.reasons[t.id] is None]
+    if shown:
+        out.append(f"The {_teams(shown)} can use this app.")
+    out += _version_words(who, shown)
+    hidden = [t for t in teams if who.reasons[t.id] == IN_FRONT]
+    if hidden:
+        verb, it = (
+            ("has its own install", "it is")
+            if len(hidden) == 1
+            else ("have their own installs", "they are")
+        )
+        out.append(
+            f"The {_teams(hidden)} {verb}, but {it} hidden, because everyone in the "
+            "company has the app."
+        )
+    return out
+
+
+def _people_words(who: _Audience, emails: Sequence[str]) -> list[str]:
+    """The sentences about the people of the shares, in the order of *emails*."""
+
+    def names(kind: str) -> list[str]:
+        return [
+            who.person_name(e)
+            for e in emails
+            if (p := who.picked[e]) is not None and who.by_id[p].scope_kind == kind
+        ]
+
+    out = []
+    if own := names("private"):
+        out.append(f"{_list(own, 'people')} can use this app.")
+    if team := names("group"):
+        verb = "gets" if len(team) == 1 else "get"
+        out.append(
+            f"{_list(team, 'people')} {verb} this app through a team, at the version of that team."
+        )
+    if org := [who.person_name(e) for e in emails if who.share_hidden(e)]:
+        verb = "has" if len(org) == 1 else "have"
+        out.append(
+            f"{_list(org, 'people')} also {verb} a personal share, but it is hidden, "
+            "because everyone in the company has the app."
+        )
+    for reason, because in _BECAUSE.items():
+        if off := [who.person_name(e) for e in emails if who.person_reason(e) == reason]:
+            out.append(f"The share with {_list(off, 'people')} does not work now, {because}.")
+    return out
+
+
+def _closed_words(who: _Audience, teams: Sequence[AudienceInstall]) -> list[str]:
+    """The sentences about the installs that ended or are paused."""
+    out = []
+    for reason, because in _BECAUSE.items():
+        if who.org is not None and who.reasons[who.org.id] == reason:
+            out.append(f"The install for everyone in the company does not show now, {because}.")
+        if off := [t for t in teams if who.reasons[t.id] == reason]:
+            out.append(f"The install for the {_teams(off)} does not show now, {because}.")
+        if any(who.yours(i) and who.reasons[i.id] == reason for i in who.installs):
+            out.append(f"Your own install does not show now, {because}.")
+    return out
+
+
+def _paused_words(
+    who: _Audience, teams: Sequence[AudienceInstall], emails: Sequence[str]
+) -> list[str]:
+    """A paused app: nobody uses it, and the sentence still names who has it."""
+    out = ["This app is paused, so nobody can use it now."]
+    kept = [t for t in teams if not t.ended]
+    if who.org is not None and not who.org.ended:
+        out.append("It is shared with everyone in the company.")
+    elif kept:
+        out.append(f"It is shared with the {_teams(kept)}.")
+    held = [
+        who.person_name(e)
+        for e in emails
+        if any(not who.by_id[p.install_id].ended for p in who.reach[e])
+    ]
+    if held:
+        out.append(
+            f"It is also shared with {_list(held, 'people')}."
+            if len(out) > 1
+            else f"It is shared with {_list(held, 'people')}."
+        )
+    return out
+
+
+def _words(who: _Audience, emails: Sequence[str]) -> list[str]:
+    teams = [i for i in who.installs if i.scope_kind == "group" and i.team is not None]
+    if who.rows.paused:
+        out = _paused_words(who, teams, emails)
+    else:
+        out = [f"{EVERYONE} can use this app."] if who.everyone else []
+        out += _team_words(who, teams)
+        out += _people_words(who, emails)
+        shown = any(who.reasons[t.id] is None for t in teams)
+        if not (who.everyone or shown or any(who.picked[e] for e in emails)):
+            out.insert(
+                0,
+                "Nobody else can use this app."
+                if who.rows.live_version is not None
+                else "This app is not published yet, so nobody else can use it.",
+            )
+        out += _closed_words(who, teams)
+    if gone := sum(r == TEAM_GONE for r in who.reasons.values()):
+        out.append(
+            "1 install was for a team that is gone, so nobody uses it."
+            if gone == 1
+            else f"{gone} installs were for teams that are gone, so nobody uses them."
+        )
+    if who.no_access:
+        out.append(
+            "1 person has a share but no access, because the account is not active."
+            if who.no_access == 1
+            else f"{who.no_access} people have a share but no access, because their "
+            "accounts are not active."
+        )
+    return out
+
+
+def audience_out(rows: AudienceRows, owner: str) -> dict[str, Any]:
+    """The answer of the route for *owner*, the session member who owns the app.
+
+    ``installs`` holds the org install and the install of the owner first, then
+    the order of the resolve. A private install of a person whose account is not
+    active is left out, because its name is that person. ``people`` holds each
+    active person of a share, and never the owner, by name."""
+    who = _Audience(rows, owner.strip().lower())
+    emails = sorted(
+        (e for e in who.reach if e != who.owner), key=lambda e: (who.person_name(e).casefold(), e)
+    )
+    listed = [
+        i
+        for i in who.installs
+        if i.scope_kind != "private" or who.yours(i) or i.scope_subject in who.reach
+    ]
+    listed.sort(key=lambda i: not (i.scope_kind == "org" or who.yours(i)))
+    return {
+        "live_version": rows.live_version,
+        "paused": rows.paused,
+        "words": _words(who, emails),
+        "installs": [_install_out(who, i) for i in listed[:MAX_INSTALLS_SHOWN]],
+        "installs_more": max(0, len(listed) - MAX_INSTALLS_SHOWN),
+        "people": [_person_out(who, e) for e in emails[:MAX_PEOPLE_SHOWN]],
+        "people_more": max(0, len(emails) - MAX_PEOPLE_SHOWN),
+        "people_without_access": who.no_access,
+    }

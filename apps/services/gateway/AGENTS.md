@@ -1205,6 +1205,14 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - ⚠️ `shared_by_another_owner` is 409, and each other refusal keeps the status of the store. One `app_audit` row (op `package.share`) holds the addresses and their count, in the same transaction.
         - No route removes one person, because the store has no writer for it. No chat tool and no MCP pair reaches the route yet.
         - Fences: `test_studio_package_share_routes.py`, `test_studio_package_share_routes_r8.py`, `test_studio_route_gate.py`.
+    - **WS-STU SHARE-3a-1, who can use an app** (task 6699, `routes/studio/packages.py::package_audience`, `store.read_audience`, `package_host/audience.py`, `ai_studio_rows/SHARE-3a-1.md`). `GET /studio/packages/{id}/audience` gives the owner the live version, each install that is not archived, the people of the shares, and `words`. It has no flag.
+        - ⚠️ Only the owner reads it, with no `studio:publish`. An agent, a dispatched run and a sandbox (`_acting_agent`), a viewer, an admin and another org get 404. The answer holds addresses, so the route writes no log line and no audit row, and no MCP pair reaches it.
+        - ⚠️ `store._audience_sql` is ONE statement, so a publish never mixes `live_version` with the installs. Never add a second read. Each table names the bound org.
+        - ⚠️ `resolve.INSTALL_LIVE_FROM_SQL` decides which install shows, and `resolve.widest_per_app` decides which one wins. Write no second rule. The R8 parity case compares the answer with `resolve.visible_installs` of each member.
+        - ⚠️ A `removed` person never leaves the store. A person whose account is not active shows only in `people_without_access`. A team with no group row reads `team_gone`.
+        - ⚠️ A sentence in `words` holds no slug, id or enum. The names come from other people, so a tool that gives them to a model marks them as untrusted text.
+        - ⚠️ The team members come back as rows, and not through a join. With a join, 5,000 people took 12.8 s. Now they take 0.05 s.
+        - Fences: `test_studio_package_audience.py`, `test_studio_package_audience_r8.py`, `test_studio_route_gate.py`, `test_mcp_edge_coverage.py` (`NEVER_ON_THE_EDGE`).
     - **WS-STU J3a, the stop of a package** (`studio/packages_store.pause_package` and `resume_package`, `routes/studio/invoke.py::_check`, `resolve.INSTALLS_SQL`, `ai_studio.md` §14 J3a). No route and no new flag. Migration 417 (at build) adds `apps.paused_at` and `apps.paused_by`.
         - ⚠️ One transaction, in this order: the `apps` row `FOR UPDATE`, the stamp, `store.pause_install` or `resume_install` for each install, then one `app_audit` row through `packages_store._audit`. Only the package store writes the two columns.
         - ⚠️ The two functions find a package of any member of the bound org, because an admin stops a package (§9 item 7). The store does not decide who may call, so the later route checks it.
