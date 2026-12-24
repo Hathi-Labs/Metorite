@@ -432,6 +432,17 @@ async def test_the_card_names_the_member_that_a_match_replaces(gw: Gateway, card
     assert any(line.startswith(f"Then: Arun Rao ({ARUN})") for line in lines)
 
 
+@pytest.mark.parametrize(("marks", "words"), [
+    ({"member": ARUN, "how": "matched"}, "not known. Mira is silent in each group"),
+    ({"guest": True}, "not known. Mira is silent in this group"),
+    ({"member": ARUN, "how": "matched", "guest": True}, "a guest of this group, and not known"),
+])
+async def test_the_card_says_what_stays(gw: Gateway, card: Any, marks: Any, words: str) -> None:  # noqa: F811
+    gw.people[0]["people"][2].update(marks)
+    assert (await _ask("say_who_is", person_id="p3", who="not known"))["ok"] is True
+    assert f"Then: {words}" in card.cards[0]["context"]
+
+
 async def test_a_card_never_shows_two_things_in_one_way(gw: Gateway, card: Any) -> None:  # noqa: F811
     start = CALLS["set_whatsapp_answers"]
     real = gw.page
@@ -450,7 +461,7 @@ async def test_a_card_never_shows_two_things_in_one_way(gw: Gateway, card: Any) 
     gw.chats[1]["title"] = "Dispatch"
     for name, args in (("set_whatsapp_answers", start),
                        ("pause_whatsapp_answers", {"paused": True})):
-        _no(await _ask(name, **{**args, "group": DISPATCH}), "More than one linked group")
+        _no(await _ask(name, **{**args, "group": DISPATCH}), "Another linked group")
     assert not card.cards and not gw.writes()
 
 

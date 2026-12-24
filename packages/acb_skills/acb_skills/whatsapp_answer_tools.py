@@ -218,7 +218,7 @@ def _one_title(groups: list[dict[str, Any]], title: Any) -> str:
     if not str(title or "").strip():
         raise _Stop(f"This group has no name to show on a card. {_ON_THE_PAGE}")
     if [_shown(g.get("title")) for g in groups].count(shown) > 1:
-        raise _Stop(f"More than one linked group has the name «{shown}». {_ON_THE_PAGE}")
+        raise _Stop(f"Another linked group has the same name. {_ON_THE_PAGE}")
     return shown
 
 
@@ -303,8 +303,7 @@ def _clear_share(page: dict[str, Any], share: dict[str, Any]) -> None:
         if p["id"] not in share["projects"]:
             continue
         if lines.count(_project_words(p)) > 1 or len(p["name"]) > SHOWN:
-            raise _Stop(f"A card cannot show clearly which project {_cr._shown(p['name'])} is. "
-                        f"{_ON_THE_PAGE}")
+            raise _Stop(f"A card cannot show clearly which project you mean. {_ON_THE_PAGE}")
 
 
 def _share_words(page: dict[str, Any], share: dict[str, Any]) -> list[str]:
@@ -338,7 +337,7 @@ def _phone_end(person: dict[str, Any]) -> str:
 def _status(person: dict[str, Any]) -> str:
     if person.get("member"):
         how = "verified by the member" if person.get("how") == "verified" else "matched by an admin"
-        who = _cr._name(person.get("member_name") or "")
+        who = _wg._person_name(person.get("member_name"), str(person["member"]))
         return f"{who} ({person['member']}), a member of the company, {how}"
     return "a guest" if person.get("guest") else "not known"
 
@@ -618,16 +617,19 @@ async def say_who_is(
             rows.append(("then", "Then: a guest of this one group. The guest gets no answer. While a "
                                  "guest is there, Mira shares only what people said in the group."))
         elif who == "not known":
-            where = "this group" if person.get("guest") else "each group of this person"
             if person.get("member"):
                 if person.get("how") == "verified":
                     raise _Stop(f"{_ROUTE_WORDS['verified']} {_NOTHING}")
                 path, body = UNMATCH_PATH, {"person_id": pid}
+                then = ("a guest of this group, and not known in each other group"
+                        if person.get("guest") else
+                        "not known. Mira is silent in each group of this person")
             elif person.get("guest"):
                 path, body = GUEST_PATH, {"person_id": pid, "guest": False}
+                then = "not known. Mira is silent in this group"
             else:
                 raise _Stop(_SAME)
-            rows.append(("then", f"Then: not known. Mira is silent in {where}."))
+            rows.append(("then", f"Then: {then}."))
         else:
             raise _Stop(f"who is member, guest or not known. {_NOTHING}")
         await _wg._approved("Is this right?", title,
