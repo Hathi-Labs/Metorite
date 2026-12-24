@@ -783,7 +783,7 @@ export function describeToolStep(
       if (notApproved(event.result)) {
         return { kind: "other", status: "done", label: didNotLabel(doneLabel, bare) };
       }
-      // BRAIN-F1: a 202 opened a card, so the write waits and did not fail.
+      // BRAIN-F1: a 202 opened a card, so the write asked and did not fail.
       const asked = status === "done" ? askedResult(event.result) : null;
       if (asked) return { kind: "other", status: "done", label: askedLabel(doneLabel, bare, asked.state) };
       if (callFailed(event.result, status)) {

@@ -161,7 +161,7 @@ describe("a render of a record (BRAIN-3)", () => {
   });
 });
 
-describe("a write that waits on its card (BRAIN-F1)", () => {
+describe("a write that asked with a card (BRAIN-F1)", () => {
   const REQ = "4b8e2f19-0c6d-4a57-9b3e-71d5c8a6f240";
   const ask = (state = "awaiting") => JSON.stringify({
     ok: false, errors: [], diff: [], saved: false, status: 202, state, request_id: REQ, expires_at: "x", note: "The member must approve.",
@@ -171,10 +171,10 @@ describe("a write that waits on its card (BRAIN-F1)", () => {
 
   // Mutation: drop the `askedResult` branch of `describeToolStep` -> red.
   it.each([["create", "add a record"], ["update", "update a record"], ["delete", "delete the record"]])(
-    "a %s with an open card waits for approval, also when the stream cut the result", (verb, act) => {
+    "a %s that opened a card asked for approval, also when the stream cut the result", (verb, act) => {
       for (const text of [ask(), ask().slice(0, -30)]) {
         const s = step(`studio_record_${verb}`, { package_id: PKG }, text);
-        expect(s.label).toBe(`Waiting for approval to ${act}`);
+        expect(s.label).toBe(`Asked for approval to ${act}`);
         expect(s.status).toBe("done");
       }
       expect(step(`studio_record_${verb}`, {}, ask("approved")).label).toBe(`Got approval to ${act}`);
@@ -193,7 +193,7 @@ describe("a write that waits on its card (BRAIN-F1)", () => {
 
   // Mutation: drop the `pdf_field` line of `describeOne` -> red.
   it("a pending PDF names the PDF", () => {
-    expect(step("studio_record_update", { package_id: PKG, pdf_field: "pdf" }, ask()).label).toBe("Waiting for approval to make a PDF");
+    expect(step("studio_record_update", { package_id: PKG, pdf_field: "pdf" }, ask()).label).toBe("Asked for approval to make a PDF");
   });
 
   // Mutation: drop the `studio_revisions` case of `describeOne` -> red.

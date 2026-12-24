@@ -277,10 +277,13 @@ export function didNotLabel(doneLabel: string, bare: string): string {
   return act ? `Did not ${act}` : "Did not make this change";
 }
 
-/** "Waiting for approval to update a record": a write whose card is open (BRAIN-F1). It is not a failure. */
+/**
+ * "Asked for approval to update a record": a write that opened a card (BRAIN-F1). It is not a failure.
+ * The step stays in the chat after the member decides, so the words are true before and after.
+ */
 export function askedLabel(doneLabel: string, bare: string, state: "awaiting" | "approved"): string {
   const act = actOf(doneLabel, bare) ?? "make this change";
-  return state === "awaiting" ? `Waiting for approval to ${act}` : `Got approval to ${act}`;
+  return state === "awaiting" ? `Asked for approval to ${act}` : `Got approval to ${act}`;
 }
 
 /** Did the member stop the act, or did no card ask? A decision other than "approved" says so. */
