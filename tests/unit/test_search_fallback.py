@@ -44,6 +44,8 @@ class _Source:
 
     dated = True
 
+    timed = False  # BRAIN-6: this source takes no `budget_s`
+
     def __init__(self, key: str, world: _World, delay: float = 0.0,
                  error: BaseException | None = None) -> None:
         self.key = key
