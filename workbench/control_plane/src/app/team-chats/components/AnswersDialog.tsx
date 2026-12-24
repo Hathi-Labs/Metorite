@@ -173,7 +173,6 @@ export default function AnswersDialog({
       title="Mira's answers"
       description={chat.title}
       size="md"
-      className="max-h-[calc(100dvh-2rem)]"
     >
       <Tabs
         variant="underline"

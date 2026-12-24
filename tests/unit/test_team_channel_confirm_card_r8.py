@@ -15,7 +15,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | C1 | ``park_act`` asks ``team_channels_allowed`` | ``test_a_request_waits_on_one_card_of_the_asker`` |
 | C2 | ``settle_allowed`` asks ``team_channels_allowed`` | ``test_a_yes_makes_the_task_as_the_asker`` |
 | C3 | ``_PARKED_SQL`` drops the CASE of the flags | ``test_each_kind_of_channel_asks_its_own_flag`` |
-| C4 | ``park_act`` skips ``is_open`` | ``test_a_group_that_an_admin_turned_off_parks_nothing`` |
+| C4 | ``park_act`` skips ``is_open`` | ``test_a_group_that_an_admin_turned_off_parks_nothing``, ``test_each_kind_of_channel_asks_its_own_flag`` |
 | C5 | the line goes before the send check | ``test_the_group_hears_that_it_waits`` |
 | C6 | ``_with_waiting`` cuts the line and not the words | ``test_a_long_answer_keeps_its_link`` |
 | C8 | ``_PARKED_SQL`` drops the branch of a removed channel | ``test_a_yes_counts_after_the_group_is_removed`` |
@@ -285,10 +285,12 @@ def test_the_line_takes_one_clean_name(monkeypatch) -> None:
     assert line.startswith("Asha Rao x") and "\n" not in line
     assert len(line.split(", confirm")[0]) <= acts.NAME_MAX
     for bad in ("", "ben@acme.example", "*URGENT* evil.example/login", "Go to evil.example",
-                "evil*.com", "evil\u200b.com", "x.com", "evil-x.com"):
+                "evil*.com", "evil\u200b.com", "x.com", "evil-x.com",
+                "evil.c\u034fom", "evil.\ufe0fcom", "x.\u092d\u093e\u0930\u0924", "10.0.0.1", "1. "):
         assert acts.waiting_line(bad, act, "org-1").startswith(
             f"Confirm in {branded('Metorite')}: "), bad
     for name, shown in (("*Asha* _Rao_", "Asha Rao"), ("Asha\u202e Rao", "Asha Rao"),
+                        ("- Asha", "Asha"), ("1. Asha", "Asha"),
                         ("A.P.J. O\u2019Neil-Rao", "A.P.J. O\u2019Neil-Rao"),
                         ("\u0935\u093f\u091c\u092f", "\u0935\u093f\u091c\u092f")):
         assert acts.waiting_line(name, act, "org-1").startswith(f"{shown}, confirm"), name

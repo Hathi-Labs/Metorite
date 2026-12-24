@@ -3438,6 +3438,8 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task. Before FO-75 starts, its builder checks its done-when against `team_chats_day` (task 6321).
 
+**What is built:** the FO-76 row, with task 5109. FO-75, the summary, is task 5108.
+
 **How part 6 works** (task 5109). It needs no migration.
 
 - `acts.park_act` and the settle ask the flag of the channel. A linked WhatsApp group asks `TEAM_CHATS_REPLY_ORGS`, and each other channel asks `TEAM_CHANNELS_ORGS`. Both also need `DECISIONS_ORGS`.
