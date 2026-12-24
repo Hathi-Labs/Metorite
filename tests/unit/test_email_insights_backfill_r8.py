@@ -33,6 +33,7 @@ import sys
 import uuid
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,6 +101,8 @@ class TestTheGate:
         got = bf._cost(1000, 400)
         assert got["screen_calls"] == 1000
         assert got["extraction_calls"] == round(1000 * bf.PASS_RATE + 400 * bf.PASS_RATE)
+        # The body of a mail with a late file is not read again (MIQ-9i).
+        assert bf._cost(1000, 400, 400)["extraction_calls"] == round(1000 * bf.PASS_RATE)
 
 
 @_DB_GATE
@@ -189,6 +192,41 @@ class TestTheMailWithNoText:
                 lines = capsys.readouterr().out.splitlines()
                 assert lines[0] == f"total: rows=9 waiting_text={waiting} no_text={waiting}"
                 assert lines[1:] == ([f"3 {lost}", f"3 {again}"] if waiting else [])
+
+    async def test_the_estimate_counts_the_late_files(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """MIQ-9i: a mail that the job read, whose file came after that. The
+        estimate counts it, and the run reads it and ends."""
+        from tests.unit.test_email_insights_job import TestTheFiles, att_mod
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        model = Model(monkeypatch)
+        box = _box(p, p.org_b, tag)
+        mid = _message(p.admin_engine, org=p.org_b, aid=box.aid, body="See attached.",
+                       age=timedelta(days=9))
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET insights_at = now() - interval '1 day' "
+                           "WHERE id = CAST(:m AS uuid)"), {"m": mid})
+        fid = TestTheFiles()._file(p.admin_engine, org=p.org_b, mid=mid)
+
+        async def _bytes(db, row, **_kw):
+            return SimpleNamespace(row=row, content=_INVOICE.encode(), stopped=None)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        monkeypatch.setattr(bf, "_account_ids", _only(box.aid))
+        try:
+            async with _as_app(p, p.org_b):
+                got = await bf._estimate([p.org_b])
+                assert (got["rows"], got["candidates"], got["files"], got["late"],
+                        got["screen_calls"]) == (1, 1, 1, 1, 1)
+                assert model.screens == []
+                total = await bf._run([p.org_b], batch=10, pause_s=0, max_calls=2)
+                assert (await bf._estimate([p.org_b]))["rows"] == 0
+            assert (total["read"], total["calls"], total["facts"]) == (1, 2, 1)
+            [fact] = _facts(p.admin_engine, box.aid)
+            assert str(fact["attachment_id"]) == fid
+        finally:
+            _purge(p.admin_engine, tag)
 
     async def test_an_estimate_asks_for_no_run_that_reads_nothing(
         self, promoted, app_engine, ready, monkeypatch, capsys,  # noqa: F811
