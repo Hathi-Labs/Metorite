@@ -33,6 +33,7 @@ import asyncio
 import json
 import uuid
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from acb_auth.permissions import EffectiveAccess
@@ -758,8 +759,8 @@ class TestTheEarlierSignatures:
 
 
 def _html(text_: str, pad: int = 0) -> str:
-    """A pasted signature of two lines or more. ``pad`` is the size of a link."""
-    return "<br>".join(["<b>Jane Doe</b>", *text_.split("\n")]) + (
+    """A pasted signature with an address. ``pad`` is the size of a link."""
+    return "<br>".join(["<b>Jane Doe</b>", *text_.split("\n"), "jane@acme.test"]) + (
         f'<br><a href="https://x.test/{"a" * pad}">Site</a>' if pad else "")
 
 
@@ -799,9 +800,6 @@ class TestTheEarlierPastedSignatures:
         assert _earlier(promoted.admin_engine, acc) == [{"html": x} for x in (d, c, a)]
         assert set(out["signature_texts_earlier"]) == {
             sig.signature_text(x) for x in (d, c, a)}
-        # An empty signature keeps the last one too.
-        await self._paste(promoted, acc, owner, None)
-        assert _earlier(promoted.admin_engine, acc) == [{"html": x} for x in (b, d, c)]
 
     async def test_the_new_row_changes_no_answer(self, promoted, app_engine):  # noqa: F811
         owner, acc = _box(promoted)
@@ -818,7 +816,8 @@ class TestTheEarlierPastedSignatures:
         assert kinds == [_html("Now")] * 3 == [
             await _resolve(promoted, promoted.org_b, acc, k) for k in sig.SIGNATURE_KINDS]
         assert with_row[1] == no_row[1]
-        assert with_row[0].pop("signature_texts_earlier") == ["Jane Doe\nOld"]
+        assert with_row[0].pop("signature_texts_earlier") == [
+            "Jane Doe\nOld\njane@acme.test"]
         assert no_row[0].pop("signature_texts_earlier") == []
         assert with_row[0] == no_row[0]
 
@@ -828,7 +827,9 @@ class TestTheEarlierPastedSignatures:
         (_html("A"), _html("A").replace("<b>", "<i>").replace("</b>", "</i>")),
         ("Jane Doe", _html("A")), ("<b>Jane | Lead</b>", _html("A")),
         ('<img src="https://x.test/a.png">', _html("A")), (None, _html("A")), ("", ""),
-    ], ids=["same", "look", "name", "one-line", "image", "null", "empty"])
+        ('Best regards,<br>Jane Doe<img src="https://x.test/7.png">', _html("A")),
+        (_html("A"), ""),
+    ], ids=["same", "look", "name", "one-line", "image", "null", "empty", "sign-off", "clear"])
     async def test_a_save_with_nothing_to_keep_makes_no_row(
         self, promoted, app_engine, old, new,  # noqa: F811
     ):
@@ -864,10 +865,14 @@ class TestTheEarlierPastedSignatures:
         await self._paste(promoted, acc, owner, _html("A"))
         await layout()
         assert _earlier(promoted.admin_engine, acc) == [{"html": _html("A")}]
-        # In a layout mailbox an edit of the pasted signature keeps it too.
         await self._paste(promoted, acc, owner, _html("B"))
         assert _earlier(promoted.admin_engine, acc) == [{"html": _html("A")}]
         await layout(fields={**_FIELDS, "title": "Director"})
+        assert _earlier(promoted.admin_engine, acc) == [_entry(), {"html": _html("A")}]
+        # No mail of a layout mailbox carries the pasted one, so no edit of it
+        # pushes a layout out of the list.
+        for name in "CDEB":
+            await self._paste(promoted, acc, owner, _html(name))
         assert _earlier(promoted.admin_engine, acc) == [_entry(), {"html": _html("A")}]
         await layout(mode="custom")
         assert _earlier(promoted.admin_engine, acc) == [
@@ -916,7 +921,7 @@ class TestTheEarlierPastedSignatures:
         """Quotes, Devanagari and an emoji take another number of bytes in
         Python. One byte too many, and the oldest goes out."""
         owner, acc = _box(promoted)
-        start = 'Jane "J" Doe\n\u091c\u0947\u0928 \U0001f600 '
+        start = 'Jane "J" Doe 7\n\u091c\u0947\u0928 \U0001f600 '
         first = {"html": _html("First")}
         used = len(json.dumps([{"html": start}, first], ensure_ascii=False).encode())
         old = start + "x" * (sig.EARLIER_BYTES - used + over)
@@ -928,11 +933,82 @@ class TestTheEarlierPastedSignatures:
         self, promoted, app_engine,  # noqa: F811
     ):
         owner, acc = _box(promoted)
-        old = "a\nb"
+        old = "a\n7"
         old += "x" * (sig.EARLIER_BYTES - len(json.dumps([{"html": old}])))
         await self._paste(promoted, acc, owner, old)
         await self._paste(promoted, acc, owner, "Now")
         assert _earlier(promoted.admin_engine, acc) == [{"html": old}]
+
+    @pytest.mark.parametrize("empty", [None, "", "  ", "<p><br></p>", '<img src="http://x.test/a">'])
+    async def test_a_cleared_signature_leaves_no_pasted_entry(
+        self, promoted, app_engine, empty,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        _, other = _box(promoted)
+        for a in (acc, other):
+            _seed_settings(promoted.admin_engine, org=promoted.org_b, account_id=a, mode="custom",
+                           layout=None, fields={})
+            with promoted.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_signature_settings SET earlier_renders ="
+                               " CAST(:e AS jsonb) WHERE account_id = CAST(:a AS uuid)"),
+                          {"a": a, "e": json.dumps([_entry(), {"html": _html("X")},
+                                                    _entry(title="CEO")])})
+        await self._paste(promoted, acc, owner, _html("A"))
+        assert {"html": _html("X")} in _earlier(promoted.admin_engine, acc)
+        out = await self._paste(promoted, acc, owner, empty)
+        assert _earlier(promoted.admin_engine, acc) == [_entry(), _entry(title="CEO")]
+        assert len(out["signature_texts_earlier"]) == 4
+        assert len(_earlier(promoted.admin_engine, other)) == 3
+
+    async def test_a_cleared_signature_with_only_pasted_entries_leaves_null(
+        self, promoted, app_engine,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        for signature in (_html("A"), _html("B"), ""):
+            await self._paste(promoted, acc, owner, signature)
+        assert _earlier(promoted.admin_engine, acc) is None
+
+    async def test_a_signature_of_only_an_image_is_not_empty(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """The editor sends a ``data:`` image, and the save stores a hosted one.
+        The seam reads what the save stores."""
+        from gateway.routes.email import signature_images
+
+        owner, acc = _box(promoted)
+        await self._paste(promoted, acc, owner, _html("A"))
+        monkeypatch.setattr(signature_images, "signature_for_save", AsyncMock(
+            return_value=('<img src="https://x.test/hosted.png">', [])))
+        await self._paste(promoted, acc, owner, '<img src="data:image/png;base64,AAAA">')
+        assert _earlier(promoted.admin_engine, acc) == [{"html": _html("A")}]
+
+    async def test_a_push_changes_no_other_column(self, promoted, app_engine):  # noqa: F811
+        owner, acc = _box(promoted)
+        for name in "AB":
+            await self._paste(promoted, acc, owner, _html(name))
+        before = _row(promoted.admin_engine, acc)
+        await self._paste(promoted, acc, owner, _html("C"))
+        assert len(_earlier(promoted.admin_engine, acc)) == 2
+        assert _row(promoted.admin_engine, acc) == before
+
+    @pytest.mark.parametrize("name", ["STORED_SIGNATURE_SQL", "_ENTRY_BYTES_SQL"])
+    async def test_a_fault_of_the_list_never_stops_a_layout_save(
+        self, promoted, app_engine, monkeypatch, name,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+
+        async def layout(**over):
+            await _as(promoted, promoted.org_b, lambda: writer.put_signature_settings(
+                _body(acc, **over), user=_member(owner, promoted.org_b)))
+
+        await layout()
+        await layout(mode="custom")
+        await self._paste(promoted, acc, owner, _html("A"))
+        monkeypatch.setattr(sig, name, "SELECT 1/0")
+        await layout(fields={**_FIELDS, "title": "Director"})
+        row = _row(promoted.admin_engine, acc)
+        assert (row[1], row[3]["title"]) == ("template", "Director")
+        assert _earlier(promoted.admin_engine, acc) == [_entry()]
 
     @pytest.mark.parametrize("name", ["LOCK_SETTINGS_SQL", "SAVE_EARLIER_SQL", "_ENTRY_BYTES_SQL"])
     async def test_a_fault_of_the_list_never_stops_the_save(

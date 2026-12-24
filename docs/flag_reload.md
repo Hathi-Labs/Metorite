@@ -1527,7 +1527,9 @@ mailbox (`email_app_master_plan.md` §23.6, SG-3e, task 6757). A draft from
 before an edit of the signature then goes out with one signature. `*` lists
 every org, and the default is empty. Empty stores nothing, and the draft gets
 a second signature, as before. It counts only where
-`EMAIL_SIGNATURE_TEMPLATES_ORGS` also names the org.
+`EMAIL_SIGNATURE_TEMPLATES_ORGS` also names the org. After a flip back to
+empty, the stored entries stay until the next layout save of the mailbox.
+§23.6 says how to delete them.
 
 Its one reader is `gateway.routes.email.signature.earlier_custom_on`. Each save
 and each send ask it, so a reload applies to the next one. A flip stays

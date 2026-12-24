@@ -1086,7 +1086,7 @@ _TABLE = ('<table cellpadding="0"><tr><td><img src="https://img.example.com/logo
 _OLD_PASTED = {
     "table": _TABLE,
     "large": _TABLE.replace("/asha", "/" + "a" * 40_000),
-    "plain": "Asha Rao\nSales & Service",
+    "plain": "Asha Rao\nSales & Service\n+91 98450 12345",
 }
 _NOW_PASTED = "<b>Asha Rao</b><br>Head of Sales"
 
@@ -1187,9 +1187,34 @@ async def test_a_draft_from_before_an_edit_of_a_pasted_signature(
 
 
 @_DB_GATE
+@pytest.mark.parametrize("logo", ["", '<img src="https://img.example.com/7.png">'],
+                         ids=["text", "logo"])
+async def test_a_typed_sign_off_gets_the_signature_of_now(m, monkeypatch, logo) -> None:
+    """The old pasted signature was a sign-off. The member and the AI write the
+    same lines in a new mail, and that mail is not signed yet."""
+    from gateway.routes.email.transport import send as send_mod
+
+    monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*")
+    monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", "*")
+    sent = _wire_mail(m, monkeypatch, {**NOBODY, "to": [RAVI]})
+    await _paste(m, f"<p>Best regards,</p><p>Ravi Kumar</p>{logo}")
+    await _paste(m, _NOW_PASTED)
+    now, body = signature_text(_NOW_PASTED), "Yes, Monday works.\n\nBest regards,\nRavi Kumar"
+    async with _as_member(m):
+        await send_mod.send_email(send_mod.SendEmailRequest(
+            account_id=m.aid, to=[RAVI], subject="Re: Quote", body_text=body),
+            BackgroundTasks(), user=m.me)
+    [mail] = sent
+    assert mail["body_text"] == _signed(body, now)
+    assert mail["body_html"].count(_NOW_PASTED) == 1 and "7.png" not in mail["body_html"]
+    out = await _draft_reply_signed(m, monkeypatch, body)
+    assert out["draft"] == _signed(body, now)
+
+
+@_DB_GATE
 async def test_known_limit_an_edit_of_a_pasted_signature_gives_a_draft_two(
         m, monkeypatch) -> None:
-    """As on main while ``EMAIL_SIGNATURE_EARLIER_CUSTOM_TENANTS`` is off. A
+    """As on main while ``EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`` is off. A
     signature of one line stays a limit with the flag on too: no renderer
     joined it, so it can be the last line of a text."""
     monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*")

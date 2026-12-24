@@ -1893,11 +1893,19 @@ _CASES = json.loads(
 
 
 @pytest.mark.parametrize("row", _CASES, ids=[r["id"] for r in _CASES])
-def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(row: dict) -> None:
+def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(
+        monkeypatch: pytest.MonkeyPatch, row: dict) -> None:
     """``openingBody`` of the Email app must answer "is this signed?" as
     ``_signed_draft`` does. Else the box shows a second signature, or it hides
     one that the server adds."""
     old = tuple(row.get("earlier", ()))
+    if "htmls" in row:
+        # The resolver names these texts of the pasted signatures of the row.
+        _flag(monkeypatch, "*")
+        _pasted_flag(monkeypatch, "*")
+        found = sig._with_earlier(sig.SignatureForms(row["pasted"], row["pasted"]),
+                                  [{"html": h} for h in row["htmls"]]).earlier
+        assert tuple(signature_text(f) for f in found) == old
     # The resolver gives a form of one line only when the renderer joined it.
     assert all("\n" in form or signature_render._SEP in form for form in old)
     boxes = {"pasted": sig.SignatureForms(row["pasted"], row["pasted"], earlier=old)}
@@ -2524,7 +2532,8 @@ async def test_sg3d_a_text_that_main_signs_is_signed_or_ends_with_the_old_form(
     _pasted_flag(monkeypatch, "*")
     old = [_OLD, {"layout": "classic", "fields": {"name": "Ravi Kumar"}}]
     if pasted:
-        old = [{"html": _PASTED}, {"html": "<b>Ravi Kumar</b>"}, {"html": _OLD_SHORT}]
+        # The last one is a part of some texts, and it holds no contact fact.
+        old = [{"html": _PASTED}, {"html": "Old words.<br><br>Ravi Kumar"}, {"html": _OLD_SHORT}]
     head = await _forms(monkeypatch, _edited(mode=mode, earlier_renders=old), "Jane, by hand")
     main, kept = replace(head, earlier=()), 0
     for body, shows_the_old_form in _sg3d_texts():
@@ -2682,7 +2691,7 @@ async def test_sg3e_an_old_entry_gets_the_clean_of_a_save(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A signature from before SG-1 was never cleaned."""
     _pasted_flag(monkeypatch, "*")
-    bad = ('<p onclick="x()">Jane Doe</p><script>steal()</script><p>Lead'
+    bad = ('<p onclick="x()">Jane Doe</p><script>steal()</script><p>Lead 1'
            '<img src="http://img.acme.test/a.png"><a href="javascript:x()">Site</a></p>')
     forms = await _forms(monkeypatch, _edited(mode="custom", earlier_renders=[{"html": bad}]))
     [old] = forms.earlier
@@ -2691,21 +2700,41 @@ async def test_sg3e_an_old_entry_gets_the_clean_of_a_save(
         assert word not in old
     # Plain text stays, and the send escapes it.
     forms = await _forms(monkeypatch, _edited(
-        mode="custom", earlier_renders=[{"html": "Jane & Co\nLead"}]))
-    assert forms.earlier == ("Jane & Co\nLead",)
+        mode="custom", earlier_renders=[{"html": "Jane & Co\nLead 1"}]))
+    assert forms.earlier == ("Jane & Co\nLead 1",)
 
 
 @pytest.mark.parametrize("entry", [
     {"html": None}, {"html": 3}, {"html": ""}, {"html": "<b>Jane Doe</b>"}, {"html": "Jane | Lead"},
     {"html": f"Jane{signature_render._SEP}Lead"}, {"html": '<img src="https://x.test/a.png">'},
     # The text of the signature of now finds the signature of now.
-    {"html": "<i>New</i><br>Lead"},
+    {"html": "<i>New</i><br>Lead 1"},
+    # No contact fact in the text: a member types these lines too.
+    {"html": "<p>Best regards,</p><p>Ravi Kumar</p>"},
+    {"html": '<img src="https://x.test/7.png">Best regards,<br>Ravi Kumar'},
+    {"html": 'Ravi Kumar<br><a href="https://contoso.com/7">My site</a>'},
+    {"html": "Ravi Kumar<br>Lead"}, {"html": "Dr. Ravi Kumar, Ph.D.<br>Lead, etc."},
 ])
 async def test_sg3e_an_entry_that_never_counts(
         monkeypatch: pytest.MonkeyPatch, entry: dict[str, Any]) -> None:
     _pasted_flag(monkeypatch, "*")
     row = _edited(mode="custom", earlier_renders=[entry])
-    assert (await _forms(monkeypatch, row, "New<br>Lead")).earlier == ()
+    assert (await _forms(monkeypatch, row, "New<br>Lead 1")).earlier == ()
+
+
+@pytest.mark.parametrize("line", [
+    "Floor 7", "\u0967\u0968", "ravi@contoso", "contoso.com", "Contoso.com", "www.contoso", "WWW.CONTOSO",
+    "HTTPS://CONTOSO", "See x-y.co.in, please", "mail.contoso.com/ravi",
+])
+async def test_sg3e_a_contact_fact_in_the_text_makes_an_old_one_count(
+        monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    _pasted_flag(monkeypatch, "*")
+    form = f"Ravi Kumar<br>{line}"
+    row = _edited(mode="custom", earlier_renders=[{"html": form}])
+    forms = await _forms(monkeypatch, row, "New")
+    assert forms.earlier == (form,)
+    body = f"Yes.\n\nRavi Kumar\n{line}"
+    assert drafting._signed_draft(forms, body, "reply") == body
 
 
 async def test_sg3e_a_markup_that_does_not_parse_never_stops_a_send(

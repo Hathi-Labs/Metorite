@@ -1031,9 +1031,26 @@ def _pasted_html(value: Any) -> str:
         return value if isinstance(value, str) else ""
     try:
         return clean_signature_html(value)
-    except Exception:  # noqa: BLE001 - HTMLParser can raise on broken markup
+    except Exception:
         _log.warning("email.signature_earlier_not_readable")
         return ""
+
+
+#: A contact fact in the visible text of a signature: a digit, an ``@``, or a
+#: web address such as ``contoso.com``.
+_CONTACT_FACT = re.compile(
+    r"[0-9@]|(?i:www\.|https?://)|[a-z0-9-]\.[a-z]{2,}(?![^\W_])")
+
+
+def _pasted_text(signature: str) -> str:
+    """The text of an old PASTED signature that can count, or ``""`` (SG-3e).
+
+    It needs two lines or more, and a contact fact in the text. A member and
+    the AI also type "Best regards," above a name, and a match there drops the
+    signature of now. An image, or an address that only a link holds, is no
+    fact, because the typed lines look the same without it."""
+    seen = signature_text(signature)
+    return seen if "\n" in seen and _CONTACT_FACT.search(seen.translate(_PLAIN)) else ""
 
 
 def _entries_of(value: Any, *, pasted: bool = False) -> list[dict[str, Any]]:
@@ -1059,7 +1076,7 @@ def _with_earlier(forms: SignatureForms, value: Any) -> SignatureForms:
     A form of ONE line is here only when the renderer put its separator between
     two values, as in the compact "Ravi Kumar · Lead". Any other line can
     be a name, and a member also ends a text with a name: "Thanks,", and "Ravi
-    Kumar" under it. So a pasted signature of one line never counts (SG-3e).
+    Kumar" under it. :func:`_pasted_text` holds the rule of a pasted one.
     The settings answer names the texts of this list, so the composer
     follows."""
     from gateway.routes.email.signature_render import SHORT_LAYOUT, joins_values
@@ -1068,7 +1085,7 @@ def _with_earlier(forms: SignatureForms, value: Any) -> SignatureForms:
     found: dict[str, str] = {}
     for entry in _entries_of(value, pasted=earlier_custom_on()):
         if "html" in entry:
-            if (seen := signature_text(entry["html"])) not in known and "\n" in seen:
+            if (seen := _pasted_text(entry["html"])) not in known:
                 found.setdefault(seen, entry["html"])
             continue
         drawn = _drawn(entry["layout"], entry["fields"]) or ()
@@ -1142,7 +1159,8 @@ async def resolve_signature(db: Any, account_id: str, kind: str) -> str:
 
 # ── The row of one mailbox: the read and the one write (WS-17 SG-3a) ────────
 
-#: The ONE write of ``email_signature_settings`` (§23.3.10). The column default
+#: The write of a layout save (§23.3.10). :data:`SAVE_EARLIER_SQL` and
+#: :data:`CLEAR_PASTED_SQL` write the list alone. The column default
 #: gives ``organization_id`` from the bound tenant, and the policy WITH CHECK
 #: refuses any other org, so no request field reaches the tenant (R5). The
 #: caller has proved manage access to the mailbox in the same session.
@@ -1169,10 +1187,11 @@ LOCK_SETTINGS_SQL = (
 
 def _entry_texts(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
     """The texts of one entry, or None when it can find no draft: a layout that
-    does not render, or a pasted signature of one line or of no text."""
+    does not render, or a pasted signature that never counts
+    (:func:`_pasted_text`)."""
     if "html" in entry:
-        seen = signature_text(entry["html"])
-        return (seen,) if "\n" in seen else None
+        seen = _pasted_text(entry["html"])
+        return (seen,) if seen else None
     drawn = _drawn(entry["layout"], entry["fields"])
     return drawn and tuple(signature_text(f) for f in drawn)
 
@@ -1249,6 +1268,15 @@ SAVE_EARLIER_SQL = (
     "UPDATE email_signature_settings SET earlier_renders = CAST(:earlier AS jsonb) "
     "WHERE account_id = CAST(:aid AS uuid)")
 
+#: Takes each ``{html}`` entry out of the list. The layout entries stay, and no
+#: row is made.
+CLEAR_PASTED_SQL = (
+    "UPDATE email_signature_settings SET earlier_renders = ("
+    "SELECT jsonb_agg(e.value ORDER BY e.at) FROM jsonb_array_elements(earlier_renders) "
+    "WITH ORDINALITY AS e(value, at) WHERE e.value -> 'html' IS NULL) "
+    "WHERE account_id = CAST(:aid AS uuid) "
+    "AND jsonb_path_exists(earlier_renders, '$[*].html')")
+
 
 async def keep_pasted(db: Any, account_id: str, new: str | None) -> None:
     """Put the pasted signature that a save replaces into ``earlier_renders``
@@ -1259,6 +1287,11 @@ async def keep_pasted(db: Any, account_id: str, new: str | None) -> None:
     the upsert stores.
 
     * With the flag off, it runs no SQL.
+    * A member who clears the signature wants it gone. With no text and no
+      image in ``new``, each ``{html}`` entry goes out, and nothing goes in.
+    * In a ``template`` mailbox no mail carried the pasted signature, so
+      nothing goes in. :func:`save_settings` kept the one that was live, at
+      the move to the layout.
     * It keeps the old signature only when its TEXT goes away. A new link or
       image keeps the text, so the text still finds the signature of now.
     * The lock of the stored row comes first, and then the lock of
@@ -1273,16 +1306,22 @@ async def keep_pasted(db: Any, account_id: str, new: str | None) -> None:
         async with db.begin_nested():
             row = (await db.execute(text(LOCK_STORED_SQL), {"aid": account_id})).fetchone()
             old = {"html": _pasted_html(getattr(row, "signature", None))}
-            now = (signature_text(_pasted_html(new)),)
+            shown = _pasted_html(new)
+            now = (signature_text(shown),)
+            if not now[0] and "<img" not in shown:
+                await db.execute(text(CLEAR_PASTED_SQL), {"aid": account_id})
+                return
             if (_entry_texts(old) or now) == now:
                 return
             before = (await db.execute(text(LOCK_SETTINGS_SQL), {"aid": account_id})).fetchone()
+            if getattr(before, "mode", None) == "template":
+                return
             entries = _entries_of(getattr(before, "earlier_renders", None), pasted=True)
             earlier = await _fitting(db, _distinct([old, *entries], now))
             await db.execute(text(SAVE_EARLIER_SQL), {
                 "aid": account_id,
                 "earlier": json.dumps(earlier, allow_nan=False) if earlier else None})
-    except Exception as exc:  # noqa: BLE001 - the save of the settings must not fail over it
+    except Exception as exc:
         _log.warning("email.signature_earlier_not_kept", error=type(exc).__name__)
 
 
@@ -1322,15 +1361,20 @@ async def save_settings(
     CHECK of migration 393 refuses raises the driver's error, and the route
     maps it to a 4xx. The signature that this save replaces goes into
     ``earlier_renders`` in the same transaction, under the lock of the row. On
-    a move from ``custom`` to a layout that is the pasted one (SG-3e)."""
+    a move from ``custom`` to a layout that is the pasted one (SG-3e). A fault
+    of that part leaves the list with the layout entries only, which always
+    fit, and the save goes on."""
     before = (await db.execute(text(LOCK_SETTINGS_SQL), {"aid": account_id})).fetchone()
-    pasted = None
+    earlier = _next_earlier(before, mode=mode, layout=layout, fields=fields)
     if earlier_custom_on():
         leaves = getattr(before, "mode", None) == "custom" and mode != "custom"
-        pasted = await stored_signature(db, account_id) if leaves else ""
-    earlier = _next_earlier(before, mode=mode, layout=layout, fields=fields, pasted=pasted)
-    if pasted is not None:
-        earlier = await _fitting(db, earlier)
+        try:
+            async with db.begin_nested():
+                pasted = await stored_signature(db, account_id) if leaves else ""
+                earlier = await _fitting(db, _next_earlier(
+                    before, mode=mode, layout=layout, fields=fields, pasted=pasted))
+        except Exception as exc:
+            _log.warning("email.signature_earlier_not_kept", error=type(exc).__name__)
     row = (await db.execute(text(SAVE_SETTINGS_SQL), {
         "aid": account_id, "mode": mode, "layout": layout,
         "fields": json.dumps(dict(fields), allow_nan=False), "reply_mode": reply_mode,
