@@ -48,15 +48,20 @@ fi
 
 # Is a heavy.sh above this one? Read the command lines of the ancestors and not a
 # variable: a heavy.sh from before task 6664 sets no variable, and a variable
-# stays in the environment after the slot is free. An argument that ENDS in heavy.sh is
-# the script. `bash -c "... heavy.sh -- x"` holds the name inside one longer argument.
+# stays in the environment after the slot is free. An ancestor counts only when it is a
+# shell whose SCRIPT is heavy.sh. `timeout 60 bash heavy.sh -- x` is the parent of this
+# very run, names it too, and holds no slot. `bash -c "..."` has no script.
 in_a_slot() {
-  local p=$PPID arg
+  local p=$PPID argv i
   while [ "${p:-0}" -gt 1 ] 2>/dev/null; do
-    while IFS= read -r -d '' arg; do
-      [ "$arg" = -- ] && break
-      case "$arg" in heavy.sh|*/heavy.sh) return 0 ;; esac
-    done 2>/dev/null < "/proc/$p/cmdline"
+    argv=()
+    mapfile -d '' -t argv 2>/dev/null < "/proc/$p/cmdline"
+    case "${argv[0]:-}" in
+      bash|*/bash|sh|*/sh)
+        i=1
+        while case "${argv[i]:-}" in -*c*) false ;; -?*) true ;; *) false ;; esac; do i=$((i + 1)); done
+        case "${argv[i]:-}" in heavy.sh|*/heavy.sh) return 0 ;; esac ;;
+    esac
     p="$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null)"
   done
   return 1

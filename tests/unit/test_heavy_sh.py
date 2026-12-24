@@ -281,6 +281,29 @@ def test_a_nested_heavy_does_not_wait_for_its_parent(env):
     assert len(log_rows(tmp)) == 1
 
 
+def _under_heavy() -> bool:
+    """True when this pytest itself runs in a slot (premerge on the box)."""
+    p = os.getpid()
+    while p > 1:
+        argv = Path(f"/proc/{p}/cmdline").read_bytes().split(b"\0")
+        if len(argv) > 1 and argv[0].endswith(b"sh") and argv[1].endswith(b"heavy.sh"):
+            return True
+        p = int(Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    return False
+
+
+@pytest.mark.parametrize("wrap", [["timeout", "30", "bash", str(HEAVY)],
+                                  ["bash", "-c", f'x=1; bash {HEAVY} "$@"; exit $?', str(HEAVY)]])
+def test_a_wrapper_that_names_heavy_holds_no_slot(env, wrap):
+    """`timeout 60 bash heavy.sh -- x`: the parent names heavy.sh. The run must still queue."""
+    if not Path("/proc/self/cmdline").exists() or _under_heavy():
+        pytest.skip("this pytest runs in a slot, so each heavy.sh here is nested")
+    e, tmp, _ = env
+    e = {k: v for k, v in e.items() if k != "HEAVY_NESTED"}
+    subprocess.run([*wrap, "--", "true"], env=e, check=True, timeout=40)
+    assert len(log_rows(tmp)) == 1, "the run took no slot"
+
+
 # ── premerge.sh takes its slot by itself (task 6664) ───────────────────────
 
 
