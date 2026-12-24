@@ -6,19 +6,20 @@ Spec: ``project-docs/specs/workflows_app.md`` §16.4 (FO-W3). Code:
 
 Mutations that these tests catch (R7): give the runner the ceiling again. Drop
 the ceiling, the ``bool`` or the ``NO_OWN_TIMEOUT`` check. Trust a stored value
-above the ceiling. Change a ceiling and not the words of the Copilot.
+above the ceiling. Drop ``step_timeouts`` from the catalog. Change a ceiling and not the words of the Copilot.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from gateway.routes.workflows import catalog, copilot
 from gateway.routes.workflows.engine import graph as g
 from gateway.routes.workflows.engine.handlers import (
-    NODE_TIMEOUTS,
     NodeServices,
     node_ceiling,
     node_timeout,
@@ -40,6 +41,9 @@ def _graph(ntype: str, config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: Typed by hand, so a changed ceiling is a choice and not an accident. A module
+#: run stops itself at 10 s, before the 15 s of its node.
+TOPS = {"agent": 600, "tool": 120, "module": 10}
 BASE = {
     "agent": {"agent": "orchestrator", "message": "hi"},
     "tool": {"action": "x.read", "args": {}},
@@ -85,7 +89,7 @@ def test_a_node_inside_its_timeout_ends_as_before() -> None:
 
 @pytest.mark.parametrize("ntype", sorted(BASE))
 def test_publish_names_the_ceiling(ntype) -> None:
-    top = int(NODE_TIMEOUTS[ntype])
+    top = TOPS[ntype]
     for good in (1, top, None):
         assert _issues(ntype, {**BASE[ntype], "timeout_seconds": good}) == [], good
     for bad in (0, -1, top + 1, 1.5, True, "30", "{{trigger.n}}", [1]):
@@ -99,7 +103,8 @@ def test_a_type_with_no_row_uses_the_default_ceiling() -> None:
     assert node_timeout({"type": "a_new_type", "config": {"timeout_seconds": 59}}) == 59
 
 
-@pytest.mark.parametrize("ntype", sorted(g.NO_OWN_TIMEOUT - {"trigger"}))
+@pytest.mark.parametrize("ntype", [
+    "approval", "wait", "human_step", "wait_for_message", "studio_write", "channel_post"])
 def test_a_gate_and_an_approved_step_take_no_timeout(ntype) -> None:
     words = [i.message for i in _issues(ntype, {"timeout_seconds": 5}) if i.code == "bad_timeout"]
     assert words == ["this step cannot have its own time limit"]
@@ -110,10 +115,22 @@ def test_a_stored_value_that_publish_refuses_reads_as_the_ceiling(bad) -> None:
     assert node_timeout({"type": "tool", "config": {"timeout_seconds": bad}}) == 120
 
 
-def test_the_catalog_and_the_copilot_name_the_same_ceilings() -> None:
+@contextlib.asynccontextmanager
+async def _no_rows(*_: Any):
+    class _Db:
+        async def execute(self, *_: Any) -> Any:
+            return SimpleNamespace(fetchall=lambda: [])
+
+    yield _Db()
+
+
+def test_the_catalog_and_the_copilot_name_the_same_ceilings(monkeypatch) -> None:
+    user = SimpleNamespace(organization_id=None)
+    monkeypatch.setattr(catalog, "_tenant_session", _no_rows)
+    assert asyncio.run(catalog.get_catalog(user=user))["step_timeouts"] == TOPS
     assert not set(catalog.TIMED_STEP_TYPES) & g.NO_OWN_TIMEOUT
     words = " ".join(copilot.__dict__[_prompt_name()].split())
-    agent, tool, module = (int(node_ceiling(t)) for t in ("agent", "tool", "module"))
+    agent, tool, module = TOPS["agent"], TOPS["tool"], TOPS["module"]
     assert f"from 1 to {agent} (agent), {tool} (tool) or {module} (module)" in words
 
 

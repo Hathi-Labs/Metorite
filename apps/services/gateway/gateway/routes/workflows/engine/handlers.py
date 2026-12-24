@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gateway.module_runs import ModuleRunsOff
-from gateway.routes.workflows.engine.modules import run_module_code
+from gateway.routes.workflows.engine.modules import MODULE_WALL_TIMEOUT_SECS, run_module_code
 from gateway.routes.workflows.engine.templating import resolve_value
 
 #: Waits at or below this run INLINE (the run holds its slot and sleeps);
@@ -58,16 +58,23 @@ def node_ceiling(ntype: str) -> float:
     return NODE_TIMEOUTS.get(ntype, DEFAULT_NODE_TIMEOUT)
 
 
+def own_timeout_max(ntype: str) -> float:
+    """The highest value of the setting: the ceiling of the type. A module run
+    stops itself at ``MODULE_WALL_TIMEOUT_SECS``, before the budget of its
+    node, so a higher value would do nothing."""
+    return MODULE_WALL_TIMEOUT_SECS if ntype == "module" else node_ceiling(ntype)
+
+
 def is_node_timeout(value: Any, ntype: str) -> bool:
-    """True for a whole number from 1 to the ceiling of the type. Pure."""
+    """True for a whole number from 1 to :func:`own_timeout_max`. Pure."""
     return (isinstance(value, int) and not isinstance(value, bool)
-            and 1 <= value <= node_ceiling(ntype))
+            and 1 <= value <= own_timeout_max(ntype))
 
 
 def node_timeout(block: dict[str, Any]) -> float:
     """The time that this node may take: its own setting, or the ceiling of
-    its type. A stored value that publish would refuse reads as the ceiling,
-    so a version never runs past it."""
+    its type. A stored value out of the limits reads as the ceiling, so a
+    version never runs past it."""
     ntype = str(block.get("type") or "")
     config = block.get("config")
     own = config.get(TIMEOUT_KEY) if isinstance(config, dict) else None

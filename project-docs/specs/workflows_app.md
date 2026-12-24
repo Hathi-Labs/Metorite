@@ -748,7 +748,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 **Status: BUILT 2026-12-24.** Fence: `tests/unit/test_workflows_node_timeout.py`.
 
-1. **The setting.** The config of a node may hold `timeout_seconds`, a whole number from 1 to the ceiling of its type. The ceiling is `NODE_TIMEOUTS` of its type, or `DEFAULT_NODE_TIMEOUT` (60 seconds) for a type with no row (`engine/handlers.py`).
+1. **The setting.** The config of a node may hold `timeout_seconds`, a whole number from 1 to the ceiling of its type. The ceiling is `NODE_TIMEOUTS` of its type, or `DEFAULT_NODE_TIMEOUT` (60 seconds) for a type with no row (`engine/handlers.py`). A module stops itself at 10 seconds (`MODULE_WALL_TIMEOUT_SECS`), so its setting ends there too.
 2. **Publish refuses a value above the ceiling** with a 422 that names the ceiling. The check goes in `compile_graph` (`engine/graph.py`), beside the check of the wait maximum.
 3. **The run uses it.** The runner takes the setting in place of `NODE_TIMEOUTS.get(...)` (`engine/runner.py`).
 4. **At the timeout,** the node fails as a node fails today. When the error path of task 4404 lands, the node takes its error branch.

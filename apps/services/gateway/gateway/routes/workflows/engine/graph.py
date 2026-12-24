@@ -41,7 +41,7 @@ from gateway.routes.workflows.engine.handlers import (
     MAX_WAIT_SECONDS,
     TIMEOUT_KEY,
     is_node_timeout,
-    node_ceiling,
+    own_timeout_max,
 )
 from gateway.routes.workflows.engine.templating import (
     RESERVED_ROOTS,
@@ -894,7 +894,7 @@ def _validate_timeout(
             GraphIssue(
                 "bad_timeout",
                 "the time limit of this step must be a whole number of seconds "
-                f"from 1 to {node_ceiling(ntype):.0f}",
+                f"from 1 to {own_timeout_max(ntype):.0f}",
                 nid,
             )
         )

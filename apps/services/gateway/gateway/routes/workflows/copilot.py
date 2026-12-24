@@ -109,7 +109,7 @@ Graph rules (a validator enforces them — violations bounce back to you):
   continuing (use it for "wait a day then follow up"; max 30 days);
   output: {"value": ...}.
 - An agent, tool or module node may also set "timeout_seconds" in its config: a
-  whole number from 1 to 600 (agent), 120 (tool) or 15 (module). The run fails
+  whole number from 1 to 600 (agent), 120 (tool) or 10 (module). The run fails
   when the step takes longer. Set it only when the maker asks for a time limit,
   and keep the value of a node that has one.
 - Reference upstream data with {{trigger.field}}, {{vars.name}}, {{node_id.field}}.
