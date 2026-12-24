@@ -228,8 +228,11 @@ SELECT 1
 """
 
 #: The channel of an open link, when the channel is active.
+#: The time of an ask is always after the last one, also when the clock steps back.
 _PEOPLE_ASK_SQL = f"""
-SELECT l.group_jid, clock_timestamp() AS at
+SELECT l.group_jid,
+       GREATEST(clock_timestamp(), l.linked_at,
+                l.people_asked_at + interval '1 microsecond') AS at
   FROM team_chat_wa_links l
   JOIN team_channels c
     ON c.organization_id = l.organization_id
