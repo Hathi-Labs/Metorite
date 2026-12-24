@@ -249,7 +249,8 @@ _WAITING_SQL = f"""SELECT w.id AS pause_id, w.snapshot ->> 'expires_at' AS expir
 #: (``park.py``), resumes an approval pause. Without this, a run of a chat holds
 #: the key of its chat for ever, and each other run reads ``paused`` in every
 #: list (task 6756). So this read takes each run, with a key or with none. The
-#: ``CASE`` keeps the join on the primary key of ``pending_actions``.
+#: ``CASE`` keeps the join on the primary key of ``pending_actions``. Only the
+#: newest pending pause counts, as in ``runs.py`` and ``resume_run``.
 _REFUSED_SQL = """SELECT w.id AS pause_id, r.id AS run_id, r.workflow_id, r.workflow_name,
        COALESCE(a.status, '') AS card
   FROM workflow_runs r JOIN workflow_run_pauses w ON w.run_id = r.id
@@ -258,6 +259,8 @@ _REFUSED_SQL = """SELECT w.id AS pause_id, r.id AS run_id, r.workflow_id, r.work
        THEN CAST(w.snapshot ->> 'action_id' AS uuid) END
  WHERE r.status = 'paused' AND w.status = 'pending' AND w.reason = 'approval'
    AND w.snapshot ->> 'decision_id' IS NULL
+   AND NOT EXISTS (SELECT 1 FROM workflow_run_pauses n WHERE n.run_id = r.id
+        AND n.status = 'pending' AND n.created_at > w.created_at)
    AND (w.snapshot ->> 'action_id' IS NULL OR a.status IN ('rejected', 'failed')
         OR (a.status = 'approved' AND a.reviewed_at
             < now() - make_interval(secs => CAST(:secs AS double precision))))"""

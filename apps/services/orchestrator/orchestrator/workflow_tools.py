@@ -153,12 +153,12 @@ async def _wait_and_report(run_id: str, wait_seconds: int, org: str) -> str:
 
 #: What a paused run waits for, by the reason of its pause (task 6756).
 _WAITS_FOR = {
-    "approval": "It waits for a person to approve its next step. It goes on after that.",
+    "approval": "It waits for a person to approve its next step in the approvals inbox.",
     "wait": "It waits for a set time. It goes on by itself.",
     "task": "It waits for a person to finish a task. It goes on after that.",
     "message": "It waits for the next message of the chat.",
 }
-_WAITS_UNKNOWN = "It waits, and the reason is not known. Open the run to see it."
+_WAITS_UNKNOWN = "It paused just now. Ask again in a moment to read what it waits for."
 
 
 def _describe(summary: dict[str, Any]) -> str:

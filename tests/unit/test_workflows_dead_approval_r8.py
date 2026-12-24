@@ -228,6 +228,30 @@ def test_the_scan_keeps_a_run_at_a_newer_gate_and_at_a_decision(w) -> None:
     assert [_run(w, r).status for r in (newer, parked, timer)] == ["paused"] * 3
 
 
+def test_the_scan_reads_only_the_newest_pending_pause(w) -> None:
+    run_id, _ = _paused_run(w, "failed")
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_run_pauses SET created_at = now() - interval '1 hour' "
+                       "WHERE run_id = CAST(:r AS uuid)"), {"r": run_id})
+    _card(w, run_id, "pending")
+    _scan(w, w.org_a)
+    assert _run(w, run_id).status == "paused"
+    assert [p.status for p in _pauses(w, run_id)] == ["pending", "pending"]
+
+
+@pytest.mark.parametrize("bad", ["", "abc", 123, {"a": 1}])
+def test_a_bad_card_id_never_stops_the_scan(w, bad) -> None:
+    """The dead run beside it still ends."""
+    broken, _ = _paused_run(w, "failed")
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_run_pauses SET snapshot = CAST(:s AS jsonb) "
+                       "WHERE run_id = CAST(:r AS uuid)"),
+                  {"r": broken, "s": json.dumps({"action_id": bad})})
+    dead, _ = _paused_run(w, "failed")
+    _scan(w, w.org_a)
+    assert (_run(w, broken).status, _run(w, dead).status) == ("paused", "cancelled")
+
+
 @pytest.mark.parametrize("reason, words", [
     ("approval", "waits for a person to approve"), ("wait", "goes on by itself"),
     ("task", "finish a task"), ("message", "next message"),
