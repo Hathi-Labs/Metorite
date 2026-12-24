@@ -3226,6 +3226,16 @@ class FlagRegistry(BaseSettings):
     # Group ART.
     studio_art_orgs: str = ""
 
+    # WS-STU BRAIN-3 (task 6535): STUDIO_CHAT_RENDER_ORGS lists the org ids
+    # where Mira makes the PDF of one Studio record from the chat, after one
+    # approval card. `*` opens every org. Empty opens none: the action door
+    # answers 403 approval_required to `ask=1` of a render, and the tool
+    # refuses `pdf_field`. It also needs STUDIO_DOCUMENTS_ORGS and
+    # APP_REQUESTS_ORGS. Reader: `acb_common.studio_flags.chat_render_on`. A
+    # SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio_rows/BRAIN-3.md.
+    studio_chat_render_orgs: str = ""
+
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
     # action catalog serves one `tool:<name>` row for each chat tool of the
     # CRM, Email, Projects and Calendar packs. `*` opens every org. Empty
@@ -3517,6 +3527,17 @@ class FlagRegistry(BaseSettings):
     # door. A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
     # production is the gate `enforcement-flip`. Spec: ai_studio_rows/L1.md L1e.
     studio_screen_click_writes_orgs: str = ""
+
+    # BRAIN-6 (task 6539): STUDIO_SEARCH_DEFAULT_ORGS lists the org ids where
+    # company search also reads an app whose manifest has no `shell.search` key:
+    # its first 3 objects with a text field and a declared read. An empty list in
+    # the manifest still says no. `*` opens every org. Empty opens none, and the
+    # search answers as before. It also needs STUDIO_SEARCH_ORGS and
+    # STUDIO_FIELD_SENSITIVITY_ORGS. Reader:
+    # `gateway.routes.studio.flags.search_default_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-6.md.
+    studio_search_default_orgs: str = ""
 
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
