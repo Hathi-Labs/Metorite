@@ -25,6 +25,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException
+from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import (
     _get_db,
     _provider_for_account,
@@ -34,6 +35,7 @@ from gateway.routes.whatsapp.core import (
 from pydantic import BaseModel
 from sqlalchemy import text
 from whatsapp_ingestion.persist import is_transcribable
+from whatsapp_ingestion.providers.base import MediaFetchError
 
 _log = get_logger("gateway.whatsapp.transcription")
 
@@ -64,6 +66,11 @@ async def transcribe_message(
     (sentinel — never fabricated). Writes ``transcript_text`` and resets the
     intent/commitment watermarks so the next classifier pass re-reads the note.
     Does NOT commit — the caller owns the transaction.
+
+    It raises in one case (WS-20 WA-C4a): Meta refuses the stored token of the
+    number. The note then stays ``pending``, because nothing is wrong with it.
+    The caller gives the error to ``reauth.note_refusal`` after its session
+    closed.
     """
     row = (await db.execute(
         text("""SELECT m.kind, md.id AS media_id, md.wa_media_id, md.mime_type
@@ -102,6 +109,9 @@ async def transcribe_message(
         )
         transcript = (result.text or "").strip()
     except Exception as exc:
+        # Only the download reads Graph. An STT error is never a refusal.
+        if isinstance(exc, MediaFetchError) and reauth.is_refusal(exc, provider):
+            raise
         _log.warning("whatsapp.transcribe.failed",
                      message_id=message_id, error=str(exc)[:200])
         await db.execute(
@@ -148,6 +158,7 @@ async def transcribe_pending(account_id: str) -> int:
     then re-run the classifiers once. A schedule/digest trigger, NOT the hot
     webhook path. Returns how many produced a transcript. Owns its transaction.
     """
+    refused: MediaFetchError | None = None
     # H4: background enrichment pass (scheduler.run_enrichment_cycle) — no
     # request, no ambient tenant; H4 threads an explicit one per account.
     db = await _get_db()
@@ -164,19 +175,29 @@ async def transcribe_pending(account_id: str) -> int:
         )).fetchall()
         if not rows:
             return 0
-        provider, _store, _acc = await _provider_for_account(db, account_id)
+        try:
+            provider, _store, _acc = await _provider_for_account(db, account_id)
+        except reauth.NumberNeedsReauth:
+            # WS-20 WA-C4a: the notes wait, pending, for a new token.
+            return 0
         n = 0
         for r in rows:
-            if await transcribe_message(db, account_id, str(r.id), provider):
-                n += 1
+            try:
+                if await transcribe_message(db, account_id, str(r.id), provider):
+                    n += 1
+            except MediaFetchError as exc:
+                refused = exc
+                break
         if n:
             await _reclassify(db, account_id)
         await db.commit()
         _log.info("whatsapp.transcribe_pending.done",
                   account_id=account_id, transcribed=n, scanned=len(rows))
-        return n
     finally:
         await db.close()
+    if refused is not None:
+        await reauth.note_refusal(refused, provider)
+    return n
 
 
 # ── route ─────────────────────────────────────────────────────────────────────
@@ -203,17 +224,38 @@ async def transcribe_voice_note(
     message_id: str, user: UserContext = Depends(get_current_user),
 ):
     """Transcribe one voice note on demand and fold it into triage."""
+    used: list[Any] = []
+    try:
+        return await _transcribe_in_session(message_id, user, used)
+    except MediaFetchError as exc:
+        # WS-20 WA-C4a: Meta refused the stored token. The session rolled
+        # back, so the note stays pending and the mark has its own commit.
+        outcome = await reauth.note_refusal(exc, used[0] if used else None)
+    if outcome == reauth.STALE:  # a new token came: the next try can work
+        raise HTTPException(status_code=422, detail=_NO_TRANSCRIPT)
+    raise HTTPException(status_code=409, detail=reauth.WORDS_CALL)
+
+
+#: The 422 of a note that gave no text.
+_NO_TRANSCRIPT = "No transcript — not a voice note, or transcription failed"
+
+
+async def _transcribe_in_session(
+    message_id: str, user: UserContext, used: list[Any],
+) -> TranscriptModel:
+    """The transcription in the one session of the request. It puts the
+    driver in *used*, for the mark of a refused token."""
     async with _tenant_session() as db:
         account_id = await _assert_message_owned(
             db, message_id, user.email or "anonymous")
         provider, _store, _acc = await _provider_for_account(db, account_id)
+        used.append(provider)
         transcript = await transcribe_message(db, account_id, message_id, provider)
         if transcript is None:
             # The 422 rolls back the sentinel 'failed'/'skipped' stamp too;
             # the scheduled pass re-attempts, exactly as the old
             # commit-only-on-success shape behaved.
             raise HTTPException(
-                status_code=422,
-                detail="No transcript — not a voice note, or transcription failed")
+                status_code=422, detail=_NO_TRANSCRIPT)
         await _reclassify(db, account_id)
         return TranscriptModel(message_id=message_id, transcript_text=transcript)

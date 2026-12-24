@@ -548,6 +548,9 @@ CAPTURE_SITES = {
     # (source chat_tool, kind user_tool), in inline mode only (agent_sandbox.md §12.8
     # decision 6). The card path writes none.
     "packages/acb_skills/acb_skills/user_tool_build.py",
+    # AP-BUG-4 (task 6720): D3. An approved action that raised answers 200, so the
+    # gateway door cannot see it (waiting_on_me.md §8).
+    "apps/services/action_broker/action_broker/broker.py",
 }
 #: The SQL names of the store (§9 P6). Whole words only.
 SQL_NAMES = re.compile(
