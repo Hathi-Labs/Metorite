@@ -845,10 +845,10 @@ class TestTheEarlierPastedSignatures:
         owner, acc = _box(promoted)
         await self._paste(promoted, acc, owner, _html("A"))
         monkeypatch.setattr(get_settings(), off, "", raising=False)
-        for name in ("LOCK_STORED_SQL", "SAVE_EARLIER_SQL", "_ENTRY_BYTES_SQL"):
-            monkeypatch.setattr(sig, name, "SELECT 1/0")
+        read = []
+        monkeypatch.setattr(sig, "_pasted_html", read.append)
         out = await self._paste(promoted, acc, owner, _html("B"))
-        assert (out["signature"], out["signature_texts_earlier"]) == (_html("B"), [])
+        assert (out["signature"], out["signature_texts_earlier"], read) == (_html("B"), [], [])
         assert _row(promoted.admin_engine, acc) is None
 
     async def test_a_move_to_a_layout_and_back_keeps_both_kinds(
@@ -874,7 +874,8 @@ class TestTheEarlierPastedSignatures:
             _entry(title="Director"), _entry(), {"html": _html("A")}]
         # A change of the reply mode alone is no move.
         await layout(mode="custom", reply_mode="none")
-        assert len(_earlier(promoted.admin_engine, acc)) == 3
+        assert _earlier(promoted.admin_engine, acc) == [
+            _entry(title="Director"), _entry(), {"html": _html("A")}]
         # Off, a layout save drops the pasted entries, as the code of SG-3d.
         monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", "")
         await layout()
@@ -896,18 +897,42 @@ class TestTheEarlierPastedSignatures:
         got = _earlier(promoted.admin_engine, acc)
         assert got == (want and [{"html": made[n]} for n in want])
 
+    async def test_a_move_to_a_layout_drops_what_does_not_fit(
+        self, promoted, app_engine,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        a, b = _html("A", 40_000), _html("B", 40_000)
+        await self._paste(promoted, acc, owner, a)
+        await self._paste(promoted, acc, owner, b)
+        await _as(promoted, promoted.org_b, lambda: writer.put_signature_settings(
+            _body(acc), user=_member(owner, promoted.org_b)))
+        assert _row(promoted.admin_engine, acc)[1] == "template"
+        assert _earlier(promoted.admin_engine, acc) == [{"html": b}]
+
     @pytest.mark.parametrize("over", [0, 1])
     async def test_the_size_is_the_one_that_the_check_counts(
         self, promoted, app_engine, over,  # noqa: F811
     ):
-        """Quotes, Devanagari and an emoji take another number of bytes in Python."""
+        """Quotes, Devanagari and an emoji take another number of bytes in
+        Python. One byte too many, and the oldest goes out."""
         owner, acc = _box(promoted)
         start = 'Jane "J" Doe\n\u091c\u0947\u0928 \U0001f600 '
-        used = len(json.dumps([{"html": start}], ensure_ascii=False).encode())
+        first = {"html": _html("First")}
+        used = len(json.dumps([{"html": start}, first], ensure_ascii=False).encode())
         old = start + "x" * (sig.EARLIER_BYTES - used + over)
+        for signature in (first["html"], old, "Now"):
+            await self._paste(promoted, acc, owner, signature)
+        assert _earlier(promoted.admin_engine, acc) == [{"html": old}, *([] if over else [first])]
+
+    async def test_a_signature_of_the_most_that_fits_is_kept(
+        self, promoted, app_engine,  # noqa: F811
+    ):
+        owner, acc = _box(promoted)
+        old = "a\nb"
+        old += "x" * (sig.EARLIER_BYTES - len(json.dumps([{"html": old}])))
         await self._paste(promoted, acc, owner, old)
         await self._paste(promoted, acc, owner, "Now")
-        assert _earlier(promoted.admin_engine, acc) == (None if over else [{"html": old}])
+        assert _earlier(promoted.admin_engine, acc) == [{"html": old}]
 
     @pytest.mark.parametrize("name", ["LOCK_SETTINGS_SQL", "SAVE_EARLIER_SQL", "_ENTRY_BYTES_SQL"])
     async def test_a_fault_of_the_list_never_stops_the_save(
