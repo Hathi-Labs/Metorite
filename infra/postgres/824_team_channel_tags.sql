@@ -8,8 +8,8 @@
 --         when the message answers a message of Mira.
 -- Why:  the door stores a message in a request that the link service waits
 --       for, so no model runs there. A worker reads this table later (part 4).
---       The row is also the place of "one answer for one tag" (part 3), which
---       adds its columns in its own migration.
+--       "One answer for one tag" does not live here: this row goes with its
+--       message. Part 3 keeps the answers in a table of its own.
 -- Depends on: 693 (the messages), 709 (the unique index of the foreign key).
 --
 -- Expand only (R6): one new table, and no old code names it. A second run

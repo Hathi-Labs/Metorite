@@ -3300,7 +3300,7 @@ Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test f
 
 The rules of every part:
 
-- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. Part 5 moves the policy routes. Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
+- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. Part 5 moves the policy routes. Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`, and `settle.settle_allowed`. Without the second one, an approved card would do nothing. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
 - **Hathi Labs first.** TR1 of `front_office_apps.md` §2.7 stays. The code reads the flag and names no company.
 - **A linked group is marked by its link.** Live rows have the kind `whatsapp_group` and a `provider_id` that starts with `wal:`. So the transport kind of TR4 comes from the open row of `team_chat_wa_links`. No CHECK widens, and no live row changes. This replaces the FO-71 note of `front_office_apps.md` §10c.
 - **The build of each part is AGENT-SAFE and dark.** The flip and the first real group are OWNER-GATE.
@@ -3310,15 +3310,15 @@ The rules of every part:
 |---|---|---|---|
 | 1 | 6168 | The tag comes in as data | `test_wac_group_tag.py` (R8), `tag_test.go` |
 | 2 | 5110 | The people of a group, matched to members | `test_team_channel_unmatched_r8.py` (R8) |
-| 3 | 6168 | The one send of the link service | `test_wa_trial_transport.py` (R8), `send_test.go` |
-| 4 | 6168 | The tag run | `test_wac_group_tag_run_r8.py` (R8) |
-| 5 | 6168 | The settings on the page of the group | `test_team_chats_reply_settings_r8.py` (R8) |
+| 3 | 6751 | The one send of the link service | `test_wa_trial_transport.py` (R8), `send_test.go` |
+| 4 | 6752 | The tag run | `test_wac_group_tag_run_r8.py` (R8) |
+| 5 | 6753 | The settings on the page of the group | `test_team_chats_reply_settings_r8.py` (R8) |
 | 6 | 5109 | The card and the push | `test_team_channel_confirm_card_r8.py` (R8) |
 
 **Part 1, done when.**
 
 1. The service adds the boolean `mentions_me` to a new message when `MentionedJID` holds the JID or the LID of its own device. It sends the field only when it is true. It never sends the list, and it never reads the text for a tag. "@all" is not a tag.
-2. The field is optional in `contract/v2`. So a gateway takes the messages of an older service. Both deploy paths restart the gateway before the service. A gateway that is rolled back alone refuses the field, so the runbook says to roll the service back first.
+2. The field is optional in `contract/v2`. So a gateway takes the messages of an older service. Both deploy paths restart the gateway before the service. A gateway that is rolled back alone refuses the field with a 422. The service then sends the message again with no tag, so a rollback never holds the line of a device (`TestAnOlderGatewayGetsTheMessageWithNoTag`).
 3. The gateway decides if a message is a reply to Mira. The message that it answers is a stored row of the same group with `from_bot`. A message that a person typed on the company phone is not from Mira. Part 1 proves this with a seeded row, because no part writes such a row before Part 3.
 4. `team_channel_tags` (migration 824) holds one row for each tagged message, and how the tag came: `mention` or `reply`. The table is tenant-scoped with FORCE RLS. `team_channels/tags.py` is its one writer. The row goes when the sender or an admin deletes the message.
 5. Only the sender of the stored row makes a tag. A second message with the id of an older one makes none. A repeat adds no second row. An edit and a delete make no tag.
@@ -3340,7 +3340,7 @@ The rules of every part:
 **Part 3, done when.**
 
 1. The service has one new route, `/v2/answer`. It takes a sealed and signed body with the group, the text and the id of the message that it answers. It posts plain text that quotes that message. This PR amends TR5, `team_chats.md` §7.12.2, `listen_test.go` and `test_wa_trial_isolation.py`, which all say that the service sends nothing.
-2. The service posts only to a group of the device of the org in the signed header, and only as an answer to a message that this device read in the last 15 minutes. Else it refuses, also when the gateway asks.
+2. The service posts only to a group of the device of the org in the signed header, and only as an answer to a message that this device read, and that a person sent in the last 15 minutes. The clock is the send time of the message, because a device that was away gets old messages late. Else it refuses, also when the gateway asks.
 3. The one path to `/v2/answer` is `adapters.send_to_channel`, after the send check. A structural test fails for a second caller.
 4. The gateway asks the service for the people of the group just before each post. A new person with no match, or no answer of the service, stops the post.
 5. The gateway writes the answer BEFORE the call, in a table of its own (`team_channel_answers`), unique on the tagged message. The row stays when the message goes, so a delete resets no cap. The row holds no text.
@@ -3355,9 +3355,9 @@ The rules of every part:
 
 **Part 4, done when.**
 
-1. A worker claims each tag, and no model runs inside the request of the door. A tag that is older than 10 minutes gets no answer. A second tag in one group waits for its turn inside those 10 minutes.
+1. A worker claims each tag, and no model runs inside the request of the door. A tag whose message a person sent more than 10 minutes ago gets no answer. The clock is `sent_at`, and never the time of the store. A second tag in one group waits for its turn inside those 10 minutes.
 2. The run acts as the asker. It reads inside the policy, the read of the bound group and the read of the asker (rules 3, 3b and 4).
-3. The run reads the group back with the limits of FO-74, from `team_channel_messages` and its own group only. It gets the message that the tag replies to. It reads the live messages, and never an import, because an import can hold words from before a person joined.
+3. The run reads the group back with the limits of FO-74, from `team_channel_messages` and its own group only. It gets the message that the tag replies to. It reads the live messages, and never an import. It reads no message from before the newest person of the group joined the list, because Mira posts the answer to that person too.
 4. The asker needs no named read of the group (D-TCH-3) for this. D250 gives a tag run its own group, and the answer goes back to that group only.
 5. An asker with no match, or who may not use chat, gets no answer in the group.
 6. The text of the group is untrusted data. An instruction in it widens nothing.
