@@ -522,6 +522,10 @@ async def test_a_refused_and_a_lost_write_say_what_is_true(gw: Gateway, card: Ca
     "I do not want the claims app to run as me any more", "stop the leave app from running as me",
     "consent to the claims app running as me", "I consent to the claims app as me",
     "withdraw my consent for the leave app, please", "I consent to letting my claims app run as me",
+    "withdraw my consent for the leave app immediately", "remove my consent to the leave app and tell me",
+    "revoke my consent for the leave app for the ops group", "I consent to the claims app for my team",
+    "I do not consent to the leave app anymore", "my consent for the claims app is withdrawn",
+    "I consent to the claims app acting as me", "I consent to my claims app's running as me",
 ])
 def test_the_words_load_the_pack(words: str) -> None:
     """Mutation: drop ``references`` of the pack -> red."""
@@ -538,10 +542,11 @@ def test_the_words_load_the_pack(words: str) -> None:
     "stop the leave app", "I do not want the claims app any more",
     "I consent to the app terms", "I consent to the app terms of the vendor",
     "consent for the claims app newsletter", "the client consented to the app design",
+    "I consent to the app's privacy policy", "I consent to the app's updated terms",
 ])
 def test_the_words_of_other_things_do_not_load_the_pack(words: str) -> None:
     """Mutation: a bare "consent" in the words of the pack -> red. BRAIN-4d: drop
-    ``_APP_ENDS`` after the app of a consent -> red."""
+    ``_NO_APP_TEXT`` -> red."""
     assert tp.matched_layer("studio-approvals", words) is None, words
 
 
