@@ -57,6 +57,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
+from fastapi import HTTPException
 from gateway.routes.apps import (
     _common,
     actions,
@@ -313,46 +314,28 @@ def test_r8_tool_calls_audit_in_their_own_org(
 @_DB_GATE
 def test_r8_app_actions_audit_in_the_org_of_the_app(
         world, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``execute_app_action`` still reads the app on the unbound seam (H4),
-    and that read sees no row as ``acb_app``. This test reads the row in the
-    org of the app, as H4 will. The audit is the code under test. The agent
-    run binds no tenant, and its row still lands in the org of the app.
-    The storage read of the action is unbound too, so it sees no row: the
-    action answers an empty list, and the audit row records ``ok`` True.
-
-    ⚠️ Before migration 597 (task 4420) that read raised 22P02 on a REUSED
-    connection (``app.tenant_id`` reads ``''`` there, and the policy cast
-    ``''::uuid``), so the route answered 502 and the row said ``ok`` False.
-    A new connection already gave the empty list. The policy now reads ``''``
-    as no tenant too, so the outcome no longer depends on the pool."""
-    orgs = {app.slug: org for org, app in world.apps.items()}
-    real_get = actions.get_app_or_404
-
-    async def _get(_db: Any, slug: str, user: UserContext) -> Any:
-        async with tenant_session(orgs[slug]) as db:
-            return await real_get(db, slug, user)
-
+    """An action reads the app and writes its audit row in the bound org. A
+    request binds it, and so does an agent run. With none bound (task 566) the
+    action is a 404 and writes no audit row."""
     async def _manifest(_db: Any, _row: Any) -> dict[str, Any]:
         return {"actions": [{"name": "list_notes", "kind": "storage.list",
                              "table": "notes"}]}
 
-    monkeypatch.setattr(actions, "get_app_or_404", _get)
     monkeypatch.setattr(actions, "_load_live_manifest", _manifest)
 
     async def _act(app: Any) -> None:
-        # The storage read of the action is an H4 site too. As `acb_app` it
-        # sees no row, so the action answers an empty list after it writes
-        # the audit row.
         out = await actions.execute_app_action(app.slug, "list_notes", {}, _user(app.member))
         assert out == {"result": []}
 
     for org, app in world.apps.items():
         _run(world, org, lambda a=app: _act(a))
-        _run(world, None, lambda a=app: _act(a))
+        with pytest.raises(HTTPException) as exc:
+            _run(world, None, lambda a=app: _act(a))
+        assert exc.value.status_code == 404
 
-    _assert_in_own_org(world, [("action", "list_notes"), ("action", "list_notes")])
+    _assert_in_own_org(world, [("action", "list_notes")])
     for app in world.apps.values():
-        assert [d["ok"] for _, _, d, _ in _audit(world, app.id)] == [True, True]
+        assert [d["ok"] for _, _, d, _ in _audit(world, app.id)] == [True]
 
 
 # ── h. The stop of a workflow (STU-J3c-2) ─────────────────────────────────

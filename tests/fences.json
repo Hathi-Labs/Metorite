@@ -389,6 +389,7 @@
       "tests/unit/test_alignment_findings_r8.py",
       "tests/unit/test_answer_stand_ins_r8.py",
       "tests/unit/test_api_connections_r8.py",
+      "tests/unit/test_app_actions_bound_r8.py",
       "tests/unit/test_app_audit_bound_r8.py",
       "tests/unit/test_app_create_slug_r8.py",
       "tests/unit/test_app_delete_workspace_r8.py",

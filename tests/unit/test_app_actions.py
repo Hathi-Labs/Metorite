@@ -4,7 +4,7 @@ Locks ``execute_app_action`` in ``gateway.routes.apps.actions`` — the single
 in-process dispatch function both the HTTP route (``call_app_action``) and a
 parallel orchestrator-side tool wrapper call. Mirrors ``test_app_tools.py``'s
 conventions: called directly as a plain async function, DB-touching seams
-(``_get_db``/``get_app_or_404``/``_load_live_manifest``) and the Action
+(``_tenant_session``/``get_app_or_404``/``_load_live_manifest``) and the Action
 Broker (``propose``/``submit``) monkeypatched with fakes — no live Postgres.
 
 Covers:
@@ -27,6 +27,8 @@ Covers:
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -34,7 +36,7 @@ import pytest
 from acb_auth import UserContext, UserRole
 from action_broker import AuthorityTier, Disposition, decide_disposition
 from fastapi import HTTPException
-from gateway.routes.apps import _common, actions
+from gateway.routes.apps import actions
 from gateway.routes.apps.actions import (
     ActionCallRequest,
     call_app_action,
@@ -42,6 +44,7 @@ from gateway.routes.apps.actions import (
 )
 from gateway.routes.apps.tools import ToolSpec
 
+ORG = "11111111-1111-4111-8111-111111111111"
 OWNER = UserContext(email="owner@fracktal.in", role=UserRole.EMPLOYEE)
 VIEWER = UserContext(email="viewer@fracktal.in", role=UserRole.EMPLOYEE)
 AGENT = UserContext(email="delivery-agent", role=UserRole.AGENT)
@@ -136,8 +139,11 @@ def _patch_common(
     row = row or _row()
     fake_db = db if db is not None else _FakeDB()
 
-    async def _get_db() -> _FakeDB:
-        return fake_db
+    @asynccontextmanager
+    async def _tenant_session(org: str) -> AsyncIterator[_FakeDB]:
+        assert org == ORG
+        yield fake_db
+        await fake_db.commit()
 
     async def _get_app_or_404(_db: Any, _slug: str, _user: UserContext) -> Any:
         return row, []
@@ -145,13 +151,10 @@ def _patch_common(
     async def _load_live_manifest(_db: Any, _row: Any) -> dict[str, Any]:
         return manifest
 
-    async def _common_get_db() -> _FakeDB:
-        return _FakeDB()  # keeps record_app_audit best-effort + DB-free
-
-    monkeypatch.setattr(actions, "_get_db", _get_db)
+    monkeypatch.setattr(actions, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(actions, "_tenant_session", _tenant_session)
     monkeypatch.setattr(actions, "get_app_or_404", _get_app_or_404)
     monkeypatch.setattr(actions, "_load_live_manifest", _load_live_manifest)
-    monkeypatch.setattr(_common, "_get_db", _common_get_db)
     if tool_registry is not None:
         monkeypatch.setattr(actions, "_TOOL_REGISTRY", tool_registry)
     return row, fake_db
@@ -445,13 +448,15 @@ async def test_action_only_in_draft_manifest_is_not_callable(
         async def close(self) -> None:
             pass
 
-    async def _get_db() -> _VersionDB:
-        return _VersionDB()
+    @asynccontextmanager
+    async def _tenant_session(_org: str) -> AsyncIterator[_VersionDB]:
+        yield _VersionDB()
 
     async def _get_app_or_404(_db: Any, _slug: str, _user: UserContext) -> Any:
         return row, []
 
-    monkeypatch.setattr(actions, "_get_db", _get_db)
+    monkeypatch.setattr(actions, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(actions, "_tenant_session", _tenant_session)
     monkeypatch.setattr(actions, "get_app_or_404", _get_app_or_404)
     # `_load_live_manifest` is deliberately left as the REAL tools.py function.
 
