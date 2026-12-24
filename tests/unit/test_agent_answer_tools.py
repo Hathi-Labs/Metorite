@@ -304,7 +304,7 @@ async def test_a_question_of_20000_characters_still_gets_a_card(act: dict, monke
     assert len(asked) == 1, said
     context = asked[0]["context"]
     assert len(context) <= CARD_CLIP
-    line = next(row for row in context.split("\n") if row.startswith("question: "))
+    line = next(row for row in context.split("\n") if row.startswith("agent question: "))
     assert line.endswith("…»") and len(line) <= guarded.ANSWER_CARD_CONTEXT_MAX + 20
     assert len(writes(calls)) == 1 and f"full_id: {TASK}" in said
 

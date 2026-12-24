@@ -249,7 +249,10 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "priority": { label: "Priority" },
   "project": { label: "Project", kind: "project" },
   "project_id": { label: "Project" },
-  "question": { label: "Question", kind: "markdown" },
+  "question": { label: "Question" },
+  // Task 4894: the question of an agent run, with its marks and breaks. The
+  // `question` of another card is text that goes out as written.
+  "agent question": { label: "Question", kind: "markdown" },
   "remove task N": { label: "Remove task", kind: "task" },
   "reopens": { label: "Reopens" },
   "repeat day": { label: "Repeat day" },

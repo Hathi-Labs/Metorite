@@ -195,7 +195,7 @@ async def answer_agent_question(run_id: str, answer: str = "", option_ids: str =
         parts.append(data(text))
     #: The question with no break mark, for the headline and the receipt.
     flat = " ".join(asks.replace(CARD_LINE_BREAK, " ").split())
-    card: dict[str, Any] = {"question": asks, "answer": " · ".join(parts)}
+    card: dict[str, Any] = {"agent question": asks, "answer": " · ".join(parts)}
     if not await _confirm(
         title="Answer this agent question?",
         detail=flat,

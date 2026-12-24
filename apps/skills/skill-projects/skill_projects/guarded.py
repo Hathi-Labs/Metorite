@@ -3193,7 +3193,7 @@ def _withdraw_card(live: _LiveAnswer) -> _ChangeCard:
         detail=f"{name} · {words}",
         context=_guard_card(impact, {
             "task": name,
-            "question": _question_words(live.question),
+            "agent question": _question_words(live.question),
             "answer": words,
             "undo": "answer the question again on the task card",
         }),
@@ -3214,7 +3214,7 @@ def _replace_card(live: _LiveAnswer, option: str, text: str) -> _ChangeCard | st
     name = _ref(live.task)
     words = ", ".join([data(o.get("label")) for o in picked] + ([data(body)] if body else []))
     rows: dict[str, Any] = {
-        "task": name, "question": _question_words(live.question), "answer": words}
+        "task": name, "agent question": _question_words(live.question), "answer": words}
     costly = [data(o.get("label")) for o in picked if o.get("confirm") is True]
     if costly:
         rows["note"] = (

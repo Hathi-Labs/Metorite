@@ -16,7 +16,7 @@ const LEAD =
 const QUESTION = "**Approve the merge?**␞␞- **Head:** `0652b64`␞- **Tier:** HIGH";
 const DETAIL = "«**Approve the merge?** - **Head:** `0652b64` - **Tier:** HIGH»";
 const body = (note: string) =>
-  `${note}\n${LEAD}\nquestion: «${QUESTION}»\nanswer: «Approve the merge»`;
+  `${note}\n${LEAD}\nagent question: «${QUESTION}»\nanswer: «Approve the merge»`;
 
 describe("the card of an answer to a question", () => {
   it.each([
@@ -25,7 +25,7 @@ describe("the card of an answer to a question", () => {
   ])("reads the rows under the note and its lead: %s", (note) => {
     const parsed = parseCardBody(body(note));
     expect(parsed.text).toBeUndefined();
-    expect(parsed.fields.map((f) => f.key)).toEqual(["question", "answer"]);
+    expect(parsed.fields.map((f) => f.key)).toEqual(["agent question", "answer"]);
     expect(parsed.notes).toEqual([note, LEAD]);
   });
 
@@ -53,7 +53,12 @@ describe("the card of an answer to a question", () => {
   const draw = (md: string) =>
     renderToStaticMarkup(createElement(CardFieldValue, { value: `«${md}»`, kind: "markdown" }));
 
-  it.each(["Delete logs/** and tmp/** now?", "Set 2 ** 3 ** 4"])("keeps a spaced mark: %s", (md) => {
+  it.each([
+    "Delete logs/** and tmp/** now?",
+    "Set 2 ** 3 ** 4",
+    "Is 2**8 more than 3**2?",
+    "Delete logs/**/old and tmp/**/new?",
+  ])("keeps a spaced mark: %s", (md) => {
     expect(draw(md)).toContain(md);
   });
 
