@@ -43,7 +43,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole
 from acb_common import get_settings
 from acb_common.db import TenantUnbound, bind_tenant, clear_tenant, release_tenant
-from action_broker import ActionProposal, AuthorityTier, execute
+from action_broker import ActionProposal, AuthorityTier, execute, register_action_handler
 from fastapi import HTTPException
 from gateway.routes.apps import actions, lifecycle, publish, tools
 from sqlalchemy import text
@@ -242,6 +242,8 @@ def test_r8_a_stale_approval_changes_nothing(world, change: str) -> None:
 
 def _refused_by(world: Any, org: str, proposal: Any) -> bool:
     """The real broker runs the handler, so the approver reads the reason."""
+    # Another test file can clear the handlers of this process.
+    register_action_handler("app.publish_review", tools._apply_publish_review)
     out = _run(world, org, lambda: execute(proposal))
     return out["ok"] is False and out["error"].endswith(".")
 
