@@ -40,6 +40,9 @@ R7 fences named here:
 * ``email-insights-job-late-file`` (R8, WS-MIQ MIQ-9i, task 6695): the text
   fill stores each file. A file row that comes after the read of its mail is
   read alone, one time, also when it lands during the model call.
+* ``email-insights-job-other-mail`` (R8, WS-MIQ MIQ-9m, task 6731): the sync
+  puts another mail on the row during a model call. No write of the job lands
+  on that mail, and the next batch reads it.
 * ``email-insights-job-text-wait`` (R8, WS-MIQ MIQ-9h, task 6692): a mail
   waits for its text, at most ``TEXT_WAIT_DAYS`` days. The text comes through
   the real fill of the sync.
@@ -3239,3 +3242,207 @@ class TestTheMailWaitsForItsText:
         for _ in range(2):
             await self._fill(w, SimpleNamespace(get_message=_get))
         assert len(asked) == 2
+
+
+@_DB_GATE
+class TestAnotherMailOnTheRow:
+    """``email-insights-job-other-mail`` (WS-MIQ MIQ-9m, task 6731). The IMAP
+    parser and the upsert of the sync are the real ones."""
+
+    _OLD = "Invoice INV-1 for INR 100 is due on 3 Feb 2027."
+    _NEW = "Invoice INV-2 for INR 200 is due on 4 Feb 2027."
+    _FILE = "Invoice INV-9 for INR 900 is due on 5 Feb 2027."
+
+    @pytest.fixture
+    def w(self, promoted, app_engine, ready, monkeypatch):  # noqa: F811
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        w = SimpleNamespace(p=p, a=p.admin_engine, org=p.org_a, box=_box(p, p.org_a, tag),
+                            model=Model(monkeypatch), log=[], swap=None)
+        with w.a.begin() as c:
+            c.execute(text("UPDATE email_accounts SET provider = 'imap' "
+                           "WHERE id = CAST(:a AS uuid)"), {"a": w.box.aid})
+
+        async def _bytes(db, row, **_kw):
+            return SimpleNamespace(row=row, content=self._FILE.encode(), stopped=None)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+
+        def _say(name, **kw):
+            w.log.append(name)
+        monkeypatch.setattr(job, "_log", SimpleNamespace(info=_say, warning=_say))
+        TestTheStoredText._reads_each_line(monkeypatch, w.model)
+        yield w
+        _purge(p.admin_engine, tag)
+
+    @staticmethod
+    def _parsed(body: str, mid: str | None, *, file: bool = False, html: bool = False) -> Any:
+        """The mail as the IMAP sync parses it, always with the UID 1."""
+        from email.message import EmailMessage
+
+        from email_ingestion.providers.imap import _parse_one_imap_message
+
+        raw = EmailMessage()
+        raw["From"], raw["Subject"] = "billing@acme.test", "Your invoice"
+        if mid is not None:
+            raw["Message-ID"] = mid
+        raw.set_content(body, subtype="html" if html else "plain")
+        if file:
+            raw.add_attachment(b"x", maintype="text", subtype="plain", filename="inv.txt")
+        at = (datetime.now(UTC) - timedelta(hours=2)).strftime("%d-%b-%Y %H:%M:%S +0000")
+        msg = _parse_one_imap_message(raw.as_string(), "1", [], at)
+        assert msg.provider_id_reusable and msg.internet_message_id == mid
+        return msg
+
+    @staticmethod
+    async def _sync(w, msg: Any) -> None:
+        async with email_core._tenant_session() as db:
+            await upsert_message(db, w.box.aid, msg)
+
+    @staticmethod
+    async def _run(w) -> Any:
+        async with _as_app(w.p, w.org):
+            return await job.extract_insights(w.box.aid)
+
+    @staticmethod
+    def _mail_row(w) -> Any:
+        with w.a.connect() as c:
+            return c.execute(text(
+                "SELECT id, internet_message_id AS mid, insights_at, insights_tries AS tries, "
+                "insights_busy_since AS busy FROM email_messages "
+                "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid}).one()
+
+    @staticmethod
+    def _hook(w, monkeypatch, owner: Any, name: str, then: Any = None) -> None:
+        """The sync writes ``w.swap`` when *owner.name* is called, one time.
+        *then* is what the call gives that one time."""
+        real = getattr(owner, name)
+
+        async def _call(*a, **k):
+            msg, w.swap = w.swap, None
+            if msg is None:
+                return await real(*a, **k)
+            await TestAnotherMailOnTheRow._sync(w, msg)
+            if isinstance(then, BaseException):
+                raise then
+            return await real(*a, **k) if then is None else then
+        monkeypatch.setattr(owner, name, _call)
+
+    @pytest.mark.parametrize("at", [
+        "facts", "no-finance", "undecided", "bad-answer", "wait", "long-wait", "empty",
+        "last-try", "late-facts", "late-no-finance", "late-bad-answer", "late-no-words"])
+    async def test_no_write_lands_on_another_mail(self, w, monkeypatch, at):
+        """Each write that the job makes on a mail after a call."""
+        late = at.startswith("late")
+        async with _as_app(w.p, w.org):
+            if late:
+                await self._sync(w, self._parsed(self._OLD, "<old@acme.test>"))
+                await job.extract_insights(w.box.aid)
+                assert self._mail_row(w).insights_at is not None
+            blank = at == "empty"
+            await self._sync(w, self._parsed(
+                "<p> </p>" if blank else self._OLD, "<old@acme.test>", file=late, html=blank))
+        if at == "last-try":
+            with w.a.begin() as c:
+                c.execute(text("UPDATE email_messages SET insights_tries = 2 "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+        before = self._mail_row(w)
+        w.swap = self._parsed(self._NEW, "<new@acme.test>")
+        w.log.clear()
+        kind = at.removeprefix("late-")
+        if kind in ("facts", "last-try"):
+            self._hook(w, monkeypatch, email_core, "_llm_json")
+        elif kind == "no-finance":
+            self._hook(w, monkeypatch, job.insights_screen, "screen", frozenset())
+        elif kind == "undecided":
+            monkeypatch.setattr(decide_features, "last_no_answer", lambda: "unreadable")
+            real = job.insights_screen.screen
+
+            async def _screen(*a, **k):
+                if w.swap is None:
+                    return await real(*a, **k)
+                msg, w.swap = w.swap, None
+                await self._sync(w, msg)
+                return None
+            monkeypatch.setattr(job.insights_screen, "screen", _screen)
+        elif kind == "bad-answer":
+            self._hook(w, monkeypatch, email_core, "_llm_json", ("", "", "m"))
+        elif kind in ("wait", "long-wait"):
+            self._hook(w, monkeypatch, email_core, "_llm_json", TimeoutError())
+            if at == "long-wait":
+                # A wait that passed its limit adds a try.
+                async def _over(*_a):
+                    return True
+                monkeypatch.setattr(job, "_note_busy", _over)
+        elif kind == "empty":
+            self._hook(w, monkeypatch, job, "_words_of")
+        else:
+            self._hook(w, monkeypatch, job, "_read_file")
+            monkeypatch.setattr(att_mod, "_bytes_of_row", self._nothing)
+
+        stats = await self._run(w)
+
+        row = self._mail_row(w)
+        assert w.swap is None and row.id == before.id and row.mid == "<new@acme.test>"
+        assert (row.insights_at, row.tries, row.busy) == (None, 0, None)
+        assert _facts(w.a, w.box.aid) == [] and stats.facts == 0
+        if kind in ("facts", "last-try"):
+            assert "email.insights.other_mail" in w.log
+
+        # The next batch reads the new mail and gives its order.
+        stats = await self._run(w)
+        assert (stats.read, stats.late, stats.facts) == (1, 0, 1)
+        [fact] = _facts(w.a, w.box.aid)
+        assert (fact["ref"], fact["quote"], fact["message_id"]) == ("INV-2", self._NEW, row.id)
+        assert self._mail_row(w).insights_at is not None
+        assert (await self._run(w)).read == 0
+
+    @staticmethod
+    async def _nothing(db, row, **_kw):
+        return None
+
+    @pytest.mark.parametrize(("first", "then"), [
+        ("<old@acme.test>", "<old@acme.test>"), (None, "<old@acme.test>"),
+        ("<old@acme.test>", None), ("odd", "<old@acme.test>"), ("<old@acme.test>", "odd"),
+        (None, None)],
+        ids=["same", "filled-later", "left-out", "odd-first", "odd-later", "none"])
+    async def test_the_same_mail_keeps_its_facts(self, w, monkeypatch, first, then):
+        """The sync writes the same mail again during the model call. Its id can
+        come later, or in a form that names no mail. The sync does not empty such
+        a row, so the job stores the facts, with one read."""
+        async with _as_app(w.p, w.org):
+            await self._sync(w, self._parsed(self._OLD, first))
+        w.swap = self._parsed(self._OLD, then)
+        self._hook(w, monkeypatch, email_core, "_llm_json")
+        stats = await self._run(w)
+        assert w.swap is None and (stats.facts, stats.failed) == (1, 0)
+        assert [f["ref"] for f in _facts(w.a, w.box.aid)] == ["INV-1"]
+        row = self._mail_row(w)
+        assert row.insights_at is not None and row.tries == 0
+        assert (await self._run(w)).read == 0
+
+    async def test_the_old_mail_comes_back_during_the_call(self, w, monkeypatch):
+        """The row goes to another mail and back. The mail keeps its facts, and
+        its files, which have new rows, come as late files."""
+        async with _as_app(w.p, w.org):
+            await self._sync(w, self._parsed(self._OLD, "<old@acme.test>", file=True))
+        real = email_core._llm_json
+
+        async def _call(*a, **k):
+            if w.swap:
+                w.swap = None
+                await self._sync(w, self._parsed(self._NEW, "<new@acme.test>"))
+                await self._sync(w, self._parsed(self._OLD, "<old@acme.test>", file=True))
+            return await real(*a, **k)
+        monkeypatch.setattr(email_core, "_llm_json", _call)
+        w.swap = True
+        assert (await self._run(w)).facts == 1
+        assert [f["ref"] for f in _facts(w.a, w.box.aid)] == ["INV-1"]
+        stats = await self._run(w)
+        assert (stats.late, stats.facts) == (1, 1)
+        assert {f["ref"] for f in _facts(w.a, w.box.aid)} == {"INV-1", "INV-9"}
+
+    async def test_the_job_and_the_sync_use_one_rule(self):
+        from email_ingestion import persist
+
+        assert persist.OTHER_MAIL_SQL in persist._EMPTY_OTHER_MAIL
+        for sql in (job._MARK_READ_SQL, job._ADD_TRY_SQL, job._BUSY_SQL, job._LOCK_MAIL_SQL):
+            assert persist.OTHER_MAIL_SQL in sql.text
