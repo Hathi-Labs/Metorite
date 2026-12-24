@@ -70,7 +70,7 @@ def card(one, monkeypatch) -> Iterator[Any]:  # noqa: F811 - a fixture
     monkeypatch.setenv("WORKBENCH_PUBLIC_URL", "https://app.example.test")
     _admin(one.p, one.a, "UPDATE team_channel_policies SET actions = ARRAY['create_task'], "
                          "scope = '{\"apps\": [\"projects\"]}' WHERE channel_id = "
-                         "CAST(:c AS uuid) RETURNING id", c=one.cid)
+                         "CAST(:c AS uuid) RETURNING channel_id", c=one.cid)
     # The write needs the Projects app, as each write of a person does.
     _admin(one.p, one.a, "INSERT INTO org_role_permission (role_id, permission) SELECT role_id, "
                          "'feature:projects' FROM user_role WHERE user_id = CAST(:u AS uuid) "

@@ -112,7 +112,9 @@ describe("the page", () => {
   });
 
   it("shows what is saved after another admin changed it, and never saves over it", () => {
-    expect(dialog).toMatch(/refused\.code === "changed"[\s\S]{0,140}readAnswers\(chat\.id\)\.then\(show/);
+    expect(dialog).toMatch(/refused\.code === "changed"[\s\S]{0,140}show\(await readAnswers\(chat\.id\)\)/);
+    // The second read failed: an old page never stays as "what is saved now".
+    expect(dialog).toMatch(/catch \(again\) \{\s+setSettings\(null\);/);
   });
 
   it("takes the WhatsApp name as no proof: no search starts from it", () => {
