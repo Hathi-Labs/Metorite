@@ -1061,7 +1061,30 @@ These keep the file: an edit of the message, a device that logs out or is banned
 
 Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_files.py` and `files_test.go`.
 
-FILES-2, FILES-3, FILES-4 and FILES-6 each get their "done when" here from their own audit, before their build.
+#### 7.15.6 How a reader opens a file (FILES-2)
+
+**The demo.** A named reader of a linked group gets the list of its files and opens a photo and a PDF. A member who is no reader gets the same 404 as for a group that does not exist.
+
+1. **One rule.** Both routes ask `readable(db, user, chat_id)`, the rule of the messages. No right widens it, so an admin who is no reader gets the 404. A file of another group, a deleted file and an unknown id give one 404 too.
+2. **`GET /team-chats/{id}/files`.** The files of one group, newest first, 50 on a page. It takes `kind`, `sender`, `after`, `before` and the place `before_id`. A row holds the id, the kind, the type, the name, the size, the state, the time, the person and the id of the message. It never holds the key of the object or the bytes.
+3. **`GET /team-chats/{id}/files/{file_id}/content`.** The bytes. The session ends before the bucket is read, so a slow bucket holds no connection of the database. A file with no bytes gives 409 with its state. A bucket that does not answer gives 503.
+4. **What a browser may show.** PNG, JPEG, GIF, WebP and PDF, and the audio and video types of `files.type_of`, open in the page. Each other type is a download. Each answer holds `nosniff`, `Cache-Control: no-store` and a Content-Security-Policy with `default-src 'none'` and `sandbox`.
+5. **A message says that it has a file.** Each row of the messages, the search and the day gains `file`: the id, the kind, the type, the size and the state, or null.
+6. **A message that came in two times.** An export and the live number can give the same message, and a page shows the first one (§5). The file hangs on the live one. So the page gives the file of a hidden message to the message that it shows.
+7. **No flag for a read.** The flag decides what comes in. A file that is here stays readable by its readers when the flag goes off, and the removal rules of §7.15.4 stay.
+8. **No log line** holds a name, a person, a group or a key.
+
+**Done when** (a real database, `tests/unit/test_team_chats_files_read_r8.py`):
+
+1. A reader lists the files and opens a photo and a PDF, with the bucket and without it.
+2. A member who is no reader, an admin who is no reader, a former reader and a member of another org each get the 404, in the list and in the content. The answer is equal to the one of an unknown group.
+3. The id of a file of another group gives the 404, also when the caller reads both groups.
+4. After each cause of §7.15.4, the list and the content do not give the file.
+5. An HTML file and an SVG file come as a download of `application/octet-stream`. Each answer has the headers of item 4.
+6. A message that came from an export first shows the file of its live copy.
+7. The content route holds no session while it reads the bucket.
+
+FILES-3, FILES-4 and FILES-6 each get their "done when" here from their own audit, before their build.
 
 ## 8. The page and the Shell manifest (R9)
 
