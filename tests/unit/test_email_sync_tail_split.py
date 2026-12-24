@@ -681,6 +681,15 @@ async def test_a_write_that_raises_deletes_only_what_this_run_created(
     assert failed["error"] == str(error)[:200]
 
 
+async def test_a_write_that_fails_another_way_keeps_the_subscription(world) -> None:
+    """The commit can land and lose its answer. Then the row names the new id."""
+    world.w.fail = {2: RuntimeError("the connection closed at the commit")}
+    with structlog.testing.capture_logs() as caps:
+        await _subscribe()
+    assert world.box.deleted == []
+    assert [c for c in caps if c["event"] == "email.subscription_failed"]
+
+
 # ── 7. the token ────────────────────────────────────────────────────────────
 
 

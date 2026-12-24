@@ -2902,7 +2902,7 @@ The claim comes before the send, as the stamp of PR 1 does. A stamp after the se
 2. The sign-in and `_renew_or_replace` run with no session open.
 3. One block writes the id, the client state and the expiry, only while the row still holds the id of step 1. It gets one more try when it gets no connection.
 4. When no row changed, another run won, or the mailbox is gone. The job then deletes the subscription that it created. It never deletes one that it only renewed.
-5. When the write raises, the job deletes the subscription that it created, and then it logs the error. The row keeps the old id, and the next cycle tries again.
+5. When both tries get no connection, nothing is written. The job then deletes the subscription that it created. After any other error it keeps the subscription, because the write can be in the row. It logs the error in both cases.
 
 **The token.** All three use `label_settle.Mailbox`. It stores a rotated token right after the sign-in. Call `keep()` again after the send, after each try and after the Graph calls, also when one of them raises.
 
@@ -2925,7 +2925,7 @@ The claim comes before the send, as the stamp of PR 1 does. A stamp after the se
 3. A send that raises leaves `last_digest_at` as it was, and the next run sends once. A refused sign-in, an unanswered one and an empty digest claim nothing.
 4. A claim that gets no connection sends nothing. A release gets one more try. A token that another job rotates during the ask is the one that signs in.
 5. A re-key is written before the next sleep. A re-key block with no connection is written by the next block, also when the next `bulk_apply` raises. The mails that failed three times go back to the inbox.
-6. A lost guard deletes a created subscription, and it leaves a renewed one. A write that raises does the same. A Graph error writes no subscription.
+6. A lost guard deletes a created subscription, and it leaves a renewed one. A write that gets no connection twice does the same. A write that raises another error deletes nothing. A Graph error writes no subscription.
 7. A rotated token is stored when the send, `bulk_apply` or Graph raises after the sign-in.
 8. A planted call inside a block shows that the fence can fail.
 

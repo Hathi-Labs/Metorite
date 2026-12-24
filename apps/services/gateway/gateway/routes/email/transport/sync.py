@@ -569,7 +569,11 @@ async def _ensure_subscription(account_id: str) -> None:
     never deletes one that it only renewed.
     """
     # At call time: ``automation`` imports this layer too.
-    from gateway.routes.email.automation.label_settle import Mailbox, once_more
+    from gateway.routes.email.automation.label_settle import (
+        NO_CONNECTION,
+        Mailbox,
+        once_more,
+    )
 
     org = current_tenant()
     if not org:
@@ -640,8 +644,10 @@ async def _ensure_subscription(account_id: str) -> None:
             stored = await once_more(lambda: _store_subscription(
                 org, account_id, was=was, sub_id=sub_id,
                 client_state=client_state, expires=exp_dt))
-        except Exception:
-            await _drop_created()  # no row names it, so nobody renews it
+        except NO_CONNECTION:
+            # Only here is it sure that nothing was written. A commit with a lost
+            # answer can land, and then the row names the new subscription.
+            await _drop_created()
             raise
         if stored:
             _log.info("email.subscription_ready", account_id=account_id,
