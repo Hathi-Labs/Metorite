@@ -43,6 +43,8 @@ from gateway.routes.email.automation import learning as lrn
 from gateway.routes.email.automation import replyzero as rz
 from gateway.routes.email.automation import senders as snd
 
+from tests.unit.test_email_decide_questions import confirm_pin
+
 ORG = "11111111-1111-1111-1111-111111111111"
 OTHER_ORG = "22222222-2222-2222-2222-222222222222"
 ACC = "acc-shadow-1"
@@ -237,7 +239,7 @@ def _pin_db() -> AsyncMock:
 
 async def _site_pin(monkeypatch, delay: float = 0.0, meet: _Meet | None = None):
     _llm(monkeypatch, lrn, {"always": True, "why": SECRET_REASON}, delay, meet)
-    out = await lrn._ai_confirms_sender_pattern(_pin_db(), ACC, SECRET_SENDER, RULES[0])
+    out = await confirm_pin(_pin_db(), ACC, SECRET_SENDER, RULES[0])
     return out, True
 
 

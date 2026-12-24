@@ -6,16 +6,21 @@ classification becomes a permanent learned pattern, distinct from the mechanics
 of applying rule actions. All three checks fail CLOSED — not learning is free;
 a wrong pin is silent and permanent.
 
-The pattern WRITE stays in ``rules._upsert_rule_pattern`` (the one write path);
-the apply-loop caller lives in ``runner._apply_and_log_match``.
+The pattern WRITE stays in ``rules._upsert_rule_pattern`` (the one write path).
+``runner._apply_and_log_match`` says which match may teach (:class:`SenderPin`),
+and :func:`learn_sender_pin` decides, asks and writes AFTER the block of that
+match commits (WS-17 EM-T4a-3 item 8, ``email_app_master_plan.md`` §10.4.6).
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from gateway import decide_features
-from gateway.routes.email.core import _llm_json, _log
+from gateway.routes.email.automation.label_settle import once_more
+from gateway.routes.email.automation.rules import _upsert_rule_pattern
+from gateway.routes.email.core import _llm_json, _log, _tenant_session
 from sqlalchemy import text
 
 _AUTO_LEARN_MIN_CONSISTENT = 5
@@ -118,9 +123,34 @@ def _read_pin(decision: Any) -> tuple[bool, dict[str, Any]]:
     return pin, {"p_always": probability, "pin": pin}
 
 
+#: Fewer recent messages than this give the model nothing to judge.
+_MIN_SAMPLES = 3
+
+
+async def _read_pin_samples(
+    db: Any, account_id: str, sender: str,
+) -> tuple[list[Any], str | None] | None:
+    """What :func:`_ai_confirms_sender_pattern` needs from the database: the
+    recent mail of the sender, and the member that a ``decide`` call names.
+    None when there are too few messages to ask about."""
+    rows = (await db.execute(text(
+        """SELECT subject, snippet FROM email_messages
+            WHERE account_id = :aid
+              AND LOWER(from_address->>'email') = :sender
+              AND LOWER(COALESCE(folder, '')) <> 'sent'
+            ORDER BY received_at DESC LIMIT 10"""
+    ), {"aid": account_id, "sender": sender})).fetchall()
+    if len(rows) < _MIN_SAMPLES:
+        return None
+    # Imported here: the engine sits above this module.
+    from gateway.routes.email.automation.engine import _decide_member
+
+    return list(rows), await _decide_member(db, account_id, "email.sender_pin")
+
+
 async def _ai_confirms_sender_pattern(
-    db: Any, account_id: str, sender: str, rule: dict[str, Any],
-    *, message_id: str | None = None,
+    account_id: str, sender: str, rule: dict[str, Any], rows: list[Any],
+    *, message_id: str | None = None, member: str | None = None,
 ) -> bool:
     """Ask the model, once, whether this sender is inherently single-purpose.
 
@@ -141,28 +171,17 @@ async def _ai_confirms_sender_pattern(
 
     EM-T5b-2: in ``on``, the ``decide`` answer decides and no LLM call is
     made. A pin needs :data:`_PIN_THRESHOLD` (0.9) or above. With no decision
-    there is no pin (§10.4.8 item 6). The call names the mailbox owner, for
-    a deployment Router key.
+    there is no pin (§10.4.8 item 6). The call names the mailbox owner
+    (``member``), for a deployment Router key.
+
+    EM-T4a-3 item 8: it takes no session, and its caller holds none open.
+    :func:`_read_pin_samples` reads ``rows`` and ``member`` before it.
     """
-    rows = (await db.execute(text(
-        """SELECT subject, snippet FROM email_messages
-            WHERE account_id = :aid
-              AND LOWER(from_address->>'email') = :sender
-              AND LOWER(COALESCE(folder, '')) <> 'sent'
-            ORDER BY received_at DESC LIMIT 10"""
-    ), {"aid": account_id, "sender": sender})).fetchall()
-    if len(rows) < 3:
-        return False
-
     if decide_features.mode_for("email.sender_pin") == "on":
-        # Imported here: the engine sits above this module.
-        from gateway.routes.email.automation.engine import _decide_member
-
         pinned = await decide_features.ask(
             "email.sender_pin", account_id=account_id, message_id=message_id,
-            build=lambda: _sender_pin_question(sender, rule, list(rows)),
-            read=_read_pin,
-            member=await _decide_member(db, account_id, "email.sender_pin"))
+            build=lambda: _sender_pin_question(sender, rule, rows),
+            read=_read_pin, member=member)
         return pinned is True
 
     samples = "\n".join(
@@ -217,7 +236,7 @@ async def _ai_confirms_sender_pattern(
 
     return await decide_features.shadow(
         "email.sender_pin", _old, account_id=account_id, message_id=message_id,
-        build=lambda: _sender_pin_question(sender, rule, list(rows)),
+        build=lambda: _sender_pin_question(sender, rule, rows),
         # The prompt asks for 90% sure, so `agree` is read at 0.9.
         compare=decide_features.compare_boolean(
             lambda r: r, qid="always", threshold=_PIN_THRESHOLD),
@@ -251,7 +270,7 @@ async def _sender_is_a_correspondent(
         ), {"aid": account_id, "sender": sender})).fetchone()
     except Exception as exc:  # noqa: BLE001
         # Roll back so the aborted transaction can't poison the caller's next
-        # statement (the apply loop INSERTs the audit row on this same session).
+        # statement on this same session.
         try:
             await db.rollback()
         except Exception:  # noqa: BLE001
@@ -271,6 +290,10 @@ async def _sender_consistent_for_rule(
     sender's mail has CONSISTENTLY matched one rule. We mirror that: require
     ``_AUTO_LEARN_MIN_CONSISTENT`` DISTINCT messages (counting the current one)
     and no *other* rule ever matched this sender.
+
+    ⚠️ Call it AFTER the audit row of the current message is committed
+    (EM-T4a-3 item 8). The log then holds the current message, and ``DISTINCT``
+    counts it once. Before item 8 this ran before that row, and it added one.
 
     Three things this counted that are not evidence, all found live:
 
@@ -323,4 +346,90 @@ async def _sender_consistent_for_rule(
     by_rule = {str(row.rule_id): int(row.n) for row in rows}
     if any(rid != str(rule_id) and n > 0 for rid, n in by_rule.items()):
         return False  # a different rule has matched this sender → not consistent
-    return by_rule.get(str(rule_id), 0) + 1 >= _AUTO_LEARN_MIN_CONSISTENT
+    return by_rule.get(str(rule_id), 0) >= _AUTO_LEARN_MIN_CONSISTENT
+
+
+@dataclass(frozen=True)
+class SenderPin:
+    """A match that may teach a sender pin. ``runner._apply_and_log_match``
+    makes one when the match passes each check that needs no database."""
+
+    account_id: str
+    sender: str
+    rule: dict[str, Any]
+    message_id: str
+    thread_id: str | None
+
+
+async def _pin_is_earned(db: Any, pin: SenderPin) -> bool:
+    """The two database checks that come before the model call. They are cheap,
+    so the model is only ever asked about a sender that has earned it."""
+    return (not await _sender_is_a_correspondent(db, pin.account_id, pin.sender)
+            and await _sender_consistent_for_rule(
+                db, pin.account_id, pin.sender, str(pin.rule["id"])))
+
+
+async def _sender_patterns(db: Any, pin: SenderPin) -> frozenset[tuple[Any, ...]]:
+    """Each FROM pattern of the sender, in any rule. Two reads differ when
+    somebody taught, approved or rejected one between them."""
+    rows = (await db.execute(text(
+        """SELECT rule_id, exclude, source, created_at, approved_at, rejected_at
+             FROM email_rule_patterns
+            WHERE account_id = :aid AND pattern_type = 'FROM'
+              AND LOWER(value) = LOWER(:sender)"""
+    ), {"aid": pin.account_id, "sender": pin.sender})).fetchall()
+    return frozenset(
+        (str(r.rule_id), r.exclude, r.source, r.created_at, r.approved_at,
+         r.rejected_at) for r in rows)
+
+
+async def learn_sender_pin(pin: SenderPin | None) -> None:
+    """Pin a sender to a rule, when the history and the model both agree.
+
+    WS-17 EM-T4a-3 item 8. Call it AFTER the block that applied the match
+    commits, with no session open. It reads in one block, asks with NO session
+    open, and writes in a second block. One mail makes one call, right after
+    its own block, so the next mail of the run sees the pin.
+
+    The model call can take a while, so the write block asks the two checks
+    again and compares the patterns of the sender. An act of the member in
+    between wins (a Fix, an approval, a rejection, an undo), and so does the
+    pin of another run. When two runs write at the same time, the unique index
+    ``uq_email_rule_patterns`` and the upsert leave one row.
+
+    It never raises. The rule result and the audit row are committed, and a
+    lost ask costs only the pin: the next mail of the sender asks again."""
+    if pin is None:
+        return
+    try:
+        async with _tenant_session() as db:
+            if not await _pin_is_earned(db, pin):
+                return
+            samples = await _read_pin_samples(db, pin.account_id, pin.sender)
+            if samples is None:
+                return
+            before = await _sender_patterns(db, pin)
+        rows, member = samples
+        if not await _ai_confirms_sender_pattern(
+                pin.account_id, pin.sender, pin.rule, rows,
+                message_id=pin.message_id, member=member):
+            return
+
+        async def _write() -> bool:
+            async with _tenant_session() as db:
+                if (await _sender_patterns(db, pin) != before
+                        or not await _pin_is_earned(db, pin)):
+                    return False
+                return await _upsert_rule_pattern(
+                    db, pin.account_id, str(pin.rule["id"]), pin.sender, False,
+                    "AI", "Auto-learned from a consistent AI match history",
+                    pin.message_id, pin.thread_id, pattern_type="FROM")
+
+        # The ask is paid by now, so one busy moment must not lose it.
+        if not await once_more(_write):
+            _log.info("email.auto_learn_pin_not_written",
+                      account_id=pin.account_id, message_id=pin.message_id)
+    except Exception as exc:  # never fail a rule run on this
+        # The type only: the text of a SQL error holds the sender.
+        _log.warning("email.auto_learn_pattern_failed",
+                     account_id=pin.account_id, error_type=type(exc).__name__)

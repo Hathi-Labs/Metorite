@@ -1418,7 +1418,7 @@ def marked(family):
     f.shared = f"shared-{f.tag}@sender.test"
     f.thread = f"tshared-{f.tag}"
     f.rules = {}
-    history = learning_mod._AUTO_LEARN_MIN_CONSISTENT - 1
+    history = learning_mod._AUTO_LEARN_MIN_CONSISTENT
     for acc, addr, m in ((f.a, f.a_addr, "a"), (f.b, f.b_addr, "b")):
         mark = f"MARK-{m.upper()}"
         rid = _rule(f.admin, org=f.org, account=acc, name=f"Rule {mark}")
@@ -1572,7 +1572,7 @@ class TestEachLoaderReadsOneMailbox:
                         db, {"aid": marked.a, "days": 7}),
                     await digest_mod._digest_backlog_aging(db, marked.a, 50))
         totals, backlog = await _in_a(marked, read)
-        history = learning_mod._AUTO_LEARN_MIN_CONSISTENT - 1
+        history = learning_mod._AUTO_LEARN_MIN_CONSISTENT
         assert totals["inbox"] == 2 + history, "only the inbox mail of mailbox A"
         _only_a([b["subject"] for b in backlog])
 
