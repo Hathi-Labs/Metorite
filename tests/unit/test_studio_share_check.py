@@ -332,5 +332,5 @@ def test_a_read_of_the_install_row_misses_as_the_lock_does() -> None:
         asyncio.run(host_store.read_install_row(_Db(), INSTALL))
 
 
-def test_the_two_files_run_in_ci() -> None:
+def test_the_r8_twin_is_in_the_must_run_list() -> None:
     assert "tests/unit/test_studio_share_check_r8.py" in r8_lists.must_run()
