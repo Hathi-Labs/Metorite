@@ -4,9 +4,9 @@
  * of files, and its own tests count. `referenceApps.test.ts` runs both. Each one takes the `TestKit`.
  */
 import {
-  editProblems, newSurvey, MAX_CHANGES, afterPlan, allows, answered, askedCode, changeDone, changePlan, changedSince, clearBox, copyOf, createdId, draftOf, draftProblems, earlyText, editFormOf, fitBoxes, goneText,
+  editProblems, newSurvey, MAX_CHANGES, MAX_ITEMS, afterPlan, allows, answered, askedCode, changeDone, changePlan, changedSince, clearBox, copyOf, createdId, draftOf, draftProblems, earlyText, editFormOf, fitBoxes, goneText,
   hasRoom, itemBoxes, lineCount, lineDetail, lineText, movedOn, nextAt, noBoxes, noWork, realWork, relocked, rowOf, sameStored, savePlan, searched, settle, settledBoxes, shownChecks, staleNotice,
-  startPanel, stillOpen, surveyFormOf, surveyRowOf, surveyorChoices, typedIn, whoseChange, withLostFile, workCount, workSize, workText, type Action, type Boxes, type Plan, type SurveyForm,
+  stillOpen, surveyFormOf, surveyRowOf, surveyorChoices, typedIn, whoseChange, withLostFile, workCount, workSize, workText, type Action, type Boxes, type Plan, type SurveyForm,
   type Work,
 } from "../../surveys/screens/surveys/data";
 import { isSampleId, sampleForms, sampleRows } from "../../surveys/screens/surveys/samples";
@@ -24,6 +24,7 @@ const TODAY = "2026-12-24";
 const AT = isoTime(NOW);
 const EARLY = isoTime(NOW - 3_600_000);
 const BY = { name: "Asha Kulkarni", email: "Asha@Example.in", now: NOW };
+const NO_EMAIL = { ...BY, email: "" };
 const BEN = { name: "Ben Dsouza", email: "ben@example.in", now: NOW + 5000 };
 
 type Raw = Record<string, unknown>;
@@ -40,7 +41,14 @@ const survey = (extra: Raw = {}, more: { checks?: Raw[]; readings?: Raw[]; photo
 const ANSWERED = CHECKS.map((c) => ({ ...c, answer: "ok", answered_by: "Asha Kulkarni" }));
 const inReview = (extra: Raw = {}, checks: Raw[] = ANSWERED) => survey({ status: "in review", started_at: EARLY, finished_at: EARLY, ...extra }, { checks });
 
-const work = (change: Partial<Work>): Boxes => ({ ...noBoxes(), work: { ...noWork(), ...change } });
+const words = (id: string) => String(CHECKS.find((c) => c.id === id)?.label ?? id.replace(/^x/, "Item "));
+type Loose = Partial<Omit<Work, "answers" | "photos" | "photoFixes"> & { answers: Record<string, Omit<Work["answers"][string], "of">>; photos: Omit<Work["photos"][number], "of">[]; photoFixes: Record<string, { label: string; item: string }> }>;
+const withWords = <T extends { item: string }>(p: T) => ({ ...p, of: p.item ? words(p.item) : "" });
+/** The work of the page. An answer and a photo carry the words of their item. */
+const work = ({ answers = {}, photos = [], photoFixes = {}, ...change }: Loose): Boxes => ({ ...noBoxes(), work: {
+  ...noWork(), ...change, answers: Object.fromEntries(Object.entries(answers).map(([id, a]) => [id, { ...a, of: words(id) }])), photos: photos.map(withWords),
+  photoFixes: Object.fromEntries(Object.entries(photoFixes).map(([id, f]) => [id, withWords(f)])),
+} });
 const ok = (note = "") => ({ answer: "ok" as const, note, at: AT });
 const bad = (note = "") => ({ answer: "problem" as const, note, at: AT });
 const planOf = (v: SurveyForm, action: Action, b: Boxes = noBoxes(), by = BY, item = "") => changePlan(v, draftOf(b, action, v, item), by);
@@ -51,6 +59,62 @@ const wrong = (v: SurveyForm, action: Action, b: Boxes = noBoxes(), item = "") =
 const store = (v: SurveyForm, p: Plan | null): SurveyForm => afterPlan(v, p!);
 
 export default function tests({ test, expect }: TestKit): void {
+  test("a new survey is one write, with its checklist and the first line of its history", () => {
+    const form = newSurvey(TODAY, { code: "S-AAAAA", site: " Roof ", brief: "Look", checks: itemBoxes([" Fence ", "Water"]), surveyor: { email: "ben@example.in", name: "Ben" } });
+    expect(savePlan(form, BY)).toEqual({ action: "object:survey.create", args: { data: {
+      code: "S-AAAAA", site: "Roof", brief: "Look", day: TODAY, surveyor: "ben@example.in", surveyor_name: "Ben", status: "planned", line_count: 1, last_line_at: AT, added_by: "Asha Kulkarni", added_by_email: "asha@example.in",
+      checks: [{ data: { label: "Fence", position: 1 } }, { data: { label: "Water", position: 2 } }],
+      lines: [{ data: { kind: "planned", status: "planned", author: "Asha Kulkarni", author_email: "asha@example.in", saved_at: AT, position: 1, day: TODAY, surveyor_name: "Ben" } }],
+    } } });
+    expect([savePlan(form, NO_EMAIL), savePlan({ ...form, day: "" }, BY)]).toEqual([null, null]);
+    // The largest checklist and its line fit the 49 lines of one save.
+    expect(MAX_ITEMS + 1 <= 49).toBe(true);
+  });
+
+  // Mutation: write the day, the surveyor or the status in `savePlan`. The plan of a saved survey has one owner, and it is not the editor.
+  test("an edit writes what differs, names the files, and leaves a line with a place", () => {
+    const v = survey();
+    const plan = savePlan({ ...editFormOf(v), site: "Roof 3", notes: " " , day: "2027-01-01" }, BY, v);
+    expect(plan).toEqual({ action: "object:survey.update", args: { id: "s1", data: {
+      site: "Roof 3", notes: null, files: [{ id: "d1" }], line_count: 2, last_line_at: AT,
+      lines: [{ data: { kind: "details changed", status: "planned", author: "Asha Kulkarni", author_email: "asha@example.in", saved_at: AT, position: 2, note: "Changed: Site, Notes.", slot: "s1:2" } }],
+    } } });
+  });
+
+  // The heart of the app: one save, one update, one line. Mutation: send a row with no label, and the card names an id only.
+  test("one save holds the answers, the measurements and the photos in one update with one line", () => {
+    const v = survey();
+    const b = work({
+      answers: { c1: ok(), c2: { ...bad(" Broken "), at: EARLY } }, items: [{ key: "k1", label: " Gutter ", ...bad("Loose") }], readings: [{ key: "k2", label: "Width", value: 18.2, unit: "m", at: AT }],
+      fixes: { r1: { label: "Length", value: "43", unit: "m" } }, photos: [{ key: "k3", id: "f9", name: "a.png", label: "Ladder", item: "c2", at: AT }], photoFixes: { p1: { label: "Main gate", item: "" } },
+    });
+    const who = { answered_by: "Asha Kulkarni", answered_by_email: "asha@example.in" };
+    expect(planOf(v, "save", b)).toEqual({ action: "object:survey.update", args: { id: "s1", data: {
+      checks: [{ id: "c1", data: { label: "Fence", answer: "ok", note: null, ...who, answered_at: AT } }, { id: "c2", data: { label: "Ladder", answer: "problem", note: "Broken", ...who, answered_at: EARLY } },
+        { data: { label: "Gutter", position: 4, answer: "problem", note: "Loose", ...who, answered_at: AT } }],
+      readings: [{ data: { label: "Width", value: 18.2, unit: "m", author: "Asha Kulkarni", author_email: "asha@example.in", measured_at: AT, position: 2 } },
+        { id: "r1", data: { label: "Length", value: 43, unit: "m", was: "42.5 m", corrected_by: "Asha Kulkarni", corrected_by_email: "asha@example.in", corrected_at: AT } }],
+      photos: [{ data: { photo: { id: "f9" }, label: "Ladder", item: { id: "c2" }, author: "Asha Kulkarni", author_email: "asha@example.in", added_at: AT, position: 2 } }, { id: "p1", data: { label: "Main gate", item: null } }],
+      // The first press on the site is the start, and not the time of the save.
+      started_at: EARLY, status: "in progress", line_count: 2, last_line_at: AT, files: [{ id: "d1" }],
+      lines: [{ data: { kind: "started", status: "in progress", author: "Asha Kulkarni", author_email: "asha@example.in", saved_at: AT, position: 2, note: "3 answers, 2 measurements and 2 photos.", before: "Length: 42.5 m, now 43 m\nOK: Fence\nProblem: Ladder, Gutter", slot: "s1:2" } }],
+    } } });
+    expect([planOf(v, "save", b, NO_EMAIL), planOf(v, "save"), planOf(inReview(), "save", b)]).toEqual([null, null, null]);
+  });
+
+  // Mutation: leave out the check of the note, or of a new item.
+  test("a finish needs an answer to each item, and a note for each problem", () => {
+    const v = survey();
+    const b = work({ answers: { c1: ok(), c2: bad() }, items: [{ key: "k1", label: "Gutter", answer: "", note: "", at: AT }] });
+    expect(stillOpen(v, b.work).map((o) => [o.label, o.why])).toEqual([["Ladder", "needs a note"], ["Water", "no answer"], ["Gutter", "no answer"]]);
+    expect([planOf(v, "finish", b), wrong(v, "finish", b), wrong(v, "save", b)]).toEqual([null, "open", ""]);
+    const all = work({ answers: { c1: ok(), c2: bad("Broken"), c3: { answer: "not applicable", note: "", at: AT } } });
+    const p = planOf(v, "finish", all);
+    expect([dataOf(p).status, dataOf(p).finished_at, lineIn(p).kind, lineIn(p).note]).toEqual(["in review", AT, "finished", "3 answers."]);
+    const after = store(v, p);
+    expect([after.openItems, after.openProblems, after.items]).toEqual([0, 1, 3]);
+  });
+
   test("the editor names each thing that stops a save", () => {
     const form = newSurvey("");
     expect(Object.keys(editProblems(form)).sort()).toEqual(["brief", "checks", "day", "site"]);
@@ -109,7 +173,7 @@ export default function tests({ test, expect }: TestKit): void {
   test("a changed answer and a measurement that leaves keep the old value in the history", () => {
     const v = survey({ status: "sent back", started_at: EARLY, reason: "Again" }, { checks: [{ ...CHECKS[0], answer: "problem", note: "Bent", solved_note: "Fixed" }, ...CHECKS.slice(1)] });
     const p = planOf(v, "save", work({ answers: { c1: ok() }, drops: ["r1"], photoDrops: ["p1"] }));
-    expect(lineIn(p).before).toBe("Fence: Problem, Bent before\nLength: 42.5 m, taken out\nPhoto Gate: taken out");
+    expect(lineIn(p).before).toBe("Fence: OK, it was Problem, Bent\nLength: 42.5 m, taken out\nPhoto Gate: taken out");
     expect((dataOf(p).checks as { data: Raw }[])[0].data.solved_note).toBe(null);
     expect([dataOf(p).readings, dataOf(p).photos, "status" in dataOf(p), "started_at" in dataOf(p)]).toEqual([[{ id: "r1", data: { label: "Length", removed: "yes" } }], [{ id: "p1", data: { label: "Gate", photo: null } }], false, false]);
     const after = store(v, p);
@@ -134,7 +198,6 @@ export default function tests({ test, expect }: TestKit): void {
     expect([off.status, off.reason, wrong(off, "plan"), allows(off, "save")]).toEqual(["cancelled", "No budget", "day", false]);
     const again = store(off, planOf(off, "plan", plan({ day: TODAY })));
     expect([again.status, again.reason, again.lines[0].kind]).toEqual(["planned", "", "planned again"]);
-    expect([startPanel(survey({ surveyor: null })), startPanel(v)]).toEqual(["plan", null]);
   });
 
   test("a press on the same answer takes it away, and a note goes with it", () => {
@@ -201,12 +264,12 @@ export default function tests({ test, expect }: TestKit): void {
     expect([ends.own, ends.left.length, whoseChange(plan, fresh)]).toEqual(["mine", 0, "mine"]);
     expect(workCount(settledBoxes(b, v, fresh, ends.clear).work)).toBe(0);
     // The member went on after the drop: another answer, a new note on a sent item, new words of a sent photo, and one more measurement.
-    const more: Boxes = { ...b, work: { ...b.work, answers: { ...b.work.answers, c1: bad("Bent"), c3: ok() }, items: [{ ...b.work.items[0], note: "Loose at the corner" }], readings: [...b.work.readings, { key: "k9", label: "Height", value: 3, unit: "m", at: AT }], photos: [{ ...b.work.photos[0], label: "Roof, north" }] } };
+    const more: Boxes = { ...b, work: { ...b.work, answers: { ...b.work.answers, c1: { ...bad("Bent"), of: "Fence" }, c3: { ...ok(), of: "Water" } }, items: [{ ...b.work.items[0], note: "Loose at the corner" }], readings: [...b.work.readings, { key: "k9", label: "Height", value: 3, unit: "m", at: AT }], photos: [{ ...b.work.photos[0], label: "Roof, north" }] } };
     const left = settledBoxes(more, v, fresh, ends.clear).work;
     const gutter = fresh.checks.find((c) => c.label === "Gutter")!.id;
     const shot = fresh.photos.find((p) => p.file === "f9")!.id;
     expect([Object.keys(left.answers).sort(), left.answers[gutter].note, left.items.length, left.readings.map((r) => r.label), left.photos.length, left.photoFixes[shot]])
-      .toEqual([["c1", "c3", gutter].sort(), "Loose at the corner", 0, ["Height"], 0, { label: "Roof, north", item: "" }]);
+      .toEqual([["c1", "c3", gutter].sort(), "Loose at the corner", 0, ["Height"], 0, { label: "Roof, north", item: "", of: "" }]);
     const again = dataOf(planOf(fresh, "save", { ...more, work: left }));
     expect([JSON.stringify(again).includes("f9"), (again.readings as unknown[]).length]).toEqual([false, 1]);
   });
@@ -243,7 +306,7 @@ export default function tests({ test, expect }: TestKit): void {
     };
     const [before, count] = said("before", null);
     expect([before.title, count]).toEqual(["S-7K3QD, Roof of plant 2 changed. Check it, then try again.", 2]);
-    expect(before.text).toBe("Somebody else changed this survey after you opened it. Nothing is saved. The status is In progress. What you did not save is still here. Somebody else also changed this: Fence. Yours takes the place of theirs when you save.");
+    expect(before.text).toBe("Somebody else changed this survey after you opened it. Nothing is saved. The status is In progress. What you did not save is still here. Somebody else also changed this: Fence, now Problem, Bent. Yours takes the place of theirs when you save. Press Undo to keep theirs.");
     expect([whoseChange(plan, fresh), said("unsure", plan)[0].text?.startsWith("Another change came first. Your change is not saved.")]).toEqual(["other", true]);
     // Not there yet: it can still land, so it stays open, and nothing leaves the boxes.
     const absent = settled([plan], v, plan, b);
@@ -254,7 +317,7 @@ export default function tests({ test, expect }: TestKit): void {
     const v = survey();
     const b = work({ answers: { c1: ok(), c3: ok() }, fixes: { r1: { label: "Length", value: "43", unit: "m" } } });
     const fresh = survey({}, { checks: CHECKS.slice(0, 2), readings: [{ ...READINGS[0], removed: "yes" }] });
-    expect([Object.keys(fitBoxes(b, fresh).work.answers), goneText(b, v, fresh)]).toEqual([["c1"], "Somebody took this out, so your change of it is not kept: Water, Length."]);
+    expect([Object.keys(fitBoxes(b, fresh).work.answers), goneText(b, v, fresh)]).toEqual([["c1"], "The checklist does not have this item any more, or it has other words now: Water (OK). Your answer stays on this page as an item of its own, with its note. Somebody took this out, so your change of it is not kept: Length, 43 m."]);
     expect(goneText(b, v, inReview()).startsWith("Your answers, measurements and photos are not saved. They stay on this page")).toBe(true);
     expect(workCount(fitBoxes(b, survey({ status: "cancelled" })).work)).toBe(3);
     const c = { ...noBoxes(), cancel: { note: "No budget" }, plan: { ...noBoxes().plan, day: "2027-01-01" } };
@@ -280,7 +343,7 @@ export default function tests({ test, expect }: TestKit): void {
     // Mutation: drop `relocked`. A surveyor who answers an item would then close the editor of the lead, or lose the answer.
     const worked = store(v, planOf(v, "save", work({ answers: { c2: ok(), c3: ok() } }), BEN));
     const mine = { ...editFormOf(v), checks: editFormOf(v).checks.slice(0, 2).map((c) => ({ ...c, label: `${c.label}!` })) };
-    expect([sameStored(v, worked), relocked(mine, worked).checks.map((c) => [c.label, !!c.locked])]).toEqual([true, [["Fence", true], ["Ladder", true], ["Water", true]]]);
+    expect([sameStored(v, worked), relocked(mine, worked, v).checks.map((c) => [c.label, !!c.locked])]).toEqual([true, [["Fence", true], ["Ladder", true], ["Water", true]]]);
     const moved = survey({ phone: "1", line_count: 2 }, { lines: [line(2), line(1)] });
     expect(staleNotice(w, "refused", settle([], moved, null), moved).keep).toBe(false);
     // The first try landed while the second one was on its way.
@@ -313,7 +376,7 @@ export default function tests({ test, expect }: TestKit): void {
     // A finished sample has no open item, so its state is one that the store takes.
     expect(forms.filter((f) => f.status === "in review" || f.status === "accepted").map((f) => f.openItems)).toEqual([0, 0]);
     const mine = forms.find((f) => f.status === "in progress")!;
-    const w: Work = { ...noWork(), answers: Object.fromEntries(stillOpen(mine, noWork()).map((o) => [o.id, ok()])) };
+    const w: Work = { ...noWork(), answers: Object.fromEntries(stillOpen(mine, noWork()).map((o) => [o.id, { ...ok(), of: o.label }])) };
     const next = store(mine, planOf(mine, "finish", { ...noBoxes(), work: w }));
     expect([next.status, next.openItems, rowOf(next).openItems, next.lines.length]).toEqual(["in review", 0, 0, mine.lines.length + 1]);
   });

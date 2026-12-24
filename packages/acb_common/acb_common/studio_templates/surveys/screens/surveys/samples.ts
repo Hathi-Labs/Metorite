@@ -1,14 +1,6 @@
 /**
- * The sample surveys of the first open. The screen shows them only while the app holds no survey of its own, and marks each
- * one "Sample". They live in this file, never in the store. A change of a sample changes this page only.
- *
- * They show each state: in progress, planned for today, late, with no surveyor, in review, sent back, and accepted with an open
- * problem. The sites, the customers, the phones and the colleagues are made up, and each email ends in `example.in`. No sample
- * holds a photo or a paper, because a sample has no record to hold one.
- *
- * "Plan one like this" copies the checklist and what to find out. It takes no site and no person, because those are made up.
- *
- * Each day counts from today, so a sample never reads as old.
+ * The sample surveys of the first open, one for each state. The screen shows them only while the app holds no survey, and it
+ * never saves one. Each name, phone and email is made up. A sample has no record, so it holds no photo and no paper.
  */
 import { CHECKLISTS, addDays, isoDay, isoTime, type Answer, type LineKind, type Status } from "./surveying";
 import { newKey, rowOf, viewerEmail, type Check, type Line, type Reading, type SurveyForm, type SurveyRow, type Viewer } from "./data";
@@ -26,7 +18,6 @@ interface Sample {
   phone: string;
   brief: string;
   surveyor?: Who;
-  /** Days from today. */
   day: number;
   status: Status;
   list: string;
@@ -90,7 +81,6 @@ export function isSampleId(id: string | undefined): boolean {
 const HOUR = 3_600_000;
 const AFTER: Partial<Record<LineKind, Status>> = { started: "in progress", finished: "in review", "sent back": "sent back", accepted: "accepted" };
 
-/** The form of each sample, with days that count from `now`. */
 export function sampleForms(now: number, me: Viewer | null): SurveyForm[] {
   const mine = viewerEmail(me);
   const today = isoDay(now);
@@ -129,7 +119,6 @@ export function sampleForms(now: number, me: Viewer | null): SurveyForm[] {
   });
 }
 
-/** The list rows of the samples, each marked as a sample. */
 export function sampleRows(forms: readonly SurveyForm[]): SurveyRow[] {
   return forms.map((f) => rowOf(f, true));
 }

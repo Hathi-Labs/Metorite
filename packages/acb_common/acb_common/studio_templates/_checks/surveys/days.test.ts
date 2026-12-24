@@ -1,10 +1,10 @@
 /**
- * The tests of the rules of a survey (`../surveying.ts`): the days, the lists, the numbers and the text of the report. They
- * import no test library: vitest's `it` and `expect` fit the `TestKit`. They hold in each time zone.
+ * The tests of the days and the lists of the site survey app (`surveys/screens/surveys/surveying.ts`). `data.test.ts` beside
+ * it says why they stand here. They hold in each time zone.
  */
 import {
   addDays, dayText, daysBetween, isDay, isLate, isoDay, isoTime, lateText, mySurveys, nearDay, needsAction, sameTime, whenText, type Standing, type Status,
-} from "../surveying";
+} from "../../surveys/screens/surveys/surveying";
 
 /** The two calls of a test runner that these tests use. */
 export interface TestKit {

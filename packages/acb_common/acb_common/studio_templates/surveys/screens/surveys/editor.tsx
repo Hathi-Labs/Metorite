@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, FileView, Icon, Input, Label, Select, SelectContent, SelectItem,
@@ -9,7 +9,15 @@ import type { StudioDataDoor } from "@cc/ui/blocks";
 import { MAX_FILES, MAX_ITEMS, NOBODY, itemBoxes, type EditForm, type FileItem, type ItemBox, type Person, type SurveyForm } from "./data";
 import { CHECKLISTS, emailOf, nearDay } from "./surveying";
 
-/** One labelled field with its error under it, linked for a screen reader. */
+/** Brings a result or a question into view: on a phone the button of the press can be far below it. The focus stays where it is. */
+export function InView({ on, children }: { on: unknown; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, [on]);
+  return <div ref={box} className="scroll-mt-4">{children}</div>;
+}
+
 export function Field(props: { id: string; label: string; error?: string; children: ReactNode; hint?: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
@@ -30,9 +38,7 @@ export const errorProps = (id: string, error?: string) =>
 /** The screen owns the pick, so a late file reaches only the survey that was open at the click. */
 export interface Pick {
   door: StudioDataDoor;
-  /** True while a file uploads. */
   picking: boolean;
-  /** The words of the last pick that failed, or null. */
   pickError: string | null;
   /** Asks the page for a file. The editor takes a drawing, and the page of a survey takes a photo for an item, or for no item. */
   onPick: (item?: string) => void;
@@ -78,7 +84,6 @@ function SurveyorPicker(props: { id: string; value: Person; choices: readonly Pe
   );
 }
 
-/** The plan of a survey: its day and its surveyor. */
 export function PlanFields(props: {
   id: string; day: string; surveyor: Person; choices: readonly Person[]; today: string; disabled: boolean; dayError?: string; dayHint?: string; surveyorError?: string;
   onChange: (change: { day?: string; surveyor?: Person }) => void;
@@ -99,17 +104,14 @@ export function PlanFields(props: {
 
 interface EditorProps extends Pick {
   form: EditForm;
-  /** The saved survey, or null for a new one. */
   saved: SurveyForm | null;
   /** True for a new survey that takes the brief and the checklist of another one. */
   copied: boolean;
   choices: readonly Person[];
   today: string;
-  /** The words of each problem, shown after the first try to save. */
   problems: Record<string, string>;
   /** True while a save waits. The fields are off then, because the save already holds the values that it writes. */
   busy: boolean;
-  /** One change of the form. It gets the newest form. */
   onChange: (change: (form: EditForm) => EditForm) => void;
 }
 
@@ -242,7 +244,6 @@ function ChecklistEditor({ form, problems, onChange }: EditorProps) {
   );
 }
 
-/** The drawings and papers that the surveyor needs at the site. */
 function Drawings(props: EditorProps) {
   const { form, picking, problems, onChange } = props;
   const full = form.files.length >= MAX_FILES;

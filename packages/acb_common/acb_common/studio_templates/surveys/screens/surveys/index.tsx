@@ -8,10 +8,10 @@ import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   MAX_FILES, MAX_NEW_PHOTOS, NO_VIEWER, afterPlan, askedCode, boxOf, changeDone, changePlan, changedSince, checkOf, clearBox, copyOf, createdId, distinct, draftOf, draftProblems,
   earlyText, editFormOf, editProblems, fitBoxes, goneText, hasRoom, linesOf, movedOn, nameOf, newKey, newSurvey, nextAt, noBoxes, realWork, relocked, savePlan, searched, settle, settledBoxes, staleNotice,
-  surveyFormOf, surveyRowOf, surveyorChoices, takes, typedIn, viewerEmail, withLostFile, workCount, workText,
+  surveyFormOf, surveyRowOf, surveyorChoices, takes, typedIn, viewerEmail, withLostFile, workCount, workMoved, workText,
   type Action, type Author, type Boxes, type Checked, type Draft, type EditForm, type Notice, type Plan, type Sent, type Settled, type SurveyForm, type SurveyRow, type Work,
 } from "./data";
-import { SurveyEditor } from "./editor";
+import { InView, SurveyEditor } from "./editor";
 import { FIRST_SAVE_TEXT, READ_FAILED, sendOnce, type LostWrites } from "./lost";
 import { MySurveysPage, NeedsActionPage, RowBadges, SurveyButton, oneLine, progressText, waitingOn, type OpenProblem, type PageProps } from "./pages";
 import { isSampleId, sampleForms, sampleRows } from "./samples";
@@ -19,7 +19,6 @@ import { isLate, isLive, isoDay, lateText, mySurveys, nearDay, newCode, plural }
 import { SurveyView, type Panel } from "./view";
 import type { Tab } from "./work";
 
-/** The store refuses each other type. */
 const FILE_TYPES = "image/*,.pdf";
 /** The page of an app takes this many files before it loads again. */
 const PICKS_PER_PAGE = 20;
@@ -28,7 +27,6 @@ const PAGES = 5;
 const LINES_READ = 100;
 /** The pause between two pages of one long read. */
 const PACE_MS = 80;
-/** The largest offset of a read of the store. */
 const MAX_OFFSET = 10_000;
 const PHONE_ROWS = 100;
 /** A list older than this is read again when the member comes back to it. */
@@ -106,7 +104,6 @@ type Open =
 const viewOf = (form: SurveyForm): Open => ({ mode: "view", form, panel: null });
 const openId = (o: Open | null): string | undefined => (!o ? undefined : o.mode === "view" ? o.form.id : o.survey?.id);
 
-/** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   const title = `${what} is not saved`;
   if (/declined/i.test(message ?? "")) return { tone: "error", title, text: "You declined the change. Do it again when you are ready." };
@@ -116,13 +113,16 @@ function notSaved(message: string | undefined, what: string): Notice {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Brings a result or a question into view: on a phone the button of the press can be far below it. The focus stays where it is. */
-function InView({ on, children }: { on: unknown; children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    box.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
-  }, [on]);
-  return <div ref={box} className="scroll-mt-4">{children}</div>;
+/** One message of the page, with its buttons beside it on a wide page. */
+function Message(props: { title: string; text: string; icon?: string; bad?: boolean; children?: ReactNode }) {
+  return (
+    <Alert variant={props.bad ? "destructive" : "default"} icon={props.icon ?? "Info"}>
+      <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
+        <div className="min-w-0"><AlertTitle className="break-words">{props.title}</AlertTitle><AlertDescription className="break-words">{props.text}</AlertDescription></div>
+        {props.children ? <div className="flex shrink-0 flex-wrap gap-2">{props.children}</div> : null}
+      </div>
+    </Alert>
+  );
 }
 
 type PageId = "mine" | "lead" | "surveys";
@@ -136,7 +136,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const today = isoDay(now);
 
   const [records, setRecords] = useState<Row[] | null>(null);
-  // The rows of each open problem, over all surveys.
   const [troubles, setTroubles] = useState<Row[]>([]);
   // True when the open problems did not load, and the surveys did.
   const [noProblems, setNoProblems] = useState(false);
@@ -161,8 +160,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     held.current = typeof next === "function" ? next(held.current) : next;
     showBoxes(held.current);
   };
-  // True when the page refused a change of the work, because one save cannot take more.
-  const [full, setFull] = useState(false);
+  // The place that refused a change of the work, because one save cannot take more. The words stand there and in both save bars.
+  const [full, setFull] = useState("");
   const [busy, setBusy] = useState(false);
   const [resting, setResting] = useState(false);
   const [samplesHidden, setSamplesHidden] = useState(false);
@@ -194,7 +193,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const run = (plan: Plan, key: string) => sendOnce(door, lost.current, key, plan, ["code", "site", "added_by_email"], (records ?? []).map((r) => String(r.id)));
 
   const [q, setQ] = useState("");
-  // The number that a member asked for and that no survey has.
   const [missed, setMissed] = useState<string | null>(null);
   const [show, setShow] = useState<Show>("open");
   const [sort, setSort] = useState("day");
@@ -206,7 +204,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     return () => clearInterval(t);
   }, []);
 
-  /** Count the closed surveys again. A slow count never replaces a newer one. */
   const recount = useCallback(async (): Promise<void> => {
     countRun.current += 1;
     const at = countRun.current;
@@ -315,7 +312,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     return [...list].sort((a, b) => (sort === "site" ? a.site.localeCompare(b.site) : 0) || back * a.day.localeCompare(b.day) || a.code.localeCompare(b.code));
   }, [matches, show, sort, today, problems]);
 
-  // ── open and leave ─────────────────────────────────────────────────────────
+  // ── open and leave
   const survey = open?.mode === "view" ? open.form : null;
   const sample = isSampleId(openId(open));
   const dirty = open?.mode === "edit" && !same(open.edit, open.before);
@@ -335,7 +332,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     dropPick();
     setTried(null);
     setBoxes(noBoxes());
-    setFull(false);
+    setFull("");
     setTab("checklist");
     setOpening(null);
     setLoadingOlder(false);
@@ -433,11 +430,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const author = (): Author => ({ name: me?.name || myEmail, email: myEmail, now: Date.now() });
 
   /** One change of the work. One that makes a save too large is refused. */
-  const changeWork = (change: (work: Work) => Work): boolean => {
+  const changeWork = (change: (work: Work) => Work, place = "page"): boolean => {
     if (!survey || busy || working.current) return false;
     const next = { ...held.current, work: change(held.current.work) };
     const room = hasRoom(survey, held.current, next, author(), uploading.current ? 1 : 0);
-    setFull(!room);
+    setFull(room ? "" : place);
     if (room) setBoxes(next);
     return room;
   };
@@ -448,7 +445,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const photo = open.mode === "view";
     if (photo ? sample || !takes(open.form, "work") || held.current.work.photos.length >= MAX_NEW_PHOTOS : open.edit.files.length >= MAX_FILES) return;
     if (photo && !hasRoom(open.form, noBoxes(), held.current, author(), 1)) {
-      setFull(true);
+      setFull(item || "photo");
       return;
     }
     if (picks.current >= PICKS_PER_PAGE) {
@@ -476,7 +473,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         if (!file) return;
         const one = { key: newKey(), id: file.id, name: file.name };
         if (!photo) setOpen((o) => (o?.mode === "edit" ? { ...o, edit: { ...o.edit, files: [...o.edit.files, one] } } : o));
-        else setBoxes((b) => ({ ...b, work: { ...b.work, photos: [...b.work.photos, { ...one, label: open.form.checks.find((c) => c.id === item)?.label ?? "", item, at: nextAt(b.work, Date.now()) }] } }));
+        else setBoxes((b) => ({ ...b, work: { ...b.work, photos: [...b.work.photos, { ...one, label: open.form.checks.find((c) => c.id === item)?.label ?? "", item, of: open.form.checks.find((c) => c.id === item)?.label ?? "", at: nextAt(b.work, Date.now()) }] } }));
       },
       (e: unknown) => {
         if (at !== pickRun.current) return;
@@ -509,7 +506,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
   };
 
-  // ── the writes ─────────────────────────────────────────────────────────────
+  // ── the writes
   const stillOpen = (o: Open | null, id: string | null, at: number) => openRun.current === at || (!!id && o?.mode === "view" && o.form.id === id);
 
   /** Show a survey after the write `at`, or the list when it is gone, and never replace what the member opened since. `stay`: an editor keeps its boxes. True when a file that still uploads lost its form. */
@@ -522,14 +519,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setOpen((o) => {
       if (!stillOpen(o, id, at)) return o;
       if (!next) return null;
-      if (stay && o?.mode === "edit") return { ...o, edit: relocked(o.edit, next), survey: next };
+      if (stay && o?.mode === "edit") return { ...o, edit: relocked(o.edit, next, o.survey ?? next), survey: next };
       return stay && o?.mode === "view" && o.panel && takes(next, o.panel) ? { mode: "view", form: next, panel: o.panel } : viewOf(next);
     });
     return lostFile;
   };
 
   interface Write extends Omit<Checked, "before"> {
-    /** The survey as the page read it, or null for a new one. */
     before: SurveyForm | null;
     done: Notice;
     /** True when the page read the survey in the same press, so the check before the send has nothing to add. */
@@ -567,7 +563,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const lostFile = showAfter(fresh, id, at, !end.held && (!!w.draft || end.keep));
     if (openRun.current === at) {
       setTried(null);
-      setFull(false);
+      setFull("");
       setBoxes((b) => settledBoxes(b, before, fresh, ends.clear));
     }
     setNotice(withLostFile(end.notice, lostFile));
@@ -611,7 +607,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const rest = draft && w.boxes ? clearBox(w.boxes, draft) : noBoxes();
       if (openRun.current === at) {
         setTried(null);
-        setFull(false);
+        setFull("");
         if (draft && next) setBoxes((b) => fitBoxes(clearBox(b, draft), next));
       }
       const lostFile = showAfter(next, id, at, !!draft && (boxOf(draft.action) === "work" || draft.action === "solve"));
@@ -626,7 +622,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       // An earlier write that landed late shows in this read. A change of the survey took its place, so there is no news then.
       const early = w.before ? earlyText(settleOpen(key, next, null)) : "";
-      const gone = w.before ? goneText(rest, w.before, next) : "";
+      const gone = w.before ? [goneText(rest, w.before, next), workMoved(w.before, realWork(rest.work, next), next)].filter(Boolean).join(" ") : "";
       setNotice(withLostFile(early && !draft ? { tone: "error", title: `Check ${nameOf(next)}`, text: `${w.done.title}. ${early}` }
         : { ...w.done, tone: gone ? "warning" : w.done.tone, text: [w.done.text, gone].filter(Boolean).join(" ") || undefined }, lostFile));
     } catch {
@@ -654,7 +650,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     void write({ before, plan, what: name, done: { tone: "success", title: `${name} ${before ? "is saved" : "is planned"}`, text: before ? undefined : "The app tells nobody, so tell the surveyor yourself." } });
   };
 
-  /** One change of `form`. A sample changes on this page only. */
   const send = (form: SurveyForm, action: Action, item: string, typed: Boxes, read = false) => {
     if (busy || working.current || (boxOf(action) === "work" && uploading.current)) return;
     const draft: Draft = draftOf(typed, action, form, item);
@@ -680,7 +675,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setSamples(sampleSet.map((f) => (f.id === next.id ? next : f)));
       setOpen(viewOf(next));
       setTried(null);
-      setFull(false);
+      setFull("");
       setBoxes(fitBoxes(rest, next));
       setResting(true);
       setNotice({ ...done, text: [done.text, goneText(rest, form, next), "Nothing is saved, because this is a sample."].filter(Boolean).join(" ") });
@@ -701,7 +696,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     send(form, "start", "", noBoxes(), true);
   };
 
-  // ── the header of the app: the page, or what is open and its actions ────────
+  // ── the header of the app: the page, or what is open and its actions
   const actions = !open ? (
     <Button variant="primary" size="sm" icon="Plus" disabled={busy || !loaded} onClick={() => leave(() => startNew())}>New survey</Button>
   ) : open.mode === "edit" ? (
@@ -719,19 +714,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     </>
   ) : null;
 
-  // ── the pieces of each page ────────────────────────────────────────────────
+  // ── the pieces of each page
   // At none left a reload is right only after the last write ended: a reload also takes away its card.
   const budgetView = left === 1 || (left <= 0 && !busy) ? (
-    <Alert icon="Info">
-      <div className="min-w-0">
-        <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
-        <AlertDescription>
-          {left <= 0
-            ? "Reload the page to make more changes. A reload drops each answer, photo and text that is not saved."
-            : "So do all your work here first, then save it in one go. After that, reload the page to go on."}
-        </AlertDescription>
-      </div>
-    </Alert>
+    <Message title={left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}
+      text={left <= 0 ? "Reload the page to make more changes. A reload drops each answer, photo and text that is not saved."
+        : "So do all your work here first, then save it in one go. After that, reload the page to go on."} />
   ) : null;
 
   const noticeView = notice ? (
@@ -753,30 +741,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const unsaved = survey ? realWork(boxes.work, survey) : null;
   const leavingView = leaving ? (
     <InView on={leaving}>
-      <Alert icon="TriangleAlert">
-        <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
-          <div className="min-w-0">
-            <AlertTitle>{editing ? "Leave without saving?" : unsaved && workCount(unsaved) ? `Leave without saving ${workText(unsaved)}?` : "Leave without saving what you entered?"}</AlertTitle>
-            <AlertDescription>{editing ? "Your changes are not saved, and they are lost when you leave." : "What you entered here is not saved, and it is lost when you leave."}</AlertDescription>
-          </div>
-          <div className="flex shrink-0 flex-wrap gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setLeaving(null)}>{editing ? "Keep editing" : "Stay here"}</Button>
-            <Button variant="destructive" size="sm" onClick={() => { const then = leaving; setLeaving(null); then?.(); }}>Leave and lose the changes</Button>
-          </div>
-        </div>
-      </Alert>
+      <Message icon="TriangleAlert" title={editing ? "Leave without saving?" : unsaved && workCount(unsaved) ? `Leave without saving ${workText(unsaved)}?` : "Leave without saving what you entered?"}
+        text={editing ? "Your changes are not saved, and they are lost when you leave." : "What you entered here is not saved, and it is lost when you leave."}>
+        <Button variant="ghost" size="sm" onClick={() => setLeaving(null)}>{editing ? "Keep editing" : "Stay here"}</Button>
+        <Button variant="destructive" size="sm" onClick={() => { const then = leaving; setLeaving(null); then?.(); }}>Leave and lose the changes</Button>
+      </Message>
     </InView>
   ) : null;
 
-  const note = (title: string, text: string) => <Alert icon="Info"><div className="min-w-0"><AlertTitle>{title}</AlertTitle><AlertDescription>{text}</AlertDescription></div></Alert>;
-  const retry = (title: string, text: string) => (
-    <Alert variant="destructive" icon="TriangleAlert">
-      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0"><AlertTitle>{title}</AlertTitle><AlertDescription>{text}</AlertDescription></div>
-        <Button variant="secondary" size="sm" icon="RotateCw" onClick={() => void load()}>Try again</Button>
-      </div>
-    </Alert>
-  );
+  const note = (title: string, text: string) => <Message title={title} text={text} />;
+  const retry = (title: string, text: string) => <Message bad icon="TriangleAlert" title={title} text={text}><Button variant="secondary" size="sm" icon="RotateCw" onClick={() => void load()}>Try again</Button></Message>;
   const head = (
     <>
       {/* New is off while a write runs, so the list says why. */}
@@ -790,15 +764,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {capped.open ? note("Only 2,000 open surveys show", "The app holds more of them than one page reads. These are the ones with the earliest day, and My surveys, Needs action and the counts cover them only.") : null}
       {capped.problems && page === "lead" ? note("Not each open problem shows", "The app holds more than 500 of them. Mark the ones that are solved, and the others show.") : null}
       {showSamples ? (
-        <Alert icon="Sparkles">
-          <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
-            <div className="min-w-0">
-              <AlertTitle>These are sample surveys</AlertTitle>
-              <AlertDescription>Open one to answer its checklist or to review it. Nothing in a sample is saved. Your first survey takes their place.</AlertDescription>
-            </div>
-            <Button variant="ghost" size="sm" className="shrink-0" onClick={() => leave(() => { setSamplesHidden(true); setOpen(null); })}>Hide samples</Button>
-          </div>
-        </Alert>
+        <Message icon="Sparkles" title="These are sample surveys" text="Open one to answer its checklist or to review it. Nothing in a sample is saved. Your first survey takes their place.">
+          <Button variant="ghost" size="sm" onClick={() => leave(() => { setSamplesHidden(true); setOpen(null); })}>Hide samples</Button>
+        </Message>
       ) : null}
     </>
   );
@@ -814,7 +782,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const pageProps: PageProps = { rows, today, busy, onOpen: openRow };
 
-  // ── All surveys ────────────────────────────────────────────────────────────
+  // ── All surveys
   /** The surveys as a list on a phone, and as a table on a wide page. */
   const listOf = (list: SurveyRow[]) => (
     <>

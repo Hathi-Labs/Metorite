@@ -6,7 +6,6 @@ import { NO_VIEWER, type Check, type SurveyRow } from "./data";
 import { isLate, lateText, mySurveys, nearDay, needsAction, nextStep } from "./surveying";
 import { badgesOf } from "./view";
 
-/** What each page of the app needs. */
 export interface PageProps {
   rows: readonly SurveyRow[];
   today: string;
@@ -18,7 +17,6 @@ const rowClass = "flex w-full flex-col gap-1.5 px-3 py-3 text-left hover:bg-mute
 const listClass = "flex flex-col divide-y divide-border rounded-xl border border-border bg-card";
 
 export const oneLine = (text: string): string => text.trim().replace(/\s*\n\s*/g, ", ");
-/** How far the checklist is: "8 of 12 answered". */
 export const progressText = (r: SurveyRow): string => (r.items ? `${r.items - r.openItems} of ${r.items} answered` : "");
 
 export function RowBadges({ row, today }: { row: SurveyRow; today: string }) {
@@ -93,7 +91,6 @@ export function MySurveysPage(props: PageProps & { email: string; canWrite: bool
   );
 }
 
-/** One problem that nobody solved, with the survey that holds it. */
 export interface OpenProblem {
   survey: SurveyRow;
   checks: readonly Check[];
@@ -130,7 +127,6 @@ export function NeedsActionPage(props: PageProps & { problems: readonly OpenProb
   );
 }
 
-/** The number of surveys and of problems that wait on each page, for the rail. */
 export function waitingOn(rows: readonly SurveyRow[], email: string, today: string, problems: readonly OpenProblem[]): { mine: number; lead: number } {
   const n = needsAction(rows, today);
   return { mine: mySurveys(rows, email, today).todo.length, lead: n.review.length + n.late.length + n.free.length + n.back.length + problems.reduce((sum, p) => sum + p.checks.length, 0) };

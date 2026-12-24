@@ -3,10 +3,10 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Badge, Button, Card, CardContent, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, Textarea } from "@cc/ui/blocks";
 
 import {
-  FULL, MAX_ITEMS, MAX_NEW_PHOTOS, MAX_PHOTOS, MAX_READINGS, MAX_SHORT, answered, lacks, newKey, nextAt, readingBox, realWork, shownChecks, stillOpen, workCount, workText,
-  type Boxes, type NewPhoto, type NewReading, type Photo, type Reading, type ReadingBox, type ShownCheck, type SurveyForm, type Work,
+  FULL, MAX_ITEMS, MAX_NEW_PHOTOS, MAX_PHOTOS, MAX_READINGS, MAX_SHORT, answerText, answered, lacks, newKey, nextAt, putOn, readingBox, realWork, shownChecks, stillOpen, workCount, workText,
+  type Boxes, type NewPhoto, type NewReading, type Photo, type Reading, type ReadingBox, type ShotBox, type ShownCheck, type SurveyForm, type Work,
 } from "./data";
-import { Field, PickButton, StoredFile, errorProps, type Pick } from "./editor";
+import { Field, InView, PickButton, StoredFile, errorProps, type Pick } from "./editor";
 import { ANSWERS, UNITS, answerLabel, plural, sizeText, typedValue, whenText } from "./surveying";
 
 export type Tab = "checklist" | "measure" | "photos" | "finish";
@@ -17,21 +17,22 @@ export interface WorkProps extends Pick {
   busy: boolean;
   /** True when no work can go out now: a write runs, the viewer is not known, or the page has sent its changes. */
   off: boolean;
-  /** True for a moment after a change, so a second tap never takes a step that nobody read. */
   resting: boolean;
   tab: Tab;
   onTab: (tab: Tab) => void;
   boxes: Boxes;
   onBoxes: (change: (boxes: Boxes) => Boxes) => void;
   /** One change of the work. The screen refuses one that makes a save too large: it answers false, and `full` is true then. */
-  onWork: (change: (work: Work) => Work) => boolean;
-  full: boolean;
-  /** The words of each problem of the last try. */
+  onWork: (change: (work: Work) => Work, place?: string) => boolean;
+  /** The place that refused a change, or "". */
+  full: string;
   problems: Record<string, string>;
   onSave: () => void;
   onFinish: () => void;
 }
 
+const rowBox = "flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-2";
+const allDone = <p className="flex items-center gap-2 text-sm text-foreground"><Icon name="CircleCheck" size={16} className="shrink-0 text-success" />Each item has its answer.</p>;
 const who = (name: string, at: string): string => [name || "A member", whenText(at)].filter(Boolean).join(", ");
 
 /** The work of a surveyor on the site: the checklist, the measurements, the photos and the finish, each one tab. */
@@ -67,7 +68,7 @@ function SaveBar(props: WorkProps & { work: Work; top?: boolean }) {
       {props.top ? "Save" : `Save ${workText(work)}`}
     </Button>
   );
-  if (!props.top) return count ? <div className="flex flex-col gap-2 border-t border-border pt-4">{save}<SaveErrors problems={problems} /></div> : null;
+  if (!props.top) return count ? <div className="flex flex-col gap-2 border-t border-border pt-4">{save}<Full {...props} /><SaveErrors problems={problems} /></div> : null;
   return (
     <div className="flex flex-col gap-2">
       <div className="flex min-w-0 items-center justify-between gap-3">
@@ -78,22 +79,29 @@ function SaveBar(props: WorkProps & { work: Work; top?: boolean }) {
         {count ? save : null}
       </div>
       {count && !sample ? <p className="text-xs text-muted-foreground">It stays on this page only. A reload of the page or a closed app loses it, so save before you leave.</p> : null}
-      {props.full ? <p role="alert" className="text-xs text-destructive">{FULL}</p> : null}
+      <Full {...props} />
       <SaveErrors problems={problems} />
     </div>
   );
 }
 
+/** The words of a refused change: at the control that refused it, or in a save bar when no `at` is given. */
+function Full({ full, at }: { full: string; at?: string }) {
+  if (!full || (at !== undefined && at !== full)) return null;
+  const text = <p role="alert" className="text-xs text-destructive">{at ? `This did not go in. ${FULL}` : FULL}</p>;
+  return at ? <InView on={full}>{text}</InView> : text;
+}
+
 /** The problems of the last save that no row of the open tab shows in its place. */
 function SaveErrors({ problems }: { problems: Record<string, string> }) {
-  const texts = [problems.typing, problems.photos, Object.keys(problems).some((k) => k.startsWith("fix-")) ? "A corrected measurement is not right yet. See Measure." : "",
+  const texts = [problems.typing, problems.photos, problems.size, Object.keys(problems).some((k) => k.startsWith("fix-")) ? "A corrected measurement is not right yet. See Measure." : "",
     Object.keys(problems).some((k) => k.startsWith("note-")) ? "A note is too long. See Checks." : ""].filter(Boolean);
   return texts.length ? <p role="alert" className="text-xs text-destructive">{texts.join(" ")}</p> : null;
 }
 
 const heading = (text: string) => <h3 className="text-sm font-medium text-foreground">{text}</h3>;
 
-// ── the checklist ────────────────────────────────────────────────────────────
+// ── the checklist
 
 type TabProps = WorkProps & { work: Work };
 
@@ -110,7 +118,7 @@ function ChecklistTab(props: TabProps) {
   const add = () => {
     const label = boxes.typing.item.trim();
     if (!label) return;
-    if (many || twice || !props.onWork((w) => ({ ...w, items: [...w.items, { key: newKey(), label, answer: "", note: "", at: nextAt(w, Date.now()) }] }))) return;
+    if (many || twice || !props.onWork((w) => ({ ...w, items: [...w.items, { key: newKey(), label, answer: "", note: "", at: nextAt(w, Date.now()) }] }), "item")) return;
     props.onBoxes((b) => ({ ...b, typing: { ...b.typing, item: "" } }));
   };
   return (
@@ -120,7 +128,7 @@ function ChecklistTab(props: TabProps) {
           {heading(left ? `To do, ${left} open` : "Answered now, not saved yet")}
           <ul className="flex flex-col gap-3" aria-label="Open items">{first.map((c) => <li key={c.id}><ItemCard {...props} item={c} /></li>)}</ul>
         </section>
-      ) : <p className="flex items-center gap-2 text-sm text-foreground"><Icon name="CircleCheck" size={16} className="shrink-0 text-success" />Each item has its answer.</p>}
+      ) : allDone}
       {rest.length ? (
         <section className="flex flex-col gap-2">
           {heading(`Answered (${rest.length})`)}
@@ -141,6 +149,7 @@ function ChecklistTab(props: TabProps) {
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); }} />
           <Button variant="secondary" icon="Plus" className="shrink-0" disabled={many} onClick={add}>Add</Button>
         </div>
+        <Full {...props} at="item" />
       </Field>
     </>
   );
@@ -148,11 +157,10 @@ function ChecklistTab(props: TabProps) {
 
 const TONE = { ok: "success", problem: "destructive", "not applicable": "secondary" } as const;
 
-/** One item with its answer, in one short row. */
 export function AnswerRow({ item, children, more }: { item: Partly<ShownCheck, "label" | "answer" | "note" | "stored">; children?: ReactNode; more?: ReactNode }) {
   const { stored } = item;
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-2">
+    <div className={rowBox}>
       <div className="flex min-w-0 items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="break-words text-sm text-foreground">{item.label}</p>
@@ -175,11 +183,14 @@ type Partly<T, K extends keyof T> = { [P in K]: T[P] };
 function ItemCard(props: TabProps & { item: ShownCheck }) {
   const { item, work, form, problems } = props;
   const [noting, setNoting] = useState(false);
-  const set = (change: Parameters<typeof answered>[2]) => props.onWork((w) => answered(w, item, change, Date.now()));
+  const set = (change: Parameters<typeof answered>[2]) => props.onWork((w) => answered(w, item, change, Date.now()), item.id);
   const noteId = `note-${item.id}`;
   const problem = item.answer === "problem";
   const missing = lacks(item) === "needs a note";
   const shots = form.photos.filter((p) => p.item === item.id && !work.photoDrops.includes(p.id)).length + work.photos.filter((p) => p.item === item.id).length;
+  // The item left the list, so its answer is an item of its own. The row can carry other words now.
+  const from = work.items.find((i) => i.key === item.id)?.from;
+  const now = shownChecks(form, work).find((c) => c.id === from);
   const undo = () => props.onWork((w) => (item.stored ? { ...w, answers: Object.fromEntries(Object.entries(w.answers).filter(([id]) => id !== item.id)) } : { ...w, items: w.items.filter((i) => i.key !== item.id) }));
   return (
     <div role="group" aria-label={item.label} className={missing ? "flex min-w-0 flex-col gap-2 rounded-lg border border-warning px-3 py-3" : "flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-3"}>
@@ -187,6 +198,9 @@ function ItemCard(props: TabProps & { item: ShownCheck }) {
         <p className="min-w-0 break-words text-sm font-medium text-foreground">{item.label}</p>
         {item.fresh ? <Button variant="ghost" size="sm" className="-my-1 shrink-0" aria-label={`${item.stored ? "Undo the answer to" : "Remove"} ${item.label}`} onClick={undo}>{item.stored ? "Undo" : "Remove"}</Button> : null}
       </div>
+      {from ? <p className="text-xs text-warning">{now ? `The checklist does not have these words any more. In their place it asks: ${now.label}. A save adds this item again.` : "The checklist does not have this item any more. A save adds it again."}</p> : null}
+      {now?.stored && !now.answer ? <Button variant="secondary" size="sm" className="self-start whitespace-normal text-left" onClick={() => props.onWork((w) => putOn(w, item.id, now.stored!), item.id)}>{`Use this answer for: ${now.label}`}</Button> : null}
+      {item.fresh && item.stored?.answer ? <p className="break-words text-xs text-muted-foreground">{`Stored now: ${answerText(item.stored)} (${who(item.stored.by, item.stored.at)}). A save replaces it.`}</p> : null}
       <div className="grid grid-cols-3 gap-2">
         {ANSWERS.map((a) => {
           const on = item.answer === a.id;
@@ -207,15 +221,15 @@ function ItemCard(props: TabProps & { item: ShownCheck }) {
         {shots ? <span className="text-xs text-muted-foreground">{plural(shots, "photo", "photos")}</span> : null}
         {item.fresh ? <span className="text-xs text-muted-foreground">Not saved yet</span> : null}
       </div>
+      <Full {...props} at={item.id} />
     </div>
   );
 }
 
-// ── the measurements ─────────────────────────────────────────────────────────
+// ── the measurements
 
 const OTHER = "other";
 
-/** The unit: one of the list, or a typed one. */
 function UnitPicker(props: { id: string; value: string; disabled: boolean; onUnit: (unit: string) => void }) {
   const known = !props.value || (UNITS as readonly string[]).includes(props.value);
   const [typing, setTyping] = useState(!known);
@@ -255,7 +269,7 @@ function MeasureTab(props: TabProps) {
     const bad = { label: label.trim() ? undefined : "Say what you measured.", value: number === null ? "Enter a number, such as 12.5. Use a point for the decimals." : undefined };
     setError(bad);
     if (bad.label || number === null) return focus(bad.label ? "w-label" : "w-value");
-    if (!props.onWork((w) => ({ ...w, readings: [...w.readings, { key: newKey(), label: label.trim(), value: number, unit: unit.trim(), at: nextAt(w, Date.now()) }] }))) return;
+    if (!props.onWork((w) => ({ ...w, readings: [...w.readings, { key: newKey(), label: label.trim(), value: number, unit: unit.trim(), at: nextAt(w, Date.now()) }] }), "reading")) return;
     // The unit stays, and the focus goes back to the label, so the next measurement needs no tap.
     type({ label: "", value: "" });
     focus("w-label");
@@ -277,6 +291,7 @@ function MeasureTab(props: TabProps) {
           <Field id="w-unit" label="Unit"><UnitPicker key={turn} id="w-unit" value={unit} disabled={busy || off} onUnit={(u) => type({ unit: u })} /></Field>
         </div>
         <Button variant="secondary" icon="Plus" className="h-11 w-full" disabled={full} onClick={add}>Add the measurement</Button>
+        <Full {...props} at="reading" />
         {full ? <p className="text-xs text-muted-foreground">{`A survey holds at most ${MAX_READINGS} measurements, with the ones that were taken out.`}</p> : null}
       </div>
       {none ? <p className="text-sm text-muted-foreground">No measurement yet. The unit stays for the next one.</p> : (
@@ -298,10 +313,9 @@ function MeasureTab(props: TabProps) {
   );
 }
 
-/** One stored measurement, with its correction. */
 export function ReadingRow({ reading: r, children }: { reading: Reading; children?: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-2">
+    <div className={rowBox}>
       <div className="flex min-w-0 items-start justify-between gap-2">
         <span className="min-w-0">
           <span className="block break-words text-sm text-foreground">{r.label}</span>
@@ -321,7 +335,7 @@ function SavedReading(props: TabProps & { reading: Reading; error?: string }) {
   const box = props.boxes.work.fixes[r.id] as ReadingBox | undefined;
   const out = props.boxes.work.drops.includes(r.id);
   const id = `fix-${r.id}`;
-  const set = (change: Partial<ReadingBox>) => onWork((w) => ({ ...w, fixes: { ...w.fixes, [r.id]: { ...(w.fixes[r.id] ?? readingBox(r)), ...change } } }));
+  const set = (change: Partial<ReadingBox>) => onWork((w) => ({ ...w, fixes: { ...w.fixes, [r.id]: { ...(w.fixes[r.id] ?? readingBox(r)), ...change } } }), id);
   const undo = () => onWork((w) => ({ ...w, fixes: Object.fromEntries(Object.entries(w.fixes).filter(([k]) => k !== r.id)), drops: w.drops.filter((d) => d !== r.id) }));
   return (
     <ReadingRow reading={r}>
@@ -341,20 +355,20 @@ function SavedReading(props: TabProps & { reading: Reading; error?: string }) {
           </div>
         </div>
       ) : <Button variant="ghost" size="sm" className="self-start" aria-label={`Correct ${r.label}`} onClick={() => set({})}>Correct</Button>}
+      <Full {...props} at={id} />
     </ReadingRow>
   );
 }
 
-// ── the photos ───────────────────────────────────────────────────────────────
+// ── the photos
 
 const NO_ITEM = "none";
 
-/** The words and the item of a photo. */
-function PhotoBoxes(props: TabProps & { id: string; label: string; item: string; onSet: (change: { label?: string; item?: string }) => void }) {
+function PhotoBoxes(props: TabProps & { id: string; label: string; item: string; onSet: (change: Partial<ShotBox>) => void }) {
   return (
     <div className="grid min-w-0 gap-2 @[32rem]:grid-cols-2">
       <Input id={props.id} aria-label="What the photo shows" value={props.label} maxLength={MAX_SHORT} autoComplete="off" placeholder="What it shows" onChange={(e) => props.onSet({ label: e.target.value })} />
-      <Select value={props.item || NO_ITEM} disabled={props.busy || props.off} onValueChange={(v) => props.onSet({ item: v === NO_ITEM ? "" : v })}>
+      <Select value={props.item || NO_ITEM} disabled={props.busy || props.off} onValueChange={(v) => props.onSet({ item: v === NO_ITEM ? "" : v, of: props.form.checks.find((c) => c.id === v)?.label ?? "", from: undefined })}>
         <SelectTrigger aria-label="Item of the checklist"><SelectValue placeholder="No item" /></SelectTrigger>
         <SelectContent>
           <SelectItem value={NO_ITEM}>No item of the checklist</SelectItem>
@@ -367,7 +381,8 @@ function PhotoBoxes(props: TabProps & { id: string; label: string; item: string;
 
 function PhotosTab(props: TabProps) {
   const { form, work, sample, onWork, door } = props;
-  const setNew = (p: NewPhoto, change: { label?: string; item?: string }) => onWork((w) => ({ ...w, photos: w.photos.map((x) => (x.key === p.key ? { ...x, ...change } : x)) }));
+  const setNew = (p: NewPhoto, change: Partial<ShotBox>) => onWork((w) => ({ ...w, photos: w.photos.map((x) => (x.key === p.key ? { ...x, ...change } : x)) }), p.key);
+  const shotBox = (p: Photo): ShotBox => ({ label: p.label, item: p.item, of: form.checks.find((c) => c.id === p.item)?.label ?? "" });
   const undo = (p: Photo) => onWork((w) => ({ ...w, photoFixes: Object.fromEntries(Object.entries(w.photoFixes).filter(([k]) => k !== p.id)), photoDrops: w.photoDrops.filter((d) => d !== p.id) }));
   const many = form.last.photos + work.photos.length >= MAX_PHOTOS;
   const full = many || work.photos.length >= MAX_NEW_PHOTOS;
@@ -375,17 +390,19 @@ function PhotosTab(props: TabProps) {
   return (
     <>
       <PickButton {...props} label="Add a photo" full={full} big />
+      <Full {...props} at="photo" />
       {full ? <p className="text-xs text-muted-foreground">{many ? `A survey holds at most ${MAX_PHOTOS} photos, with the ones that were taken out.` : `One save takes ${MAX_NEW_PHOTOS} new photos. Save now, then add more.`}</p> : null}
       {!form.photos.length && !work.photos.length ? <p className="text-sm text-muted-foreground">No photo yet. An item of the checklist has its own photo button too.</p> : (
         <ul className="flex flex-col gap-2" aria-label="Photos">
           {[...work.photos].reverse().map((p) => (
-            <li key={p.key} className="flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-2">
+            <li key={p.key} className={rowBox}>
               <div className="flex min-w-0 items-center gap-3">
                 <Icon name="Camera" size={16} className="shrink-0 text-muted-foreground" />
                 <span className="flex min-w-0 flex-1 flex-col"><span className="truncate text-sm text-foreground">{p.name || "Photo"}</span><span className="text-xs text-muted-foreground">{p.id ? "Uploaded, not saved yet" : "This preview does not save it"}</span></span>
                 <Button variant="ghost" size="sm" aria-label={`Remove ${p.name || "the photo"}`} onClick={() => onWork((w) => ({ ...w, photos: w.photos.filter((x) => x.key !== p.key) }))}>Remove</Button>
               </div>
               <PhotoBoxes {...props} id={`photo-${p.key}`} label={p.label} item={p.item} onSet={(c) => setNew(p, c)} />
+              <Full {...props} at={p.key} />
             </li>
           ))}
           {[...form.photos].reverse().map((p, i) => {
@@ -393,16 +410,17 @@ function PhotosTab(props: TabProps) {
             const out = props.boxes.work.photoDrops.includes(p.id);
             const name = p.label || `Photo ${form.photos.length - i}`;
             return (
-              <li key={p.id} className="flex min-w-0 flex-col gap-2 rounded-lg border border-border px-3 py-2">
+              <li key={p.id} className={rowBox}>
                 <StoredFile door={door} object="survey_photo" record={p.id} field="photo" file={p.file} label={name} detail={[form.checks.find((c) => c.id === p.item)?.label, who(p.by, p.at)].filter(Boolean).join(" · ")}>
                   {out ? <div className="flex items-center justify-between gap-2"><span className="text-xs font-medium text-warning">It is taken out when you save. The file goes for good.</span><Button variant="ghost" size="sm" onClick={() => undo(p)}>Undo</Button></div>
                     : box ? (
                       <>
-                        <PhotoBoxes {...props} id={`photo-${p.id}`} label={box.label} item={box.item} onSet={(c) => onWork((w) => ({ ...w, photoFixes: { ...w.photoFixes, [p.id]: { ...(w.photoFixes[p.id] ?? { label: p.label, item: p.item }), ...c } } }))} />
+                        <PhotoBoxes {...props} id={`photo-${p.id}`} label={box.label} item={box.item} onSet={(c) => onWork((w) => ({ ...w, photoFixes: { ...w.photoFixes, [p.id]: { ...(w.photoFixes[p.id] ?? shotBox(p)), ...c } } }), p.id)} />
                         <div className="flex flex-wrap gap-1"><Button variant="ghost" size="sm" onClick={() => undo(p)}>Undo</Button>
                           <Button variant="ghost" size="sm" onClick={() => onWork((w) => ({ ...w, photoFixes: Object.fromEntries(Object.entries(w.photoFixes).filter(([k]) => k !== p.id)), photoDrops: [...w.photoDrops, p.id] }))}>Take it out</Button></div>
                       </>
-                    ) : <Button variant="ghost" size="sm" className="self-start" aria-label={`Change ${name}`} onClick={() => onWork((w) => ({ ...w, photoFixes: { ...w.photoFixes, [p.id]: { label: p.label, item: p.item } } }))}>Change</Button>}
+                    ) : <Button variant="ghost" size="sm" className="self-start" aria-label={`Change ${name}`} onClick={() => onWork((w) => ({ ...w, photoFixes: { ...w.photoFixes, [p.id]: shotBox(p) } }), p.id)}>Change</Button>}
+                  <Full {...props} at={p.id} />
                 </StoredFile>
               </li>
             );
@@ -413,7 +431,7 @@ function PhotosTab(props: TabProps) {
   );
 }
 
-// ── the finish ───────────────────────────────────────────────────────────────
+// ── the finish
 
 function FinishTab(props: TabProps) {
   const { form, work, problems } = props;
@@ -434,10 +452,11 @@ function FinishTab(props: TabProps) {
           </ul>
           <Button variant="secondary" size="sm" className="self-start" onClick={() => props.onTab("checklist")}>Go to the checklist</Button>
         </section>
-      ) : <p className="flex items-center gap-2 text-sm text-foreground"><Icon name="CircleCheck" size={16} className="shrink-0 text-success" />Each item has its answer.</p>}
+      ) : allDone}
       <p className="text-sm text-muted-foreground">
         {[found ? `${plural(found, "problem", "problems")} found.` : "No problem found.", `${plural(form.readings.length + work.readings.length, "measurement", "measurements")} and ${plural(form.photos.length + work.photos.length, "photo", "photos")}`, "in the survey."].join(" ")}
       </p>
+      <SaveErrors problems={problems} />
       {problems.open ? <p role="alert" className="text-sm text-destructive">{problems.open} Answer each item, and write a note for each problem.</p> : null}
       <Button variant="primary" icon="ClipboardCheck" className="h-12 w-full text-base" loading={props.busy} disabled={props.off || props.resting || props.picking} onClick={props.onFinish}>Finish the survey</Button>
       <p className="text-xs text-muted-foreground">{[count ? `This saves ${workText(work)} too.` : "", "The survey then waits for a review."].filter(Boolean).join(" ")}</p>

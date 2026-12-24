@@ -1,21 +1,13 @@
 /**
  * The rules of a site survey. Pure: no import, no React, no door. The screen and the tests read it.
- *
- * A survey has one status. It goes from planned to in progress, in review and accepted. A lead can send it back with a
- * reason, and it can be cancelled. The store holds the same order.
- *
- * A survey has a day and no hour. Each time in the store is one moment in UTC. Each "today" here is the day of the member who
- * looks.
+ * A survey has a day and no hour. Each time in the store is in UTC. Each "today" here is the day of the member who looks.
  */
 
 export type Status = "planned" | "in progress" | "in review" | "sent back" | "accepted" | "cancelled";
-/** What one line of the history says. */
 export type LineKind = "planned" | "details changed" | "plan changed" | "planned again" | "started" | "work saved" | "finished" | "taken back" | "sent back" | "accepted"
   | "problem solved" | "problem opened" | "cancelled";
-/** The answer to one item of the checklist. "" is no answer yet. */
 export type Answer = "ok" | "problem" | "not applicable" | "";
 
-/** A variant of the kit `Badge`. */
 export type BadgeTone = "default" | "secondary" | "outline" | "destructive" | "success" | "warning";
 
 export const STATUSES: readonly { id: Status; label: string; badge: BadgeTone }[] = [
@@ -27,10 +19,10 @@ export const STATUSES: readonly { id: Status; label: string; badge: BadgeTone }[
   { id: "cancelled", label: "Cancelled", badge: "outline" },
 ];
 
-export const ANSWERS: readonly { id: Exclude<Answer, "">; label: string; icon: string }[] = [
-  { id: "ok", label: "OK", icon: "Check" },
-  { id: "problem", label: "Problem", icon: "TriangleAlert" },
-  { id: "not applicable", label: "Not applicable", icon: "Minus" },
+export const ANSWERS: readonly { id: Exclude<Answer, "">; label: string }[] = [
+  { id: "ok", label: "OK" },
+  { id: "problem", label: "Problem" },
+  { id: "not applicable", label: "Not applicable" },
 ];
 
 export const KINDS: Record<LineKind, { label: string; icon: string; tone: string }> = {
@@ -51,16 +43,14 @@ export const KINDS: Record<LineKind, { label: string; icon: string; tone: string
 
 /** The status of a stored value. A missing or unknown value reads as planned, because that claims no work. */
 export const statusOf = (value: unknown) => STATUSES.find((s) => s.id === value) ?? STATUSES[0];
-/** The answer of a stored value. An unknown value reads as no answer. */
 export const answerOf = (value: unknown): Answer => ANSWERS.find((a) => a.id === value)?.id ?? "";
 export const answerLabel = (answer: Answer): string => ANSWERS.find((a) => a.id === answer)?.label ?? "No answer yet";
 
-/** The kind of a stored line. A missing or unknown value reads as changed details. */
 export function kindOf(value: unknown): LineKind {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(KINDS, value) ? value as LineKind : "details changed";
 }
 
-// ── the ready checklists ─────────────────────────────────────────────────────
+// ── the ready checklists
 
 /** The checklists that start a new survey. The member changes each line after that. */
 export const CHECKLISTS: readonly { id: string; label: string; items: readonly string[] }[] = [
@@ -85,19 +75,17 @@ export const CHECKLISTS: readonly { id: string; label: string; items: readonly s
 /** The units that the box offers. A member can type another one. */
 export const UNITS = ["m", "cm", "mm", "ft", "sq m", "V", "A", "kW", "ohm", "degrees", "%"] as const;
 
-// ── days and times ───────────────────────────────────────────────────────────
+// ── days and times
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const two = (n: number) => String(n).padStart(2, "0");
 
-/** The day of a time, in local time: `2026-12-24`. */
 export function isoDay(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
-/** True for a real day such as `2026-02-28`. `2026-02-30` is not one. */
 export function isDay(text: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
   const t = Date.parse(`${text}T00:00:00Z`);
@@ -109,7 +97,6 @@ export function addDays(day: string, n: number): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 }
 
-/** The days from one day to another. */
 export function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }
@@ -121,7 +108,6 @@ export function dayText(day: string): string {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
 
-/** A day beside today: "Today", "Tomorrow", "Yesterday" or "Thu 24 Dec 2026". */
 export function nearDay(day: string, today: string): string {
   if (!isDay(day)) return "No day";
   if (day === today) return "Today";
@@ -130,7 +116,6 @@ export function nearDay(day: string, today: string): string {
   return `${WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()]} ${dayText(day)}`;
 }
 
-/** The time of an ISO text in milliseconds, or null for a missing or bad one. */
 export function timeOf(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const t = Date.parse(iso);
@@ -159,25 +144,20 @@ export function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
 }
 
-/** Some names in a sentence: "A, B and 3 more". */
 export function names(list: readonly string[], most = 3): string {
   return list.length <= most ? list.join(", ") : `${list.slice(0, most).join(", ")} and ${list.length - most} more`;
 }
 
-// ── how a survey stands ──────────────────────────────────────────────────────
+// ── how a survey stands
 
-/** The fields of a survey that say how it stands. */
 export interface Standing {
   status: Status;
-  /** The day of the survey, such as `2026-12-24`. */
   day: string;
-  /** The email of the surveyor, or "". */
   surveyor: string;
 }
 
 /** True while the surveyor can answer, measure and add photos. */
 export const isOpen = (v: Pick<Standing, "status">): boolean => v.status === "planned" || v.status === "in progress" || v.status === "sent back";
-/** True for a survey that nobody accepted or cancelled. */
 export const isLive = (v: Pick<Standing, "status">): boolean => v.status !== "accepted" && v.status !== "cancelled";
 
 /** Late: the day is over for the member, and nobody finished the survey. One that was sent back has no new day, so it is not late. */
@@ -185,12 +165,10 @@ export function isLate(v: Standing, today: string): boolean {
   return (v.status === "planned" || v.status === "in progress") && isDay(v.day) && v.day < today;
 }
 
-/** How late it is, in words: "1 day late". Empty when it is not. */
 export function lateText(v: Standing, today: string): string {
   return isLate(v, today) ? `${plural(daysBetween(v.day, today), "day", "days")} late` : "";
 }
 
-/** What comes next, in words. Empty when nothing is left. */
 export function nextStep(v: Standing & { openProblems?: number }): string {
   if (v.status === "planned") return v.surveyor ? "Start the survey at the site." : "Choose the surveyor who goes there.";
   if (v.status === "in progress") return "Answer each item, then finish the survey.";
@@ -227,7 +205,7 @@ export function needsAction<T extends Standing & { code?: string }>(rows: readon
   };
 }
 
-// ── codes, emails and numbers ────────────────────────────────────────────────
+// ── codes, emails and numbers
 
 /** The letters and digits of a survey number. No 0, 1, I, L, O or U, so a person reads one aloud with no mistake. */
 const LETTERS = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -242,7 +220,6 @@ export function codeOf(text: string): string {
   return /^[2-9A-Z]{5}$/.test(t) ? `S-${t}` : t;
 }
 
-/** The form of an email that the store takes, in lower case. */
 const EMAIL = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
 /** A lower-case email, or null when the text is no email that the store takes. */
@@ -251,7 +228,6 @@ export function emailOf(text: string): string | null {
   return t.length <= 254 && EMAIL.test(t) ? t : null;
 }
 
-/** The largest size of a measurement. */
 const MAX_VALUE = 1_000_000_000;
 
 /** A typed number, or null. A point for the decimals, at most 4, and commas between groups of digits, such as "1,20,000". A "12,5" is not clear, so it is null. */
@@ -265,12 +241,11 @@ export function typedValue(text: string): number | null {
 /** A number for its box, with no comma, so the box reads it again. */
 export const boxValue = (n: number): string => String(Math.round(n * 10_000) / 10_000);
 
-/** A measurement in words: "12.5 m". */
 export function sizeText(v: { value: number; unit: string }): string {
   return [v.value.toLocaleString("en-IN", { maximumFractionDigits: 4 }), v.unit.trim()].filter(Boolean).join(" ");
 }
 
-// ── the report ───────────────────────────────────────────────────────────────
+// ── the report
 
 /** The fields that the report reads. It never holds the notes of the team, a reason of the review or an email. */
 export interface ForReport extends Standing {

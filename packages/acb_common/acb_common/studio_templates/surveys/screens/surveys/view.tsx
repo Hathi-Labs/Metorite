@@ -5,7 +5,7 @@ import {
 } from "@cc/ui/blocks";
 
 import {
-  allows, draftOf, draftProblems, isProblem, lineCount, lineDetail, takes, type Action, type BoxId, type Boxes, type Check, type Person, type SurveyForm,
+  allows, draftOf, draftProblems, isProblem, lineCount, lineDetail, takes, workLines, type Action, type BoxId, type Boxes, type Check, type Person, type SurveyForm,
 } from "./data";
 import { Field, PlanFields, StoredFile, errorProps } from "./editor";
 import { KINDS, isLate, isLive, isOpen, lateText, nearDay, nextStep, plural, statusOf, surveyReport, whenText, type BadgeTone, type Standing } from "./surveying";
@@ -22,17 +22,13 @@ export function badgesOf(v: Standing & { openProblems: number }, today: string):
   ];
 }
 
-/** The forms of the page that a member opens with a button. */
 export type Panel = Exclude<BoxId, "work" | "solve">;
 
 interface ViewProps extends Omit<WorkProps, "off" | "problems" | "onSave" | "onFinish"> {
   today: string;
   choices: readonly Person[];
-  /** The email of the viewer, or "". */
   email: string;
-  /** False when the page has sent its changes. */
   canWrite: boolean;
-  /** Why the viewer may not write, or null. */
   block: string | null;
   panel: Panel | null;
   onPanel: (panel: Panel | null) => void;
@@ -92,11 +88,21 @@ export function SurveyView(props: ViewProps) {
         <div className="flex min-w-0 flex-col gap-4">
           <PlanCard {...props} off={off} />
           {form.status === "in review" || form.status === "accepted" ? <ReportCard form={form} /> : null}
-          {form.notes ? <Card><CardHeader><CardTitle>Notes for the team</CardTitle></CardHeader><CardContent><p className="whitespace-pre-line break-words text-sm text-foreground">{form.notes}</p></CardContent></Card> : null}
+          {form.notes ? <Region title="Notes for the team"><CardContent><p className="whitespace-pre-line break-words text-sm text-foreground">{form.notes}</p></CardContent></Region> : null}
           <HistoryCard {...props} />
         </div>
       </div>
     </div>
+  );
+}
+
+/** One card of the page, with its name for a screen reader. */
+function Region(props: { title: string; label?: string; text?: string; className?: string; children: ReactNode }) {
+  return (
+    <Card role="region" aria-label={props.label ?? props.title} className={props.className}>
+      <CardHeader><CardTitle>{props.title}</CardTitle>{props.text ? <CardDescription className="break-words">{props.text}</CardDescription> : null}</CardHeader>
+      {props.children}
+    </Card>
   );
 }
 
@@ -135,7 +141,6 @@ function Facts({ form, door }: Pick<ViewProps, "form" | "door">) {
   );
 }
 
-/** The words of a form of one note, with its button. */
 function NoteForm(props: ViewProps & { off: boolean; id: "back" | "cancel"; label: string; placeholder: string; hint: string; button: string }) {
   const { id, boxes, tried } = props;
   const error = tried?.action === id ? draftProblems(props.form, draftOf(boxes, id, props.form)).note : undefined;
@@ -159,8 +164,7 @@ function ReviewCard(props: ViewProps & { off: boolean }) {
   const { form, email, panel, onPanel, onSend, busy, off, resting } = props;
   const own = !!email && email === form.surveyor;
   return (
-    <Card role="region" aria-label="Review">
-      <CardHeader><CardTitle>Review</CardTitle><CardDescription>{["Finished", whenText(form.finishedAt)].filter(Boolean).join(" ")}. Check the work below, then decide.</CardDescription></CardHeader>
+    <Region title="Review" text={`${["Finished", whenText(form.finishedAt)].filter(Boolean).join(" ")}. Check the work below, then decide.`}>
       <fieldset disabled={busy || !!props.block} className="m-0 min-w-0 border-0 p-0">
         <CardContent className="flex flex-col gap-3">
           <p className={own ? "text-sm text-warning" : "text-xs text-muted-foreground"}>
@@ -176,7 +180,7 @@ function ReviewCard(props: ViewProps & { off: boolean }) {
           {own && panel !== "back" ? <Button variant="ghost" size="sm" className="self-start" disabled={off || resting} onClick={() => onSend("take back")}>Take it back and go on with the work</Button> : null}
         </CardContent>
       </fieldset>
-    </Card>
+    </Region>
   );
 }
 
@@ -195,9 +199,8 @@ function PlanCard(props: ViewProps & { off: boolean }) {
   const draft = draftOf(boxes, "plan", form);
   const problems = tried?.action === "plan" ? draftProblems(form, draft) : {};
   return (
-    <Card role="region" aria-label="Plan">
-      <CardHeader><CardTitle>{shown ? others.find((o) => o.id === shown)!.label : step ? "Next step" : statusOf(form.status).label}</CardTitle>
-        <CardDescription className="break-words">{shown === "plan" ? "The history keeps the plan of before." : step || (form.status === "accepted" ? "Nothing is left to do." : "Nothing is left to do. You can plan it again.")}</CardDescription></CardHeader>
+    <Region label="Plan" title={shown ? others.find((o) => o.id === shown)!.label : step ? "Next step" : statusOf(form.status).label}
+      text={shown === "plan" ? "The history keeps the plan of before." : step || (form.status === "accepted" ? "Nothing is left to do." : "Nothing is left to do. You can plan it again.")}>
       <fieldset disabled={busy || !!props.block} className="m-0 min-w-0 border-0 p-0">
         <CardContent className="flex flex-col gap-3">
           {shown === "plan" ? (
@@ -219,13 +222,14 @@ function PlanCard(props: ViewProps & { off: boolean }) {
           {sample ? <p className="text-xs text-muted-foreground">On a sample, a change shows on this page only.</p> : null}
         </CardContent>
       </fieldset>
-    </Card>
+    </Region>
   );
 }
 
 /** The work of a survey that is finished or cancelled: the problems first, then the checklist, the measurements and the photos. */
 function StoredWork(props: ViewProps & { off: boolean }) {
-  const { form, door } = props;
+  const { form, door, boxes } = props;
+  const mine = workLines(form, boxes);
   const problems = form.checks.filter((c) => c.answer === "problem");
   const rest = form.checks.filter((c) => c.answer !== "problem");
   const shots = (c: Check): ReactNode => {
@@ -233,24 +237,27 @@ function StoredWork(props: ViewProps & { off: boolean }) {
     return list.length ? <div className="flex flex-col gap-1">{list.map((p) => <StoredFile key={p.id} door={door} object="survey_photo" record={p.id} field="photo" file={p.file} label={p.label || "Photo"} />)}</div> : null;
   };
   const free = form.photos.filter((p) => !form.checks.some((c) => c.id === p.item));
-  const card = (title: string, count: number, none: string, list: ReactNode) => (
-    <Card role="region" aria-label={title}>
-      <CardHeader><CardTitle>{`${title} (${count})`}</CardTitle>{count ? null : <CardDescription>{none}</CardDescription>}</CardHeader>
-      {count ? <CardContent><ul className="flex flex-col gap-2" aria-label={title}>{list}</ul></CardContent> : null}
-    </Card>
-  );
+  const card = (title: string, count: number, list: ReactNode) => (count ? (
+    <Region label={title} title={`${title} (${count})`}><CardContent><ul className="flex flex-col gap-2" aria-label={title}>{list}</ul></CardContent></Region>
+  ) : null);
+  const none = [problems.length ? "" : "No problem was found.", form.readings.length ? "" : "Nothing was measured.", form.photos.length ? "" : "There is no photo."].filter(Boolean).join(" ");
   const shown = (c: Check) => ({ label: c.label, answer: c.answer, note: c.note, stored: c });
   return (
     <>
-      {card("Problems", problems.length, "The surveyor found no problem.", problems.map((c) => <li key={c.id}><AnswerRow item={shown(c)} more={<>{shots(c)}<Solve {...props} check={c} /></>} /></li>))}
-      {card("Checklist", rest.length, "Each item has a problem.", rest.map((c) => <li key={c.id}><AnswerRow item={shown(c)} more={shots(c)} /></li>))}
-      {card("Measurements", form.readings.length, "No measurement.", form.readings.map((r) => <li key={r.id}><ReadingRow reading={r} /></li>))}
-      {card("Photos with no item", free.length, form.photos.length ? "Each photo stands with its item above." : "No photo.", free.map((p, i) => <li key={p.id} className="rounded-lg border border-border px-3 py-1.5"><StoredFile door={door} object="survey_photo" record={p.id} field="photo" file={p.file} label={p.label || `Photo ${i + 1}`} detail={[p.by, whenText(p.at)].filter(Boolean).join(", ")} /></li>))}
+      {mine.length ? (
+        <Region title="Not saved" className="border-warning" text="You entered this, and the survey takes no work now. It stays here until you leave or reload the page. Copy it, or save it when the survey is open again.">
+          <CardContent><Textarea readOnly rows={Math.min(12, mine.length + 1)} aria-label="Work that is not saved" value={mine.join("\n")} onFocus={(e) => e.currentTarget.select()} /></CardContent>
+        </Region>
+      ) : null}
+      {none ? <p className="text-sm text-muted-foreground">{none}</p> : null}
+      {card("Problems", problems.length, problems.map((c) => <li key={c.id}><AnswerRow item={shown(c)} more={<>{shots(c)}<Solve {...props} check={c} /></>} /></li>))}
+      {card("Checklist", rest.length, rest.map((c) => <li key={c.id}><AnswerRow item={shown(c)} more={shots(c)} /></li>))}
+      {card("Measurements", form.readings.length, form.readings.map((r) => <li key={r.id}><ReadingRow reading={r} /></li>))}
+      {card("Photos with no item", free.length, free.map((p, i) => <li key={p.id} className="rounded-lg border border-border px-3 py-1.5"><StoredFile door={door} object="survey_photo" record={p.id} field="photo" file={p.file} label={p.label || `Photo ${i + 1}`} detail={[p.by, whenText(p.at)].filter(Boolean).join(", ")} /></li>))}
     </>
   );
 }
 
-/** The end of one problem: how it was solved, or a way back when it was not. */
 function Solve(props: ViewProps & { off: boolean; check: Check }) {
   const { form, check: c, boxes, onBoxes, onSend, tried, off, busy } = props;
   if (!takes(form, "solve")) return null;
@@ -268,31 +275,24 @@ function Solve(props: ViewProps & { off: boolean; check: Check }) {
   );
 }
 
-/** The report as a text that the member copies. */
 function ReportCard({ form }: Pick<ViewProps, "form">) {
   const text = surveyReport(form);
   return (
-    <Card role="region" aria-label="Text of the report">
-      <CardHeader><CardTitle>Text of the report</CardTitle><CardDescription>Copy it into your own mail or message. The app sends nothing.</CardDescription></CardHeader>
+    <Region title="Text of the report" text="Copy it into your own mail or message. The app sends nothing.">
       <CardContent className="flex flex-col gap-2">
         <Textarea readOnly rows={Math.min(16, Math.max(8, text.split("\n").length + 1))} aria-label="Text of the report" value={text} onFocus={(e) => e.currentTarget.select()} />
         <p className="text-xs text-muted-foreground">It leaves out the photos, the notes for the team and the email of each member. Read it before you send it.</p>
       </CardContent>
-    </Card>
+    </Region>
   );
 }
 
-/** Each change of the survey, the newest first. */
 function HistoryCard({ form, busy, onOlder, loadingOlder }: ViewProps) {
   const shown = form.lines.length;
   const count = lineCount(form);
   const cut = count > shown;
   return (
-    <Card role="region" aria-label="History">
-      <CardHeader>
-        <CardTitle>History</CardTitle>
-        <CardDescription>{!count ? "No line yet." : cut ? `The newest ${shown.toLocaleString("en-IN")} of ${plural(count, "line", "lines")} show.` : `${plural(shown, "line", "lines")}${shown === 1 ? "." : ", the newest first."}`}</CardDescription>
-      </CardHeader>
+    <Region title="History" text={!count ? "No line yet." : cut ? `The newest ${shown.toLocaleString("en-IN")} of ${plural(count, "line", "lines")} show.` : `${plural(shown, "line", "lines")}${shown === 1 ? "." : ", the newest first."}`}>
       {shown ? (
         <CardContent>
           <Timeline items={form.lines.map((l) => ({
@@ -301,6 +301,6 @@ function HistoryCard({ form, busy, onOlder, loadingOlder }: ViewProps) {
         </CardContent>
       ) : null}
       {cut && onOlder ? <CardFooter><Button variant="secondary" size="sm" loading={loadingOlder} disabled={busy || loadingOlder} onClick={onOlder}>Show older lines</Button></CardFooter> : null}
-    </Card>
+    </Region>
   );
 }
