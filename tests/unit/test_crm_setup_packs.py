@@ -169,6 +169,8 @@ _DAILY = (
     "make sure we contact them before the deal closes",
     "add a task to call the main contact of the deal", "who is the main contact of the deal?",
     "call the main contact for the Acme deal",
+    "show me the CRM records of Acme", "add a task for the cutover",
+    "what is the cutover date of the project?", "what is your best guess for the close date?",
 )
 
 
