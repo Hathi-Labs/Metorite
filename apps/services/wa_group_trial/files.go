@@ -7,7 +7,7 @@ import (
 
 // maxFiles is the files of one device that may wait or run. One more gets no
 // fetch, and its message stays a label (project-docs/specs/team_chats.md section
-// 7.15.3). Only the path and the keys wait, so a place costs less than 3 KB.
+// 7.15.3). Only the path and the keys wait, so a place costs about 7 KB.
 const maxFiles = 100
 
 // maxPath is the longest download path of a file. A real one is about 200

@@ -114,7 +114,7 @@ It keeps the text of a group message, a caption, the question of a poll, an edit
 - A file and a voice note share the places above. So one large item runs at a time, of either kind.
 - 100 files and 50 notes of one device may wait. An album never takes the place of a note. But one device runs one item at a time, so a note waits for the files before it. One more file gets no download, and `file_lost` counts it.
 - `state.json` counts `file_sent` and `file_lost`, with the last code in `last_file_error`.
-- `TestMeasureTwoFiles` ran a file of 16 MB beside one of 4 MB (2026-12-24, `GOMEMLIMIT=400MiB`). The most at one time was 343 MB for a song, 295 MB for a video, 278 MB for a document and 243 MB for a photo. The kinds share one path, and the clean-up of Go makes the difference. CI skips this measure, so run it by hand after a change of the path:
+- `TestMeasureTwoFiles` ran a file of 16 MB beside one of 4 MB (2026-12-24, `GOMEMLIMIT=400MiB`). In 60 runs over the five kinds, the most at one time was 358 MB. One kind varies by about 120 MB between runs, because the clean-up of Go comes at another time. So one run proves nothing. CI skips this measure, so run it by hand after a change of the path:
 
 ```bash
 docker run --rm -e GOMEMLIMIT=400MiB -v "$PWD:/src" -w /src golang:1.26 go test -run 'TestMeasureTwoFiles/song' -v . -args -measure

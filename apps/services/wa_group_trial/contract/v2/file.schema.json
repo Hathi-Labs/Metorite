@@ -48,7 +48,7 @@
       "maxLength": 22369624
     },
     "too_large": {
-      "description": "The file is over 16 MB, so the service sends no bytes.",
+      "description": "The file is over 16 MB, or over 4 MB with a smaller claim of its sender. The service sends no bytes.",
       "const": true
     }
   }
