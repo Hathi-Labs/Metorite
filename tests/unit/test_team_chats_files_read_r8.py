@@ -188,6 +188,14 @@ async def test_an_answer_ends_after_its_time(places, monkeypatch) -> None:
     assert places == []
 
 
+def test_each_statement_of_the_list_has_the_whole_order() -> None:
+    """The index gives this order by chance, so no page shows a missing part."""
+    for form in ({}, {"place": True}, {"kind": True, "after": True, "before": True}):
+        sql = files.list_sql(**form)
+        whole = "ORDER BY f.sent_at DESC NULLS FIRST, f.id DESC NULLS FIRST"
+        assert (sql.count("ORDER BY"), sql.count(whole)) == (2, 2)
+
+
 # ── The world ───────────────────────────────────────────────────────────────
 
 class Bucket(intake.Bucket):
@@ -363,6 +371,11 @@ async def test_a_file_with_no_bytes_and_a_bucket_that_fails(wa) -> None:
     got = await _open(wa, chat, rows["too_large"]["id"])
     detail = got.json()["detail"]
     assert (got.status_code, detail["code"], detail["state"]) == (409, "no_bytes", "too_large")
+    for state in ("org_full", "failed"):
+        _admin(wa.p, wa.a, "UPDATE team_channel_files SET state = :s WHERE id = CAST(:f AS uuid)",
+               s=state, f=rows["too_large"]["id"])
+        got = await _open(wa, chat, rows["too_large"]["id"])
+        assert (got.status_code, got.json()["detail"]["state"]) == (409, state)
     kept = [r["id"] for r in (await _files(wa, chat, query="?kind=document")).json()["files"]]
     assert kept == [rows["stored"]["id"]]
     with structlog.testing.capture_logs() as logs:
