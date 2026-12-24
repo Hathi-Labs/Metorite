@@ -495,7 +495,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -518,10 +518,12 @@ from acb_common.studio_folder import (
     other_paths,
     place_errors,
     tree_sha,
+    unbound_views,
 )
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
 from acb_common.studio_query import QueryError
+from acb_common.studio_sensitivity import field_reads, names_level
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -950,6 +952,12 @@ def _object_out(obj: objects_store.StudioObject) -> dict[str, Any]:
     }
 
 
+def _stored_levels(rows: Iterable[Any]) -> dict[str, dict[str, str]]:
+    """SHARE-2c-2. The stored level of each sensitive field of *rows*, by object and field."""
+    levels = {o.name: {f.key: f.level for f in o.fields if f.level != NORMAL} for o in rows}
+    return {name: own for name, own in levels.items() if own}
+
+
 def _version_out(version: store.PackageVersion) -> dict[str, Any]:
     return {
         "version": version.version, "sha256": version.bundle_sha256,
@@ -970,6 +978,9 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "options_set": list(result.options_set),
         # SHARE-2a: the levels that changed. With none, the answer of before.
         **({"levels_set": [list(row) for row in result.levels_set]} if result.levels_set else {}),
+        # SHARE-2c-2: what the publish opens, by name. With nothing, the answer of before.
+        **({"revealed": [list(row) for row in result.revealed]} if result.revealed else {}),
+        **({"lowered": [list(row) for row in result.lowered]} if result.lowered else {}),
     }
 
 
@@ -1010,6 +1021,9 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         # SHARE-2a: a level that changed, as the object, the field and the level.
         **({"levels": [".".join(row) for row in result.levels_set][:MAX_AUDIT_NAMES]}
            if result.levels_set else {}),
+        # SHARE-2c-2: who reads a sensitive field now, as the object, the role and the field.
+        **({"revealed": [".".join(row) for row in result.revealed][:MAX_AUDIT_NAMES]}
+           if result.revealed else {}),
     }
 
 
@@ -1900,7 +1914,7 @@ IMPORT_CHECK_SLOTS = asyncio.Semaphore(2)
 
 async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
                      record: Mapping[str, Any], files: Mapping[str, str], *,
-                     joined: bool, code_first: bool, maps: bool = False) -> dict[str, Any]:
+                     manifest: Mapping[str, Any] | None, code_first: bool, maps: bool = False) -> dict[str, Any]:
     """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
     the record actions that a save would add.
 
@@ -1910,15 +1924,19 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     A save does not run it, as a save of the IDE does not.
 
     PR 4172 review P1-1: the check runs only when the join took the folder
-    (*joined*), so the store held the files to their cap first. It reads text
+    (*manifest* is not None), so the store held the files to their cap first. It reads text
     of the member, so it runs in a thread, and the loop serves the other
     requests meanwhile. The caller calls it after its session closes.
 
     P1-2: *code_first* is ``code_first_on`` of the org of the session (R5).
     Off, a curated library is refused, as the compile of the browser refuses it.
     STU-MAPS MAPS-4: *maps* is ``maps_on`` of the same org. Off, each map
-    import is refused."""
-    if joined:
+    import is refused.
+    STU-MCP S3e: a record view that names no object is a problem here, and a save takes it."""
+    if manifest is not None:
+        bare = unbound_views(manifest)[:MAX_PROBLEMS]
+        if bare:
+            problems = [*problems, *place_errors(folder, bare, manifest)]
         async with IMPORT_CHECK_SLOTS:
             found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
                                             code_first=code_first, maps=maps)
@@ -2032,7 +2050,7 @@ async def check_draft_tree(
                 refused = await store.tree_code_refusal(
                     db, user.email, files, current.files, whole=replace, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
-    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+    return await _check_out(folder, problems, record, files, manifest=_manifest,
                             code_first=code_first_on(user.organization_id),
                             maps=maps_on(user.organization_id))
 
@@ -2064,7 +2082,7 @@ async def check_folder(
             refused = await store.tree_code_refusal(
                 db, user.email, files, {}, studio_held=held)
         problems = _code_problems(refused, files, {})
-    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+    return await _check_out(folder, problems, record, files, manifest=_manifest,
                             code_first=code_first_on(user.organization_id),
                             maps=maps_on(user.organization_id))
 
@@ -2353,7 +2371,9 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                 db, user, pid, migration, objects, live_version, version.version)
             result = await objects_store.sync_objects(
                 db, user.email, package_id=pid, objects=objects,
-                exports=version.manifest.get("exports"))
+                exports=version.manifest.get("exports"),
+                reads=field_reads(version.manifest.get("views"), version.manifest.get("actions")),
+                held=data_publish.held(plan))
             if result is None:
                 raise _not_found()
             await _keep_install(db, user, pid, version, origin)
@@ -2756,9 +2776,12 @@ async def get_version(
     if not (_DIGITS.fullmatch(version) and 1 <= int(version) <= store.MAX_VERSION):
         raise _unprocessable(BAD_VERSION, [{"path": "version", "message": BAD_VERSION}])
     async with _tenant_session() as db:
-        if await store.get_package(db, user.email, pid) is None:
+        package = await store.get_package(db, user.email, pid)
+        if package is None:
             raise _not_found()
         found = await store.get_version(db, user.email, pid, int(version))
+        levels = (_stored_levels(await objects_store.list_objects(db, pid))
+                  if found is not None and found.version == package.live_version else {})
         held = (await store.version_files(db, user.email, pid, int(version))
                 if files == "1" and found is not None else None)
         sha = (None if found is None
@@ -2772,6 +2795,10 @@ async def get_version(
                            "files_sha256": sha}
     if held is not None:
         out["files"] = held
+    if levels:
+        # SHARE-2c-2. The live version only. A manifest can leave out a level that the store keeps, so
+        # the publish dialog and the publish card compare the draft with these. With none, no key.
+        out["levels"] = levels
     return out
 
 
@@ -3179,7 +3206,12 @@ async def _installed_consent(
     old = await store.get_version(db, user.email, pid, installed.version)
     if old is None or old.manifest is None:
         return installed, None
-    return installed, widens(old.manifest, live)
+    # SHARE-2c-2. A version can leave out a level. The installed one has the levels that the versions up to
+    # it declared, and the live one has the stored levels, also of a version between the two.
+    stored = _stored_levels(await objects_store.list_objects(db, pid))
+    levels = (await store.declared_levels(db, user.email, pid, installed.version)
+              if stored or names_level(live) else {})
+    return installed, widens(old.manifest, live, levels, stored)
 
 
 async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,

@@ -42,7 +42,7 @@ from acb_common.studio_access import SURFACE_EXPORT, AccessChanged, Viewer
 from acb_common.studio_fields import NORMAL, RESTRICTED, FieldSpec
 from acb_common.studio_manifest import EXPORT_OPS, EXPORT_REFUSED_TYPES, exported_fields
 from acb_common.studio_rules import stored_rules
-from acb_common.studio_sensitivity import LevelObject, manifest_levels, package_levels
+from acb_common.studio_sensitivity import LevelObject, package_levels, raw_levels
 
 from gateway.package_host import resolve
 from gateway.package_host import viewer as _viewer
@@ -123,7 +123,7 @@ def _open_now(manifest: Mapping[str, Any], stored: Sequence[objects_store.Studio
 
     Pure. ⚠️ Run it in a thread: an app at the caps costs more than 50 ms. The levels of
     the manifest and of the store are each computed once for all *names*."""
-    said = manifest_levels(manifest.get("objects"))
+    said = raw_levels(manifest)
     given = {n: f for n in names if (f := exported_fields(manifest, n, said)) is not None}
     levels = _levels_now(stored, manifest) if given else {}
     held = {o.name: o.fields for o in stored}
