@@ -627,7 +627,7 @@ NOT_EACH = f"only some roles, not {EACH}, an app editor needs a role to change r
 ])
 def test_a_changed_access_names_each_sensitive_field(level, now, after, opens, closes) -> None:
     """Mutations: ``whole`` names no field in ``_rev_field_words`` -> row 1 is red. The chat
-    counts as the app in ``_rev_reach`` -> rows 5 and 7 are red."""
+    counts as the app in ``studio_access.reach_by_role`` -> rows 5 and 7 are red."""
     want = [(st.REV_OPENS, f"Record type «visit», access opens: {opens}")] if opens else []
     want += [(st.REV_GUARDS, f"Record type «visit», access closes: {closes}")] if closes else []
     assert st._rev_app_lines(_visit(level, access=now), _visit(level, access=after)) == want

@@ -2196,6 +2196,14 @@ the injection and the answer of a held tool ask it at each call, on the run's
 org. A reload applies a change. The flip is `enforcement-flip`, after the owner
 approves the captures (D218).
 
+`PLAIN_FLOW_ORGS` opens `POST /projects/my/guess`, the project that a typed
+line most likely belongs to (`one_projects_app.md` §9f.5, D274). `*` lists every
+org, and the default is empty. Empty means that the route answers 404 with no
+SQL, and the screens keep the controls of today. Its one reader is
+`gateway.routes.projects.flags.plain_flow_allowed`. The route makes no model
+call and needs no other flag. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`, task 6580).
+
 `PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
 §13.6a row WM-5). Its one reader is
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the
@@ -2547,6 +2555,23 @@ and the door answers as before. Its one reader is
 `gateway.routes.studio.flags.core_reads_allowed`, and each request asks it. The
 door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
 change. The owner approves the flip.
+
+`STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
+(`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may
+back up its records and files. The MCP edge shows `studio_export_data`, which
+gives the records and the files of that backup to the agent of the owner. `*`
+lists every org, and the default is empty. Empty means that the edge hides the
+tool, and that each backup route and the download door `GET /files/studio`
+answer 404, to a person too.
+
+Its one reader is `acb_auth.agent_oauth.studio_handover_allowed`, which
+`gateway.routes.studio.flags.data_handover_allowed` calls. The reader also needs
+`STUDIO_MCP_PUBLISH_ORGS`, and `flag_flip.py` refuses a flip that opens this flag
+while the two files hold different values of that flag. A reload applies a change.
+The answers leave out each sensitive field (SHARE-2), and `withheld` names it.
+A flip to off deletes no backup: the daily loop deletes each one after its 30
+days. The flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives
+it, because the records of an app then leave Metorite.
 
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`

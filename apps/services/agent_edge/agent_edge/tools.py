@@ -95,6 +95,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any
 
+from acb_auth import agent_download_link as download_links
 from acb_auth import agent_oauth, agent_signing
 from acb_auth import agent_upload_link as upload_links
 from acb_auth import app_requests as approval_store
@@ -1483,6 +1484,9 @@ class Tool:
     publish_note: str = ""
     #: STU-MCP S2. The same, and it needs no ``studio:release``.
     replace_note: str = ""
+    #: STU-MCP S3a (§6.9). True for ``studio_export_data``. It shows only for an
+    #: organization of ``agent_oauth.studio_handover_allowed``.
+    studio_data: bool = False
 
     def describe(self, organization_id: object = None,
                  scopes: frozenset[str] | None = None) -> dict[str, Any]:
@@ -10191,10 +10195,11 @@ _STUDIO_PULL_OUTPUT: dict[str, Any] = {
 
 
 async def _studio_get(ctx: Context, template: str,
-                      path_params: Mapping[str, str] | None = None) -> Any:
+                      path_params: Mapping[str, str] | None = None,
+                      query: list[tuple[str, str]] | None = None) -> Any:
     try:
         answer = await gateway_get(ctx.key, ctx.caller.lookup, template,
-                                   path_params=path_params, query=[], session=ctx.session)
+                                   path_params=path_params, query=query or [], session=ctx.session)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
@@ -10204,6 +10209,8 @@ async def _studio_get(ctx: Context, template: str,
         raise ToolError(TEXT_STUDIO_PATH)
     if answer.status == 403 and isinstance(detail, dict) and detail.get("code") == "not_app_owner":
         raise ToolError(_not_owner_text(detail))
+    if isinstance(detail, dict) and detail.get("code") in _BACKUP_CODES:
+        raise ToolError(_BACKUP_CODES[detail["code"]])
     return _body_of(answer, TEXT_STUDIO_NOT_FOUND)
 
 
@@ -10693,6 +10700,255 @@ STUDIO_PUBLISH = Tool(
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     studio_publish=True,
+)
+
+
+# studio_export_data (STU-MCP S3a, ai_studio.md §6.9, task 6507)
+
+STUDIO_BACKUPS_ROUTE = "/studio/packages/{package_id}/backups"
+STUDIO_BACKUP_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}"
+STUDIO_BACKUP_RECORDS_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/records"
+STUDIO_BACKUP_FILES_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/files"
+#: S3a-2. Only the download door reads it (``agent_edge/studio_file_download.py``).
+STUDIO_BACKUP_FILE_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"
+#: The path of the download door, on the host of the edge. It holds no link.
+STUDIO_FILE_DOOR_PATH = "/files/studio"
+
+#: The most records of one page. A copy of ``data_backups.PAGE_RECORDS`` of the
+#: gateway. ``test_mcp_edge_studio_export.py`` pins the two equal.
+STUDIO_EXPORT_PAGE_MAX = 500
+#: The most files of one page. A copy of ``data_backups.PAGE_FILES``.
+STUDIO_EXPORT_FILES_MAX = 100
+
+TEXT_EXPORT_OFF = "The export of app data by an agent is turned off for this organization."
+TEXT_EXPORT_INPUTS = (
+    "Send object with backup_id. Send files, cursor and limit only with object.")
+#: The codes of the backup routes, each with its fixed text.
+_BACKUP_CODES: Mapping[str, str] = {
+    "no_backup": "This app has no such backup, or the backup has expired. Call"
+                 " studio_export_data with package_id only, to make a new one.",
+    "no_object": "The backup has no table of that name. The objects of the backup name each one.",
+    "backup_not_ready": "This backup is not ready. Call studio_export_data with package_id"
+                        " and backup_id until state is ready.",
+}
+
+_STUDIO_EXPORT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {**_PACKAGE_ID_INPUT,
+                       "description": "The app of this member. An id from studio_pull."},
+        "backup_id": {"type": "string", "pattern": _UUID_PATTERN,
+                      "description": "A backup that this tool made. Leave it out to make a new"
+                                     " backup."},
+        "object": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                   "description": "The table to read, a name of objects. Send it with"
+                                  " backup_id, when state is ready."},
+        "cursor": {"type": "string", "pattern": _UUID_PATTERN,
+                   "description": "The next_cursor of the page before."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": STUDIO_EXPORT_PAGE_MAX,
+                  "description": "The most records of the page. The default is 500. A page"
+                                 " also ends at 1 MB. A page of files holds 100 at most."},
+        "files": {"type": "boolean",
+                  "description": "True gives the files of object in place of its records, each"
+                                 " with a link."},
+    },
+    "required": ["package_id"],
+    "additionalProperties": False,
+}
+
+_STUDIO_EXPORT_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "backup_id": {"type": "string"},
+        "state": {"type": "string", "enum": ["running", "ready", "failed"]},
+        "failure": {"type": ["string", "null"],
+                    "enum": ["too_large", "timed_out", "stopped", "fault", None]},
+        "app_version": {"type": ["integer", "null"]},
+        "expires_at": {"type": ["string", "null"]},
+        "objects": {"type": "array", "items": _object({
+            "name": _SHAPED_OR_NULL,
+            "fields": {"type": "array", "items": _object({
+                "key": _SHAPED_OR_NULL, "type": _SHAPED_OR_NULL})},
+            "records": {"type": "integer"}, "files": {"type": "integer"}})},
+        "needed_bytes": {"type": ["integer", "null"]},
+        "limit_bytes": {"type": ["integer", "null"]},
+        "object": {"type": "string"},
+        "records": {"type": "array", "items": _object({
+            "id": {"type": "string"}, "data": _UNTRUSTED_SCHEMA,
+            "created_at": {"type": ["string", "null"]},
+            "updated_at": {"type": ["string", "null"]}})},
+        "withheld": {"type": "array", "items": _SHAPED_OR_NULL},
+        "files": {"type": "array", "items": _object({
+            "id": {"type": "string"}, "record_id": {"type": "string"},
+            "field": _SHAPED_OR_NULL,
+            "name": {"anyOf": [_UNTRUSTED_SCHEMA, {"type": "null"}]},
+            "mime": _SHAPED_OR_NULL, "size_bytes": {"type": "integer"},
+            "withheld": {"type": "boolean"}, "link": {"type": ["string", "null"]}})},
+        "download": _object({
+            "url": {"type": "string"}, "curl": {"type": "string"},
+            "powershell": {"type": "string"}, "expires_at": {"type": "string"}}),
+        "next_cursor": {"type": ["string", "null"]},
+    },
+    "required": ["backup_id"],
+    "additionalProperties": False,
+}
+
+
+def _whole(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _backup_out(body: Any) -> dict[str, Any]:
+    """The state of a backup. The name of a table or a field is plain only in
+    its own shape."""
+    bid = _id(body.get("backup_id")) if isinstance(body, dict) else None
+    state = body.get("state") if isinstance(body, dict) else None
+    if bid is None or state not in ("running", "ready", "failed"):
+        raise ToolError(TEXT_BUSY)
+    why = body.get("failure")
+    objects = body.get("objects")
+    return {
+        "backup_id": bid, "state": state,
+        "failure": why if why in ("too_large", "timed_out", "stopped", "fault")
+        else ("fault" if state == "failed" else None),
+        "app_version": _whole(body.get("app_version")),
+        "expires_at": _str_or_none(body.get("expires_at")),
+        "objects": [{
+            "name": shaped(o.get("name"), _OBJECT_NAME_RE),
+            "fields": [{"key": shaped(f.get("key"), _OBJECT_NAME_RE),
+                        "type": shaped(f.get("type"), _OBJECT_NAME_RE)}
+                       for f in o.get("fields") or [] if isinstance(f, dict)],
+            "records": _whole(o.get("records")) or 0, "files": _whole(o.get("files")) or 0}
+            for o in objects if isinstance(o, dict)] if isinstance(objects, list) else [],
+        "needed_bytes": _whole(body.get("needed_bytes")),
+        "limit_bytes": _whole(body.get("limit_bytes")),
+    }
+
+
+def _backup_files_out(ctx: Context, pid: str, bid: str, name: str, body: Any) -> dict[str, Any]:
+    """One page of files, each with a signed link of this connection (S3a-2).
+    The command names the file by its id, because a name is text of a member."""
+    rows = body.get("files") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ToolError(TEXT_BUSY)
+    who, ends = ctx.caller.lookup, int(time.time()) + download_links.LINK_TTL_S
+    files = []
+    for row in rows:
+        fid = _id(row.get("id")) if isinstance(row, dict) else None
+        rid = _id(row.get("record_id")) if isinstance(row, dict) else None
+        if fid is None or rid is None:
+            raise ToolError(TEXT_BUSY)
+        # Only a plain False opens a file: another answer reads as withheld.
+        kept = row.get("withheld") is not False
+        files.append({
+            "id": fid, "record_id": rid, "field": shaped(row.get("field"), _OBJECT_NAME_RE),
+            "name": None if kept else untrusted(str(row.get("name") or "")),
+            "mime": shaped(row.get("mime"), _MIME_RE),
+            "size_bytes": _whole(row.get("size_bytes")) or 0,
+            "withheld": kept, "link": None if kept else download_links.new_link(ctx.key, download_links.FileLink(
+                who.organization_id, who.connection_id, pid, bid, fid), ends)})
+    url = f"{agent_oauth.issuer()}{STUDIO_FILE_DOOR_PATH}"
+    tail = f" -sS --fail-with-body -H 'Authorization: Bearer LINK' -o ID '{url}'"
+    return {"backup_id": bid, "object": name, "files": files, "download": {
+        "url": url, "curl": "curl" + tail, "powershell": "curl.exe" + tail,
+        "expires_at": datetime.fromtimestamp(ends, UTC).isoformat(timespec="seconds")},
+        "next_cursor": _id(body.get("next_cursor"))}
+
+
+async def _studio_export_data(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_export_data``: one request. With ``package_id`` only, a POST
+    that starts a backup. With ``backup_id``, the state of that backup. With
+    ``object`` too, one page of the records of that table, or with ``files``
+    one page of its files.
+
+    ``data`` is the JSON text of the values as ``untrusted_text``, so a value
+    of a member never reads as an instruction and keeps its exact form."""
+    pid, bid, name = str(args["package_id"]), args.get("backup_id"), args.get("object")
+    if (name is not None and bid is None) or (
+            name is None and any(args.get(k) is not None for k in ("files", "cursor", "limit"))):
+        raise ToolError(TEXT_EXPORT_INPUTS)
+    if bid is None:
+        return _backup_out(await _studio_write(
+            ctx, "POST", STUDIO_BACKUPS_ROUTE, {}, path_params={"package_id": pid}, saves=False))
+    at = {"package_id": pid, "backup_id": str(bid)}
+    if name is None:
+        return _backup_out(await _studio_get(ctx, STUDIO_BACKUP_ROUTE, at))
+    query = [("object", str(name))]
+    if args.get("cursor") is not None:
+        query.append(("cursor", str(args["cursor"])))
+    limit = args.get("limit")
+    if args.get("files"):
+        if limit is not None:
+            query.append(("limit", str(min(int(limit), STUDIO_EXPORT_FILES_MAX))))
+        return _backup_files_out(ctx, pid, str(bid), str(name), await _studio_get(
+            ctx, STUDIO_BACKUP_FILES_ROUTE, at, query))
+    if limit is not None:
+        query.append(("limit", str(limit)))
+    body = await _studio_get(ctx, STUDIO_BACKUP_RECORDS_ROUTE, at, query)
+    rows = body.get("records") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ToolError(TEXT_BUSY)
+    records = []
+    for row in rows:
+        rid = _id(row.get("id")) if isinstance(row, dict) else None
+        if rid is None:
+            raise ToolError(TEXT_BUSY)
+        records.append({
+            "id": rid,
+            "data": untrusted(json.dumps(row.get("data"), ensure_ascii=False,
+                                         separators=(",", ":"))),
+            "created_at": _str_or_none(row.get("created_at")),
+            "updated_at": _str_or_none(row.get("updated_at"))})
+    # A missing key must never read as an empty value, so the names always leave.
+    withheld = body.get("withheld")
+    if not isinstance(withheld, list):
+        raise ToolError(TEXT_BUSY)
+    return {"backup_id": str(bid), "object": str(name), "records": records,
+            "withheld": [shaped(k, _OBJECT_NAME_RE) for k in withheld],
+            "next_cursor": _id(body.get("next_cursor"))}
+
+
+STUDIO_EXPORT_DATA = Tool(
+    name="studio_export_data",
+    title="Back up and read the data of a Studio app",
+    description=(
+        branded("Back up all records and files of a Studio app of this member, and read the"
+        " records. It changes no record. Call it only when the member asks you to"
+        " change an app that holds data, or asks for the data. First, send package_id:"
+        " Metorite starts a backup and answers backup_id and state. While state is"
+        " running, send package_id and backup_id again after some seconds. When state"
+        " is ready, objects lists each table with its fields and its counts. Then send"
+        " object too, and follow next_cursor until it is null. Each data is the JSON"
+        " text of the values of one record. withheld names each sensitive field: its"
+        " values are in the backup and not in data, so never read them as empty."
+        " Metorite keeps a backup for 30 days, and at"
+        " most 5 unused ones of an app. For the files of a table, send"
+        " files true too: each file has a link that works for 10 minutes. Run the curl"
+        " command of download, or powershell on Windows, with link in place of LINK and id"
+        " in place of ID, one file at a time. A withheld file has no link: the app made it"
+        " from sensitive values, and it stays in the backup. When the command fails, read the file for"
+        " the reason, and delete it. A file without its size_bytes is not whole: get it"
+        " again. Keep the"
+        " records and the files on the disk of the member only, and send them nowhere"
+        " else.") + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_RELEASE,
+    input_schema=_STUDIO_EXPORT_INPUT,
+    output_schema=_STUDIO_EXPORT_OUTPUT,
+    route=STUDIO_BACKUPS_ROUTE,
+    params={"package_id": "package_id", "backup_id": "backup_id", "object": "object",
+            "cursor": "cursor", "limit": "limit"},
+    edge_inputs=frozenset({"files"}),
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_export_data,
+    routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE, STUDIO_BACKUP_FILES_ROUTE,
+            STUDIO_BACKUP_FILE_ROUTE),
+    param_routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE, STUDIO_BACKUP_FILES_ROUTE),
+    method="POST",
+    # A repeat with no backup_id makes a second backup.
+    annotations=dict(CREATE_ANNOTATIONS),
+    studio=True,
+    studio_data=True,
 )
 
 
@@ -17372,7 +17628,7 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     CREATE_PROJECT, UPDATE_PROJECT, PREVIEW_MOVE_TASKS, MOVE_TASKS, POST_PROJECT_UPDATE,
     # STU-ONE-5: the Studio folder of a draft. Each needs studio:write, and
     # shows only for an organization of studio_folder_allowed. None publishes.
-    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH,
+    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH, STUDIO_EXPORT_DATA,
     # CIV-14b: one image onto a task. It shows only for an organization of
     # `mcp_image_upload_orgs`, and the gateway reads the flag too.
     UPLOAD_TASK_IMAGE,
@@ -17437,6 +17693,8 @@ def _off_text(tool: Tool, organization_id: object) -> str:
         return TEXT_STUDIO_OFF
     if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
         return TEXT_PUBLISH_OFF
+    if tool.studio_data and not agent_oauth.studio_handover_allowed(organization_id):
+        return TEXT_EXPORT_OFF
     return TEXT_WRITES_OFF
 
 
@@ -17459,7 +17717,9 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     ``agent_dispatch_record_orgs`` names (SW-108b-1). The three Studio folder
     tools only for an organization of ``agent_oauth.studio_folder_allowed``
     (STU-ONE-5), and ``studio_publish`` only for one of
-    ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1)."""
+    ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1).
+    ``studio_export_data`` only for one of
+    ``agent_oauth.studio_handover_allowed`` (STU-MCP S3a)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -17481,6 +17741,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
         return False
     if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
+        return False
+    if tool.studio_data and not agent_oauth.studio_handover_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False
@@ -17814,7 +18076,6 @@ __all__ = [
     "DISPATCH_RECORD_TEXTS",
     "DISPATCH_ROW_KEYS",
     "DISPATCH_TASK",
-    "REPORT_SESSION_REACH",
     "DOOR_APPS_ROUTE",
     "DOOR_APP_ROUTE",
     "DOOR_LIMIT_ARG",
@@ -17964,6 +18225,7 @@ __all__ = [
     "REPORT_CHECK",
     "REPORT_CHECK_KEYS",
     "REPORT_JOB",
+    "REPORT_SESSION_REACH",
     "REPORT_SUBAGENT",
     "REQUEST_ASK_ROUTE",
     "REQUEST_READ_ROUTE",
