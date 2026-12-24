@@ -83,6 +83,7 @@ func answerOf(plain []byte) (answerAsk, bool) {
 type heard struct {
 	sender types.JID
 	at     time.Time
+	gone   bool // somebody deleted it
 }
 
 type heardKey struct{ group, id string }
@@ -128,8 +129,8 @@ func (l *heardList) keep(group string, m message, now time.Time) {
 func (l *heardList) drop(group, id string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, ok := l.have[heardKey{group, id}]; ok {
-		l.have[heardKey{group, id}] = heard{}
+	if h, ok := l.have[heardKey{group, id}]; ok {
+		l.have[heardKey{group, id}] = heard{at: h.at, gone: true}
 	}
 }
 
@@ -137,7 +138,7 @@ func (l *heardList) find(group, id string) (heard, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	h, ok := l.have[heardKey{group, id}]
-	return h, ok && !h.at.IsZero()
+	return h, ok && !h.gone
 }
 
 // remember keeps each new message of a batch that the gateway stored, and

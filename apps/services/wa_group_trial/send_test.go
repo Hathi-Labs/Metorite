@@ -233,6 +233,7 @@ func TestTheMemoryKeepsTheFirstMessageAndItsLimit(t *testing.T) {
 		t.Errorf("the second sender of an id won: %v %v", h, ok)
 	}
 	l.drop("g", "a")
+	l.keep("g", one("b", "300000000000001@lid"), now)
 	l.keep("g", one("a", "300000000000002@lid"), now)
 	if _, ok := l.find("g", "a"); ok {
 		t.Error("a deleted message came back")
