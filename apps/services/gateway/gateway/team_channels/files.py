@@ -1,6 +1,6 @@
 """The photos and the files of a linked WhatsApp group (FILES-1a, task 6748).
 
-Spec: ``project-docs/specs/team_chats.md`` §7.15. Migrations 825 and 830.
+Spec: ``project-docs/specs/team_chats.md`` §7.15. Migrations 825 and 833.
 
 This module is the ONE writer and the ONE reader of ``team_channel_files``.
 A trigger writes ``team_channel_file_drops``, and only :func:`forget_drops`
@@ -408,7 +408,7 @@ SELECT f.sent_at, f.id
 
 def list_sql(*, kind: bool = False, after: bool = False, before: bool = False,
              place: bool = False) -> str:
-    """One page of the list. The page comes from the index of migration 830, and
+    """One page of the list. The page comes from the index of migration 833, and
     then each file gets the person of its message."""
     also = "".join((
         "\n     AND f.kind = CAST(:kind AS text)" if kind else "",
