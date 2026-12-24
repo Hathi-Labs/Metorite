@@ -304,6 +304,7 @@ or D2, never in the caller.
 | C7 | `mcp_call` | `studio` | `mcp_tools._list_stored` and `_live`, the `except Exception` branch, by the map of §4.3, as C5 does. C7 also records `mcp_tool_error` around `shape_result` in `_live`, which raises `ListFailed(REASON_TOOL_ERROR)` after that `try`. `cache_unavailable` is our Redis, so it does not count | an `mcp_*` code |
 | D1 | `door_5xx` | from the `X-Actor-Via` prefix | `TenantScopeMiddleware.__call__`, an `except Exception` before the `finally` that releases the tenant. It records, then raises again | `unhandled_500` |
 | D2 | `door_5xx` | from the `X-Actor-Via` prefix | `TenantScopeMiddleware.__call__` wraps `send`, and reads the status of `http.response.start`. It counts only a response that no exception of D1 passed | `route_500`, `route_upstream` |
+| D3 | `door_5xx` | `app` | `action_broker.broker._settle_stopped`, after the handler of an approved action raised (AP-BUG-4). The approve route answers 200, so D1 and D2 see no error. It skips a busy database and a cancel, and it records an `HTTPException` too | `unhandled_500` |
 
 **One writer for each request.** `record_tool_failure` marks the request
 scope. D2 skips the response of a marked request. So a Studio live read that
