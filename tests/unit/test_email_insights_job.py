@@ -2594,28 +2594,81 @@ class TestALateFile:
         assert (await self._run(w)).read == 0
 
     @pytest.mark.parametrize("finance", [True, False])
-    async def test_a_mail_with_more_than_three_late_files(self, w, monkeypatch, finance):
-        """One open stores five files, with one date. One pass reads three, and
-        the mail then counts as one that lost a part."""
-        mid, model = await self._read_mail(w, monkeypatch)
-        for k in range(3):
-            self._add_file(w, mid, name=f"{k}.txt")
+    @pytest.mark.parametrize("when", ["first", "late"])
+    async def test_a_mail_with_five_files(self, w, monkeypatch, when, finance):
+        """One open stores five files, with one date. One pass reads three: a PDF
+        first, and then by name. The log line counts the other two. The mail did
+        not fail, so it is in no number, and nobody reads it again."""
+        mid, model = await self._read_mail(w, monkeypatch, body="Thank you.")
+        if when == "first":
+            self._sql(w, "UPDATE email_messages SET insights_at = NULL WHERE id = "
+                         "CAST(:m AS uuid)", m=mid)
         if not finance:
             model.screen_answer = frozenset()
-        with monkeypatch.context() as m:  # Three files are not too many.
-            m.setattr(job, "_FILES_LEFT_SQL", text("SELECT 1/0"))
-            stats = await self._run(w)
-        assert (stats.failed, len(w.fetched), await self._count(w)) == (0, 3, (0, 0))
-        for k in range(5):
-            self._add_file(w, mid, name=f"again-{k}.txt")
+        # A picture and a sheet take no place. The ids are random.
+        for name in ("a.png", "a.xlsx"):
+            self._add_file(w, mid, name=name)
+        ids = {name: self._add_file(w, mid, name=name)
+               for name in ("d.txt", "Z.PDF", "c.txt", "B.txt", "a.txt")}
+        self._sql(w, "UPDATE email_attachments SET created_at = now() "
+                     "WHERE message_id = CAST(:m AS uuid)", m=mid)
         async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
             assert (await job.count_pending(db, w.box.aid)).files == 3
-        w.live = self._TWO.replace("INV-300", "INV-400").encode()
+        w.log.clear()
         stats = await self._run(w)
-        assert (len(w.fetched), stats.drops["late_files_left"]) == (6, 1)
-        assert await self._count(w) == (0, 1)
-        assert self._refs(w) == ["INV-204", *(["INV-300", "INV-400"] if finance else [])]
-        assert (await self._run(w)).read == 0
+        assert w.fetched == [ids["Z.PDF"], ids["a.txt"], ids["B.txt"]]
+        assert (stats.read, stats.late, stats.failed) == (1, int(when == "late"), 0)
+        assert [kw["drop_files_left_out"] for name, kw in w.log
+                if name == "email.insights.batch"] == [2]
+        assert _row(w.p.admin_engine, mid).insights_tries == 0
+        assert await self._count(w) == (0, 0)
+        assert (await self._run(w)).read == 0 and len(w.fetched) == 3
+        # A file that comes after that is read as a late file.
+        w.live = self._TWO.encode()
+        self._add_file(w, mid, name="later.txt")
+        stats = await self._run(w)
+        assert (stats.late, stats.drops["files_left_out"], len(w.fetched)) == (1, 0, 4)
+
+    async def test_the_late_files_of_another_mailbox(self, w, monkeypatch):
+        """Two mailboxes of one organization. The count, the estimate and the
+        batch of one never see the late files of the other. The read of the files
+        is bound to the mailbox, else each mailbox pays for all of them."""
+        self._flag(monkeypatch, "")
+        Model(monkeypatch, screen=frozenset())
+        other = _box(w.p, w.p.org_a, w.tag)
+        self._many(w, 3, late=True)
+        mine, w.box = w.box, other
+        self._many(w, 1, late=True)
+        read = _message(w.p.admin_engine, org=w.p.org_a, aid=other.aid)
+        self._sql(w, "UPDATE email_messages SET insights_at = now() WHERE id = "
+                     "CAST(:m AS uuid)", m=read)
+        for box, late in ((mine, 3), (other, 1)):
+            w.box = box
+            assert await self._count(w) == (late, 0)
+            async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
+                assert (await job.count_pending(db, box.aid)).late == late
+                assert await self._files_looked_at(db, box.aid) == late
+            stats = await self._run(w)
+            assert (stats.read, stats.late) == (late, late)
+            assert await self._count(w) == (0, 0)
+
+    @staticmethod
+    async def _files_looked_at(db: Any, aid: str) -> int:
+        """The file rows that the late rule reads, from the real plan."""
+        [plan] = (await db.execute(
+            text("EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1 FROM email_messages em "
+                 f"WHERE {job._LATE}"),
+            {"aid": aid, "max_tries": job.MAX_TRIES,
+             "suffixes": sorted(job.FILE_SUFFIXES)})).one()
+        plan = json.loads(plan) if isinstance(plan, str) else plan
+        steps, found = [plan[0]["Plan"]], []
+        while steps:
+            step = steps.pop()
+            steps += step.get("Plans", [])
+            if step.get("Alias") == "ea":
+                found.append(round(step["Actual Rows"] * step["Actual Loops"]))
+        [rows] = found
+        return rows
 
     @pytest.mark.parametrize(("state", "refs"), [
         ("open", ["INV-204"]), ("done", ["INV-204", "None"]),
@@ -2653,7 +2706,7 @@ class TestALateFile:
         await self._read_mail(w, monkeypatch)
         await self._run(w)
         jit = next(i for i, s in enumerate(w.sql) if "jit = off" in s)
-        late = [i for i, s in enumerate(w.sql) if "max(ea.created_at)" in s]
+        late = [i for i, s in enumerate(w.sql) if "max(u.newest)" in s]
         assert len(late) == 1 and late[0] > jit
 
 

@@ -60,8 +60,8 @@ due date or the time of the import. Both days count.
   fact (``insights_job.count_unread``). ``more`` is true above 1,000.
   It holds the mail that waits for its text (MIQ-9h) and the mail with a late
   file (MIQ-9i). ``gave_up`` is the mail that failed for good, also when it is
-  in the trash or from a newsletter now, the mail with nothing to read after 14
-  days, and the mail with more late files than one read takes.
+  in the trash or from a newsletter now, and the mail with nothing to read after
+  14 days. A file above the third one of a mail is in no number.
   ``off`` is the number of the mailboxes with Insights off, and their mail is
   in no other number.
 * No filter of the request changes the numbers. A mail that nobody read has no

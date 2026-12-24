@@ -65,6 +65,7 @@ from fastapi import HTTPException
 from gateway.routes.email.automation import insights as route
 from gateway.routes.email.automation import insights_job as job
 from gateway.routes.email.automation import insights_store as store
+from gateway.routes.email.automation.insights_screen import FILE_LIMIT
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -444,8 +445,9 @@ class TestTheTool:
             return out[at + 1:end]
 
         waits = ("Imported inbox and archive mail of this period that Insights has not read "
-                 "yet: {}. It can be from any sender or customer, so a total can be too low, "
-                 "and an empty answer does not prove none. Say so, with the number.")
+                 "yet, or not completely: {}. It can be from any sender or customer, so a "
+                 "total can be too low, and an empty answer does not prove none. Say so, with "
+                 "the number.")
         failed = ("Mail of this period that Insights could not read: 2. It can include mail "
                   "that is in the trash now. Its facts can be missing, so a total can be too "
                   "low. Say so.")
@@ -498,7 +500,8 @@ class TestTheTool:
             "apart. A number that comes again from one company with the same type, amount and "
             "currency counts once, in the period of the mail that Insights read first. So "
             "monthly orders with one number, or equal payments or credits on one invoice, can "
-            "show as one. A resent receipt or credit can show as two.")
+            "show as one. A resent receipt or credit can show as two. Insights reads at most "
+            f"{FILE_LIMIT} files of a mail.")
 
     async def test_the_tool_with_no_dates_says_all_dates_and_sends_no_day(self, gw):
         for over in ({}, {"rows": [], "totals": [], "total_count": 0}):
@@ -1415,7 +1418,7 @@ class TestTheMailThatWaits:
             return SimpleNamespace(row=row, content=_INVOICE.encode(), stopped=None)
         monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
         assert (await u.read())["unread"] == {**NONE, "waiting": 1}
-        assert "has not read yet: 1." in (await u.tool(monkeypatch))[2]
+        assert "has not read yet, or not completely: 1." in (await u.tool(monkeypatch))[2]
         assert (await u.read(since="2024-01-01", until="2024-12-31"))["unread"] == NONE
         await self._run_job(u, monkeypatch)
         assert (await u.read())["unread"] == NONE
@@ -1427,7 +1430,8 @@ class TestTheMailThatWaits:
 
         u.mail(body_text=_INVOICE)
         before = await u.tool(monkeypatch)
-        assert "has not read yet: 1." in before[2] and before[0].startswith("No facts match")
+        assert "has not read yet, or not completely: 1." in before[2]
+        assert before[0].startswith("No facts match")
         await self._run_job(u, monkeypatch)
         assert (await u.read())["unread"] == NONE
         after = await u.tool(monkeypatch)
@@ -1472,7 +1476,7 @@ class TestTheMailThatWaits:
         alone = await u.read(account_id=_aid(shut))
         assert alone["enabled"] is False and alone["unread"] == {**NONE, "off": 1}
         out = await u.tool(monkeypatch)
-        assert "has not read yet: 1." in out[2]
+        assert "has not read yet, or not completely: 1." in out[2]
         assert out[3].startswith("Mailboxes here with Insights off: 1.")
 
     async def test_the_count_follows_the_scope(self, u, monkeypatch):
