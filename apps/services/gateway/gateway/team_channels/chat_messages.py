@@ -213,8 +213,9 @@ FILE_ANY = "any"
 
 
 def _has_file(row: str, kind: bool) -> str:
-    """The clause: the row has a file, and with *kind* a file of ``:file_kind``."""
-    return f"""AND EXISTS (
+    """The clause: the row has a file, and with *kind* a file of ``:file_kind``.
+    Only a media message can have one, and that test costs no read."""
+    return f"""AND {row}.kind = 'media' AND EXISTS (
          SELECT 1 FROM team_channel_files f
           WHERE f.organization_id = {_BOUND_ORG}
             AND f.channel_id = {row}.channel_id

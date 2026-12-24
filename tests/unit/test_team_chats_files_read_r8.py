@@ -582,19 +582,20 @@ async def test_a_search_for_files_reads_only_the_groups_of_the_member(wa) -> Non
 
 @_DB_GATE
 async def test_a_search_for_files_ends_in_its_time(wa, app_engine) -> None:  # noqa: F811
-    """As the app role under FORCE RLS, with 200,000 messages and 25,000
-    files of one group. The scan of the newest messages finds none, so it
-    reads all of its 20,000 rows."""
-    chat = await _group(wa, "asha")
+    """As the app role under FORCE RLS, with four groups of 50,000 messages.
+    One message of ten is media, and 25,000 files are older than each scan.
+    So the search finds none, and it reads all of its 80,000 rows."""
+    chats = [await _group(wa, "asha", title=f"G{i}") for i in range(4)]
     _admin(wa.p, wa.a,
            "WITH m AS (INSERT INTO team_channel_messages (organization_id, channel_id, source, "
            "source_key, sent_at, kind, sender_label, body) SELECT CAST(:o AS uuid), "
-           "CAST(:c AS uuid), 'trial', 'k' || i, now() - i * interval '1 minute', 'media', "
-           "'Asha', '' FROM generate_series(1, 200000) i "
+           "g.c, 'trial', 'k' || i, now() - i * interval '1 minute', "
+           "CASE WHEN i % 10 = 0 OR i > 43750 THEN 'media' ELSE 'text' END, 'Asha', 'k' || i "
+           "FROM generate_series(1, 50000) i, unnest(CAST(:c AS uuid[])) g (c) "
            "RETURNING organization_id, channel_id, id, sent_at) "
            "INSERT INTO team_channel_files (organization_id, channel_id, message_id, state, "
            "sent_at) SELECT organization_id, channel_id, id, 'failed', sent_at FROM m "
-           "ORDER BY sent_at LIMIT 25000", c=chat)
+           "ORDER BY sent_at LIMIT 25000", c=chats)
     _admin(wa.p, wa.a, "ANALYZE team_channel_files")
     _admin(wa.p, wa.a, "ANALYZE team_channel_messages")
     for kind in (chat_messages.FILE_ANY, "image"):
@@ -604,7 +605,7 @@ async def test_a_search_for_files_ends_in_its_time(wa, app_engine) -> None:  # n
                       {"ms": str(chat_messages.SEARCH_TIMEOUT_MS)})
             got = c.execute(text("EXPLAIN (ANALYZE, FORMAT JSON) "
                                  + chat_messages.found_sql(files=kind)),
-                            {"ids": [chat], "scan": chat_messages.SEARCH_SCAN,
+                            {"ids": chats, "scan": chat_messages.SEARCH_SCAN,
                              "matches": 500, "n": 51, "words": ["%"], "sender": None,
                              **({} if kind == chat_messages.FILE_ANY else {"file_kind": kind})},
                             ).scalar_one()
