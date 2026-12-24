@@ -14,7 +14,21 @@ not a pass.
 
 **The mutations.** Each ran on 2026-12-24, and the test in brackets went red.
 
-MUTATIONS
+* ``_MEMBERS_SQL`` with no org, or with each status (case 3).
+* An entry with no word matches each person, or a part of a word matches (case 2).
+* The share skips the hash (cases 5 and 6), or the version (case 4).
+* The hash holds the addresses only (cases 5 and 6).
+* No ``_acting_agent`` in the check, the share or the unshare (case 9).
+* The check takes the lock (``test_r8_the_check_takes_no_lock_and_writes_nothing``).
+* ``kept`` counts the share, or the audience reads the first page (case 12).
+* No refusal of another owner, of an app that is not kept, or of code with no
+  approval (case 7).
+* The unshare knows each member, or a stranger costs one more query (case 3).
+* One guest role of two makes a guest (the guest case), or a guest with no
+  active account shows (case 12).
+* The log names the people (case 15).
+* A null key counts as no key, or the share builds its card with no lock (the
+  hermetic twin).
 """
 
 from __future__ import annotations
@@ -507,7 +521,7 @@ def test_r8_case_12_a_person_past_the_first_page(world) -> None:  # noqa: F811
     _admin(world, "INSERT INTO app_grants (organization_id, app_id, subject, role, granted_by) "
                   "SELECT :o, CAST(:p AS uuid), 'p' || lpad(n::text, 3, '0') || :t, 'use', :b "
                   "FROM generate_series(1, 120) n", t=tail, o=world.a, b=OWEN)
-    # Two teams reach the last person. The older one wins, and the card names it.
+    # Two teams reach the last person. The older install wins, and the card names it.
     _admin(world, "INSERT INTO org_group (organization_id, slug, display_name) "
                   "VALUES (:o, :s, 'Zebra')", o=world.a, s=f"zebra{TAG}")
     _admin(world, "INSERT INTO org_group_member (group_id, user_id, organization_id) SELECT g.id, "
@@ -516,8 +530,13 @@ def test_r8_case_12_a_person_past_the_first_page(world) -> None:  # noqa: F811
            o=world.a, s=f"%{TAG}", e=f"p120{tail}")
     _run(world, lambda: _install(world, f"group:zebra{TAG}"))
     _run(world, lambda: _install(world, SALES))
-    assert _keeps(world, "person 119", "Person 120") == {
-        f"p119{tail}": None, f"p120{tail}": {"through": "group", "team": "Zebra", "version": 1}}
+    # Each team is the older one in turn, so no fixed order of the rows is right.
+    for older, name in ((f"group:zebra{TAG}", "Zebra"), (SALES, "Sales")):
+        _admin(world, "UPDATE package_install SET created_at = (SELECT min(created_at) FROM "
+                      "package_install) - interval '1 day' WHERE app_id = CAST(:p AS uuid) "
+                      "AND scope_subject = :s", s=older)
+        assert _keeps(world, "person 119", "Person 120") == {
+            f"p119{tail}": None, f"p120{tail}": {"through": "group", "team": name, "version": 1}}
 
 
 def test_r8_cases_13_and_14_an_unshare_ends_the_role(world) -> None:  # noqa: F811

@@ -1228,6 +1228,13 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - ⚠️ A sentence in `words` holds no slug, id, enum or address. The names come from other people, so a tool that gives them to a model marks them as untrusted text.
         - ⚠️ The team members are one set, and the plan has no nested loop. With no table statistics, a lookup for each of 5,000 people in 100 teams took 87 s. Now the read takes about 1 s.
         - Fences: `test_studio_package_audience.py`, `test_studio_package_audience_r8.py`, `test_studio_route_gate.py`, `test_mcp_edge_coverage.py` (`NEVER_ON_THE_EDGE`).
+    - **WS-STU SHARE-3a-3a, the check of a share** (task 6701, `routes/studio/packages.py::check_share`, `package_host/share_check.py`, `ai_studio_rows/SHARE-3a-3.md`). `POST /studio/packages/{id}/share/check` finds people by name or address, and says what a share or an unshare does. It has no flag.
+        - ⚠️ `share_check.card` is the ONE builder of the card. The check calls it with no lock, and the share calls it under its locks, when the body holds `version` and `share_hash`. Never compute a fact of the card in a second place.
+        - ⚠️ The check is a read: no lock, no write, no audit row and no log line about a person. An agent, a dispatched run and a sandbox get 404 on the check, the share and the unshare.
+        - ⚠️ An entry with no match has one text and the same statements, whatever the reason. Never add a query for a person who does not match. Never repeat the entry in the answer.
+        - ⚠️ The match of a name runs in Python (`share_check.words`), so no text of the request is a pattern in the SQL.
+        - `audience.kept_after_unshare` answers what a person keeps after an unshare, by the pick rule of the audience.
+        - Fences: `test_studio_share_check.py`, `test_studio_share_check_r8.py`, `test_studio_route_gate.py`, `test_mcp_edge_coverage.py` (`NEVER_ON_THE_EDGE`).
     - **WS-STU J3a, the stop of a package** (`studio/packages_store.pause_package` and `resume_package`, `routes/studio/invoke.py::_check`, `resolve.INSTALLS_SQL`, `ai_studio.md` §14 J3a). No route and no new flag. Migration 417 (at build) adds `apps.paused_at` and `apps.paused_by`.
         - ⚠️ One transaction, in this order: the `apps` row `FOR UPDATE`, the stamp, `store.pause_install` or `resume_install` for each install, then one `app_audit` row through `packages_store._audit`. Only the package store writes the two columns.
         - ⚠️ The two functions find a package of any member of the bound org, because an admin stops a package (§9 item 7). The store does not decide who may call, so the later route checks it.
