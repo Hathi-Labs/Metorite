@@ -101,12 +101,26 @@ async def test_a_missing_current_id_falls_back_to_the_row() -> None:
     assert _run.pmid == "OLD-ID"
 
 
-async def test_the_log_records_the_id_actually_called() -> None:
-    """When the two differ the row was re-keyed mid-run; the history should show
-    what we called, or the next person debugging this chases the wrong id."""
+async def test_the_log_records_the_id_of_the_mail_when_the_rule_ended() -> None:
+    """With no move, that is the id that the run called. Undo calls the
+    provider with it when we no longer hold the mail (EM-T4a-3 PR 4a)."""
     db = _db(current_pmid="NEW-ID")
     await _run(db, taken=["LABEL"], errors=[])
     assert _logged(db)["pmid"] == "NEW-ID"
+
+
+async def test_the_log_records_the_new_id_after_a_move() -> None:
+    """Outlook gives a moved mail a new id, and the old one answers 404. So
+    the id that the run called would be a dead one."""
+    db = _db(current_pmid="NEW-ID")
+    provider = AsyncMock()
+    provider.move_to_folder.return_value = "ID-AFTER-THE-MOVE"
+    match = {"rule": {**_RULE, "actions": [{"type": "ARCHIVE"}]}, "reason": "x"}
+    await m._apply_and_log_match(
+        db, provider, _row(), {"email": "n@x.com"}, {}, match, True,
+        "", "", "me@x.com", _ACC, sole_match=True)
+    provider.move_to_folder.assert_awaited_once_with("NEW-ID", "archive")
+    assert _logged(db)["pmid"] == "ID-AFTER-THE-MOVE"
 
 
 def test_the_id_is_reread_inside_the_apply_branch() -> None:
