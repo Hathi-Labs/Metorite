@@ -15,6 +15,8 @@ R7 fences named here:
 * ``email-insights-sent-again`` (R8, MIQ-9e): two equal facts with no number
   are one fact in one mail, in one thread, or at most 21 days apart. Else they
   are two. A body and a file of one mail count once.
+* ``email-insights-number-again`` (R8, MIQ-9j): a number that keeps its row in
+  another mail still takes the equal text of its own mail.
 * ``email-insights-mailbox-check`` (R8): a write that names a message of
   another mailbox, or a file of another message, writes nothing. A mailbox
   that is not opted in writes nothing.
@@ -1238,6 +1240,245 @@ class TestSentAgainOrOrderedAgain:
                 done, _ = await asyncio.wait({task}, timeout=2)
             await asyncio.wait_for(task, 20)
         assert (not done, [r["ref"] for r in b.rows()]) == (True, ["PO-77"])
+
+    # ── a number that comes again (MIQ-9j, task 6631) ─────────────────────────
+
+    @pytest.fixture
+    async def again(self, b):
+        """PO-77 has its row in the FIRST mail. The second mail comes 5 days
+        later in a new thread, and it holds PO-77 again. ``read`` reads it as
+        the job does."""
+        first = b.mail(0, thread="t-1")
+        await b.write(first, self.order("PO-77"))
+        b.first, b.second = first, b.mail(5, thread="t-2")
+
+        async def read(*steps: tuple[str | None, list[Fact]], version: str = "fin-1",
+                       mid: str = b.second) -> list[store.WriteResult]:
+            numbers: set[store.Money] = set()
+            out = []
+            for att, facts in steps:
+                async with _as_member(b.p, b.p.org_b), tenant_session() as db:
+                    res = await store.write_facts(db, b.home.aid, mid, att, version, facts,
+                                                  numbers=numbers)
+                assert res.refused is None
+                numbers |= res.numbers
+                out.append(res)
+            return out
+        b.read = read
+        b.shape = lambda: sorted((r["ref"] or "", int(r["amount"]),
+                                  "first" if str(r["message_id"]) == b.first else "second")
+                                 for r in b.rows())
+        return b
+
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "body-first"])
+    async def test_a_number_sent_again_takes_the_body_of_its_mail(self, again, number_first):
+        steps = [(again.pdf(again.second), [self.order("PO-77")]), (None, [self.order()])]
+        steps = steps if number_first else steps[::-1]
+        for version in ("fin-1", "fin-1", "fin-2"):
+            res = await again.read(*steps, version=version)
+            assert again.shape() == [("PO-77", 5000, "first")]
+            if number_first:
+                assert [(r.written, r.kept, r.deleted) for r in res] == [(0, 1, 0)] * 2
+            else:
+                assert [(r.written, r.kept, r.deleted) for r in res] == [(1, 0, 0), (0, 1, 1)]
+
+    async def test_a_number_in_the_body_takes_the_file_with_none(self, again):
+        await again.read((again.pdf(again.second), [self.order()]), (None, [self.order("PO-77")]))
+        assert again.shape() == [("PO-77", 5000, "first")]
+
+    async def test_a_late_file_takes_the_stored_body(self, again):
+        """Another run of the job, so it knows nothing of the body. Task 6695
+        writes a late file alone."""
+        await again.read((None, [self.order()]))
+        assert len(again.rows()) == 2
+        (late,) = await again.read((again.pdf(again.second), [self.order("PO-77")]))
+        assert (late.written, late.kept, late.deleted) == (0, 1, 1)
+        assert again.shape() == [("PO-77", 5000, "first")]
+
+    @pytest.mark.parametrize("late", [False, True], ids=["one-run", "two-runs"])
+    @pytest.mark.parametrize(("file_first", "want"), [
+        (True, ["", "INV-7"]), (False, ["INV-7"])], ids=["file-first", "body-first"])
+    @pytest.mark.parametrize("kind", ["payment_confirmation", "credit_note", "purchase_order"])
+    async def test_a_number_that_the_body_repeats_leaves_the_file_with_both(
+        self, again, kind, file_first, want, late,
+    ):
+        """Verify of c5ca6d9cea. One file gives INV-7 and an equal fact with no
+        number, so they are two. The body repeats INV-7, and its row names the
+        file. With the body first, the row names the body, and it takes the
+        fact of the file (MIQ-9e). Each count is the one of before MIQ-9j."""
+        number, plain = (self.order(ref, fact_type=kind, amount=Decimal(700))
+                         for ref in ("INV-7", None))
+        mids = [again.second, again.mail(100, thread="t-9")]
+        steps = {mid: [(again.pdf(mid), [number, plain]), (None, [number])] for mid in mids}
+
+        async def read(mid: str, version: str) -> None:
+            mine = steps[mid] if file_first else steps[mid][::-1]
+            for run in ([mine[:1], mine[1:]] if late else [mine]):
+                await again.read(*run, mid=mid, version=version)
+
+        def got() -> list[str]:
+            return sorted(r["ref"] or "" for r in again.rows() if r["fact_type"] == kind
+                          and r["amount"] == 700)
+        for version in ("fin-1", "fin-1", "fin-2"):
+            await read(mids[0], version)
+            assert got() == want
+        # The same mail again in a new thread. An order adds nothing. Money that
+        # moved again adds the fact of the file. So does a file that comes in a
+        # later run: it does not know the number that the body gave (MIQ-9i).
+        adds = kind != "purchase_order" or (late and not file_first)
+        for _read in (1, 2):
+            await read(mids[1], "fin-2")
+            assert got() == (sorted(["", *want]) if adds else want)
+
+    @pytest.mark.parametrize("shape", ["advice-first", "text-first", "late-file"])
+    @pytest.mark.parametrize(("kind", "want"), [
+        ("payment_confirmation", [("", 1), ("", 2), ("INV-9", 0)]),
+        ("credit_note", [("", 1), ("", 2), ("INV-9", 0)]),
+        ("payment_request", [("INV-9", 0)]),
+        ("invoice", [("INV-9", 0)]),
+    ])
+    async def test_equal_parts_of_one_invoice_are_payments(self, again, shape, kind, want):
+        """Review of e820761509. The number of a payment, or of a refund, names
+        the invoice, so part 2 and part 3 keep their text. In one mail the
+        advice takes the text, as before. A request for the same debt, and an
+        invoice that comes again, count once."""
+        advice, text_ = (self.order(ref, fact_type=kind, amount=Decimal(50000))
+                         for ref in ("INV-9", None))
+        mails = [again.mail(100 + 30 * n, thread=f"p-{n}") for n in range(3)]
+        files = [again.pdf(mid) for mid in mails]
+        for version in ("fin-1", "fin-1", "fin-2"):
+            for mid, file in zip(mails, files, strict=True):
+                steps = [(file, [advice]), (None, [text_])]
+                if shape == "late-file":  # Each source in its own run of the job.
+                    await again.read(steps[1], mid=mid, version=version)
+                    await again.read(steps[0], mid=mid, version=version)
+                else:
+                    await again.read(*(steps if shape == "advice-first" else steps[::-1]),
+                                     mid=mid, version=version)
+            got = sorted((r["ref"] or "", mails.index(str(r["message_id"])))
+                         for r in again.rows() if r["fact_type"] == kind)
+            assert got == want
+
+    async def test_one_source_that_gives_both_keeps_both(self, again):
+        """An order with no number beside PO-77, in one file. With PO-77 in the
+        body too, the text of the file is the text of PO-77."""
+        both, file = [self.order("PO-77"), self.order()], again.pdf(again.second)
+        for _read in (1, 2):
+            await again.read((file, both))
+            assert again.shape() == [("", 5000, "second"), ("PO-77", 5000, "first")]
+        for _read in (1, 2):
+            await again.read((file, both), (None, [self.order("PO-77")]))
+            assert again.shape() == [("PO-77", 5000, "first")]
+        await again.read((None, [self.order("PO-77")]), (file, both))
+        assert again.shape() == [("PO-77", 5000, "first")]
+
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "body-first"])
+    @pytest.mark.parametrize("over", [
+        {"amount": Decimal("5000.01")}, {"currency": "USD"}, {"currency": None},
+        {"fact_type": "invoice"},
+    ], ids=["amount", "currency", "no-currency", "type"])
+    async def test_a_body_with_another_amount_is_a_second_order(self, again, over, number_first):
+        steps = [(again.pdf(again.second), [self.order("PO-77")]), (None, [self.order(**over)])]
+        await again.read(*(steps if number_first else steps[::-1]))
+        assert [r["ref"] for r in again.rows()] == ["PO-77", None]
+
+    async def test_a_number_that_comes_again_takes_no_other_mail(self, again):
+        """An order with no number in a third thread, and one of a colleague's
+        mailbox. Each stays."""
+        other = _mailbox(again.p, again.p.org_b, again.tag)
+        await again.write(again.mail(4, thread="t-3"))
+        await again.write(again.mail(5, thread="t-2", box=other), box=other)
+        await again.read((again.pdf(again.second), [self.order("PO-77")]), (None, [self.order()]))
+        assert sorted(r["ref"] or "" for r in again.rows()) == ["", "PO-77"]
+        assert len(again.rows(other)) == 1
+
+    @pytest.mark.parametrize("state", ["done", "dismissed"])
+    async def test_a_number_that_comes_again_drops_no_mark(self, again, state):
+        """In both write orders. A new version keeps the mark too."""
+        await again.read((None, [self.order()]))
+        again.mark(again.second, state)
+        file = again.pdf(again.second)
+        for version in ("fin-1", "fin-2"):
+            for steps in ([(file, [self.order("PO-77")]), (None, [self.order()])],
+                          [(None, [self.order()]), (file, [self.order("PO-77")])]):
+                await again.read(*steps, version=version)
+                assert {r["ref"]: r["state"] for r in again.rows()} == {
+                    "PO-77": "open", None: state}
+
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "body-first"])
+    @pytest.mark.parametrize(("sender", "want"), [("ravi@gmail.com", 1), ("priya@gmail.com", 2)])
+    async def test_two_people_at_a_free_host_with_one_number(self, b, sender, want, number_first):
+        """The key of a number holds the domain only. So the PO-1 of Priya has
+        no row, and her text is the only trace of her order."""
+        await b.write(b.mail(0, sender="ravi@gmail.com"), self.order("PO-1"))
+        mid = b.mail(5, sender=sender)
+        steps = [(b.pdf(mid), self.order("PO-1")), (None, self.order())]
+        numbers: frozenset[store.Money] = frozenset()
+        for att, fact in (steps if number_first else steps[::-1]):
+            async with _as_member(b.p, b.p.org_b), tenant_session() as db:
+                numbers |= (await store.write_facts(db, b.home.aid, mid, att, "fin-1", [fact],
+                                                    numbers=numbers)).numbers
+        assert len(b.rows()) == want
+
+    @pytest.mark.parametrize("body_first", [True, False], ids=["body-first", "file-first"])
+    async def test_a_number_that_the_new_version_loses_takes_nothing(self, again, body_first):
+        """PO-88 has its row on file one, of ``fin-1``. File two gives it to
+        ``fin-2`` first, and then file one loses it. The body keeps the order."""
+        one, two = again.pdf(again.second), again.pdf(again.second)
+        order = {"amount": Decimal(88)}
+        await again.read((one, [self.order("PO-88", **order)]))
+        steps = [(two, [self.order("PO-88", **order)]), (None, [self.order(**order)])]
+        await again.read(*(steps[::-1] if body_first else steps), (one, []), version="fin-2")
+        assert again.shape() == [("", 88, "second"), ("PO-77", 5000, "first")]
+
+    async def test_a_write_names_only_the_numbers_that_hold(self, again):
+        """No number of a write that was refused, of a fact with no amount, or
+        of a fact with no number."""
+        (res,) = await again.read((None, [
+            self.order("PO-77"), self.order("PO-9", amount=None), self.order(amount=Decimal(3))]))
+        assert res.numbers == {("purchase_order", Decimal("5000.00"), "INR")}
+        other = _mailbox(again.p, again.p.org_b, again.tag, opted_in=False)
+        _opt_in(again.p.admin_engine, org=again.p.org_b, account_id=other.aid, on=False)
+        res = await again.write(again.mail(0, box=other), self.order("PO-77"), box=other)
+        assert (res.refused, res.numbers) == ("not_opted_in", frozenset())
+
+    async def _overlap(self, b, first, second) -> bool:
+        """Run *second* while the transaction of *first* is open. True when
+        *second* waited."""
+        async def put(db: Any, step: Any) -> None:
+            mid, att, fact = step
+            await store.write_facts(db, b.home.aid, mid, att, "fin-1", [fact])
+
+        async def late() -> None:
+            async with tenant_session() as db:
+                await put(db, second)
+
+        async with _as_member(b.p, b.p.org_b):
+            async with tenant_session() as db:
+                await put(db, first)
+                task = asyncio.create_task(late())
+                done, _ = await asyncio.wait({task}, timeout=2)
+            await asyncio.wait_for(task, 20)
+        return not done
+
+    async def test_a_late_file_waits_for_the_body_of_its_mail(self, again):
+        """The new statement cannot see a body that is not committed. The lock
+        of the mailbox makes it wait."""
+        file = again.pdf(again.second)
+        waited = await self._overlap(again, (again.second, None, self.order()),
+                                     (again.second, file, self.order("PO-77")))
+        assert (waited, again.shape()) == (True, [("PO-77", 5000, "first")])
+
+    async def test_another_mail_never_joins_a_body_that_goes_now(self, again):
+        """With no lock, the third mail joins the body that the file removes.
+        It then gets the key of that body, and a second mailbox another one."""
+        await again.read((None, [self.order()]))
+        (gone,) = [r["dedupe_key"] for r in again.rows() if r["ref"] is None]
+        file, third = again.pdf(again.second), again.mail(7, thread="t-3")
+        waited = await self._overlap(again, (again.second, file, self.order("PO-77")),
+                                     (third, None, self.order()))
+        (row,) = [r for r in again.rows() if r["ref"] is None]
+        assert waited and str(row["message_id"]) == third and row["dedupe_key"] != gone
 
 
 @_DB_GATE

@@ -36,9 +36,9 @@ foreman tell <id> <text>                Send a follow-up turn into the same conv
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
 foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off).
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
-foreman connect --runner                Save the runner token of this machine at a hidden prompt. Nothing uses it yet.
+foreman connect --runner                Save the runner token of this machine at a hidden prompt. foreman watch then uses the sync.
 foreman watch [--once] [--agent <id>] [--folder <path>]
-                                        Start an agent here when you press "Ask an agent" in Metorite.
+                                        Start an agent here when you press "Ask an agent" in Metorite. With a runner token, also stop one from there.
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
 foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
 foreman help | --help | -h              Show this help.

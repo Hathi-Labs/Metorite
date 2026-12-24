@@ -676,6 +676,17 @@ def _cond(field: str, value: Any, op: str = "eq") -> dict[str, Any]:
     return {"field": field, "op": op, "value": value}
 
 
+def _set_level(app: Any, org: str, obj: str, key: str, level: str | None) -> None:
+    """Set the stored level, as a later publish does. None takes the level away, to store an older view."""
+    with app.w.p.admin_engine.begin() as c:
+        done = c.execute(text(
+            "UPDATE studio_object_fields f SET spec = CASE WHEN CAST(:l AS text) IS NULL THEN f.spec - 'sensitivity' "
+            "ELSE jsonb_set(f.spec, '{sensitivity}', to_jsonb(CAST(:l AS text))) END FROM studio_objects o "
+            "WHERE o.id = f.object_id AND o.package_id = CAST(:p AS uuid) AND o.name = :o AND f.key = :k"),
+            {"l": level, "p": app.at[org].pid, "o": obj, "k": key})
+        assert done.rowcount == 1
+
+
 def test_r8_a_saved_view_gives_a_name_and_no_sensitive_value_to_anyone(app) -> None:
     """P1 of the verifier. The views routes have no proof of the app, so each answer is strict: the
     list, the echo of a save and of a change, for the owner and for each member, in both orgs."""
@@ -683,10 +694,12 @@ def test_r8_a_saved_view_gives_a_name_and_no_sensitive_value_to_anyone(app) -> N
             "layout": "table", "columns": ["text", "fee"]}
     want = {**spec, "filter": [_cond("text", "plain")]}
     for org, owner in ((app.w.a, vr.OWEN), (app.w.b, vr.ZED)):
+        # The view is older than the level.
+        _set_level(app, org, "memo", "fee", None)
         status, got = vr._run(app.w, lambda o=org, m=owner: _view(
             app, o, m, "save", object="memo", name="Fees", shared=True, spec=spec))
-        assert status == 200, got
-        assert got["view"]["spec"] == want and got["view"]["dropped"] == 1
+        _set_level(app, org, "memo", "fee", "personal")
+        assert status == 200 and got["view"]["spec"] == spec and got["view"]["dropped"] == 0, got
         vid = got["view"]["id"]
         status, got = vr._run(app.w, lambda o=org, m=owner, v=vid: _view(app, o, m, "patch", v, name="Fees 2"))
         assert status == 200 and got["view"]["spec"] == want
@@ -700,7 +713,7 @@ def test_r8_a_saved_view_gives_a_name_and_no_sensitive_value_to_anyone(app) -> N
         assert str(FEE) in kept  # the row stays, and the owner may read it in a later screen
 
 
-def test_r8_a_view_filters_on_a_restricted_field_for_nobody_and_on_a_personal_one_with_the_right(app) -> None:
+def test_r8_a_view_filters_on_no_sensitive_field_for_anyone(app) -> None:
     org = app.w.a
 
     def save(who: str, cond: Any, obj: str = "pay") -> tuple[int, Any]:
@@ -710,8 +723,9 @@ def test_r8_a_view_filters_on_a_restricted_field_for_nobody_and_on_a_personal_on
         said = [save(who, _cond("iban", v)) for v in (IBAN, "x")]
         assert said[0] == said[1] and said[0][0] == 422
         assert said[0][1]["message"] == "Field `iban` is restricted, so no view can filter on it."
-        status, got = save(who, _cond("bonus", BONUS, "gte"))
-        assert status == 200 and got["view"]["spec"] == {"filter": []} and got["view"]["dropped"] == 1
+        said = [save(who, _cond("bonus", v, "gte")) for v in (BONUS, 1)]
+        assert said[0] == said[1] and said[0][0] == 422
+        assert said[0][1]["message"] == "Field `bonus` is personal, so no view can filter on it."
     # A member with the role `clerk` has no right to either field, and reads one text for each value.
     vr._run(app.w, lambda: vr._map(app.w, app.at[org].pid, {"clerk": [vr.ANA_LOW]}))
     for key, values in (("iban", (IBAN, "x")), ("bonus", (BONUS, 1))):
@@ -727,6 +741,101 @@ def test_r8_a_view_filters_on_a_restricted_field_for_nobody_and_on_a_personal_on
     with app.w.p.admin_engine.connect() as c:
         assert c.execute(text("SELECT count(*) FROM studio_saved_views WHERE spec::text LIKE :v"),
                          {"v": f"%{IBAN}%"}).scalar_one() == 0
+
+
+def test_r8_a_view_sorts_on_a_personal_field_and_on_no_restricted_one(app) -> None:
+    org = app.w.a
+
+    def save(key: str) -> tuple[int, Any]:
+        return vr._run(app.w, lambda: _view(app, org, vr.OWEN, "save", object="pay", name=uuid.uuid4().hex, shared=False,
+                                            spec={"sort": {"field": key, "dir": "asc"}, "columns": ["iban"]}))
+    status, said = save("iban")
+    assert status == 422 and said["message"] == "Field `iban` is restricted, so no view can sort on it."
+    status, got = save("bonus")
+    assert status == 200 and got["view"]["spec"]["sort"]["field"] == "bonus" and got["view"]["dropped"] == 0
+
+
+def test_r8_a_new_spec_removes_no_condition_that_the_member_cannot_see(app) -> None:
+    """Rule 7 of ``views.py``. The two reasons: the level rose, and the field is gone. For the owner, and
+    for a member whose role hides the field. The refusal names the field and no value."""
+    org, plain = app.w.a, _cond("note", "x")
+
+    def call(who: str, op: str, *path: str, **body: Any) -> tuple[int, Any]:
+        return vr._run(app.w, lambda: _view(app, org, who, op, *path, **body))
+
+    def views_of(who: str) -> dict[str, Any]:
+        return {v["id"]: v for v in call(who, "list", object="pay")[1]["views"]}
+    for who, key, value in ((vr.OWEN, "iban", IBAN), (vr.OWEN, "gone", "ZQGONE77"), (vr.ANA_LOW, "bonus", BONUS)):
+        level = {"iban": "restricted", "bonus": "personal"}.get(key)
+        if level:
+            _set_level(app, org, "pay", key, None)
+        status, got = call(who, "save", object="pay", name=uuid.uuid4().hex, shared=False,
+                           spec={"filter": [_cond(key, value), plain]})
+        if level:
+            _set_level(app, org, "pay", key, level)
+        assert status == 200, got
+        vid = got["view"]["id"]
+        seen = views_of(who)[vid]
+        assert seen["spec"] == {"filter": [plain]} and seen["dropped"] == seen["dropped_filters"] == 1
+        # The member saves what the screen shows. That would remove the condition.
+        status, said = call(who, "patch", vid, spec={"filter": [plain], "layout": "board"})
+        assert status == 409 and said["code"] == "view_hides_filter", (who, key, said)
+        assert f"`{key}`" in said["message"] and str(value) not in repr(said)
+        assert call(who, "patch", vid, spec={}, drop_hidden=1)[0] == 422
+        assert call(who, "patch", vid, spec={}, drop_hidden=False)[0] == 409
+        assert views_of(who)[vid] == seen
+        # Any other change goes on, and keeps it.
+        assert call(who, "patch", vid, name=uuid.uuid4().hex)[1]["view"]["dropped"] == 1
+        # The explicit key removes it.
+        status, got = call(who, "patch", vid, spec={"filter": [plain]}, drop_hidden=True)
+        assert status == 200 and got["view"]["dropped"] == 0
+        assert call(who, "patch", vid, spec={"filter": []})[0] == 200  # it sees this one, so it may go
+
+def test_r8_no_new_spec_tells_which_guess_is_the_stored_value(app) -> None:
+    """The fix of the value probe. A spec with the stored condition, with a wrong guess and with none get
+    ONE answer. Mutation: let ``_keep_hidden`` pass a condition that the new spec holds -> red."""
+    org, plain = app.w.a, _cond("note", "x")
+
+    def call(who: str, op: str, *path: str, **body: Any) -> tuple[int, Any]:
+        return vr._run(app.w, lambda: _view(app, org, who, op, *path, **body))
+    for who, key, value in ((vr.OWEN, "iban", IBAN), (vr.ANA_LOW, "bonus", BONUS), (vr.OWEN, "gone", "ZQGONE77")):
+        level = {"iban": "restricted", "bonus": "personal"}.get(key)
+        if level:
+            _set_level(app, org, "pay", key, None)
+        status, got = call(who, "save", object="pay", name=uuid.uuid4().hex, shared=False,
+                           spec={"filter": [_cond(key, value), plain]})
+        if level:
+            _set_level(app, org, "pay", key, level)
+        assert status == 200, got
+        vid = got["view"]["id"]
+        tries = [[_cond(key, v), plain] for v in (value, "a guess")] + [[_cond(key, value)], [plain], []]
+        said = [call(who, "patch", vid, spec={"filter": f}) for f in tries]
+        assert said[0][0] == 409 and all(s == said[0] for s in said), (key, said)
+
+
+def test_r8_a_sort_gives_no_level_to_a_member_with_no_right(app) -> None:
+    """Each key that the member cannot read gets one answer, also a normal one that a role hides: the view
+    saves, and each answer drops the sort. Mutation: refuse a hidden sort -> red."""
+    org = app.w.a
+
+    def call(op: str, *path: str, **body: Any) -> tuple[int, Any]:
+        return vr._run(app.w, lambda: _view(app, org, vr.ANA_LOW, op, *path, **body))
+    vr._run(app.w, lambda: vr._map(app.w, app.at[org].pid, {"clerk": [vr.ANA_LOW]}))
+    sort = {"sort": {"field": "iban", "dir": "asc"}}
+    said = []
+    for level in ("restricted", "personal"):
+        _set_level(app, org, "pay", "iban", level)
+        status, got = call("save", object="pay", name=level, shared=False, spec=sort)
+        assert status == 200, got
+        said.append({k: v for k, v in got["view"].items() if k not in ("id", "name", "created_at", "updated_at")})
+    _set_level(app, org, "pay", "iban", "restricted")
+    assert said[0] == said[1]
+    for seen in call("list", object="pay")[1]["views"]:
+        assert seen["dropped"] == 1 and "dropped_filters" not in seen  # the chat tool reads this count
+        assert seen["spec"]["sort"] is None
+    # The patch gives the same answer, and a view that loses only a sort may change.
+    assert call("patch", got["view"]["id"], spec=sort)[0] == 200
+    assert call("patch", got["view"]["id"], spec={"layout": "board"})[0] == 200
 
 
 def test_r8_a_raise_of_a_level_drops_a_stored_condition_and_costs_no_statement(app) -> None:
