@@ -61,7 +61,7 @@ import { hasCapability } from "@/lib/access";
 import CopilotPanel from "@/app/workflows/components/CopilotPanel";
 import NodeInspector from "@/app/workflows/components/NodeInspector";
 import NodePalette, { type PaletteDrop } from "@/app/workflows/components/NodePalette";
-import RunConsole from "@/app/workflows/components/RunConsole";
+import RunConsole, { eventsFromDetail, shownStatus } from "@/app/workflows/components/RunConsole";
 import TriggerPanel from "@/app/workflows/components/TriggerPanel";
 import { CANVAS_STYLE } from "@/app/workflows/lib/canvasLook";
 import { catalogOffersCrmEvents, catalogOffersWhatsapp, cleanTriggers } from "@/app/workflows/lib/eventTriggers";
@@ -76,6 +76,8 @@ import {
   publishWorkflow,
   rollbackWorkflow,
   runWorkflow,
+  safeTestWorkflow,
+  getRun,
   updateWorkflow,
   validateWorkflow,
 } from "@/app/workflows/lib/api";
@@ -352,6 +354,8 @@ function EditorInner({ id }: { id: string }) {
   const [testPayload, setTestPayload] = useState('{\n  "body": "example"\n}');
   const [runEvents, setRunEvents] = useState<RunEvent[]>([]);
   const [running, setRunning] = useState(false);
+  /** The run that shows is a safe test (FO-61a). */
+  const [safeRun, setSafeRun] = useState(false);
   // Null until the member chooses: open on a desktop, shut on a phone (E7a).
   const [consoleCollapsed, setConsoleCollapsed] = useState<boolean | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -877,7 +881,7 @@ function EditorInner({ id }: { id: string }) {
           data: {
             ...n.data,
             runStatus: results
-              ? (results[n.id]?.status as CCNodeData["runStatus"])
+              ? (shownStatus(results[n.id]?.status, results[n.id]?.output) as CCNodeData["runStatus"])
               : undefined,
             durationMs: results ? results[n.id]?.duration_ms : undefined,
           },
@@ -887,8 +891,11 @@ function EditorInner({ id }: { id: string }) {
     [],
   );
 
-  const onTest = useCallback(async () => {
-    setBusy("test");
+  // `how`: "real" runs each step, "safe" sends nothing (FO-61a), and a run id
+  // is a safe test with the stored input of that past run.
+  const onTest = useCallback(async (how: "real" | "safe" | { again: string } = "real") => {
+    setBusy(how === "real" ? "test" : "safe");
+    setSafeRun(how !== "real");
     setNotice(null);
     setRefusal(null);
     setRunEvents([]);
@@ -903,12 +910,16 @@ function EditorInner({ id }: { id: string }) {
       if (!(await save())) return;
       let payload: Record<string, unknown> = {};
       try {
-        payload = JSON.parse(testPayload || "{}");
+        // A run again reads its input on the server, never from this box.
+        if (typeof how === "string") payload = JSON.parse(testPayload || "{}");
       } catch {
         setNotice("Test payload is not valid JSON");
         return;
       }
-      const res = await runWorkflow(id, payload, true);
+      const res =
+        how === "real"
+          ? await runWorkflow(id, payload, true)
+          : await safeTestWorkflow(id, how === "safe" ? { payload } : { from_run_id: how.again });
       setRunning(true);
       const es = new EventSource(`/api/workflows/runs/${res.run_id}/stream`);
       esRef.current = es;
@@ -919,13 +930,21 @@ function EditorInner({ id }: { id: string }) {
           if (event.event === "node" && event.node_id) {
             setNodeRunStatus(
               event.node_id,
-              event.status as CCNodeData["runStatus"],
+              shownStatus(event.status, event.output) as CCNodeData["runStatus"],
               event.duration_ms,
             );
           }
           if (event.event === "run" && event.status !== "running") {
             setRunning(false);
             es.close();
+            // The stream does not carry which steps had no data to read.
+            if (how !== "real") {
+              void getRun(res.run_id)
+                .then((detail) => {
+                  if (esRef.current === es) setRunEvents(eventsFromDetail(detail));
+                })
+                .catch(() => undefined);
+            }
           }
         } catch {
           /* ignore malformed frames */
@@ -1251,20 +1270,34 @@ function EditorInner({ id }: { id: string }) {
             )}
             {phone ? null : "Validate"}
           </button>
+          <button
+            onClick={() => {
+              if (phone) setPhoneTab(phoneTabAfter("test"));
+              void onTest("safe");
+            }}
+            disabled={busy !== null || running}
+            aria-label={phone ? "Safe test" : undefined}
+            title="Runs only the data steps of the draft. Nothing is sent."
+            className="rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary tech-transition flex items-center gap-1 disabled:opacity-50"
+          >
+            {busy === "safe" || (running && safeRun) ? (
+              <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Icon name="FlaskConical" className="w-3.5 h-3.5" />
+            )}
+            {phone ? null : "Safe test"}
+          </button>
           <div className="flex items-center">
             <button
-              onClick={
-                phone
-                  ? () => {
-                      setPhoneTab(phoneTabAfter("test"));
-                      void onTest();
-                    }
-                  : onTest
-              }
+              onClick={() => {
+                if (phone) setPhoneTab(phoneTabAfter("test"));
+                void onTest("real");
+              }}
               disabled={busy !== null || running}
+              title="Runs each step of the draft for real"
               className="rounded-l-lg border border-border px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary tech-transition flex items-center gap-1 disabled:opacity-50"
             >
-              {busy === "test" || running ? (
+              {busy === "test" || (running && !safeRun) ? (
                 <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Icon name="Play" className="w-3.5 h-3.5" />
@@ -1544,6 +1577,8 @@ function EditorInner({ id }: { id: string }) {
         collapsed={runConsoleCollapsed(consoleCollapsed, phone)}
         onToggle={() => setConsoleCollapsed((c) => !runConsoleCollapsed(c, phone))}
         onPaintRun={paintRunResults}
+        safe={safeRun}
+        onRunAgain={(runId) => void onTest({ again: runId })}
       />
     </div>
   );
