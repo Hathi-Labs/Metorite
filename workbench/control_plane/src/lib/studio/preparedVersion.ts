@@ -11,6 +11,7 @@
 import { POLL_MS, MAX_POLLS } from "./dataBackups";
 import { serverMessage } from "./draftSave";
 import { cleanName } from "./manifestDiff";
+import { openedLines } from "./publish";
 
 /** `label` is the words of the page for the table. */
 export interface TableMove { table: string; label: string; kept: number; changed: number; added: number; removed: number }
@@ -24,6 +25,8 @@ export interface PreparedVersion {
   installs: PreparedInstall[];
   removedTables: string[];
   moves: TableMove[];
+  /** The sensitive fields that the press opens, in the words of a publish. */
+  opens: string[];
   staleViews: string[];
   /** The workflows of this member, and the count of those of other members. */
   staleWorkflows: string[];
@@ -88,6 +91,7 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
       const c = n as Record<string, unknown>;
       return { table, label: named(table), kept: whole(c.kept), changed: whole(c.changed), added: whole(c.added), removed: whole(c.removed) };
     }),
+    opens: openedLines(isObject(raw.sync) ? raw.sync : {}),
     staleViews: list(raw.stale_views).filter(isObject).map((v) => text(v.name)).filter((n): n is string => n !== null),
     staleWorkflows: [...new Set(names)], otherWorkflows: flows.length - names.length,
     dataChanged: raw.data_changed === true, review: text(raw.review_status),

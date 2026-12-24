@@ -423,7 +423,7 @@ def test_r8_no_run_and_no_press_lowers_a_level(world, monkeypatch) -> None:  # n
         await _install(world, "org")
         bid = (await _export(world))["backup_id"]
         sha = await _draft(world, lower)
-        rows = [{"id": world.r1, "data": {"title": "One"}}, {"id": world.r2, "data": {"title": "Two"}}]
+        rows = [{"id": world.r1, "data": {}}, {"id": world.r2, "data": {}}]
         _ok(await _import(world, bid, sha, rows))
         # The level rose before the run of the agent.
         _level(world, "title", "personal")
@@ -446,6 +446,34 @@ def test_r8_no_run_and_no_press_lowers_a_level(world, monkeypatch) -> None:  # n
     for got in _run(world, go):
         assert isinstance(got, HTTPException), got
         assert "sensitivity" in json.dumps(got.detail), got.detail
+
+
+def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monkeypatch) -> None:  # noqa: F811
+    """A role reads a personal field with the new version, and the owner sees that before the press."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    def show(d: Any) -> None:
+        title = next(f for f in _object(d, "invoice")["fields"] if f["key"] == "title")
+        title["sensitivity"] = "personal"
+        _object(d, "invoice")["access"][0]["reveal"] = ["title"]
+
+    async def go() -> Any:
+        await _install(world, "org")
+        _level(world, "title", "personal")
+        bid = (await _export(world))["backup_id"]
+        rows = [{"id": r, "data": {}} for r in (world.r1, world.r2)]
+        seen = []
+        for change in (lambda d: d.update(purpose="Same."), show):
+            sha = await _draft(world, change)
+            _ok(await _import(world, bid, sha, rows))
+            _ok(await _publish(world, sha, bid))
+            seen.append(_ok(await _read(world, bid)))
+        _ok(await _press(world, bid, seen[1]))
+        return seen
+
+    quiet, opens = _run(world, go)
+    assert quiet["sync"] == {}
+    assert opens["sync"] == {"revealed": [["invoice", "staff", "title"]]}
 
 
 def backup_mark(w: Any, bid: str) -> str:

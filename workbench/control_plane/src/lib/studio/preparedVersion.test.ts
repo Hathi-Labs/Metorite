@@ -42,6 +42,11 @@ describe("the read", () => {
     expect(twins.removedTables).toEqual(["Clients (client)", "Visit"]);
     expect(staleLine({ staleViews: [], staleWorkflows: [], otherWorkflows: 0 })).toBeNull();
   });
+  it("names each sensitive field that the press opens", () => {
+    expect(parsed().opens).toEqual([]);
+    expect(parsed({ sync: { revealed: [["visit", "sales", "phone"]], lowered: [["visit", "notes", "personal", "normal"]] } }).opens)
+      .toEqual(["The role «sales» reads the field «phone» in «visit» now.", "The field «notes» in «visit» went from personal to normal."]);
+  });
   it("is gone for a 404, and failed for a body it cannot read", async () => {
     expect(await readPrepared("p", "b1", answers([404, {}]))).toEqual({ kind: "gone" });
     expect(await readPrepared("p", "b1", answers([200, { version: {} }]))).toEqual({ kind: "failed" });

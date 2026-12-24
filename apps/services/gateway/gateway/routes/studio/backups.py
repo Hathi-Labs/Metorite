@@ -602,6 +602,9 @@ async def read_prepared(package_id: str, backup_id: str,
             "files_sha256": files, "consent_hash": consent_hash(version.manifest),
             "installs": installs, "removed_objects": waits["remove_objects"],
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
+            # SHARE-2c-2: what the press opens, as the answer of a publish names it.
+            "sync": {k: v for k, v in waits["answer"]["sync"].items()
+                     if k in ("revealed", "lowered")},
             "stale_views": waits["stale_views"],
             "stale_workflows": waits["stale_workflows"], "data_changed": changed,
             "review_status": version.review_status, "needs_approval": needs,

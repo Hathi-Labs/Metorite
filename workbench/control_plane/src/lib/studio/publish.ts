@@ -157,7 +157,7 @@ export async function publishDraft(
 }
 
 /** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level. */
-function openedLines(sync: Record<string, unknown>): string[] {
+export function openedLines(sync: Record<string, unknown>): string[] {
   const rows = (v: unknown, size: number): string[][] =>
     (Array.isArray(v) ? v : []).map((r) => strings(r).map(cleanName)).filter((r) => r.length === size);
   return [
