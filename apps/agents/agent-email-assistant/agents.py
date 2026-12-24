@@ -3483,7 +3483,8 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 #: year, and the text never says "older mail". The first line is for an answer
 #: with no count of the mail that waits. ``_insight_unread`` gives the count of
 #: a period (MIQ-9d). The second line is the rule of MIQ-9e and MIQ-9j, and its number is
-#: ``insights_store.SENT_AGAIN_DAYS``.
+#: ``insights_store.SENT_AGAIN_DAYS``. Its last sentence is
+#: ``insights_screen.FILE_LIMIT``, because no count holds the files above it.
 _INSIGHT_COVER = (
     "These facts cover only mail that Insights has read. Mail of this period can still "
     "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
@@ -3494,7 +3495,8 @@ _INSIGHT_COVER = (
     "A number that comes again from one company with the same type, amount and currency "
     "counts once, in the period of the mail that Insights read first. "
     "So monthly orders with one number, or equal payments or credits on one invoice, can "
-    "show as one. A resent receipt or credit can show as two.",
+    "show as one. A resent receipt or credit can show as two. "
+    "Insights reads at most 3 files of a mail.",
 )
 
 
@@ -3517,8 +3519,8 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
         many = f"more than {waiting:,}" if unread.get("more") else f"{waiting:,}"
         lines.append(
             f"Imported inbox and archive mail of this period that Insights has not read "
-            f"yet: {many}. It can be from any sender or customer, so a total can be too "
-            "low, and an empty answer does not prove none. Say so, with the number.")
+            f"yet, or not completely: {many}. It can be from any sender or customer, "
+            "so a total can be too low, and an empty answer does not prove none. Say so, with the number.")
     if gave_up:
         lines.append(
             f"Mail of this period that Insights could not read: {gave_up:,}. It can "
