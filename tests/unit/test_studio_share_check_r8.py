@@ -544,6 +544,12 @@ def test_r8_case_12_a_person_past_the_first_page(world) -> None:  # noqa: F811
                       "AND scope_subject = :s", s=older)
         assert _keeps(world, "person 119", "Person 120") == {
             f"p119{tail}": None, f"p120{tail}": {"through": "group", "team": name, "version": 1}}
+        # A person with no share: the share card names the same team.
+        _admin(world, "DELETE FROM app_grants WHERE subject = :s", s=f"p120{tail}")
+        [got] = _ok(_run(world, lambda: _check(world, "Person 120")))["people"]
+        assert got["shared"] is False and got["opens"]["team"] == name
+        assert _run(world, lambda: _call(
+            world, "share_package", {"people": [f"p120{tail}"]}))[0] == 200
 
 
 def test_r8_cases_13_and_14_an_unshare_ends_the_role(world) -> None:  # noqa: F811
@@ -714,6 +720,23 @@ def test_r8_a_share_says_the_role_that_the_person_gets(
     assert one("unshare") == ([], False, [])
     _map(world, SALES, {EDITOR: [SALES]})
     assert one("unshare") == ([EDITOR], True, [])
+
+
+def test_r8_a_share_can_win_over_the_copy_of_the_person(
+    world, monkeypatch,  # noqa: F811
+) -> None:
+    """The older private install wins. So a share changes the install of a person
+    with a newer copy, and the role is the role of the install that wins."""
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", world.a)
+    _run(world, lambda: _install(world, CAT))
+    _map(world, OWEN, {EDITOR: ["org"]})
+    for days, roles in ((-9, [EDITOR]), (9, [])):
+        _admin(world, "UPDATE package_install SET created_at = now() + make_interval("
+                      "days => CAST(:d AS int)) WHERE app_id = CAST(:p AS uuid) "
+                      "AND scope_subject = :s", d=days, s=OWEN)
+        [got] = _ok(_run(world, lambda: _check(world, CAT)))["people"]
+        assert got["opens"]["through"] == "copy" and got["roles"] == roles
+        assert got["can_save"] is bool(roles)
 
 
 def test_r8_a_new_role_between_the_check_and_the_share_is_409(

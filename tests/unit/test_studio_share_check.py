@@ -312,6 +312,36 @@ def test_one_key_alone_or_a_bad_key_is_422_and_never_a_share(
     assert status == 422 and world.calls == ["lock"]
 
 
+# ── The role ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("on, core, want", [
+    (False, False, {}), (True, False, (["+editor"], True)), (True, True, (["+editor"], False))])
+def test_the_role_follows_the_flag_and_an_app_that_reads_records_saves_nothing(
+    monkeypatch: pytest.MonkeyPatch, on: bool, core: bool, want: Any,
+) -> None:
+    """With the flag off no statement runs. An app that reads CRM records or tasks
+    saves nothing for a viewer (BRAIN-8a), so the card never says that it does."""
+    ran: list[str] = []
+
+    class Db:
+        async def execute(self, sql: Any, _params: Any = None) -> Any:
+            ran.append(str(sql))
+            found = [] if "gm.subject" in str(sql) else [SimpleNamespace(
+                id="i1", version=1, manifest={"objects": [{"name": "deal"}]},
+                role_map={"+editor": ["org"]})]
+            return SimpleNamespace(all=lambda: found)
+
+    async def core_app(_db: Any, _app: Any) -> bool:
+        return core
+
+    monkeypatch.setattr(share_check.viewer, "core_app", core_app)
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "*" if on else "")
+    got = asyncio.run(share_check._roles(Db(), "app", "org-1", {"ben@s3a3.test": ("i1", None)}))
+    assert got == (want and {("ben@s3a3.test", "i1"): want})
+    assert bool(ran) is on
+
+
 # ── The source ─────────────────────────────────────────────────────────────
 
 
