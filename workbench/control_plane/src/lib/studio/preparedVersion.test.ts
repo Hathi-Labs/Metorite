@@ -1,0 +1,72 @@
+/** STU-MCP S3d fence (`ai_studio.md` §6.9 "The apps of other members", task 6516): the prepared version in the Publish box. */
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  ASK_FAILED, DATA_CHANGED_LINE, NO_RIGHT_LINE, PRESS_UNKNOWN, askApproval, blockedLine, installLine, moveLine, parsePrepared, pressPrepared,
+  readPrepared, staleLine,
+} from "./preparedVersion";
+
+const RAW = {
+  backup_id: "b1", version: { version: 4 }, live_version: 3, files_sha256: "a".repeat(64), consent_hash: "c1",
+  installs: [{ scope: "org", version: 3, widens: ["It reads the calendar"] }, { scope: "group:ops", version: 2, widens: [] }],
+  removed_objects: ["old"], migrated: { visit: { kept: 1200, changed: 1, added: 2, removed: 0 } },
+  stale_views: [{ object: "old", name: "My view" }],
+  stale_workflows: [{ object: "old", name: "Mine" }, { object: "old", name: "Mine" }, { object: "old", name: null }],
+  data_changed: false, review_status: "auto", needs_approval: false, can_install: true,
+};
+const parsed = (over: Record<string, unknown> = {}) => parsePrepared({ ...RAW, ...over })!;
+const answers = (...list: [number, unknown][]) => {
+  const f = vi.fn(async () => {
+    const [status, body] = list.length > 1 ? list.shift()! : list[0];
+    return new Response(JSON.stringify(body), { status });
+  });
+  return f as unknown as typeof fetch & typeof f;
+};
+const wait = async () => {};
+
+describe("the read", () => {
+  it("gives the counts, the installs and what goes stale", () => {
+    const p = parsed();
+    expect(p.moves.map(moveLine)).toEqual(["visit: 1 record changed, 2 added, 1,200 kept as they are"]);
+    expect(p.installs.map((i) => installLine(i, p.version))).toEqual([
+      "Your organization moves from version 3 to version 4.", "The group ops moves from version 2 to version 4."]);
+    expect(staleLine(p)).toBe("Check these saved views: My view. Check these workflows of yours: Mine. 1 workflow of other members starts on a table that goes.");
+    expect(staleLine({ staleViews: [], staleWorkflows: [], otherWorkflows: 0 })).toBeNull();
+  });
+  it("is gone for a 404, and failed for a body it cannot read", async () => {
+    expect(await readPrepared("p", "b1", answers([404, {}]))).toEqual({ kind: "gone" });
+    expect(await readPrepared("p", "b1", answers([200, { version: {} }]))).toEqual({ kind: "failed" });
+    expect(await readPrepared("p", "b1", answers([200, RAW]))).toMatchObject({ kind: "ok", prepared: { version: 4 } });
+  });
+  it("closes the press when the data changed or the right is missing", () => {
+    expect(blockedLine(parsed())).toBeNull();
+    expect(blockedLine(parsed({ data_changed: true }))).toBe(DATA_CHANGED_LINE);
+    expect(blockedLine(parsed({ can_install: false }))).toBe(NO_RIGHT_LINE);
+    // A body with no right in it is no right.
+    expect(blockedLine(parsed({ can_install: undefined }))).toBe(NO_RIGHT_LINE);
+  });
+});
+
+describe("the press", () => {
+  it("sends what the owner read, and reads the job until it ends", async () => {
+    const f = answers([200, { state: "running" }], [200, { state: "done", version: { version: 4 } }]);
+    expect(await pressPrepared("p", parsed(), { fetchImpl: f, wait })).toEqual({ kind: "done", version: 4 });
+    const calls = f.mock.calls as unknown as [string, RequestInit][];
+    expect(calls).toHaveLength(2);
+    expect(calls[0][0]).toBe("/api/studio/packages/p/backups/b1/publish");
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ version: 4, consent_hash: "c1", files_sha256: "a".repeat(64) });
+  });
+  it("never says that nothing changed when the server gave no answer", async () => {
+    const lost = (async () => { throw new Error("net"); }) as unknown as typeof fetch;
+    expect(await pressPrepared("p", parsed(), { fetchImpl: lost, wait })).toEqual({ kind: "unknown", message: PRESS_UNKNOWN });
+    expect(await pressPrepared("p", parsed(), { fetchImpl: answers([503, {}]), wait })).toEqual({ kind: "unknown", message: PRESS_UNKNOWN });
+    expect(await pressPrepared("p", parsed(), { fetchImpl: answers([409, { detail: { code: "x", message: "Ask first." } }]), wait }))
+      .toEqual({ kind: "refused", message: "Ask first." });
+  });
+  it("asks for the approval of the version", async () => {
+    const f = answers([202, {}]);
+    expect(await askApproval("p", 4, f)).toBeNull();
+    expect((f.mock.calls as unknown as [string][])[0][0]).toBe("/api/studio/packages/p/versions/4/approval");
+    expect(await askApproval("p", 4, answers([500, {}]))).toBe(ASK_FAILED);
+  });
+});

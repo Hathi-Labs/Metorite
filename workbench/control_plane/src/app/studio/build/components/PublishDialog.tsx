@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import PreparedVersionBox from "@/components/studio/PreparedVersionPanel";
 import type { Problem } from "@/lib/studio/draftProblems";
 import { cleanName, diffLines, diffManifests } from "@/lib/studio/manifestDiff";
 import { OPEN_LIVE_APP } from "@/lib/studio/draftLive";
@@ -34,11 +35,29 @@ export interface PublishDialogProps {
   /** The server refused: the Problems panel shows each error at its path. */
   onProblems: (problems: Problem[]) => void;
   onReload: () => void;
+  /** The backup whose version waits for the owner (STU-MCP S3d), or null. */
+  preparedBackup: string | null;
 }
 
 type Live = { state: "loading" } | { state: "ready"; manifest: unknown } | { state: "error"; text: string };
 
+/** The Publish box. A version that an agent prepared comes first (S3d), and the draft is one press away. */
 export default function PublishDialog(p: PublishDialogProps) {
+  // The page drops the id after the press, and the box must keep its result.
+  const [held, setHeld] = useState<string | null>(null);
+  const [aside, setAside] = useState<string | null>(null);
+  const id = held ?? p.preparedBackup;
+  const close = () => { setHeld(null); setAside(null); p.onClose(); };
+  if (p.open && id !== null && id !== aside) {
+    return (
+      <PreparedVersionBox key={id} pkg={p.pkg} name={p.name} backupId={id} onClose={close} onUseDraft={() => setAside(id)}
+        onPublished={() => { setHeld(id); p.onPublished(); }} />
+    );
+  }
+  return <DraftDialog {...p} onClose={close} />;
+}
+
+function DraftDialog(p: PublishDialogProps) {
   const [live, setLive] = useState<Live>({ state: "loading" });
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);

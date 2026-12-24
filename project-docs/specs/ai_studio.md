@@ -1069,7 +1069,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S3b-1 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_import_data`, which stages records and changes no live one | HIGH, a migration and an outside write | S3a-1 | `tests/unit/test_studio_data_import_r8.py` (new, R8): each refusal stages nothing, and no live row changes |
 | S3b-2 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_publish` with `backup_id`, the publish that migrates | HIGH, it changes records | S3b-1 | `tests/unit/test_studio_data_migrate_r8.py` (new, R8): each refusal leaves each row as it was |
 | S3c | 6509 | BUILT 2026-12-24, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_restore_data`, and the Backups entry of the Studio menu | HIGH, it changes records | S3b-2 | `tests/unit/test_studio_data_restore_r8.py` (new, R8): overwrite, migrate and restore give the same records and bytes |
-| S3d | 6516 | The migration of an app with an org install, or with a group install of code | HIGH, it changes an app of other members | S3b-2 | `tests/unit/test_studio_data_migrate_r8.py`: no version goes live before a person approves it |
+| S3d | 6516 | BUILT 2026-12-24, dark behind `STUDIO_DATA_MIGRATE_ORGS`. The migration of an app that the organization or a group installed: the prepared version, the press of the owner, and the restore of such an app | HIGH, it changes an app of other members | S3c | `tests/unit/test_studio_data_prepared_r8.py` (new, R8): no version goes live before a person presses |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
 
 #### The flags
@@ -1193,7 +1193,7 @@ The slice also runs the real OAuth flow on the local stack. Each other fault tha
    - A hidden value counts at the largest size of its field, up to half of the record cap. Only a hidden value above that half can still make a record too large.
    - The member makes such a change in Studio.
 9. **No events.** A migration starts no workflow and rings no bell. It writes one `app_audit` row, `package.data_migrate`, with the counts.
-10. **The installs.** An old version on the new shape would break the app for other members. So S3b takes only an app with no org install and no group install. The private install of the owner moves with the publish, as today. Each other app is 409 `installs_behind`, and nothing is written. The text names the scope. S3d opens those apps.
+10. **The installs.** An old version on the new shape would break the app for other members. So S3b takes only an app with no org install and no group install. The private install of the owner moves with the publish, as today. Each other app takes the prepared version of S3d.
 11. **The time limit** is `MIGRATE_TIMEOUT_MS`, 60 seconds. The job holds the org lock, so each Studio write of the org waits or gets 503 in that time. Past the limit everything rolls back, and the answer is 409 `too_slow`.
 12. **What goes stale.** The answer lists the saved views that name a removed table or field, but not the private view of another member. They stay, and the member repairs them in Studio. S3d adds the workflow triggers to the list. A migration is 409 `batch_open` while a batch of the app is open. The history rows keep the old values of a removed field, because they are a record of what happened. The writer deletes the counter row and the file rows of a removed field. Each changed, added and removed record gets one history row, with the member and the connection.
 13. **A removed record that another record names.** A staged null on it is 409 `records_do_not_fit`, with both ids, unless the other record drops the relation in the same migration. The writer checks the whole new set of records before it commits.
@@ -1213,9 +1213,14 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 
 **The apps of other members (S3d).** A new version starts as `auto`, and an org install needs `approved`. An agent can never approve (STU-CF-1a). So the publish of S3b cannot move those installs in one transaction.
 
-- `studio_publish` with `backup_id` then stores a prepared version. It is not live, and it changes no table and no record.
-- A person reads and approves that version in Studio, by the approval path of today. The Publish box shows the counts of the migration.
-- The press of that person runs the job of S3b on the prepared version. A data mark that changed is 409 `data_changed`, and the agent exports again.
+1. **The agent prepares.** `studio_publish` with `backup_id` runs the whole job of S3b, and then it rolls the transaction back. A second transaction writes the version. It is not live, and it changes no table, no record and no install. The answer is `state` `prepared` with the counts of that run.
+2. **What waits.** `studio_data_backups.prepared` (migration 821) holds the version, the draft hash, the tables that go and the counts. One app has one prepared version, and a newer one takes its place. An import on the backup takes it back, because the counts are then old. The backup stays unused, with its expiry.
+3. **The owner reads.** `GET .../backups/{backup_id}/prepared` gives the counts, the installs, what each one newly asks, and what goes stale. The Publish box of Studio shows it.
+4. **The owner presses.** `POST .../backups/{backup_id}/publish` takes `version`, `files_sha256` and `consent_hash`, the values of the read. It makes the version live, migrates the records and moves each install in one transaction. A difference is a 409, and nothing changes. A data mark that changed is 409 `data_changed`, and the agent exports again.
+5. **The gates.** The press uses the gates of `POST .../install`: the right `studio:publish`, the consent, and the approval of the version. With `STUDIO_SELF_INSTALL_ORGS` the press of the owner is the approval. Without it, another holder of `studio:publish` approves the prepared version first, and the box asks for that.
+6. **Only a person presses.** An agent, a run and a sandbox call are 403. No edge tool names the two routes (`NEVER_ON_THE_EDGE`).
+7. **The restore.** The owner restores such an app too, and the installs move with it. An agent gets 409 `installs_behind`. With an org install, the old version needs an earlier approval. Else the answer is 409 `approval_needed`, and the text says to remove that install first.
+8. **The workflows.** The answer lists each enabled workflow that starts on a table or a timer that goes. It names only the workflows of this member, and the box counts the others.
 
 **The restore (S3c).** `studio_restore_data` takes `package_id`, `backup_id`, `tree_sha` and `idempotency_key`. Its route is `POST /studio/packages/{id}/backups/{backup_id}/restore`.
 
