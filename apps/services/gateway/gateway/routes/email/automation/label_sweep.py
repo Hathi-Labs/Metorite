@@ -9,39 +9,56 @@ An act of the member is OPEN when its label push did not finish
 still show the old label. The loop of each mailbox runs :func:`push_again` once
 in each cycle, after the follow-up scan. So a slow mailbox delays only itself.
 
-🔴 **The sweep must never undo what the member did in the mail client.**
+🔴 **The sweep only REPLACES. When it is unsure, the member wins.** It decides for
+each message, from the labels that the mail server shows now. The app can be
+behind the member, so the app never says what to add.
 
-- It READS each message at the mail server first. A status label that is
-  neither the one of the act nor in ``labels_before`` is a choice of the
-  member. The sweep then sends nothing for the thread, and the next sync
-  learns that label.
-- It removes the labels of ``labels_before`` and no other one. So a label
-  that the member sets between that read and the send stays.
-- The app is the truth for the rest. A label that the member took off, and
-  that a sync read, is gone in the app too, so nothing puts it back.
+- It takes off the labels of ``labels_before`` that the message wears, and no
+  other one. It puts the label of the act on only where it takes a STATUS label
+  off, on the message that carries the label of the thread. It never adds a
+  cleanup label.
+- A message that wears none of ``labels_before`` stays as it is, here and there.
+  The member may have taken the label off.
+- A status label that is neither the one of the act nor in ``labels_before``, and
+  that the app does not show, is a choice of the member. The sweep then sends
+  nothing for the thread, and the next sync learns that label. When the app
+  shows it too, only that message stays as it is.
+- It reads a message again right before it writes it. When the labels changed,
+  it does not write.
+
+⚠️ With ``EMAIL_MARK_DONE_ORGS`` on, this is true for a Fix, a tick and a dismiss
+only. A Done by hand is HELD. The sync itself puts its label back
+(``mark_done.reclean_returned_labels``) until another person writes, and for 10
+minutes after a move back.
 
 Open does not mean refused: two quick acts and a restart leave the same mark.
 A message that is right already gets no write, so its label does not flip, and
 no sync starts the pipeline for new mail because of it.
+
+⚠️ An act on a thread that wore no status label looks the same after a refusal
+and after a removal by the member. The sweep adds nothing there. An act that
+replaced no label at all is never taken, so it logs nothing.
 
 **One replica.** The claim (:data:`_CLAIM_SQL`) takes ONE thread, writes
 ``labels_tried_at`` and commits, before the first provider call. Another
 replica then finds that thread not due. A transaction lock could not do that,
 because no session stays open across a provider call.
 
-The learner learns nothing from this. The local labels are right before the
-send, so the next sync finds no difference between them and the mail server.
+The learner learns nothing from this. The local labels of a message are right
+before its send, so the next sync finds no difference.
 """
 
 from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Any
 
 from email_ingestion.providers.base import ProviderRateLimited
 from gateway.routes.email.automation import mark_done, stale_labels
-from gateway.routes.email.core import CLEANUP_CATEGORIES, _log, _tenant_session
+from gateway.routes.email.core import _log, _tenant_session
 from sqlalchemy import text
 
 #: An open act younger than this can still have its label job running. The
@@ -70,24 +87,24 @@ _SWEEP_S = 60.0
 #: the sign-in is gone, or the mail server wants a pause.
 _MAILBOX_STATUSES = frozenset({401, 429})
 
-_CLEANUP = frozenset(CLEANUP_CATEGORIES)
 _TALK = frozenset(mark_done._CONVERSATION_LABELS)
 
 #: The open acts of a mailbox that are due. A mailbox that is stopped, or that
 #: failed its last sync (a refused sign-in too), has none. So a mailbox that
-#: is signed out for a week uses no try.
+#: is signed out for a week uses no try. An act that replaced no label has
+#: nothing that the sweep can replace. After the last refusal the list of the
+#: waits has no entry, so the thread is not due any more.
 _DUE = f"""
       FROM email_thread_status s
       JOIN email_accounts a ON a.id = s.account_id
      WHERE s.account_id = CAST(:aid AS uuid)
        AND a.sync_enabled AND a.sync_status IS DISTINCT FROM 'error'
        AND s.labels_pushed_at = s.classified_at
-       AND s.labels_before IS NOT NULL
+       AND cardinality(s.labels_before) > 0
        AND s.classified_at < now() - interval '{_OLD_MINUTES} minutes'
        AND (s.labels_tried_at IS NULL OR s.labels_tried_at < s.classified_at
-            OR (s.labels_tries < {_MAX_REFUSALS}
-                AND s.labels_tried_at < now() - make_interval(mins =>
-                    (CAST(:waits AS int[]))[s.labels_tries + 1])))
+            OR s.labels_tried_at < now() - make_interval(mins =>
+                (CAST(:waits AS int[]))[s.labels_tries + 1]))
 """
 
 _ANY_DUE_SQL = f"SELECT EXISTS (SELECT 1 {_DUE})"
@@ -179,82 +196,73 @@ async def _sign_in(account_id: str) -> Any:
 async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
     """One claimed act. Returns how it ended:
 
-    - ``whole``: each message is right, and the act is closed;
-    - ``refused``: a message refused, so the next wait is longer;
-    - ``member``: the member chose another label, and nothing went out. It
-      counts as a refusal, because the sync can miss that label (an old
-      Outlook mail), and the sweep must end at some point;
-    - ``busy``: another writer holds a message or the status, or new mail
-      came. No count;
-    - ``newer``: another write owns the status now."""
-    thread_id, stamp = act.thread_id, act.classified_at
-    there = await _read_labels(provider, account_id, thread_id)
-    if there is None:
-        return await _refused(account_id, act)
-    mine = {str(stale_labels._label_of(act.status)).lower(),
-            stale_labels._FOLLOW_UP.lower()}
-    known = mine | stale_labels._low(act.labels_before)
-    worn_there = set().union(*(_canon(labels or ()) for labels in there.values()))
-    if (worn_there & mark_done._CONVERSATION_LOWER) - known:
-        await _refused(account_id, act)
-        return "member"
+    - ``whole``: no message wears a label that the act replaced, and the act is
+      closed;
+    - ``refused``: a message did not answer or refused. The others are right;
+    - ``member``: the member chose another label, and nothing went out;
+    - ``left``: a message wears an old label beside a status label that the app
+      shows too, so it stays as it is, and the act cannot close;
+    - ``busy``: another writer holds a message or the status, new mail came, or
+      a label changed after the read. It counts no try;
+    - ``newer``: another write owns the status now.
 
-    here = await _settled_here(account_id, thread_id, stamp)
-    if isinstance(here, str):
-        return here
-    if here.keys() - there.keys():
-        return "busy"  # a mail came after the read
-    refused = False
-    for pmid, labels in sorted(there.items()):
-        if labels is None or pmid not in here:
-            continue
-        gone = [lab for lab in act.labels_before if lab not in here[pmid]]
-        # The old names of a label too ("To Reply"), as the server holds them.
-        gone += [lab for lab in sorted(labels)
-                 if lab not in gone and _canon({lab}) & stale_labels._low(gone)]
-        if (_canon(labels) >= stale_labels._low(here[pmid])
-                and not labels & set(gone)):
-            continue  # right already, so no write
+    ``refused``, ``member`` and ``left`` use a try, because the sync can miss
+    such a label (an old Outlook mail), and the sweep must end at some point."""
+    thread_id, stamp = act.thread_id, act.classified_at
+    there, unknown, faults = await _read_labels(provider, account_id, thread_id)
+    plan = await _settle_here(account_id, thread_id, stamp, there,
+                              unknown | faults)
+    if plan == "member":
+        await _refused(account_id, act, why="member")
+    if isinstance(plan, str):
+        return plan
+    sent = changed = False
+    for pmid, (add, gone) in sorted(plan.send.items()):
         try:
-            await provider.set_labels(
-                pmid, add=sorted(here[pmid]), remove=gone)
+            if await provider.message_labels(pmid) != there[pmid]:
+                changed = True
+                continue
+            sent = True
+            await provider.set_labels(pmid, add=add, remove=gone)
         except Exception as exc:
             if _stops(exc):
                 raise _MailboxStops from exc
-            refused = True
-    if refused:
-        return await _refused(account_id, act)
-    await stale_labels.mark_pushed(
-        account_id, thread_id, stamp, _TALK.difference(*here.values()))
-    async with _tenant_session() as db:
-        now = await stale_labels._act_of(db, account_id, thread_id)
-    if getattr(now, "classified_at", None) == stamp:
+            faults.add(pmid)
+    clean = not (unknown or faults or plan.left or changed)
+    if clean:
+        await stale_labels.mark_pushed(account_id, thread_id, stamp, _TALK)
+    if sent or clean:
+        async with _tenant_session() as db:
+            now = await stale_labels._act_of(db, account_id, thread_id)
+        if getattr(now, "classified_at", None) != stamp:
+            # An act or a rule wrote the status during the sends, so a label of
+            # the older act can be the last one at the server. Show the new
+            # state there.
+            await mark_done.converge(provider, account_id, thread_id)
+            return "newer"
+    if clean:
         return "whole"
-    # An act or a rule wrote the status during the sends, so a label of the
-    # older act can be the last one at the server. Show the new state there.
-    await mark_done.converge(provider, account_id, thread_id)
-    return "newer"
-
-
-def _canon(labels: Any) -> set[str]:
-    """*labels* of the mail server as the app compares them. A sync stores
-    "Reply" and "To Reply" as "Needs Reply"."""
-    from email_ingestion.persist import _canon_categories
-
-    return stale_labels._low(_canon_categories(sorted(labels)))
+    if faults or unknown:
+        await _refused(account_id, act, why="refused" if faults else "unknown")
+        return "refused"
+    if plan.left:
+        await _refused(account_id, act, why="left")
+        return "left"
+    return "busy"
 
 
 async def _read_labels(
     provider: Any, account_id: str, thread_id: str,
-) -> dict[str, set[str] | None] | None:
-    """``{provider message id: its labels at the mail server}``, or None when
-    one message did not answer. With no session open.
+) -> tuple[dict[str, set[str]], set[str], set[str]]:
+    """The labels at the mail server for each message that answers, the ids that
+    it does not know, and the ids that gave a fault. With no session open.
 
-    A deleted message has None for its labels: it needs none. ⚠️ Outlook gives a MOVED
-    mail a new id, and the old one then answers "not found". The next sync
-    brings the new id, maybe with the old label. So that counts as no answer,
-    except for a row in the trash. Else the act closes, and that sync undoes
-    it."""
+    A deleted message is in the first one with no label: it needs none. ⚠️ Outlook
+    gives a MOVED mail a new id, and the old one then answers "not found". The
+    next sync brings the new id, maybe with the old label. So that id is an
+    unknown one, except for a row in the trash. Else the act closes, and that
+    sync undoes it. A draft is not asked: it carries no status label, and it
+    gets a new id at each save."""
     async with _tenant_session() as db:
         rows = (await db.execute(text(
             "SELECT provider_message_id, LOWER(COALESCE(folder, '')) AS folder "
@@ -265,26 +273,40 @@ async def _read_labels(
             "ORDER BY provider_message_id"
         ), {"aid": account_id, "tid": thread_id})).fetchall()
     moves = getattr(provider, "REKEYS_MESSAGE_IDS", False)
-    out: dict[str, set[str] | None] = {}
+    there: dict[str, set[str]] = {}
+    unknown: set[str] = set()
+    faults: set[str] = set()
     for row in rows:
+        pmid = row.provider_message_id
         try:
-            labels = await provider.message_labels(row.provider_message_id)
+            labels = await provider.message_labels(pmid)
         except Exception as exc:
             if _stops(exc):
                 raise _MailboxStops from exc
-            return None
+            faults.add(pmid)
+            continue
         if labels is None and moves and row.folder != "trash":
-            return None
-        out[row.provider_message_id] = labels
-    return out
+            unknown.add(pmid)
+        else:
+            there[pmid] = labels or set()
+    return there, unknown, faults
 
 
-async def _settled_here(
+@dataclass
+class _Plan:
+    """What the sweep sends for each message, and whether one stays wrong."""
+
+    send: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)
+    left: bool = False
+
+
+async def _settle_here(
     account_id: str, thread_id: str, stamp: Any,
-) -> dict[str, frozenset[str]] | str:
-    """The labels that the app shows for each message, after a repair of the
-    local rows. ``"busy"`` or ``"newer"`` when they are not the ones of the act
-    of *stamp*. The block holds the rows, so no sync writes between."""
+    there: dict[str, set[str]], no_answer: set[str],
+) -> _Plan | str:
+    """Decide for each message, and repair the local rows of the ones that
+    change. ``"busy"``, ``"newer"`` or ``"member"`` when nothing may go out.
+    The block holds the rows, so no sync writes between."""
     async with _tenant_session() as db:
         await db.execute(text(
             f"SET LOCAL lock_timeout = {stale_labels._MARK_LOCK_MS}"))
@@ -301,11 +323,60 @@ async def _settled_here(
         act = await stale_labels._act_of(db, account_id, thread_id)
         if act is None or not act.open or act.classified_at != stamp:
             return "newer"
-        return await stale_labels.repaired(db, account_id, thread_id, act)
+        rows = await stale_labels.rows_of(db, account_id, thread_id, act)
+        asked = there.keys() | no_answer
+        if any(r.provider_message_id and not r.draft
+               and r.provider_message_id not in asked for r in rows):
+            return "busy"  # a mail came after the read
+        third = {r.id: _third(act, there.get(r.provider_message_id, ()))
+                 for r in rows}
+        if any(third[r.id] - stale_labels._low(r.categories) for r in rows):
+            return "member"
+        plan = _Plan()
+        for row in rows:
+            await _settle_row(db, act, row, there.get(row.provider_message_id),
+                              bool(third[row.id]), plan)
+        return plan
 
 
-async def _refused(account_id: str, act: Any) -> str:
-    """Count one refusal on the act, so the next try comes later."""
+def _third(act: Any, labels: Iterable[str]) -> set[str]:
+    """The status labels in *labels* that are neither of the act nor replaced
+    by it. "Follow-up" names no status."""
+    known = {str(stale_labels._label_of(act.status)).lower(),
+             stale_labels._FOLLOW_UP.lower()}
+    return ((stale_labels.canon(labels) & mark_done._CONVERSATION_LOWER)
+            - known - stale_labels._low(act.labels_before))
+
+
+async def _settle_row(
+    db: Any, act: Any, row: Any, worn: set[str] | None, third: bool,
+    plan: _Plan,
+) -> None:
+    """One message that wears *worn* at the mail server. None: it did not
+    answer, or it is a draft, so only the local row is repaired."""
+    here = stale_labels.canon(row.categories or ())
+    before = stale_labels._low(act.labels_before)
+    add, gone = stale_labels.replacement(
+        act, row.categories or () if worn is None else worn, row.carries)
+    if third:
+        plan.left = plan.left or bool(gone)
+        return
+    mine = str(stale_labels._label_of(act.status)).lower()
+    if worn is not None and add and not here & ({mine} | before):
+        # The app read this message with no label, so the member put the old
+        # label on after that, or took it off since this read.
+        return
+    if worn is not None and gone:
+        plan.send[row.provider_message_id] = (add, gone)
+    if add or gone or here & before:
+        await stale_labels.show_here(
+            db, act, row, stale_labels._low(add) | stale_labels.canon(worn or ()))
+
+
+async def _refused(account_id: str, act: Any, *, why: str) -> None:
+    """Count one try on the act, so the next one comes later. The last one says
+    so. It is a warning only when the mail server gave a fault: a choice of the
+    member, or a mail that moved, says nothing about the mailbox."""
     async with _tenant_session() as db:
         await db.execute(text(
             f"SET LOCAL lock_timeout = {stale_labels._MARK_LOCK_MS}"))
@@ -317,6 +388,9 @@ async def _refused(account_id: str, act: Any) -> str:
         ), {"aid": account_id, "tid": act.thread_id,
             "at": act.classified_at})).scalar()
     if tries == _MAX_REFUSALS:
-        _log.warning("email.label_sweep_gave_up", account_id=account_id,
-                     thread_id=act.thread_id, tries=tries)
-    return "refused"
+        ids = {"account_id": account_id, "thread_id": act.thread_id,
+               "tries": tries}
+        if why == "refused":
+            _log.warning("email.label_sweep_gave_up", **ids)
+        else:
+            _log.info("email.label_sweep_ended", why=why, **ids)

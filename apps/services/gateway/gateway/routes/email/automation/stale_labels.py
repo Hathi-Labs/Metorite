@@ -61,6 +61,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 from gateway.routes.email.core import (
@@ -306,7 +307,8 @@ async def mark_pushed(
 #: its push did not finish, or finished after ``:started``. A read with no known
 #: start counts as a new one. ``fresh``: the read began after the push ended.
 #: ⚠️ It is not "not late": a later status write ends the act, and the read can
-#: still be older than the push.
+#: still be older than the push. ``after_the_act``: the push did not finish, and
+#: the read began after the act, so it can show what the member did since then.
 _OPEN_SQL = """
     SELECT s.thread_id, s.status, s.classified_at, s.labels_before,
            s.labels_pushed_at,
@@ -315,7 +317,10 @@ _OPEN_SQL = """
                      OR CAST(:started AS timestamptz) < s.labels_pushed_at),
                 false) AS late,
            COALESCE(CAST(:started AS timestamptz) >= s.labels_pushed_at,
-                    true) AS fresh
+                    true) AS fresh,
+           s.labels_pushed_at = s.classified_at
+                AND COALESCE(CAST(:started AS timestamptz) >= s.classified_at,
+                             true) AS after_the_act
       FROM email_thread_status s
      WHERE s.account_id = CAST(:aid AS uuid) AND s.thread_id = ANY(:tids)
        AND s.labels_before IS NOT NULL
@@ -424,7 +429,8 @@ async def settle_stale(
             continue
         whole[row.thread_id] = talk | stale
         if not await _put_back(
-                account_id, row.thread_id, row.classified_at, deadline):
+                account_id, row.thread_id, row.classified_at, deadline,
+                each=row.after_the_act):
             left += 1
     for row, back in news:
         if time.monotonic() < deadline:
@@ -533,6 +539,93 @@ async def repaired(
     return await _worn(db, account_id, thread_id)
 
 
+def canon(labels: Iterable[Any]) -> set[str]:
+    """*labels* of the mail server as the app compares them. A sync stores
+    "Reply" and "To Reply" as "Needs Reply"."""
+    from email_ingestion.persist import _canon_categories
+
+    return _low(_canon_categories(sorted(labels)))
+
+
+def labels_of(act: Any) -> list[str]:
+    """The labels that *act* puts on: the one of its status, and "Follow-up" for
+    a move back that restored it."""
+    from gateway.routes.email.automation import mark_done
+
+    label = _label_of(act.status)
+    also = act.reason == mark_done.RESTORED_FOLLOW_UP_REASON
+    return [*([label] if label else []), *([_FOLLOW_UP] if also else [])]
+
+
+def replacement(
+    act: Any, worn: Iterable[str], carries: bool,
+) -> tuple[list[str], list[str]]:
+    """``(add, remove)`` for ONE message that wears *worn* now. 🔴 It only
+    REPLACES: the label of the act comes on where a STATUS label that the act
+    replaced is still there. A message with none can be one that the member took
+    the label off. *carries*: the app puts the label of the thread on this one."""
+    from gateway.routes.email.automation import mark_done
+
+    before, have = _low(act.labels_before), canon(worn)
+    old = have & before & mark_done._CONVERSATION_LOWER - {_FOLLOW_UP.lower()}
+    add = [lab for lab in labels_of(act) if lab.lower() not in have]
+    return (add if carries and old else [],
+            [lab for lab in sorted(worn) if canon([lab]) & before])
+
+
+async def rows_of(
+    db: Any, account_id: str, thread_id: str, act: Any,
+) -> list[Any]:
+    """Each message row of the thread, with ``carries`` and ``draft``. The row
+    that shows the label of the act carries it. When none does, it is the newest
+    received mail that is no draft, and that is not newer than the act."""
+    rows = [dict(r._mapping) for r in (await db.execute(text(
+        "SELECT id, provider_message_id, categories, "
+        "LOWER(COALESCE(folder, '')) = 'drafts' AS draft "
+        "FROM email_messages "
+        "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
+        "ORDER BY LOWER(COALESCE(folder, '')) = 'drafts', "
+        "COALESCE(received_at <= :at, false) DESC, "
+        "LOWER(COALESCE(folder, '')) = 'sent', "
+        "received_at DESC NULLS LAST"
+    ), {"aid": account_id, "tid": thread_id,
+        "at": act.classified_at})).fetchall()]
+    label = (_label_of(act.status) or "").lower()
+    shown = [r for r in rows
+             if not r["draft"] and label in _low(r["categories"])]
+    for r in rows:
+        r["carries"] = not r["draft"] and r in (shown or rows[:1])
+    return [SimpleNamespace(**r) for r in rows]
+
+
+async def show_here(db: Any, act: Any, row: Any, after: set[str]) -> None:
+    """Take the labels that *act* replaced off the local *row*, and put its own
+    labels on where the message wears them (*after*, as :func:`canon` gives)."""
+    before, have = _low(act.labels_before), _low(row.categories)
+    gone = [c for c in row.categories or [] if c.lower() in before]
+    add = [lab for lab in labels_of(act)
+           if lab.lower() in after and lab.lower() not in have]
+    if gone or add:
+        await db.execute(text(
+            "UPDATE email_messages SET categories = ARRAY("
+            "  SELECT c FROM unnest(categories) AS c "
+            "  WHERE NOT (c = ANY(CAST(:gone AS text[])))"
+            ") || CAST(:add AS text[]), updated_at = now() "
+            "WHERE id = :id"), {"id": row.id, "gone": gone, "add": add})
+
+
+async def replace_each(
+    db: Any, account_id: str, thread_id: str, act: Any,
+) -> None:
+    """:func:`_repair` that changes only the rows that wear a label that *act*
+    replaced. The block holds the rows."""
+    for row in await rows_of(db, account_id, thread_id, act):
+        worn = row.categories or []
+        add, gone = replacement(act, worn, row.carries)
+        if gone:
+            await show_here(db, act, row, _low(add))
+
+
 def _cleanup_of(act: Any) -> frozenset[str]:
     """The cleanup labels that the open *act* took off. ``converge`` takes them
     off at the mail server too."""
@@ -582,13 +675,17 @@ async def settle_open(
 
 async def _put_back(
     account_id: str, thread_id: str, written_at: Any,
-    deadline: float = float("inf"),
+    deadline: float = float("inf"), *, each: bool = False,
 ) -> bool:
     """Put the labels of the act of *written_at* on the LOCAL rows again. The
     mail server hears nothing. A newer write of the status owns the labels, so
     this then does nothing. Best effort: it gives up on a busy thread, and it
     begins no try and no wait that ends after *deadline* (``time.monotonic``). False when
-    the labels can still be wrong."""
+    the labels can still be wrong.
+
+    With *each*, it replaces the old label only where a message wears it
+    (:func:`replace_each`). A message with no label can be one that the member
+    took the new label off."""
     from gateway.routes.email.automation import mark_done
 
     busy = False
@@ -607,7 +704,8 @@ async def _put_back(
                     continue
                 act = await _act_of(db, account_id, thread_id)
                 if act is not None and act.classified_at == written_at:
-                    await _repair(db, account_id, thread_id, act)
+                    await (replace_each if each else _repair)(
+                        db, account_id, thread_id, act)
             return True
         if busy:
             _log.info("email.stale_label_rows_busy", account_id=account_id)

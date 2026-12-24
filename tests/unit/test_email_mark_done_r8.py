@@ -3120,6 +3120,9 @@ class _MailServer(_Provider):
         #: How many ``authenticate`` calls came, and their answer.
         self.sign_ins = 0
         self.signed_in = True
+        #: Outlook: a sync reads only the mails whose labels changed since the
+        #: last one. ``None``: each sync reads each mail.
+        self.told: dict[str, set[str]] | None = None
 
     async def authenticate(self) -> bool:
         self.sign_ins += 1
@@ -3172,7 +3175,12 @@ class _MailServer(_Provider):
             # Outlook gives the same names in both.
             labels=sorted(self.remote[m.provider_message_id]),
             categories=sorted(self.remote[m.provider_message_id]))
-            for m in self._mails]
+            for m in self._mails
+            if self.told is None
+            or self.told.get(m.provider_message_id)
+            != self.remote[m.provider_message_id]]
+        if self.told is not None:
+            self.told = {pmid: set(labs) for pmid, labs in self.remote.items()}
         if self.hold_read:
             (entered, release), self.hold_read = self.hold_read, None
             entered.set()
@@ -4974,7 +4982,7 @@ async def test_the_repairs_of_a_sync_come_before_the_list_writes(
     async def forget(_aid, row, _back) -> None:
         order.append(("forget", row.thread_id))
 
-    async def put_back(_aid, thread, *_a) -> bool:
+    async def put_back(_aid, thread, *_a, **_kw) -> bool:
         order.append(("repair", thread))
         return True
 
@@ -5302,7 +5310,8 @@ async def test_a_message_that_the_server_does_not_know(
 ):
     """(6501, 2b.5) Gmail deleted the message: it needs no label, and the act
     can close. ⚠️ Outlook gives a MOVED mail a new id. The act stays open until
-    the sync knows that id, or until the row is in the trash."""
+    the sync knows that id, or until the row is in the trash. The other message
+    gets its label in each case."""
     w = _fix_world(db, monkeypatch, flag="off", older=1)
     w.server.REKEYS_MESSAGE_IDS = moves
     with db.admin_engine.begin() as c:
@@ -5315,7 +5324,7 @@ async def test_a_message_that_the_server_does_not_know(
         assert await _sweep(w) == 1
     assert w.opinion() == (["FYI"], done)
     assert _tries(db, w.thread) == (True, 0 if done else 1)
-    assert w.server.remote[w.pmid] == ({"Needs Reply"} if done else {"FYI"})
+    assert w.state() == _FIXED
 
 
 async def test_the_sweep_waits_for_no_writer_that_holds_a_message(
@@ -5461,7 +5470,8 @@ async def test_a_mailbox_that_refuses_stops_the_sweep(
 
             w.server.set_labels = refuse
         assert await _sweep(w) == 1
-    assert len(w.server.reads) == 1
+    # The message is read again right before its write.
+    assert len(w.server.reads) == (2 if where == "send" else 1)
     assert len(w.server.calls) == (where == "send")
     assert _tries(db, "more-00") == (True, 0)
     assert _tries(db, "more-01") == (False, None)
@@ -5501,13 +5511,13 @@ async def test_one_cycle_takes_ten_threads_and_the_oldest_first(
             first = c.execute(text(
                 "SELECT thread_id FROM email_messages WHERE "
                 "provider_message_id = ANY(:p)"),
-                {"p": w.server.reads[:2]}).scalars().all()
+                {"p": w.server.reads[:4]}).scalars().all()  # two for each
     assert set(first) == set(threads[10:])
 
 
 async def test_no_thread_starts_after_the_time_of_the_sweep(db, monkeypatch):
-    """(6501, 2b.6) A slow mail server. Each thread costs 25 s of a fake clock,
-    so the third one starts at 50 s, and no other one starts after 60 s."""
+    """(6501, 2b.6) A slow mail server. Each thread costs 25 s of a fake clock
+    in its two reads, so the third one starts at 50 s, and no other one starts after 60 s."""
     from gateway.routes.email.automation import label_sweep
 
     w = _fix_world(db, monkeypatch, flag="off")
@@ -5517,7 +5527,7 @@ async def test_no_thread_starts_after_the_time_of_the_sweep(db, monkeypatch):
                         SimpleNamespace(monotonic=lambda: clock.now))
 
     async def slow() -> None:
-        clock.now += 25
+        clock.now += 12.5
 
     w.server.after_read = slow
     async with _as_member(db, db.org_b):
@@ -5608,7 +5618,8 @@ async def test_the_sweep_holds_no_session_across_a_provider_call(
         w.server.set_labels = then_a_rule
         await _sweep(w)
     names = [n for n, _open in seen]
-    assert names[:3] == ["authenticate", "message_labels", "set_labels"]
+    assert names[:4] == [
+        "authenticate", "message_labels", "message_labels", "set_labels"]
     assert names.count("set_labels") > 1  # converge ran
     assert {open_ for _n, open_ in seen} == {0}
 
@@ -5875,3 +5886,333 @@ async def test_an_act_that_closed_before_the_lock_takes_no_cleanup_label_off(
             _stamp, _state, cleanup = await stale_labels.settle_open(
                 s, w.box, w.thread)
     assert cleanup == frozenset()
+
+
+# ── 12. The sweep and what the member did in the mail client ─────────────────
+
+#: Where the member acts: before the sweep with a sync after it, right before
+#: the claim, after the first read, and after the local commit of the sweep.
+_POINTS = ("synced", "before_claim", "after_read", "after_local")
+
+
+async def _open_world(db, monkeypatch, *, flag: str, moves: bool, older: int,
+                      push: str):
+    """A Fix from "FYI" to "Needs Reply" that is open for 21 minutes. *push*:
+    ``refused``, ``partial`` (only the newest message took the label), or
+    ``arrived`` (each one did, and the mark is missing). *moves* is Outlook."""
+    w = _fix_world(db, monkeypatch, flag=flag, older=older)
+    if moves:
+        w.server.REKEYS_MESSAGE_IDS = True
+        w.server.told = {pmid: set(x) for pmid, x in w.server.remote.items()}
+    w.server.refuse_labels = push == "refused"
+    w.server.refuse_pmids = (
+        {_pmid(db, o) for o in w.others} if push == "partial" else set())
+    await w.fix()
+    w.server.refuse_labels, w.server.refuse_pmids = False, set()
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_thread_status SET labels_pushed_at = "
+                       "classified_at WHERE thread_id = :t"), {"t": w.thread})
+    _age(db, w.thread, 21)
+    return w
+
+
+async def _at_point(w, monkeypatch, point: str, change) -> None:
+    """Run the sweep, and *change* the labels at the server at *point*."""
+    from gateway.routes.email.automation import label_sweep
+
+    if point in ("synced", "before_claim"):
+        change()
+        if point == "synced":
+            await w.sync()
+        w.server.calls.clear()  # the label job of what that sync learned
+        await _sweep(w)
+        return
+    w.server.calls.clear()
+    settle, done = label_sweep._settle_here, []
+
+    async def wrapped(*a):
+        if point == "after_read":
+            change()
+        got = await settle(*a)
+        if point == "after_local":
+            change()
+        done.append(1)
+        return got
+
+    with monkeypatch.context() as m:
+        m.setattr(label_sweep, "_settle_here", wrapped)
+        await _sweep(w)
+    assert done == [1]
+
+
+async def _later(db, w) -> None:
+    """The next syncs and the next tries of the sweep."""
+    await w.sync()
+    for _ in range(2):
+        _age(db, w.thread, 2000)
+        await _sweep(w)
+        await w.sync()
+
+
+@pytest.mark.parametrize("flag,moves,older,push", [
+    *[("off", moves, older, push) for moves in (False, True)
+      for older, push in ((0, "refused"), (0, "arrived"), (2, "refused"),
+                          (2, "partial"), (2, "arrived"))],
+    ("on", False, 0, "refused"), ("on", True, 2, "partial")])
+async def test_the_member_wins_over_the_sweep(
+    db, monkeypatch, flag, moves, older, push,
+):
+    """(6501, F1 to F3) What the member does in the mail client at each point of
+    the sweep, with one message and with three, on Gmail and on Outlook. A label
+    that the member took off never comes back, a label that the member set
+    stays, and the sweep adds nothing but the label of the act.
+
+    One case is no win, with and without the sweep: the member sets the third
+    label on an OLD Outlook mail before the sweep sends. The sync learns it, and
+    that ends the act. The newest mail still wears the refused old label, and
+    its next read teaches that one."""
+    for point in _POINTS:
+        for gesture in ("nothing", "marketing_off", "third", "all_off",
+                        "third_on_an_old_one"):
+            if gesture == "third_on_an_old_one" and not older:
+                continue
+            case = (point, gesture)
+            async with _as_member(db, db.org_b):
+                w = await _open_world(db, monkeypatch, flag=flag, moves=moves,
+                                      older=older, push=push)
+                newest = w.server.remote[w.pmid]
+                if gesture == "marketing_off":
+                    newest.add("Marketing")
+                    await w.sync()
+                    assert "Marketing" in w.state()[1], case
+
+                def change(w=w, gesture=gesture) -> None:
+                    newest = w.server.remote[w.pmid]
+                    if gesture == "marketing_off":
+                        newest.discard("Marketing")
+                    elif gesture == "third":
+                        w.server.remote[w.pmid] = {"Awaiting Reply"}
+                    elif gesture == "all_off":
+                        w.server.remote[w.pmid] = set()
+                    elif gesture == "third_on_an_old_one":
+                        w.server.remote[_pmid(db, w.others[0])] = {
+                            "Awaiting Reply"}
+
+                await _at_point(w, monkeypatch, point, change)
+                sent = [a for _p, a, _r in w.server.calls]
+                await _later(db, w)
+            assert {lab for a in sent for lab in a} <= {"Needs Reply"}, case
+            old = [w.server.remote[_pmid(db, o)] for o in w.others]
+            status, here, there = w.state()
+            assert here == there, case
+            if gesture in ("nothing", "marketing_off"):
+                assert (status, there) == ("NEEDS_REPLY", {"Needs Reply"}), case
+                assert old == [set()] * older, case
+            elif gesture == "all_off":
+                assert (status, there) == ("NEEDS_REPLY", set()), case
+                assert old == [set()] * older, case
+            elif (moves and push == "refused"
+                  and gesture == "third_on_an_old_one"
+                  and point in ("synced", "before_claim")):
+                assert (status, there, sent) == ("FYI", {"FYI"}, []), case
+            else:
+                assert status == "AWAITING", case
+                assert there == {"Awaiting Reply"}, case
+
+
+async def test_the_sync_puts_no_label_back_that_the_member_took_off(
+    db, monkeypatch,
+):
+    """(6501, F2) Outlook, three messages. The newest one took the new label,
+    and two refused. The member takes the label off the newest one. The next
+    sync reads the old label of the other two, and its repair takes it off the
+    app. It must not put the new label on the newest message again."""
+    async with _as_member(db, db.org_b):
+        w = await _open_world(db, monkeypatch, flag="off", moves=True, older=2,
+                              push="partial")
+        w.server.remote[w.pmid] = set()
+        w.server.told = {}  # the sync reads each message
+        await w.sync()
+        assert _labels(db, w.mail) == set()
+        assert [_labels(db, o) for o in w.others] == [set(), set()]
+        await _sweep(w)
+    assert w.server.remote[w.pmid] == set()
+    assert not set().union(*w.server.remote.values())
+
+
+@pytest.mark.parametrize("before,taken", [([], 0), (["Newsletter"], 1)])
+async def test_a_thread_that_had_no_status_label_known_limit(
+    db, monkeypatch, before, taken,
+):
+    """(6501) A KNOWN LIMIT. The thread wore no status label, and the server
+    refused the Fix. That looks like a label that the member took off, so the
+    sweep adds none. The act uses no try and logs no broken mailbox, and the
+    status stands."""
+    import structlog
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, before)
+    w.server.remote[w.pmid] = set(before)
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        with structlog.testing.capture_logs() as caps:
+            assert await _sweep(w) == taken
+            await _later(db, w)
+    assert w.state() == ("NEEDS_REPLY", set(), set())
+    assert _tries(db, w.thread) == ((True, 0) if taken else (False, None))
+    assert not [c for c in caps if c["event"] in (
+        "email.label_sweep_gave_up", "email.label_sweep_ended")]
+
+
+@pytest.mark.parametrize("beside", [set(), {"FYI"}])
+async def test_a_status_label_that_the_app_shows_too_stays(
+    db, monkeypatch, beside,
+):
+    """(6501) A message wears another status label, in the app too. The sweep
+    leaves it and repairs the other message. With an old label beside it the
+    act cannot close: that sync would undo the status. The sweep ends quietly
+    then, for the mailbox is fine."""
+    import structlog
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    other = _pmid(db, w.others[0])
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.remote[other] = {"Awaiting Reply"} | beside
+        _set_labels(db, w.others[0], ["Awaiting Reply"])
+        with structlog.testing.capture_logs() as caps:
+            await _sweep(w)
+            assert w.state() == _FIXED
+            assert w.server.remote[other] == {"Awaiting Reply"} | beside
+            assert _labels(db, w.others[0]) == {"Awaiting Reply"}
+            assert w.opinion() == (["FYI"], not beside)
+            assert _tries(db, w.thread) == (True, 1 if beside else 0)
+            for _ in range(8):
+                _age(db, w.thread, 2000)
+                await _sweep(w)
+    events = [(c["event"], c["log_level"], c.get("why")) for c in caps
+              if c["event"].startswith("email.label_sweep_")]
+    assert events == (
+        [("email.label_sweep_ended", "info", "left")] if beside else [])
+
+
+async def test_a_mail_that_moved_ends_the_sweep_with_no_warning(
+    db, monkeypatch,
+):
+    """(6501) Outlook does not know a message, and no sync brings its new id.
+    The others are right. After 6 tries the sweep ends, and that is no warning
+    about the mailbox. A draft with an old id uses no try at all."""
+    import structlog
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    w.server.REKEYS_MESSAGE_IDS = True
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.gone = {_pmid(db, w.others[0])}
+        with structlog.testing.capture_logs() as caps:
+            for _ in range(8):
+                await _sweep(w)
+                _age(db, w.thread, 2000)
+        assert _tries(db, w.thread) == (True, 6)
+        assert w.opinion() == (["FYI"], False)
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET folder = 'drafts' "
+                           "WHERE id = CAST(:m AS uuid)"), {"m": w.others[0]})
+        await _refused_fix(db, w, key="AWAITING_REPLY")
+        await _sweep(w)
+    assert _tries(db, w.thread) == (True, 0)
+    assert w.opinion()[1] is True
+    assert [(c["log_level"], c["why"]) for c in caps
+            if c["event"] == "email.label_sweep_ended"] == [("info", "unknown")]
+    assert not [c for c in caps if c["event"] == "email.label_sweep_gave_up"]
+
+
+async def test_a_mail_newer_than_the_act_takes_no_label_from_it(
+    db, monkeypatch,
+):
+    """(6501) A mail came after the refused Fix, and no rule wrote a status. A
+    late sync wrote the old label over the app. The label of the act belongs to
+    the message that wears the old one, not to the newer mail."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        new = _pmid(db, _mail(db, w.box, w.thread, days_ago=-0.01))
+        w.server.remote[new] = set()
+        _set_labels(db, w.mail, ["FYI"])
+        await _sweep(w)
+    assert w.state() == _FIXED
+    assert w.server.remote[new] == set()
+
+
+async def test_the_old_label_by_hand_after_a_sync_wins(db, monkeypatch):
+    """(6501) The label arrived, but its mark did not. The member takes it off,
+    a sync reads that, and the member puts the OLD label on. The app shows no
+    label, so nobody refused that one. The sweep leaves it, and the next sync
+    learns it."""
+    async with _as_member(db, db.org_b):
+        w = await _open_world(db, monkeypatch, flag="off", moves=False, older=0,
+                              push="arrived")
+        w.server.remote[w.pmid] = set()
+        await w.sync()
+        w.server.remote[w.pmid] = {"FYI"}
+        w.server.calls.clear()
+        await _sweep(w)
+        assert w.server.calls == []
+        await w.sync()
+    assert w.state() == ("FYI", {"FYI"}, {"FYI"})
+
+
+async def test_the_sweep_sends_the_follow_up_of_a_move_back(db, monkeypatch):
+    """(6501) A move back that restored "Follow-up" was refused. It is a label
+    of the act, so it goes with "Awaiting Reply" to the message that still
+    wears the old label."""
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="on")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, key="AWAITING_REPLY")
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_thread_status SET reason = :r "
+                           "WHERE thread_id = :t"),
+                      {"t": w.thread, "r": mark_done.RESTORED_FOLLOW_UP_REASON})
+        _set_labels(db, w.mail, ["Awaiting Reply", "Follow-up"])
+        await _sweep(w)
+    both = {"Awaiting Reply", "Follow-up"}
+    assert w.state() == ("AWAITING", both, both)
+
+
+@pytest.mark.parametrize("act", ["done", "move_back"])
+@pytest.mark.parametrize("change", ["third", "off"])
+async def test_a_held_thread_takes_no_label_from_the_mail_client_known_limit(
+    db, monkeypatch, act, change,
+):
+    """(6501, P2) With EMAIL_MARK_DONE_ORGS on, a Done by hand is held, and a
+    move back is safe for 10 minutes. The SYNC puts the label of the member's
+    act back over a change in the mail client. The sweep changes nothing of
+    that. A Fix has no such hold (the matrix above)."""
+    w = _fix_world(db, monkeypatch, flag="on")
+    async with _as_member(db, db.org_b):
+        await _start(db, w, act)
+        run, status, label = _act(db, w, act)
+        await run()
+        w.server.remote[w.pmid] = (
+            {"FYI"} if change == "third" else set())
+        await w.sync()
+    assert w.state() == (status, {label}, {label})
+
+
+async def test_two_quick_acts_have_two_old_labels_known_limit(db, monkeypatch):
+    """(6501) A KNOWN LIMIT. Two acts came quickly, and both arrived, but the
+    second one stays open. Its list holds both old labels. The member puts one
+    of them back by hand, and the sweep takes that one off once too."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await w.fix()
+        w.server.refuse_labels = False
+        await w.fix("AWAITING_REPLY")
+        assert w.opinion() == (["FYI", "Needs Reply"], False)
+        _age(db, w.thread, 21)
+        w.server.remote[w.pmid] = {"Needs Reply"}
+        await _sweep(w)
+    assert w.state() == ("AWAITING", {"Awaiting Reply"}, {"Awaiting Reply"})
