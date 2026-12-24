@@ -1109,6 +1109,11 @@ WhatsApp agent pay the 12 WhatsApp GET rows of the debt (25 to 13). They are
 and `whatsapp_link_status`. None sends a message. P-4b paid seven write rows after
 it.
 
+**FO-70d (task 6492) deleted the three call tools, 2026-12-23.**
+`list_whatsapp_calls`, `whatsapp_call_events` and `whatsapp_call_diagnostics`
+went with the WhatsApp Calls page. Its two debt rows went too, so the whatsapp
+ceiling goes from 5 to 3 (`front_office_apps.md` §2.7 TR9).
+
 **P-4b (task 3961) is BUILT, 2026-11-26, with no flag.** Seven write tools of the
 WhatsApp agent pay seven rows (13 to 6). None sends a message, and no tool calls
 WhatsApp or a model.

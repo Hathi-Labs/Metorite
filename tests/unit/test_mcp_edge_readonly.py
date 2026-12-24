@@ -145,6 +145,8 @@ def open_edge(armed, monkeypatch):  # noqa: F811 — a fixture
     monkeypatch.setattr(settings, "studio_mcp_publish_orgs", "*")
     # STU-MCP S3a: `studio_export_data` also needs `studio_data_handover_orgs`.
     monkeypatch.setattr(settings, "studio_data_handover_orgs", "*")
+    # STU-MCP S3b: `studio_import_data` also needs `studio_data_migrate_orgs`.
+    monkeypatch.setattr(settings, "studio_data_migrate_orgs", "*")
     monkeypatch.setattr(settings, "agent_box_tokens_enabled", True)
     runner = (agent_oauth.BOX_RUNNER,)
     armed.store.tokens[RUNNER] = dataclasses.replace(

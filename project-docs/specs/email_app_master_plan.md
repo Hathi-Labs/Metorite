@@ -17962,7 +17962,8 @@ owner-scope fence then covers each reader outside `routes/email` (§13.1).
 tabs. `(message_id)` for the cascade and the rewrite.
 
 **Two progress columns on `email_messages`.** `insights_at timestamptz NULL` records that the job
-read the message, with facts or with none. `insights_tries smallint NOT NULL DEFAULT 0` counts the
+read the message, with facts or with none. A message that a free filter skips keeps NULL (MIQ-9h).
+`insights_tries smallint NOT NULL DEFAULT 0` counts the
 failures. A partial index, `(account_id, received_at DESC) WHERE insights_at IS NULL`, serves the
 batch read.
 
@@ -18007,17 +18008,21 @@ eval set before the build.
    `max_days = window_policy.window_max_days(row)` (§14.4.5 item 1). *Amended by D-EM-50,
    2026-10-07.* D-EM-38 read "inside 90 days".
    - Each one also has `rules_processed_at IS NOT NULL`, so its labels and its cold verdict exist.
+   - Its text or its HTML is stored. A mail that was stored more than 14 days ago needs only a file
+     (WS-MIQ MIQ-9h, `mail_intelligence.md` §5.1a).
    - It reads in one tenant session. It calls the model with no session open. It writes in a
      second session (the rule of EM-T4a).
-3. **The free filters.** A message that matches one filter is marked read with no model call:
+3. **The free filters.** A message that matches one filter makes no model call. *Amended by MIQ-9h
+   (task 6692):* the batch leaves it out and does not mark it. So a mail that leaves Junk is read
+   later (`mail_intelligence.md` §5.1a). Only the last filter below marks its mail:
    - Its folder is not `inbox` or `archive`. Finance reads inbound mail only.
    - Its sender is an address of the member (D-EM-27, `identity.SELF_ADDRESSES_SQL`).
    - It has the label `Newsletter`, `Marketing`, `Notification`, `Calendar` or `Cold Email`.
      `Receipt` stays in, because a receipt is a finance fact.
    - Its sender has `AI_LABELED_COLD` in `email_cold_senders`, or a row in `email_newsletters`.
    - It has an `unsubscribe_link` and no file.
-   - It has no stored body and no supported file. The job never fetches a body live, so the
-     storage limit holds (D-EM-14, Q3).
+   - Its fetched body has no words, and it has no supported file. The job never fetches a body
+     live, so the storage limit holds (D-EM-14, Q3).
 
 3a. **Stage 1, the screen (D-EM-43).** Each mail that passes the free filters gets ONE `decide`
    request, through `decide_features.ask` with the feature `email.insights_screen`.
@@ -18839,6 +18844,8 @@ are the departures from the text above, and the reason for each.
 9. **The budget.** `llm_cap.calls_today` reads the one counter. The job checks it again before each
    message, so at 100 % it makes no more calls. `run_batch(max_calls=...)` is a hard cap for the
    script.
+    `backfill_email_insights.py` fetches no text. It reports the mail that waits for its text and
+    the mail with no text after 14 days. When mail waits, its last line says to run it again (MIQ-9h, `mail_intelligence.md` §5.1a).
 10. **A screen with no decision.** `_screen_outcome` reads `decide_features.last_no_answer`.
     - An answer that does not parse adds a try (§13.5 item 8).
     - A cool-down, or another path with no Router call, adds no try and counts no call.
@@ -18870,7 +18877,8 @@ waits for a stack where `decide` answers. Record the pass rate and the tier choi
 - The injection mail of the eval set gives no fact in `--scripted` mode.
 - R8: the batch read returns only rows at or after the sync floor with `insights_at IS NULL`,
   newest first. *Amended by D-EM-50, 2026-10-07.* D-EM-38 read "inside 90 days".
-- R8: each free filter marks its message read, and makes no model call.
+- R8: each free filter makes no model call. *Amended by MIQ-9h (task 6692):* it leaves its message
+  with no mark, and only an empty mail gets one.
 - With the flag off, the hook opens no session.
 - With the mailbox not opted in, the job makes no model call.
 - A mail that the screen does not pass gets no extraction call. An undecided screen leaves
@@ -25681,8 +25689,11 @@ none, and the HTML had the signature block inside the sentence.
   inner dot.
 - **A phone label is no sentence.** The match also counts when "+", ":" or a phone number comes
   directly after that one word. A phone number has six digits or more, with only spaces, "-", ".",
-  "(" and ")" between them, and it can start with "(". So "Ravi Kumar m 98450 12345" and
-  "Ravi Kumar mobile : +91…" stay signed. "Ravi Kumar has 3 questions" stays a sentence.
+  "(" and ")" between them. Before the number can stand at most three openers (task 6661). An
+  opener is "(", "|", "-", an en dash or an em dash. After an opener, a "+" alone is not enough, so
+  "Ravi Kumar replied - +2 more" stays a sentence.
+  So "Ravi Kumar m (+91) 98450 12345", "Ravi Kumar m - 98450 12345" and "Ravi Kumar mobile : +91…"
+  stay signed. "Ravi Kumar has 3 questions" and "Ravi Kumar arrived - 3 of us waited" stay sentences.
 - `signature._first_held` holds the rule at the server. `firstHeld` in `signature.ts` is the one
   copy. `signatureCases.json` runs both.
 - **Whole lines only is wrong.** "Thanks, Ravi Kumar", "Ravi Kumar (mobile)" and "-- Ravi Kumar" are
@@ -25718,6 +25729,19 @@ none, and the HTML had the signature block inside the sentence.
   "Thanks, Ravi kumar" is one more, for the signature "Ravi".
 - **Known limit, as on main.** "Ravi Kumar paid 100000 rupees" counts as signed, because six digits
   read as a phone number.
+- **Known limit, a date.** "Ravi Kumar arrived 23.12.2026 in Pune" counts as signed, because the
+  date reads as a phone number. Such a mail gets no signature.
+- **Known limit, "mob no.".** The rule reads one word before the number. So "Ravi Kumar mob no.
+  98450 12345" counts as a sentence, and the mail gets a second signature.
+- **Known limit, a number after an opener (task 6661).** "Ravi Kumar replied - 23.12.2026 works"
+  now counts as signed. After a dash or "|", a date or six digits read as a phone number.
+- **Known limit, four openers.** "Ravi Kumar m - - - - 98450 12345" counts as a sentence.
+- **The learning compares two ways (task 6661).** `_learn_from_sent` also compares both texts with
+  `_fold_own`. So a line end at the signature name teaches nothing. The model still gets each text
+  with its own line ends.
+- **The first compare stays.** The fold reads a form of one line only. The first compare covers a
+  form of two or more lines, with the `spaced` strips. Fences of the learning rule:
+  `test_email_learning.py` and `test_email_draft_stale_body.py`.
 - **Known limit of the fold.** One copy of a draft has the signature and one has none, and a line that
   starts with a small letter comes directly under it. The two copies then read as different, so the
   draft counts as the one of the member and stays.
@@ -25745,6 +25769,8 @@ person who flips it names the flag and the box in the same message.
 | A pop-out of a stored draft gets no second form, also after a change of the mode, and a mailbox with one form opens as on main | `src/app/email/lib/signature.test.ts` and `e2e/email-compact-draft-popout.spec.ts` (SG-5b part 2) |
 | The composer and the server give one answer to "is this text signed?" | `signatureCases.json`, read by `src/app/email/lib/signature.test.ts` and `tests/unit/test_email_signature_resolver.py` section 11 (SG-5b part 2) |
 | A name inside a sentence is no signature, in the text, the HTML and the composer. A digest from before the release still sends | `tests/unit/test_email_signature_resolver.py` section 12, `tests/unit/test_email_draft_kind_r8.py` (R8), `src/app/email/lib/signature.test.ts` (task 6608) |
+| A phone number after at most three openers keeps a line signed | `signatureCases.json` rows d47 to d60, read by the server and the composer tests (task 6661) |
+| A change of spacing alone teaches nothing | `tests/unit/test_email_learning.py`, `tests/unit/test_email_draft_stale_body.py` (task 6661) |
 | The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
