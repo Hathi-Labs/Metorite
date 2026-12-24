@@ -225,8 +225,9 @@ export default function ApprovalsPage() {
     try {
       const outcome = outcomeOf(action, status, body);
       if (outcome.kind === "retry") {
+        // The caution of an earlier lost answer stays in `kept`. If that first
+        // request takes the row later, the page shows it again.
         setErrors((e) => ({ ...e, [id]: outcome.words }));
-        setKept((k) => without(k, id));
         return;
       }
       setQueue((q) => ({ ...q, rows: q.rows.filter((r) => r.id !== id) }));

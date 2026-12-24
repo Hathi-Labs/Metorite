@@ -23,7 +23,7 @@ export const NOT_TAKEN =
   "This action is already decided, or it could not be saved. This request did nothing. Refresh and look again.";
 
 /** No code is registered for the action, so the broker ran nothing. */
-export const NO_HANDLER = "Metorite cannot run this kind of action. Nothing ran.";
+export const NO_HANDLER = "This kind of action cannot run here. Nothing ran.";
 
 const REJECT_FAILED = "Could not reject this action. Try again.";
 

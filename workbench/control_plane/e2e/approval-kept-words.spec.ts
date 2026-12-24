@@ -27,7 +27,7 @@ const row = (id: string, summary: string, minute = 0) => ({
   payload: { kind: "crm", summary, args: { Deal: summary } },
 });
 
-interface Answer { status: number; body: unknown; claims: boolean; wait?: Promise<void>; others?: number }
+interface Answer { status: number; body: unknown; claims: boolean; wait?: Promise<void>; others?: number; then?: { status: number; body: unknown } }
 
 async function open(page: Page, answer: Answer, query = "") {
   // Newest first. `others` puts that many newer rows above the first one.
@@ -37,6 +37,7 @@ async function open(page: Page, answer: Answer, query = "") {
     row("a2", "Send the quote to Kaveri Stores", 1),
   ];
   let reads = 0;
+  let presses = 0;
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/api/auth/me") return route.fulfill({ json: MEMBER });
@@ -47,7 +48,9 @@ async function open(page: Page, answer: Answer, query = "") {
     if (path === `/api/actions/pending/${A1}/approve`) {
       if (answer.claims) queue.splice(queue.findIndex((r) => r.id === A1), 1);
       await answer.wait;
-      return route.fulfill({ status: answer.status, json: answer.body as object });
+      presses += 1;
+      const now = presses > 1 && answer.then ? answer.then : answer;
+      return route.fulfill({ status: now.status, json: now.body as object });
     }
     if (path === "/api/agent-questions" || path.startsWith("/api/projects/")) {
       return route.fulfill({ status: 404, json: { detail: "off" } });
@@ -61,7 +64,9 @@ async function open(page: Page, answer: Answer, query = "") {
     await page.getByRole("button", { name: "Refresh" }).click();
     await expect.poll(() => reads).toBeGreaterThan(before);
   };
-  return { readAgain };
+  /** The server takes the first row out of the queue. */
+  const take = () => { queue.splice(queue.findIndex((r) => r.id === A1), 1); };
+  return { readAgain, take };
 }
 
 const approve = (page: Page) => page.getByRole("button", { name: "Approve & run" }).first().click();
@@ -132,4 +137,36 @@ test("the last kept row holds the empty line back, and a link to it says no more
   await expect(page.getByText("no longer waiting for you")).toHaveCount(0);
   await kept(page).getByRole("button", { name: /^Close/ }).click();
   await expect(page.getByText("Nothing awaiting approval.")).toBeVisible();
+});
+
+const TAKEN =
+  "This action is already decided, or it could not be saved. This request did nothing. Refresh and look again.";
+
+for (const [name, then] of [
+  ["did nothing", { status: 200, body: { ok: false, error: TAKEN } }],
+  ["was refused", { status: 503, body: { detail: "The database is busy. Try again in a moment." } }],
+] as const) {
+  test(`the caution of a lost answer stays when the second try ${name}`, async ({ page }) => {
+    const at = await open(page, { status: 504, body: {}, claims: false, then });
+    await approve(page);
+    await expect(kept(page)).toHaveCount(0);
+    await expect(page.getByText(NO_ANSWER)).toBeVisible();
+    await approve(page);
+    await expect(page.getByRole("button", { name: "Applying…" })).toHaveCount(0);
+    // The first request takes the row late.
+    at.take();
+    await at.readAgain();
+    await expect(kept(page)).toContainText(NO_ANSWER);
+  });
+}
+
+test("Close on a failed action brings no buttons back after an old read", async ({ page }) => {
+  // The queue still lists the row, as a read that started before the approve does.
+  await open(page, { status: 200, body: { ok: false, status: "failed", error: STOPPED }, claims: false });
+  await approve(page);
+  await expect(kept(page)).toContainText(STOPPED);
+  await page.route("**/api/actions/pending", () => new Promise(() => {}));
+  await kept(page).getByRole("button", { name: /^Close/ }).click();
+  await expect(page.getByText("Create the deal of Asha Traders")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Approve & run" })).toHaveCount(1);
 });
