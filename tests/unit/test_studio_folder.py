@@ -356,6 +356,24 @@ def test_a_record_view_of_app_json_with_no_object_is_named() -> None:
     assert "names no object" in found["message"]
 
 
+@pytest.mark.parametrize("view, path", [
+    ({"block": "table", "source": {"action": "mail"}}, ".object"), ({"block": "form", "submit": "mail"}, ".object"),
+    ({"block": "table", "submit": "run"}, ".object"), ({"block": "stat"}, ".source"),
+    ({"block": "chart", "source": {"args": {}}}, ".source"),
+    # These name an object, or A2 refuses them.
+    ({"block": "table", "source": {"action": "mk"}}, None), ({"block": "table", "submit": "mk"}, None),
+    ({"block": "form", "submit": "run"}, None), ({"block": "table", "source": {"action": "gone"}}, None),
+    ({"block": "stat", "source": {"action": "mk"}}, None), ({"block": ["table"]}, None),
+    ({"block": "table", "source": "x"}, None), ({"block": "code", "screen": "Main"}, None),
+])
+def test_the_check_finds_an_object_where_the_page_finds_it(view: dict[str, Any], path: str | None) -> None:
+    """The places of ``viewObjectName`` (``pageModel.ts``) and ``aggregateSourceOf``."""
+    actions = [{"id": "mk", "uses": "object:visit.create"}, {"id": "run", "uses": "logic:total"},
+               {"id": "mail", "uses": "integration:google.send"}]
+    found = [e.path for e in sf.unbound_views({"views": [view], "actions": actions})]
+    assert found == ([] if path is None else [f"$.views[0]{path}"])
+
+
 def test_a_store_refusal_is_placed_and_a_file_refusal_names_files() -> None:
     folder = split_folder(_valid(), {})
     placed = place_errors(folder, [

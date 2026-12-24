@@ -1914,7 +1914,9 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     import is refused.
     STU-MCP S3e: a record view that names no object is a problem here, and a save takes it."""
     if manifest is not None:
-        problems = [*problems, *place_errors(folder, unbound_views(manifest), manifest)]
+        bare = unbound_views(manifest)[:MAX_PROBLEMS]
+        if bare:
+            problems = [*problems, *place_errors(folder, bare, manifest)]
         async with IMPORT_CHECK_SLOTS:
             found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
                                             code_first=code_first, maps=maps)

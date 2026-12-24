@@ -39,7 +39,8 @@ and the same file map. The six format rules of §6.5 hold here:
 5. (The store) one save, one revision: ``packages_store.save_draft_tree``.
 6. The sha of a file is the SHA-256 of its UTF-8 text, and the base of a
    folder is :func:`tree_sha`. The split writes only the keys that exist, and
-   the join adds no default value.
+   the join adds no default value. The one exception is the object of rule 2,
+   and no split writes a view that needs it.
 
 Pure: no I/O, no gateway import. Fence: ``tests/unit/test_studio_folder.py``
 (the round trip, and no second join in the tree).
@@ -562,37 +563,69 @@ def _text_id(item: Any) -> str | None:
     return found if isinstance(found, str) else None
 
 
-def _unbound(view: Any) -> bool:
-    """True for a view that draws records and names nothing that gives their object: no
-    ``object``, no ``source``, and no ``submit`` of a form. ``viewObjectName`` of
-    ``pageModel.ts`` finds the object in the same places, so the page shows no record."""
+def _unbound(view: Any, uses: Mapping[str, Any]) -> bool:
+    """True for a view that draws records and names nothing that gives their object, so the
+    page shows none. It reads what ``viewObjectName`` of ``pageModel.ts`` reads: ``object``,
+    ``source.object``, and the ``object:<name>.<op>`` of ``source.action`` or ``submit``.
+    *uses* gives the ``uses`` of each action id. An action that is not in it counts as a
+    name, because A2 refuses it. A form of a logic action reads no object."""
     if not isinstance(view, Mapping) or view.get("object"):
         return False
-    block, source = view.get("block"), view.get("source")
+    block, source = view.get("block"), view.get("source") or {}
     if not isinstance(block, str) or block not in _RECORD_BLOCKS:
         return False
-    if source and (not isinstance(source, Mapping) or source.get("object") or source.get("action")):
+    if not isinstance(source, Mapping) or source.get("object"):
         return False
-    return not (block == "form" and view.get("submit"))
+    for key, action in (("source", source.get("action")), ("submit", view.get("submit"))):
+        if not action:
+            continue
+        if not isinstance(action, str) or action not in uses:
+            return False
+        ref = parse_uses(uses[action])
+        if ref is None or ref.source == "object":
+            return False
+        if ref.source == "logic" and key == "submit" and block == "form":
+            return False
+    return True
+
+
+def _no_source(view: Any) -> bool:
+    """True for a chart or a stat with no ``source.object`` and no ``source.action``."""
+    if not isinstance(view, Mapping) or view.get("block") not in ("chart", "stat"):
+        return False
+    source = view.get("source") or {}
+    return isinstance(source, Mapping) and not (source.get("object") or source.get("action"))
 
 
 def unbound_views(manifest: Mapping[str, Any]) -> list[ManifestError]:
-    """One problem for each record view that names no object (S3e). A save takes such a
-    view, because a member can add the object later. Only ``studio_check`` names it."""
-    views = manifest.get("views")
-    return [ManifestError(path=f"$.views[{i}].object",
-                          message="This view names no object, so it shows no records. Add `object`"
-                                  " with the name of an object, or put the view in the file"
-                                  " data/<object>.json of its object.")
-            for i, v in enumerate(views if isinstance(views, list) else []) if _unbound(v)]
+    """One problem for each view that shows nothing, because it names no object (S3e). A
+    save takes such a view, because a member can add the object later. Only
+    ``studio_check`` names it."""
+    actions, views = manifest.get("actions"), manifest.get("views")
+    uses = {a["id"]: a.get("uses") for a in (actions if isinstance(actions, list) else [])
+            if isinstance(a, Mapping) and isinstance(a.get("id"), str)}
+    out = []
+    for i, view in enumerate(views if isinstance(views, list) else []):
+        if _unbound(view, uses):
+            out.append(ManifestError(
+                path=f"$.views[{i}].object",
+                message="This view names no object, so it shows no records. Add `object` with"
+                        " the name of an object."))
+        elif _no_source(view):
+            out.append(ManifestError(
+                path=f"$.views[{i}].source",
+                message="This view has no source, so it shows nothing. Add `source` with"
+                        " `action`, an action that uses object:<name>.aggregate."))
+    return out
 
 
 def _of_object(items: Any, name: str) -> Any:
     """The views of ``data/<name>.json``, each record view with its object (S3e). A
-    split writes the object into each view, so the round trip stays exact."""
+    split writes a view to a data file only when it names the object, so the round trip
+    stays exact. A view that names an action stays as it is."""
     if not isinstance(items, list):
         return items
-    return [{**v, "object": name} if _unbound(v) else v for v in items]
+    return [{**v, "object": name} if _unbound(v, {}) else v for v in items]
 
 
 def _gather(folder: Mapping[str, Any], app: dict[str, Any], docs: Mapping[str, dict[str, Any]],
