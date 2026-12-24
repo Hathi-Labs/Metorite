@@ -27,6 +27,8 @@ What this module does with the bot's group:
   that message has no org, so a tenant table cannot hold it.
 * **A tap on a reply button or a list row** (WAC-10a) is recorded like a
   text, with the tapped title as the text (:func:`tap_text`).
+* **A photo, a file or a voice note** of a linked phone gets
+  :data:`REPLY_UNREAD`, once a minute at most (FILES-5). Nothing downloads it.
 * **A template button, a Flow reply or a reaction** gets no action (WAC-4,
   WAC-11).
 
@@ -87,6 +89,14 @@ REPLY_OTHER_PERSON = (
     branded("This phone is already linked to another Metorite account. Unlink it "
     "there first.")
 )
+#: FILES-5 (task 6748): a linked member sent a photo, a file or a recording.
+#: Nothing reads those types yet, and silence looks like a fault. It holds no
+#: org data. The slice that reads the type takes the type out of
+#: :data:`_UNREAD_TYPES`.
+REPLY_UNREAD = (
+    branded("I cannot read photos, files or voice notes on WhatsApp yet. Type "
+    "your question here, or add the photo or file to a chat in Metorite.")
+)
 _REPLY_LINKED = (
     "Linked to {org} as {member}. Ask me about your tasks, projects or calendar."
 )
@@ -109,6 +119,9 @@ _NO_ACTION_TYPES = frozenset({
     "interactive", "button", "reaction", "system", "unsupported", "order",
     "request_welcome",
 })
+
+#: Meta message types that hold a file which nothing here reads yet (FILES-5).
+_UNREAD_TYPES = frozenset({"image", "video", "audio", "document"})
 
 #: The longest tap text kept. A real title is at most 24 + 72 characters.
 _TAP_MAX = 200
@@ -225,6 +238,29 @@ def remember_reply(wa_id: str, wamid: str | None, reply: Reply) -> None:
         if len(_HANDLED) <= _HANDLED_CAP and now - at <= _HANDLED_TTL_S:
             break
         del _HANDLED[oldest_key]
+
+
+# ── One "I cannot read that" for each burst (FILES-5) ───────────────────────
+#
+# An album of ten photos is ten messages, and Meta can deliver each one twice.
+# So one phone gets the answer once in this time. The SEND records it, and not
+# the webhook: a batch that answered 500 sent nothing, and its redelivery must
+# still answer. In-process and SINGLE-PROCESS, like the limiter above.
+
+UNREAD_QUIET_S = 60
+
+_UNREAD_SENT: dict[str, float] = {}
+
+
+def _unread_due(wa_id: str) -> bool:
+    """True when this phone gets the answer now. It records the send."""
+    now = time.monotonic()
+    for key in [k for k, at in _UNREAD_SENT.items() if now - at > UNREAD_QUIET_S]:
+        del _UNREAD_SENT[key]
+    if wa_id in _UNREAD_SENT:
+        return False
+    _UNREAD_SENT[wa_id] = now
+    return True
 
 
 # ── The reply ───────────────────────────────────────────────────────────────
@@ -516,8 +552,18 @@ async def _handle_message(msg: Any) -> Reply | bot_run.RunRequest | None:
     if not links:
         return Reply(wa_id, REPLY_UNKNOWN, "unknown")
     # A linked phone (WAC-3). A text is recorded and runs after the 200, and
-    # so is a tap on a button or a list row (WAC-10a), as its title. A voice
-    # note is WAC-5, so any other type gets no action yet.
+    # so is a tap on a button or a list row (WAC-10a), as its title. A photo, a
+    # file or a voice note gets one plain answer (FILES-5), also with a
+    # caption, because an answer to the caption alone would miss the photo.
+    # Any other type gets no action.
+    if mtype in _UNREAD_TYPES:
+        link = bot_run.current_link(links)
+        if link is None or not flags.org_allowed(str(link["organization_id"])):
+            _log.info("whatsapp_channel.bot.unread_closed", phone_hint=wa_id[-4:])
+            return None
+        _log.info("whatsapp_channel.bot.unread_type", phone_hint=wa_id[-4:],
+                  type=mtype)
+        return Reply(wa_id, REPLY_UNREAD, "unread")
     body = tap if tap is not None else str(msg.body_text or "").strip()
     wamid = str(msg.wa_message_id or "").strip()
     if (mtype != "text" and tap is None) or not body or not wamid:
@@ -640,10 +686,14 @@ async def send_replies(items: list[Reply | bot_run.RunRequest]) -> None:
                      error_class=type(exc).__name__)
         return
     for reply in replies:
+        if reply.kind == "unread" and not _unread_due(reply.to):
+            continue
         try:
             await provider.send_text(reply.to, reply.text)
             _log.info("whatsapp_channel.bot.reply_sent", kind=reply.kind,
                       phone_hint=reply.to[-4:])
         except Exception as exc:
+            if reply.kind == "unread":
+                _UNREAD_SENT.pop(reply.to, None)
             _log.warning("whatsapp_channel.bot.reply_failed", kind=reply.kind,
                          phone_hint=reply.to[-4:], **meta_error_fields(exc))

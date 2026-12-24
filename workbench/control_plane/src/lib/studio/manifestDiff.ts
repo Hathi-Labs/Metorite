@@ -11,10 +11,12 @@
  * characters, loses « and », and stops at 36 characters (the rule of the chat card names).
  */
 import { stableJson } from "./dataDoor";
+import { EVERY, type Levels, packageLevels, rankOf, readersOf } from "./packageLevels";
 
 export type ChangeKind =
   | "app-name" | "app-purpose"
-  | "object-add" | "object-remove" | "object-label" | "object-rules"
+  | "reveal-add" | "level-down"
+  | "object-add" | "object-remove" | "object-label" | "object-rules" | "object-access"
   | "field-add" | "field-remove" | "field-label" | "field-type" | "field-required" | "field-optional"
   | "field-options" | "field-other"
   | "view-add" | "view-remove" | "view-title" | "view-object" | "view-block" | "view-other"
@@ -121,6 +123,28 @@ function diffFields(out: Change[], obj: string, before: unknown, after: unknown)
   });
 }
 
+/**
+ * SHARE-2c-2. What a publish opens: each new right to a sensitive field, and each level that goes down. The twin of
+ * `raw_opened` of `studio_sensitivity.py`. It compares the rights and not the text of the grants, so a record type that
+ * loses its `access` and a `hide` that goes show too. The lines come first, so no cut hides one.
+ */
+function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] {
+  const was = packageLevels(before, stored);
+  const now = packageLevels(after, was);
+  const could = readersOf(before, was);
+  const can = readersOf(after, now);
+  return [...byKey(list(after), "name")].flatMap(([name, o]) => {
+    const fields = byKey(list(o.fields), "key");
+    const word = (k: string) => shown(fields.get(k) ?? { key: k }, "key");
+    const had = new Set((could.get(name) ?? []).map((p) => `${p.role} ${p.key}`));
+    const reveals = (can.get(name) ?? []).filter((p) => !had.has(`${p.role} ${p.key}`) && !had.has(`${EVERY} ${p.key}`))
+      .map((p): Change => ({ kind: "reveal-add", name: word(p.key), in: shown(o, "name"), ...(p.role === EVERY ? {} : { to: cleanName(p.role) }) }));
+    const lower = Object.entries(now[name]).filter(([k, level]) => rankOf(level) < rankOf(was[name]?.[k]))
+      .map(([k, level]): Change => ({ kind: "level-down", name: word(k), in: shown(o, "name"), from: was[name][k], to: level }));
+    return [...reveals, ...lower];
+  });
+}
+
 function diffObjects(out: Change[], before: unknown, after: unknown): void {
   compareKeyed(list(before), list(after), "name", {
     add: (o) => out.push({ kind: "object-add", name: shown(o, "name") }),
@@ -131,6 +155,7 @@ function diffObjects(out: Change[], before: unknown, after: unknown): void {
       diffFields(out, name, b.fields, a.fields);
       if (reordered(b.fields, a.fields, "key")) out.push({ kind: "order", name: `the fields of ${q(name)}` });
       if (!same(b.rules, a.rules)) out.push({ kind: "object-rules", name });
+      if (!same(b.access, a.access)) out.push({ kind: "object-access", name });
     },
   });
 }
@@ -202,11 +227,15 @@ function diffSimple(out: Change[], before: unknown, after: unknown, key: "page" 
   });
 }
 
-/** The changes from `before` to `after`. `before` null is a first version: every record, view and action is an add. */
-export function diffManifests(before: unknown, after: unknown): Change[] {
+/**
+ * The changes from `before` to `after`. `before` null is a first version: every record, view and action is an add.
+ * `levels` holds the stored field levels of `before`, because a manifest can leave out a level that the server keeps.
+ */
+export function diffManifests(before: unknown, after: unknown, levels?: Levels): Change[] {
   const out: Change[] = [];
   const a = isObject(after) ? after : {};
   const b = isObject(before) ? before : null;
+  out.push(...diffOpened(b?.objects, a.objects, levels));
   if (!b) {
     for (const o of list(a.objects)) out.push({ kind: "object-add", name: shown(o, "name") });
     for (const v of list(a.views)) out.push({ kind: "view-add", name: viewShown(v) });
@@ -242,10 +271,14 @@ export function changeLine(c: Change, first = false): string {
   switch (c.kind) {
     case "app-name": return `renames the app from ${q(c.from ?? "")} to ${q(c.to ?? "")}`;
     case "app-purpose": return "changes the purpose of the app";
+    case "reveal-add": return c.to === undefined ? `lets every member who reaches the app read the sensitive field ${n}${inn}`
+      : `lets the role ${q(c.to)} read the sensitive field ${n}${inn}`;
+    case "level-down": return `protects ${n}${inn} less: it goes from ${c.from} to ${c.to}`;
     case "object-add": return first ? `makes the record type ${n}` : `adds the record type ${n}`;
     case "object-remove": return `removes the record type ${n}`;
     case "object-label": return `renames the record type ${q(c.from ?? "")} to ${q(c.to ?? "")}`;
     case "object-rules": return `changes the rules of ${n}`;
+    case "object-access": return `changes who can see ${n}`;
     case "field-add": return `adds the field ${n} to ${q(c.in ?? "")}`;
     case "field-remove": return `removes the field ${n} from ${q(c.in ?? "")}`;
     case "field-label": return `renames the field ${q(c.from ?? "")} to ${q(c.to ?? "")}${inn}`;
