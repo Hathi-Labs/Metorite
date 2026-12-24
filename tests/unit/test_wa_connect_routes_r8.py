@@ -188,7 +188,10 @@ class _Service:
                     self.end_headers()
                     return
                 me.seen.append((self.path, org))
-                status, body = me.answer(self.path, org)
+                if self.path == "/v2/answer":
+                    status, body = me.said() if callable(me.said) else me.said
+                else:
+                    status, body = me.answer(self.path, org)
                 text = f"answer.{status}.{sig}".encode()
                 out = kit.seal(json.dumps(body).encode(), text)
                 self.send_response(status)
@@ -236,8 +239,6 @@ class _Service:
                 return 409, {"error": "not_connected"}
             found = d.get("people", {}).get(self.group)
             return (200, found) if found else (409, {"error": "not_in_group"})
-        if path == "/v2/answer":
-            return self.said() if callable(self.said) else self.said
         if path == "/v2/cancel":
             if d["state"] == "pairing":
                 d.update(state="none", qr=None)
