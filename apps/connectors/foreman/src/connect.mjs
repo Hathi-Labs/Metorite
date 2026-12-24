@@ -1,10 +1,10 @@
 // @ts-check
 /**
- * `foreman connect` and `foreman disconnect`: the sign-in of this machine.
- * The token comes from the hidden prompt of a terminal, and from nowhere else.
+ * `foreman connect`, `foreman connect --runner` and `foreman disconnect`: the sign-in of this machine.
+ * Each token comes from the hidden prompt of a terminal, and from nowhere else.
  */
-import { TOKEN_RE, forgetConnection, redact, saveConnection } from './connection.mjs';
-import { createReader } from './metorite.mjs';
+import { TOKEN_RE, forgetConnection, redact, saveConnection, saveRunner } from './connection.mjs';
+import { MetoriteError, createReader } from './metorite.mjs';
 
 /** The string of a field, from its `untrusted_text` wrapper or a bare string, else null. @param {any} v */
 export function plain(v) {
@@ -16,12 +16,13 @@ export function plain(v) {
 /** A text from the server that is safe to show: one line, no control character, no token. @param {string} s */
 export const shown = (s, max = 120) => redact(s.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, max));
 
+const ORG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@\p{C}]{1,64}@[^\s@\p{C}]{1,250}$/u;
 
 /**
  * Who this token is, from the one `whoami` of the server.
  * @param {{read:(name:string,args?:any)=>Promise<any>}} reader
- * @returns {Promise<{email:string,machine:string|null,scopes:string[]}>}
+ * @returns {Promise<{email:string,machine:string|null,scopes:string[],organizationId:string|null}>}
  */
 export async function whoIs(reader) {
   const who = await reader.read('whoami');
@@ -31,6 +32,7 @@ export async function whoIs(reader) {
     email: who.email.toLowerCase(),
     machine: machine !== null && machine.trim() ? machine : null,
     scopes: Array.isArray(who.scopes) ? who.scopes.filter((x) => typeof x === 'string') : [],
+    organizationId: typeof who.organization_id === 'string' && ORG.test(who.organization_id) ? who.organization_id.toLowerCase() : null,
   };
 }
 
@@ -91,16 +93,43 @@ export async function connect({ readSecret = readHidden } = {}) {
 }
 
 /**
- * The two commands. The token is never an argument, so any other word is refused and not repeated.
+ * `foreman connect --runner` (FORGE-7a): save the second token of this seat. It starts nothing.
+ *
+ * Metorite answers a runner token on no read, so this command cannot prove whose token it is.
+ * It proves two things with one `whoami`: the token is live, and it is a runner token.
+ * @param {{readSecret?:(prompt:string)=>Promise<string>}} [o]
+ */
+export async function connectRunner({ readSecret = readHidden } = {}) {
+  const token = (await readSecret('Paste the runner token of this machine. Nothing shows while you paste. Then press Enter: ')).trim();
+  if (!TOKEN_RE.test(token)) throw new Error('That is not a box token. In Metorite, open Integrations, AI agents, Connect a box, turn on Machine reporter, and copy the token. Foreman saved nothing.');
+  let runner = false;
+  try {
+    await createReader(token).read('whoami');
+  } catch (e) {
+    if (!(e instanceof MetoriteError) || !e.runner) throw e;
+    runner = true;
+  }
+  if (!runner) throw new Error('This token can do more than the sync, so it is not a runner token. Make a new box token with Machine reporter on. Foreman saved nothing.');
+  saveRunner(token);
+}
+
+/**
+ * The three commands. The token is never an argument, so any other word is refused and not repeated.
  * @param {string} cmd @param {string[]} argv @param {(data:any,text:string)=>void} out
  */
 export async function connectCommand(cmd, argv, out) {
-  if (argv.some((a) => a !== cmd && a !== '--json')) {
-    throw new Error(`Give nothing after "foreman ${cmd}". If you typed a token, revoke it in Metorite, because this terminal keeps what you type.`);
+  const runner = cmd === 'connect' && argv.includes('--runner');
+  if (argv.some((a) => a !== cmd && a !== '--json' && !(runner && a === '--runner'))) {
+    throw new Error(`Give nothing after "foreman ${cmd}${runner ? ' --runner' : ''}". If you typed a token, revoke it in Metorite, because this terminal keeps what you type.`);
   }
   if (cmd === 'disconnect') {
     const had = forgetConnection();
-    out({ connected: false, had }, had ? 'This machine is signed out, and the token is deleted here. To end the token itself, revoke it in Metorite, under Integrations, AI agents.' : 'This machine was not connected.');
+    out({ connected: false, had }, had ? 'This machine is signed out, and each token is deleted here. To end a token itself, revoke it in Metorite, under Integrations, AI agents.' : 'This machine was not connected.');
+    return 0;
+  }
+  if (runner) {
+    await connectRunner();
+    out({ runner: true }, 'Saved the runner token. Foreman cannot check whose token it is, so use only one that you made for this machine.\nNothing uses it yet.');
     return 0;
   }
   const c = await connect();

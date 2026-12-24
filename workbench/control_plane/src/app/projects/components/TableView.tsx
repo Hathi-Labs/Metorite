@@ -329,6 +329,7 @@ export function TableView({
       taskUndo.assigneesEdited(task.id, task.assignees ?? [], result.assignees, {
         label: `changed assignees of ${task.title}`,
         after: () => onReload?.(),
+        added: result.members_added,
       });
       flash(task.id);
     } catch (err) {
@@ -348,7 +349,7 @@ export function TableView({
       // Best-effort, as on the list: the task exists; a failed PUT leaves it
       // honestly unassigned rather than inviting a duplicate-creating retry.
       try {
-        await projectsApi.setAssignees(created.id, plan.assignees);
+        await taskUndo.assignNew(created, plan.assignees, () => onCreated(created));
       } catch {
         /* the table will show where it actually landed */
       }

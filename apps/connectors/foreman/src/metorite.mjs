@@ -23,15 +23,20 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 20000;
 /** The most bytes of a 401 body that Foreman reads, to find the code `revoked`. */
 const MAX_REFUSAL_BYTES = 4096;
+/** The wait after a report that Metorite cannot read. */
+export const BAD_BODY_WAIT_S = 900;
+/** The start of the one answer that a runner token gets from each other tool: `TEXT_BOX_RUNNER_ONLY` in agent_edge/tools.py. Pinned by test/forge-wire.test.mjs. */
+export const RUNNER_TEXT = 'This is a runner token (the scope box:runner).';
 
 /**
  * kind: `signin` (401), `revoked` (401 with the body `{"error":"revoked"}`, on
  * the sync only), `refused` (403), `busy` (429, or a wait that the server
  * names), `redirect`, `notyet` (404 on the map: the read is dark), `down` (no
- * network, 5xx, or an answer we cannot read).
+ * network, 5xx, or an answer we cannot read), `bad_body` (400, 413 or 422 on
+ * the sync: the same report gets the same answer, so the wait is long).
  */
 export class MetoriteError extends Error {
-  /** @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'notyet'|'down'} kind @param {number} [retryAfterS] */
+  /** @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'notyet'|'down'|'bad_body'} kind @param {number} [retryAfterS] */
   constructor(kind, retryAfterS) {
     super({
       signin: 'Metorite did not accept this machine. Sign in again. Run: foreman connect',
@@ -41,9 +46,12 @@ export class MetoriteError extends Error {
       redirect: 'Metorite answered with another address. Foreman did not follow it.',
       notyet: 'Metorite does not show other machines yet.',
       down: 'Metorite does not answer. Foreman tries again by itself.',
+      bad_body: 'Metorite did not accept the report of this machine. Foreman tries again in 15 minutes. Update Foreman if this line comes back.',
     }[kind]);
     this.kind = kind;
     this.retryAfterS = retryAfterS;
+    /** True only when Metorite said that this token is a runner token. */
+    this.runner = false;
   }
 }
 
@@ -106,6 +114,7 @@ async function refuseStatus(res, route) {
   if (s === 404 && route === 'map') throw new MetoriteError('notyet');
   if (s === 401) throw new MetoriteError('signin');
   if (s === 403) throw new MetoriteError('refused');
+  if ((s === 400 || s === 413 || s === 422) && route === 'sync') throw new MetoriteError('bad_body', BAD_BODY_WAIT_S);
   if (s === 429) throw new MetoriteError('busy', seconds(res.headers.get('retry-after')));
   throw new MetoriteError('down', seconds(res.headers.get('retry-after')));
 }
@@ -224,7 +233,10 @@ export function createReader(token) {
     const body = r.structuredContent && typeof r.structuredContent === 'object' ? r.structuredContent : firstObject(r.content);
     if (r.isError) {
       const wait = body && Number.isInteger(body.retry_after) && body.retry_after > 0 ? Math.min(900, body.retry_after) : undefined;
-      throw new MetoriteError(wait ? 'busy' : 'down', wait);
+      const error = new MetoriteError(wait ? 'busy' : 'down', wait);
+      const said = Array.isArray(r.content) ? r.content[0]?.text : null;
+      error.runner = typeof said === 'string' && said.startsWith(RUNNER_TEXT);
+      throw error;
     }
     if (!body) throw new MetoriteError('down');
     return body;

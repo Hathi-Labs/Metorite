@@ -12,6 +12,7 @@ import { shellChatOn } from "@/lib/shell/chatFlag";
 import { useAssistantFacts } from "@/lib/shell/assistant";
 import { calendarAssistantFacts } from "./lib/assistantFacts";
 import { SyncFailureToast } from "@/app/tasks/components/SyncFailureToast";
+import { JoinedToast } from "@/app/tasks/components/JoinedToast";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /**
@@ -90,6 +91,7 @@ export default function CalendarPage() {
       <DeleteConfirmModal />
       <UndoToast />
       <SyncFailureToast />
+      <JoinedToast />
     </div>
   );
 }
