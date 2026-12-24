@@ -61,10 +61,12 @@ from sqlalchemy import text
 APPROVAL_REJECTED = "approval rejected"
 #: True by the claim of ``resume_run``: one transaction settles the pause and
 #: moves the run. So a pause that is still ``pending`` proves that no node
-#: after the gate ran.
+#: after THAT gate ran. The steps before it did run, and a new run does them
+#: again, so the words never say only "run it again".
 APPROVAL_FAILED = (
-    "The approval did not continue this run. No step after the approval ran. "
-    "Run the workflow again."
+    "This run stopped at its last approval. No step after that approval ran. "
+    "The steps before it ran already, so check their results before you run "
+    "the workflow again."
 )
 #: The final states of the approval row that leave the run with no way on.
 _DEAD_APPROVALS = {"rejected": APPROVAL_REJECTED, "failed": APPROVAL_FAILED}

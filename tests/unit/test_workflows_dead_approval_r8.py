@@ -35,7 +35,13 @@ world, w = steps.world, steps.w
 
 def _paused_run(w: Any, card: str) -> tuple[str, str]:
     """A run that waits at an approval, and its approval row in the state *card*."""
-    run_id, action = _start(w, "No step in A"), str(uuid.uuid4())
+    run_id = _start(w, "No step in A")
+    return run_id, _card(w, run_id, card)
+
+
+def _card(w: Any, run_id: str, card: str) -> str:
+    """The approval row and the pause of one gate. The run waits at it."""
+    action = str(uuid.uuid4())
     with w.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO pending_actions (id, organization_id, actor, action, target, "
@@ -51,7 +57,7 @@ def _paused_run(w: Any, card: str) -> tuple[str, str]:
             {"o": w.org_a, "r": run_id, "s": json.dumps({"action_id": action})})
         c.execute(text("UPDATE workflow_runs SET status = 'paused', finished_at = NULL, "
                        "error = NULL WHERE id = CAST(:r AS uuid)"), {"r": run_id})
-    return run_id, action
+    return action
 
 
 def _read(w: Any, run_id: str) -> tuple[str, str | None]:
@@ -79,6 +85,24 @@ def test_an_approval_that_can_still_resume_keeps_the_run(w, card) -> None:
     run_id, _ = _paused_run(w, card)
     assert _read(w, run_id) == ("paused", None)
     assert [p.status for p in _pauses(w, run_id)] == ["pending"]
+
+
+def test_an_old_failed_approval_never_ends_a_newer_gate(w) -> None:
+    """A run with two gates. The first card failed after its resume had started,
+    and now the run waits at the second card."""
+    run_id, _ = _paused_run(w, "failed")
+    with w.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflow_run_pauses SET status = 'resolved', "
+                       "created_at = now() - interval '1 hour' "
+                       "WHERE run_id = CAST(:r AS uuid)"), {"r": run_id})
+    _card(w, run_id, "pending")
+    assert _read(w, run_id) == ("paused", None)
+    assert [p.status for p in _pauses(w, run_id)] == ["resolved", "pending"]
+
+
+def test_the_words_never_send_a_person_to_a_blind_second_run() -> None:
+    """A new run does the steps before the gate again, and one can send a mail."""
+    assert "check their results before" in runs.APPROVAL_FAILED
 
 
 def test_a_member_of_another_org_ends_nothing(w) -> None:
