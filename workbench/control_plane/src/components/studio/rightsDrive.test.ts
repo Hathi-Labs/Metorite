@@ -182,6 +182,7 @@ describe("an open form", () => {
       start();
       const run = vi.fn(async (..._a: unknown[]) => ({ ok: true }));
       const draw = () => render(StudioForm, { fields: specs(who), door: { scope: "t", run } as never, action: "object:job.create", initial }).props as unknown as Parameters<typeof FormView>[0];
+      expect(draw().drafts.paid).toBe(false);
       draw().onDraft("title", "new");
       draw().onSubmit();
       await Promise.resolve();

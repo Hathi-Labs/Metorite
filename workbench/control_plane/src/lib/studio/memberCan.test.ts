@@ -31,7 +31,7 @@ import type { StudioDataDoor } from "./dataDoor";
 import { NO_ROLE_SENTENCE } from "./doorWords";
 import { newButtons, recordButtons } from "./dialogModel";
 import { withheldWord } from "./fieldLevel";
-import { blurProblem, checkForm, initialDrafts } from "./formModel";
+import { blurProblem, checkForm, initialDrafts, leaveOut } from "./formModel";
 import { createEditor } from "./inlineEdit";
 import { type MemberCan, type Rights, ROLE_SENTENCE, asOpened, linesOf, mayAddLine, mayRead, mayRun, mayWrite, parseCan, readOnlyWords, writesAny } from "./memberCan";
 import { fieldSpecs, previewControls, readableDetail, recordName } from "./packagePreview";
@@ -233,6 +233,8 @@ describe("a closed field leaves each write", () => {
     const text = cost.objects[0].fields.find((x) => x.key === "title")!;
     expect(rowSubject(fieldSpecs(cost.objects[0]), { id: "r-12345678" })).toBe("Job 12345678");
     expect(rowSubject(fieldSpecs(cost.objects[0]), { id: "r-12345678", title: "Roof" })).toBe("Roof");
+    // The next text field never names it: the hidden one is the name.
+    expect(rowSubject([{ key: "title", type: "text", reads: false, record: "Job" }, { key: "note", type: "text" }], { id: "r-12345678", note: "x" })).toBe("Job 12345678");
     const treed = { ...cost.objects[0], fields: [text, f("up", "relation", { to: "job" }), f("day", "date")], rules: [{ kind: "hierarchy", name: "h", field: "up" }] } as unknown as ObjectRow;
     const drawn = { owner: false, can: cost.can, objects: [treed], actions: [{ id: "t", uses: "object:job.tree" }, { id: "l", uses: "object:job.list" }] };
     expect(mapView({ id: "t", block: "tree", object: "job" } as never, drawn as never)).toMatchObject({ labelField: "title", labelWithheld: { key: "title", record: "Job" } });
@@ -275,6 +277,12 @@ describe("a role that grows while a form is open", () => {
     const drafts = initialDrafts(now, stale);
     expect(checkForm(now, { ...drafts, title: "Wall" }, stale, { opened: stale })).toEqual({ ok: true, value: { title: "Wall" } });
     expect(checkForm(now, { ...drafts, vip: true }, stale, { opened: stale })).toEqual({ ok: true, value: { vip: true } });
+    // A new record has no stored value, so no field but a sensitive one waits for a touch. The same with a prefilled value.
+    for (const initial of [undefined, { title: "Roof" }]) {
+      expect(initialDrafts(now, initial, true)).toEqual(initialDrafts(fieldSpecs(TEAM), initial, true));
+      expect(initialDrafts(now, initial, true).vip).toBe(false);
+      expect([...leaveOut(now, { ...initialDrafts(now, initial, true), vip: "" }, initial, { create: true })]).toEqual([]);
+    }
     // The owner sends the whole form, as before.
     const own = fieldSpecs(TEAM);
     expect(checkForm(own, { ...initialDrafts(own, stale), title: "Wall" }, stale, { opened: stale })).toEqual({ ok: true, value: { title: "Wall", vip: false } });
