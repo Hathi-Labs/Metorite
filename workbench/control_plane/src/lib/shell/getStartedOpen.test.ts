@@ -17,6 +17,7 @@ describe("the ask", () => {
   beforeEach(() => {
     const held = new Map<string, string>();
     target = Object.assign(new EventTarget(), {
+      location: { pathname: "/projects" },
       sessionStorage: {
         getItem: (k: string) => held.get(k) ?? null,
         setItem: (k: string, v: string) => void held.set(k, v),
@@ -47,11 +48,20 @@ describe("the ask", () => {
     vi.useRealTimers();
   });
 
-  it("still goes to My Day when the browser refuses the store", () => {
+  it("makes no move when My Day is open", () => {
+    Object.assign(target, { location: { pathname: "/" } });
+    const go = vi.fn();
+    openGetStarted(go);
+    expect(go).not.toHaveBeenCalled();
+    expect(takeGetStartedAsk()).toBe(true);
+  });
+
+  it("holds the ask in the page when the browser refuses the store", () => {
     Object.defineProperty(target, "sessionStorage", { get: () => { throw new Error("denied"); } });
     const seen: string[] = [];
     openGetStarted((href) => seen.push(href));
     expect(seen).toEqual(["/"]);
+    expect(takeGetStartedAsk()).toBe(true);
     expect(takeGetStartedAsk()).toBe(false);
   });
 

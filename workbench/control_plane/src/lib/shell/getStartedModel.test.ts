@@ -40,6 +40,8 @@ import {
   parseSteps,
   putBody,
   skip,
+  noteCleared,
+  withoutCleared,
   type SetupPref,
   type SetupStep,
 } from "./getStartedModel";
@@ -368,18 +370,25 @@ describe("two tabs: the merge of a fresh read", () => {
     await run;
     expect(applied).toEqual([]);
   });
-  it("drops a read after a failed save, and joins again after a save that lands", async () => {
-    let answer: unknown = null;
-    const q = createSaveQueue(async () => answer);
-    const applied: SetupPref[] = [];
-    const read = async () => hide(EMPTY_PREF, NOW);
-    await q.push(EMPTY_PREF);
-    await readAndMerge(q, read, (r) => applied.push(r));
-    expect(applied).toEqual([]);
-    answer = {};
-    await q.push(EMPTY_PREF);
-    await readAndMerge(q, read, (r) => applied.push(r));
-    expect(applied).toHaveLength(1);
+  // The save of a clear failed, so the server still holds the old mark.
+  const old: SetupPref = { hidden_at: T1, done_seen_at: T1, skipped: {} };
+  const none = { hidden_at: null, done_seen_at: null };
+  it("an old mark that this tab cleared does not come back from the server", () => {
+    const next = { ...old, hidden_at: null, done_seen_at: null };
+    const marks = noteCleared(none, old, next);
+    expect(marks).toEqual({ hidden_at: T1, done_seen_at: T1 });
+    expect(mergePref(next, withoutCleared(old, marks))).toEqual(next);
+    // A later act that clears nothing keeps what is noted.
+    expect(noteCleared(marks, next, next)).toEqual(marks);
+  });
+  it("a newer hide and a skip of another device still join after a failed save", () => {
+    const next = unhide(hide(EMPTY_PREF, new Date(T1)));
+    const marks = noteCleared(none, hide(EMPTY_PREF, new Date(T1)), next);
+    const remote: SetupPref = { hidden_at: T2, done_seen_at: null, skipped: { know_me: T2 } };
+    expect(mergePref(next, withoutCleared(remote, marks))).toEqual(remote);
+  });
+  it("a mark that this tab never cleared stays", () => {
+    expect(withoutCleared(old, none)).toEqual(old);
   });
   it("applies a read that no save overtook", async () => {
     const q = createSaveQueue(async () => {});

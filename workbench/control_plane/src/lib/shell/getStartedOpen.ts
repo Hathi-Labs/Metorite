@@ -23,7 +23,10 @@ export const OPEN_GET_STARTED = "cc-open-get-started";
 const ASK_KEY = "cc-get-started-ask";
 const ASK_MS = 60_000;
 
-/** A browser that refuses the store throws. The press then only goes to My Day. */
+/** The ask of a browser that refuses the store. It lives until a full page load. */
+let asked: string | null = null;
+
+/** A browser that refuses the store throws. */
 function store(): Storage | null {
   try {
     return window.sessionStorage;
@@ -32,21 +35,24 @@ function store(): Storage | null {
   }
 }
 
-/** Ask for the card, then go to My Day. */
+/** Ask for the card, then go to My Day when another page is open. */
 export function openGetStarted(go: (href: string) => void): void {
+  asked = String(Date.now());
   try {
-    store()?.setItem(ASK_KEY, String(Date.now()));
+    store()?.setItem(ASK_KEY, asked);
   } catch {
-    // A full store: the member still reaches My Day.
+    // A full store: `asked` holds the ask.
   }
   window.dispatchEvent(new Event(OPEN_GET_STARTED));
-  go("/");
+  // On My Day already, a move could be a full page load that stops the answer.
+  if (window.location.pathname !== "/") go("/");
 }
 
 /** True once for each ask. The card calls it when it can answer. */
 export function takeGetStartedAsk(): boolean {
   const s = store();
-  const at = Number(s?.getItem(ASK_KEY) ?? NaN);
+  const at = Number(s?.getItem(ASK_KEY) ?? asked ?? NaN);
+  asked = null;
   s?.removeItem(ASK_KEY);
   const age = Date.now() - at;
   return age >= 0 && age < ASK_MS;

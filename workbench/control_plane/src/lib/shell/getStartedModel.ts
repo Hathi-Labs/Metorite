@@ -270,6 +270,32 @@ const later = (a: string | null, b: string | null): string | null => {
   return tb > ta ? b : a;
 };
 
+/** The marks that the member cleared in this tab, with Undo or with Help. */
+export type ClearedMarks = Pick<SetupPref, "hidden_at" | "done_seen_at">;
+
+/** Add the marks of `from` that `next` no longer holds. */
+export function noteCleared(cleared: ClearedMarks, from: SetupPref, next: SetupPref): ClearedMarks {
+  return {
+    hidden_at: next.hidden_at ? cleared.hidden_at : later(cleared.hidden_at, from.hidden_at),
+    done_seen_at: next.done_seen_at ? cleared.done_seen_at : later(cleared.done_seen_at, from.done_seen_at),
+  };
+}
+
+/**
+ * The server's pref without the marks that this tab cleared. When the save of
+ * the clear failed, the server still holds the old mark, and `mergePref` would
+ * bring it back. A NEWER mark is the word of another tab or device, so it stays.
+ * The skip marks always stay. No clock of this device is compared.
+ */
+export function withoutCleared(remote: SetupPref, cleared: ClearedMarks): SetupPref {
+  const keep = (mark: string | null, old: string | null) => (old && later(old, mark) === old ? null : mark);
+  return {
+    ...remote,
+    hidden_at: keep(remote.hidden_at, cleared.hidden_at),
+    done_seen_at: keep(remote.done_seen_at, cleared.done_seen_at),
+  };
+}
+
 /**
  * Join the state of this tab with a fresh read of the server (two tabs). The
  * newest non-null `hidden_at` and `done_seen_at` win, and the skip marks join.
@@ -301,14 +327,11 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
   let tail: Promise<void> = Promise.resolve();
   let pending = 0;
   let started = 0;
-  let failed = false;
   return {
     /** How many saves were queued so far. A read that starts at N is stale if this is not N when it answers. */
     count: () => started,
     /** True when no save waits or runs. A read of the server is safe to merge then. */
     idle: () => pending === 0,
-    /** True when the last save failed (null, or a throw). The server is then older than this tab. */
-    failed: () => failed,
     /** Note the new state and queue one save. The caller never waits on it. */
     push(next: SetupPref): Promise<void> {
       latest = next;
@@ -317,9 +340,8 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
       tail = tail.then(
         async () => {
           try {
-            failed = (await save(latest)) === null;
+            await save(latest);
           } catch {
-            failed = true;
             // A failed save keeps the screen as it is. The chain goes on.
           } finally {
             pending -= 1;
@@ -335,17 +357,16 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
  * Run one read of the server and give its pref to `apply`, only when it is
  * still the newest word. A save that was queued while the read ran makes the
  * read stale, even when that save has ended by the time the read answers. So
- * does a save that still ran when the read started. After a failed save the
- * server is older than this tab, so its word is not joined until a save lands.
+ * does a save that still ran when the read started.
  */
 export async function readAndMerge(
-  queue: Pick<ReturnType<typeof createSaveQueue>, "idle" | "count" | "failed">,
+  queue: Pick<ReturnType<typeof createSaveQueue>, "idle" | "count">,
   read: () => Promise<SetupPref | null>,
   apply: (remote: SetupPref) => void,
 ): Promise<void> {
   const idle = queue.idle();
   const before = queue.count();
   const remote = await read();
-  if (remote === null || !idle || queue.failed() || !queue.idle() || queue.count() !== before) return;
+  if (remote === null || !idle || !queue.idle() || queue.count() !== before) return;
   apply(remote);
 }

@@ -203,6 +203,11 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await read;
     await page.waitForTimeout(300);
     await expect(card(page)).toBeVisible();
+
+    // Another device skips a step and hides the list later. That word still joins.
+    held.prefs = { setup: { hidden_at: "2099-01-01T00:00:00Z", done_seen_at: null, skipped: { invite_team: "2099-01-01T00:00:00Z" } } };
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(card(page)).toHaveCount(0);
   });
 
   test("Skip takes one step off, and the count follows", async ({ page }) => {

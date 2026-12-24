@@ -42,7 +42,10 @@ import {
   parsePref,
   readAndMerge,
   parseSteps,
+  noteCleared,
   reopen,
+  withoutCleared,
+  type ClearedMarks,
   skip,
   unhide,
   UNDO_LABEL,
@@ -176,6 +179,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const queue = useRef<ReturnType<typeof createSaveQueue> | null>(null);
   if (queue.current === null) queue.current = createSaveQueue((value) => saveFeedPref(SETUP_KEY, value));
   const setUpWritten = useRef(false);
+  // The marks that Undo and Help cleared here. A failed save leaves them on the server.
+  const cleared = useRef<ClearedMarks>({ hidden_at: null, done_seen_at: null });
 
   useEffect(() => {
     alive.current = true;
@@ -212,7 +217,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
         },
         (remote) => {
           if (!live) return;
-          const merged = prefRef.current ? mergePref(prefRef.current, remote) : remote;
+          const known = withoutCleared(remote, cleared.current);
+          const merged = prefRef.current ? mergePref(prefRef.current, known) : known;
           prefRef.current = merged;
           setPref(merged);
         },
@@ -250,7 +256,9 @@ export default function GetStartedCard({ className = "" }: { className?: string 
         return;
       }
       const remote = parsePref(prefs[SETUP_KEY]);
-      const { next, said } = reopen(nextSteps, prefRef.current ? mergePref(prefRef.current, remote) : remote);
+      const from = prefRef.current ? mergePref(prefRef.current, remote) : remote;
+      const { next, said } = reopen(nextSteps, from);
+      cleared.current = noteCleared(cleared.current, from, next);
       dismiss("get-started-hidden");
       setSteps(nextSteps);
       // A slow read never takes focus from a member who types.
@@ -318,6 +326,12 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   // A hidden list shows nothing, even with the form open. Hide acts at once.
   if (!pref || pref.hidden_at || (!stepsView && !inviteOpen)) return null;
 
+  const undoHide = () => {
+    const from = prefRef.current ?? EMPTY_PREF;
+    const next = unhide(from);
+    cleared.current = noteCleared(cleared.current, from, next);
+    commit(next);
+  };
   const hideList = () => {
     focusNext.current = { kind: "capture" };
     // The form goes with the card. A send in flight may end after this: its
@@ -329,7 +343,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       key: "get-started-hidden",
       title: HIDE_TOAST,
       description: getStartedRowDrawn() ? HIDE_TOAST_HELP : undefined,
-      action: { label: UNDO_LABEL, onClick: () => commit(unhide(prefRef.current ?? EMPTY_PREF)) },
+      action: { label: UNDO_LABEL, onClick: undoHide },
     });
   };
   const toggleInvite = (open: boolean) => {
