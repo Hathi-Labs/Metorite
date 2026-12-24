@@ -6,6 +6,7 @@ Off, the rules of each pack are byte-identical. On for an org, only the
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,16 @@ def test_the_rules_name_the_six_acts():
         "find_contact",
     ):
         assert words in rules
+
+
+def test_on_the_flag_the_rules_stay_small_and_name_only_pack_tools(flag):
+    """The off text keeps its own pins. This pins the on text."""
+    flag("*")
+    email = tp.pack("email")
+    assert len(tp.pack_rules(email)) < 3800
+    named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", tp._EMAIL_ACT_RULES))
+    assert named == {"mark_thread_done", "find_contact"}
+    assert named <= set(email.tools)
 
 
 def test_the_flag_is_off_by_default():

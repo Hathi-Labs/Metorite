@@ -304,7 +304,7 @@ No email agent exists to hand a task to.
   sign-in needs a browser. Do all other email work here.
 """
 
-#: Task 2874: five rules from the defects of the owner chat of 2026-11-11. The
+#: Task 2874: six rules from the defects of the owner chat of 2026-11-11. The
 #: ``email`` pack holds them only for an org on ``CHAT_ACT_RULES_ORGS``
 #: (:func:`pack_rules`), so off the flag the rules are byte-identical. The evals
 #: are ``evals/one_assistant_measure/scenarios_2874.py``.
@@ -312,14 +312,16 @@ _EMAIL_ACT_RULES = """\
 - A change to a draft or a card keeps the act: a forward stays a forward, and a
   reply stays a reply. Change the act only when the member asks for another one.
 - Never say that you will check or do something later. Do it now, in this turn,
-  or ask the member if they want it.
+  or ask the member if they want it. A send or a snooze that a tool scheduled
+  is done: say its time.
 - "Sent ..." from a tool is the confirmation. Do not say that the send is not
   confirmed.
 - A card that the member discarded or declined is closed. Say so. Never say that
   it waits for the member.
-- With an email open or just read, "mark it done" means mark_thread_done.
-- When a person search finds nobody, call find_contact with the same name before
-  you ask.
+- When the last item of the chat is an email and the member names no task,
+  "mark it done" means mark_thread_done.
+- When another person search finds nobody, call find_contact with the same name
+  before you ask.
 """
 
 #: The rules of the ``email-setup`` pack, drawn from the "Setting up the
