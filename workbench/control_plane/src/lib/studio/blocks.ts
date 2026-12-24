@@ -15,6 +15,7 @@ import {
   type FieldSpec, type QuantityConversion, type QuantityFlag, type QuantityRange,
   checkValue, minorDigits, quantityFlag, ratingRange,
 } from "./fieldCheck";
+import { TITLE_IS_ID, idName, isSensitive, isWithheld, titleFieldOf, withheldWord } from "./fieldLevel";
 import type { FieldType } from "./manifest";
 import type { BulkAction } from "./bulkAction";
 import type { RowAction } from "./rowAction";
@@ -68,6 +69,16 @@ export function relationText(f: FieldSpec, id: string, names?: RelationNames): s
   return title.trim() && idForm(title) !== idForm(id) ? title : LINKED_RECORD;
 }
 
+/**
+ * SHARE-2c-2. `relationText` for a form that knows the fields of the target. A linked record with a sensitive title
+ * reads the same words as in the picker (`idName`). A record that the member may not read stays "Restricted".
+ */
+export function linkText(f: FieldSpec, id: string, names: RelationNames | undefined, target: readonly FieldSpec[]): string {
+  const words = relationText(f, id, names);
+  const title = titleFieldOf(target);
+  return words === LINKED_RECORD && isSensitive(title) ? idName(title, id) : words;
+}
+
 /** REL-R2. The ids that a stored relation value holds, one value or many. */
 export function relationIds(v: unknown): string[] {
   return (Array.isArray(v) ? v : [v]).flatMap((x) => (isObject(x) && typeof x.id === "string" && x.id ? [x.id] : []));
@@ -112,6 +123,9 @@ export function parseFields(raw: unknown): FieldSpec[] {
       options: Array.isArray(r.options) ? r.options.filter((o): o is string => typeof o === "string") : undefined,
       to: typeof r.to === "string" ? r.to : undefined,
       ...extrasOf(r),
+      ...(typeof r.sensitivity === "string" ? { sensitivity: r.sensitivity } : {}),
+      ...(typeof r.record === "string" ? { record: r.record } : {}),
+      ...(r.reads === true ? { reads: true } : {}),
     });
   }
   return out;
@@ -304,32 +318,70 @@ function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
 /**
  * The words of one stored value. The ONE formatter: a Table cell and the
  * Detail sheet both call it, and `blocks.test.ts` holds them to the same text.
- * `names` names the linked records of a relation (`relationText`).
+ * `names` names the linked records of a relation (`relationText`). SHARE-2c-2: a value that
+ * the server kept back reads "Hidden" or "Restricted", and never as empty (`withheldWord`).
  */
 export function displayValue(f: FieldSpec, v: unknown, names?: RelationNames): string {
+  const kept = withheldWord(f, v);
+  if (kept !== null) return kept;
   if (Array.isArray(v)) return v.map((x) => scalarText(f, x, names)).filter(Boolean).join(", ");
   return scalarText(f, v, names);
+}
+
+/**
+ * SHARE-2c-2. The ONE title of a card. A sensitive title field gives the words of `idName`, as
+ * `recordName` does. With no title field the title is empty, and the card reads "Untitled".
+ */
+export function cardTitle(field: FieldSpec | null, row: Record<string, unknown>, names?: RelationNames): string {
+  if (!field) return "";
+  return isSensitive(field) ? idName(field, row.id) : displayValue(field, row[field.key], names);
+}
+
+/**
+ * The title field of a card block: the named one, else `fallback`. `TITLE_IS_ID` names the sensitive title field that
+ * the builder left out, so `cardTitle` gives its `idName`. With no sensitive field, `id` is no title field.
+ */
+export function cardTitleField(named: unknown, fields: readonly FieldSpec[], fallback: () => FieldSpec | undefined): FieldSpec | null {
+  const own = typeof named === "string" ? fields.find((f) => f.key === named) : undefined;
+  const kept = !own && named === TITLE_IS_ID ? fields.find(isSensitive) : undefined;
+  if (kept) return { key: TITLE_IS_ID, type: "text", sensitivity: kept.sensitivity, record: kept.record };
+  return own ?? fallback() ?? null;
 }
 
 /**
  * Door rows as `dataGrid` data, for a Table with `data.fields`. A column is
  * a field. Its header is the label, its kind comes from the type, and its
  * cell is the words of the value under the key.
+ *
+ * SHARE-2c-2. The column of a sensitive title shows its value to a member who may read it, as the link of the row: it is
+ * the value in its own column. Without a value the cell reads `idName`, so the member can still open the record.
+ * `nameEmpty` false (a sheet) keeps an empty cell empty. Each question, toast and label uses `rowSubject`, never this cell.
  */
 export function fieldGrid(
   fields: readonly FieldSpec[],
   rows: readonly Record<string, unknown>[],
   names?: RelationNames,
-): { columns: string[]; kinds: string[]; rows: { id?: unknown; cells: string[] }[] } {
+  nameEmpty = true,
+): { columns: string[]; kinds: string[]; rows: { id?: unknown; cells: string[]; muted?: number[] }[] } {
+  const title = titleFieldOf(fields);
   return {
     columns: fields.map(labelOf),
     kinds: fields.map((f) => cellKindFor(f.type)),
     rows: rows
       .filter((r) => r && typeof r === "object")
-      .map((r) => ({
-        ...(r.id !== undefined ? { id: r.id } : {}),
-        cells: fields.map((f) => displayValue(f, r[f.key], names)),
-      })),
+      .map((r) => {
+        // A withheld value draws as a muted word, never as a chip.
+        const muted = fields.flatMap((f, i) => (isWithheld(f, r[f.key]) ? [i] : []));
+        return {
+          ...(r.id !== undefined ? { id: r.id } : {}),
+          cells: fields.map((f, i) => {
+            const words = displayValue(f, r[f.key], names);
+            const unnamed = f === title && isSensitive(f) && r.id !== undefined && (muted.includes(i) || (nameEmpty && !words.trim()));
+            return unnamed ? idName(f, r.id) : words;
+          }),
+          ...(muted.length > 0 ? { muted } : {}),
+        };
+      }),
   };
 }
 
@@ -406,7 +458,7 @@ function scalarDraft(f: FieldSpec, v: unknown): string {
 
 /** The draft of a stored value, for an edit form. */
 export function valueToDraft(f: FieldSpec, v: unknown): Draft {
-  if (v === null || v === undefined) return emptyDraft(f);
+  if (v === null || v === undefined || isWithheld(f, v)) return emptyDraft(f);
   if (isLines(f)) return Array.isArray(v) ? v.map((x) => scalarDraft(f, x)).join("\n") : "";
   switch (f.type) {
     case "checkbox": return v === true;

@@ -205,6 +205,20 @@ describe("one card for each read of the records, with live rows through the real
   });
 });
 
+describe("an absent sensitive value on the card (SHARE-2c-2)", () => {
+  // The rows come through the signed action route, so the answer has the `app` surface (`invoke.py`).
+  it("reads as empty for the owner, and as Hidden for another member", async () => {
+    const objects = [{ ...OBJECT, fields: [OBJECT.fields[0], { ...OBJECT.fields[1], sensitivity: "personal" }] }];
+    const rows = () => [{ id: "00000000-0000-4000-8000-000000000001", data: { title: "Site-01" } }];
+    const draw = (access: string) => mount([listEvent({})], gateway({ objects, rows, pkg: { access } }).impl);
+    const owner = await draw("owner");
+    expect(owner).toContain("Site-01");
+    expect(owner).not.toContain("Hidden");
+    clearAll();
+    expect(await draw("viewer")).toContain("Hidden");
+  });
+});
+
 describe("the read: the filter and the sort of the call when they parse, and none when they do not", () => {
   it("sends the filter and the sort that parse, in the body of the list", async () => {
     const g = gateway();
@@ -477,7 +491,7 @@ describe("the wiring", () => {
     const body = card.slice(card.indexOf("export function StudioRecordsCard"));
     const firstReturn = body.indexOf("return");
     const hooks = [...body.matchAll(/\buse[A-Z]\w*(?:<[^>]*>)?\(/g)].map((m) => m.index ?? 0);
-    expect(hooks.length).toBe(3);
+    expect(hooks.length).toBe(4);
     expect(Math.max(...hooks)).toBeLessThan(firstReturn);
   });
 

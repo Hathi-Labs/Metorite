@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import { labelOf, valueToDraft, type Draft } from "@/lib/studio/blocks";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { isWithheld } from "@/lib/studio/fieldLevel";
 
 export const NO_VALUE = "";
 
@@ -60,6 +61,8 @@ export function cellEditor({ field, current, busy, editing, onCommit, onCancel }
   field: FieldSpec; current: unknown; busy: boolean; editing: boolean;
   onCommit: (draft: Draft) => void; onCancel: () => void;
 }): ReactNode | null {
+  // SHARE-2c-2: a withheld tick shows its word and an edit button. An empty tick would read as "No".
+  if (field.type === "checkbox" && !editing && isWithheld(field, current)) return null;
   if (field.type === "checkbox") {
     return (
       <Checkbox
@@ -72,7 +75,7 @@ export function cellEditor({ field, current, busy, editing, onCommit, onCancel }
   if (field.type === "select") {
     return (
       <SelectButton
-        autoOpen label={`Edit ${labelOf(field)}`} value={typeof current === "string" ? current : NO_VALUE}
+        autoOpen label={`Edit ${labelOf(field)}`} value={typeof current === "string" && !isWithheld(field, current) ? current : NO_VALUE}
         widthClass="w-40"
         options={[{ value: NO_VALUE, label: "No value" }, ...(field.options ?? []).map((o) => ({ value: o, label: o }))]}
         onChange={(v) => onCommit(v)}

@@ -1840,8 +1840,12 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   {data: row}), change with door.run("object:<o>.update", {id, data: changes}),
   delete with {id}. A write waits for the member to approve a card. A read
   gives the rows, or throws. A write gives res.ok and res.message: show it if
-  not ok. A create gives the new record in res.data.record, so its id is
-  res.data.record.id. After a write, read the lists again. A list gives 25 rows, and 100 at most (args {limit, offset}): a view
+  not ok. Turn Save off when useChangesLeft(door, saving).left is 0.
+  A create gives the new record in res.data.record, so its id is
+  res.data.record.id. After a write, read the lists again. A history read,
+  door.read({action: "object:<o>.history", args: {id}}), gives ONE row:
+  rows[0].history lists {op, actor, at, changes}, and changes is {field: {old,
+  new}}. Draw text from each; never give these rows to a slot such as activity. A list gives 25 rows, and 100 at most (args {limit, offset}): a view
   shows a page, and a More button when the page is full. A total or a count
   covers every row, never one page: read pages of 100 with offset until a page
   is short or the offset passes 10000, then filter and add up.
@@ -2082,17 +2086,33 @@ _STUDIO_HISTORY_RULES = """STUDIO VERSION TOOL. You hold studio_revisions, the t
 #: the leave app". Each pattern below needs it, because a mail, a contract, a page and a deal have
 #: versions too. A preposition ends it, so "my email draft in the app" is no app. A custom app has
 #: its own versions, in the pack ``studio-apps``.
+#: BRAIN-4b: "the Tasks app" is an app of Metorite, and "the app icon", "the app.yaml file" and
+#: "the app of the applicant" are no app of the member. "my project tasks app" stays one.
+_NATIVE_APP = (
+    r"(?:metorite\s+)?(?:my\s+)?(?:metorite|mobile|tasks?|projects?|calendar|crm|people|knowledge|e-?mail|mail|inbox"
+    r"|whatsapp|gmail|outlook|notes|memories|artifacts|dashboard|waiting|profile|(?:team\s+)?chats?|company\s+map"
+    r"|approvals|integrations|settings)\s+app\b"
+)
+_APP_NOUN = (
+    r"(?:store|workshop|page|form|file|folder|workflow|listing|icon|password|permission|setting|notification|link"
+    r"|e-?mail|mail|message|doc|document|contract|proposal|invoice|quote|deal|task|project|ticket|note|brief|budget"
+    r"|spec|plan|sheet|report|policy|launch|team|meeting)s?\b"
+)
+_A_TIME = (
+    r"(?:yesterday|today|(?:last|this)\s+(?:night|morning|afternoon|week|month)"
+    r"|(?:last\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|[0-9]+)\b"
+)
 _AN_APP = (
-    r"(?:(?:the|my)\s+draft\s+of\s+)?(?:my|the|this|that|our)\s+"
-    r"(?:(?!(?:custom|in|on|of|for|from|to|with|and|or|about)\b)[\w&'\u2019-]+\s+){0,4}?app\b"
-    r"(?!\s+(?:store|workshop|page|form|file|workflow)\b)"
+    r"(?:(?:the|my)\s+draft\s+of\s+)?(?:my|the|this|that|our)\s+(?!" + _NATIVE_APP + r")"
+    r"(?:(?!(?:custom|in|on|of|for|from|to|with|and|or|about)\b)[\w&'\u2019-]+\s+){0,4}?app(?![\w-]|\.\w)"
+    r"(?!(?:['\u2019]s)?\s+(?:" + _APP_NOUN + r"|of\s+(?!" + _A_TIME + r"|(?:mine|ours)\b)))"
 )
 #: "which versions of my claims app do I have?", "an earlier version of the leave app".
 _APP_VERSIONS = re.compile(
     r"(?i)\b(?:versions|revisions?|(?:earlier|older|old|previous|last|saved|yesterday['\u2019]?s)\s+version"
-    r"|(?:(?:version|draft|save)\s+)?history)\s+(?:of|for)\s+" + _AN_APP
+    r"|(?:(?:version|draft|save)\s+)?history)\s+(?:of\s+" + _A_TIME + r"\s+)?(?:of|for)\s+" + _AN_APP
     + r"|\bversions\s+(?:does|do|did)\s+" + _AN_APP
-    + r"|(?<!custom )\bapp\s+revisions?\b"
+    + r"|\b" + _AN_APP + r"\s+revisions?\b"
 )
 #: "undo my last change to the app", "restore version 4 of my claims app", "roll back my claims
 #: app", "put the claims app back to the version of yesterday".
@@ -2100,7 +2120,7 @@ _APP_GO_BACK = re.compile(
     r"(?i)\b(?:undo|revert)\s+(?:my|the|that|this)\s+(?:last\s+|latest\s+)?(?:changes?|edits?|saves?)\s+"
     r"(?:(?:you|i|we)\s+made\s+)?(?:to|of|in|on)\s+" + _AN_APP
     + r"|\b(?:restore|revert|roll|go|put|bring|take|set|get|return)\s+(?:back\s+)?(?:to\s+)?(?:the\s+)?"
-    r"(?:version|revision)\s+(?:[0-9]+\s+)?of\s+" + _AN_APP
+    r"(?:version|revision)\s+(?:[0-9]+\s+|of\s+" + _A_TIME + r"\s+)?of\s+" + _AN_APP
     + r"|\b(?:restore|revert|roll|put|bring|take|set)\s+(?:back\s+)?" + _AN_APP
     + r"\s+(?:back\s+)?to\s+(?:the\s+|an?\s+)?[^.?!\n]{0,30}?\b(?:version|revision|yesterday)\b"
     r"|\b(?:revert|roll\s*back)\s+" + _AN_APP + r"|\broll\s+" + _AN_APP + r"\s+back\b"

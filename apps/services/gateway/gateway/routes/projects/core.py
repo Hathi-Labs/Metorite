@@ -1058,7 +1058,11 @@ class ProjectIn(BaseModel):
 class TaskModel(BaseModel):
     id: str
     project_id: str
-    root_project_id: str
+    #: ``None`` when the caller cannot see the root (task 6656, row HP-3b), and
+    #: then ``root_hidden`` is true. :func:`mask_task_roots` writes the two.
+    #: Code that acts on the root reads the ROW, never this field.
+    root_project_id: str | None = None
+    root_hidden: bool = False
     task_number: int | None = None
     parent_task_id: str | None = None
     type_id: str | None = None
@@ -1156,6 +1160,12 @@ class TaskModel(BaseModel):
         # Rows from before migration 218, and a fake row that has no such
         # column, both carry NULL. The matrix reads that as not leveraged.
         return bool(value) if value is not None else False
+
+    @field_validator("root_hidden", mode="before")
+    @classmethod
+    def _unmasked_until_the_mask(cls, value: Any) -> bool:
+        # No column holds the flag, so each row reads NULL here.
+        return value is True
 
 
 class TaskIn(BaseModel):
@@ -2192,6 +2202,72 @@ async def attach_owner_hidden(
     return rows
 
 
+async def mask_task_roots(
+    db: Any, vis: Any, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Null ``root_project_id`` of each task whose root the caller may not see,
+    and stamp ``root_hidden`` (task 6656, row HP-3b, B1 to B3).
+
+    ``project_management_app.md`` §14.9 rule 4: a hidden space is never named.
+    One read for a page of rows, and none for no rows. It asks about EACH root,
+    also one that is the task's own project: a task can be visible by its
+    assignee while its project is hidden.
+
+    ⚠️ Only a route calls this, on the dicts that go out. A move, an
+    automation, an event and each other server-side reader take the root from
+    the row. A row that the mask passed before keeps its answer.
+    Fences: ``test_hidden_task_root_r8.py``, ``test_task_root_mask_coverage.py``.
+    """
+    roots = {str(r["root_project_id"]) for r in rows if r.get("root_project_id")}
+    hidden = roots - await visible_parent_ids(db, vis, roots)
+    for row in rows:
+        if str(row.get("root_project_id")) in hidden:
+            row["root_project_id"] = None
+            row["root_hidden"] = True
+    return rows
+
+
+async def task_rows(db: Any, vis: Any, rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """The wire form of a page of ``pm_tasks`` rows, with each hidden root
+    masked (:func:`mask_task_roots`). Each route that returns a task uses it."""
+    return await mask_task_roots(db, vis, [row_to_dict(r, TaskModel) for r in rows])
+
+
+async def task_row(db: Any, vis: Any, row: Any) -> dict[str, Any]:
+    """:func:`task_rows` of one row."""
+    return (await task_rows(db, vis, [row]))[0]
+
+
+def drop_task_roots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Take the root and its flag off the rows of a feed that needs no root.
+
+    The feeds of My Day read four lists in one load, and no reader uses the
+    root. So this costs no visibility read, and the id goes nowhere.
+    """
+    for row in rows:
+        row.pop("root_project_id", None)
+        row.pop("root_hidden", None)
+    return rows
+
+
+async def require_task_precondition(
+    db: Any, vis: Any, row: Any, if_match: str | None,
+) -> None:
+    """:func:`require_precondition` for a task (task 6656, B3).
+
+    The 412 body holds the task as it is now, and that row passes
+    :func:`mask_task_roots` as each task read does. The body and the
+    visibility read exist on the 412 path only, so a write that passes, or a
+    call with no header, costs nothing more.
+    """
+    try:
+        require_precondition(row, if_match, {})
+    except HTTPException as exc:
+        if exc.status_code == 412 and isinstance(exc.detail, dict):
+            exc.detail["current"] = await task_row(db, vis, row)
+        raise
+
+
 async def load_visible_project(
     db: Any, vis: Visibility, project_id: str, *, lock_share: bool = False,
 ) -> Any:
@@ -2659,6 +2735,69 @@ def triage_exclusion_clause(alias: str = "t") -> str:
         f" WHERE s_triage.id = {alias}.status_id"
         f" AND s_triage.category = '{TRIAGE_CATEGORY}')"
     )
+
+
+# ── The projects that take a new task (WS-64 PF-2) ──────────────────────────
+
+#: The company projects of the organization that hold tasks and are open. The
+#: walk goes DOWN from each live root, so an archived project hides each
+#: project below it, also a child whose own ``archived_at`` is NULL.
+#: ``UNION`` ends the walk on a cycle. The last lines are the rule of
+#: :func:`assert_holds_tasks` in SQL: a team root is a space, and a folder
+#: holds projects. ``personal_owner`` is on each node of a personal tree, so a
+#: personal project and an Area are out (``one_projects_app.md`` §9f.5 item 2).
+_COMPANY_HOMES_SQL = """
+WITH RECURSIVE live AS (
+    SELECT id, parent_project_id, kind, personal_owner FROM pm_projects
+    WHERE organization_id = CAST(:vis_org AS uuid)
+      AND parent_project_id IS NULL
+      AND archived_at IS NULL
+    UNION
+    SELECT c.id, c.parent_project_id, c.kind, c.personal_owner
+    FROM pm_projects c
+    JOIN live l ON c.parent_project_id = l.id
+    WHERE c.organization_id = CAST(:vis_org AS uuid)
+      AND c.archived_at IS NULL
+)
+SELECT id FROM live
+WHERE parent_project_id IS NOT NULL
+  AND personal_owner IS NULL
+  AND coalesce(kind, 'project') <> 'folder'
+"""
+
+
+def company_home_clause(vis: Visibility, column: str = "id") -> str:
+    """True when *column* names a company project that the member may add a
+    task to.
+
+    A grant has no level: a member who can see a project can add a task to it.
+    So the rule has three parts. ``Visibility.project_clause`` shows the
+    project. No project of its line is archived. And it holds tasks, so it is
+    no space and no folder.
+
+    ⚠️ **A visible TASK does not prove a visible PROJECT.** The assignee arm of
+    :func:`task_visibility_clause` shows a member a task in a project that is
+    closed to them. A read that goes from a task to its project must AND this
+    clause too, on ``t.project_id``. Fence:
+    ``tests/unit/test_projects_guess_r8.py``.
+    """
+    return f"({vis.project_clause(column)} AND {column} IN ({_COMPANY_HOMES_SQL}))"
+
+
+async def company_task_homes(db: Any, vis: Visibility) -> list[Any]:
+    """``(id, name)`` of each company project that the member may add a task to.
+
+    THE one read of that list (WS-64 PF-2). The guess ranks it, and the
+    clarifier takes it in CL-2 (task 1610). It holds no personal project and
+    no Area: ``item_lens.projects_for`` reads those.
+    """
+    return list((await db.execute(
+        text(
+            "SELECT p.id::text AS id, p.name FROM pm_projects p "
+            f"WHERE {company_home_clause(vis, 'p.id')} ORDER BY p.id"
+        ),
+        vis.params,
+    )).fetchall())
 
 
 # ── "Mine" — one definition (WS-64 OP-11) ───────────────────────────────────
@@ -5295,7 +5434,13 @@ async def assert_grant_group_exists(db: Any, organization_id: Any, subject: str)
         return
     slug = subject.split(":", 1)[1]
     groups = await org_groups(db, organization_id)
-    if any(g["slug"].lower() == slug.lower() for g in groups):
+    # PJM-6: the delete of a group holds its row, and it drops the grants of the
+    # slug. The lock waits for that delete, so no grant outlives its group.
+    if any(g["slug"].lower() == slug.lower() for g in groups) and (await db.execute(
+        text("SELECT id FROM org_group WHERE organization_id = CAST(:org AS uuid)"
+             " AND lower(slug) = lower(:slug) FOR KEY SHARE"),
+        {"org": str(organization_id), "slug": slug},
+    )).fetchone():
         return
     raise HTTPException(status_code=422, detail=unknown_group_sentence(slug, groups))
 

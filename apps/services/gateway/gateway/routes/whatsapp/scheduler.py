@@ -55,9 +55,12 @@ def resolve_interval(raw: str | int | None) -> int:
 #: number (WS-WB WB-1a, ``whatsapp_bots.md`` §6.2) gets no summary, no
 #: transcription and no embedding of the member inbox. The filter is always
 #: on, with no flag. Fence: tests/unit/test_wa_event_pipeline_r8.py.
+#: The provider filter leaves out an old row of the retired personal bridge
+#: (FO-70d). No driver can fetch its media.
 LIVE_ACCOUNTS_SQL = (
     "SELECT id FROM wa_accounts "
-    "WHERE sync_status <> 'error' AND owner_kind = 'member'"
+    "WHERE sync_status <> 'error' AND owner_kind = 'member' "
+    "AND provider = 'cloud_api'"
 )
 
 

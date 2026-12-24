@@ -491,14 +491,18 @@ import contextlib
 import hashlib
 import json
 import re
+import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
+from acb_auth.agent_tokens import read_live_connection
 from acb_common import get_logger
 from acb_common import studio_templates as templates
+from acb_common.db import BackgroundSlotTimeout, mark_background, release_background
 from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
 from acb_common.studio_fields import NORMAL
@@ -514,8 +518,10 @@ from acb_common.studio_folder import (
 )
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
+from acb_common.studio_query import QueryError
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
 from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import promotion, studio_app, viewer
 from gateway.package_host import resolve as host_resolve
@@ -530,9 +536,12 @@ from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_T
 from gateway.studio import (
     account_approvals,
     app_index,
+    data_backups,
+    data_publish,
     layout_reports,
     objects_store,
     screen_checks,
+    views_store,
 )
 from gateway.studio import catalog as studio_catalog
 from gateway.studio import packages_admin_list as admin_list
@@ -1302,13 +1311,15 @@ def _without_samples(manifest: dict[str, Any]) -> dict[str, Any]:
                                     else o for o in objects]}
 
 
-def _viewer_out(app: viewer.InstalledApp) -> dict[str, Any]:
+def _viewer_out(app: viewer.InstalledApp, can: dict[str, Any] | None = None) -> dict[str, Any]:
     """The app as a member who does not own it reads it (J2a): the installed
     version and its manifest, with no sample rows. It names no owner, no slug
-    and no draft. The hash is the hash of the installed version."""
+    and no draft. The hash is the hash of the installed version. SHARE-1f: *can*
+    is ``viewer.can_do`` of the session member. With None the answer has no
+    ``can``, as before SHARE-1f."""
     return {"id": app.id, "name": app.name, "description": app.description,
             "access": viewer.VIEWER, "version": app.version, "manifest": _without_samples(app.manifest),
-            "manifest_hash": manifest_hash(app.manifest)}
+            "manifest_hash": manifest_hash(app.manifest), **({} if can is None else {"can": can})}
 
 
 def _live_out(package: store.Package, app: viewer.InstalledApp,
@@ -1359,7 +1370,9 @@ async def get_package(
 
     J2a: a member who does not own the package reads the installed version
     that the member sees (``package_host/viewer.py``), while
-    ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404."""
+    ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404. SHARE-1f: while
+    ``STUDIO_APP_ROLES_ORGS`` holds the org too, ``package.can`` names what that
+    member may do on each object."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
@@ -1373,9 +1386,11 @@ async def get_package(
                 raise _not_found()
             names = app.object_names
             # The installed version only: its objects, and their fields and rules (fix round 1).
-            shown = [app.project(o) for o in await objects_store.list_objects(db, pid)
-                     if o.name in names]
-            return {"package": _viewer_out(app), "objects": [_object_out(o) for o in shown]}
+            rows = await objects_store.list_objects(db, pid)
+            shown = [app.project(o) for o in rows if o.name in names]
+            can = viewer.can_do(
+                app, viewer.row_viewer(user.email, app, user.organization_id), rows)
+            return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:
@@ -2254,7 +2269,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                          first_of: str | None = None,
                          template_manifest: dict[str, Any] | None = None,
                          files_expected: str | None = None,
-                         tree: str | None = None) -> dict[str, Any]:
+                         tree: str | None = None,
+                         migration: Migration | None = None) -> dict[str, Any]:
     """Publish the draft of the package *pid* of the caller, project its objects
     and keep the private install, in one transaction. The publish route and the
     template route both call it: there is ONE publish path.
@@ -2281,7 +2297,11 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     store locks the draft and compares it first. When the live version holds
     this same draft, the call answers that version with ``created`` false and
     writes nothing, so a repeat of a call never makes a second version. With
-    *tree*, the answer also says who sees the new version."""
+    *tree*, the answer also says who sees the new version.
+
+    STU-MCP S3b-2: *migration* moves the records of the app to the new shape in
+    this same transaction (``data_publish.py``), around the one sync. It needs
+    *tree*. The caller turns its refusals into answers."""
     if known is None:
         known = await _catalog(user)
     held = await _studio_held(user)
@@ -2306,10 +2326,14 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                 named = await store.name_draft_tree(db, user.email, pid, tree)
                 if named is None:
                     raise _not_found()
+                if named.live is not None and migration is not None:
+                    raise data_publish.Refused("draft_is_live", DRAFT_IS_LIVE)
                 if named.live is not None:
                     return {"version": _version_out(named.live), "created": False,
                             **await _reach_out(db, user, pid, named.live.version)}
                 expected, files_expected = named.manifest_hash, named.files_sha256
+            # The row lock is held from here, so no other publish moves this number.
+            live_version = await store.live_version(db, pid) if migration is not None else None
             version = await store.publish_version(db, user.email, pid, notes, catalog=known,
                                                   expected_hash=expected,
                                                   files_expected_hash=files_expected,
@@ -2317,20 +2341,87 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                                                   studio_held=held)
             if version is None or version.manifest is None:
                 raise _not_found()
+            objects = version.manifest.get("objects") or []
+            plan = await _start_move(
+                db, user, pid, migration, objects, live_version, version.version)
             result = await objects_store.sync_objects(
-                db, user.email, package_id=pid, objects=version.manifest.get("objects") or [])
+                db, user.email, package_id=pid, objects=objects)
             if result is None:
                 raise _not_found()
             await _keep_install(db, user, pid, version, origin)
             rows = await objects_store.list_objects(db, pid)
             reach = ({} if tree is None
                      else {"created": True, **await _reach_out(db, user, pid, version.version)})
+            answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
+                      "sync": _sync_out(result), **reach}
+            if plan is not None:
+                answer = await _end_move(db, user, migration, plan, objects, answer)
     if result.changed:
         await record_app_audit_bound(
             app_id=pid, user_email=user.email, kind="action",
             app_version=version.version, detail=_sync_audit(version.version, result))
-    return {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
-            "sync": _sync_out(result), **reach}
+    return answer
+
+
+@dataclass(frozen=True)
+class Migration:
+    """STU-MCP S3b-2. The backup that a publish migrates from, the tables that may
+    go with their records, and the end of the time of the job."""
+
+    backup_id: str
+    #: The claim of this job (``data_publish.claim``).
+    job: str
+    remove_objects: tuple[str, ...]
+    deadline: float
+    #: The screens that no browser compiled (:func:`_tree_checks`), for the answer.
+    unchecked: tuple[str, ...] = ()
+
+
+DRAFT_IS_LIVE = ("This draft is live already, so nothing was published. Push the new version "
+                 "first, then publish it with the backup.")
+INSTALLS_BEHIND = ("The organization or a group installed this app, and that install keeps the old "
+                   "version. An old version cannot run on the new tables, so nothing was "
+                   "published. The owner of the app can remove these installs in Studio first: "
+                   "{scopes}.")
+
+
+async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration | None,
+                      objects: Sequence[Any], live_version: int | None,
+                      version: int) -> data_publish.Plan | None:
+    """The first half of a migration: the records are out, and the tables are
+    ready for the sync. S3d opens an app with an install of the org or a group.
+    None for a plain publish."""
+    if migration is None:
+        return None
+    await data_publish.limit_time(db, migration.deadline)
+    behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version)
+    if behind:
+        raise data_publish.Refused("installs_behind", INSTALLS_BEHIND.format(
+            scopes=", ".join(scope for scope, _ in behind[:20])))
+    backup = await data_backups.read(db, pid, migration.backup_id)
+    if backup is None or backup.state != data_backups.READY:
+        raise data_publish.Refused("no_backup", "This app has no such backup that is ready.")
+    return await data_publish.prepare(
+        db, backup, live_version=live_version, objects=objects,
+        remove_objects=migration.remove_objects)
+
+
+async def _end_move(db: Any, user: UserContext, migration: Migration | None, plan: data_publish.Plan,
+                    objects: Sequence[Any], answer: dict[str, Any]) -> dict[str, Any]:
+    """The second half: the records are back, and the backup is used. The answer
+    goes on the row of the backup, so a later call reads the same one."""
+    assert migration is not None
+    via = _agent_via(user)
+    answer["migrated"] = await data_publish.finish(
+        db, user.email, plan, objects=objects, deadline=migration.deadline,
+        via=("agent", via[:200]) if via else None)
+    keys = {str(o["name"]): {str(f["key"]) for f in o.get("fields") or []} for o in objects}
+    answer["stale_views"] = await views_store.stale_views(
+        db, user.email, package_id=plan.backup.package_id, tables=keys)
+    done = jsonable_encoder({**answer, "unchecked_screens": list(migration.unchecked)})
+    await data_publish.use(db, migration.backup_id, migration.job, done)
+    await data_publish.audit(db, user.email, plan, done, via=via or None)
+    return done
 
 
 def _agent_via(user: UserContext) -> str:
@@ -2398,6 +2489,162 @@ TREE_AND_HASHES = ("Send tree_sha, or based_on with files_based_on. Do not send 
 AGENT_NAMES_TREE = "An agent publishes with tree_sha, the value that the read of the draft gave."
 
 
+#: STU-MCP S3b-2. A migration names the draft that its records fit.
+BACKUP_NAMES_TREE = "A publish with backup_id names the draft with tree_sha."
+BAD_MIGRATION = ("backup_id is the id of a backup, and remove_objects is a list of at most 50 table "
+                 "names. remove_objects needs backup_id.")
+MOVE_MISFIT = "Some records do not fit the new version, so nothing was published."
+MOVE_SLOW = ("The migration took longer than {seconds} seconds, so nothing was published. The app "
+             "holds too many records for one migration, or it is busy.")
+#: How long the route waits for a job. The edge stops a call after 10 s.
+MOVE_WAIT_SECONDS = 5.0
+
+_MOVES: set[asyncio.Task[None]] = set()
+
+
+def _migration_sent(user: UserContext, body: Mapping[str, Any]
+                    ) -> tuple[str, tuple[str, ...]] | None:
+    """The backup and the removed tables of the body, or None for a plain publish.
+    Off ``STUDIO_DATA_MIGRATE_ORGS`` the answer is 404."""
+    raw, names = body.get("backup_id"), body.get("remove_objects")
+    if raw is None and names is None:
+        return None
+    if not flags.data_migrate_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    try:
+        backup = str(uuid.UUID(raw)) if isinstance(raw, str) else ""
+    except ValueError:
+        backup = ""
+    names = [] if names is None else names
+    if not backup or not isinstance(names, list) or len(names) > 50 or not all(
+            isinstance(n, str) and len(n) <= 48 for n in names):
+        raise _unprocessable(BAD_MIGRATION)
+    return backup, tuple(names)
+
+
+async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: str,
+                   backup_id: str, remove: tuple[str, ...]) -> dict[str, Any]:
+    """Run the migration as a job, or read the one that runs (STU-MCP S3b-2). The
+    backup and *tree* name the job, so a repeat never starts a second one. The
+    answer is ``state`` ``running``, or the answer of the publish."""
+    async with _tenant_session() as db:
+        with _store_errors():
+            backup = await data_backups.read(db, pid, backup_id)
+            if backup is None:
+                raise _move_refused(data_publish.Refused(
+                    "no_backup", "This app has no such backup, or the backup has expired. "
+                    "Make a new one."), 404)
+            state, of_tree, result, used = await data_publish.state(db, backup_id)
+    if used and of_tree == tree and isinstance(result, dict):
+        return {**result, "state": data_publish.DONE}
+    if used or backup.state != data_backups.READY:
+        raise _move_refused(data_publish.Refused(
+            "backup_used" if used else "backup_not_ready",
+            "A migration used this backup. Make a new one." if used
+            else "This backup is not ready. Read its state first."))
+    if state != data_publish.RUNNING or of_tree == tree:
+        failed = await _take_failure(backup_id, tree)
+        if failed is not None:
+            raise failed
+    if state == data_publish.RUNNING:
+        # The job holds the row of the app, and the checks below wait for it.
+        return _move_runs(backup_id, of_tree == tree)
+    unchecked = await _tree_checks(user, pid, tree)
+    async with _tenant_session() as db:
+        job = await data_publish.claim(db, backup_id, tree)
+    if job is not None:
+        task = asyncio.get_running_loop().create_task(
+            _move_job(user, pid, tree, notes, origin, backup_id, job, remove, unchecked),
+            name="studio-data-migrate")
+        _MOVES.add(task)
+        task.add_done_callback(_MOVES.discard)
+        await asyncio.wait({task}, timeout=MOVE_WAIT_SECONDS)
+    async with _tenant_session() as db:
+        state, of_tree, result, used = await data_publish.state(db, backup_id)
+    if used and of_tree == tree and isinstance(result, dict):
+        return {**result, "state": data_publish.DONE}
+    failed = await _take_failure(backup_id, tree)
+    if failed is not None:
+        raise failed
+    return _move_runs(backup_id, of_tree == tree)
+
+
+def _move_runs(backup_id: str, mine: bool) -> dict[str, Any]:
+    if not mine:
+        raise _move_refused(data_publish.Refused(
+            "migration_runs", "Another migration of this backup runs now. Try again in a minute."))
+    return {"state": data_publish.RUNNING, "backup_id": backup_id}
+
+
+def _move_refused(exc: data_publish.Refused, status: int = 409) -> HTTPException:
+    return HTTPException(status_code=status, detail={
+        "code": exc.code, "message": exc.message, **exc.extra})
+
+
+async def _take_failure(backup_id: str, tree: str) -> HTTPException | None:
+    async with _tenant_session() as db:
+        found = await data_publish.take_failure(db, backup_id, tree)
+    if not isinstance(found, dict):
+        return None
+    return HTTPException(status_code=int(found["status"]), detail=found["detail"])
+
+
+async def _still_allowed(user: UserContext) -> None:
+    """The job can wait in a queue, so it asks for the flag and the connection of
+    the agent again. A revoke then stops a job that did not start."""
+    live = user.agent is None or await read_live_connection(
+        str(user.organization_id), user.agent.connection_id) is not None
+    if not live or not flags.data_migrate_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+
+
+async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: str,
+                    backup_id: str, job: str, remove: tuple[str, ...],
+                    unchecked: list[str]) -> None:
+    """The job. It runs in the context of the request, so the bound org is the
+    org of the caller. It never raises, but for a cancel: a refusal goes on the
+    row of the backup, and the next call reads it."""
+    seconds = data_publish.MIGRATE_TIMEOUT_MS / 1000
+    slow = HTTPException(status_code=409, detail={
+        "code": "too_slow", "message": MOVE_SLOW.format(seconds=int(seconds))})
+    busy = HTTPException(status_code=503, detail={
+        "code": STORE_BUSY, "message": "The migration stopped, and nothing was published. "
+        "Try again."})
+    token = mark_background()
+    try:
+        async with (data_publish.turn(str(user.organization_id), backup_id, job),
+                    asyncio.timeout(seconds)):
+            await _still_allowed(user)
+            await _publish_draft(user, pid, notes, None, origin, tree=tree, migration=Migration(
+                backup_id, job, remove, time.monotonic() + seconds, tuple(unchecked)))
+        return
+    except data_backups.Lost:
+        return  # another call took the job, or the backup went
+    except HTTPException as exc:
+        failed = exc
+    except data_publish.Refused as exc:
+        failed = _move_refused(exc)
+    except objects_store.MoveRefused as exc:
+        failed = HTTPException(status_code=409, detail={
+            "code": "records_do_not_fit", "message": MOVE_MISFIT, "problems": exc.problems,
+            "problem_count": exc.count})
+    except BackgroundSlotTimeout:
+        failed = busy
+    except (TimeoutError, QueryError):
+        failed = slow
+    except objects_store.ObjectStoreError as exc:
+        failed = HTTPException(status_code=409, detail={
+            "code": "not_published", "message": str(exc)})
+    except Exception as exc:
+        _log.warning("studio.data_migrate.failed", backup=backup_id, error=type(exc).__name__)
+        failed = slow if data_publish.timed_out(exc) else busy
+    finally:
+        release_background(token)
+    async with _tenant_session() as db:
+        await data_publish.fail(db, backup_id, job, {
+            "status": failed.status_code, "detail": jsonable_encoder(failed.detail)})
+
+
 @router.post("/packages/{package_id}/versions", status_code=201)
 async def publish(
     package_id: str,
@@ -2435,6 +2682,10 @@ async def publish(
     files_expected = _based_on(body.get("files_based_on"), "$.files_based_on")
     origin = _origin(body.get("origin"))
     tree = _based_on(body.get("tree_sha"), "$.tree_sha")
+    move = _migration_sent(user, body)
+    if tree is None and move is not None:
+        raise _unprocessable(BACKUP_NAMES_TREE, [
+            {"path": "$.tree_sha", "message": BACKUP_NAMES_TREE}])
     if tree is None:
         if user.agent is not None:
             raise _unprocessable(AGENT_NAMES_TREE, [
@@ -2444,6 +2695,8 @@ async def publish(
     if expected is not None or files_expected is not None:
         raise _unprocessable(TREE_AND_HASHES, [
             {"path": "$.tree_sha", "message": TREE_AND_HASHES}])
+    if move is not None:
+        return await _migrate(user, pid, tree, notes, origin, *move)
     unchecked = await _tree_checks(user, pid, tree)
     done = await _publish_draft(user, pid, notes, None, origin, tree=tree)
     return {**done, "unchecked_screens": unchecked}
@@ -2674,7 +2927,8 @@ def _preview_out(found: store.DeletePreview) -> dict[str, Any]:
                    "records": found.records, "records_capped": found.capped,
                    "versions": found.versions, "installs": found.installs,
                    "other_member_installs": found.other_member_installs,
-                   "own_entries": found.own_entries},
+                   "own_entries": found.own_entries,
+                   "data_backups": found.data_backups},
         "confirm": found.confirm,
     }
 
@@ -3721,7 +3975,9 @@ async def set_install_roles(
     The body is ``{"scope": "org", "group:<slug>" or "private", "role_map":
     {"<role>": ["<subject>", ...]} or null}``. A body never names the org or the
     caller (R5). 200 with the same answer as the GET. The audit row names the
-    roles and the counts of their subjects, and no address."""
+    roles and the counts of their subjects, and no address. SHARE-1f: a 422 of
+    one subject also holds ``place``: its ``role``, and its ``position`` in the
+    list that the caller sent, from 1."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)

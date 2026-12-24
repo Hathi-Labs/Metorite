@@ -19,7 +19,7 @@
 > 🟢 **WS-39 WM-5 BUILT 2026-11-11, not merged** (§13.6a, migration 516, task 984). The Goal type
 > (`pm_task_types.is_goal`) and the Goal of an epic (`pm_tasks.goal_task_id`). `GET /projects/tasks/{id}` rolls a Goal
 > up over its linked epics. Dark behind `PROJECTS_GOALS_ORGS`. No UI. The chat and MCP tool fields are gap G27.
-> 🟢 **WS-39 T-1 BUILT 2026-11-11, not merged** (§14.9, task 2532). `GET /projects/teams` gives the teams of
+> 🟢 **WS-39 T-1 MERGED 2026-11-27** (PR 2090, §14.9, task 2532). `GET /projects/teams` gives the teams of
 > the member and the spaces of each. A `team` value narrows the tree, the node list, the task list, the count and
 > the search. Dark behind `TEAMS_ORGS`. No table, no migration, no UI and no chat tool. Fence: `test_teams_read_model_r8.py`.
 > 🟢 **SP-8a BUILT 2026-11-08, not merged** (§13.3, §13.6 row SP-8, migration 402, branch
@@ -31,14 +31,17 @@
 > `move_node` refuses a move to the top level of a node with a hidden parent. No table and no flag.
 > 🟢 **Task 3885 (slice 2) MERGED 2026-12-23** (PR 4794, row HP-2 of §14.9). The gateway sends no id of a hidden parent.
 > The status set masks a hidden owner. No table and no flag. Verified against the code on 2026-12-23.
-> 🟢 **Task 6484 (row HP-3a of §14.9) BUILT 2026-12-23, not merged.** No node body names a hidden archive root. No list or
+> 🟢 **Task 6484 (row HP-3a of §14.9) MERGED 2026-12-23** (PR 4885). No node body names a hidden archive root. No list or
 > create echo of a type, a tag or a field names a hidden owner. No table and no flag.
-> 📋 **Task 6656 (row HP-3b of §14.9) SPEC 2026-12-23.** The same rule for the root of a task and of a move preview.
+> 🟢 **Task 6656 (row HP-3b of §14.9) BUILT 2026-12-24, not merged.** No task body and no move preview gives the id of a hidden root.
+> No table and no flag.
 > 🟢 **WS-39 task 2886, part 1 MERGED** (PR 2715, §14.9). No group may take the slug `all`.
 > `routes/admin/groups.py` refuses it with 400, and `RESERVED_GROUP_SLUGS` holds the word once. No table and no flag.
 > The T-1 team filter must import that set. Part 2, a hidden parent id in `/projects/tree` and `/projects/nodes`,
 > is task 3852. Slice 1 merged. Slice 2 is task 3885 (row HP-2).
-> 🟢 **WS-39 T-7 BUILT 2026-11-11, not merged** (§14.9, task 2538). The isolation fence of teams,
+> 🟢 **Task 2886, item 3 BUILT 2026-12-23, not merged** (§14.9, "One pass for every team"). `GET /projects/teams` costs the same
+> number of SQL statements for many teams as for one. The answer does not change. No table, no migration and no new flag.
+> 🟢 **WS-39 T-7 MERGED 2026-11-11** (PR 2060, §14.9, task 2538). The isolation fence of teams,
 > `tests/unit/test_team_scope_isolation_r8.py`, binds rules 2 and 4 for the surfaces that it lists, on a real database.
 > It does not cover all of rule 4. Its docstring names the reads that it leaves out as follow-up. No table and no flag.
 > 🟢 **WS-39 LP-1a BUILT 2026-11-08, not merged** (§14.2a, migration 383, task 988). A member posts a project update
@@ -10367,22 +10370,30 @@ Task 6484 (HP-3) masks the echo of a status-set change in the same way (`owner_h
 
 **The two null ids of row HP-3a (task 6484).** `tree.attach_parent_hidden` nulls `archived_root_id` and stamps `archived_root_hidden`. A null id with no true flag means that the root is gone, because the foreign key is `SET NULL`. `core.attach_owner_hidden` nulls the `project_id` of a type, a tag or a field and stamps `owner_hidden`. A null `project_id` with no true flag means organization-wide. So each reader checks the flag first. The chat reads it in `writes._org_wide`, and the app in `lib/vocabOwner.ts`.
 
-**Two gaps that stay open after row HP-3a.** The first is a leak. A single move into a space with a missing required field answers 422. That body holds each missing field, with the `project_id` of the destination root (`custom_fields.assert_required_fields_present`). Row HP-3b takes it, because it is a move body. The second is a dead end. A member can still make a type, a tag or a field under a hidden root, and then cannot change it.
+**Two gaps that row HP-3a left.** The first was a leak. A single move into a space with a missing required field answers 422. That body held each missing field, with the `project_id` of the destination root (`custom_fields.assert_required_fields_present`). Row HP-3b closed it. The second is a dead end. A member can still make a type, a tag or a field under a hidden root, and then cannot change it.
+
+**The root of a task (task 6656, row HP-3b).** `core.mask_task_roots` nulls `root_project_id` and stamps `root_hidden` on a page of task rows, with one read (`core.visible_parent_ids`). `core.task_rows` and `core.task_row` build the wire row and mask it, so a route uses those. `core.require_task_precondition` builds the 412 body of a task, on the 412 path only. A feed whose reader uses no root drops the two keys (`core.drop_task_roots`), and it reads no visibility.
+
+The mask binds only what goes out. The apply of a move, the events, the workflows and each stored row keep the real root. The move preview nulls `source_root_id` and `destination_root_id`, and each has its own flag. The move answer carries `crosses_root`, because two hidden roots both read as null. The app reads that key before it offers Undo.
+
+The activity row of a move stores the id of the old project. That project is often the personal root of the person who moved the task. The timeline gives `from_project` only to a reader who can see that project (`activities.drop_unseen_sources`).
+
+A reader that needs the lanes, the fields or the tags of a task with no root asks its `project_id`. `GET /projects/search/refs?task=` resolves the numbers of one task in its real root. The rename of an organization tag names no hidden space. The chat refuses a required field under a hidden root before its card. Fences: `tests/unit/test_hidden_task_root_r8.py` (R8) and `tests/unit/test_task_root_mask_coverage.py`.
 
 | Row | Task | Scope | Done when | Fence | Risk | Flag (default OFF) | Depends on |
 |---|---|---|---|---|---|---|---|
 | **T-0** | 2531 | This section | The section and the D204 record are merged | `tests/unit/test_doc_names_resolve.py` | LOW | none | none |
-| **T-1** | 2532 | The read model. One tenant-safe read returns the teams of the member and the spaces of each team. **Built 2026-11-11, not merged:** `GET /projects/teams` and the `team` value of `gateway/routes/projects/team_scope.py` | A member of 2 teams gets 2 lists. A space shared with no team of the member is absent | `tests/unit/test_teams_read_model_r8.py` (R8) | STANDARD | `TEAMS_ORGS` | T-0 |
+| **T-1** | 2532 | The read model. One tenant-safe read returns the teams of the member and the spaces of each team. **Merged 2026-11-27 (PR 2090):** `GET /projects/teams` and the `team` value of `gateway/routes/projects/team_scope.py` | A member of 2 teams gets 2 lists. A space shared with no team of the member is absent | `tests/unit/test_teams_read_model_r8.py` (R8) | STANDARD | `TEAMS_ORGS` | T-0 |
 | **T-2** | 2533 | The team chip on the Projects board. It folds in PX-2 (task 967) | The chip filters the board to the spaces of one team. "All my teams" shows every space the member may open | Component test and the R8 test of T-1 | STANDARD | `TEAMS_ORGS` | T-1 |
 | **T-3** | 2534 | Share a space with a team. Check the existing grants route first and build only the gap | A lead shares a space with a group. The space shows in that team's view | R8 test of the grant | STANDARD | `TEAMS_ORGS` | T-1 |
 | **T-4** | 2535 | The team scope in the shell. One contract of one value: a team slug or "all" (`navigation_shell.md` §4.2a) | The shell holds one scope value, and every app reads it | `src/lib/shell/teamScope.test.ts` (new) | STANDARD | `TEAMS_ORGS` | T-2, T-3, T-7 |
 | **T-5** | 2536 | Apps adopt the scope. One task for each app. Planning only | Each app has a task that names its adopt step | Advisory | LOW | none | T-4 |
 | **T-6** | 2537 | Chat and MCP through the app door. A write shows an approve card | A chat read and an MCP read of a hidden space answer "not found" | The R8 test of T-7 | STANDARD | `TEAMS_ORGS` | T-3, the MCP-G24 decision |
-| **T-7** | 2538 | The isolation fence: two teams, three spaces and the surfaces that the fence lists. **Built 2026-11-11 for those surfaces, not merged.** The reads that its docstring names as not driven are follow-up | Each listed surface of rule 4 passes with a hidden space. `tests/unit/test_team_scope_isolation_r8.py` | R8, full loop | HIGH | none | T-1 |
+| **T-7** | 2538 | The isolation fence: two teams, three spaces and the surfaces that the fence lists. **Merged 2026-11-11 for those surfaces (PR 2060).** The reads that its docstring names as not driven are follow-up | Each listed surface of rule 4 passes with a hidden space. `tests/unit/test_team_scope_isolation_r8.py` | R8, full loop | HIGH | none | T-1 |
 | **T-8** | 3758 | The access panel of a space or a project: who can see it, and a change to everyone, one or more teams, or named people. It uses the grants routes and D-OP-11, and it warns before the last grant goes (owner ask, 2026-11-18, `one_projects_app.md` §9d.2) | Later. A lead changes who sees a space from the panel, and the change shows in the team view | R8 test of the grant | STANDARD | `TEAMS_ORGS` | T-3 |
 | **HP-2** | 3885 | Slice 2 of task 3852. No body of the scope names a hidden parent or a hidden status owner by its id. | The R8 test passes. A member who cannot see the parent gets no id of it. A member who sees it keeps the id. | `test_hidden_parent_flag_r8.py` (R8). `test_hidden_parent_flag.py`. | HIGH. AGENT-SAFE. Rung 0. | none | Slice 1 (PR 3092) in production. |
 | **HP-3a** | 6484 | No node body names a hidden archive root. No type, tag, field or reach body names a hidden owner. | A1 to A8 pass | `test_hidden_parent_flag_r8.py` (R8), `test_hidden_parent_flag.py`, `test_shared_vocab_reach_r8.py`, `archiveBar.test.ts`, `taskTypes.test.ts` | HIGH. AGENT-SAFE. Rung 0. | none | HP-2 |
-| **HP-3b** | 6656 | No task body and no move preview names a hidden root. | B1 to B8 pass | `test_hidden_task_root_r8.py` (new, R8), `test_task_root_mask_coverage.py` (new), `taskRefs.test.ts`, `taskUndo.test.ts` | HIGH. AGENT-SAFE. Rung 0. | none | HP-3a |
+| **HP-3b** | 6656 | No task body and no move preview names a hidden root. **Built 2026-12-24, not merged** | B1 to B8 pass | `test_hidden_task_root_r8.py` (new, R8), `test_task_root_mask_coverage.py` (new), `taskRefs.test.ts`, `taskUndo.test.ts` | HIGH. AGENT-SAFE. Rung 0. | none | HP-3a |
 
 **Acceptance of HP-3a (task 6484).**
 
@@ -10429,6 +10440,20 @@ Each mask has one recorded mutation, as M1 to M13 of `test_hidden_parent_flag_r8
 * The one subject grammar checks the slug. A malformed value is 422. A slug that names no group of the member is 404, with the body of a slug that names no group.
 * Each read ANDs the team clause beside its own visibility clause, so the clause only narrows (rule 5). The count of a team comes from `tasks._task_scope`, the scope of the list and of the count read, so the three agree.
 * While `TEAMS_ORGS` does not hold the org, `GET /projects/teams` is 404, and so is each read that sends a `team` value.
+
+**One pass for every team (task 2886, item 3).** `GET /projects/teams` sent three statements for each team. Now `team_scope.teams_reach` reads the reach of every team in one statement. It uses the one template `_TEAM_PROJECTS_SQL`, with the subject as a parameter. No visibility clause changes.
+
+The nodes, the task counts and the readable ids then take one read each, over the union of the teams. Python splits the rows for each team.
+
+⚠️ Each fact of a team comes from the reach of that team, and never from the union. This binds the tops, the ids outside the view and the task counts. A task count comes from the reach, and not from the nodes that the caller reads.
+
+Done when (R8, `tests/unit/test_teams_read_model_r8.py` unless a line names another file):
+
+- **P1.** The read costs the same number of SQL statements for two teams, and for three, as for one.
+- **P2.** Each row of the answer for all teams equals the row of `?team=<slug>`, for each member of the world.
+- **P3.** A node whose parent only another team holds is a top of its own team. When the caller cannot read the parent, `parent_project_id` is null and `parent_hidden` is true. When the caller reads the parent through the other team, the id stays and the flag is false. `archived_root_id` follows the same rule.
+- **P4.** `GET /projects/tree` and `/projects/nodes` with a `team` value keep P3 (`tests/unit/test_hidden_parent_flag_r8.py`).
+- **P5.** A planted fault that splits the union wrongly turns a named test red. The docstring of the test file records each fault.
 
 ## Board record (2026-08-09) — moved from work_plan.md §2
 

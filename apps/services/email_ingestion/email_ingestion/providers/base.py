@@ -807,7 +807,18 @@ class EmailMessage:
     # its label-name map existed) silently erased every label the rule engine had
     # applied on the next re-sync — and since ``rules_processed_at`` was already
     # stamped, the rules never re-applied them. See persist._ON_CONFLICT_UPDATE.
+    # Task 6640: False too when one label of the mail has an id that Gmail does
+    # not list, when the list answer was empty, and when an Outlook item has no
+    # ``categories`` key.
     categories_authoritative: bool = False
+    # The user label ids of the mail that the label list does not name, while it
+    # names others. Then the read can still ADD a label to a stored mail, and it
+    # removes none (``scheduler._add_named_labels``, task 6640).
+    unnamed_labels: set[str] = field(default_factory=set)
+    # The label names that the PROVIDER added and took since its last read, as
+    # ``(added, taken)``. The scheduler writes it on a stored mail before the
+    # label learner runs. None means that nobody judged this mail.
+    label_moves: tuple[set[str], set[str]] | None = None
     # Best unsubscribe target parsed from the List-Unsubscribe header (https
     # one-click preferred, else mailto:). Powers bulk unsubscribe.
     unsubscribe_link: str | None = None
@@ -1303,6 +1314,21 @@ class BaseEmailProvider(ABC):
         IMAP, which has no label concept) returns nothing.
         """
         return []
+
+    def label_name(self, label_id: str) -> str | None:
+        """The name of one entry of ``EmailMessage.labels``, with no call. The
+        entry is the name itself, except for Gmail."""
+        return label_id
+
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """``{label id: name}`` of those *label_ids* that the mailbox still
+        lists, from ONE read of its list now (task 6640).
+
+        ``{}`` when the provider has no list or gave no honest answer. The
+        scheduler asks after a sync in which a label went, so an answer from a
+        cache would be wrong here. It never raises.
+        """
+        return {}
 
     async def set_labels(
         self,

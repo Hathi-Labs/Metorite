@@ -131,9 +131,16 @@ class Ticket:
 # ── The link ────────────────────────────────────────────────────────────────
 
 
+def link_tag(signing_key: str, label: bytes, head: bytes) -> bytes:
+    """The HMAC-SHA256 of *head* under a key of *label*. Each kind of link has
+    its own label, so a link of one kind never passes as another
+    (``agent_download_link`` uses it too)."""
+    derived = hmac.new(signing_key.encode("utf-8"), label, hashlib.sha256).digest()
+    return hmac.new(derived, head, hashlib.sha256).digest()
+
+
 def _tag(signing_key: str, head: bytes) -> bytes:
-    derived = hmac.new(signing_key.encode("utf-8"), _LABEL, hashlib.sha256).digest()
-    return hmac.new(derived, head, hashlib.sha256).digest()[:_TAG_BYTES]
+    return link_tag(signing_key, _LABEL, head)[:_TAG_BYTES]
 
 
 def new_link(signing_key: str, organization_id: str, connection_id: str) -> str:

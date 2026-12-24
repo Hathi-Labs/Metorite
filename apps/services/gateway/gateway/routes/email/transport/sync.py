@@ -92,8 +92,31 @@ async def _learn_from_label_changes(
     a FROM include/exclude classification pattern for the matching rule —
     inbox-zero's LABEL_ADDED / LABEL_REMOVED learning. Best-effort.
 
-    Our own rule-applied labels are written to local categories synchronously, so
-    a sync delta here reflects only changes the *user* made in their client.
+    A label can go missing, or come back, with no act of the user on this mail.
+    So the scheduler sends no mail whose label list is not honest (task 6635),
+    and it writes ``msg.label_moves``: the labels that the PROVIDER added and took
+    since its last read. Only those teach a pattern (task 6640). A label that
+    Metorite wrote and the provider does not have is not among them, and neither
+    is a label that the user deleted or renamed for the whole mailbox.
+
+    A status correction does not read ``label_moves``. The user can put the old
+    label back after our push and before the next sync, and the provider set then
+    looks unmoved. ``stale_labels`` judges a stale status label (task 6501).
+
+    ⚠️ A pattern can still be wrong, an EXCLUDE pattern too. Four races of our
+    own label writes are open, as before task 6640:
+
+    * A sync reads the mail before our push, and it erases our label here. The
+      next sync brings the label back: a false add.
+    * A label is at the provider, and its local write commits later
+      (``apply_label``, while an AI draft follows in the same block). A sync in
+      between sees a false add.
+    * A label is off at the provider, and its local write commits later
+      (``remove_label`` in a Fix, also with ``pin_sender`` False). A sync in
+      between sees a false removal: a false EXCLUDE.
+    * The user removes a rule label in Metorite. A sync that read the mail before
+      the push writes the label back here. The push then removes it, and the
+      next sync sees a false removal: a false EXCLUDE.
 
     Conversation-status rules (Reply / Awaiting / FYI / Done) are NEVER
     sender-pinned: a person's mail flows between those states per-thread, so a
@@ -121,6 +144,8 @@ async def _learn_from_label_changes(
     except Exception:  # noqa: BLE001
         return
     tid = getattr(msg, "thread_id", None)
+    # ``(added, taken)`` by the provider, or None for a mail nobody judged.
+    moves = getattr(msg, "label_moves", None)
     for cat, exclude, src, why in (
         *[(c, False, "LABEL_ADDED", "Label added in the mail client")
           for c in added],
@@ -137,7 +162,7 @@ async def _learn_from_label_changes(
             if not exclude and tid:
                 status_corrections[tid] = conv_key
             continue
-        if not sender:
+        if not sender or (moves is not None and cat not in moves[exclude]):
             continue
         try:
             await _upsert_rule_pattern(
@@ -218,7 +243,9 @@ async def learn_from_label_change_events(
     exit. The status corrections run AFTER the block, because each one opens
     its own session and calls the provider.
 
-    *started_at* is the start of the sync, by the database clock. A label that
+    *started_at* is the start of the read: a time of the database, plus the
+    seconds since then that the scheduler measured
+    (``scheduler._start_of_read``). A label that
     an act of the member replaced, in a sync that started before its push
     ended, is stale and teaches nothing (``stale_labels.settle_stale``, task
     6501, dark behind ``EMAIL_STALE_LABEL_ORGS``).

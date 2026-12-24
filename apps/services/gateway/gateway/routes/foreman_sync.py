@@ -47,12 +47,12 @@ from acb_common import get_logger
 from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends
 from gateway.db import tenant_session as _tenant_session
+from gateway.no_echo import NoEchoRoute
 from gateway.routes.box_health import (
     CLI_UPDATE_WORDS,
     BoxHealthIn,
     ForemanSeen,
     _box_caller,
-    _NoEchoRoute,
     require_box_health,
     store_report,
     take_cli_update,
@@ -74,7 +74,7 @@ _log = get_logger("gateway.foreman_sync")
 router = APIRouter(
     prefix=agent_oauth.FOREMAN_SYNC_ROUTE, tags=["foreman"],
     dependencies=[Depends(require_box_health), require_feature_router("projects")],
-    route_class=_NoEchoRoute,
+    route_class=NoEchoRoute,
 )
 
 

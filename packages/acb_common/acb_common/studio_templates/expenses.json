@@ -9,7 +9,7 @@
       "name": "claim",
       "label": "Expense claim",
       "fields": [
-        {"key": "number", "type": "text", "label": "Claim number", "required": true},
+        {"key": "number", "type": "text", "label": "Claim number", "required": true, "hot": true},
         {"key": "title", "type": "text", "label": "What the claim is for", "required": true},
         {"key": "claimant", "type": "text", "label": "Filed by"},
         {"key": "claimant_email", "type": "email", "label": "Email of the person who filed it"},
