@@ -142,7 +142,6 @@ export function heldSignature(body: string, forms: SignatureForms): string {
 }
 
 /** What JavaScript and Python do not both read as white space. */
-// eslint-disable-next-line no-control-regex
 const ODD_SPACE = /[\ufeff\u0085\u001c-\u001f]/;
 
 /** The place of an earlier form that ends the new text, or -1. The copy of
