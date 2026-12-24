@@ -36,7 +36,7 @@ Run (one private ladder database)::
 * M9. ``tasks.move_task_in``: ``crosses_root`` is always false.
   ``test_r8_the_move_answer_says_that_the_space_changed``.
 * M10. ``move.move_tasks``: ``crosses_root`` is always true. The same test.
-* M11. ``search.task_refs``: read *task* with ``require_row``.
+* M11. ``search.task_refs``: read *task* by a plain SELECT with no visibility.
   ``test_r8_the_refs_of_a_task_read_its_hidden_root``.
 * M12. ``search.task_refs``: drop the root filter of *task*. The same test.
 * M13. ``custom_fields.assert_required_fields_present``: drop the mask.
@@ -51,6 +51,18 @@ Run (one private ladder database)::
   ``test_r8_the_chat_refuses_a_required_field_before_its_card``.
 * M18. ``core.visible_parent_ids``: drop the agent from the visibility.
   ``test_r8_a_pin_that_leaves_out_the_root_masks_it``.
+* M23. ``activities.get_timeline``: drop ``drop_unseen_sources``.
+  ``test_r8_the_timeline_names_no_hidden_source``.
+* M24. ``activities.drop_unseen_sources``: drop each id. The same test.
+* M25. ``move.move_tasks``: do not read ``crosses_root`` of a carried subtask.
+  ``test_r8_a_carried_subtask_can_change_the_space_alone``.
+* M26. ``search.task_refs``: no check that *root* and *task* agree.
+  ``test_r8_the_refs_of_a_task_read_its_hidden_root``.
+* M27. ``personal.my_led_projects``: do not pass the reader.
+  ``test_r8_the_led_tasks_pass_the_mask``.
+* M28. ``skill_projects.writes._space_of``: ``hidden=False`` when the walk ends
+  at a hidden parent. ``test_the_walk_to_the_space_names_no_space`` in
+  ``test_hidden_parent_flag.py``.
 """
 
 from __future__ import annotations
@@ -355,12 +367,96 @@ async def test_r8_the_move_answer_says_that_the_space_changed(live, members_flag
             assert space not in r.text and far not in r.text, door
 
 
+def _under(wld: Any, parent: str, child: str) -> None:
+    """Make *child* a subtask of *parent*, each in its own project."""
+    with wld.admin.begin() as c:
+        c.execute(text("UPDATE pm_tasks SET parent_task_id = CAST(:p AS uuid)"
+                       " WHERE id = CAST(:c AS uuid)"), {"p": parent, "c": child})
+
+
+async def test_r8_a_carried_subtask_can_change_the_space_alone(live) -> None:  # noqa: F811
+    """B7. The selection stays in its space, and its subtask comes from another."""
+    space, child = _space(live)
+    beside = _inheriting(live, space)
+    _far, there = _space(live)
+    parent, sub = await _make(live, OUTSIDER, child), await _make(live, OUTSIDER, there)
+    _under(live, parent["id"], sub["id"])
+    r = await _as(live, OUTSIDER, "POST", "/projects/tasks/move", {
+        "task_ids": [parent["id"]], "destination_project_id": beside,
+        "accept_drops": True, "include_subtasks": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["subtask_ids"] == [sub["id"]]
+    assert r.json()["crosses_root"] is True
+
+
+async def test_r8_the_timeline_names_no_hidden_source(live, members_flag) -> None:  # noqa: F811
+    """Rule 4 on the move row of a timeline. OUTSIDER moves a task out of the
+    personal root, and out of a project that LEAD cannot see, by each door that
+    moves. LEAD reads the new project and not the old one."""
+    r = await _as(live, OUTSIDER, "POST", "/projects/my/project")
+    assert r.status_code == 201, r.text
+    own = r.json()["id"]
+    space, _child = _space(live)
+    closed = _inheriting(live, space)  # with a grant for OUTSIDER
+    with live.admin.begin() as c:
+        for project in (space, closed):
+            c.execute(text("DELETE FROM pm_project_grants WHERE subject = :s AND"
+                           " project_id = CAST(:p AS uuid)"), {"s": LEAD, "p": project})
+    _team_space, team = _space(live)
+
+    async def one(tid: str, _sub: str) -> Any:
+        return await _as(live, OUTSIDER, "POST", f"/projects/tasks/{tid}/move",
+                         {"project_id": team})
+
+    async def organize(tid: str, _sub: str) -> Any:
+        return await _as(live, OUTSIDER, "POST", f"/projects/my/tasks/{tid}/organize",
+                         {"kind": "next", "next_action": "Do it", "project_id": team})
+
+    async def bulk(tid: str, _sub: str) -> Any:
+        return await _as(live, OUTSIDER, "POST", "/projects/tasks/move", {
+            "task_ids": [tid], "destination_project_id": team,
+            "accept_drops": True, "include_subtasks": True})
+
+    for source in (own, closed):
+        assert (await _as(live, LEAD, "GET", f"/projects/nodes/{source}")).status_code == 404
+        for door in (one, organize, bulk):
+            tid, sub = [(await _make(live, OUTSIDER, source, assignees=[OUTSIDER]))["id"]
+                        for _ in range(2)]
+            _under(live, tid, sub)
+            r = await door(tid, sub)
+            assert r.status_code == 200, (door.__name__, r.text)
+            # The bulk door writes the id on the row of a carried subtask only.
+            read = sub if door is bulk else tid
+            path = f"/projects/tasks/{read}/timeline"
+            theirs, mine = await _as(live, LEAD, "GET", path), await _as(live, OUTSIDER, "GET", path)
+            assert theirs.status_code == mine.status_code == 200, (door.__name__, theirs.text)
+            moved = [a for a in theirs.json()["rows"] if a["body"] == "Task moved"]
+            assert moved and moved[0]["meta"]["from_number"], "the rest of the row stays"
+            assert source not in theirs.text, door.__name__
+            assert source in [(a["meta"] or {}).get("from_project")
+                              for a in mine.json()["rows"]], door.__name__
+
+
+async def test_r8_the_led_tasks_pass_the_mask(live) -> None:  # noqa: F811
+    """``/projects/my/led`` for a lead who sees the root, and for one who does not."""
+    space, child = _space(live)
+    for who, seen in ((OUTSIDER, (None, True)), (LEAD, (space, False))):
+        with live.admin.begin() as c:
+            c.execute(text("UPDATE pm_projects SET lead = :w WHERE id = CAST(:p AS uuid)"),
+                      {"w": who, "p": child})
+        tid = (await _make(live, who, child, assignees=[who]))["id"]
+        r = await _as(live, who, "GET", "/projects/my/led")
+        rows = _rows(r.json(), tid)
+        assert rows, r.text
+        assert [(t["root_project_id"], t["root_hidden"]) for t in rows] == [seen]
+
+
 # --- B5: the references of a task ------------------------------------------
 
 
 async def test_r8_the_refs_of_a_task_read_its_hidden_root(live) -> None:  # noqa: F811
     space, child = _space(live)
-    _far, there = _space(live)
+    far, there = _space(live)
     near, other = await _make(live, OUTSIDER, child), await _make(live, OUTSIDER, child)
     # The same number in another space, which the org-wide read would add.
     away = await _make(live, OUTSIDER, there)
@@ -377,6 +473,9 @@ async def test_r8_the_refs_of_a_task_read_its_hidden_root(live) -> None:  # noqa
 
     assert {other["id"], away["id"]} <= set(await refs(OUTSIDER, "")), "the world"
     assert await refs(OUTSIDER, f"&task={near['id']}") == [other["id"]]
+    # With both, both must hold. A root that disagrees gives no row.
+    assert await refs(OUTSIDER, f"&task={near['id']}&root={far}") == []
+    assert await refs(OUTSIDER, f"&task={away['id']}&root={far}") == [away["id"]]
     # No answer for a task that the member cannot see, or for no id at all.
     closed = _inheriting(live, space)
     d._grant(live.seeder, closed, LEAD)

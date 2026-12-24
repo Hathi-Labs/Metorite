@@ -2196,7 +2196,8 @@ function ProjectsWorkspace() {
             success: () => `Restored ${project.name}`,
             error: restoreFailedTitle,
           }
-        );
+          // The toast shows the refusal, so this only ends the rejection.
+        ).catch(() => {});
       },
       onRename: (project, name) => {
         void toast.promise(

@@ -10374,6 +10374,8 @@ Task 6484 (HP-3) masks the echo of a status-set change in the same way (`owner_h
 
 The mask binds only what goes out. The apply of a move, the events, the workflows and each stored row keep the real root. The move preview nulls `source_root_id` and `destination_root_id`, and each has its own flag. The move answer carries `crosses_root`, because two hidden roots both read as null. The app reads that key before it offers Undo.
 
+The activity row of a move stores the id of the old project. That project is often the personal root of the person who moved the task. The timeline gives `from_project` only to a reader who can see that project (`activities.drop_unseen_sources`).
+
 A reader that needs the lanes, the fields or the tags of a task with no root asks its `project_id`. `GET /projects/search/refs?task=` resolves the numbers of one task in its real root. The rename of an organization tag names no hidden space. The chat refuses a required field under a hidden root before its card. Fences: `tests/unit/test_hidden_task_root_r8.py` (R8) and `tests/unit/test_task_root_mask_coverage.py`.
 
 | Row | Task | Scope | Done when | Fence | Risk | Flag (default OFF) | Depends on |

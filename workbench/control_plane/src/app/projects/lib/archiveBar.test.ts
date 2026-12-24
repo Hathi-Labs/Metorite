@@ -26,7 +26,11 @@ describe("a Restore that failed (task 6656)", () => {
     const { join } = await import("node:path");
     const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8");
     const act = page.slice(page.indexOf("onUnarchive: (project)"));
-    expect(act.slice(0, act.indexOf("onRename:"))).toContain("error: restoreFailedTitle,");
+    const restore = act.slice(0, act.indexOf("onRename:"));
+    expect(restore).toContain("error: restoreFailedTitle,");
+    // A refused restore is not an unhandled rejection, and it shows one toast.
+    expect(restore).toContain(").catch(() => {});");
+    expect(restore.match(/toast\./g)).toHaveLength(1);
   });
 });
 
