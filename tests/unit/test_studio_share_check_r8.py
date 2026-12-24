@@ -60,6 +60,7 @@ from gateway.routes.studio import packages
 from sqlalchemy import text
 
 from tests.unit import test_studio_package_audience_r8 as aud
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_studio_package_audience_r8 import (  # noqa: F401
     _DB_GATE,
     ANA,
@@ -431,8 +432,8 @@ def test_r8_case_7_not_kept_unapproved_code_and_another_owner(world) -> None:  #
     _admin(world, "UPDATE package_install SET ends_at = now() + interval '9 days' "
                   "WHERE app_id = CAST(:p AS uuid)")
     assert _both(world, ANA)[1]["code"] == "not_kept"
-    with world.p.admin_engine.begin() as c:  # a stored version is fixed, so go past its trigger
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    # A stored version is fixed, so go past its trigger.
+    with world.p.admin_engine.begin() as c, triggers_off(c, "app_versions"):
         c.execute(text("UPDATE app_versions SET files = '{\"main.py\": \"x\"}', "
                        "files_sha256 = repeat('a', 64) WHERE app_id = CAST(:p AS uuid)"), {"p": world.pid})
     status, got = _both(world, ANA)
