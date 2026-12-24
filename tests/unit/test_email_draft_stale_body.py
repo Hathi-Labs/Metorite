@@ -1682,6 +1682,39 @@ async def test_the_learning_ignores_the_signature_of_a_live_text(monkeypatch, on
     assert [a[2] for a in learned] == [f"Hi Ravi,\n\nMany thanks!{kept}"]
 
 
+@pytest.mark.parametrize("flag, sig, held", [
+    # The live read lost the blank line. Only the `spaced` strip of the first
+    # compare finds a form of two or more lines there.
+    ("*", "Asha Rao\n\nContoso", "Asha Rao\nContoso"),
+    # With the flag off, only the fold of the second compare reads the spacing.
+    ("", "<p>Asha&nbsp;|&nbsp;Contoso</p>", "Asha | Contoso"),
+], ids=["on-two-lines", "off-one-line"])
+async def test_the_learning_skips_a_draft_that_differs_by_spacing(
+        monkeypatch, flag: str, sig: str, held: str) -> None:
+    """The member changed no word, so no model call is made (task 6661)."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from gateway.routes.email.signature import SignatureForms
+
+    from tests.unit._email_fakes import bind_db
+
+    _flag(monkeypatch, flag)
+    db = AsyncMock()
+    row = MagicMock()
+    row.fetchone.return_value = SimpleNamespace(
+        draft_text="Hi Ravi,\n\nThanks!", from_address={"email": RAVI}, body_text="Hi", snippet="")
+    db.execute.return_value = row
+    extract = AsyncMock(return_value=[])
+    monkeypatch.setattr(drafting, "_tenant_session", bind_db(db))
+    monkeypatch.setattr(
+        drafting, "_account_forms", AsyncMock(return_value=SignatureForms(stored=sig, full=sig)))
+    monkeypatch.setattr(drafting, "_llm_extract_reply_memories", extract)
+
+    await drafting._learn_from_sent("acc", "t1", f"Hi Ravi,\n\nThanks!\n\n{held}")
+
+    extract.assert_not_awaited()
+
+
 def test_main_keeps_its_dedupe_with_no_spaced_keyword() -> None:
     """``spaced`` False is the search of main, byte for byte."""
     from gateway.routes.email.signature import build_signed_bodies

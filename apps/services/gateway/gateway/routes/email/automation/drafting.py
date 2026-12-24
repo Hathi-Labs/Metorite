@@ -947,9 +947,10 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
             ), {"aid": account_id, "tid": thread_id})
         # Task 6661: a line end at the signature name makes it read as a
         # signature in one text only, so the two strips differ. `_fold_own`
-        # folds the white space BEFORE its strip. It takes no `spaced`, because
-        # the fold covers the spacing of a live read. It is for this compare
-        # only, and the model never gets the folded text.
+        # folds the white space BEFORE its strip, for a form of ONE line only,
+        # and it takes no `spaced`. So the first compare stays: its `spaced`
+        # strips cover a form of two or more lines in a live read. The model
+        # never gets the folded text.
         if not original.strip() or \
                 _normalize_text(original) == _normalize_text(sent_text) or \
                 _fold_own(forms, drafted) == _fold_own(forms, sent_new):

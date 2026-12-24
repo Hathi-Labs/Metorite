@@ -105,10 +105,11 @@ _NEXT_WORD = re.compile(f"[{_LINE_SPACE}]++([^{_LINE_SPACE}\\r\\n]++)")
 _CONTACT_WORD = re.compile(r"[@:/]|[^\W_]\.[^\W_]")
 #: What makes the word before it a label: ":", "+" or a phone number of six
 #: digits or more, as in "m +91 98...", "mobile : 98..." and "t 020 7946 0000".
-#: "(" and "-" can stand before the number: "m (+91) 98...", "m - 98...". A
-#: "+" after them needs the number too, so "replied - +2 more" is a sentence.
+#: Before the number can stand up to three openers: "(", "|", "-" and the en
+#: and em dashes, as in "m (+91) 98..." and "m | 98...". A "+" after an opener
+#: needs the number too, so "replied - +2 more" is a sentence.
 _AFTER_LABEL = re.compile(
-    f"[{_LINE_SPACE}]++(?:[+:]|(?:[(-][{_LINE_SPACE}]*+){{0,3}}+"
+    f"[{_LINE_SPACE}]++(?:[+:]|(?:[(|\u2013\u2014-][{_LINE_SPACE}]*+){{0,3}}+"
     f"\\+?+[0-9](?:[{_LINE_SPACE}.()-]*+[0-9]){{5}})")
 
 
