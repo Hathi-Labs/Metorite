@@ -38,7 +38,8 @@ export type FieldKind =
   | "date"
   | "minutes"
   | "flag"
-  | "words";
+  | "words"
+  | "markdown";
 
 export interface FieldSpec {
   label: string;
@@ -248,7 +249,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "priority": { label: "Priority" },
   "project": { label: "Project", kind: "project" },
   "project_id": { label: "Project" },
-  "question": { label: "Question" },
+  "question": { label: "Question", kind: "markdown" },
   "remove task N": { label: "Remove task", kind: "task" },
   "reopens": { label: "Reopens" },
   "repeat day": { label: "Repeat day" },
@@ -547,9 +548,23 @@ export function formatPlain(value: string): string {
  * report, 2026-10-07: "Impact" repeated the detail word for word).
  */
 export function repeatsLine(value: string, shown: readonly (string | undefined)[]): boolean {
-  const norm = (s: string) => unfenced(s).replace(/\s+/g, " ").trim().toLowerCase();
+  const norm = (s: string) => unfenced(s).replaceAll(CARD_LINE_BREAK, " ").replace(/\s+/g, " ").trim().toLowerCase();
   const v = norm(value);
   return v !== "" && shown.some((s) => s !== undefined && norm(s) === v);
+}
+
+// ── Markdown values ──────────────────────────────────────────────────────
+
+/** The mark of a line break inside a card value (`writes.py` `CARD_LINE_BREAK`). */
+export const CARD_LINE_BREAK = "\u241e";
+
+/**
+ * The Markdown of a value of kind `markdown`, when the value is ONE fenced
+ * text. Any other value returns null and draws as words (task 4894).
+ */
+export function cardMarkdown(value: string): string | null {
+  const m = /^«([^«»]*)»$/.exec(value.trim());
+  return m ? m[1].replaceAll(CARD_LINE_BREAK, "\n") : null;
 }
 
 // ── Long values ──────────────────────────────────────────────────────────────

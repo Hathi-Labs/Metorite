@@ -130,6 +130,7 @@ from skill_projects.writes import (
     agent_assignee_refusal_as_text,
     ask_about_subtasks,
     owner_refusal,
+    question_lines,
     shared_set_line,
     shared_vocab_line,
     status_edit_refusal,
@@ -3023,7 +3024,7 @@ def _answer_words(activity: dict[str, Any]) -> str:
 
 def _question_words(question: dict[str, Any]) -> str:
     """The agent's question, fenced and cut to the context size."""
-    return data(_clip_context((question.get("content") or {}).get("body") or ""))
+    return question_lines((question.get("content") or {}).get("body"), ANSWER_CARD_CONTEXT_MAX)
 
 
 def _options_of(question: dict[str, Any]) -> list[dict[str, Any]]:

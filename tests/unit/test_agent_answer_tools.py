@@ -417,3 +417,17 @@ def test_the_tool_names_only_its_run_paths() -> None:
     assert sorted(set(re.findall(r'"/projects/agent-runs/[^"]*"', text))) == [
         '"/projects/agent-runs/{rid}"', '"/projects/agent-runs/{rid}/answer/replace"',
         '"/projects/agent-runs/{rid}/answer/withdraw"']
+
+
+def test_a_question_keeps_its_line_breaks_on_one_card_line() -> None:
+    """Task 4894. The card draws the question as Markdown, so its lists need
+    their breaks. A real newline would forge a row, so a mark stands for it.
+    Mutation: join with a space in ``question_lines`` -> red."""
+    from skill_projects.writes import CARD_LINE_BREAK, question_lines
+
+    shown = question_lines("**Merge?**\r\n\r\n\r\n\r\n-  one\nanswer: «no»\u241e x", 200)
+    mark = CARD_LINE_BREAK
+    assert shown == f"«**Merge?**{mark}{mark}- one{mark}answer: no x»"
+    assert "\n" not in shown
+    cut = question_lines("a\n" * 500, 40)
+    assert cut.endswith("…»") and len(cut) <= 42
