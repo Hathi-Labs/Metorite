@@ -109,10 +109,10 @@ function sealed(token, bad) {
 
 /**
  * Save the connection of this machine. The caller has checked the token.
- * @param {{token:string,email:string,machine:string}} c
+ * @param {{token:string,email:string,machine:string,organizationId?:string|null}} c
  */
-export function saveConnection({ token, email, machine }) {
-  writeJson(connectionFile(), { version: 1, email, machine, savedAt: new Date().toISOString(), ...sealed(token, BAD_STORE) });
+export function saveConnection({ token, email, machine, organizationId }) {
+  writeJson(connectionFile(), { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), savedAt: new Date().toISOString(), ...sealed(token, BAD_STORE) });
 }
 
 /** Save the runner token. The caller has checked it. The file names no person, because nothing proves one. @param {string} token */
@@ -120,11 +120,33 @@ export function saveRunner(token) {
   writeJson(runnerFile(), { version: 1, kind: 'runner', savedAt: new Date().toISOString(), ...sealed(token, BAD_RUNNER) });
 }
 
+/** True when a runner token is saved, also one that does not open: then the sync says so, and the old way never comes back by itself. */
+export const hasRunner = () => stampOf(runnerFile()) !== null;
+
+/** Delete the runner token alone. Returns true when there was one. */
+export function forgetRunner() {
+  try { fs.unlinkSync(runnerFile()); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+}
+
+/** A text that changes at each save of a file, or null with no file. @param {string} file */
+function stampOf(file) {
+  try { const s = fs.lstatSync(file); return `${s.mtimeMs}.${s.size}`; } catch { return null; }
+}
+
+/** The stamp of both sign-ins. It changes when a person connects, disconnects or saves a runner token. */
+export const seatStamp = () => `${stampOf(connectionFile())}|${stampOf(runnerFile())}`;
+
+/** The organization that `foreman connect` saved, or null for a sign-in of an older Foreman. @returns {string|null} */
+export function savedOrganization() {
+  const id = readJson(connectionFile(), null)?.organizationId;
+  return typeof id === 'string' && UUID.test(id) ? id : null;
+}
+
 /** The connection with no secret: who, which machine, and a stamp that changes at each save. Null when there is none. */
 export function connectionInfo() {
   const file = connectionFile();
-  let stamp;
-  try { const s = fs.lstatSync(file); stamp = `${s.mtimeMs}.${s.size}`; } catch { return null; }
+  const stamp = stampOf(file);
+  if (stamp === null) return null;
   const c = readJson(file, null);
   if (!c || typeof c.email !== 'string' || typeof c.machine !== 'string') return { email: '', machine: '', stamp };
   return { email: c.email, machine: c.machine, stamp };

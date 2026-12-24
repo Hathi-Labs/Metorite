@@ -320,19 +320,101 @@ async def test_a_failed_save_shows_no_ciphertext(monkeypatch, save, found, sqlst
     assert [x.get("sqlstate") for x in logs] == ([] if status == 409 else [sqlstate])
 
 
+async def test_a_save_that_the_database_cuts_off_asks_for_a_new_try(monkeypatch):
+    """SQLSTATE 57P01 of asyncpg: the server ended the connection. The answer
+    is 503 with a ``Retry-After``, and ``/health`` hears of it."""
+    from acb_common import db_busy
+
+    marks: list[int] = []
+    monkeypatch.setattr(db_busy, "mark", lambda: marks.append(1))
+    monkeypatch.setattr(accounts, "_encrypt_credentials", lambda *a, **k: "cipher")
+    # `is_db_unavailable` reads a SQLSTATE only from an error of a driver.
+    driver_error = type("AdminShutdownError", (Exception,), {
+        "__module__": "asyncpg.exceptions", "sqlstate": "57P01"})
+
+    class _CutDb(_LeakyDb):
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            if "creds" not in params:
+                return await super().execute(stmt, params)
+            raise DBAPIError(str(stmt), params, driver_error("terminating connection"))
+
+    with structlog.testing.capture_logs() as logs, pytest.raises(HTTPException) as err:
+        await _save_member_again(_CutDb("57P01", found=True))
+    assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "3"})
+    assert err.value.detail == "The number was not saved. Try again in a moment."
+    assert err.value.__cause__ is None and err.value.__context__ is None
+    assert marks == [1] and [x["sqlstate"] for x in logs] == ["57P01"]
+
+
+#: An UPDATE that sets the column, and an INSERT that names it. A SELECT and a
+#: match in a WHERE are no write.
+_SETS_CIPHERTEXT = re.compile(
+    r"\bUPDATE\s+wa_accounts\b(?:(?!\bWHERE\b).)*?\bcredentials_encrypted\s*=(?!=)"
+    r"|\bINSERT\s+INTO\s+wa_accounts\b[^)]*\bcredentials_encrypted\b", re.S | re.I)
+
+
+def _text_of(node: ast.AST) -> str | None:
+    """The text of a string in the code. A value inside an f-string is `?`."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(str(v.value) if isinstance(v, ast.Constant) else "?" for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _text_of(node.left), _text_of(node.right)
+        return None if left is None and right is None else (left or "?") + (right or "?")
+    return None
+
+
+def _ciphertext_writes(tree: ast.Module) -> list[tuple[str, bool]]:
+    """Each SQL text that writes the column, with True when its only use is
+    the SQL of a ``_save_token`` call: in place, or through a constant."""
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+    def saved(node: ast.AST) -> bool:
+        call = parent.get(node)
+        return (isinstance(call, ast.Call) and getattr(call.func, "id", "") == "_save_token"
+                and len(call.args) > 1 and call.args[1] is node)
+
+    out: list[tuple[str, bool]] = []
+    for node in ast.walk(tree):
+        body = _text_of(node)
+        up = parent.get(node)
+        if body is None or not _SETS_CIPHERTEXT.search(body) or _text_of(up) is not None:
+            continue
+        name = up.targets[0].id if (isinstance(up, ast.Assign)
+                                    and isinstance(up.targets[0], ast.Name)) else None
+        if name is None:
+            out.append((f"line {node.lineno}", saved(node)))
+            continue
+        uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name
+                and isinstance(n.ctx, ast.Load)]
+        out.append((name, bool(uses) and all(saved(u) for u in uses)))
+    return out
+
+
 def test_each_write_of_a_ciphertext_goes_through_the_one_save():
-    """A new write of ``credentials_encrypted`` that runs by itself fails here."""
+    """A new write of ``credentials_encrypted`` that runs by itself fails here,
+    whatever the names of its parameters are."""
     root = Path(accounts.__file__).parents[1]
-    writes = []
-    for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Dict) and any(
-                    isinstance(k, ast.Constant) and k.value == "creds" for k in node.keys)):
-                writes.append((path.name, node.lineno))
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "execute"):
-                assert '"creds"' not in ast.unparse(node).replace("'", '"'), (path, node.lineno)
-    assert {name for name, _ in writes} == {"accounts.py"} and len(writes) == 3
-    source = Path(accounts.__file__).read_text(encoding="utf-8")
-    assert source.count("await _save_token(db, ") == 3
+    writes = {path.relative_to(root).as_posix(): found for path in sorted(root.rglob("*.py"))
+              if (found := _ciphertext_writes(ast.parse(path.read_text(encoding="utf-8"))))}
+    assert set(writes) == {"transport/accounts.py"}
+    found = writes["transport/accounts.py"]
+    assert len(found) == 3 and {"_REVERIFY_SQL", "_RECONNECT_SQL"} < {name for name, _ in found}
+    assert [name for name, ok in found if not ok] == [], "a write skips `_save_token`"
+
+
+@pytest.mark.parametrize(("code", "want"), [
+    ('db.execute(text("UPDATE wa_accounts SET credentials_encrypted = :c WHERE id = :i"), p)',
+     [False]),
+    ('db.execute(text(f"UPDATE wa_accounts SET a = 1, credentials_encrypted = :{x}"), p)', [False]),
+    ('db.execute(text("INSERT INTO wa_accounts (id, credentials_encrypted) VALUES (:i, :c)"), p)',
+     [False]),
+    ('S = "UPDATE wa_accounts SET credentials_encrypted=:c"\n_save_token(db, S, p)\nrun(S)',
+     [False]),
+    ('S = "UPDATE wa_accounts SET credentials_encrypted=:c"\n_save_token(db, S, p)', [True]),
+    ('text("UPDATE wa_accounts SET a = 1 WHERE credentials_encrypted = :used")', []),
+    ('text("SELECT credentials_encrypted FROM wa_accounts")', []),
+])
+def test_the_scan_of_the_writes_sees_each_shape(code, want):
+    assert [ok for _, ok in _ciphertext_writes(ast.parse(code))] == want
