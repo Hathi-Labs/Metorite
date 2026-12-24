@@ -583,7 +583,9 @@ def _live_draft_text(msg: Any) -> str:
     return body or html_to_text(getattr(msg, "body_html", "") or "")
 
 
-async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
+async def _cleanup_thread_drafts(
+    account_id: str, thread_id: str, sent_id: str | None = None,
+) -> None:
     """Trash the draft that Metorite left in a thread, after a reply is sent
     — e.g. a DRAFT_EMAIL draft a rule created, which the user never sent
     because they composed their own reply. Best-effort background task.
@@ -610,6 +612,10 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
 
     ⚠️ Both send routes add this task BEFORE ``_learn_from_sent``, because
     that task deletes the AI record. Starlette runs the tasks in order.
+
+    ⚠️ *sent_id* is the draft that just went out. Its row can still be here when
+    the database dropped after the send (task 6754). It is a sent mail now, and
+    this task never trashes it.
 
     🔴 No provider call runs inside a database block (round 2). Block R reads
     and closes. Then each provider call (authenticate, the live read, the
@@ -658,6 +664,7 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
                 "WHERE account_id = :aid AND thread_id = :tid "
                 "AND LOWER(COALESCE(folder, '')) IN ('drafts', 'draft')"
             ), {"aid": account_id, "tid": thread_id})).fetchall()
+            rows = [r for r in rows if str(r.id) != str(sent_id)]
             candidates = [r for r in rows if _fold(r.body_text) in wrote]
             # Round 2: no draft of the thread holds the template text any
             # more, so the member sent the template draft (or removed it).
@@ -5076,7 +5083,8 @@ async def send_draft_endpoint(
                 # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
                 # `_learn_from_sent` deletes the `email_ai_drafts` row.
                 background.add_task(
-                    _cleanup_thread_drafts, req.account_id, drow.thread_id)
+                    _cleanup_thread_drafts, req.account_id, drow.thread_id,
+                    req.draft_id)
                 background.add_task(
                     _learn_from_sent, req.account_id, drow.thread_id,
                     drow.body_text or "")

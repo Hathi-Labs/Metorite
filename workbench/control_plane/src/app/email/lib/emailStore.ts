@@ -596,6 +596,9 @@ interface EmailState {
    *  consumes it into its input on the next render then clears it. */
   pendingChatPrompt: string | null;
   error: string | null;
+  /** Task 6754: a sent draft that Drafts still shows. It stays until the
+   *  member closes it, because each read of the list clears `error`. */
+  sentDraftNotice: string | null;
 
   // ── Assistant "Test/Apply on all" run (lifted here so it survives the
   //    Assistant overlay/TestTab unmounting when the user navigates away) ──
@@ -1236,6 +1239,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
   pendingSend: null,
   pendingChatPrompt: null,
   error: null,
+  sentDraftNotice: null,
 
   testResults: {},
   testRunningIds: [],
@@ -2679,7 +2683,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
 
   clearTestResults: () => set({ testResults: {} }),
 
-  clearError: () => set({ error: null }),
+  clearError: () => set({ error: null, sentDraftNotice: null }),
 }));
 
 // A list that holds a row drops that row's patch: the row is the server's
