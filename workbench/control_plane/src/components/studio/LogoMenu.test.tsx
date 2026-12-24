@@ -68,8 +68,8 @@ describe("the logo writes", () => {
     const bare = (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch;
     expect(await makeLogo(PKG, "", bare)).toEqual({ ok: false, message: LOGO_FAILED });
     const down = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
-    const out = await makeLogo(PKG, "", down);
-    expect(out.ok).toBe(false);
+    // Task 6691: the send dropped, so the gateway may still make and bill the logo. Mutation: answer a plain failure -> red.
+    expect(await makeLogo(PKG, "", down)).toEqual({ ok: false, pending: true, message: LOGO_PENDING });
   });
   it("refuses an answer with no stamp", async () => {
     const odd = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
@@ -136,5 +136,14 @@ describe("a logo that is still on its way (PR 4187 re-review)", () => {
     expect(src).toContain("disabled={busy !== null || pending}");
     // Longer than the gateway bound (750 s) and the abort of the BFF (780 s).
     expect(LOGO_PENDING_LIMIT_MS).toBeGreaterThan(780_000);
+  });
+});
+
+// Task 6691. Mutation: drop the key on the menu, or the `alive` check -> red.
+describe("the logo menu belongs to one app", () => {
+  it("is keyed by the app, and silent after it goes", () => {
+    const shell = readFileSync(new URL("../../app/studio/build/components/OneShell.tsx", import.meta.url), "utf8");
+    expect(shell).toContain("<LogoMenu key={pkg} pkg={pkg}");
+    expect(readFileSync(new URL("./LogoMenu.tsx", import.meta.url), "utf8")).toContain("if (!alive.current) return;");
   });
 });
