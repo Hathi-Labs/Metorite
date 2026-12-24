@@ -18352,7 +18352,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email/automation/insights
    cannot disagree.
 6. **`write_facts` returns a `WriteResult`.** It holds `written`, `deleted`, `dropped`, `kept`
    and `refused`. `kept` counts the facts that a row of another source holds. MIQ-9j added
-   `numbers`, the numbered facts that a stored row holds. `refused` names
+   `numbers`, the numbered facts that a row of another mail holds. `refused` names
    the check that stopped the write. With no tenant, it raises `TenantUnbound`. For a bad version,
    it raises `ValueError`.
 7. **`write_facts` reads no flag.** It checks the opt-in only, as §13.5 item 9 says. The job of

@@ -1295,6 +1295,41 @@ class TestSentAgainOrOrderedAgain:
         assert (late.written, late.kept, late.deleted) == (0, 1, 1)
         assert again.shape() == [("PO-77", 5000, "first")]
 
+    @pytest.mark.parametrize("late", [False, True], ids=["one-run", "two-runs"])
+    @pytest.mark.parametrize(("file_first", "want"), [
+        (True, ["", "INV-7"]), (False, ["INV-7"])], ids=["file-first", "body-first"])
+    @pytest.mark.parametrize("kind", ["payment_confirmation", "credit_note", "purchase_order"])
+    async def test_a_number_that_the_body_repeats_leaves_the_file_with_both(
+        self, again, kind, file_first, want, late,
+    ):
+        """Verify of c5ca6d9cea. One file gives INV-7 and an equal fact with no
+        number, so they are two. The body repeats INV-7, and its row names the
+        file. With the body first, the row names the body, and it takes the
+        fact of the file (MIQ-9e). Each count is the one of before MIQ-9j."""
+        number, plain = (self.order(ref, fact_type=kind, amount=Decimal(700))
+                         for ref in ("INV-7", None))
+        mids = [again.second, again.mail(100, thread="t-9")]
+        steps = {mid: [(again.pdf(mid), [number, plain]), (None, [number])] for mid in mids}
+
+        async def read(mid: str, version: str) -> None:
+            mine = steps[mid] if file_first else steps[mid][::-1]
+            for run in ([mine[:1], mine[1:]] if late else [mine]):
+                await again.read(*run, mid=mid, version=version)
+
+        def got() -> list[str]:
+            return sorted(r["ref"] or "" for r in again.rows() if r["fact_type"] == kind
+                          and r["amount"] == 700)
+        for version in ("fin-1", "fin-1", "fin-2"):
+            await read(mids[0], version)
+            assert got() == want
+        # The same mail again in a new thread. An order adds nothing. Money that
+        # moved again adds the fact of the file. So does a file that comes in a
+        # later run: it does not know the number that the body gave (MIQ-9i).
+        adds = kind != "purchase_order" or (late and not file_first)
+        for _read in (1, 2):
+            await read(mids[1], "fin-2")
+            assert got() == (sorted(["", *want]) if adds else want)
+
     @pytest.mark.parametrize("shape", ["advice-first", "text-first", "late-file"])
     @pytest.mark.parametrize(("kind", "want"), [
         ("payment_confirmation", [("", 1), ("", 2), ("INV-9", 0)]),

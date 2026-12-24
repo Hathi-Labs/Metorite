@@ -54,16 +54,17 @@ second read never brings a removed row back into the same thread.
 
 **A number that comes again (MIQ-9j).** A PO that somebody sends again in a new
 thread keeps its row in the FIRST mail. So the lookup of the body finds no
-number in its own mail or thread. Two steps close this, for one mail:
+number in its own mail or thread. Two steps close this, only while the row of
+the number is in ANOTHER mail (:data:`_HOLDS`). A number with its row in this
+mail follows :func:`_number_takes` alone:
 
 * The number came first. The caller passes ``numbers``, the numbered facts that
   the other sources of the mail have COMMITTED. An equal fact with no ``ref``
   gets no row. It counts in ``kept``.
 * The number comes later. It removes the equal, open facts with no ``ref`` of
-  the other sources of its mail, also when its row is in another mail.
+  the other sources of its mail.
 
-A number counts only while its stored row holds the order (:data:`_HOLDS`).
-A payment or a credit of another mail never does (:data:`MONEY_MOVED`).
+A payment or a credit of another mail never holds (:data:`MONEY_MOVED`).
 
 ⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
 the only proof that two equal orders are two (review of 68e06341f6).
@@ -216,9 +217,9 @@ class WriteResult:
     a row of ANOTHER source holds them, and it stays as it was. ``refused``
     names the check that stopped the write, and is None when the write ran.
 
-    ``numbers`` names the facts with a number and an amount that a stored row
-    holds now. ⚠️ Give them to the next write of the mail only AFTER the commit
-    of this one. Else a failed commit loses the order."""
+    ``numbers`` names the facts with a number and an amount that a row of
+    another mail holds now. ⚠️ Give them to the next write of the mail only AFTER
+    the commit of this one. Else a failed commit loses the order."""
 
     written: int = 0
     deleted: int = 0
@@ -502,19 +503,19 @@ _DROP_UNNUMBERED_SQL = text(
 #: is its only trace. Every other type names one document or one debt.
 MONEY_MOVED: tuple[str, ...] = ("payment_confirmation", "credit_note")
 
-#: True when the stored row ``g`` of a number of this mail holds the order
-#: (MIQ-9j). Then no other source of the mail needs a row for it. Three rows do
-#: not:
+#: True when the stored row ``g`` of a number of this mail holds the order from
+#: another mail (MIQ-9j). Then no other source of this mail needs a row for it.
+#: Three rows do not:
 #:
-#: * A row of this mail with an older version. Its own source can still take it
-#:   away.
+#: * A row of THIS mail. :func:`_number_takes` knows its source and its version.
+#:   So one source that gives an order with and without a number keeps both, also
+#:   when another source repeats the number.
 #: * A row of ANOTHER person at a free mail host. The key of a number holds the
 #:   domain only, so PO-1 of two customers there is one key.
 #: * A type of :data:`MONEY_MOVED` of ANOTHER mail.
-_HOLDS = (f"(NOT (g.message_id = CAST(:mid AS uuid) AND {_OLDER.format(t='g')}) "
+_HOLDS = ("(g.message_id <> CAST(:mid AS uuid) "
           f"AND {_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} "
-          "AND (g.message_id = CAST(:mid AS uuid) "
-          f"OR g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[]))))")
+          f"AND g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[])))")
 
 _HELD_SQL = text(
     "SELECT g.dedupe_key FROM email_insights g "
@@ -522,8 +523,8 @@ _HELD_SQL = text(
     f"AND g.dedupe_key = ANY(CAST(:keys AS text[])) AND {_HOLDS}")
 
 # The number of THIS write takes the equal facts with none of the other sources
-# of its mail (MIQ-9j). Its own row can be in another mail. A row that the
-# member marked stays. The ``dedupe_key`` of the number is not read here, so
+# of its mail (MIQ-9j). Its own row is in another mail. A row that the member
+# marked stays. The ``dedupe_key`` of the number is not read here, so
 # the caller asks _HELD_SQL first.
 _DROP_IN_MAIL_SQL = text(
     "DELETE FROM email_insights p "
@@ -590,8 +591,8 @@ async def _take_unnumbered(
     db: Any, numbered: list[dict[str, Any]], joins: dict[str, Any],
 ) -> tuple[int, frozenset[Money]]:
     """Remove each stored fact with no ``ref`` that a fact in *numbered*
-    takes. The count of the removed rows, and the numbers that a stored row
-    holds."""
+    takes. The count of the removed rows, and the numbers that a row of another
+    mail holds."""
     paid = [row for row in numbered if row["amount"] is not None]
     if not paid:
         return 0, frozenset()

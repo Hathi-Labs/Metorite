@@ -1249,19 +1249,31 @@ _SEE = "See the file."
 
 #: The types whose number can be the one of the invoice.
 _MOVED = {"payment_confirmation", "credit_note"}
+#: The order of the writes of one mail: files with words, the body, the scans.
+_WRITES = ("words", "body", "scan")
 
 
-def _alone(plan: list[tuple[str, list[Any]]], mine: set[Any]) -> set[tuple[str, int, str]]:
+def _first_givers(mails: list[Any]) -> dict[Any, tuple[str, int]]:
+    """The mail and the source that give each number first."""
+    first: dict[Any, tuple[str, int]] = {}
+    for mid, plan, *_ in mails:
+        for n in sorted(range(len(plan)), key=lambda n: _WRITES.index(plan[n][0])):
+            for f in (f for f in plan[n][1] if f[1]):
+                first.setdefault(f, (mid, n))
+    return first
+
+
+def _alone(plan: list[tuple[str, list[Any]]], mine: dict[Any, int]) -> set[tuple[str, int, str]]:
     """The model of one mail (MIQ-9j): the facts with no number that count
     apart. *plan* holds the (type, number, amount, currency) of each source.
-    *mine* holds the numbers that this mail gave first. A payment or a
-    credit of another mail is another one, so only a number of *mine* takes its
-    text."""
+    *mine* names the source of each number that this mail gave first. Such a
+    number takes the fact of each OTHER source than its own. A number of
+    another mail takes each one but the facts of the source that repeats it,
+    and it takes no payment and no credit."""
     out = set()
     for n, (_, facts) in enumerate(plan):
-        others = {(t, amount, cur) for k, (_, fs) in enumerate(plan) if k != n
-                  for t, ref, amount, cur in fs
-                  if ref and (t not in _MOVED or (t, ref, amount, cur) in mine)}
+        others = {f[::2] + f[3:] for k, (_, fs) in enumerate(plan) if k != n for f in fs
+                  if f[1] and (mine[f] != n if f in mine else f[0] not in _MOVED)}
         out |= {(t, amount, cur) for t, ref, amount, cur in facts if ref is None} - others
     return out
 
@@ -1758,7 +1770,7 @@ class TestTheStoredText:
             assert [(f["ref"], int(f["amount"])) for f in _facts(w.p.admin_engine, box.aid)] \
                 == [(None, 5000)]
 
-    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("seed", [*range(6), 116])
     @pytest.mark.parametrize("apart", [True, False], ids=["apart", "mixed"])
     async def test_random_mails_against_a_simple_model(self, w, monkeypatch, seed, apart):
         """Mails with files, scans and text, with and without numbers. Some of
@@ -1769,7 +1781,8 @@ class TestTheStoredText:
 
         * A number is one row, whatever mail holds it.
         * The order with no number of a mail is one row, unless each source that
-          gives it has ANOTHER source with an equal number.
+          gives it has ANOTHER source with an equal number. A number that has
+          its row in this mail belongs to the source that wrote it first.
         * Each mail is its own payment or credit. So a number that an earlier
           mail gave does not take the text of one.
 
@@ -1832,12 +1845,9 @@ class TestTheStoredText:
         assert numbers and any(k[0] == "scan" for plan in plans for k in plan)
 
         rng.shuffle(mails)
-        first: dict[Any, str] = {}  # The first mail that gives each number.
-        for mid, plan, *_ in mails:
-            for f in (f for _, facts in plan for f in facts if f[1]):
-                first.setdefault(f, mid)
+        first = _first_givers(mails)
         plain = {(mid, *order) for mid, plan, *_ in mails
-                 for order in _alone(plan, {f for f, m in first.items() if m == mid})}
+                 for order in _alone(plan, {f: n for f, (m, n) in first.items() if m == mid})}
         assert plain
         marks: dict[Any, str] = {}
         for _read in (1, 2):
