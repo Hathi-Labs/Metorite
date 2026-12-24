@@ -280,10 +280,8 @@ const LABEL_COLON = /(?:^|[^0-9])[:\uff1a](?!\/\/)|[:\uff1a](?![/0-9])/;
 const ENDS_WITH_COLON = /[:\uff1a][\s*]*$/;
 const DIGIT_OR_AT = /[0-9@]/;
 const MAIL_ADDRESS = /[^\s@]@[^\s@]/;
-/** `01/12/2026`, `2026-12-01`, or a year from 1990 to 2099. */
-const DATE = /[0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4}|(?:^|[^0-9])(?:199[0-9]|20[0-9]{2})(?![0-9])/;
-/** `10:30`, `10.30` or `10h30`, and no part of `01.12.2026`. */
-const CLOCK = /(?:^|[^0-9.])[0-9]{1,2}[:.h\uff1a][0-9]{2}(?!\.?[0-9])/;
+/** A group of digits: `12/1 10:30` holds four. */
+const DIGIT_GROUP = /[0-9]+/g;
 /** `-----Mensaje original-----`, or a line of dashes. `--` alone is the mark
  *  above a signature. `*` counts only at both ends. `* * *` is one too. */
 const isDivider = (line: string) => {
@@ -292,8 +290,8 @@ const isDivider = (line: string) => {
 };
 
 /** The first line of an attribution that ends at line `i`, or -1. It ends with
- *  a colon and holds a digit or an `@`. A mail client can wrap it, so they can
- *  stand in one of the two lines directly above. */
+ *  a colon and holds a digit or an `@`. A mail client can wrap it, so these can
+ *  stand in one of the two lines above. A blank line ends the search. */
 function attribution(lines: string[], i: number): number {
   if (!ENDS_WITH_COLON.test(lines[i])) return -1;
   let first = -1;
@@ -303,23 +301,23 @@ function attribution(lines: string[], i: number): number {
   return first;
 }
 
-/** True when `above` can hold the header of a quote, by a shape or a fact:
- *  two lines in a row with a label, an attribution, a divider, a mail address,
- *  or a date and a clock time in three lines in a row. */
+/** True when `above` holds a sign of a quote header: two lines in a row with a
+ *  label, three numbers in three lines in a row (both with blank lines aside),
+ *  an attribution, a divider, or a mail address. */
 export function canHoldAQuote(above: string): boolean {
   let labels = 0;
-  let seen: string[] = [];
+  let numbers: number[] = [];
   return plainLines(above).some((line, i, lines) => {
     if (!line.trim()) return false;
     labels = LABEL_COLON.test(line) ? labels + 1 : 0;
-    seen = [...seen.slice(-2), line];
-    return labels === 2 || isDivider(line) || attribution(lines, i) >= 0 || MAIL_ADDRESS.test(line) ||
-      (seen.some((l) => DATE.test(l)) && seen.some((l) => CLOCK.test(l)));
+    numbers = [...numbers.slice(-2), line.match(DIGIT_GROUP)?.length ?? 0];
+    return labels === 2 || numbers.reduce((n, m) => n + m, 0) >= 3 || isDivider(line) ||
+      attribution(lines, i) >= 0 || MAIL_ADDRESS.test(line);
   });
 }
 
 /** `newTextEnd` for an earlier signature. An attribution that
- *  `attribution` knows, directly above the last `>` block is a part of that quote. */
+ *  `attribution` knows, directly above the last `>` block, is a part of that quote. */
 export function earlierEnd(text: string): number {
   const end = newTextEnd(text);
   if (text[end] !== ">") return end;

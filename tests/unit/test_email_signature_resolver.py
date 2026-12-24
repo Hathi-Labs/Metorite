@@ -2269,22 +2269,35 @@ _QUOTE_HEADERS = {
     "left-to-right-mark": "3 mars 2026 skrev Jane:\u200e",
     "wrapped-two-times": ("Am Montag, dem 1. Dezember 2026,\nhat der sehr geehrte Herr Jane Doe\n"
                           "folgendes geschrieben:"),
-    # No colon at the end: an address, or a date with a clock time.
+    # No colon at the end: an address, or three numbers close together.
     "khmer": "\u1793\u17c5 1 2026 Jane <jane@acme.test> \u1794\u17b6\u1793\u179f\u179a\u179f\u17c1\u179a\u17d6",
     "address-no-colon": "On Mon, Jane <jane@acme.test> wrote",
     "one-label-address": "De: Jane <jane@acme.test>",
     "groupwise": ">>> Jane Doe 01/12/2026 10:00 >>>",
-    "date-and-clock": "Jane Doe\n1 Dec 2026\n\n10:30 AM",
-    "dotted-date-and-clock": "Jane Doe, 1.12.26 kl. 10.30",
-    "glued-clock": "Jane Doe, 1.12.2026 Time:10:30",
+    "three-lines": "Jane Doe, 1 Dec\n\nto me\n10:30 AM",
+    "gmail-web": "Jane Doe\nTue, Dec 1, 10:30 AM (3 days ago)\nto me",
+    "outlook-web": "Jane Doe\nTue 12/1 10:30 AM",
+    "short-year": "Jane Doe, 1 Dec 26 10:30",
+    "japanese": "2026\u5e7412\u67081\u65e5 10\u664230\u5206 Jane Doe",
+    "korean": "2026\ub144 12\uc6d4 1\uc77c \uc624\ud6c4 3\uc2dc 30\ubd84, Jane",
+    "hour-only": "Jane Doe, 1 Dec 2026 10 AM",
+    "no-clock-mark": "Jane Doe, 1 Dec 2026 1030 hrs",
+    "french-hour": "Jane Doe, 1 d\u00e9cembre \u00e0 10 h 30",
+    "thai-year": "Jane Doe 1 \u0e18\u0e31\u0e19\u0e27\u0e32\u0e04\u0e21 2569 10:30",
+    "slashes": "Jane, 12/1/2026 9 AM",
+    # The price: these are no header, and the old form does not count either.
+    "price-order": "Order 12 is 4 chairs and 2 tables.",
+    "price-date": "It was 1.12.2026.",
+    "price-phone": "Call +91 98450 12345.",
     "arabic-date-and-clock": (
         "\u0661 \u062f\u064a\u0633\u0645\u0628\u0631 \u0662\u0660\u0662\u0666 "
         "\u0661\u0660:\u0663\u0660 Jane"),
     "hindi-date-and-clock": "Jane \u0966\u0967/\u0967\u0968/\u0968\u0966\u0968\u096c \u0967\u0966:\u0969\u0966",
 }
-#: Lines that look like a header and are none, or hold one half of a fact.
-_NO_HEADERS = ["Call at 10:30.", "We start on 3 March 2026.", "Ask @kim.", "It was 1.12.2026.", "It was 11.12.26.",
-               "10:30 is late.\nYes.\nWell,\nit is 2026.", "Room 2150 at 10:30, ticket 12026.",
+#: Lines that look like a header and are none, or hold a part of a sign.
+_NO_HEADERS = ["Call at 10:30.", "We start on 3 March 2026.", "Ask @kim.",
+               "10:30 is late.\nYes.\nWell,\nit is 2026.",
+               "We met at 10.\nYes.\nWell,\nI wrote this:", "On 3 March\n\nI wrote this:",
                "--", "* one\n* two", "**Good news**, all is well."]
 
 
@@ -2306,7 +2319,8 @@ _NO_HEADERS = ["Call at 10:30.", "We start on 3 March 2026.", "Ask @kim.", "It w
 async def test_sg3d_a_wrong_match_never_drops_the_signature_of_now(
         monkeypatch: pytest.MonkeyPatch, mode: str, body: str) -> None:
     """In doubt an old form does not count. The mail then goes as before SG-3d.
-    A draft that holds an address, or a date with a time, is such a doubt."""
+    A draft that holds an address, or three numbers close together, is such a
+    doubt. That is the price."""
     _flag(monkeypatch, "*")
     db = _Db("Jane, by hand", _edited(mode=mode))
     sent = await _send(monkeypatch, db, body, None)
@@ -2315,6 +2329,14 @@ async def test_sg3d_a_wrong_match_never_drops_the_signature_of_now(
     before = await _send(monkeypatch, _Db("Jane, by hand", _edited(
         mode=mode, earlier_renders=None)), body, None)
     assert (sent["body_text"], sent["body_html"]) == (before["body_text"], before["body_html"])
+
+
+def test_sg3d_the_digits_of_each_script_are_numbers() -> None:
+    zeros = "0\u0660\u06f0\u0966\u09e6\u0a66\u0ae6\u0b66\u0be6\u0c66\u0ce6\u0d66\u0e50\u0ed0\u0f20\u1040\u17e0\uff10"
+    for zero in map(ord, zeros):
+        for n in range(8):
+            assert sig._can_hold_a_quote(" ".join(chr(zero + n + k) for k in range(3))), hex(zero)
+        assert not sig._can_hold_a_quote(f"{chr(zero)}{chr(zero + 1)} {chr(zero + 9)}")
 
 
 @pytest.mark.parametrize("fields", [
@@ -2400,8 +2422,10 @@ async def test_sg3d_an_attribution_above_the_last_quote_block_is_a_part_of_it(
                  "Am 3. M\u00e4rz 2026 schrieb Kim\nvon Acme:",
                  "Am Montag, dem 1.\nhat Kim <kim@acme.test>\ngeschrieben:",
                  "\u200f\u0663 \u0645\u0627\u0631\u0633 Kim:\u200f"):
-        body = f"Yes.\n\n{_OLD_FULL}\n\n{line}\n> Hi."
-        assert drafting._signed_draft(forms, body, "reply") == body
+        # The marks go for the test of a line, and not from the count of the text.
+        for word in ("Yes.", "Yes." + "\u200e" * 9):
+            body = f"{word}\n\n{_OLD_FULL}\n\n{line}\n> Hi."
+            assert drafting._signed_draft(forms, body, "reply") == body
         # The digits of the attribution stand in the signature: a doubt.
         glued = f"Yes.\n\n{_OLD_FULL}\nKim a \u00e9crit :\n> Hi."
         assert _NEW_FULL in drafting._signed_draft(forms, glued, "reply")
@@ -2409,16 +2433,21 @@ async def test_sg3d_an_attribution_above_the_last_quote_block_is_a_part_of_it(
 
 async def test_sg3d_the_last_copy_is_the_signature(monkeypatch: pytest.MonkeyPatch) -> None:
     """The HTML swap and the strips take the copy that ends the new text."""
-    for row, stored in ((_edited(), ""), (_edited(mode="custom"), "Jane, by hand")):
+    # A phone number in the first copy is a sign of a quote, so it has none.
+    fields = {k: _FIELDS[k] for k in ("name", "title", "company")}
+    earlier = [{"layout": "classic", "fields": fields}]
+    old = signature_render.render("classic", fields)[1]
+    for row, stored in ((_edited(earlier_renders=earlier), ""),
+                        (_edited(mode="custom", earlier_renders=earlier), "Jane, by hand")):
         forms = await _forms(monkeypatch, row, stored)
-        body = f"I wrote last week:\n\n{_OLD_FULL}\n\nIt still holds.\n\n{_OLD_FULL}"
+        body = f"I wrote last week:\n\n{old}\n\nIt still holds.\n\n{old}"
         held = forms.for_body("new", body)
         text_, html = build_signed_bodies(held, body, None, above_quote=forms.rendered)
         assert text_ == body
         assert html.count('role="presentation"') == 1
         assert html.index("It still holds") < html.index('role="presentation"')
         assert strip_signature_text(held, body) == (
-            f"I wrote last week:\n\n{_OLD_FULL}\n\nIt still holds.")
+            f"I wrote last week:\n\n{old}\n\nIt still holds.")
         assert drafting.held_form(forms, body) == held
 
 
@@ -2451,7 +2480,9 @@ async def test_sg3d_each_writer_puts_a_blank_line_above_the_signature(
 
 def _sg3d_texts() -> Iterator[tuple[str, bool]]:
     """Texts from parts that a mail can hold, in many orders. True: the old
-    form ends the new text under a blank line, and no quote header is above."""
+    form ends the new text under a blank line, and no sign of a quote header is
+    above. A first copy of the old form holds a phone number of three groups,
+    and that is a sign too."""
     plain = ["", "Hi.", "Thanks,", "I wrote last week:", "> Hi.", _OLD_FULL,
              _OLD_SHORT, "Ravi Kumar", "On Mon, Kim wrote:\n> Hi.", *_NO_HEADERS]
     quotes = ["", "On Mon, Kim wrote:\n> Hi.", f"On Mon, Kim wrote:\n{_OLD_FULL}",
@@ -2463,6 +2494,7 @@ def _sg3d_texts() -> Iterator[tuple[str, bool]]:
         start = "\n\n".join(p for p in (first, second) if p)
         body = "\n\n".join(p for p in (start + gap + form, last) if p)
         yield body, (form in (_OLD_FULL, _OLD_SHORT) and last in quotes and first in plain
+                     and first not in (_OLD_FULL, _OLD_SHORT)
                      and (gap == "\n\n" or not start))
 
 
@@ -2470,7 +2502,7 @@ def _sg3d_texts() -> Iterator[tuple[str, bool]]:
 @pytest.mark.parametrize("mode", ["template", "custom"])
 async def test_sg3d_a_text_that_main_signs_is_signed_or_ends_with_the_old_form(
         monkeypatch: pytest.MonkeyPatch, mode: str, kind: str) -> None:
-    """No mail loses its signature. The forms with no earlier one sign as main."""
+    """The forms with no earlier one sign as main."""
     name = {"layout": "classic", "fields": {"name": "Ravi Kumar"}}
     head = await _forms(monkeypatch, _edited(mode=mode, earlier_renders=[_OLD, name]),
                         "Jane, by hand")

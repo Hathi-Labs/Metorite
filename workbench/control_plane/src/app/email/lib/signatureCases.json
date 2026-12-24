@@ -1910,8 +1910,8 @@
     }
   },
   {
-    "id": "p2: an Arabic date and a clock time",
-    "text": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme",
+    "id": "p2: three numbers in Arabic digits",
+    "text": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme",
     "pasted": "Ravi Kumar\nLead\nAcme",
     "full": "Ravi Kumar\nLead\nAcme",
     "short": "Ravi Kumar · Lead · Acme",
@@ -1920,16 +1920,16 @@
       "Ravi Kumar · Acme"
     ],
     "opens": {
-      "pasted kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "pasted fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "full kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "full fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "short kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
-      "short fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "none fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+      "pasted kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
     },
     "moves": {
-      "none": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠:٣٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+      "none": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
     }
   },
   {
@@ -1956,8 +1956,8 @@
     }
   },
   {
-    "id": "p4: a date and a clock time in three lines",
-    "text": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme",
+    "id": "p4: three numbers in three lines",
+    "text": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme",
     "pasted": "Ravi Kumar\nLead\nAcme",
     "full": "Ravi Kumar\nLead\nAcme",
     "short": "Ravi Kumar · Lead · Acme",
@@ -1966,21 +1966,21 @@
       "Ravi Kumar · Acme"
     ],
     "opens": {
-      "pasted kept": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "pasted fresh": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "full kept": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "full fresh": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "short kept": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
-      "short fresh": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
-      "none fresh": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+      "pasted kept": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
     },
     "moves": {
-      "none": "My reply.\n\nRavi Kumar 01/12/2026\n\nLee\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+      "none": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
     }
   },
   {
-    "id": "p5: a date and a clock time in four lines",
-    "text": "My reply.\n\nYes 01/12/2026\nLee\nPark\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme",
+    "id": "p5: three numbers in four lines",
+    "text": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\nRavi Kumar\nAcme",
     "pasted": "Ravi Kumar\nLead\nAcme",
     "full": "Ravi Kumar\nLead\nAcme",
     "short": "Ravi Kumar · Lead · Acme",
@@ -1990,10 +1990,10 @@
     ],
     "opens": {},
     "moves": {
-      "pasted": "My reply.\n\nYes 01/12/2026\nLee\nPark\n10:30 AM\n\nOld words.\n\n-- Ravi, Home",
-      "full": "My reply.\n\nYes 01/12/2026\nLee\nPark\n10:30 AM\n\nOld words.\n\n-- Ravi, Home",
-      "short": "My reply.\n\nYes 01/12/2026\nLee\nPark\n10:30 AM\n\nOld words.\n\n-- Ravi, Home",
-      "none": "My reply.\n\nYes 01/12/2026\nLee\nPark\n10:30 AM\n\nOld words.\n\n-- Ravi, Home"
+      "pasted": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\n-- Ravi, Home",
+      "full": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\n-- Ravi, Home",
+      "short": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\n-- Ravi, Home",
+      "none": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\n-- Ravi, Home"
     }
   },
   {
@@ -2102,7 +2102,7 @@
     }
   },
   {
-    "id": "p11: a known limit, a header with no colon, address or time",
+    "id": "p11: a known limit, a header with no sign",
     "text": "My reply.\n\nVon\tRavi Kumar\nAn\tLee\n\nOld words.\n\nRavi Kumar\nAcme",
     "pasted": "Ravi Kumar\nLead\nAcme",
     "full": "Ravi Kumar\nLead\nAcme",
@@ -2140,6 +2140,193 @@
     },
     "moves": {
       "none": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p13: the header of a web mail page",
+    "text": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p14: a known limit, an order with three numbers",
+    "text": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p15: two numbers",
+    "text": "Call me at 10:30.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Call me at 10:30.\n\n-- Ravi, Home",
+      "full": "Call me at 10:30.\n\n-- Ravi, Home",
+      "short": "Call me at 10:30.\n\n-- Ravi, Home",
+      "none": "Call me at 10:30.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p16: three numbers in Burmese digits",
+    "text": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p17: three numbers in Khmer digits",
+    "text": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p18: three numbers in wide digits",
+    "text": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p19: a digit three lines above a colon",
+    "text": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "full": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "short": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "none": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p20: marks of direction above an attribution",
+    "text": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\nRavi Kumar\nAcme\n\nLe 3 mars Lee a écrit :\n> Hi.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\n-- Ravi, Home\n\nLe 3 mars Lee a écrit :\n> Hi.",
+      "full": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\n-- Ravi, Home\n\nLe 3 mars Lee a écrit :\n> Hi.",
+      "short": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\n-- Ravi, Home\n\nLe 3 mars Lee a écrit :\n> Hi.",
+      "none": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\n-- Ravi, Home\n\nLe 3 mars Lee a écrit :\n> Hi."
+    }
+  },
+  {
+    "id": "p21: a digit, a blank line and a colon",
+    "text": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "full": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "short": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "none": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home"
     }
   }
 ]

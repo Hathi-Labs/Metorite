@@ -727,11 +727,8 @@ _LABEL_COLON = re.compile(r"(?:^|[^0-9])[:\uff1a](?!//)|[:\uff1a](?![/0-9])")
 _ENDS_WITH_COLON = re.compile(r"[:\uff1a][\s*]*$")
 _DIGIT_OR_AT = re.compile(r"[0-9@]")
 _MAIL_ADDRESS = re.compile(r"[^\s@]@[^\s@]")
-#: ``01/12/2026``, ``2026-12-01``, or a year from 1990 to 2099.
-_DATE = re.compile(r"[0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4}"
-                   r"|(?:^|[^0-9])(?:199[0-9]|20[0-9]{2})(?![0-9])")
-#: ``10:30``, ``10.30`` or ``10h30``, and no part of ``01.12.2026``.
-_CLOCK = re.compile(r"(?:^|[^0-9.])[0-9]{1,2}[:.h\uff1a][0-9]{2}(?!\.?[0-9])")
+#: A group of digits: ``12/1 10:30`` holds four.
+_DIGIT_GROUP = re.compile(r"[0-9]+")
 #: The marks of a divider: ``-----Mensaje original-----``, or a line of dashes.
 _DASHES = frozenset("-_=\u2013\u2014")
 _BLANK_LINE_ABOVE = re.compile(r"\n[^\S\n]*\n[^\S\n]*\Z")
@@ -747,8 +744,8 @@ def _plain_lines(body: str) -> list[str]:
 def _attribution(lines: list[str], i: int) -> int:
     """The first line of an attribution that ends at line ``i``, or ``-1``:
     ``Le 3 mars 2026, Lee a \u00e9crit :``. The line ends with a colon, and it
-    holds a digit or an ``@``. A mail client can wrap it, so they can stand in
-    one of the two lines directly above."""
+    holds a digit or an ``@``. A mail client can wrap it, so these can stand in
+    one of the two lines above. A blank line ends the search."""
     first = -1
     if _ENDS_WITH_COLON.search(lines[i]):
         for at in range(i, max(i - 3, -1), -1):
@@ -770,33 +767,32 @@ def _is_divider(line: str) -> bool:
 
 def _can_hold_a_quote(above: str) -> bool:
     """True when ``above`` can hold the header of a quote. No list of words can
-    hold each language, so these are shapes and facts, blank lines aside:
+    hold each language, so each of these is a sign:
 
-    * two lines in a row with a label, an attribution, or a divider
-    * a mail address
-    * a date and a clock time in three lines in a row.
+    * two lines in a row with a label, blank lines aside
+    * three numbers close together: in three lines in a row, blank lines aside
+    * an attribution, a divider, or a mail address.
 
     A missed header drops the signature of now, so a doubt counts as a quote.
     The cost is a second signature, as before SG-3d, for a draft that holds
-    one of them. The known limit is a header with none of them."""
+    a sign. The known limit is a header with no sign."""
     lines = _plain_lines(above)
-    labels, seen = 0, []
+    labels, numbers = 0, []
     for i, line in enumerate(lines):
         if not line.strip():
             continue
         labels = labels + 1 if _LABEL_COLON.search(line) else 0
-        seen = [*seen[-2:], line]
-        if (labels == 2 or _is_divider(line) or _attribution(lines, i) >= 0
-                or _MAIL_ADDRESS.search(line)
-                or (any(map(_DATE.search, seen)) and any(map(_CLOCK.search, seen)))):
+        numbers = [*numbers[-2:], len(_DIGIT_GROUP.findall(line))]
+        if (labels == 2 or sum(numbers) >= 3 or _is_divider(line)
+                or _attribution(lines, i) >= 0 or _MAIL_ADDRESS.search(line)):
             return True
     return False
 
 
 def _is_certain(shown: str, above: str) -> bool:
     """True when the words above an earlier form leave no doubt: a blank line,
-    or nothing, stands directly above the form, and no line looks like the
-    header of a quote. Each writer puts that blank line. ``shown`` is ``above``
+    or nothing, stands directly above the form, and no line has a sign
+    of a quote header. Each writer puts that blank line. ``shown`` is ``above``
     with the blank lines that a reader sees (:func:`_ends_html`)."""
     return (not shown.strip() or _BLANK_LINE_ABOVE.search(shown) is not None) and (
         not _can_hold_a_quote(above))
