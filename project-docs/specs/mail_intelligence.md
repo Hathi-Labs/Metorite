@@ -292,7 +292,7 @@ When the stored part is HTML alone, the mail stays in the text fill, but the job
 | It fails 3 times | The mail leaves the batch. The facts that it has stay in each answer | `waiting`, then `gave_up` |
 | More than 3 late files at one time | The job reads 3 and moves the mark past the others. No later batch reads those | None after the read |
 
-**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`. No count of §6.2 holds them. So `query_insights` says in each answer that Insights reads at most 3 files of a mail. A later task owns the read of every file.
+**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`. No count of §6.2 holds them. So `query_insights` says in each answer that Insights reads at most 3 files of a mail. Task 6740 owns the read of every file.
 
 The limits of a late file:
 
