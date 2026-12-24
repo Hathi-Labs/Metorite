@@ -39,22 +39,28 @@ pytestmark = [_premerge.pytestmark, pytest.mark.timeout(300)]
 _Done = tuple[Path, subprocess.CompletedProcess[str]]
 
 
+def _go(name: str, repo: Path) -> _Done:
+    return repo, globals()[name.replace("test_", "_case_", 1)](repo)
+
+
 @pytest.fixture(scope="module")
 def started(request: pytest.FixtureRequest,
             tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, Future[_Done]]]:
-    """Each case of this run, started. A test that the run left out starts nothing."""
-    def go(name: str, repo: Path) -> _Done:
-        return repo, globals()[name.replace("test_", "_case_", 1)](repo)
+    """Each case of this run, started. A test that the run left out starts nothing.
 
+    Use ``--dist loadfile`` with xdist, as pr-check does. Else each worker starts each case."""
     names = [i.name for i in request.session.items if i.path == request.path]
     repos = {n: make_repo(tmp_path_factory.mktemp("premerge")) for n in names}
     with ThreadPoolExecutor(len(names)) as pool:
-        yield {n: pool.submit(go, n, repo) for n, repo in repos.items()}
+        yield {n: pool.submit(_go, n, repo) for n, repo in repos.items()}
 
 
 @pytest.fixture()
-def done(started: dict[str, Future[_Done]], request: pytest.FixtureRequest) -> _Done:
-    """The repo and the result of the case of this test."""
+def done(started: dict[str, Future[_Done]], request: pytest.FixtureRequest,
+         tmp_path_factory: pytest.TempPathFactory) -> _Done:
+    """The repo and the result of the case of this test. A second try (``--reruns``) runs it again."""
+    if getattr(request.node, "execution_count", 1) > 1:
+        return _go(request.node.name, make_repo(tmp_path_factory.mktemp("again")))
     return started[request.node.name].result()
 
 

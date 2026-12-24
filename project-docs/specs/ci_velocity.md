@@ -1638,7 +1638,7 @@ on 10 PRs.
 AGENT-SAFE. STANDARD tier, with an Opus diff review.
 
 **The SAFETY floor (built 2026-12-24, task 1988).** Each of the 87 finished
-pr-check runs of 2026-12-24 started 8 shards. The cause is a floor and not the
+pr-check runs of 2026-12-24, 04:21 to 11:18 UTC, started 8 shards. The cause is a floor and not the
 diff. The files of `python.safety` run on each pull request, and they alone
 held 1,986 s of `.test_durations`. That is 7 shards of 300 s before one test of
 the diff. The list keeps each file, and each check stays as strict. The same
@@ -1656,7 +1656,8 @@ checks got faster:
 `may_hold` skips a file with no name in it, also when that file does not parse.
 `test_no_copilot_sdk.py::test_every_scanned_file_parses` still parses `apps/`
 and `packages/` and names such a file, and the blocking `ruff` step of pr-check
-reports it in every folder. The new floor comes from the next timing refresh
+reports it in each folder except `workbench/` and `infra/`, which ruff does not
+read. No changed scan reads a Python file there today. The new floor comes from the next timing refresh
 (CIV-33b).
 
 **Fence:** `test_the_word_check_sees_each_string_that_python_sees` in
