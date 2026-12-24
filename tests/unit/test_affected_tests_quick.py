@@ -76,8 +76,9 @@ def test_a_junit_file_gives_its_red_files(tmp_path: Path) -> None:
         '<testcase classname="tests.unit.test_b" name="t"><error message="m"/></testcase>'
         '<testcase classname="tests.unit.test_c" name="t"/>'
         '<testcase classname="" name="t"><error message="m"/></testcase>'
+        '<testcase classname="" name="tests.unit.test_d" file="tests/unit/test_d.py"><error message="i"/></testcase>'
         "</testsuite></testsuites>", encoding="utf-8")
-    assert red.red_files(x) == {A, B}
+    assert red.red_files(x) == {A, B, "tests/unit/test_d.py"}
 
 
 def test_the_real_list_is_cheap() -> None:
@@ -101,7 +102,7 @@ def test_a_slow_github_ends_the_fetch(monkeypatch: pytest.MonkeyPatch, capsys: p
     monkeypatch.setattr(red, "FETCH_SECONDS", -1)
     monkeypatch.setattr(red, "gh", lambda *a: '[{"databaseId": 1, "createdAt": "2026-12-24T00:00:00Z"}]')
     assert red.fetch(2, TODAY) == {}
-    assert "No time for 1 runs" in capsys.readouterr().out
+    assert "Not read: 1 runs" in capsys.readouterr().out
 
 
 def test_the_nightly_pr_carries_the_list_and_survives_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,3 +118,27 @@ def test_the_nightly_pr_carries_the_list_and_survives_a_failure(monkeypatch: pyt
     monkeypatch.setattr(nightly, "_gh", lambda *_a, **_k: "")
     nightly._open_pr("2026-12-24", "note")
     assert "tests/red_fences.txt" in next(c for c in calls if c[1] == "add")
+
+
+def test_one_failed_call_does_not_lose_the_other_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    def gh(*args: str) -> str:
+        if args[1] == "list":
+            return '[{"databaseId": 1, "createdAt": "2026-12-24"}, {"databaseId": 2, "createdAt": "2026-12-23"}]'
+        if args[2] == "1":
+            raise red.subprocess.CalledProcessError(1, "gh")
+        return '{"jobs": [{"name": "Unit tests (shard 3)", "conclusion": "failure"}]}'
+
+    def download(cmd: list[str], **_k: object) -> None:
+        to = Path(cmd[-1]) / "junit-shard-3"
+        to.mkdir(parents=True)
+        (to / "j.xml").write_text(
+            '<testsuite><testcase classname="tests.unit.test_b" name="t"><failure/></testcase></testsuite>',
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(red, "gh", gh)
+    monkeypatch.setattr(red.subprocess, "run", download)
+    assert red.fetch(2, TODAY) == {B: "2026-12-23"}
+    assert "Not read: 1 runs" in capsys.readouterr().out

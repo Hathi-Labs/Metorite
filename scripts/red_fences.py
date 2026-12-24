@@ -63,6 +63,8 @@ def red_files(junit: Path) -> set[str]:
             stem = next((i for i, p in enumerate(parts) if p.startswith("test_")), None)
             if stem is not None:
                 out.add("/".join(parts[: stem + 1]) + ".py")
+            elif Path(case.get("file") or "").name.startswith("test_"):
+                out.add(case.get("file", ""))  # a file that fails at import has no class name
     return out
 
 
@@ -96,6 +98,13 @@ def fetch(days: int, today: dt.date) -> dict[str, str]:
     end = time.monotonic() + FETCH_SECONDS
     late: list[int] = []
     with tempfile.TemporaryDirectory() as tmp:
+        def safe(run: dict) -> tuple[str, set[str]]:
+            try:
+                return one(run)
+            except (subprocess.SubprocessError, ValueError, ET.ParseError):
+                late.append(run["databaseId"])  # one bad answer must not lose the other runs
+                return "", set()
+
         def one(run: dict) -> tuple[str, set[str]]:
             rid = str(run["databaseId"])
             if time.monotonic() > end:
@@ -111,11 +120,11 @@ def fetch(days: int, today: dt.date) -> dict[str, str]:
                                cwd=ROOT, capture_output=True, timeout=120)
             return run["createdAt"][:10], {f for x in to.rglob("*.xml") for f in red_files(x)}
         with ThreadPoolExecutor(12) as pool:
-            for day, files in pool.map(one, runs):
+            for day, files in pool.map(safe, runs):
                 for f in files:
                     out[f] = max(day, out.get(f, ""))
     print(f"{len(runs)} red runs since {since}: {len(out)} test files"
-          + (f". No time for {len(late)} runs" if late else ""))
+          + (f". Not read: {len(late)} runs" if late else ""))
     return out
 
 

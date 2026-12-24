@@ -1777,6 +1777,11 @@ The demo tasks: rung 0 is task 3064, rung 1 is task 3065, and rung 2 is task
 **Links to other work.**
 - CIV-25 (task 2329) keeps the causes of red PRs. CIV-29 takes its item 2b,
   and CIV-34 takes its item 3.
+  `affected_tests.py --quick --run` is its check before a push. It runs the
+  changed files of `tests/unit` and `tests/red_fences.txt`, the cheap files
+  that turned pr-check red lately. `scripts/red_fences.py` writes that list,
+  and the nightly durations PR refreshes it. Fence:
+  `tests/unit/test_affected_tests_quick.py`.
 - SC-5 (task 2572) keeps the reserved numbers. Its serialised premerge becomes
   the trial merge of CIV-28.
 - SC-9 (task 2576) takes the numbers of CIV-38.
