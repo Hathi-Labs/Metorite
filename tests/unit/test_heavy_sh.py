@@ -9,6 +9,7 @@ runs the real premerge.sh and proves that it takes one slot (task 6664).
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -208,14 +209,14 @@ def test_dev_db_cap_counts_a_two_digit_slot_and_no_own_one(tmp_path):
 GIB = 1024 ** 3
 
 
-def limit(tmp: Path, max_: str, used: int, cache: int = 0, level: str = "u.slice") -> dict:
+def limit(tmp: Path, max_: str, used: int, cache: int = 0, level: str = "u.slice", slab: int = 0) -> dict:
     """A fake cgroup level with a memory.max, a use and *cache* bytes of page cache."""
     d = tmp / "cgroup" / level
     d.mkdir(parents=True, exist_ok=True)
     (d / "memory.max").write_text(f"{max_}\n", encoding="utf-8")
     (d / "memory.current").write_text(f"{used}\n", encoding="utf-8")
     (d / "memory.stat").write_text(f"anon {used - cache}\nfile {cache}\ninactive_file {cache // 2}\n"
-                                   f"active_file {cache - cache // 2}\nshmem 0\n", encoding="utf-8")
+                                   f"active_file {cache - cache // 2}\nshmem 0\nslab_reclaimable {slab}\n", encoding="utf-8")
     return {"HEAVY_CGROUP_PATH": "/u.slice/user@1.service"}
 
 
@@ -232,9 +233,10 @@ def test_a_job_waits_for_room_under_the_limit_of_its_user(env):
     assert int(log_rows(tmp)[0][3]) >= 1
 
 
-def test_page_cache_counts_as_room(env):
+@pytest.mark.parametrize("kind", ["cache", "slab"])
+def test_what_the_kernel_can_reclaim_counts_as_room(env, kind):
     e, tmp, _ = env
-    cg = limit(tmp, str(28 * GIB), 27 * GIB, cache=7 * GIB)
+    cg = limit(tmp, str(28 * GIB), 27 * GIB, **{kind: 7 * GIB})
     done = start(e, "true", **cg)
     assert done.wait(timeout=10) == 0 and "Waiting" not in done.stderr.read()
 
@@ -270,11 +272,50 @@ def test_a_user_with_a_limit_gets_two_slots(env):
     assert {r[2] for r in log_rows(tmp)} == {"1", "2"}
 
 
-def test_a_nested_heavy_does_not_wait_for_its_parent(env):
+@pytest.mark.parametrize("floor", [{}, {"HEAVY_MEM_FLOOR_MB": "8192"}])
+def test_a_small_limit_does_not_wait_for_a_room_that_cannot_come(env, floor):
+    """A 5 GB limit never shows 6 GB of room. The floor follows the limit."""
+    e, tmp, _ = env
+    done = start(e, "true", **limit(tmp, str(5 * GIB), GIB), **floor)
+    assert done.wait(timeout=10) == 0
+
+
+def test_the_limit_of_a_container_sits_at_the_root(env):
+    e, tmp, _ = env
+    limit(tmp, str(28 * GIB), 27 * GIB, level=".")
+    job = start(e, "true", HEAVY_CGROUP_PATH="/")
+    time.sleep(1)
+    assert job.poll() is None, "the limit at the root of the cgroup namespace was not read"
+    job.terminate()
+    job.wait(timeout=10)
+
+
+def test_the_command_keeps_its_stdin(env):
+    e, _, _ = env
+    done = subprocess.run(["bash", str(HEAVY), "--", "cat"], env=e, input="in\n", capture_output=True,
+                          text=True, timeout=20)
+    assert done.stdout == "in\n"
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_a_stopped_job_ends_before_its_slot_is_free(env, sig):
+    """The signal reaches the command, and heavy.sh ends after it with its exit code."""
+    e, tmp, _ = env
+    job = start(e, "bash", "-c", "trap 'sleep 1; echo clean > $OUT/out; exit 9' TERM; touch $OUT/up; "
+                "while :; do sleep 0.1; done", OUT=str(tmp))
+    wait_for(tmp / "up")
+    job.send_signal(sig)
+    assert job.wait(timeout=20) == 9
+    assert (tmp / "out").read_text(encoding="utf-8") == "clean\n"
+    assert log_rows(tmp)[0][5] == "9"
+
+
+@pytest.mark.parametrize("flags", [[], ["--norc"], ["-uo", "pipefail"]])
+def test_a_nested_heavy_does_not_wait_for_its_parent(env, flags):
     e, tmp, _ = env
     e = {k: v for k, v in e.items() if k != "HEAVY_NESTED"}
     # The outer one must take a slot also when this test runs inside a heavy.sh.
-    done = subprocess.run(["env", "HEAVY_NESTED=0", "bash", str(HEAVY), "--", "env", "-u", "HEAVY_NESTED",
+    done = subprocess.run(["env", "HEAVY_NESTED=0", "bash", *flags, str(HEAVY), "--", "env", "-u", "HEAVY_NESTED",
                            "timeout", "20", "bash", str(HEAVY), "--", "sh", "-c", "echo in; exit 7"],
                           env={**e, "HEAVY_SLOTS": "1"}, capture_output=True, text=True, timeout=40)
     assert (done.returncode, done.stdout) == (7, "in\n"), done.stderr
@@ -330,6 +371,25 @@ def behind(tmp_path) -> Path:
     git("checkout", "-q", "feat")
     commit("mine.txt")
     return work
+
+
+def wait_for(path: Path, seconds: float = 30) -> None:
+    end = time.time() + seconds
+    while not path.exists():
+        assert time.time() < end, f"{path} never came"
+        time.sleep(0.1)
+
+
+def premerges_in(work: Path) -> list[str]:
+    """The live premerge.sh processes whose folder is *work*."""
+    out = []
+    for p in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"/premerge.sh" in (p / "cmdline").read_bytes() and os.readlink(p / "cwd") == str(work):
+                out.append(p.name)
+        except OSError:
+            continue
+    return out
 
 
 def premerge(e: dict, work: Path, *wrap: str, args: tuple = (), **kw: str) -> subprocess.Popen:
@@ -388,3 +448,43 @@ def test_the_exit_code_of_a_queued_premerge_is_its_own(env, behind):
     out, err = run.communicate(timeout=60)
     assert run.returncode == 1 and "no test is named" in err, out + err
     assert log_rows(tmp)[0][5] == "1"
+
+
+@pytest.mark.parametrize("how", ["pid", "timeout"])
+def test_a_stopped_premerge_leaves_no_orphan_and_puts_the_branch_back(env, behind, how):
+    """Review of PR 4966: the caller got its exit code while premerge ran on, on the trial merge.
+    The next run then read "contains main. Merge now" with no test."""
+    e, tmp, _ = env
+    wrap = ("timeout", "6") if how == "timeout" else ()
+    run = premerge(e, behind, *wrap, PREMERGE_AFFECTED_CMD="echo $PPID > ../pid; sleep 30")
+    wait_for(tmp / "pid")
+    assert premerges_in(behind), "the scan for a live premerge finds nothing"
+    if how == "pid":
+        run.terminate()
+    run.communicate(timeout=40)
+    assert run.returncode == (143 if how == "pid" else 124)
+    head = subprocess.run(["git", "symbolic-ref", "--short", "HEAD"], cwd=behind, capture_output=True, text=True)
+    assert head.stdout == "feat\n", "the worktree stayed on the trial merge"
+    assert premerges_in(behind) == [], "premerge runs on with no caller"
+    held = subprocess.run(["bash", str(HEAVY), "--", "true"], env={**e, "HEAVY_SLOTS": "1"}, timeout=20)
+    assert held.returncode == 0
+
+
+def test_premerge_refuses_a_detached_head_that_contains_main(env, behind):
+    e, _, _ = env
+    subprocess.run(["git", "checkout", "-q", "--detach", "origin/main"], cwd=behind, check=True)
+    run = premerge(e, behind)
+    out, err = run.communicate(timeout=60)
+    assert run.returncode == 1 and "HEAD is detached" in err and "Merge now" not in out
+
+
+def test_a_branch_that_conflicts_does_not_wait_for_a_slot(env, behind):
+    e, tmp, _ = env
+    (behind / "moved.txt").write_text("mine\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=behind, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"],
+                   cwd=behind, check=True)
+    run = premerge(e, behind)
+    _, err = run.communicate(timeout=60)
+    assert run.returncode == 1 and "conflicts in: moved.txt" in err
+    assert log_rows(tmp) == []

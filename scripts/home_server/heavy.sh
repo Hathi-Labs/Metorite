@@ -17,9 +17,10 @@
 #      Free memory is the lower of MemAvailable and the room under the cgroup
 #      limit of this user (task 6664). On aroh-dev-1 all lanes of one user share
 #      a limit of 28 GB. The box had 20 GB free while the kernel killed their jobs
-#      at that limit. Room counts the page cache, which the kernel can reclaim.
+#      at that limit. Room counts the page cache and the slab that the kernel can
+#      reclaim.
 #      With such a limit the defaults are 2 slots and a floor of 6144 MB, the
-#      heap that premerge gives to tsc. With no limit nothing changes.
+#      heap that premerge gives to tsc (less under a limit below 24 GB). With no limit nothing changes.
 #   3. It runs the command in the systemd user slice HEAVY_SLICE
 #      (metorite-tests.slice: CPUWeight 1000, MemoryLow 8G) with
 #      `systemd-run --user --scope`. With no user manager it runs the command
@@ -29,7 +30,9 @@
 #      <UTC start>\t<user>\t<slot>\t<wait s>\t<run s>\t<rc>\t<cwd>\t<command>
 #
 # The command never inherits the slot's file descriptor, so a background
-# process that it leaves does not hold the slot. The exit code is the
+# process that it leaves does not hold the slot. A TERM, INT or HUP goes on to the
+# command as TERM, and heavy.sh ends (and frees the slot) only when the command has ended.
+# premerge.sh puts the worktree back in that time. The exit code is the
 # command's. Fence: tests/unit/test_heavy_sh.py.
 set -u
 
@@ -59,7 +62,16 @@ in_a_slot() {
     case "${argv[0]:-}" in
       bash|*/bash|sh|*/sh)
         i=1
-        while case "${argv[i]:-}" in -*c*) false ;; -?*) true ;; *) false ;; esac; do i=$((i + 1)); done
+        while :; do
+          case "${argv[i]:-}" in
+            --rcfile|--init-file) i=$((i + 2)) ;;
+            --*) i=$((i + 1)) ;;
+            -*c*) break ;;
+            [-+]*[oO]) i=$((i + 2)) ;;
+            [-+]?*) i=$((i + 1)) ;;
+            *) break ;;
+          esac
+        done
         case "${argv[i]:-}" in heavy.sh|*/heavy.sh) return 0 ;; esac ;;
     esac
     p="$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null)"
@@ -89,31 +101,42 @@ if [ -z "$CG_PATH" ]; then
     || CG_PATH="$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | head -1)"
 fi
 
-# The room in MB under the tightest memory.max from CG_PATH up to the root.
-# It prints nothing when no level has a limit (or the box has no cgroup v2).
-cgroup_room_mb() {
-  local at="$CG_PATH" max cur cache key val room low=""
-  while [ -n "$at" ] && [ "$at" != / ]; do
+# cgroup_room: sets ROOM_MB, the least room in MB under a memory.max from CG_PATH up to
+# the root, and LIMIT_MB, the lowest memory.max. Both stay empty when no level has a limit
+# (or the box has no cgroup v2). In a container the root of the tree holds the limit.
+cgroup_room() {
+  local at="${CG_PATH%/}" max cur cache key val room
+  ROOM_MB=""; LIMIT_MB=""
+  while :; do
     max="$(cat "$CG_ROOT$at/memory.max" 2>/dev/null)"
     cur="$(cat "$CG_ROOT$at/memory.current" 2>/dev/null)"
     case "${max:-x}${cur:-x}" in
       *[!0-9]*) ;;
       *)
+        # The kernel can take back the page cache and the reclaimable slab.
+        # MemAvailable counts both too.
         cache=0
         while read -r key val; do
-          case "$key" in active_file|inactive_file) cache=$((cache + val)) ;; esac
+          case "$key" in active_file|inactive_file|slab_reclaimable) cache=$((cache + val)) ;; esac
         done 2>/dev/null < "$CG_ROOT$at/memory.stat"
         room=$(( (max - cur + cache) / 1048576 ))
         [ "$room" -lt 0 ] && room=0
-        if [ -z "$low" ] || [ "$room" -lt "$low" ]; then low=$room; fi ;;
+        if [ -z "$ROOM_MB" ] || [ "$room" -lt "$ROOM_MB" ]; then ROOM_MB=$room; fi
+        max=$((max / 1048576))
+        if [ -z "$LIMIT_MB" ] || [ "$max" -lt "$LIMIT_MB" ]; then LIMIT_MB=$max; fi ;;
     esac
+    [ -n "$at" ] || break
     at="${at%/*}"
   done
-  printf '%s' "$low"
 }
 
-if [ -n "$(cgroup_room_mb)" ]; then
-  SLOTS="${HEAVY_SLOTS:-2}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-6144}"
+cgroup_room
+if [ -n "$LIMIT_MB" ]; then
+  # A small limit (a 6 GB container) can never show 6 GB of room. The default floor is then
+  # a quarter of the limit, and no floor is over half of it: a wait must be able to end.
+  FLOOR_MB=$((LIMIT_MB / 4)); [ "$FLOOR_MB" -gt 6144 ] && FLOOR_MB=6144
+  SLOTS="${HEAVY_SLOTS:-2}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-$FLOOR_MB}"
+  [ "$FLOOR_MB" -gt $((LIMIT_MB / 2)) ] && FLOOR_MB=$((LIMIT_MB / 2))
 else
   SLOTS="${HEAVY_SLOTS:-3}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-4096}"
 fi
@@ -129,11 +152,10 @@ mem_avail_mb() {
 
 # free_mem: sets FREE_MB, the lower of MemAvailable and the cgroup room, and FREE_SRC.
 free_mem() {
-  local room
   FREE_MB="$(mem_avail_mb)"; FREE_SRC="MemAvailable"
-  room="$(cgroup_room_mb)"
-  if [ -n "$room" ] && [ "$room" -lt "$FREE_MB" ]; then
-    FREE_MB=$room; FREE_SRC="the room under the memory limit of this user"
+  cgroup_room
+  if [ -n "$ROOM_MB" ] && [ "$ROOM_MB" -lt "$FREE_MB" ]; then
+    FREE_MB=$ROOM_MB; FREE_SRC="the room under the memory limit of this user"
   fi
 }
 
@@ -185,8 +207,16 @@ began=$(date +%s)
 wait_s=$((began - start))
 
 # The child must not hold the slot: close its descriptor for the command.
-"${runner[@]}" "$@" {SLOT_FD}<&-
-rc=$?
+# It runs beside this shell, because bash runs a trap only when a command in front ends.
+# `<&0` keeps the stdin, which bash takes from a background command.
+stopped=0
+trap 'stopped=1; [ -z "${child:-}" ] || kill -TERM "$child" 2>/dev/null' TERM INT HUP
+"${runner[@]}" "$@" {SLOT_FD}<&- <&0 &
+child=$!
+[ "$stopped" = 0 ] || kill -TERM "$child" 2>/dev/null  # a signal before the line above
+wait "$child"; rc=$?
+# A trap ends `wait` early. Wait again until the command is gone, and keep its own code.
+while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
 ended=$(date +%s)
 
 clean() { printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-300; }

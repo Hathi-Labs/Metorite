@@ -142,6 +142,9 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   fail "the worktree has uncommitted changes. Commit them first: the trial merge must not touch them."
 fi
 git rev-parse -q --verify MERGE_HEAD >/dev/null && fail "a merge is already in progress here."
+# Before every exit 0. A premerge that was killed leaves HEAD on its trial merge, which contains
+# $BASE. The next run would then read "contains main. Merge now" with no test (task 6664).
+git symbolic-ref -q --short HEAD >/dev/null || fail "HEAD is detached. Check out the PR branch first."
 
 [ "${PREMERGE_SKIP_FETCH:-0}" = 1 ] || git fetch -q origin "${BASE#origin/}"
 
@@ -213,10 +216,13 @@ fi
 # ── 0d. The queue (task 6664) ──────────────────────────────────────────────
 # After the cheap refusals and before the first step that runs tests. A branch that contains
 # main runs no test below, so it does not wait. `exec`: the exit code is that of the second run.
+# A branch that conflicts does not wait either: step 2 refuses it. merge-tree exits 1 for a
+# conflict only, so an older git without it takes the slot.
 heavy="$(dirname "$LEDGER_CHECK")/home_server/heavy.sh"
+conflict_rc=0; git merge-tree --write-tree HEAD "$BASE" >/dev/null 2>&1 || conflict_rc=$?
 if [ "$merge_test" = 1 ] && [ "${PREMERGE_HEAVY:-1}" != 0 ] && [ -f "$heavy" ] \
    && [ "$(uname -s)" = Linux ] && command -v flock >/dev/null 2>&1 \
-   && [ "$(git rev-list --count "HEAD..$BASE")" != 0 ]; then
+   && [ "$conflict_rc" != 1 ] && [ "$(git rev-list --count "HEAD..$BASE")" != 0 ]; then
   say "this run takes a slot of heavy.sh. It starts again from the top when it has one."
   PREMERGE_HEAVY=0 exec bash "$heavy" -- bash "$(dirname "$LEDGER_CHECK")/premerge.sh" "$@"
 fi
@@ -326,7 +332,8 @@ back() {
 # An affected-test run that did not pass keeps its logs (task 6489). Without them
 # nobody can tell a flaky test from a merge that broke it.
 keep_logs=0
-trap 'back; [ "$keep_logs" = 1 ] || rm -rf "$logs"; true' EXIT
+# A second signal must not cut `back` short: `timeout` sends one to the pid and one to the group.
+trap 'trap "" TERM INT HUP; back; [ "$keep_logs" = 1 ] || rm -rf "$logs"; true' EXIT
 # The union is read BEFORE the merge, from the two sides (CIV-MT).
 git diff --no-renames --name-only "$base" HEAD > "$logs/pr.txt"
 git diff --no-renames --name-only "$base" "$BASE" > "$logs/main.txt"

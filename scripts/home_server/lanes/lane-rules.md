@@ -216,9 +216,9 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
     - When the user of the lanes has a memory limit (aroh-dev-1), it reads the
       room under that limit too. The defaults are then 2 slots and 6 GB.
     - `premerge.sh` takes its slot by itself, in the default mode and with
-      `--with-tests` or `--auto-tests` (task 6664). Do not wrap it. The wait
-      does not use up its test budget.
-    - Put a `timeout` inside the wrapper, or it counts the wait too:
+      `--with-tests` or `--auto-tests` (task 6664). The wait does not use
+      up its test budget. Wrap it only to add a `timeout`.
+    - Put that `timeout` inside the wrapper, or it counts the wait too:
       `heavy.sh -- timeout 3500 bash scripts/premerge.sh --with-tests`. That
       form takes one slot. A `heavy.sh` inside a `heavy.sh` never waits.
     - Take your dev stack down (`bash scripts/dev_up.sh --down`) when your
