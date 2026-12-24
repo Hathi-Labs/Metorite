@@ -347,6 +347,20 @@ async def test_an_old_page_keeps_the_choice_of_part_6(ans) -> None:
 
 
 @_DB_GATE
+async def test_no_save_starts_a_task_choice_while_the_org_has_no_cards(ans, monkeypatch) -> None:
+    """Mutation: the save drops ``decisions_allowed`` -> red."""
+    cid = await _link(ans)
+    monkeypatch.setattr(get_settings(), "decisions_orgs", "", raising=False)
+    assert (await _get(ans, cid)).json()["tasks"] is None, "the page hides the choice"
+    assert (await _save(ans, cid, tasks=True)).status_code == 200
+    assert _policy_row(ans, cid)[2] == []
+    monkeypatch.setattr(get_settings(), "decisions_orgs", ans.a, raising=False)
+    assert (await _get(ans, cid)).json()["tasks"] is False, "off is the start"
+    assert (await _save(ans, cid, tasks=True)).status_code == 200
+    assert _policy_row(ans, cid)[2] == ["create_task"]
+
+
+@_DB_GATE
 async def test_an_old_page_never_saves_over_a_newer_one(ans) -> None:
     cid = await _link(ans)
     share = {"projects": [ans.project["Atlas"]]}

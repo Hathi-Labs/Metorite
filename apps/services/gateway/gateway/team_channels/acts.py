@@ -385,8 +385,11 @@ async def park_act(db: Any, run: Any, *, title: Any, description: Any = "") -> P
 
 #: What a name can hold beside its letters, marks and digits.
 _NAME_SIGNS = " .'-\u2019"
-#: The end of a web address: a dot, then two letters or more with no space.
-_WEB_ADDRESS = re.compile(r"\.[^\W\d_]{2,}")
+#: The end of a web address: a dot, then two letters or more with no space. Or the
+#: dot of an address in numbers. The text has no marks then, in any script.
+_WEB_ADDRESS = re.compile(r"\.[^\W\d_]{2,}|\d\.\d")
+#: What stands before the first letter. A dash or "1." there starts a list in WhatsApp.
+_BEFORE_LETTERS = re.compile(r"^[\W\d_]+")
 
 
 def _shown_name(name: str) -> str:
@@ -397,8 +400,11 @@ def _shown_name(name: str) -> str:
         return ""
     kept = "".join(c for c in " ".join(name.split())
                    if c.isalnum() or c in _NAME_SIGNS or unicodedata.category(c) in ("Mn", "Mc"))
-    # After the filter: a sign that it took could split an address.
-    return "" if _WEB_ADDRESS.search(kept) else " ".join(kept.split())[:NAME_MAX].rstrip()
+    # After the filter: a sign that it took, or an unseen mark, could split an address.
+    bare = "".join(c for c in kept if unicodedata.category(c) not in ("Mn", "Mc"))
+    if _WEB_ADDRESS.search(bare):
+        return ""
+    return " ".join(_BEFORE_LETTERS.sub("", kept).split())[:NAME_MAX].rstrip()
 
 
 def waiting_line(name: str, act: ParkedAct, org: str) -> str:
