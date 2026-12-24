@@ -1239,7 +1239,7 @@ check of §10.4.2 passed. To change it is gate `enforcement-flip`.
 | **EM-T3b** | 🟢 AGENT-SAFE · promotion by owner decision (2026-10-01, H-21) | ✅ **MERGED #564 (2026-10-02).** **The connect UI, and Email in the sidebar.** The empty state, the guided page for admin approval (mail and copy link), first-sync progress, reconnect, disconnect inside Email, and the promotion from `preview` to `live`. See §10.4.3. | See §10.4.3. |
 | **EM-T3c** | 🟢 AGENT-SAFE · security review | ✅ **MERGED #566 (2026-10-02).** **The return leg of admin consent.** A public landing page for an IT admin with no Metorite session, and a BFF branch for `admin_consent` and `tenant`. It writes nothing. | A return from the admin-consent endpoint lands on a page that says "Approved". It writes no row. |
 | **EM-T3d** | 🟢 AGENT-SAFE · after EM-T2c | ✅ **MERGED #571 (2026-10-02).** **Pre-approval in Settings, and the connected-member count.** An Email tab in Organisation, with a pre-approve link and seven counts from an admin-only route. See §10.4.3. | See §10.4.3. |
-| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** ✅ **EM-T4a-3 PR 3 MERGED (#4808, task 6488, 2026-12-23).** ✅ **The tick of a task from an email MERGED (#4857, task 6520, 2026-12-23).** 🔨 **The late label of a busy Fix BUILT in PR #4903 (task 6488, 2026-12-23).** 🔨 **EM-T4a-3 item 8, the sender pin, BUILT in PR #4950 (task 6488, 2026-12-24).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
+| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** ✅ **EM-T4a-3 PR 3 MERGED (#4808, task 6488, 2026-12-23).** ✅ **The tick of a task from an email MERGED (#4857, task 6520, 2026-12-23).** 🔨 **The late label of a busy Fix BUILT in PR #4903 (task 6488, 2026-12-23).** ✅ **EM-T4a-3 item 8, the sender pin, MERGED (#4950, task 6488, 2026-12-24).** 🔨 **EM-T4a-3 PR 2, the digest, the bulk apply and the subscription, BUILT (task 6488, 2026-12-24).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
 | **EM-T5** | 🟢 build · 🔴 real mail | ✅ **MERGED #569, dark (2026-10-02).** **Triage on Jev.** This is CP-13e (`customer_console.md` §6A.14, and §2.1 here). It is built to shadow mode. Real mail waits for the H-166 owner acts. | See §10.4.4. |
 | **EM-T5b** | AGENT-SAFE build · OWNER "go" for `on` on a box and for the merge of EM-T5b-3 | ✅ **EM-T5b-1 and EM-T5b-2 (narrowed to the rule match) MERGED #576 (2026-10-02).** The owner gave the "go" for `email.rule_match=on` for all organizations (§10.2, decisions (a) to (d)). ✅ PR-B3 of EM-T4a-2, which `email.thread_status=on` waited for, is MERGED (#783, 2026-10-09, §10.4.6). 🔨 **EM-T5b-2 in full (the thread status, the cold check and the sender pin in `on`) BUILT, NOT MERGED (`email-t5b2`, 2026-10-03).** **The rules engine and every triage decision on Jev, with no LLM path** (D-EM-7 to D-EM-9). Four parts: EM-T5b-1 (the questions rebuilt, multi-rule in shadow), EM-T5b-2 (`on`, undecided on failure, no rules-model choice), EM-T5b-3 (hardcode, and delete the old path) and EM-T5b-4 (the "not sorted yet" notice). See §10.4.8. | See §10.4.8. |
 | **EM-T6** | 🟢 AGENT-SAFE | **SPECIFIED (2026-10-02). EM-T6a MERGED #577. EM-T6b MERGED #580. EM-T6d parts 1 and 2 MERGED #579 and #581. EM-T6c MERGED #615 (2026-10-04).** ✅ **EM-T6e MERGED #619 (2026-10-04).** **Guided mailbox onboarding.** A range of 0 to 6 months at the first connect, an import newest first in batches with real progress, and a resume after a pause. A limit of 500 MB for each mailbox, with removal from Metorite only. A guided setup that ends at AI rules. Five parts, each one PR: EM-T6a to EM-T6e. See §10.4.7. | See §10.4.7. |
@@ -2186,7 +2186,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). PR 2, PR 4 and PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). 🔨 EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) BUILT (task 6488). PR 4 and PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -2209,7 +2209,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 - `_maybe_send_follow_up_reminders` holds one block for up to 50 threads (`followups.py:92-258`). The block covers `authenticate`, `set_labels`, the body fetch, the draft agent and `create_draft`.
 - `_maybe_send_digest` holds one block across the digest model call and `send_message` (`digest.py:708-772`).
 - `_bulk_reconcile_provider` holds one block across `bulk_apply` and across sleeps of 2 and 8 seconds (`senders.py:460`, `senders.py:493-520`).
-- `_ensure_subscription` holds one block across `authenticate` and the Graph subscription calls (`transport/sync.py:433-473`). It runs at most once in 12 hours for each mailbox.
+- `_ensure_subscription` holds one block across `authenticate` and the Graph subscription calls (`transport/sync.py:433-473`). It runs in each cycle, and it calls Graph only when less than 12 hours are left. PR 2 of EM-T4a-3 splits this job and the two above.
 
 **Measured state: the shape to copy, and the cost of the old shape.**
 
@@ -2771,14 +2771,14 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 ##### EM-T4a-3 — the action tail on the sync path
 
-**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). 🔨 Item 8 (the sender pin) BUILT in PR #4950 (task 6488), as a slice of PR 5. PR 2, PR 4 and the rest of PR 5 are not built. PR 1, PR 3, the late label and item 8 add no setting, no flag and no migration.
+**Status (2026-12-23).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). ✅ Item 8 (the sender pin) MERGED (#4950, `bf4fe044e6`), as a slice of PR 5. 🔨 PR 2 (items 5, 6 and 7) BUILT in PR #4982 (task 6488). PR 4 and the rest of PR 5 are not built. PR 1, PR 2, PR 3, the late label and item 8 add no setting, no flag and no migration.
 
 **Five PRs.** The audit of 2026-12-23 split this part. Each PR is one rung, and each rung ends in a demo on production.
 
 | Rung | PR | Items | Demo |
 |---|---|---|---|
 | 1 | PR 1, the follow-up scan. ✅ MERGED (#4800) | 4 | A member clicks "Find follow-ups". Each late thread gets one label and one draft, and `pg_stat_activity` shows no session `idle in transaction` during the model call. |
-| 2 | PR 2, the digest, the bulk apply and the subscription | 5, 6, 7 | A scheduled digest arrives once. A bulk archive of many mails runs, and the other pages of the member stay fast. |
+| 2 | PR 2, the digest, the bulk apply and the subscription. 🔨 BUILT | 5, 6, 7 | A scheduled digest arrives once. A bulk archive of many mails runs, and the other pages of the member stay fast. |
 | 3 | PR 3, the label reconcile of the status writers. ✅ MERGED (#4808) | 3, for `_mark_thread_replied` and `apply_thread_status_correction` | A member replies to a thread, then fixes its status. The label changes here and at the provider. |
 | 4 | PR 4, the rule actions | 1, 2 | A new mail matches a rule. Its label, its move and its draft land, and History names each act. |
 | 5 | PR 5, the sender checks, the restore and the reconcile in the jobs | 8, 9, 10, and 3 inside `_run_rules_job` and `_maybe_classify_threads` | A cold mail goes to the blocked list, and a conversation that a rule filed comes back. |
@@ -2922,7 +2922,7 @@ In `fixAnswer.test.ts`: the new sentence with `label_later`, and the old busy se
 
 **Fences of PR 3 (R7).** `email-label-settle-no-session-across-io`, `email-label-settle-mirror-first`, `email-label-settle-saved-is-saved` and `email-label-settle-newest-wins`, all in `tests/unit/test_email_label_settle.py`. The R8 class is `TestTheLabelsOnPostgres`.
 
-**Item 8, the sender pin (task 6488).** 🔨 BUILT in PR #4950, a slice of PR 5.
+**Item 8, the sender pin (task 6488).** ✅ MERGED (#4950), a slice of PR 5.
 
 What a member sees: five mails of one newsletter sender match the same rule. The assistant then pins the sender to that rule, as before. The other pages of the member no longer wait for that model call.
 
@@ -2972,7 +2972,82 @@ A rejected pattern of the sender for this rule, of either kind, refuses the pin 
 
 **Fences of item 8 (R7).** `email-sender-pin-no-session-across-the-ask` and `email-sender-pin-current-mail-counts-once`, in `tests/unit/test_email_sender_pin_split.py`.
 
-**OPEN under PR 2.** The digest asks the model for its brief inside its block: `_digest_brief` (`digest.py:980`), which `_generate_digest` calls. Item 5 does not name this call. The audit of PR 2 decides how the brief moves out.
+**PR 2, the design (audit of 2026-12-24, task 6488).** Items 5, 6 and 7. No migration, no flag and no setting.
+
+What a member sees: a scheduled digest arrives once. A bulk archive of many mails runs, and the other pages stay fast.
+
+**The brief of the digest (decided).** `_generate_digest` splits in two, and its name goes away.
+
+- `_digest_facts` runs in the block of its caller. It makes each read, and it reads `morning_brief_enabled` in a savepoint. It asks no model.
+- `_finish_digest` takes no session, and its caller holds none open. It asks for the brief, renders both bodies and returns the same ten keys as before.
+- The dashboard, "send now" and the scheduled digest use both functions. So no digest asks a model inside a block.
+- A failed ask gives an empty brief, and the digest still goes out. Before PR 2, the rollback after a failed ask ended the tenant of the block. The digest then found no mailbox and sent nothing.
+
+**Item 5, the scheduled digest.** The steps run in this order:
+
+1. One block reads the settings, the mailbox and the facts. An empty digest ends here, with no ask and no claim.
+2. The brief is asked with no session open.
+3. A short block reads the mailbox again, because another job can rotate its token during the ask. A failed read or a mailbox that is gone ends the run, with no claim.
+4. The mailbox signs in with no session open. A refused or unanswered sign-in ends the run, with no claim.
+5. A short block claims the digest. It sets `last_digest_at` to now, only while the column still holds the value of step 1. The frequency must still be the one of step 1, and the email channel must still be on. With no row changed, the run sends nothing.
+6. `send_message` runs with no session open.
+7. When the send raises, a short block puts the old value back, only while the column holds the value of this claim. It gets one more try when it gets no connection.
+
+The claim comes before the send, as the stamp of PR 1 does. A stamp after the send needs a new connection. When the pool is full, that stamp is lost, and each later cycle sends the digest again.
+
+**Item 6, the bulk apply.**
+
+1. One block loads the mailbox and, for a trash, the stored Message-IDs.
+2. The sign-in, each `bulk_apply` and each sleep run with no session open.
+3. After each try, one block writes the new ids. Each id has its own savepoint, so an id that a sync stored first stops no other id.
+4. When that block gets no connection twice, the next block writes those ids too. One last block runs when ids are left after the last try, or when a `bulk_apply` raises. Ids that this block cannot write are lost, and the job logs `email.bulk_rekeys_lost`.
+5. The revert has its own block after the last try. It gets one more try when it gets no connection. A refused or unanswered sign-in reverts too, as before.
+
+**Item 7, the Graph subscription.**
+
+1. One block reads the row. A subscription that is still valid ends here.
+2. The sign-in and `_renew_or_replace` run with no session open.
+3. One block writes the id, the client state and the expiry, only while the row still holds the id of step 1. It gets one more try when it gets no connection.
+4. When no row changed, another run won, or the mailbox is gone. The job then deletes the subscription that it created. It never deletes one that it only renewed.
+5. When both tries get no connection, nothing is written. The job then deletes the subscription that it created. After any other error it keeps the subscription, because the write can be in the row. It logs the error in both cases.
+
+**The token.** All three use `label_settle.Mailbox`. It stores a rotated token right after the sign-in. Call `keep()` again after the send, after each try and after the Graph calls, also when one of them raises.
+
+**Known limits of PR 2.**
+
+- A restart, or a restart of the sync loop, between the claim and the end of the send costs the member that digest. So does a release that fails twice. One missed digest does less harm than a second one.
+- A send can raise after the provider accepted the mail, for example on a timeout. The claim goes back, and the next cycle sends again. This is as before.
+- "Send now" and the scheduled digest at the same moment send two mails, as before. The member asked for one of them.
+- "Send now" still signs in and sends inside its second block. EM-T4a-4 owns it.
+- The new ids of one try are written when that try ends. A restart during the try loses them, and the next Outlook sync finds the mail by its Message-ID.
+- A failed read of the commitments rolls the read block back (`_digest_commitments`), as before. That digest goes out with no commitments and no brief. The mailbox is read before the facts, and again in a block of its own, so the send still finds it.
+- An old bulk job can revert a mail that a newer bulk job archived. The next sync corrects it. This is as before.
+- A `bulk_apply` that raises ends the job with no revert, as before.
+- A restart between the create and the write leaves one unknown subscription at Graph. The webhook ignores it, and it expires in less than 3 days. This is as before.
+
+**Done when (PR 2).** Hermetic, in `tests/unit/test_email_sync_tail_split.py`:
+
+1. The model ask, each sign-in, `send_message`, `bulk_apply`, each sleep and each Graph call see zero open sessions. No two sessions are open at once. The dashboard and "send now" also ask the model with zero open sessions.
+2. A model that raises gives a digest with no brief. The digest is sent once, and the claim stands.
+3. A send that raises leaves `last_digest_at` as it was, and the next run sends once. A refused sign-in, an unanswered one and an empty digest claim nothing.
+4. A claim that gets no connection sends nothing. A release gets one more try. A token that another job rotates during the ask is the one that signs in.
+5. A re-key is written before the next sleep. A re-key block with no connection is written by the next block, also when the next `bulk_apply` raises. The mails that failed three times go back to the inbox.
+6. A lost guard deletes a created subscription, and it leaves a renewed one. A write that gets no connection twice does the same. A write that raises another error deletes nothing. A Graph error writes no subscription.
+7. A rotated token is stored when the send, `bulk_apply` or Graph raises after the sign-in.
+8. A planted call inside a block shows that the fence can fail.
+
+R8, in the same file, as the role that RLS binds:
+
+9. Two digest runs at once in org B send one mail. Use a barrier after the read block.
+10. A release does not remove a newer stamp of "send now".
+    A digest that the member turned off, moved to another frequency or took off email during the sign-in is not sent.
+11. With the brief on and a model that raises, the digest of org B is sent and stamped.
+12. Two re-keys, one of them to an id that another row holds: the other one lands, and the revert lands.
+13. During the back-off sleep, a second transaction with a short `lock_timeout` updates a re-keyed row.
+14. Two subscription runs at once leave one stored id, and the other created subscription is deleted. A row that was deleted during the Graph call also gets its new subscription deleted.
+15. Each write lands in org B. Org A reads none of them.
+
+**Fences of PR 2 (R7).** `email-sync-tail-no-session-across-io`, `email-digest-one-send` and `email-subscription-guarded-write`, in `tests/unit/test_email_sync_tail_split.py`.
 
 **OPEN under PR 4.** The audit of PR 4 decides each of these three. PR 1 decides none.
 
@@ -2986,9 +3061,9 @@ A rejected pattern of the sender for this rule, of either kind, refuses the pin 
 2. One block then writes the mirrors, the new ids and the audit row.
 3. `_reconcile_thread_labels` (`replyzero.py:1350`) writes the mirror in a block. It calls `set_labels` after the block closes. The mirror stays first. ✅ MERGED in PR 3 for `_mark_thread_replied` and `apply_thread_status_correction` (`automation/label_settle.py`). The two jobs keep it for PR 5.
 4. `_maybe_send_follow_up_reminders` (`followups.py:147`) reads in one block (`_read_scan`, `:243`). It labels, fetches and drafts with no session (`_remind`, `:384`). It stamps each thread in its own block (`_stamp`, `:496`). ✅ MERGED in PR 1.
-5. `_maybe_send_digest` builds the digest in one block and sends with no session. It stamps `last_digest_at` in a new block after the send returns.
-6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids and the reverts in a block after each try.
-7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block.
+5. `_maybe_send_digest` reads in one block. It asks for the brief with no session, reads the mailbox again in a short block, and signs in with no session. It claims `last_digest_at` in a short block, and then it sends with no session. A send that raises gives the claim back. See "PR 2, the design".
+6. `_bulk_reconcile_provider` calls `bulk_apply` and sleeps with no session. It writes the new ids in a block after each try, and it writes the revert in a block after the last try.
+7. `_ensure_subscription` reads in one block, calls Graph with no session, and writes in a second block. That write is guarded by the subscription id that the first block read.
 8. `_ai_confirms_sender_pattern` (`learning.py`) reads in one block and asks with no session (moved from EM-T4a-2, 2026-10-04). 🔨 BUILT, see "Item 8, the sender pin" above.
 9. `_maybe_block_cold` (`senders.py:1400`) asks and blocks the sender at the provider with no session (moved from EM-T4a-2).
 10. `_restore_conversation_messages` (`replyzero.py:1031`) moves mail with no session and writes the new ids in a block (moved from EM-T4a-2).
@@ -2999,10 +3074,10 @@ A rejected pattern of the sender for this rule, of either kind, refuses the pin 
 
 **Done when.**
 
-- The watched fakes get each call with zero open sessions in the ten items. PR 1 proves it for item 4, and PR 3 for item 3 in its two writers.
+- The watched fakes get each call with zero open sessions in the ten items. PR 1 proves it for item 4, PR 2 for items 5 to 7, and PR 3 for item 3 in its two writers.
 - An Outlook move that gives a new id writes that id to `email_messages` and to the audit row.
 - A failed provider action writes `FAILED` and no mirror, as `test_email_rule_action_failures.py` states today.
-- A digest send that raises leaves `last_digest_at` unchanged.
+- A digest send that raises leaves `last_digest_at` with the value from before the run. PR 2 proves it.
 - R8: the mirrors, the audit rows and the stamps land in org B. Org A reads none of them.
 
 **Files.** `routes/email/automation/actions.py`, `drafting.py`, `replyzero.py`, `followups.py`, `senders.py`, `learning.py` and `runner.py`, with `routes/email/digest.py` and `transport/sync.py`.
