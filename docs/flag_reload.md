@@ -2548,6 +2548,23 @@ and the door answers as before. Its one reader is
 door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
 change. The owner approves the flip.
 
+`STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
+(`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may
+back up its records and files. The MCP edge shows `studio_export_data`, which
+gives the records and the files of that backup to the agent of the owner. `*`
+lists every org, and the default is empty. Empty means that the edge hides the
+tool, and that each backup route and the download door `GET /files/studio`
+answer 404, to a person too.
+
+Its one reader is `acb_auth.agent_oauth.studio_handover_allowed`, which
+`gateway.routes.studio.flags.data_handover_allowed` calls. The reader also needs
+`STUDIO_MCP_PUBLISH_ORGS`, and `flag_flip.py` refuses a flip that opens this flag
+while the two files hold different values of that flag. A reload applies a change.
+The answers leave out each sensitive field (SHARE-2), and `withheld` names it.
+A flip to off deletes no backup: the daily loop deletes each one after its 30
+days. The flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives
+it, because the records of an app then leave Metorite.
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.

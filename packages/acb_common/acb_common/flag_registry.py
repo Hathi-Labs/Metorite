@@ -3331,6 +3331,16 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
     studio_core_reads_orgs: str = ""
 
+    # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
+    # the owner of a Studio app may back up its records and files, and where an
+    # outside agent of that owner reads the records with `studio_export_data`.
+    # `*` opens every org. Empty opens none: the edge hides the tool, and each
+    # backup route answers 404. Reader: `acb_auth.agent_oauth.studio_handover_allowed`,
+    # which also needs STUDIO_MCP_PUBLISH_ORGS. A SIGHUP reload applies a
+    # change. A flip in production is the gate `enforcement-flip` and OWNER-ONLY:
+    # the records of an app then leave Metorite. Spec: ai_studio.md section 6.9.
+    studio_data_handover_orgs: str = ""
+
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field
     # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
@@ -4060,6 +4070,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_mcp_publish_orgs
+    studio_data_handover_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
