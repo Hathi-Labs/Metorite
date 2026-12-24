@@ -172,7 +172,7 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await page.goto("/");
     await expect(page.getByTestId("my-day")).toBeVisible();
     await pressHelp(page);
-    await expect(page.getByRole("heading", { name: "The Get started list did not load. Try again." })).toBeVisible();
+    await expect(page.locator("h2", { hasText: "The Get started list did not load. Try again." })).toBeVisible();
     await expect(card(page)).toHaveCount(0);
     expect(held.puts).toEqual([]);
   });
