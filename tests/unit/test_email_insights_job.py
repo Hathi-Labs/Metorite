@@ -1247,13 +1247,16 @@ class TestTheFiles:
 _SEE = "See the file."
 
 
-def _alone(plan: list[tuple[str, list[Any]]]) -> set[tuple[str, int, str]]:
-    """The model of one mail (MIQ-9j): the orders with no number that count
-    apart. *plan* holds the (type, number, amount, currency) of each source."""
+def _alone(plan: list[tuple[str, list[Any]]], mine: set[Any]) -> set[tuple[str, int, str]]:
+    """The model of one mail (MIQ-9j): the facts with no number that count
+    apart. *plan* holds the (type, number, amount, currency) of each source.
+    *mine* holds the numbers that this mail gave first. A payment of another
+    mail is another payment, so only a number of *mine* takes its text."""
     out = set()
     for n, (_, facts) in enumerate(plan):
         others = {(t, amount, cur) for k, (_, fs) in enumerate(plan) if k != n
-                  for t, ref, amount, cur in fs if ref}
+                  for t, ref, amount, cur in fs
+                  if ref and (t != "payment_confirmation" or (t, ref, amount, cur) in mine)}
         out |= {(t, amount, cur) for t, ref, amount, cur in facts if ref is None} - others
     return out
 
@@ -1762,6 +1765,8 @@ class TestTheStoredText:
         * A number is one row, whatever mail holds it.
         * The order with no number of a mail is one row, unless each source that
           gives it has ANOTHER source with an equal number.
+        * Each mail is its own payment. So a number that an earlier mail gave
+          does not take the text of a payment.
 
         ``mixed``: shared threads, days that are near, and marks of the member.
         No number is lost, no amount is lost, and no mark is lost."""
@@ -1778,7 +1783,8 @@ class TestTheStoredText:
         monkeypatch.setattr(job, "_extract", _facts_of)
 
         def order() -> tuple[str, int, str]:
-            return (rng.choice(["purchase_order", "invoice"]), rng.choice([100, 200, 300]),
+            return (rng.choice(["purchase_order", "invoice", "payment_confirmation"]),
+                    rng.choice([100, 200, 300]),
                     rng.choice(["INR", "INR", "USD"]))
 
         def fact(orders: list[tuple[str, int, str]]) -> tuple[str, str | None, int, str]:
@@ -1818,12 +1824,18 @@ class TestTheStoredText:
             mails.append((mid, plan, job._Mail(mid, "s", "billing@acme.test", at, body, True), files))
 
         numbers = {f for plan in plans for _, facts in plan for f in facts if f[1]}
-        plain = {(mid, *order) for mid, plan, *_ in mails for order in _alone(plan)}
-        assert numbers and plain and any(k[0] == "scan" for plan in plans for k in plan)
+        assert numbers and any(k[0] == "scan" for plan in plans for k in plan)
 
+        rng.shuffle(mails)
+        first: dict[Any, str] = {}  # The first mail that gives each number.
+        for mid, plan, *_ in mails:
+            for f in (f for _, facts in plan for f in facts if f[1]):
+                first.setdefault(f, mid)
+        plain = {(mid, *order) for mid, plan, *_ in mails
+                 for order in _alone(plan, {f for f, m in first.items() if m == mid})}
+        assert plain
         marks: dict[Any, str] = {}
         for _read in (1, 2):
-            rng.shuffle(mails)
             for _mid, _plan, row, files in mails:
                 async with _as_app(w.p, w.p.org_a):
                     await job._one_message(w.box.aid, row, files, None, job.BatchStats())
@@ -1834,6 +1846,7 @@ class TestTheStoredText:
                     with w.p.admin_engine.begin() as c:
                         c.execute(text("UPDATE email_insights SET state = :s WHERE id = :i"),
                                   {"s": state, "i": hit})
+            rng.shuffle(mails)  # The second read has another order.
             rows = _facts(w.p.admin_engine, w.box.aid)
             got = [(f["fact_type"], f["ref"], int(f["amount"]), f["currency"]) for f in rows]
             assert sorted(g for g in got if g[1]) == sorted(numbers)

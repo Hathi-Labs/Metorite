@@ -63,6 +63,8 @@ number in its own mail or thread. Two steps close this, for one mail:
   the other sources of its mail, also when its row is in another mail.
 
 A number counts only while its stored row holds the order (:data:`_HOLDS`).
+A payment of another mail never does, because its number is the one of the
+invoice that it pays.
 
 ⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
 the only proof that two equal orders are two (review of 68e06341f6).
@@ -496,15 +498,20 @@ _DROP_UNNUMBERED_SQL = text(
     f"AND {_number_takes('p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')}")
 
 #: True when the stored row ``g`` of a number of this mail holds the order
-#: (MIQ-9j). Then no other source of the mail needs a row for it. Two rows do
+#: (MIQ-9j). Then no other source of the mail needs a row for it. Three rows do
 #: not:
 #:
 #: * A row of this mail with an older version. Its own source can still take it
 #:   away.
 #: * A row of ANOTHER person at a free mail host. The key of a number holds the
 #:   domain only, so PO-1 of two customers there is one key.
+#: * A ``payment_confirmation`` of ANOTHER mail. Its number names the invoice, so
+#:   three equal parts of INV-9 are one key, and the text of each later part is
+#:   its only trace. A ``payment_request`` asks for one debt, so it holds.
 _HOLDS = (f"(NOT (g.message_id = CAST(:mid AS uuid) AND {_OLDER.format(t='g')}) "
-          f"AND {_same_sender('g.counterpart_email', 'CAST(:sender AS text)')})")
+          f"AND {_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} "
+          "AND (g.message_id = CAST(:mid AS uuid) "
+          "OR g.fact_type <> 'payment_confirmation'))")
 
 _HELD_SQL = text(
     "SELECT g.dedupe_key FROM email_insights g "

@@ -3482,7 +3482,7 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 #: the backlog with the OLDEST first. So the mail that waits is often of this
 #: year, and the text never says "older mail". The first line is for an answer
 #: with no count of the mail that waits. ``_insight_unread`` gives the count of
-#: a period (MIQ-9d). The second line is the rule of MIQ-9e, and its number is
+#: a period (MIQ-9d). The second line is the rule of MIQ-9e and MIQ-9j, and its number is
 #: ``insights_store.SENT_AGAIN_DAYS``.
 _INSIGHT_COVER = (
     "These facts cover only mail that Insights has read. Mail of this period can still "
@@ -3490,7 +3490,10 @@ _INSIGHT_COVER = (
     "Equal facts with no number (one type, amount, currency and sender) count once when they "
     "are in one mail, in one thread, or at most 21 days apart. So two equal orders can show "
     "as one, and a late reminder, or one in another thread, can show as a second order. An "
-    "order with no number in the thread of an equal numbered order does not count apart.",
+    "order with no number in the thread of an equal numbered order does not count apart. "
+    "A number that comes again with the same type and amount counts once, in the period of "
+    "the mail that Insights read first. So a monthly order with one number can show as one. "
+    "Equal part payments of one invoice can show as one, and a receipt sent again as two.",
 )
 
 

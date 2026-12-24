@@ -1295,6 +1295,32 @@ class TestSentAgainOrOrderedAgain:
         assert (late.written, late.kept, late.deleted) == (0, 1, 1)
         assert again.shape() == [("PO-77", 5000, "first")]
 
+    @pytest.mark.parametrize("shape", ["advice-first", "text-first", "late-file"])
+    @pytest.mark.parametrize(("kind", "want"), [
+        ("payment_confirmation", [("", 1), ("", 2), ("INV-9", 0)]),
+        ("payment_request", [("INV-9", 0)]),
+    ])
+    async def test_equal_parts_of_one_invoice_are_payments(self, again, shape, kind, want):
+        """Review of e820761509. The number of a payment names the invoice, so
+        part 2 and part 3 keep their text. In one mail the advice takes the
+        text, as before. A request for the same debt counts once."""
+        advice, text_ = (self.order(ref, fact_type=kind, amount=Decimal(50000))
+                         for ref in ("INV-9", None))
+        mails = [again.mail(100 + 30 * n, thread=f"p-{n}") for n in range(3)]
+        files = [again.pdf(mid) for mid in mails]
+        for version in ("fin-1", "fin-1", "fin-2"):
+            for mid, file in zip(mails, files, strict=True):
+                steps = [(file, [advice]), (None, [text_])]
+                if shape == "late-file":  # Each source in its own run of the job.
+                    await again.read(steps[1], mid=mid, version=version)
+                    await again.read(steps[0], mid=mid, version=version)
+                else:
+                    await again.read(*(steps if shape == "advice-first" else steps[::-1]),
+                                     mid=mid, version=version)
+            got = sorted((r["ref"] or "", mails.index(str(r["message_id"])))
+                         for r in again.rows() if r["fact_type"] == kind)
+            assert got == want
+
     async def test_one_source_that_gives_both_keeps_both(self, again):
         """An order with no number beside PO-77, in one file. With PO-77 in the
         body too, the text of the file is the text of PO-77."""
