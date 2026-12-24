@@ -54,7 +54,7 @@ export interface StudioChange {
   rows: (ChangeRow | ChangeLine)[];
   /** The file rows of the card, as `payloadRows` makes them. */
   files: PayloadRow[];
-  /** The whole call, as the card showed it before this part. It holds no file id. */
+  /** The whole call, as the card showed it before this part: no file id, and no stamp of the record (`if_match`). */
   exact: PayloadRow[];
   /** How many technical values the readable part leaves out. */
   technical: number;
