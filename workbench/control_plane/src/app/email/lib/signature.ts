@@ -11,13 +11,11 @@
 
 import { getAssistantSettings } from "./api";
 import { splitTrailingQuote, trailingQuoteStart } from "./quoting";
+import type { MailKind } from "./types";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
  *  that a mail of that kind carries none. */
-export interface SignatureForms {
-  new: string;
-  reply: string;
-  forward: string;
+export interface SignatureForms extends Record<MailKind, string> {
   /** Each form that a text of this mailbox can hold, in any reply mode. So a
    *  compact draft reads as signed after the mode changed to `full`. */
   held: string[];
@@ -73,13 +71,6 @@ export async function getSignatureForms(
     // seed — the backend still signs the draft on save.
     return _cache.get(accountId) ?? NO_FORMS;
   }
-}
-
-/** The signature of new mail as plain text: the seed of each composer. */
-export async function getSignatureText(
-  accountId?: string | null,
-): Promise<string> {
-  return (await getSignatureForms(accountId)).new;
 }
 
 // Two questions, and two rules (WS-17 SG-5b part 2).
@@ -150,16 +141,19 @@ export function heldSignature(body: string, forms: SignatureForms): string {
 /** The signature that a change of From replaces, and its place, or null.
  *
  *  A mailbox with one form: the first match that counts (`firstHeld`). A name
- *  inside a sentence stays, because the server adds a signature to that text.
+ *  in the middle of a line stays, because the server adds a signature to that
+ *  text.
  *
- *  A layout: the longest form and its last match, by three steps.
+ *  A layout: the longest form and its last match, by four steps.
  *  - On whole lines, above the trailing quote.
  *  - Beside a greeting or a note there: "Thanks, <form>", "<form> (mobile)".
  *    A form of two or more lines is never part of a sentence, so any words
- *    can stand beside it. A name inside a sentence stays.
- *  - On whole lines anywhere. An earlier mail with no `>` marks, pasted above
- *    the signature, makes the signature read as quoted. A form in a `>` line
- *    is not on whole lines, so it stays. */
+ *    can stand beside it. A name in the middle of a line stays, and so does a
+ *    form in a `>` line.
+ *  - On whole lines at the very end. An earlier mail with no `>` marks, pasted
+ *    above the signature, makes the signature read as quoted. With words after
+ *    it, the form is a part of that earlier mail, so it stays.
+ *  - At the end of the last line of the new text: "Thanks <form>". */
 function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
   if (forms.held.length <= 1) {
     const form = forms.held[0] ?? "";
@@ -167,7 +161,8 @@ function placeOf(body: string, forms: SignatureForms): { form: string; at: numbe
     return at < 0 ? null : { form, at };
   }
   const start = trailingQuoteStart(body);
-  let anywhere: { form: string; at: number } | null = null;
+  let atTheEnd: { form: string; at: number } | null = null;
+  let lastLine: { form: string; at: number } | null = null;
   for (const form of [...forms.held].sort((a, b) => b.length - a.length)) {
     let beside: { form: string; at: number } | null = null;
     for (let at = body.lastIndexOf(form); at >= 0; at = at ? body.lastIndexOf(form, at - 1) : -1) {
@@ -175,29 +170,31 @@ function placeOf(body: string, forms: SignatureForms): { form: string; at: numbe
       const after = body.slice(at + form.length).split("\n", 1)[0];
       const whole = !before.trim() && !after.trim();
       if (whole && at <= start) return { form, at };
-      if (whole) anywhere ??= { form, at };
-      if (at <= start && (form.includes("\n") ||
-        (/(^|[,:;–—-])\s*$/.test(before) && /^\s*(\([^()]*\))?\s*$/.test(after)))) {
+      const end = at + form.length;
+      if (whole && !body.slice(end).trim()) atTheEnd ??= { form, at };
+      if (at > start || before.startsWith(">")) continue;
+      if (form.includes("\n") ||
+        (/(^|[,:;–—-])\s*$/.test(before) && /^\s*(\([^()]*\))?\s*$/.test(after))) {
         beside ??= { form, at };
       }
+      if (!body.slice(end, start).trim()) lastLine ??= { form, at };
     }
     // One form at a time: the compact text can be the start of the full one.
     if (beside) return beside;
   }
-  return anywhere;
+  return atTheEnd ?? lastLine;
 }
 
 /** The text that the full composer opens with: what the server will send. A
  *  body that the server counts as signed stays as it is. Any other body gets
  *  the form of its kind.
  *
- *  `storedReply` is the text of a reply that the server holds, or of a sent
- *  reply that comes back. The server signs it as a reply, so it gets the
- *  reply form of the mode now, and nothing in `none`. Any other text is new
- *  mail. A mailbox with one form opens as it did before the kinds. */
-export function openingBody(body: string, forms: SignatureForms, storedReply: boolean): string {
+ *  `kind` is what the server signs the mail as. In `none` mode, a reply and a
+ *  forward get nothing. A mailbox with one form opens as it did before the
+ *  kinds. */
+export function openingBody(body: string, forms: SignatureForms, kind: MailKind): string {
   if (heldSignature(body, forms)) return body;
-  const sig = storedReply ? forms.reply : forms.new;
+  const sig = forms[kind];
   return forms.held.length > 1 ? signAboveQuote(body, sig) : appendSignature(body, sig);
 }
 
@@ -219,22 +216,26 @@ function signAboveQuote(body: string, sig: string): string {
 }
 
 /** The body after a change of From, which makes a reply new mail (§23.3.6
- *  decision 8). The signature in it (`placeOf`) becomes the `new` form of the
- *  next mailbox. A reply with none gets that form only when the reply form of
- *  the old mailbox is empty: the server adds it to new mail, so the member
- *  sees it first. In each other mailbox the text stays.
+ *  decision 8). The signature in it (`placeOf`) becomes the `kind` form of the
+ *  next mailbox. A text with none gets that form only when the old mailbox
+ *  gives none to a mail of `was`: the server adds it, so the member sees it
+ *  first. In each other mailbox the text stays.
  *
  *  The new form goes in as plain text. `String.replace` reads `$$` and `$&`
  *  in it as patterns, and it changed such a signature. */
-export function moveSignature(body: string, from: SignatureForms, to: SignatureForms): string {
+export function moveSignature(
+  body: string, from: SignatureForms, to: SignatureForms,
+  was: MailKind = "reply", kind: MailKind = "new",
+): string {
   const old = placeOf(body, from);
+  const sig = to[kind];
   if (old) {
     const above = body.slice(0, old.at);
     const below = body.slice(old.at + old.form.length);
-    return to.new ? above + to.new + below : (above + below).replace(/\s+$/, "");
+    return sig ? above + sig + below : (above + below).replace(/\s+$/, "");
   }
-  if (from.reply || !from.new || heldSignature(body, to)) return body;
-  return signAboveQuote(body, to.new);
+  if (from[was] || !from.new || !sig || heldSignature(body, to)) return body;
+  return body.trim() ? signAboveQuote(body, sig) : seededBody(sig);
 }
 
 /** Body without its signature (`placeOf`), blank runs collapsed. Used to judge
@@ -253,4 +254,87 @@ export function stripSignature(body: string, forms: SignatureForms): string {
  *  signature — caret goes to the top (Gmail-style). "" when no signature. */
 export function seededBody(sig: string): string {
   return sig ? `\n\n${sig}` : "";
+}
+
+/** How a composer puts the form of `kind` in a text that has none yet. */
+type Seed = (body: string, forms: SignatureForms, kind: MailKind) => string;
+
+/** The seed of the inline reply: only an untouched box, never typed text. */
+export const seedReply: Seed = (body, forms, kind) =>
+  body.trim() ? body : seededBody(forms[kind]);
+
+/** The kind of a mail from the mailbox `from`. A reply and a forward belong to
+ *  the mailbox `home` of the mail that they answer. From any other mailbox
+ *  they are new mail (§23.3.6 decision 8). */
+export const kindFrom = (kind: MailKind, home: string, from: string): MailKind =>
+  (from === home ? kind : "new");
+
+/** The signature of one composer over its life: the seed of each open, and
+ *  each change of From (WS-17 SG-5c). The full composer and the inline reply
+ *  use this one copy.
+ *
+ *  Each open and each change is a turn, and it ends the turn before it. So a
+ *  slow read of an ended turn writes nothing: not in the next reply, and not
+ *  after the member went back to the first mailbox. */
+export function createSignatureTurns(
+  seed: Seed,
+  write: (update: (body: string) => string) => void,
+  read: typeof getSignatureForms = getSignatureForms,
+) {
+  let turn = 0;
+  let home = "";
+  let kind: MailKind = "new";
+  let shown = ""; // the mailbox whose signature the text has
+  let now = ""; // the last choice of the member
+  let unseeded = false; // no read of this open ended yet
+  /** Seed the text with the form of the mailbox `shown`. */
+  const seedNow = async (fresh = false) => {
+    const mine = ++turn;
+    const forms = await read(shown, fresh);
+    if (mine !== turn) return;
+    unseeded = false;
+    write((body) => seed(body, forms, kindFrom(kind, home, shown)));
+  };
+  return {
+    /** The composer opened on `from`, with a mail of `as` in the mailbox `at`. */
+    open(at: string, as: MailKind, from = at, fresh = false): Promise<void> {
+      home = at;
+      kind = as;
+      shown = now = from;
+      unseeded = true;
+      return seedNow(fresh);
+    },
+    /** The composer closed, or it gave its text away. */
+    end() {
+      turn += 1;
+      now = shown;
+    },
+    /** The member chose the mailbox `next`. True when the text has its form
+     *  now. False when nothing moved: the choice is the one of before, or a
+     *  later turn took over. */
+    async change(next: string): Promise<boolean> {
+      if (!next || next === now) return false;
+      now = next;
+      if (next === shown) {
+        // Back on the mailbox that the text still has. Only a seed that the
+        // first choice stopped is due.
+        if (unseeded) await seedNow();
+        else turn += 1;
+        return false;
+      }
+      const mine = ++turn;
+      const [old, forms] = await Promise.all([read(shown), read(next)]);
+      if (mine !== turn) return false;
+      const was = kindFrom(kind, home, shown);
+      const as = kindFrom(kind, home, next);
+      const bare = unseeded;
+      unseeded = false;
+      shown = next;
+      write((body) => {
+        const moved = moveSignature(body, old, forms, was, as);
+        return bare ? seed(moved, forms, as) : moved;
+      });
+      return true;
+    },
+  };
 }
