@@ -3353,6 +3353,16 @@ class FlagRegistry(BaseSettings):
     # the records of an app then leave Metorite. Spec: ai_studio.md section 6.9.
     studio_data_handover_orgs: str = ""
 
+    # STU-MCP S3b (task 6508): STUDIO_DATA_MIGRATE_ORGS lists the org ids where
+    # the owner of a Studio app, or an outside agent of that owner, stages records
+    # with `studio_import_data` and migrates the data of the app. `*` opens every
+    # org. Empty opens none: the edge hides the tool, and the import route answers
+    # 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
+    # STUDIO_DATA_HANDOVER_ORGS. A SIGHUP reload applies a change. A flip in
+    # production is the gate `enforcement-flip` and OWNER-ONLY, and it waits for
+    # the restore (S3c). Spec: ai_studio.md section 6.9.
+    studio_data_migrate_orgs: str = ""
+
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field
     # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
@@ -4083,6 +4093,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     specialists_retired_orgs
     studio_mcp_publish_orgs
     studio_data_handover_orgs
+    studio_data_migrate_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
