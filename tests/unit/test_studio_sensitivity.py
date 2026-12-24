@@ -156,6 +156,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/crm/own_modules.py", "_viewer"): ["none"],
     ("routes/crm/products.py", "_viewer"): ["none"],
     ("routes/studio/csv_import.py", "_run_chunk"): ["SURFACE_APP"],
+    ("studio/data_publish.py", "finish"): ["none"],
     ("routes/studio/files.py", "_may_upload"): ["none"],
     ("routes/studio/files.py", "_read"): ["none"],
     ("routes/studio/invoke.py", "_check"): ["none"],

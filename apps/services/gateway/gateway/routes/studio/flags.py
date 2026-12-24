@@ -421,6 +421,15 @@ def data_handover_allowed(organization_id: str | None) -> bool:
     return agent_oauth.studio_handover_allowed(organization_id)
 
 
+def data_migrate_allowed(organization_id: str | None) -> bool:
+    """True when the owner of a Studio app may stage records and migrate the data
+    of the app (STU-MCP S3b, ``ai_studio.md`` §6.9). Default OFF, for a person and
+    for an agent. It calls ``agent_oauth.studio_migrate_allowed``, the one reader
+    of ``STUDIO_DATA_MIGRATE_ORGS``, which also needs :func:`data_handover_allowed`.
+    The org comes from the session (R5)."""
+    return agent_oauth.studio_migrate_allowed(organization_id)
+
+
 def revisions_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_REVISIONS_ORGS`` holds the org, or holds ``*``, and
     ``STUDIO_ORGS`` holds it too (G17 routes, task 5293). Default OFF. The one

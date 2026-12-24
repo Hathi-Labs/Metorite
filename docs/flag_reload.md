@@ -2196,6 +2196,14 @@ the injection and the answer of a held tool ask it at each call, on the run's
 org. A reload applies a change. The flip is `enforcement-flip`, after the owner
 approves the captures (D218).
 
+`PLAIN_FLOW_ORGS` opens `POST /projects/my/guess`, the project that a typed
+line most likely belongs to (`one_projects_app.md` §9f.5, D274). `*` lists every
+org, and the default is empty. Empty means that the route answers 404 with no
+SQL, and the screens keep the controls of today. Its one reader is
+`gateway.routes.projects.flags.plain_flow_allowed`. The route makes no model
+call and needs no other flag. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`, task 6580).
+
 `PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
 §13.6a row WM-5). Its one reader is
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the
@@ -2576,6 +2584,19 @@ The answers leave out each sensitive field (SHARE-2), and `withheld` names it.
 A flip to off deletes no backup: the daily loop deletes each one after its 30
 days. The flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives
 it, because the records of an app then leave Metorite.
+
+`STUDIO_DATA_MIGRATE_ORGS` opens the migration of the data of a Studio app
+(`ai_studio.md` §6.9, STU-MCP S3b). For each listed org, the owner of an app may
+stage records with the import route, and the MCP edge shows `studio_import_data`.
+The publish route then takes `backup_id` and `remove_objects`, and so does
+`studio_publish`: it migrates the records in the transaction of the publish.
+`*` lists every org, and the default is empty. Empty means that the edge hides
+the tool and the inputs, and each route answers 404, to a person too. Its one reader is
+`acb_auth.agent_oauth.studio_migrate_allowed`, which
+`gateway.routes.studio.flags.data_migrate_allowed` calls. It also needs
+`STUDIO_DATA_HANDOVER_ORGS`, and `flag_flip.py` refuses a flip that opens this
+flag while the two files hold different values of that one. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`), and it waits for S3c.
 
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
