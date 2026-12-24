@@ -1,5 +1,5 @@
 -- ============================================================================
--- 830_team_channel_answers.sql: the answers of Mira in a linked WhatsApp group
+-- 836_team_channel_answers.sql: the answers of Mira in a linked WhatsApp group
 -- (FO-71b part 3, Metorite task 6751, whatsapp_assistant_channel.md §19.3).
 --
 -- What: 1. `team_channel_answers`, one row for each answer that Mira posts, or
