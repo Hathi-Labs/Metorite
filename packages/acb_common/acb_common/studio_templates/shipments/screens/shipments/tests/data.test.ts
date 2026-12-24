@@ -96,7 +96,7 @@ export default function tests({ test, expect }: TestKit): void {
     const parts = [only({ place: "Vapi" }), only({ due: "2026-12-26" }), only({ note: "Late driver" })];
     expect(parts.map((p) => ["last_place" in dataOf(p), "due" in dataOf(p)])).toEqual([[true, false], [false, true], [false, false]]);
     expect(parts.map((p) => lineTitle(landed(s, p).lines[0]))).toEqual(["Update: Vapi", "New delivery day: 26 Dec 2026, it was 25 Dec 2026", "Update"]);
-    expect(parts.map(lineText)).toEqual(["updated: place Vapi", "updated: delivery day 26 Dec 2026", "wrote an update"]);
+    expect(parts.map(lineText)).toEqual(["updated the place to Vapi", "updated the delivery day to 26 Dec 2026", "wrote an update"]);
     const none = saved({ due: null });
     expect(lineTitle(landed(none, planOf(none, update({ due: "2026-12-26" }), "update")).lines[0])).toBe("New delivery day: 26 Dec 2026");
   });

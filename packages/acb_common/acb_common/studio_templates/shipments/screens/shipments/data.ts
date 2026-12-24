@@ -609,8 +609,8 @@ export function lineText(plan: Plan): string {
   if (line.kind === "moved") return ["moved to", stageOf(line.stage).label].join(" ");
   if (line.kind === "delivered") return ["delivered to", line.receiver].join(" ");
   if (line.kind === "updated") {
-    const news = [line.due ? ["delivery day", dayText(line.due)].join(" ") : "", line.place ? ["place", line.place].join(" ") : ""].filter(Boolean).join(", ");
-    return news ? ["updated:", news].join(" ") : "wrote an update";
+    const news = [line.due ? ["the delivery day to", dayText(line.due)].join(" ") : "", line.place ? ["the place to", line.place].join(" ") : ""].filter(Boolean).join(" and ");
+    return news ? ["updated", news].join(" ") : "wrote an update";
   }
   return { booked: "booked", problem: "reported a problem", solved: "solved the problem", "opened again": "opened it again" }[line.kind];
 }
