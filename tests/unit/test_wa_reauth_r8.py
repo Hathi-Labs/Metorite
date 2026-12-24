@@ -1077,11 +1077,11 @@ async def test_a_hand_over_row_ends_failed_with_number_reauth(world):
 
 @pytest.fixture()
 def bound_get_db(monkeypatch):
-    """The batch and the broadcast open an unbound session, which FORCE RLS
-    blinds (WA-C1b owns that). This gives them a session bound to the org, so
-    the path after the read runs."""
+    """The batch opens an unbound session, which FORCE RLS blinds (WA-C1b owns
+    that). This gives it a session bound to the org, so the path after the read
+    runs. The broadcast binds by itself since task 6760."""
     from acb_common.db import get_session_factory
-    from gateway.routes.whatsapp.automation import outbound, transcription
+    from gateway.routes.whatsapp.automation import transcription
 
     def use(org: str) -> None:
         async def _get_db() -> Any:
@@ -1090,7 +1090,6 @@ def bound_get_db(monkeypatch):
             return db
 
         monkeypatch.setattr(transcription, "_get_db", _get_db)
-        monkeypatch.setattr(outbound, "_get_db", _get_db)
 
     return use
 
@@ -1172,9 +1171,8 @@ def _broadcast(n: Number, targets: int = 3) -> Any:
         types.SimpleNamespace(payload=payload)))
 
 
-async def test_a_broadcast_stops_at_the_first_refusal(world, bound_get_db, open_at_mark):
+async def test_a_broadcast_stops_at_the_first_refusal(world, open_at_mark):
     n = world.number()
-    bound_get_db(n.org)
     from gateway.routes.whatsapp import reauth
 
     refused = {"ok": False, "error": reauth.WORDS_SEND, "sent": 0, "failed": 3, "total": 3}
@@ -1186,11 +1184,10 @@ async def test_a_broadcast_stops_at_the_first_refusal(world, bound_get_db, open_
     _clean(events, refused)
 
 
-async def test_a_broadcast_with_an_old_token_asks_for_a_new_one(world, bound_get_db):
+async def test_a_broadcast_with_an_old_token_asks_for_a_new_one(world):
     from gateway.routes.whatsapp import reauth
 
     n = world.number()
-    bound_get_db(n.org)
 
     async def _swap() -> None:
         _save_new_token(n)
@@ -1203,7 +1200,7 @@ async def test_a_broadcast_with_an_old_token_asks_for_a_new_one(world, bound_get
 
 @pytest.mark.parametrize("marked", [True, False])
 async def test_the_approval_row_of_a_refused_broadcast_ends_failed(
-    world, bound_get_db, broker_on_promoted, marked,  # noqa: F811
+    world, broker_on_promoted, marked,  # noqa: F811
 ):
     """The REAL broker and the REAL queue. ``approve`` writes ``approved``
     first, and ``execute`` has no ``try``: a raise of the handler would leave
@@ -1219,7 +1216,6 @@ async def test_the_approval_row_of_a_refused_broadcast_ends_failed(
     n = world.number()
     if marked:
         n.mark()
-    bound_get_db(n.org)
     register_whatsapp_handlers()
     target = f"account:{n.id}"
 
@@ -1257,9 +1253,8 @@ async def test_the_approval_row_of_a_refused_broadcast_ends_failed(
         _exec(world.p, "DELETE FROM pending_actions WHERE target = :t", t=target)
 
 
-async def test_a_broadcast_keeps_what_it_sent_before_the_refusal(world, bound_get_db):
+async def test_a_broadcast_keeps_what_it_sent_before_the_refusal(world):
     n = world.number(token=_NEW)
-    bound_get_db(n.org)
     seen = {"n": 0}
 
     async def _second_fails() -> None:
