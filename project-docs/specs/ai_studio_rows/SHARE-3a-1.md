@@ -6,7 +6,7 @@ Gate: AGENT-SAFE
 
 ## What
 
-🔨 **BUILT, no flag (2026-12-24, PR later).** It is a read of the owner's own app. No screen and no chat tool calls it yet.
+🔨 **BUILT, no flag (2026-12-24, PR 4946).** It is a read of the owner's own app. No screen and no chat tool calls it yet.
 
 **The read of the audience (task 6699).** No route tells the owner who can use an app. `GET /studio/packages/{package_id}/audience` gives each install that is not archived, with its scope, version, state and end date, and the people of the shares. A new store function stands beside `store.reach_of_publish`. The answer of that function does not change, because a publish gives it to outside agents.
 
