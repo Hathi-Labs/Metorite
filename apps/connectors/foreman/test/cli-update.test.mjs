@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FOREMAN, WIN, alive, sandbox, until } from './helpers.mjs';
+import { FOREMAN, WIN, alive, noneLeft, sandbox, until } from './helpers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = `#!${process.execPath}\n${fs.readFileSync(path.join(here, 'fixtures', 'fake-native-claude.cjs'), 'utf8')}`;
@@ -33,7 +33,7 @@ function machine(kind = 'native', plan = {}) {
   });
 }
 /** Run one case and always clean up. */
-const on = (kind, plan, fn) => async () => { const m = machine(kind, plan); try { await fn(m); } finally { m.cleanup(); } };
+const on = (kind, plan, fn) => async () => { const m = machine(kind, plan); try { await fn(m); } finally { m.cleanup(); await noneLeft(m.root); } };
 const CHECKS = ['--version', '--help'];
 
 for (const [kind, said] of [['npm', /from npm/], ['unknown', /does not know how/]]) {
@@ -168,6 +168,40 @@ test('a second update at the same time is refused, and a stop of Foreman ends th
     assert.deepEqual(m.locks(), []);
     assert.deepEqual(m.calls(), ['--version', 'update'], 'no check and no return after a stop');
   } finally { if (alive(first.pid)) first.kill('SIGTERM'); }
+}));
+
+// §20.7 C8. The fake updater ignores SIGTERM, so only the hard end stops it.
+test('after a SIGKILL of the update command, the next update ends the updater that it left, and never runs beside it', native, on('native', { hang: true }, async (m) => {
+  const first = m.start();
+  await until(() => m.calls().includes('update'));
+  const left = m.records().find((r) => r.args[0] === 'update').pid;
+  const ended = new Promise((r) => { first.on('exit', r); });
+  first.kill('SIGKILL');
+  await ended;
+  assert.ok(alive(left), 'the updater lives on');
+  assert.deepEqual(m.locks(), ['agents-update.child', 'agents-update.lock']);
+  const r = m.update('claude', { env: { FAKE_PLAN: JSON.stringify({ next: '2.1.1' }), FOREMAN_UPDATE_GRACE_MS: '300' } });
+  assert.equal(r.json.result, 'updated', r.out);
+  assert.ok(!alive(left));
+  assert.ok(m.records().every((x) => !x.beside), 'no program ran while the first updater lived');
+  assert.equal(m.calls().filter((c) => c === 'update').length, 2);
+  assert.deepEqual(m.locks(), []);
+}));
+
+test('a process that only has the id of the lost updater is never ended', native, on('native', {}, async (m) => {
+  const child = path.join(m.home, 'agents-update.child');
+  // A process of this test, with its own end.
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', detached: true });
+  try {
+    fs.writeFileSync(child, `${other.pid}\nlinux:1\n`);
+    assert.equal(m.update().json.result, 'unchanged', 'another start time: it is another process');
+    assert.ok(alive(other.pid));
+    const n = m.calls().length;
+    fs.writeFileSync(child, `${other.pid}\n\n`);
+    assert.match(m.update().json.error, /Another update runs now/, 'no known start time: nothing ends, and nothing runs');
+    assert.ok(alive(other.pid));
+    assert.equal(m.calls().length, n);
+  } finally { other.kill('SIGKILL'); }
 }));
 
 test('a live process holds the lock, also one of another user, and a dead process does not', native, on('native', {}, (m) => {

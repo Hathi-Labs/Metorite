@@ -134,3 +134,24 @@ def test_harness_blocks_dynamic_import_at_runtime() -> None:
             _run(code, {})
     finally:
         m.validate_module_code = original
+
+
+def test_a_cancelled_module_leaves_no_child(monkeypatch) -> None:
+    """FO-60: the own timeout of a node cancels the module run from outside.
+    Mutation: catch only ``TimeoutError`` in ``run_module_code``."""
+    children: list = []
+    real = asyncio.create_subprocess_exec
+
+    async def spawn(*args, **kwargs):
+        children.append(await real(*args, **kwargs))
+        return children[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    code = "def run(inputs):\n    while True:\n        pass\n"
+
+    async def body() -> None:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(run_module_code(code, {}, organization_id=ORG), timeout=1.0)
+        assert [c.returncode for c in children] == [-9]
+
+    asyncio.run(body())

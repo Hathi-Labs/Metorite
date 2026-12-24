@@ -812,7 +812,7 @@ uv run pytest tests/unit/test_wac_*.py -q   # not test_whatsapp_assistant_*, whi
 uv run pytest tests/unit/test_tenant_coverage.py tests/unit/test_index_completeness.py tests/unit/test_handoff_queue.py -q
 uv run pytest tests/unit/test_whatsapp_webhook*.py -q                 # the WS-20 path stays green
 uv run pytest tests/unit/test_team_channel_*.py -q                    # CH-TEAM and FO-43 (§19.3)
-uv run pytest tests/unit/test_wac_group_tag.py tests/unit/test_wa_trial_transport.py tests/unit/test_wa_trial_isolation.py tests/unit/test_wa_contract_vectors.py -q -rs   # FO-71b, after dev_db.sh
+uv run pytest tests/unit/test_wac_group_tag.py tests/unit/test_wa_trial_transport.py tests/unit/test_wa_trial_transport_scan.py tests/unit/test_wa_trial_isolation.py tests/unit/test_wa_contract_vectors.py -q -rs   # FO-71b, after dev_db.sh
 (cd apps/services/wa_group_trial && go vet ./... && go test ./...)   # FO-71b, the link service
 uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_integration_access_rules.py tests/unit/test_integration_access_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_org_purge_tenant.py tests/unit/test_flag_registry.py -q   # FO-43b, after dev_db.sh
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/admin/team_channel_policy.py apps/services/gateway/gateway/routes/admin/_common.py tests/unit/test_team_channel_*.py
@@ -3323,7 +3323,7 @@ The rules of every part:
 |---|---|---|---|
 | 1 | 6168 | The tag comes in as data | `test_wac_group_tag.py` (R8), `tag_test.go` |
 | 2 | 5110 | The people of a group, matched to members | `test_team_channel_unmatched_r8.py` (R8) |
-| 3 | 6751 | The one send of the link service | `test_wa_trial_transport.py` (R8), `send_test.go` |
+| 3 | 6751 | The one send of the link service | `test_wa_trial_transport.py` (R8), `test_wa_trial_transport_scan.py`, `send_test.go` |
 | 4 | 6752 | The tag run | `test_wac_group_tag_run_r8.py` (R8) |
 | 5 | 6753 | The settings on the page of the group | `test_team_chats_reply_settings_r8.py` (R8) |
 | 6 | 5109 | The card and the push | `test_team_channel_confirm_card_r8.py` (R8) |
