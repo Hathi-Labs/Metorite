@@ -91,7 +91,7 @@ WITH linked AS (
        AND w.unlinked_at IS NULL
 ), named AS (
     SELECT msg.channel_id, msg.sender_address, msg.sender_id, max(msg.sent_at) AS at,
-           (array_agg(msg.sender_label ORDER BY msg.sent_at DESC))[1] AS label
+           (array_agg(msg.sender_label ORDER BY msg.sent_at DESC NULLS LAST))[1] AS label
       FROM team_channel_messages msg
       JOIN linked ON linked.id = msg.channel_id
      WHERE msg.organization_id = {_BOUND_ORG}
