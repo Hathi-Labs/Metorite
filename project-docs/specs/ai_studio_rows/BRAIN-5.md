@@ -1,6 +1,6 @@
 # BRAIN-5
 
-**5a and 5b are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, tasks 6686 and 6687).** The default is empty, and the two slices have no migration. 5c, 5d and 5e are open.
+**5a, 5b and 5c are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, tasks 6686, 6687 and 6688).** The default is empty, and the three slices have no migration. 5d and 5e are open.
 
 Tier: HIGH
 
@@ -10,7 +10,7 @@ Task: 6538
 
 ## What
 
-**A workflow writes a record in a Studio app.** So a record change in one app writes a record in another app. The `studio_write` node exists. The editor already offers the step to the owner of a workflow (`NodePalette.tsx`). Only the palette search and the workflow helper hide it, through `UNOFFERED_NODE_TYPES` in `routes/workflows/catalog.py`.
+**A workflow writes a record in a Studio app.** So a record change in one app writes a record in another app. The `studio_write` node exists. The editor offers the step to the owner of a workflow (`NodePalette.tsx`). The workflow helper hides it, through `UNOFFERED_NODE_TYPES` in `routes/workflows/catalog.py`. The palette search hides it too, until 5c.
 
 **The owner decided on 2026-12-23.**
 
@@ -30,7 +30,7 @@ Task: 6538
 |---|---|---|---|
 | **5a** | 6686 | HIGH | 🔨 BUILT, dark. The stop limit for record events |
 | **5b** | 6687 | HIGH | 🔨 BUILT, dark. A run that a record change started may write, after the yes of the owner. The values are fixed. One workflow has at most 5 open cards |
-| **5c** | 6688 | STANDARD, UI | The builder offers the step to the owner of the workflow |
+| **5c** | 6688 | STANDARD, UI | 🔨 BUILT, dark. The editor offers the step to the owner of the workflow for a record change |
 | **5d** | 6689 | HIGH | The step takes values of the record. The card shows the final values, and the approval binds them |
 | **5e** | 6690 | HIGH | The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 
@@ -105,6 +105,29 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 - A relation to a system app shows the id of the record and no name.
 - A card from before the flip never writes, because it does not name the version of the app.
 
+## 5c, the editor
+
+**What a person does.** The owner of the workflow opens the trigger and picks the app and the kind of record. The owner adds "Add a record" and picks the app and the values. Then the owner publishes. Each text says what starts the step, and what stops it.
+
+1. **How the browser learns the flag.** `GET /workflows/catalog` carries `record_write` for an org on the flag, and the key is absent for each other org. It holds the cap of open cards. It also holds the sentence of the first other switch that is off. `record_write.py` owns both.
+2. **The search.** The editor of the owner sends `record_write=true` to `GET /workflows/catalog/search`. The answer then holds "Add a record" and "Change a record". Each one drops the approval and the write.
+3. **The workflow helper of Mira.** Its offer does not change. The chat tool and the Copilot send no `record_write`, and `node_types` holds no Studio write. 5e owns that offer.
+4. **The step.** The form says that a record change or a schedule starts it. It says that the owner approves each write, and that at most 5 cards wait. With another flag off, it says that the step cannot run yet, and why. It names no flag.
+5. **No start.** With no schedule and no Studio record event, the form says that nothing starts the step.
+6. **A value of the record.** A `{{` shows its message at the field at once. A stored one shows when the form opens. The server still refuses it, and 5d adds it.
+7. **A linked record.** The owner picks it by name, as in the app. The step stores `{"id": "<uuid>"}`. The form shows the name, and never the id. Another member reads "Linked item".
+8. **The approval.** Above a Studio write, its text says that the card is in My Tasks. The approvals inbox does not get this card.
+9. **The trigger.** The owner picks the app and the kind of record by name. Another member keeps the text fields.
+10. **The flag off.** Both answers have the bytes of `main`, and each screen is as before.
+
+The offer is no security boundary. The save, the publish and the run keep their checks.
+
+**The limits that stay.**
+
+- The form names one switch at a time. With two of them off, the second shows after the first is on.
+- The editor does not say that `WORKFLOW_SCHEDULER_ENABLED` is off. Then an answered card waits.
+- The local stack sets `WORKFLOW_UNATTENDED_ORGS` to `*`, and that list takes no `*`. So a local step always says that it cannot run yet.
+
 ## Done when
 
 A record change in app A writes one record in app B through a published workflow, and the audit row names the run. A write past the rights of the run is refused. Two workflows that start each other stop at a cap
@@ -112,3 +135,5 @@ A record change in app A writes one record in app B through a published workflow
 **5a.** Fences: `test_workflows_triggers_r8.py` (R8), `test_crm_events.py` and `test_flag_reload.py`.
 
 **5b.** Fences: `test_studio_workflow_write_r8.py` (R8) and `test_auto_park.py`.
+
+**5c.** Fences: `test_workflows_node_offer.py`, `NodePalette.test.tsx`, `StudioWriteForm.test.tsx`, `studioWrite.test.ts` and `eventTriggers.test.ts`.
