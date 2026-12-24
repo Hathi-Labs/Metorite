@@ -81,11 +81,14 @@ def vector_on(monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "mail_sent_vector_orgs", "*", raising=False)
 
 
-@pytest.fixture(params=["exact", "index"])
+@pytest.fixture(params=["exact", "index", "bits"])
 def path(request, monkeypatch) -> str:
-    """Each test runs on both paths. The INDEX path takes any scope."""
-    if request.param == "index":
+    """Each test runs on each path. The INDEX path takes any scope, and the
+    BITS path (task 6214) takes its place with ``MAIL_SEARCH_BITS_ORGS`` on."""
+    if request.param != "exact":
         monkeypatch.setattr(email_search, "VECTOR_EXACT_MAX", 0)
+    if request.param == "bits":
+        monkeypatch.setattr(get_settings(), "mail_search_bits_orgs", "*", raising=False)
     return request.param
 
 
@@ -132,6 +135,8 @@ async def test_the_thread_of_the_draft_stays_out(world, path) -> None:
 async def test_a_nearer_second_mailbox_never_enters(world, path, monkeypatch) -> None:
     p = world["p"]
     monkeypatch.setattr(email_search, "VECTOR_CANDIDATES", 5)
+    monkeypatch.setattr(email_search, "VECTOR_BITS_POOL", 5)
+    monkeypatch.setattr(email_search, "VECTOR_BITS_WINDOW", 5)
     for _ in range(12):
         _mail(p.admin_engine, p.org_a, world["second"], "second", NEAR)
     assert await _read(p.org_a, world["mine"]) == ["near", "middle", "far"], path
@@ -183,13 +188,14 @@ async def test_the_settings_end_with_the_read(world, path) -> None:
 
 async def test_a_slow_read_gives_nothing_and_the_draft_goes_on(
         world, path, monkeypatch) -> None:
-    real = email_search.vector_read_sql
+    name = "vector_bits_sql" if path == "bits" else "vector_read_sql"
+    real = getattr(email_search, name)
 
     def slow(where_sql: str, owned_sql: str, **kw: Any) -> str:
         return (f"SELECT * FROM ({real(where_sql, owned_sql, **kw)}) AS slow"
                 " WHERE (SELECT count(*) FROM pg_sleep(5)) = 1")
 
-    monkeypatch.setattr(email_search, "vector_read_sql", slow)
+    monkeypatch.setattr(email_search, name, slow)
     monkeypatch.setattr(email_search, "VECTOR_STATEMENT_MS", 300)
     bind_tenant(world["p"].org_a)
     async with tenant_session() as db:
