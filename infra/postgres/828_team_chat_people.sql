@@ -2,8 +2,10 @@
 -- 828_team_chat_people.sql — the people of a linked WhatsApp group
 -- Task 5110 (FO-77), FO-71b part 2. Spec: whatsapp_assistant_channel.md §19.3.
 --
--- What: `team_chat_member_matches`, one row for each address that an admin
---         matched to a member. It holds for each group of the org.
+-- What: `team_chat_member_matches`, one row for each PERSON that an admin
+--         matched to a member: the phone, the LID or both. It holds for each
+--         group of the org. A number that moved to another person shows another
+--         LID, and then the match counts no more.
 --       `team_channel_participants` gets the LID beside the phone, and the
 --         mark of a guest. A guest is a guest of ONE group. The source `list`
 --         is a row that the link service named.
@@ -45,6 +47,10 @@ ALTER TABLE team_channel_participants
     ADD CONSTRAINT team_channel_participants_wa_lid
         CHECK (char_length(wa_lid) BETWEEN 1 AND 254);
 
+-- "Which phone does this LID have in another group?" (audience.VERIFIED_SQL).
+CREATE INDEX IF NOT EXISTS idx_team_channel_participants_wa_lid
+    ON team_channel_participants (organization_id, wa_lid)
+    WHERE wa_lid IS NOT NULL AND left_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_team_channel_participants_guest_by
     ON team_channel_participants (guest_by) WHERE guest_by IS NOT NULL;
 
@@ -65,20 +71,20 @@ CREATE TABLE IF NOT EXISTS team_chat_member_matches (
     organization_id  UUID NOT NULL
                      REFERENCES organization (id) ON DELETE CASCADE
                      DEFAULT current_setting('app.tenant_id', true)::uuid,
-    address_kind     TEXT NOT NULL,
-    address          TEXT NOT NULL,
+    phone            TEXT NULL,
+    lid              TEXT NULL,
     user_id          UUID NOT NULL
                      REFERENCES app_user (id) ON DELETE CASCADE,
     set_by           UUID NULL
                      REFERENCES app_user (id) ON DELETE SET NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT team_chat_member_matches_address_key
-        UNIQUE (organization_id, address_kind, address),
-    CONSTRAINT team_chat_member_matches_kind
-        CHECK (address_kind IN ('wa_id', 'wa_user_id')),
-    CONSTRAINT team_chat_member_matches_address
-        CHECK (char_length(address) BETWEEN 1 AND 254
-               AND (address_kind <> 'wa_id' OR address ~ '^[0-9]{6,20}$'))
+    CONSTRAINT team_chat_member_matches_phone_key UNIQUE (organization_id, phone),
+    CONSTRAINT team_chat_member_matches_lid_key   UNIQUE (organization_id, lid),
+    CONSTRAINT team_chat_member_matches_person
+        CHECK (phone IS NOT NULL OR lid IS NOT NULL),
+    CONSTRAINT team_chat_member_matches_phone CHECK (phone ~ '^[0-9]{6,20}$'),
+    CONSTRAINT team_chat_member_matches_lid
+        CHECK (char_length(lid) BETWEEN 1 AND 254)
 );
 
 CREATE INDEX IF NOT EXISTS idx_team_chat_member_matches_user
@@ -105,7 +111,7 @@ END
 $rls$;
 
 COMMENT ON TABLE team_chat_member_matches IS
-    'FO-77 (task 5110): an address of WhatsApp that an admin matched to a member. '
+    'FO-77 (task 5110): a person of WhatsApp that an admin matched to a member. '
     'Only gateway/team_channels/people.py writes it. whatsapp_assistant_channel.md §19.3.';
 
 COMMIT;

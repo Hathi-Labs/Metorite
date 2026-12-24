@@ -390,7 +390,7 @@ UPDATE team_channel_participants SET wa_lid = :lid
  WHERE id = CAST(:pid AS uuid) AND organization_id = {_BOUND_ORG}
 """
 _LEAVE_SQL = f"""
-UPDATE team_channel_participants SET left_at = now()
+UPDATE team_channel_participants SET left_at = GREATEST(now(), joined_at)
  WHERE id = ANY(CAST(:pids AS uuid[])) AND organization_id = {_BOUND_ORG}
 """
 _SET_GUEST_SQL = f"""
@@ -402,6 +402,14 @@ UPDATE team_channel_participants
    AND left_at IS NULL
    AND (guest_at IS NOT NULL) <> :guest
 RETURNING id
+"""
+_CLEAR_GUEST_SQL = f"""
+UPDATE team_channel_participants SET guest_at = NULL, guest_by = NULL
+ WHERE organization_id = {_BOUND_ORG}
+   AND guest_at IS NOT NULL
+   AND ((address_kind = 'wa_id' AND address = ANY(CAST(:phones AS text[])))
+        OR (address_kind = 'wa_user_id' AND address = ANY(CAST(:lids AS text[])))
+        OR wa_lid = ANY(CAST(:lids AS text[])))
 """
 #: The live channels of the bound org that hold one of the addresses. In the
 #: order of the id, so that two matches take their locks in one order.
@@ -427,6 +435,56 @@ async def lock_channel(db: Any, channel_id: str) -> None:
     await _lock_channel(db, channel_id)
 
 
+def whole_people(
+    people: Iterable[tuple[str | None, str | None]],
+) -> list[tuple[str | None, str | None]]:
+    """The *people* in their stored form, each a phone and a LID. Raises
+    ``bad_address`` for a person with no address and for an address that the
+    store refuses, and ``bad_list`` when two persons share one address: such a
+    list does not say who is there."""
+    out = list(dict.fromkeys(
+        (normalise_address("wa_id", phone) if phone else None,
+         normalise_address("wa_user_id", lid) if lid else None) for phone, lid in people))
+    if (None, None) in out:
+        raise TeamChannelError("bad_address", "a person has a phone or an id")
+    for side in ([p for p, _l in out if p], [n for _p, n in out if n]):
+        if len(side) != len(set(side)):
+            raise TeamChannelError("bad_list", "two persons share one address")
+    return out
+
+
+def _same_person(
+    live: list[dict[str, Any]], wanted: list[tuple[str | None, str | None]],
+) -> list[dict[str, Any] | None]:
+    """The live row of each wanted person, or None for a new person. One row
+    goes to one person at most.
+
+    A phone alone does not prove the person. When the LID beside it changed, or
+    when WhatsApp gives that LID to somebody else now, the number moved. The old
+    row then ends, with its guest mark.
+    """
+    rows = {(r["address_kind"], r["address"]): r for r in live}
+    by_lid = {r["wa_lid"]: r for r in live if r["wa_lid"]}
+    phones = {p for p, _l in wanted if p}
+    lids = {n for _p, n in wanted if n}
+    out: list[dict[str, Any] | None] = []
+    for phone, lid in wanted:
+        if phone:
+            row = rows.get(("wa_id", phone))
+            had = row["wa_lid"] if row else None
+            if had and had != lid and (lid or had in lids):
+                row = None
+        else:
+            row = rows.get(("wa_user_id", lid))
+            if row is None:
+                # WhatsApp hid the phone this time. Nobody else has that phone.
+                row = by_lid.get(lid)
+                if row is not None and row["address"] in phones:
+                    row = None
+        out.append(row)
+    return out
+
+
 async def set_people(db: Any, channel_id: Any,
                      people: Iterable[tuple[str | None, str | None]]) -> bool | None:
     """Make the live participants of the channel the *people*, each a phone and
@@ -435,50 +493,41 @@ async def set_people(db: Any, channel_id: Any,
 
     True when a row changed. Then ``participants_version`` is higher. None when
     the channel does not resolve. The caller gives a WHOLE list only: a person
-    who is not on it leaves the channel.
+    who is not on it leaves the channel. Raises as :func:`whole_people` does.
     """
+    wanted = whole_people(people)
     cid = _channel_uuid(channel_id)
     channel = await _lock_channel(db, cid) if cid else None
     if channel is None:
         return None
     live = [dict(r._mapping) for r in (await db.execute(
         text(_LIVE_PEOPLE_SQL), {"cid": cid})).all()]
-    by_address = {(r["address_kind"], r["address"]): r for r in live}
-    by_lid = {r["wa_lid"]: r for r in live if r["wa_lid"]}
-    kept: set[str] = set()
-    changed = False
-    for phone, lid in dict.fromkeys(people):
-        lid = normalise_address("wa_user_id", lid) if lid else None
-        if phone:
-            kind, address = "wa_id", normalise_address("wa_id", phone)
-        elif lid:
-            kind, address = "wa_user_id", lid
-        else:
-            raise TeamChannelError("bad_address", "a person has a phone or an id")
-        row = by_address.get((kind, address))
-        if row is None and kind == "wa_user_id":
-            # WhatsApp hid the phone this time. The id is of a known person.
-            row = by_lid.get(lid)
+    rows = _same_person(live, wanted)
+    kept = {r["id"] for r in rows if r}
+    gone = [r["id"] for r in live if r["id"] not in kept]
+    changed = bool(gone)
+    if gone:
+        # First, because a new person can have the address of one who left.
+        await db.execute(text(_LEAVE_SQL), {"pids": gone})
+    for (phone, lid), row in zip(wanted, rows, strict=True):
         if row is None:
             await db.execute(text(_ADD_PERSON_SQL), {
-                "org": channel.organization_id, "cid": cid, "kind": kind,
-                "address": address, "lid": lid if kind == "wa_id" else None})
-            by_address[(kind, address)] = {"id": "", "address_kind": kind,
-                                           "address": address, "wa_lid": lid}
+                "org": channel.organization_id, "cid": cid,
+                "kind": "wa_id" if phone else "wa_user_id", "address": phone or lid,
+                "lid": lid if phone else None})
             changed = True
-            continue
-        if kind == "wa_id" and lid and row["wa_lid"] != lid and row["id"]:
+        elif phone and lid and row["wa_lid"] != lid:
             await db.execute(text(_SET_LID_SQL), {"pid": row["id"], "lid": lid})
-            row["wa_lid"] = lid
             changed = True
-        kept.add(row["id"])
-    gone = [r["id"] for r in live if r["id"] not in kept]
-    if gone:
-        await db.execute(text(_LEAVE_SQL), {"pids": gone})
-        changed = True
     if changed:
         await _bump(db, channel.id)
     return changed
+
+
+async def end_guest(db: Any, *, phones: Iterable[str], lids: Iterable[str]) -> None:
+    """Take the guest mark off the person in each group. A match does it, so an
+    old mark never comes back when the match goes or the member leaves."""
+    await db.execute(text(_CLEAR_GUEST_SQL), {"phones": list(phones), "lids": list(lids)})
 
 
 async def set_guest(db: Any, channel_id: Any, participant_id: str, *, guest: bool,

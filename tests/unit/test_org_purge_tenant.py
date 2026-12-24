@@ -622,8 +622,8 @@ def _seed_team_chat(conn, org: str) -> None:
         "'wa_id', '919800000001', 'list', now(), id FROM app_user "
         "WHERE organization_id = CAST(:o AS uuid) LIMIT 1"), {"o": org, "c": cid})
     conn.execute(text(
-        "INSERT INTO team_chat_member_matches (organization_id, address_kind, address, user_id, "
-        "set_by) SELECT CAST(:o AS uuid), 'wa_id', '919800000002', id, id FROM app_user "
+        "INSERT INTO team_chat_member_matches (organization_id, phone, user_id, "
+        "set_by) SELECT CAST(:o AS uuid), '919800000002', id, id FROM app_user "
         "WHERE organization_id = CAST(:o AS uuid) LIMIT 1"), {"o": org})
     # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
     conn.execute(text(

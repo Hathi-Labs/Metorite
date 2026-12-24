@@ -20,6 +20,11 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | P7 | ``match`` raises no version | ``test_a_match_holds_in_each_group_and_raises_each_version`` |
 | P8 | ``people.ask`` drops its flag | ``test_off_the_flag_nothing_is_asked_and_nothing_is_stored`` |
 | P9 | ``people_heard`` takes an older answer | ``test_an_older_answer_never_replaces_a_newer_one`` |
+| P11 | ``_same_person`` keeps a row whose LID changed | ``test_a_number_that_moved_never_hides_a_person`` |
+| P12 | ``MATCHED_SQL`` ignores a LID that differs | ``test_the_next_owner_of_a_number_gets_no_match_and_no_guest_mark`` |
+| P13 | ``VERIFIED_SQL`` reads no other group | ``test_one_person_in_two_groups_is_one_person`` |
+| P14 | ``match`` leaves the guest mark | ``test_a_match_ends_the_guest_mark_and_a_member_is_no_guest`` |
+| P15 | ``whole_people`` takes one address twice | ``test_a_list_that_does_not_say_who_is_there_pauses`` |
 | P10 | the remove of a group keeps its people | ``test_the_remove_of_a_group_takes_the_people`` |
 
 Run (real Postgres)::
@@ -282,6 +287,8 @@ async def test_an_older_answer_never_replaces_a_newer_one(grp) -> None:
         late, early = now + timedelta(seconds=9), now + timedelta(seconds=5)
         assert await wa_link.people_heard(db, cid, late, whole=False)
         assert not await wa_link.people_heard(db, cid, early, whole=True)
+        # The caller hears that this answer did not count.
+        assert await people.keep(db, cid, early, [(ASHA, None)]) is False
     assert (await _audience(grp, cid)).reason == "people_unknown"
 
 
@@ -393,6 +400,136 @@ async def test_a_guest_is_a_guest_of_one_group(grp) -> None:
     _in_group(grp, {"phone": ASHA}, {"phone": BINA})
     await _post(grp, "refresh", chat_id=one)
     assert (await _audience(grp, one)).reason == "outsider"
+
+
+@_DB_GATE
+async def test_each_change_of_a_person_raises_the_version(grp) -> None:
+    _in_group(grp, {"phone": BINA})
+    cid = await _link(grp)
+    pid = (await _seen(grp, cid))["people"][0]["id"]
+    last = (await _audience(grp, cid)).participants_version
+    for name, body in (("guest", {"guest": True}), ("guest", {"guest": False}),
+                       ("match", {"member": _email("ben")}), ("unmatch", {})):
+        assert (await _post(grp, name, person_id=pid, **body)).status_code == 200
+        now = (await _audience(grp, cid)).participants_version
+        assert now > last, name
+        last = now
+    # A repeat changes nothing.
+    await _post(grp, "unmatch", person_id=pid)
+    assert (await _audience(grp, cid)).participants_version == last
+
+
+@_DB_GATE
+async def test_the_admin_sees_the_last_name_also_with_no_phone(grp) -> None:
+    _in_group(grp, {"lid": HIDDEN_LID}, {"phone": CARL})
+    cid = await _link(grp)
+    for key, ago, name, lid, phone in (("n1", 9, "Old", HIDDEN_LID, None),
+                                       ("n2", 5, "Dana", HIDDEN_LID, None),
+                                       ("n3", 7, "Carl", "3000007@lid", CARL)):
+        _admin(grp.p, grp.a, "INSERT INTO team_channel_messages (organization_id, channel_id, "
+                             "source, source_key, sent_at, kind, body, sender_label, sender_id, "
+                             "sender_address) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), 'trial', "
+                             ":k, now() - make_interval(mins => :m), 'text', 'x', :n, :l, :ph)",
+               c=cid, k=key, m=ago, n=name, l=lid, ph=phone)
+    seen = (await _seen(grp, cid))["people"]
+    assert [(p["name"], p["phone"]) for p in seen] == [("Carl", CARL), ("Dana", None)]
+
+
+# ── One person, two addresses ───────────────────────────────────────────────
+
+BINA_LID, NEW_LID = "300000000000002@lid", "300000000000008@lid"
+
+
+@_DB_GATE
+@pytest.mark.parametrize("turned", [False, True])
+async def test_a_number_that_moved_never_hides_a_person(grp, turned) -> None:
+    """The account of Asha's old id is still there with no phone, and a new
+    account has the phone. That is two people."""
+    cid = await _link(grp)
+    now = [{"phone": ASHA, "lid": NEW_LID}, {"lid": ASHA_LID}]
+    _in_group(grp, *(reversed(now) if turned else now))
+    await _post(grp, "refresh", chat_id=cid)
+    seen = (await _seen(grp, cid))["people"]
+    assert sorted(str(p["phone"]) for p in seen) == [ASHA, "None"]
+    assert (await _audience(grp, cid)).reason == "outsider"
+
+
+@_DB_GATE
+async def test_the_next_owner_of_a_number_gets_no_match_and_no_guest_mark(grp) -> None:
+    _in_group(grp, {"phone": BINA}, {"phone": CARL, "lid": HIDDEN_LID})
+    cid = await _link(grp)
+    who = {p["phone"]: p["id"] for p in (await _seen(grp, cid))["people"]}
+    await _post(grp, "match", person_id=who[BINA], member=_email("ben"))
+    await _post(grp, "guest", person_id=who[CARL], guest=True)
+    # The match had no id yet. It learns the one that WhatsApp shows.
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID}, {"phone": CARL, "lid": HIDDEN_LID})
+    await _post(grp, "refresh", chat_id=cid)
+    assert not (await _audience(grp, cid)).paused
+    assert await _tag_by(grp, cid, "wa_id", BINA) == _email("ben")
+    _in_group(grp, {"phone": BINA, "lid": NEW_LID}, {"phone": CARL, "lid": "3000001@lid"})
+    await _post(grp, "refresh", chat_id=cid)
+    aud = await _audience(grp, cid)
+    assert {o.address for o in aud.outsiders} == {BINA, CARL} and aud.guests == ()
+    assert await _tag_by(grp, cid, "wa_id", BINA) is None
+
+
+@_DB_GATE
+async def test_one_person_in_two_groups_is_one_person(grp) -> None:
+    """WhatsApp shows the phone in one group and hides it in the other."""
+    _in_group(grp, {"phone": BINA, "lid": BINA_LID})
+    _in_group(grp, {"lid": BINA_LID}, group=GROUP_B)
+    one, two = await _link(grp), await _link(grp, GROUP_B, "Ops")
+    hidden = (await _seen(grp, two))["people"][0]["id"]
+
+    async def members() -> list[tuple[str, ...]]:
+        return [(await _audience(grp, c)).members for c in (one, two)]
+
+    await _post(grp, "match", person_id=hidden, member=_email("ben"))
+    assert await members() == [(_email("ben"),)] * 2
+    await _post(grp, "match", person_id=(await _seen(grp, one))["people"][0]["id"],
+                member=_email("owner"))
+    assert await members() == [(_email("owner"),)] * 2
+    await _post(grp, "unmatch", person_id=hidden)
+    assert await members() == [(), ()]
+
+    # Ben verifies the phone. The match of an admin counts no more, also where
+    # the phone is hidden.
+    await _post(grp, "match", person_id=hidden, member=_email("owner"))
+    _verify(grp, "ben", BINA)
+    # The list of the first group is from before that, so the second one waits.
+    assert await members() == [(_email("ben"),), ()]
+    assert (await _audience(grp, two)).paused
+    assert _code(await _post(grp, "match", person_id=hidden, member=_email("owner"))) == "verified"
+    await _post(grp, "refresh", chat_id=one)
+    assert await members() == [(_email("ben"),)] * 2
+
+
+@_DB_GATE
+async def test_a_match_ends_the_guest_mark_and_a_member_is_no_guest(grp) -> None:
+    _in_group(grp, {"phone": BINA})
+    cid = await _link(grp)
+    bina = (await _seen(grp, cid))["people"][0]["id"]
+    await _post(grp, "guest", person_id=bina, guest=True)
+    await _post(grp, "match", person_id=bina, member=_email("ben"))
+    r = await _post(grp, "guest", person_id=bina, guest=True)
+    assert (r.status_code, _code(r)) == (409, "is_member")
+    await _post(grp, "unmatch", person_id=bina)
+    aud = await _audience(grp, cid)
+    assert aud.reason == "outsider" and aud.guests == ()
+
+
+@_DB_GATE
+@pytest.mark.parametrize("persons", [
+    [{"phone": BINA, "lid": BINA_LID}, {"phone": CARL, "lid": BINA_LID}],
+    [{"phone": BINA, "lid": BINA_LID}, {"phone": BINA, "lid": NEW_LID}],
+    [{"lid": "3" * 251 + "@lid"}],
+])
+async def test_a_list_that_does_not_say_who_is_there_pauses(grp, persons) -> None:
+    cid = await _link(grp)
+    assert not (await _audience(grp, cid)).paused
+    _in_group(grp, *persons)
+    await _post(grp, "refresh", chat_id=cid)
+    assert (await _audience(grp, cid)).reason == "people_unknown"
 
 
 # ── Dark, the right, the other org, and the end ─────────────────────────────

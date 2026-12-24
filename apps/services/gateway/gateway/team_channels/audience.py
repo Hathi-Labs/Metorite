@@ -10,9 +10,9 @@ The mapping (``whatsapp_assistant_channel.md`` §19.3 CH-TEAM-1):
   is active only in another org maps to no one.
 * ``email``: the address of a member of the channel's org.
 * ``wa_id`` with no such link, and ``wa_user_id``: the member that an admin
-  matched to the address, or to the LID of the same person
-  (``team_chat_member_matches``, FO-77). A link that the member verified always
-  wins, because a tag run acts as the mapped member.
+  matched to that person (``team_chat_member_matches``, FO-77). A link that the
+  member verified always wins, because a tag run acts as the mapped member. That
+  holds also in a group where WhatsApp hides the phone (``VERIFIED_SQL``).
 * ``slack_user`` and ``teams_user``: no one, for now.
 * The member must be ``active`` in ``app_user`` of the channel's org, as the
   WhatsApp bot checks (``routes/whatsapp_channel/bot_run.py``). A suspended,
@@ -98,26 +98,59 @@ class ChannelAudience:
         return None
 
 
-#: The verified link of the participant ``p`` of the channel ``c``, as an email.
-VERIFIED_SQL = """(SELECT lower(l.member_email)
+#: The member who verified the phone of the participant ``p`` of the channel
+#: ``c``, as an email. NULL when nobody did.
+#:
+#: WhatsApp can hide the phone in one group and show it in another. So a person
+#: with no phone here takes the phone of a live row with the same LID in another
+#: group of the org. That row counts only when WhatsApp gave it AFTER the member
+#: verified, because a number can move to another person. An empty text means
+#: "verified, and not clear by whom". It maps to no one, and no match replaces it.
+VERIFIED_SQL = """(SELECT CASE
+                 WHEN count(DISTINCT lower(l.member_email)) = 0 THEN NULL
+                 WHEN count(DISTINCT lower(l.member_email)) = 1
+                      AND bool_or(p.address_kind = 'wa_id' OR (sw.people_whole
+                          AND sw.people_asked_at >= COALESCE(l.linked_at, l.created_at)))
+                 THEN min(lower(l.member_email))
+                 ELSE '' END
           FROM whatsapp_member_links l
+          LEFT JOIN team_channel_participants s
+                 ON p.address_kind = 'wa_user_id'
+                AND s.organization_id = l.organization_id
+                AND s.address_kind = 'wa_id'
+                AND s.address = l.wa_id
+                AND s.wa_lid = p.address
+                AND s.left_at IS NULL
+          LEFT JOIN team_chat_wa_links sw
+                 ON sw.organization_id = s.organization_id
+                AND sw.channel_id = s.channel_id
+                AND sw.unlinked_at IS NULL
          WHERE l.organization_id = c.organization_id
            AND l.status = 'active'
-           AND p.address_kind = 'wa_id'
-           AND l.wa_id = p.address
-         LIMIT 1)"""
+           AND ((p.address_kind = 'wa_id' AND l.wa_id = p.address)
+                OR s.id IS NOT NULL))"""
 
-#: The match of an admin for ``p``: by its address first, then by its LID.
-MATCHED_SQL = """(SELECT lower(mu.email)
+#: The match of an admin for ``p``. A match holds the phone and the LID of one
+#: person. It counts when one of the two fits and the other does not contradict
+#: it: a number that moved to another person shows another LID. Two matches that
+#: name two members give an empty text, which maps to no one.
+MATCHED_SQL = """(SELECT CASE
+                 WHEN count(DISTINCT m.user_id) = 0 THEN NULL
+                 WHEN count(DISTINCT m.user_id) = 1 THEN min(lower(mu.email))
+                 ELSE '' END
           FROM team_chat_member_matches m
           JOIN app_user mu
             ON mu.id = m.user_id
            AND mu.organization_id = m.organization_id
          WHERE m.organization_id = c.organization_id
-           AND ((m.address_kind = p.address_kind AND m.address = p.address)
-                OR (m.address_kind = 'wa_user_id' AND m.address = p.wa_lid))
-         ORDER BY m.address_kind
-         LIMIT 1)"""
+           AND CASE p.address_kind
+                 WHEN 'wa_id' THEN
+                      (m.phone = p.address
+                       AND (m.lid IS NULL OR p.wa_lid IS NULL OR m.lid = p.wa_lid))
+                      OR (m.lid = p.wa_lid AND m.phone IS NULL)
+                 WHEN 'wa_user_id' THEN m.lid = p.address
+                 ELSE FALSE
+               END)"""
 
 #: The active member that ``p`` maps to. A verified link of a member who is not
 #: active maps to no one, and no match replaces it.

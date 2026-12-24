@@ -345,8 +345,8 @@ def test_the_team_chats_are_emptied(clone) -> None:
             "INSERT INTO team_channel_participants (organization_id, channel_id, address_kind, "
             "address, source) VALUES (:o, :c, 'wa_id', '919800000001', 'list')"), seed)
         c.execute(text(
-            "INSERT INTO team_chat_member_matches (organization_id, address_kind, address, "
-            "user_id) SELECT :o, 'wa_id', '919800000002', id FROM app_user "
+            "INSERT INTO team_chat_member_matches (organization_id, phone, "
+            "user_id) SELECT :o, '919800000002', id FROM app_user "
             "WHERE organization_id = :o LIMIT 1"), seed)
         # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
         c.execute(text(
