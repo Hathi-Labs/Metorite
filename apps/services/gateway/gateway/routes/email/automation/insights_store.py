@@ -57,7 +57,7 @@ thread keeps its row in the FIRST mail. So the lookup of the body finds no
 number in its own mail or thread. Two steps close this, for one mail:
 
 * The number came first. The caller passes ``numbers``, the numbered facts that
-  the other sources of the mail have COMMITTED. An equal fact with no ``ref``
+  the other sources of the mail have WRITTEN. An equal fact with no ``ref``
   gets no row. It counts in ``kept``.
 * The number comes later. It removes the equal, open facts with no ``ref`` of
   the other sources of its mail, also when its row is in another mail.
@@ -68,8 +68,12 @@ A payment or a credit of another mail never does (:data:`MONEY_MOVED`).
 ⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
 the only proof that two equal orders are two (review of 68e06341f6).
 
-⚠️ The caller must not catch an error of :func:`write_facts` and then commit
-the same session (H-249). A failed statement aborts the transaction.
+**All the sources of one mail share one transaction (MIQ-9l).** The job calls
+:func:`lock_mailbox` FIRST, and then :func:`write_facts` for each source.
+
+⚠️ A caller that catches an error of :func:`write_facts` and then commits the
+session puts each call in ``core._savepoint`` (H-249). A failed statement
+aborts the transaction, or the savepoint.
 
 It writes ``organization_id`` from ``current_tenant()``. FORCE row level
 security then refuses a row of another organization (WITH CHECK).
@@ -111,6 +115,7 @@ __all__ = [
     "clean_text",
     "dedupe_key",
     "insights_enabled",
+    "lock_mailbox",
     "opt_in_sql",
     "write_facts",
 ]
@@ -217,8 +222,8 @@ class WriteResult:
     names the check that stopped the write, and is None when the write ran.
 
     ``numbers`` names the facts with a number and an amount that a stored row
-    holds now. ⚠️ Give them to the next write of the mail only AFTER the commit
-    of this one. Else a failed commit loses the order."""
+    holds now. ⚠️ Give them to the next write of the mail only AFTER the
+    savepoint of this one ended well. Else a failed write loses the order."""
 
     written: int = 0
     deleted: int = 0
@@ -577,6 +582,16 @@ _MARK_READ_SQL = text(
     "WHERE id = CAST(:mid AS uuid) AND account_id = CAST(:aid AS uuid)")
 
 
+async def lock_mailbox(db: Any, account_id: str) -> None:
+    """Take the one writer lock of the mailbox, up to the end of the transaction.
+
+    ⚠️ Call it BEFORE each other lock of the transaction (MIQ-9l). A write takes
+    the row of its mail and the keys of its facts, also with no amount. A second
+    writer that holds this lock can wait for one of them. The two then stop each
+    other."""
+    await db.execute(_MAILBOX_LOCK_SQL, {"aid": _uuid_or_none(account_id)})
+
+
 def _refuse(reason: str, **ids: Any) -> WriteResult:
     _log.warning("email.insights.write_refused", reason=reason, **ids)
     return WriteResult(refused=reason)
@@ -645,7 +660,7 @@ async def write_facts(
     ``_tenant_session()``. The caller commits it.
 
     ``numbers`` is the union of ``WriteResult.numbers`` of the OTHER sources of
-    this message whose writes are committed (MIQ-9j). Never put a number of
+    this message whose writes did not fail (MIQ-9j). Never put a number of
     this source in it: one source that gives an order with and without a number
     gives two.
 
@@ -724,7 +739,8 @@ async def write_facts(
     numbered = [r for r in rows if r["ref"] is not None]
     plain = [r for r in rows if r["ref"] is None]
     if any(r["amount"] is not None for r in rows):
-        await db.execute(_MAILBOX_LOCK_SQL, {"aid": aid})
+        # The job holds it already (MIQ-9l). This serves each other caller.
+        await lock_mailbox(db, aid)
     written = await upsert(numbered)
     deleted, held = await _take_unnumbered(db, numbered, joins)
     # ⚠️ The lookup runs BEFORE the DELETE. A new version then finds its own
@@ -746,7 +762,6 @@ async def write_facts(
     # 4. The job read this message.
     await db.execute(_MARK_READ_SQL, {"mid": mid, "aid": aid})
 
-    _log.info("email.insights.write", written=written, kept=kept,
-              deleted=deleted, dropped=dropped, extractor_version=version, **ids)
+    # No log line here. The caller writes it after the commit (MIQ-9l).
     return WriteResult(written=written, deleted=deleted, dropped=dropped,
                        kept=kept, numbers=held)
