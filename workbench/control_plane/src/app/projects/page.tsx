@@ -230,6 +230,7 @@ import {
   SAVED_VIEW_POSITION,
   dropBoardView,
   optimisticDrop,
+  openBoardId,
   orderBearingView,
   type planDrop,
 } from "./lib/board";
@@ -1220,6 +1221,8 @@ function ProjectsWorkspace() {
   /** #918. Moves on each `loadProject`, so a column read of the old
    *  question drops its rows. */
   const readGen = useRef(0);
+  // The order board of each project that this page opened (`openBoardId`).
+  const [knownBoards, setKnownBoards] = useState<Record<string, string | null>>({});
   /**
    * How many tasks are on the shelf for the board in view, or null.
    *
@@ -2696,8 +2699,8 @@ function ProjectsWorkspace() {
    * first paint, and the cache answers every switch after it.
    */
   const boardViewId = useMemo(
-    () => orderBearingView(views)?.id ?? null,
-    [views]
+    () => openBoardId(views, selected?.id, knownBoards),
+    [views, selected?.id, knownBoards]
   );
 
   /**
@@ -2758,7 +2761,7 @@ function ProjectsWorkspace() {
   const loadProject = useCallback(
     async (project: ProjectRow) => {
       // #918: a column read that started before this one is stale now.
-      readGen.current += 1;
+      const gen = (readGen.current += 1);
       setError(null);
       // Filters travel to the server, never applied to the page after it
       // arrives: paging happens in SQL, so a filter applied here would return
@@ -2807,6 +2810,9 @@ function ProjectsWorkspace() {
           // and a shelf read that 500s must not blank a working board.
           read(shelfKey, () => projectsApi.tasks(shelfParams)).catch(() => null),
         ]);
+        // A newer read started, for another project, filter or board order. Its
+        // answer owns the screen, also when this one lands last (task 6725).
+        if (gen !== readGen.current) return;
         setStatuses(statusRes.rows);
         setTasks(taskRes.rows);
         setStatusCounts(countsOf(taskRes));
@@ -2821,6 +2827,7 @@ function ProjectsWorkspace() {
             : shelfRes?.total ?? null,
         );
       } catch (err) {
+        if (gen !== readGen.current) return;
         setError(String((err as Error).message));
         // ⚠️ Only blank what we had nothing for. Clearing rows we are already
         // showing turns a failed refresh into an empty board — the screen goes
@@ -3227,7 +3234,12 @@ function ProjectsWorkspace() {
     projectsApi
       .views(selected.id)
       .then((res) => {
-        if (live) setViews(res.rows);
+        if (!live) return;
+        setViews(res.rows);
+        const board = orderBearingView(res.rows)?.id ?? null;
+        setKnownBoards((known) =>
+          known[selected.id] === board ? known : { ...known, [selected.id]: board }
+        );
       })
       .catch(() => {
         // A board that works without its chips beats a board that refuses to

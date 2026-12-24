@@ -14,6 +14,7 @@ import {
   currentAxisKey,
   dropBoardView,
   dropRefusal,
+  openBoardId,
   optimisticDrop,
   orderBearingView,
   planDrop,
@@ -353,6 +354,38 @@ describe("dropBoardView (tasks 6656 and 6725)", () => {
     const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8");
     expect(page).not.toMatch(/projectsApi\.\w+\([^)]*root_project_id/);
     expect(page.match(/dropBoardView\(task, selected\?\.id \?\? null/g)).toHaveLength(2);
+  });
+});
+
+describe("openBoardId (task 6725)", () => {
+  const view = (id: string, project_id: string, view_type = "board") => ({ id, project_id, view_type });
+
+  it("takes the first board of the open project", () => {
+    expect(openBoardId([view("l", "a", "list"), view("b", "a"), view("mine", "a")], "a", {})).toBe("b");
+  });
+
+  it("never takes the board of the project that was open before", () => {
+    // Mutation: read `orderBearingView(views)`. The cards then jump on a switch.
+    expect(openBoardId([view("b-of-a", "a")], "b", {})).toBeNull();
+    expect(openBoardId([view("b-of-a", "a")], "b", { b: "b-of-b" })).toBe("b-of-b");
+  });
+
+  it("knows nothing with no open project, and a fresh read wins over an old id", () => {
+    expect(openBoardId([view("b", "a")], null, { a: "b" })).toBeNull();
+    expect(openBoardId([view("new", "a")], "a", { a: "old" })).toBe("new");
+  });
+
+  it("a board read that a newer one replaced writes nothing on the screen", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8").replace(/\r\n/g, "\n");
+    const load = page.slice(page.indexOf("const loadProject = useCallback("), page.indexOf("const onMyTasks ="));
+    const [held, landed] = load.split("await Promise.all([");
+    expect(held).toContain("const gen = (readGen.current += 1);");
+    expect(landed.split("setStatuses(")[0]).toContain("if (gen !== readGen.current) return;");
+    expect(landed.split("} catch (err) {")[1].split("setError(")[0]).toContain(
+      "if (gen !== readGen.current) return;"
+    );
   });
 });
 

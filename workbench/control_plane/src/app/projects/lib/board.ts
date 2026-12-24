@@ -146,6 +146,25 @@ export function orderBearingView<T extends { view_type: string }>(
 }
 
 /**
+ * The id of the order board of the OPEN project, or null while it is not known.
+ *
+ * On a switch of project, *views* holds the rows of the last project until the
+ * new read lands. A read with that id asks for the order of another board, and
+ * the cards then jump. So rows of another project do not count here, and
+ * *known* gives the id that an earlier visit found (task 6725).
+ */
+export function openBoardId(
+  views: readonly { id: string; project_id: string; view_type: string }[],
+  openProjectId: string | null | undefined,
+  known: Readonly<Record<string, string | null>>
+): string | null {
+  if (!openProjectId) return null;
+  const own = views.filter((view) => view.project_id === openProjectId);
+  if (own.length) return orderBearingView(own)?.id ?? null;
+  return known[openProjectId] ?? null;
+}
+
+/**
  * The board view that a drop writes its order into (tasks 6656 and 6725).
  *
  * The board that is open, because the page reads the order of that view
