@@ -620,7 +620,8 @@ async def admit_assignees(
     # The create and the move hold the project already. A removal locks only the
     # projects where the person has a role, and a joiner has none here. So two
     # acts cannot deadlock. A chain of three can, and Postgres then stops one.
-    # The first check of the bulk door holds too, so the second cannot fail.
+    # The first check of the bulk door holds too. The second can still fail when a
+    # removal ends a membership between them, and then nothing is written.
     refuse_removed(await removed_among(db, user.organization_id, subjects))
     if not write:
         return []

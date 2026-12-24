@@ -481,9 +481,4 @@ class TestNewProjects:
         writer = (m._ROOT / "apps/services/gateway/gateway/routes/projects/import_writer.py"
                   ).read_text(encoding="utf-8")
         after = writer.split('"subject": mapping.grant,', 1)[1]
-        before, call, _ = after[:1200].partition(
-            "await grant_creator(db, organization_id, node_id, admin)")
-        assert call
-        # PJM-7: a person whom an admin removed since the start gets no role.
-        assert "await removed_among(db, organization_id, [admin])" in before
-        assert "raise ImportRefused(REMOVED_REFUSED" in before
+        assert "await _importer_runs_space(db, organization_id, node_id, admin)" in after[:500]

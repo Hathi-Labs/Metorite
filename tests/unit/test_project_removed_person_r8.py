@@ -25,6 +25,10 @@ real door.
   ``test_the_picker_leaves_a_removed_person_out``.
 * R15. ``bulk.py``: no first check.
   ``test_a_bulk_assign_refuses_before_it_edits``.
+* R16. ``A`` ``removed_among``: any address with no account turns it off.
+  ``test_a_removed_person_beside_a_new_address``.
+* R17. ``import_writer.py`` ``_importer_runs_space``: no check.
+  ``test_the_importer_who_was_removed_runs_no_space``.
 * R9. ``candidates.py``: no removed people in ``exclude``, or R10. ``T``
   ``read_project_audience``: no read of the removed people.
   ``test_suggested_and_the_chat_card_know_a_removed_person``.
@@ -273,3 +277,28 @@ async def test_a_bulk_assign_refuses_before_it_edits(on, clean, removed) -> None
     assert r.json()["applied"] == 0 and len(r.json()["failed"]) == 2, r.text
     assert "Removed from the organization" in r.text
     _no_role(on, t)
+
+
+async def test_a_removed_person_beside_a_new_address(on, clean, removed) -> None:
+    async def go(db) -> list[str]:
+        return await m._a().removed_among(db, on.org, ["aa@pjm7.test", GONE, "zz@pjm7.test"])
+    assert await m._bound(on, go) == [GONE]
+
+
+async def test_the_importer_who_was_removed_runs_no_space(on, clean, removed, monkeypatch) -> None:
+    from gateway.routes.projects import import_writer as iw
+
+    t = a._closed(on)
+
+    async def go(db) -> None:
+        await iw._importer_runs_space(db, str(on.org), t.sub, GONE)
+    with pytest.raises(iw.ImportRefused, match="Removed from the organization"):
+        await m._bound(on, go)
+    _no_role(on, t)
+    m._flag(monkeypatch, "")
+    await m._bound(on, go)
+    _no_role(on, t)
+    m._flag(monkeypatch, str(on.org))
+    _status(on, "active")
+    await m._bound(on, go)
+    assert m._rows(on, t.sub)[GONE] == "admin"
