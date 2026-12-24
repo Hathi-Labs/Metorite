@@ -64,6 +64,9 @@ STAYS_X: dict[str, str] = {
     "GET /projects/search/refs": "plumbing",
     "GET /projects/delta/tasks": "plumbing",
     "GET /projects/vocabulary": "plumbing",
+    # WS-64 PJM-3 (task 6513): the sidebar switch of an org admin. It is a
+    # view state of the screen, and it gives no permission.
+    "PUT /projects/my/scope": "plumbing",
     "GET /projects/attachments/{attachment_id}/{filename}": "plumbing",
     # WS-64 OP-11: the Overview counts. my_work and list_tasks read the set.
     "GET /projects/my/summary": "plumbing",
@@ -91,6 +94,9 @@ STAYS_X: dict[str, str] = {
     "POST /projects/my/tasks/{task_id}/organize": "personal-doors",
     "POST /projects/my/tasks/{task_id}/subtasks": "personal-doors",
     "DELETE /projects/my/tasks/{task_id}": "personal-doors",
+    # WS-64 PF-2 (task 6577): the guess under the capture box. The chat finds
+    # the project itself, with projects_tree and find_tasks.
+    "POST /projects/my/guess": "personal-doors",
     # the count an admin reads in Projects settings
     "GET /projects/vocabulary/{kind}/{row_id}/impact": "admin-count",
     # EA3-51, pinned by test_mcp_edge_coverage.py
@@ -242,11 +248,13 @@ def test_the_counts_the_spec_states() -> None:
     start order, which wait for the chat twin of FORGE-9: 42 stay, and 49 in
     all. FORGE-W8 (task 6065) added the seen mark of an agent run, a person
     act on the board card: 43 stay, and 50 in all. FORGE-STEER (task 6526) added
-    the session reach door of an agent: 44 stay, and 51 in all."""
-    assert len(STAYS_X) == 44
+    the session reach door of an agent: 44 stay, and 51 in all. PJM-3 (task
+    6513) added the sidebar switch: 45 stay, and 52 in all. WS-64 PF-2 (task
+    6577) added the guess of the capture box: 46 stay, and 53 in all."""
+    assert len(STAYS_X) == 46
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 7
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 51
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 53
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

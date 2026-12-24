@@ -314,7 +314,7 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/studio_tools.py::_delete_rows::tables[:MAX_DELETE_CARD_TABLES]":
         "No row is lost: the delete card names ten tables, counts the other tables in 'and N more "
         "tables', and the totals row counts every table. The delete takes every table (STU-A5c-2).",
-    "packages/acb_skills/acb_skills/studio_tools.py::_named_cells::list(known.items())[:MAX_NAMED_CELLS]":
+    "packages/acb_skills/acb_skills/studio_tools.py::_name_block::list(known.items())[:MAX_NAMED_CELLS]":
         "No record is lost: each row stays in the answer with the id of its linked record. The cut "
         "drops names only, and more_names counts them (BRAIN-2).",
     "packages/acb_skills/acb_skills/studio_tools.py::_one_record::whole[:MAX_RECORD_CHARS]":

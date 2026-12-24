@@ -26,7 +26,7 @@ Task: 6540
 - The graph review routes answer 404 for such an edge.
 - No source opens a `project`, so an edge to a project never shows.
 
-**The flags.** To write, the slice needs `GRAPH_SWEEP_ORGS` too. To show, it needs `GRAPH_SEARCH_ORGS`, `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and the Studio feature of the member. A viewer of an install also needs `PACKAGE_HOST_ORGS`.
+**The flags.** To write, the slice needs `GRAPH_SWEEP_ORGS` too. To show, it needs `GRAPH_SEARCH_ORGS`, `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and the Studio feature of the member. A viewer of an install also needs `PACKAGE_HOST_ORGS`. An object with `access` gives its links to the owner only, until `STUDIO_APP_ROLES_ORGS` also holds the organization.
 
 **Limits.** The Studio forms of one sweep take at most 60 seconds, and each statement has a timeout. The order of the forms is fixed. So in an organization that uses all 60 seconds each night, the last targets never get their edges. The log line `graph.sweep.studio_skipped` shows it.
 

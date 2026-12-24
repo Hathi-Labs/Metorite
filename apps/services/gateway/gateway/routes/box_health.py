@@ -153,6 +153,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -162,11 +163,11 @@ from acb_common import get_logger
 from acb_common.brand import product_name
 from acb_common.capacity_advice import machine_of, machine_room
 from acb_common.db import current_tenant
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import tenant_session as _tenant_session
+from gateway.no_echo import NoEchoRoute
 from gateway.routes.projects import limit_pause
+from gateway.routes.projects.forge_checks import CLI_KEY_PATTERN, forge_cli_allowed
 from gateway.routes.projects.notifications import deliverable, excerpt_of, notify
 from pydantic import (
     BaseModel,
@@ -199,37 +200,13 @@ async def require_box_health(user: UserContext = Depends(get_current_user)) -> N
         raise HTTPException(status_code=404, detail="Not Found")
 
 
-#: FLEET-8. The keys of a 422 error item that this route sends back. The
-#: ``input`` and the ``ctx`` are left out, so a refused value (an account, a
-#: note) never comes back in the answer.
-_ERROR_KEYS: tuple[str, ...] = ("type", "loc", "msg")
-
-
-class _NoEchoRoute(APIRoute):
-    """FLEET-8. The route class of the write: a 422 of the body keeps
-    :data:`_ERROR_KEYS` only. The body stays a typed :class:`BoxHealthIn`,
-    so the docs and the edge fence of rule 4 still read its fields."""
-
-    def get_route_handler(self) -> Any:
-        handler = super().get_route_handler()
-
-        async def run(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError as exc:
-                raise RequestValidationError([
-                    {key: error[key] for key in _ERROR_KEYS if key in error}
-                    for error in exc.errors()]) from None
-
-        return run
-
-
 #: The flag first, so a dark route answers 404 for every caller. Then the
 #: feature gate of the Projects router, as the other agent routes have.
 router = APIRouter(
     prefix=agent_oauth.BOX_HEALTH_ROUTE, tags=["agent-box-health"],
     dependencies=[Depends(require_box_health), require_feature_router("projects")],
-    route_class=_NoEchoRoute,
+    # FLEET-8: a refused value (an account, a note) never comes back.
+    route_class=NoEchoRoute,
 )
 
 
@@ -952,7 +929,7 @@ async def report_box_health(
     payload: BoxHealthIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Store the report of the calling box. 403 for any other caller. A 422
-    echoes no input (:class:`_NoEchoRoute`)."""
+    echoes no input (:class:`~gateway.no_echo.NoEchoRoute`)."""
     connection_id, member = _box_caller(user)
     reported_at = await store_report(payload, connection_id=connection_id, member=member)
     return {"reported_at": reported_at.isoformat()}
@@ -989,7 +966,7 @@ SELECT CAST(h.connection_id AS text) AS connection_id, h.member_email, h.reporte
        h.account_state, h.quota_state, h.ci_lane_busy, h.leases, h.idle_counts,
        h.mem_total_mb, h.mem_free_min_15m_mb, h.cpu_count, h.cpu_pct,
        h.cpu_pct_peak_15m, h.disk_total_mb, h.disk_busy_pct, h.os, h.host_label,
-       h.reporter_version,
+       h.reporter_version, h.agents,
        CASE WHEN CAST(:limits_on AS boolean)
                  AND h.limits_at >= COALESCE(CAST(:now AS timestamptz), now())
                                     - CAST(:fresh_s AS integer) * interval '1 second'
@@ -1081,6 +1058,46 @@ def _accounts_out(value: Any) -> list[dict[str, Any]] | None:
             for item in value if isinstance(item, dict)]
 
 
+#: CLI-3a. The key of a CLI, and the number in its ``--version`` line.
+_CLI_KEY_RE = re.compile(CLI_KEY_PATTERN)
+_CLI_VERSION_RE = re.compile(r"\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?")
+
+
+def _cli_version(value: Any) -> str | None:
+    """CLI-3a. The version of one CLI, or ``None``. A CLI prints a line such as
+    ``2.1.357 (Claude Code)`` or ``codex-cli 0.40.0``, so the number is the
+    answer. A line with no number stays as it is. Each control or format
+    character becomes a space, and the text stops at
+    ``agent_oauth.FOREMAN_VERSION_MAX``.
+
+    An older Foreman cuts the whole line at that length, before this code. So a
+    line of that length with no number, or with a number that reaches the cut,
+    gives ``None``: a part of a number would read as another version."""
+    if not isinstance(value, str):
+        return None
+    plain = "".join(" " if unicodedata.category(c).startswith("C") else c for c in value)
+    plain = " ".join(plain.split())[:agent_oauth.FOREMAN_VERSION_MAX].strip()
+    number = _CLI_VERSION_RE.search(plain)
+    if len(value) >= agent_oauth.FOREMAN_VERSION_MAX and (
+            number is None or not plain[number.end():].strip(".-+")):
+        return None
+    return number.group(0) if number else plain or None
+
+
+def _clis_out(value: Any) -> list[dict[str, Any]] | None:
+    """CLI-3a (``metorite_forge.md`` §20.5). The CLIs that the Foreman of a box
+    reported (``agents``): the key and the version of each, one time for each
+    key, at most ``FOREMAN_AGENTS_MAX``. ``None`` for no stored list."""
+    if not isinstance(value, list):
+        return None
+    out: dict[str, dict[str, Any]] = {}
+    for item in value:
+        key = item.get("agent") if isinstance(item, dict) else None
+        if isinstance(key, str) and _CLI_KEY_RE.fullmatch(key):
+            out.setdefault(key, {"agent": key, "version": _cli_version(item.get("version"))})
+    return list(out.values())[:agent_oauth.FOREMAN_AGENTS_MAX]
+
+
 def _last_switch(row: Any) -> dict[str, Any] | None:
     """FLEET-9. The newest switch record of the machine of *row*, or
     ``None``: the time it ended, the masked names, the test and the state.
@@ -1134,7 +1151,7 @@ def _person_only(machine: dict[str, Any], me: str) -> dict[str, Any]:
     return out
 
 
-def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
+def _machine(row: Any, limits_on: bool = False, clis_on: bool = False) -> dict[str, Any]:
     """One row of the read. Each value is untrusted display data of the box.
     ``account_note`` stays out (see the module text). MCAP-1 adds the
     capacity fields, and each is ``None`` when the box sent none. FLEET-9
@@ -1145,7 +1162,9 @@ def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     unchanged. MCAP-4 adds ``room_for`` and ``room_limit``
     (``capacity_advice.machine_room``), computed here once for each row.
     FLEET-8 adds ``accounts`` (the fresh list, or ``None``) and
-    ``accounts_at``, with no flag of their own."""
+    ``accounts_at``, with no flag of their own. CLI-3a adds ``clis``
+    (:func:`_clis_out`) only while ``FORGE_CLI_ORGS`` holds the org
+    (*clis_on*). Off, the key is absent."""
     out = {
         "connection_id": row.connection_id,
         "member_email": row.member_email,
@@ -1184,6 +1203,8 @@ def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     out["room_limit"] = room.room_limit
     if limits_on:
         out["limits"] = _limits_out(getattr(row, "limits", None))
+    if clis_on:
+        out["clis"] = _clis_out(getattr(row, "agents", None))
     return out
 
 
@@ -1209,6 +1230,7 @@ async def list_agent_machines(
     org = str(current_tenant())
     limits_on = agent_oauth.limit_alerts_allowed(org)
     person_only = agent_oauth.account_privacy_allowed(org)
+    clis_on = forge_cli_allowed(org)
     async with _tenant_session() as db:
         rows = (await db.execute(text(_MACHINES_SQL), {
             "org": org,
@@ -1220,7 +1242,8 @@ async def list_agent_machines(
             "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S,
             "cap": cap + 1,
         })).all()
-    machines = [_no_initial(_machine(r, limits_on), member) for r in rows[:cap]]
+    machines = [_no_initial(_machine(r, limits_on, clis_on), member)
+                for r in rows[:cap]]
     if person_only:
         machines = [_person_only(m, member) for m in machines]
     return {

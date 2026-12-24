@@ -506,12 +506,14 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert len(kit) > 60 and "StudioStat" in kit and "FileDrop" in kit and "useToast" in kit, kit
     words = set(re.findall(r"[A-Za-z][A-Za-z0-9]*", rules))
     # STU-FILE (dark): the file parts are in ``_STUDIO_FILE_RULES``, only for an org on STUDIO_FILE_UPLOAD_ORGS.
-    assert [n for n in kit if n not in words] == ["FileField", "FileView"]
+    # STU-ART (dark): ``AppImage`` is named in ``_STUDIO_ART_RULES``, only for an org on STUDIO_ART_ORGS.
+    assert [n for n in kit if n not in words] == ["AppImage", "FileField", "FileView"]
+    assert "AppImage({door,name,alt,fallback,className})" in tp._STUDIO_ART_RULES
     libs = _vendor_specs()
     assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.
     assert [lib for lib in libs if lib not in rules] == ["maplibre-gl", "@cc/ui/maps"]
-    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1320, "the rules keep to 1320 words (1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
+    assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1600, "the rules keep to 1600 words (1320 before the round 5 rules of tasks 6607, 6658 and 6681: list pages, forms, who may act, StudioBlockState and Badge, the write answer, totals, record actions and the history answer; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "Every app screen is code" in rules and "manifest-only" not in rules
@@ -2101,3 +2103,39 @@ def test_the_place_rule_needs_the_three_flags_and_not_the_routes(card_mode: None
         assert rules(ORG, ORG, ORG) == with_map
     finally:
         release_tenant(token)
+
+
+def test_the_code_first_rules_carry_the_round_5_findings() -> None:
+    """Task 6607 (round 5 of the Studio build eval, task 6522). Both pilot apps summed one page of a list (25 rows),
+    let anyone approve or pay, wrapped views in StudioBlockState with no signature, and wrote forms that the
+    frame needs a typed submit button for (task 6604). The rules said "ok means the screen drew with data", which
+    the check cannot promise. Mutation: drop a line below -> red."""
+    rules = " ".join(tp._STUDIO_CODE_FIRST_RULES.split())
+    # DATA: the page of a list, and where a total comes from.
+    assert "A list gives 25 rows, and 100 at most" in rules and "a More button" in rules
+    # A total covers every row: the screen reads pages, and the check and the live door agree on that form. The
+    # aggregate stays out until the draft doors play it as the live door does (declared, hot fields, filter).
+    assert "A total or a count covers every row, never one page" in rules
+    assert "read pages of 100 with offset until a page is short" in rules
+    assert "object:<o>.aggregate" not in rules
+    # FORMS: the frame sends a submit only for an explicit submit button inside its form (task 6604).
+    assert '<Button type="submit"> inside the <form>' in rules and 'form="<id of the form>"' in rules
+    assert 'type="button"' in rules
+    # WHO MAY ACT: the viewer is checked, nobody approves their own record, and an empty email fails closed.
+    assert "useMe().email" in rules and "Nobody approves or pays their own record" in rules
+    assert "When either email is empty" in rules
+    # KIT SIGNATURES: the two parts that round 5 found with no signature.
+    assert "StudioBlockState({loading, error, onRetry, noun})" in rules
+    assert "Badge({variant})" in rules and "destructive" in rules
+    # Task 6658 (round 5 rebuild): a create answers {ok, data: {record}}, so a screen that read res.record.id
+    # failed after the save (support-desk P1). A total tile added a rejected claim, and the record actions sat
+    # on a second panel tab (expense-claims P2).
+    assert "A create gives the new record in res.data.record" in rules and "res.data.record.id" in rules
+    assert "After a write, read the lists again" in rules
+    assert "A total leaves out rejected and cancelled records unless its label names them" in rules
+    assert "sit in its footer, never on a tab" in rules
+    # Task 6681: a history read gives ONE row, and a screen gave the rows to RecordPanel `activity` (round 5 P0).
+    assert 'door.read({action: "object:<o>.history", args: {id}}), gives ONE row' in rules
+    assert "changes is {field: {old, new}}" in rules and "never give these rows to a slot such as activity" in rules
+    # CHECK: no promise that ok means data showed.
+    assert "drew with data" not in rules and 'no "undefined" or "NaN"' in rules

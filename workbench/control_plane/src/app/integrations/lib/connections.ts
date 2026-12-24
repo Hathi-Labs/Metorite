@@ -147,6 +147,7 @@ const ERROR_TEXT: Record<string, string> = {
   unreachable: "The server did not answer.",
   timeout: "The server took too long to answer.",
   sync_failed: "The last sync failed.",
+  number_retired: "This personal number is no longer connected. Connect a WhatsApp Business number.",
   template_unavailable: "This connection has no setup that can run. Nothing reads it.",
   // LNK-4b part (d): the codes of a local connector row (LNK-4c).
   link_source_down: `TallyPrime is closed on the computer of the ${programName()}.`,

@@ -39,10 +39,8 @@ git. The hermetic half lists P3 to P6.
   ``test_r8_a_preview_create_id_is_never_stored`` go red. Case d stays green,
   because the mark, not the rollback, holds the event. P5 of the hermetic
   half is the mutation of the mark.
-* P2. ``refusal_for``: drop the preview branch. Case a (unsigned), b, c (both),
-  d, e and ``test_r8_a_preview_create_id_is_never_stored`` go red with 403.
-  Case a (signed) stays green, because a signed call passes the class check
-  and ``_mode`` still answers ``preview``.
+* P2. ``refusal_for``: drop the preview branch. Case c goes red. An object write
+  in a preview needs the direct proof since SHARE-2c (task 6587).
 * P7. ``_run_preview_write``: write with no SAVEPOINT. Cases a (both), b and
   ``test_r8_a_preview_create_id_is_never_stored`` go red.
 """
@@ -90,7 +88,7 @@ def pworld(dworld):  # noqa: F811
 
 
 async def _pcall(org: str, email: str, pid: str, action: str, payload: Any, *,
-                 signed: bool = False, query: dict[str, str] | None = None) -> tuple[int, Any]:
+                 signed: bool = True, query: dict[str, str] | None = None) -> tuple[int, Any]:
     """The real handler, with ``preview=1`` in the query."""
     path = f"/studio/apps/{pid}/actions/{action}"
     headers = _headers(pid, action, email) if signed else {}
@@ -152,14 +150,13 @@ def senders(monkeypatch):
     return called
 
 
-@pytest.mark.parametrize("signed", [False, True], ids=["unsigned", "signed"])
 def test_r8_a_preview_create_update_and_delete_leave_the_object_tables_unchanged(
-        pworld, senders, signed) -> None:
+        pworld, senders) -> None:
     w = pworld
     before = _snapshot(w, w.pkg)
     other = _snapshot(w, w.pkg2)
 
-    async def go() -> tuple[Any, Any, Any]:
+    async def go(signed: bool = True) -> tuple[Any, Any, Any]:
         made = await _pcall(w.a, ANA, w.pkg, "add", {"data": {**_DATA, "site": "Preview 1"}},
                             signed=signed)
         changed = await _pcall(w.a, ANA, w.pkg, "change",
@@ -167,6 +164,12 @@ def test_r8_a_preview_create_update_and_delete_leave_the_object_tables_unchanged
                                signed=signed)
         gone = await _pcall(w.a, ANA, w.pkg, "remove", {"id": w.rec}, signed=signed)
         return made, changed, gone
+
+    # SHARE-2c: with no proof, a preview of a write is refused as the write is.
+    for status, no in _run(w, lambda: go(False)):
+        assert (status, no["code"]) == (403, "approval_required")
+    assert _snapshot(w, w.pkg) == before
+    seen = len(_audits(w, w.pkg))
 
     (s1, made), (s2, changed), (s3, gone) = _run(w, go)
     assert (s1, s2, s3) == (200, 200, 200), (made, changed, gone)
@@ -179,7 +182,7 @@ def test_r8_a_preview_create_update_and_delete_leave_the_object_tables_unchanged
     assert _record_row(w, made["record"]["id"]) is None
     assert _record_row(w, w.rec) is not None
     # The audit rows say simulated, and none says ran.
-    rows = [r[3] for r in _audits(w, w.pkg)]
+    rows = [r[3] for r in _audits(w, w.pkg)][seen:]
     assert [(r["action"], r["outcome"], r.get("preview")) for r in rows] == [
         ("add", "simulated", True), ("change", "simulated", True),
         ("remove", "simulated", True)]

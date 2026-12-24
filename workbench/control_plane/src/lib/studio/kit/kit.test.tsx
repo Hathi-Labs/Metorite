@@ -17,6 +17,7 @@ import { mergeInto } from "./cx";
 import { filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
 import { acceptsFile, filesFrom } from "./fileDropModel";
 import { KIT_PART_NAMES } from "./partNames";
+import { isDrawable, slotOf } from "./record";
 import { collectOptions, SelectContent, SelectGroup, SelectItem, SelectLabel } from "./select";
 import { FileFieldView, FileViewBody, deltaSign } from "./app";
 import { NO_PICK_LINE, PREVIEW_FILE_LINE, pickInto, placeOf, sizeText, stateAfter, typeText, viewKind, type FileFieldState } from "./fileFieldModel";
@@ -937,5 +938,62 @@ describe("FileField and FileView (STU-FILE Q10)", () => {
     expect([sizeText(512), sizeText(48_213), sizeText(2_100_000), sizeText(10_000_000)]).toEqual(["512 B", "48 KB", "2.1 MB", "10.0 MB"]);
     expect([typeText("image/png"), typeText("image/jpeg"), typeText("application/pdf")]).toEqual(["PNG", "JPEG", "PDF"]);
     expect([viewKind("image/jpeg"), viewKind("image/png"), viewKind("application/pdf"), viewKind("image/svg+xml")]).toEqual(["image", "image", "document", "document"]);
+  });
+});
+
+describe("task 6673: the kit Checkbox takes onCheckedChange, as the kit Switch does", () => {
+  // Round 5: site-survey passed onCheckedChange to the app's checkbox, which reads only onChange, so no checklist box
+  // could be ticked. Mutation: export the app's Checkbox from @cc/ui/blocks again -> red.
+  type Handler = (e: { currentTarget: { checked: boolean } }) => void;
+  const handlerOf = (el: unknown): Handler | undefined => (el as { props: { onChange?: Handler } }).props.onChange;
+  it("calls onCheckedChange with the new value, and still calls onChange", () => {
+    const seen: boolean[] = [];
+    const onChange = vi.fn();
+    const el = blocks.Checkbox({ checked: false, onCheckedChange: (v: boolean) => seen.push(v), onChange });
+    handlerOf(el)?.({ currentTarget: { checked: true } });
+    expect(seen).toEqual([true]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+  it("passes no handler when the screen gives none, so a read-only box stays one", () => {
+    expect(handlerOf(blocks.Checkbox({ checked: true, readOnly: true }))).toBeUndefined();
+  });
+  it("maps shadcn's indeterminate to the dash, and a click from the dash reports true", () => {
+    const seen: boolean[] = [];
+    const el = blocks.Checkbox({ checked: "indeterminate", onCheckedChange: (v: boolean) => seen.push(v) });
+    const props = (el as { props: { checked?: boolean; indeterminate?: boolean } }).props;
+    expect(props.checked).toBe(false);
+    expect(props.indeterminate).toBe(true);
+    handlerOf(el)?.({ currentTarget: { checked: true } });
+    expect(seen).toEqual([true]);
+  });
+  it("draws the app's checkbox", () => {
+    const html = renderToStaticMarkup(<blocks.Checkbox aria-label="Done" checked onCheckedChange={() => undefined} />);
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain("cc-checkbox");
+  });
+});
+
+describe("task 6681: a slot of the RecordPanel never takes the screen down", () => {
+  // Round 5: purchase-requests gave `activity` the rows of a history read, and every open of a request showed
+  // "The screen did not load". Mutation: return the value from slotOf as it is -> the render below throws.
+  const history = [{ history: [{ op: "create", actor: "a@x.test", at: "2026-12-01T09:30:00Z", changes: {} }], next: null }];
+  it("draws text, numbers, elements, nothing and lists of these", () => {
+    for (const v of ["a", 1, null, undefined, false, <b key="b" />, ["a", <i key="i" />, [2]]]) expect(isDrawable(v)).toBe(true);
+    for (const v of [history, { a: 1 }, [{ a: 1 }], new Date()]) expect(isDrawable(v)).toBe(false);
+  });
+  it("draws nothing for data, and logs one line that names the slot", () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(slotOf("activity", history)).toBeNull();
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(String(err.mock.calls[0][0])).toContain("`activity` holds data");
+    expect(slotOf("activity", <b />)).not.toBeNull();
+    err.mockRestore();
+  });
+  it("the panel sends each slot through slotOf (review of PR 4918: a server render draws no sheet body)", () => {
+    // Mutation: put `{activity}` back in the Activity tab -> red.
+    const src = readFileSync(path.join(__dirname, "record.tsx"), "utf8");
+    expect(src).toContain('{slotOf("children", children)}');
+    expect(src).toContain('<TabsContent value="activity">{slotOf("activity", activity)}</TabsContent>');
+    expect(src).toContain('{slotOf("footer", footer)}');
   });
 });

@@ -95,6 +95,21 @@ def author_gate_on(organization_id: str | None) -> bool:
     return bool(organization_id) and str(organization_id).strip().lower() in listed
 
 
+def studio_write_on(organization_id: str | None) -> bool:
+    """True when ``WORKFLOW_STUDIO_WRITE_ORGS`` holds the org, or holds ``*``.
+
+    The ONE reader of the flag (BRAIN-5, ``ai_studio_rows/BRAIN-5.md``).
+    Default OFF, and no org answers False. Today it turns on only the stop
+    limit of record events (``triggers._crm_event_storm``). It reads the
+    settings on each call, so a SIGHUP reload applies a flip. The org comes
+    from the session or the bound tenant, never from request input (R5).
+    """
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "workflow_studio_write_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 async def check_author(user: UserContext) -> None:
     """Refuse a workflow write of a caller without ``feature:studio``.
 

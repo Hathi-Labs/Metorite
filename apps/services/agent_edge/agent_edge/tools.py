@@ -95,6 +95,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any
 
+from acb_auth import agent_download_link as download_links
 from acb_auth import agent_oauth, agent_signing
 from acb_auth import agent_upload_link as upload_links
 from acb_auth import app_requests as approval_store
@@ -1481,6 +1482,17 @@ class Tool:
     #: STU-MCP S1. A sentence that :meth:`describe` adds for an organization of
     #: ``agent_oauth.studio_publish_allowed`` only.
     publish_note: str = ""
+    #: STU-MCP S2. The same, and it needs no ``studio:release``.
+    replace_note: str = ""
+    #: STU-MCP S3a (§6.9). True for ``studio_export_data``. It shows only for an
+    #: organization of ``agent_oauth.studio_handover_allowed``.
+    studio_data: bool = False
+    #: STU-MCP S3b. True for ``studio_import_data``. It shows only for an
+    #: organization of ``agent_oauth.studio_migrate_allowed``.
+    studio_migrate: bool = False
+    #: STU-MCP S3b-2. A sentence that the text gains for an organization of
+    #: ``agent_oauth.studio_migrate_allowed`` only. :data:`MIGRATE_KEYS` show with it.
+    migrate_note: str = ""
 
     def describe(self, organization_id: object = None,
                  scopes: frozenset[str] | None = None) -> dict[str, Any]:
@@ -1496,27 +1508,43 @@ class Tool:
         if (self.publish_note and agent_oauth.studio_publish_allowed(organization_id)
                 and (scopes is None or agent_oauth.STUDIO_RELEASE in scopes)):
             note += self.publish_note
+        if self.replace_note and agent_oauth.studio_publish_allowed(organization_id):
+            note += self.replace_note
+        migrate = agent_oauth.studio_migrate_allowed(organization_id)
+        if migrate:
+            note += self.migrate_note
         return {
             "name": self.name,
             "title": self.title,
             "description": session_text(image_text(self.description, organization_id) + note + (
                 write_limit_line() if self.method != "GET" else "")),
-            "inputSchema": shown_inputs(self.input_schema, images=images),
-            "outputSchema": shown_outputs(self.output_schema, organization_id),
+            "inputSchema": shown_inputs(
+                self.input_schema, images=images, replace=not self.studio
+                or agent_oauth.studio_publish_allowed(organization_id),
+                migrate=migrate or not self.migrate_note),
+            "outputSchema": shown_outputs(self.output_schema, organization_id,
+                                          migrate=migrate or not self.migrate_note),
             "annotations": {"title": self.title, **self.annotations},
         }
 
 
-def shown_inputs(schema: Mapping[str, Any], *, images: bool = True) -> dict[str, Any]:
+def shown_inputs(schema: Mapping[str, Any], *, images: bool = True,
+                 replace: bool = True, migrate: bool = True) -> dict[str, Any]:
     """*schema* as ``tools/list`` shows it (SW-23). While the Check flag is
     off, the :data:`CHECK_INPUT` input is left out, at the top and in the
     items of ``updates`` (``update_tasks``). The static schema keeps it, so a
     call that still sends it gets :data:`TEXT_CHECKS_OFF` from the tool.
     CIV-14b fix round 1: with *images* false, :data:`IMAGES_INPUT` is left
-    out too, and a call that still sends it gets the refusal of the gateway."""
+    out too, and a call that still sends it gets the refusal of the gateway.
+    STU-MCP S2: *replace* false leaves :data:`REPLACE_INPUT` out, and
+    S3b-2: *migrate* false leaves :data:`MIGRATE_KEYS` out."""
     hidden = set() if agent_oauth.task_checks_enabled() else {CHECK_INPUT}
     if not images:
         hidden.add(IMAGES_INPUT)
+    if not replace:
+        hidden.add(REPLACE_INPUT)
+    if not migrate:
+        hidden |= MIGRATE_KEYS
     properties = schema.get("properties")
     if not hidden or not isinstance(properties, Mapping):
         return dict(schema)
@@ -1527,15 +1555,29 @@ def shown_inputs(schema: Mapping[str, Any], *, images: bool = True) -> dict[str,
     return {**schema, "properties": kept}
 
 
+#: STU-MCP S2 (§6.9). The input of ``studio_push`` and ``studio_check`` that
+#: makes the files the whole folder of an existing app.
+REPLACE_INPUT = "replace"
+
+#: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
+#: publish that migrates records. An answer holds the outputs only after such a call.
+MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
+                          "record_problems", "problem_count", "stale_views"})
+
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
 
 
-def shown_outputs(schema: Mapping[str, Any], organization_id: object) -> dict[str, Any]:
+def shown_outputs(schema: Mapping[str, Any], organization_id: object, *,
+                  migrate: bool = True) -> dict[str, Any]:
     """*schema* as ``tools/list`` shows it. For an organization off
     ``agent_oauth.studio_folder_allowed``, :data:`STUDIO_STEP_KEY` is left out,
-    so a dark feature is never named (STU-MCP S0)."""
+    so a dark feature is never named (STU-MCP S0). *migrate* false leaves
+    :data:`MIGRATE_KEYS` out (S3b-2)."""
     properties = schema.get("properties")
+    if not migrate and isinstance(properties, Mapping):
+        properties = {k: v for k, v in properties.items() if k not in MIGRATE_KEYS}
+        schema = {**schema, "properties": properties}
     if (not isinstance(properties, Mapping) or STUDIO_STEP_KEY not in properties
             or agent_oauth.studio_folder_allowed(organization_id)):
         return dict(schema)
@@ -9967,6 +10009,15 @@ TEXT_STUDIO_PATH = (
 TEXT_STUDIO_CODE_OFF = (
     "This member may not save code files in Studio, so nothing was saved. Send"
     " only the JSON files, or ask an admin for the code right.")
+#: STU-MCP S2. The two texts for a call with ``replace``. There a file that the
+#: call leaves out goes, so "send only the JSON files" would remove each screen.
+TEXT_STUDIO_CODE_OFF_REPLACE = (
+    "This member may not save or remove code files in Studio, so nothing was saved."
+    " Ask an admin for the code right. To change only the JSON files, send those"
+    " files without replace.")
+TEXT_STUDIO_INVALID_REPLACE = (
+    "The folder is not valid, so nothing was saved. Call studio_check with the"
+    " same files and with replace to see each problem with its file and its line.")
 TEXT_STUDIO_LIMIT = (
     "This member holds the most Studio apps that one member can hold. Nothing was"
     " saved. Delete an app in Studio first.")
@@ -9977,6 +10028,12 @@ TEXT_STUDIO_BASE = "Send base, the tree_sha that studio_pull gave, with package_
 TEXT_STUDIO_NEW_NULL = (
     "A new draft takes the whole folder. No file may be null, and app.json is"
     " needed.")
+TEXT_STUDIO_REPLACE = (
+    "replace needs package_id, and base in a push. files is then the whole folder,"
+    " with app.json, and no file is null. Nothing was saved.")
+TEXT_STUDIO_REPLACE_OFF = (
+    "An overwrite by an agent is turned off for this organization. Nothing was"
+    " saved. Send only the changed files, without replace.")
 TEXT_STUDIO_TEXT = "A file or a path holds text that is not valid UTF-8."
 TEXT_STUDIO_KEY_REUSED = (
     "This idempotency_key was used for a different push. Send a new key.")
@@ -10014,6 +10071,30 @@ def studio_url(package_id: str) -> str:
     return f"{base}/studio/build?pkg={package_id}"
 
 
+def _studio_replace(ctx: Context, args: Mapping[str, Any]) -> bool:
+    """True when the call overwrites an app (STU-MCP S2). Then the files are
+    the whole folder. The gateway reads the same flag again."""
+    if args.get(REPLACE_INPUT) is not True:
+        return False
+    if not agent_oauth.studio_publish_allowed(ctx.caller.lookup.organization_id):
+        raise ToolError(TEXT_STUDIO_REPLACE_OFF)
+    files = args.get("files")
+    if args.get("package_id") is None or not isinstance(files, dict) or (
+            None in files.values() or "app.json" not in files):
+        raise ToolError(TEXT_STUDIO_REPLACE)
+    return True
+
+
+def _not_owner_text(detail: Any) -> str:
+    """The text of 403 ``not_app_owner`` (STU-MCP S2). It names the owner only
+    in the shape of an address."""
+    owner = detail.get("owner") if isinstance(detail, dict) else None
+    named = shaped(owner, _EMAIL_RE)
+    who = f" The owner is {named}." if isinstance(named, str) else ""
+    return ("This member can open this app and does not own it, so the draft was not read"
+            " or changed. Only the owner can change it or publish it." + who)
+
+
 def _studio_files(args: Mapping[str, Any], *, whole: bool) -> dict[str, str | None]:
     """The ``files`` input. Each text must hold valid UTF-8, because the
     fingerprint and the gateway read it as UTF-8. With *whole* (a whole
@@ -10036,7 +10117,7 @@ def _studio_files(args: Mapping[str, Any], *, whole: bool) -> dict[str, str | No
     return dict(files)
 
 
-def _studio_answer(answer: Answer, *, saves: bool) -> Any:
+def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False) -> Any:
     """The body of one answer of a Studio folder route, or the fixed text of
     its refusal. A 404 is a draft of no one the member knows, or the flag. A
     409 has the text of its code. ``package_exists`` names the id of the
@@ -10055,12 +10136,14 @@ def _studio_answer(answer: Answer, *, saves: bool) -> Any:
             " the id in app.json. Nothing was saved.")
     if answer.status == 409 and isinstance(code, str) and code in _STUDIO_CODES:
         raise ToolError(_STUDIO_CODES[code])
+    if answer.status == 403 and code == "not_app_owner":
+        raise ToolError(_not_owner_text(detail))
     if answer.status == 403 and isinstance(code, str):
-        raise ToolError(TEXT_STUDIO_CODE_OFF)
+        raise ToolError(TEXT_STUDIO_CODE_OFF_REPLACE if replace else TEXT_STUDIO_CODE_OFF)
     if answer.status == 413:
         raise ToolError(TEXT_STUDIO_TOO_LARGE)
     if saves and answer.status == 422:
-        raise ToolError(TEXT_STUDIO_INVALID)
+        raise ToolError(TEXT_STUDIO_INVALID_REPLACE if replace else TEXT_STUDIO_INVALID)
     return _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
 
 
@@ -10080,7 +10163,7 @@ async def _studio_write(ctx: Context, method: str, template: str, json_body: Map
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
-    return _studio_answer(answer, saves=saves)
+    return _studio_answer(answer, saves=saves, replace=REPLACE_INPUT in json_body)
 
 
 def _problem_out(problem: Any) -> dict[str, Any] | None:
@@ -10136,10 +10219,11 @@ _STUDIO_PULL_OUTPUT: dict[str, Any] = {
 
 
 async def _studio_get(ctx: Context, template: str,
-                      path_params: Mapping[str, str] | None = None) -> Any:
+                      path_params: Mapping[str, str] | None = None,
+                      query: list[tuple[str, str]] | None = None) -> Any:
     try:
         answer = await gateway_get(ctx.key, ctx.caller.lookup, template,
-                                   path_params=path_params, query=[], session=ctx.session)
+                                   path_params=path_params, query=query or [], session=ctx.session)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
@@ -10147,6 +10231,10 @@ async def _studio_get(ctx: Context, template: str,
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     if answer.status == 409 and isinstance(detail, dict) and detail.get("code") == "path_collision":
         raise ToolError(TEXT_STUDIO_PATH)
+    if answer.status == 403 and isinstance(detail, dict) and detail.get("code") == "not_app_owner":
+        raise ToolError(_not_owner_text(detail))
+    if isinstance(detail, dict) and detail.get("code") in _BACKUP_CODES:
+        raise ToolError(_BACKUP_CODES[detail["code"]])
     return _body_of(answer, TEXT_STUDIO_NOT_FOUND)
 
 
@@ -10217,6 +10305,10 @@ _STUDIO_CHECK_INPUT: dict[str, Any] = {
             "description": "With package_id: only the changed files, path to text, and"
                            " null deletes a file. Without it: the whole folder, with"
                            " app.json."},
+        REPLACE_INPUT: {
+            "type": "boolean",
+            "description": "With package_id. true checks files as the whole folder of an"
+                           " overwrite, as studio_push with replace saves it."},
     },
     "required": ["files"],
     "additionalProperties": False,
@@ -10238,12 +10330,14 @@ async def _studio_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``studio_check``: one POST that writes nothing. The gateway joins the
     folder and runs the validator."""
     package_id = args.get("package_id")
+    replace = _studio_replace(ctx, args)
     files = _studio_files(args, whole=package_id is None)
     if package_id is None:
         body = await _studio_write(ctx, "POST", STUDIO_FOLDER_CHECK_ROUTE, {"files": files},
                                    saves=False)
     else:
-        body = await _studio_write(ctx, "POST", STUDIO_TREE_CHECK_ROUTE, {"files": files},
+        body = await _studio_write(ctx, "POST", STUDIO_TREE_CHECK_ROUTE,
+                                   {"files": files, **({REPLACE_INPUT: True} if replace else {})},
                                    path_params={"package_id": str(package_id)}, saves=False)
     if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
         raise ToolError(TEXT_BUSY)
@@ -10274,7 +10368,7 @@ STUDIO_CHECK = Tool(
     run=_studio_check,
     routes=(),
     method="POST",
-    edge_inputs=frozenset({"package_id", "files"}),
+    edge_inputs=frozenset({"package_id", "files", REPLACE_INPUT}),
     alt_writes=(("POST", STUDIO_FOLDER_CHECK_ROUTE),),
     # It writes nothing, so it keeps the hints of a read (READ_ONLY_POST_TOOLS).
     annotations=dict(READ_ANNOTATIONS),
@@ -10286,6 +10380,10 @@ STUDIO_CHECK = Tool(
 
 #: STU-MCP S1. What a push adds while the publish flag of the organization is on.
 _PUBLISH_NOTE = " When the member asks you to publish, call studio_publish with the new tree_sha."
+#: STU-MCP S2. What a push adds under the same flag, for each scope.
+_REPLACE_NOTE = (
+    " To overwrite an app with a whole new folder, send replace true with package_id"
+    " and base. The old draft stays in the history of Studio.")
 
 _STUDIO_PUSH_INPUT: dict[str, Any] = {
     "type": "object",
@@ -10303,6 +10401,11 @@ _STUDIO_PUSH_INPUT: dict[str, Any] = {
             "description": "With package_id: only the changed files, path to text, and"
                            " null deletes a file. With new_name: the whole folder, with"
                            " app.json."},
+        REPLACE_INPUT: {
+            "type": "boolean",
+            "description": "With package_id and base. true overwrites the draft: files is"
+                           " the whole folder, and each file that it does not name goes."
+                           " The app keeps its id, its logo, its graphics and its logic/ files."},
         "idempotency_key": {
             "type": "string", "pattern": idempotency.KEY_PATTERN,
             "description": branded("8 to 128 letters, digits and . _ : -. Use a new key for"
@@ -10319,6 +10422,7 @@ _STUDIO_PUSH_OUTPUT: dict[str, Any] = {
     "properties": {
         "package_id": {"type": "string"}, "tree_sha": {"type": "string"},
         "studio_url": {"type": "string"}, "created": {"type": "boolean"},
+        "kept": {"type": "array", "items": _SHAPED_OR_NULL},
     },
     "required": ["package_id", "studio_url", "created"],
     "additionalProperties": False,
@@ -10333,7 +10437,9 @@ async def _send_push(ctx: Context, args: Mapping[str, Any], files: dict[str, str
     if args.get("package_id") is not None:
         pid = str(args["package_id"])
         body = await _studio_write(
-            ctx, "PUT", STUDIO_TREE_ROUTE, {"base": str(args["base"]), "files": files},
+            ctx, "PUT", STUDIO_TREE_ROUTE,
+            {"base": str(args["base"]), "files": files,
+             **({REPLACE_INPUT: True} if args.get(REPLACE_INPUT) is True else {})},
             path_params={"package_id": pid}, saves=True, sent=sent)
     else:
         body = await _studio_write(
@@ -10343,7 +10449,10 @@ async def _send_push(ctx: Context, args: Mapping[str, Any], files: dict[str, str
     sha = body.get("tree_sha") if isinstance(body, dict) else None
     if pid is None or not isinstance(sha, str):
         raise ToolError(TEXT_BUSY)
-    return {"package_id": pid, "tree_sha": sha}
+    kept = body.get("kept")
+    return {"package_id": pid, "tree_sha": sha,
+            **({"kept": [shaped(p, _STUDIO_PATH_RE) for p in kept if isinstance(p, str)]}
+               if isinstance(kept, list) else {})}
 
 
 async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -10357,6 +10466,7 @@ async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(TEXT_STUDIO_BASE)
     if new and (args.get("base") is not None or not str(args["new_name"]).strip()):
         raise ToolError(TEXT_STUDIO_PICK)
+    _studio_replace(ctx, args)
     files = _studio_files(args, whole=new)
     claim = await _claim_slot(ctx, "studio_push", str(args["idempotency_key"]), args,
                               _STUDIO_KEY_TEXTS)
@@ -10391,11 +10501,13 @@ STUDIO_PUSH = Tool(
     run=_studio_push,
     routes=(),
     method="PUT",
-    edge_inputs=frozenset({"package_id", "base", "new_name", "files", "idempotency_key"}),
+    edge_inputs=frozenset({"package_id", "base", "new_name", "files", REPLACE_INPUT,
+                           "idempotency_key"}),
     alt_writes=(("POST", STUDIO_CREATE_ROUTE),),
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     publish_note=_PUBLISH_NOTE,
+    replace_note=_REPLACE_NOTE,
 )
 
 
@@ -10432,6 +10544,35 @@ _PUBLISH_CODES: Mapping[str, str] = {
     "sandbox_tool_publish_refused": TEXT_PUBLISH_TOOL,
 }
 
+TEXT_MIGRATE_OFF = (
+    "The migration of app data by an agent is turned off for this organization. Nothing was"
+    " published.")
+TEXT_MIGRATE_TABLES = "remove_objects needs backup_id. Nothing was published."
+_NOTHING = " Nothing was published."
+#: The codes of a publish with ``backup_id``, each with its fixed text.
+_MIGRATE_CODES: Mapping[str, str] = {
+    "no_backup": "This app has no such backup, or the backup has expired. Call"
+                 " studio_export_data with package_id only, to make a new one." + _NOTHING,
+    "backup_not_ready": "This backup is not ready. Call studio_export_data until state is"
+                        " ready." + _NOTHING,
+    "backup_used": "Another migration used this backup, or it has expired. Make a new one with"
+                   " studio_export_data." + _NOTHING,
+    "data_changed": "The data of the app changed after this backup. Make a new backup with"
+                    " studio_export_data, and import the records again." + _NOTHING,
+    "draft_is_live": "This draft is live already, so it needs no migration." + _NOTHING,
+    "batch_open": "A batch of this app is open. Let it end in Studio, then make a new backup."
+                  + _NOTHING,
+    "installs_behind": "The organization or a group installed this app, and that install keeps the"
+                       " old version. The old version cannot run on the new tables. Ask the member"
+                       " to remove these installs in Studio first." + _NOTHING,
+    "too_large": "This app holds too much data for one migration." + _NOTHING,
+    "too_slow": "The migration took too long, so it stopped. Try once more later. When it"
+                " stops again, the app holds too many records for one migration." + _NOTHING,
+    "migration_runs": "Another migration of this backup runs now. Try again in a minute.",
+    "not_published": "The new version breaks a limit of the organization or a rule of the tables."
+                     " The member can publish in Studio to read the reason." + _NOTHING,
+}
+
 _STUDIO_PUBLISH_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -10446,6 +10587,14 @@ _STUDIO_PUBLISH_INPUT: dict[str, Any] = {
         "notes": {"type": "string", "maxLength": STUDIO_NOTES_MAX,
                   "description": "What changed in this version, for the people who use the"
                                  " app."},
+        "backup_id": {"type": "string", "pattern": _UUID_PATTERN,
+                      "description": "The backup of studio_export_data that this publish migrates"
+                                     " from. Send it when the tables or the records change."},
+        "remove_objects": {
+            "type": "array", "maxItems": 50,
+            "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"},
+            "description": "Each table that the draft no longer has and that goes with all its"
+                           " records. Send it with backup_id."},
     },
     "required": ["package_id", "tree_sha"],
     "additionalProperties": False,
@@ -10464,7 +10613,8 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
     "package_id": {"type": "string"},
     "version": {"type": ["integer", "null"]},
     "studio_url": {"type": "string"},
-    "reason": {"type": ["string", "null"], "enum": ["not_valid", "objects_out_of_sync", None]},
+    "reason": {"type": ["string", "null"], "enum": [
+        "not_valid", "objects_out_of_sync", "tables_removed", "records_do_not_fit", None]},
     "problems": {"type": "array", "items": _PUBLISH_PROBLEM_SCHEMA},
     "unchecked_screens": {"type": "array", "items": _SHAPED_OR_NULL},
     "installs_behind": {"type": "array", "items": _object({
@@ -10474,6 +10624,20 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
     "fields_added": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
 })
+
+# S3b-2. No one is required: an answer holds them only after a call with backup_id.
+_STUDIO_PUBLISH_OUTPUT["properties"] |= {
+    "state": {"type": "string", "enum": ["running", "done", "refused"]},
+    "migrated": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL,
+        **{k: {"type": "integer"} for k in ("kept", "changed", "added", "removed")}})},
+    "record_problems": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "id": {"type": ["string", "null"]},
+        "field": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA})},
+    "problem_count": {"type": "integer"},
+    "stale_views": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
+}
 
 #: The name of a table or a field in a manifest.
 _OBJECT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
@@ -10511,15 +10675,56 @@ def _sync_problem(problem: Any) -> dict[str, Any] | None:
             "object": name, "field": problem.get("field"), "kind": problem.get("kind")}
 
 
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    """The outputs of a publish with ``backup_id`` (:data:`MIGRATE_KEYS`)."""
+    moved = body.get("migrated")
+    rows = _dicts(body.get("problems"))
+    return {
+        "state": state,
+        "migrated": [{"object": shaped(name, _OBJECT_NAME_RE),
+                      **{k: _whole(n.get(k)) or 0 for k in ("kept", "changed", "added", "removed")}}
+                     for name, n in moved.items() if isinstance(n, dict)]
+        if isinstance(moved, dict) else [],
+        "record_problems": [{
+            "object": shaped(p.get("object"), _OBJECT_NAME_RE), "id": _id(p.get("id")),
+            "field": shaped(p.get("field"), _OBJECT_NAME_RE),
+            "message": untrusted(p.get("message")) or untrusted("")} for p in rows],
+        "problem_count": _whole(body.get("problem_count")) or len(rows),
+        "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
+                         "name": untrusted(v.get("name")) or untrusted("")}
+                        for v in _dicts(body.get("stale_views"))],
+    }
+
+
+def _migrate_sent(ctx: Context, args: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``backup_id`` and the ``remove_objects`` of the body, or neither."""
+    if args.get("backup_id") is None and args.get("remove_objects") is None:
+        return {}
+    if not agent_oauth.studio_migrate_allowed(ctx.caller.lookup.organization_id):
+        raise ToolError(TEXT_MIGRATE_OFF)
+    if args.get("backup_id") is None:
+        raise ToolError(TEXT_MIGRATE_TABLES)
+    return {"backup_id": str(args["backup_id"]),
+            "remove_objects": [str(n) for n in args.get("remove_objects") or []]}
+
+
 async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``studio_publish``: one POST on the publish route of the Studio page.
 
     It takes no ``idempotency_key``. ``tree_sha`` names one draft, and the
     route answers the live version with ``created`` false when that version
     holds the same draft. So a repeat after a lost answer makes no second
-    version. A 422 and ``objects_out_of_sync`` come back as problems."""
+    version. A 422 and ``objects_out_of_sync`` come back as problems.
+
+    S3b-2: with ``backup_id`` the route runs a job, and the same call again reads
+    it. ``state`` ``running`` says that nothing is live yet."""
     pid = str(args["package_id"])
-    body: dict[str, Any] = {"tree_sha": str(args["tree_sha"])}
+    move = _migrate_sent(ctx, args)
+    body: dict[str, Any] = {"tree_sha": str(args["tree_sha"]), **move}
     if args.get("notes") is not None:
         body["notes"] = str(args["notes"])
         try:
@@ -10540,17 +10745,34 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         found = detail.get("errors")
         rows = found if isinstance(found, list) and found else [
             {"message": detail.get("message")}]
-        return _publish_refused(pid, "not_valid", rows)
+        return {**_publish_refused(pid, "not_valid", rows),
+                **(_migrate_out("refused", {}) if move else {})}
     if answer.status == 409 and isinstance(detail, dict) and code == "objects_out_of_sync":
         found = detail.get("problems")
         return _publish_refused(pid, "objects_out_of_sync", [
-            _sync_problem(p) for p in found] if isinstance(found, list) else [])
+            _sync_problem(p) for p in found] if isinstance(found, list) else []) | (
+            _migrate_out("refused", {}) if move else {})
+    if move and answer.status == 409 and code == "records_do_not_fit":
+        return _publish_refused(pid, code, []) | _migrate_out("refused", detail)
+    if move and answer.status == 409 and code == "tables_removed":
+        return _publish_refused(pid, code, [
+            _sync_problem({"object": t.get("object"), "message":
+                           f"The draft has no such table, and it holds {_whole(t.get('records'))}"
+                           " records. Name it in remove_objects, or move its records."})
+            for t in _dicts(detail.get("tables"))]) | _migrate_out("refused", {})
+    if move and answer.status in (404, 409) and code in _MIGRATE_CODES:
+        raise ToolError(_MIGRATE_CODES[code])
     if answer.status == 409 and isinstance(code, str):
         raise ToolError(_PUBLISH_CODES.get(code, TEXT_PUBLISH_CONFLICT))
+    if answer.status == 403 and code == "not_app_owner":
+        raise ToolError(_not_owner_text(detail))
     if answer.status == 403 and isinstance(code, str):
         raise ToolError(TEXT_PUBLISH_CODE_OFF if code in ("code_off", "code_paused")
                         else TEXT_PUBLISH_RIGHT)
     out = _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
+    if move and isinstance(out, dict) and out.get("state") == "running":
+        return {**_publish_refused(pid, "not_valid", []), "reason": None,
+                **_migrate_out("running", {})}
     version = out.get("version") if isinstance(out, dict) else None
     number = version.get("version") if isinstance(version, dict) else None
     if not isinstance(number, int) or isinstance(number, bool):
@@ -10577,8 +10799,19 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                           "field": shaped(p[1], _OBJECT_NAME_RE)}
                          for p in added if isinstance(p, list) and len(p) == 2]
         if isinstance(added, list) else [],
+        **(_migrate_out("done", out) if move else {}),
     }
 
+
+#: S3b-2. The text that ``studio_publish`` gains with the migration flag.
+_MIGRATE_NOTE = (
+    " When the reason is objects_out_of_sync, or when you change records, migrate the data: call"
+    " studio_export_data for a backup, studio_import_data for each record that changes, and then"
+    " this tool with the backup_id. The new version and its records go live in one step, or"
+    " nothing changes. With state running, repeat the same call until state is done."
+    " record_problems names each record that does not fit. Name a table in remove_objects only"
+    " when the member agrees that its records go. stale_views lists the saved views that name a"
+    " table or a field that is gone. Tell the member about them.")
 
 STUDIO_PUBLISH = Tool(
     name="studio_publish",
@@ -10605,11 +10838,417 @@ STUDIO_PUBLISH = Tool(
     not_found=TEXT_STUDIO_NOT_FOUND,
     run=_studio_publish,
     # The route reads a raw body and no model, as PUT .../tree does.
-    edge_inputs=frozenset({"tree_sha", "notes"}),
+    edge_inputs=frozenset({"tree_sha", "notes", "backup_id", "remove_objects"}),
     method="POST",
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     studio_publish=True,
+    migrate_note=_MIGRATE_NOTE,
+)
+
+
+# studio_export_data (STU-MCP S3a, ai_studio.md §6.9, task 6507)
+
+STUDIO_BACKUPS_ROUTE = "/studio/packages/{package_id}/backups"
+STUDIO_BACKUP_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}"
+STUDIO_BACKUP_RECORDS_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/records"
+STUDIO_BACKUP_FILES_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/files"
+#: S3a-2. Only the download door reads it (``agent_edge/studio_file_download.py``).
+STUDIO_BACKUP_FILE_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"
+#: The path of the download door, on the host of the edge. It holds no link.
+STUDIO_FILE_DOOR_PATH = "/files/studio"
+
+#: The most records of one page. A copy of ``data_backups.PAGE_RECORDS`` of the
+#: gateway. ``test_mcp_edge_studio_export.py`` pins the two equal.
+STUDIO_EXPORT_PAGE_MAX = 500
+#: The most files of one page. A copy of ``data_backups.PAGE_FILES``.
+STUDIO_EXPORT_FILES_MAX = 100
+
+TEXT_EXPORT_OFF = "The export of app data by an agent is turned off for this organization."
+TEXT_EXPORT_INPUTS = (
+    "Send object with backup_id. Send files, cursor and limit only with object.")
+#: The codes of the backup routes, each with its fixed text.
+_BACKUP_CODES: Mapping[str, str] = {
+    "no_backup": "This app has no such backup, or the backup has expired. Call"
+                 " studio_export_data with package_id only, to make a new one.",
+    "no_object": "The backup has no table of that name. The objects of the backup name each one.",
+    "backup_not_ready": "This backup is not ready. Call studio_export_data with package_id"
+                        " and backup_id until state is ready.",
+}
+
+_STUDIO_EXPORT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {**_PACKAGE_ID_INPUT,
+                       "description": "The app of this member. An id from studio_pull."},
+        "backup_id": {"type": "string", "pattern": _UUID_PATTERN,
+                      "description": "A backup that this tool made. Leave it out to make a new"
+                                     " backup."},
+        "object": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                   "description": "The table to read, a name of objects. Send it with"
+                                  " backup_id, when state is ready."},
+        "cursor": {"type": "string", "pattern": _UUID_PATTERN,
+                   "description": "The next_cursor of the page before."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": STUDIO_EXPORT_PAGE_MAX,
+                  "description": "The most records of the page. The default is 500. A page"
+                                 " also ends at 1 MB. A page of files holds 100 at most."},
+        "files": {"type": "boolean",
+                  "description": "True gives the files of object in place of its records, each"
+                                 " with a link."},
+    },
+    "required": ["package_id"],
+    "additionalProperties": False,
+}
+
+_STUDIO_EXPORT_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "backup_id": {"type": "string"},
+        "state": {"type": "string", "enum": ["running", "ready", "failed"]},
+        "failure": {"type": ["string", "null"],
+                    "enum": ["too_large", "timed_out", "stopped", "fault", None]},
+        "app_version": {"type": ["integer", "null"]},
+        "expires_at": {"type": ["string", "null"]},
+        "objects": {"type": "array", "items": _object({
+            "name": _SHAPED_OR_NULL,
+            "fields": {"type": "array", "items": _object({
+                "key": _SHAPED_OR_NULL, "type": _SHAPED_OR_NULL})},
+            "records": {"type": "integer"}, "files": {"type": "integer"}})},
+        "needed_bytes": {"type": ["integer", "null"]},
+        "limit_bytes": {"type": ["integer", "null"]},
+        "object": {"type": "string"},
+        "records": {"type": "array", "items": _object({
+            "id": {"type": "string"}, "data": _UNTRUSTED_SCHEMA,
+            "created_at": {"type": ["string", "null"]},
+            "updated_at": {"type": ["string", "null"]}})},
+        "withheld": {"type": "array", "items": _SHAPED_OR_NULL},
+        "files": {"type": "array", "items": _object({
+            "id": {"type": "string"}, "record_id": {"type": "string"},
+            "field": _SHAPED_OR_NULL,
+            "name": {"anyOf": [_UNTRUSTED_SCHEMA, {"type": "null"}]},
+            "mime": _SHAPED_OR_NULL, "size_bytes": {"type": "integer"},
+            "withheld": {"type": "boolean"}, "link": {"type": ["string", "null"]}})},
+        "download": _object({
+            "url": {"type": "string"}, "curl": {"type": "string"},
+            "powershell": {"type": "string"}, "expires_at": {"type": "string"}}),
+        "next_cursor": {"type": ["string", "null"]},
+    },
+    "required": ["backup_id"],
+    "additionalProperties": False,
+}
+
+
+def _whole(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _backup_out(body: Any) -> dict[str, Any]:
+    """The state of a backup. The name of a table or a field is plain only in
+    its own shape."""
+    bid = _id(body.get("backup_id")) if isinstance(body, dict) else None
+    state = body.get("state") if isinstance(body, dict) else None
+    if bid is None or state not in ("running", "ready", "failed"):
+        raise ToolError(TEXT_BUSY)
+    why = body.get("failure")
+    objects = body.get("objects")
+    return {
+        "backup_id": bid, "state": state,
+        "failure": why if why in ("too_large", "timed_out", "stopped", "fault")
+        else ("fault" if state == "failed" else None),
+        "app_version": _whole(body.get("app_version")),
+        "expires_at": _str_or_none(body.get("expires_at")),
+        "objects": [{
+            "name": shaped(o.get("name"), _OBJECT_NAME_RE),
+            "fields": [{"key": shaped(f.get("key"), _OBJECT_NAME_RE),
+                        "type": shaped(f.get("type"), _OBJECT_NAME_RE)}
+                       for f in o.get("fields") or [] if isinstance(f, dict)],
+            "records": _whole(o.get("records")) or 0, "files": _whole(o.get("files")) or 0}
+            for o in objects if isinstance(o, dict)] if isinstance(objects, list) else [],
+        "needed_bytes": _whole(body.get("needed_bytes")),
+        "limit_bytes": _whole(body.get("limit_bytes")),
+    }
+
+
+def _backup_files_out(ctx: Context, pid: str, bid: str, name: str, body: Any) -> dict[str, Any]:
+    """One page of files, each with a signed link of this connection (S3a-2).
+    The command names the file by its id, because a name is text of a member."""
+    rows = body.get("files") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ToolError(TEXT_BUSY)
+    who, ends = ctx.caller.lookup, int(time.time()) + download_links.LINK_TTL_S
+    files = []
+    for row in rows:
+        fid = _id(row.get("id")) if isinstance(row, dict) else None
+        rid = _id(row.get("record_id")) if isinstance(row, dict) else None
+        if fid is None or rid is None:
+            raise ToolError(TEXT_BUSY)
+        # Only a plain False opens a file: another answer reads as withheld.
+        kept = row.get("withheld") is not False
+        files.append({
+            "id": fid, "record_id": rid, "field": shaped(row.get("field"), _OBJECT_NAME_RE),
+            "name": None if kept else untrusted(str(row.get("name") or "")),
+            "mime": shaped(row.get("mime"), _MIME_RE),
+            "size_bytes": _whole(row.get("size_bytes")) or 0,
+            "withheld": kept, "link": None if kept else download_links.new_link(ctx.key, download_links.FileLink(
+                who.organization_id, who.connection_id, pid, bid, fid), ends)})
+    url = f"{agent_oauth.issuer()}{STUDIO_FILE_DOOR_PATH}"
+    tail = f" -sS --fail-with-body -H 'Authorization: Bearer LINK' -o ID '{url}'"
+    return {"backup_id": bid, "object": name, "files": files, "download": {
+        "url": url, "curl": "curl" + tail, "powershell": "curl.exe" + tail,
+        "expires_at": datetime.fromtimestamp(ends, UTC).isoformat(timespec="seconds")},
+        "next_cursor": _id(body.get("next_cursor"))}
+
+
+async def _studio_export_data(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_export_data``: one request. With ``package_id`` only, a POST
+    that starts a backup. With ``backup_id``, the state of that backup. With
+    ``object`` too, one page of the records of that table, or with ``files``
+    one page of its files.
+
+    ``data`` is the JSON text of the values as ``untrusted_text``, so a value
+    of a member never reads as an instruction and keeps its exact form."""
+    pid, bid, name = str(args["package_id"]), args.get("backup_id"), args.get("object")
+    if (name is not None and bid is None) or (
+            name is None and any(args.get(k) is not None for k in ("files", "cursor", "limit"))):
+        raise ToolError(TEXT_EXPORT_INPUTS)
+    if bid is None:
+        return _backup_out(await _studio_write(
+            ctx, "POST", STUDIO_BACKUPS_ROUTE, {}, path_params={"package_id": pid}, saves=False))
+    at = {"package_id": pid, "backup_id": str(bid)}
+    if name is None:
+        return _backup_out(await _studio_get(ctx, STUDIO_BACKUP_ROUTE, at))
+    query = [("object", str(name))]
+    if args.get("cursor") is not None:
+        query.append(("cursor", str(args["cursor"])))
+    limit = args.get("limit")
+    if args.get("files"):
+        if limit is not None:
+            query.append(("limit", str(min(int(limit), STUDIO_EXPORT_FILES_MAX))))
+        return _backup_files_out(ctx, pid, str(bid), str(name), await _studio_get(
+            ctx, STUDIO_BACKUP_FILES_ROUTE, at, query))
+    if limit is not None:
+        query.append(("limit", str(limit)))
+    body = await _studio_get(ctx, STUDIO_BACKUP_RECORDS_ROUTE, at, query)
+    rows = body.get("records") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ToolError(TEXT_BUSY)
+    records = []
+    for row in rows:
+        rid = _id(row.get("id")) if isinstance(row, dict) else None
+        if rid is None:
+            raise ToolError(TEXT_BUSY)
+        records.append({
+            "id": rid,
+            "data": untrusted(json.dumps(row.get("data"), ensure_ascii=False,
+                                         separators=(",", ":"))),
+            "created_at": _str_or_none(row.get("created_at")),
+            "updated_at": _str_or_none(row.get("updated_at"))})
+    # A missing key must never read as an empty value, so the names always leave.
+    withheld = body.get("withheld")
+    if not isinstance(withheld, list):
+        raise ToolError(TEXT_BUSY)
+    return {"backup_id": str(bid), "object": str(name), "records": records,
+            "withheld": [shaped(k, _OBJECT_NAME_RE) for k in withheld],
+            "next_cursor": _id(body.get("next_cursor"))}
+
+
+STUDIO_EXPORT_DATA = Tool(
+    name="studio_export_data",
+    title="Back up and read the data of a Studio app",
+    description=(
+        branded("Back up all records and files of a Studio app of this member, and read the"
+        " records. It changes no record. Call it only when the member asks you to"
+        " change an app that holds data, or asks for the data. First, send package_id:"
+        " Metorite starts a backup and answers backup_id and state. While state is"
+        " running, send package_id and backup_id again after some seconds. When state"
+        " is ready, objects lists each table with its fields and its counts. Then send"
+        " object too, and follow next_cursor until it is null. Each data is the JSON"
+        " text of the values of one record. withheld names each sensitive field: its"
+        " values are in the backup and not in data, so never read them as empty."
+        " Metorite keeps a backup for 30 days, and at"
+        " most 5 unused ones of an app. For the files of a table, send"
+        " files true too: each file has a link that works for 10 minutes. Run the curl"
+        " command of download, or powershell on Windows, with link in place of LINK and id"
+        " in place of ID, one file at a time. A withheld file has no link: the app made it"
+        " from sensitive values, and it stays in the backup. When the command fails, read the file for"
+        " the reason, and delete it. A file without its size_bytes is not whole: get it"
+        " again. Keep the"
+        " records and the files on the disk of the member only, and send them nowhere"
+        " else.") + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_RELEASE,
+    input_schema=_STUDIO_EXPORT_INPUT,
+    output_schema=_STUDIO_EXPORT_OUTPUT,
+    route=STUDIO_BACKUPS_ROUTE,
+    params={"package_id": "package_id", "backup_id": "backup_id", "object": "object",
+            "cursor": "cursor", "limit": "limit"},
+    edge_inputs=frozenset({"files"}),
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_export_data,
+    routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE, STUDIO_BACKUP_FILES_ROUTE,
+            STUDIO_BACKUP_FILE_ROUTE),
+    param_routes=(STUDIO_BACKUP_ROUTE, STUDIO_BACKUP_RECORDS_ROUTE, STUDIO_BACKUP_FILES_ROUTE),
+    method="POST",
+    # A repeat with no backup_id makes a second backup.
+    annotations=dict(CREATE_ANNOTATIONS),
+    studio=True,
+    studio_data=True,
+)
+
+
+# studio_import_data (STU-MCP S3b-1, ai_studio.md §6.9, task 6508)
+
+STUDIO_IMPORT_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/import"
+#: The most records of one call. A copy of ``data_migrate.IMPORT_RECORDS``.
+#: ``test_mcp_edge_studio_import.py`` pins the two equal.
+STUDIO_IMPORT_MAX = 500
+
+TEXT_IMPORT_OFF = "The migration of app data by an agent is turned off for this organization."
+TEXT_IMPORT_RECORD = (
+    "Each record takes data with all its values, or remove true with its id. Nothing was staged.")
+#: The codes of the import route, each with its fixed text.
+_IMPORT_CODES: Mapping[str, str] = {
+    "no_table": "The draft has no table of that name. Push the draft with studio_push first.",
+    "backup_used": "This backup takes no more records, because a migration used it. Call"
+                   " studio_export_data with package_id only, to make a new one.",
+    "staged_full": "The staged records pass the limit of the organization, so nothing of this"
+                   " call was staged.",
+    "body_too_large": "This call is too large. Send fewer records in each call.",
+}
+
+_STUDIO_IMPORT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {**_PACKAGE_ID_INPUT,
+                       "description": "The app of this member. An id from studio_pull."},
+        "backup_id": {"type": "string", "pattern": _UUID_PATTERN,
+                      "description": "The ready backup of studio_export_data."},
+        "tree_sha": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                     "description": "The tree_sha that studio_push gave for the new draft."},
+        "object": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                   "description": "The table of the draft that holds the records."},
+        "records": {
+            "type": "array", "minItems": 1, "maxItems": STUDIO_IMPORT_MAX,
+            "description": "The records. A whole call holds 1 MB at most.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "pattern": _UUID_PATTERN,
+                           "description": "The id of the record in the backup. Leave it out for"
+                                          " a new record."},
+                    "data": {"type": "object",
+                             "description": "All new values of the record. A field that you leave"
+                                            " out has no value."},
+                    "remove": {"type": "boolean",
+                               "description": "True removes the record. Send it with id, and with"
+                                              " no data."}},
+                "additionalProperties": False}},
+        "start_over": {"type": "boolean",
+                       "description": "True first removes each record that you staged on this"
+                                      " backup. Send it in the first call only."},
+        "idempotency_key": {"type": "string", "pattern": idempotency.KEY_PATTERN,
+                            "description": "A new unique key for each call, such as a UUID. Send"
+                                           " the same key when you repeat a call that got no"
+                                           " answer, and no new record comes twice."},
+    },
+    "required": ["package_id", "backup_id", "tree_sha", "object", "records", "idempotency_key"],
+    "additionalProperties": False,
+}
+
+_STUDIO_IMPORT_OUTPUT: dict[str, Any] = _object({
+    "backup_id": {"type": "string"},
+    "object": {"type": "string"},
+    "staged": {"type": "integer"},
+    "total": {"type": ["integer", "null"]},
+    "ids": {"type": "array", "items": {"type": "string"}},
+    "problems": {"type": "array", "items": _object({
+        "index": {"type": ["integer", "null"]}, "id": {"type": ["string", "null"]},
+        "field": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA})},
+    "problem_count": {"type": "integer"},
+})
+
+
+async def _studio_import_data(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_import_data``: one POST that stages records. No live record changes.
+
+    The gateway makes the id of a new record from ``key`` and the place of the
+    record, so a repeat of a call stages the same record. A record that does not fit comes back
+    as a problem and not as a tool error, as in ``studio_publish``."""
+    pid, bid, name = str(args["package_id"]), str(args["backup_id"]), str(args["object"])
+    records = []
+    for r in args["records"]:
+        gone = r.get("remove") is True
+        # One of the two, so a record with no data never reads as one to remove.
+        if gone is (r.get("data") is not None) or (gone and r.get("id") is None):
+            raise ToolError(TEXT_IMPORT_RECORD)
+        records.append({**({"id": r["id"]} if r.get("id") is not None else {}),
+                        "data": None if gone else r["data"]})
+    body = {"tree_sha": str(args["tree_sha"]), "object": name, "records": records,
+            "key": str(args["idempotency_key"]), "start_over": args.get("start_over") is True}
+    try:
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ToolError(TEXT_STUDIO_TEXT) from None
+    try:
+        answer = await gateway_write(
+            ctx.key, ctx.caller.lookup, "POST", STUDIO_IMPORT_ROUTE, json_body=body,
+            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session)
+    except GatewayUnreachable:
+        raise ToolError(TEXT_BUSY) from None
+    except RouteRefused:
+        raise ToolError(TEXT_BAD_REQUEST) from None
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if answer.status == 422 and code == "records_do_not_fit":
+        found = detail.get("problems")
+        rows = [p for p in found if isinstance(p, dict)] if isinstance(found, list) else []
+        return {"backup_id": bid, "object": name, "staged": 0, "total": None, "ids": [],
+                "problems": [{
+                    "index": _whole(p.get("index")), "id": _id(p.get("id")),
+                    "field": shaped(p.get("field"), _OBJECT_NAME_RE),
+                    "message": untrusted(p.get("message")) or untrusted("")} for p in rows],
+                "problem_count": _whole(detail.get("problem_count")) or len(rows)}
+    known = {**_BACKUP_CODES, **_IMPORT_CODES}.get(code) if isinstance(code, str) else None
+    if known is not None:
+        raise ToolError(known)
+    out = _studio_answer(answer, saves=True)
+    ids = out.get("ids") if isinstance(out, dict) else None
+    if not isinstance(ids, list) or any(_id(i) is None for i in ids):
+        raise ToolError(TEXT_BUSY)
+    return {"backup_id": bid, "object": name, "staged": len(ids), "ids": [_id(i) for i in ids],
+            "total": _whole(out.get("total")), "problems": [], "problem_count": 0}
+
+
+STUDIO_IMPORT_DATA = Tool(
+    name="studio_import_data",
+    title="Stage records for a new version of a Studio app",
+    description=(
+        branded("Stage the records of a Studio app of this member for a migration to the new"
+        " draft. It changes no live record, and no member sees a staged record. Call it only"
+        " when the member asks you to change an app that holds data. First, back up the data"
+        " with studio_export_data, and push the new draft with studio_push. Then send each"
+        " record that changes, with its id from the backup and all its new values. Send remove"
+        " true with the id to remove a record. Leave id out for a new record: ids gives each id in your"
+        " order. Send no record that stays as it is. Leave out each field that Metorite fills,"
+        " such as a formula or an automatic number, and each field that withheld names: the"
+        " record keeps its value. A file field takes the id of a file of the backup. When a"
+        " record does not fit, staged is 0 and problems names each one: correct them and send"
+        " the whole call again. A second import of a record replaces the first one.")
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_RELEASE,
+    input_schema=_STUDIO_IMPORT_INPUT,
+    output_schema=_STUDIO_IMPORT_OUTPUT,
+    route=STUDIO_IMPORT_ROUTE,
+    params={"package_id": "package_id", "backup_id": "backup_id"},
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_import_data,
+    # The route reads a raw body and no model, as PUT .../tree does.
+    edge_inputs=frozenset({"tree_sha", "object", "records", "start_over", "idempotency_key"}),
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    studio=True,
+    studio_migrate=True,
 )
 
 
@@ -12265,9 +12904,10 @@ MOVE_TASKS = Tool(
         " preview_id here. The tool runs the preview again, and when anything"
         " changed it refuses and moves nothing. With include_subtasks true, the"
         " default, every subtask moves along. A value with no field in the"
-        " destination drops, and the timeline of the task keeps it. Only the"
-        " person who created a task, the project lead or a Projects admin can"
-        " move it, and a member of the project where project members are on. A move that would show the tasks to more people is refused: a"
+        " destination drops, and the timeline of the task keeps it. The person"
+        " who created a task, the project lead or a Projects admin can move it."
+        " Where projects have members, each member can. A move that would show"
+        " the tasks to more people is refused: a"
         " person makes it in the Metorite app. Returns the moved task"
         " ids and the dropped fields.") + _UNTRUSTED_NOTE
     ),
@@ -15706,6 +16346,8 @@ REPORT_BOX_HEALTH = Tool(
 
 TEXT_MACHINES_OFF = TEXT_BOX_HEALTH_OFF
 _BOX_LEASE_KIND_RE = re.compile(agent_oauth.BOX_LEASE_KIND_PATTERN)
+#: CLI-3a. The key of a CLI, the shape of ``forge_checks.CLI_KEY_PATTERN``.
+_BOX_CLI_KEY_RE = re.compile(r"[a-z0-9][a-z0-9:_.-]{0,63}")
 _BOX_STATE_WORDS: dict[str, frozenset[str]] = {
     "sign_in_state": frozenset(agent_oauth.BOX_SIGN_IN_STATES),
     "account_state": frozenset(agent_oauth.BOX_ACCOUNT_STATES),
@@ -15789,12 +16431,19 @@ _MACHINE_SCHEMA = _object({
         "initial": _NULLABLE_STRING,
     })}]},
     "accounts_at": _NULLABLE_STRING,
+    # CLI-3a: the coding CLIs of the box and their versions, or null. The key
+    # and the version are text of the box, so each leaves as untrusted text.
+    "clis": {"anyOf": [{"type": "null"}, {"type": "array", "items": _object({
+        "agent": _UNTRUSTED_SCHEMA,
+        "version": _UNTRUSTED_OR_NULL,
+    })}]},
 })
 # LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
 # does not hold the org, so the key is not required. FLEET-8: a gateway from
-# before FLEET-8 sends no ``accounts``, so neither key is required.
+# before FLEET-8 sends no ``accounts``, so neither key is required. CLI-3a:
+# the gateway omits ``clis`` while ``FORGE_CLI_ORGS`` does not hold the org.
 _MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"]
-                               if k not in ("limits", "accounts", "accounts_at")]
+                               if k not in ("limits", "accounts", "accounts_at", "clis")]
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
@@ -15915,6 +16564,24 @@ def _box_accounts(value: Any) -> list[dict[str, Any]] | None:
     return out[:agent_oauth.BOX_ACCOUNTS_MAX]
 
 
+def _box_clis(value: Any) -> list[dict[str, Any]] | None:
+    """CLI-3a. The CLIs of a box with ``agent`` and ``version`` only, at most
+    ``FOREMAN_AGENTS_MAX``. An item with no key drops out. Both strings leave
+    as untrusted text, clipped, with no control or format character."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        key = item.get("agent") if isinstance(item, dict) else None
+        if not isinstance(key, str) or not _BOX_CLI_KEY_RE.fullmatch(key):
+            continue
+        raw = item.get("version")
+        version = agent_oauth.clean_agent_name(
+            raw, agent_oauth.FOREMAN_VERSION_MAX) if isinstance(raw, str) else None
+        out.append({"agent": untrusted(key), "version": untrusted(version)})
+    return out[:agent_oauth.FOREMAN_AGENTS_MAX]
+
+
 #: FLEET-9. The closed words of ``test`` and ``state`` of ``last_switch``.
 _SWITCH_TEST_WORDS = frozenset(SWITCH_TESTS)
 _SWITCH_STATE_WORDS = frozenset({"passed", "failed"})
@@ -15987,6 +16654,8 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         # LIMIT-1b: the key only when the gateway sends it, that is while
         # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
         **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),
+        # CLI-3a: the key only while FORGE_CLI_ORGS holds the org.
+        **({"clis": _box_clis(row.get("clis"))} if "clis" in row else {}),
     }
 
 
@@ -16025,7 +16694,8 @@ LIST_AGENT_MACHINES = Tool(
         " room_limit names the limit that binds: ram, cpu, disk, quota, offline"
         " or not_reported. room_for is null when the box sent no capacity."
         " last_switch is the newest account switch of the box that an agent of"
-        " its member reported, or null. offline is"
+        " its member reported, or null. clis names each coding CLI of the box"
+        " and its version, when the organization shows them. offline is"
         " true when the last report is older than 3 minutes. Each value is"
         " display data that the"
         " box sent. This changes nothing.") + _UNTRUSTED_NOTE
@@ -17258,7 +17928,8 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     CREATE_PROJECT, UPDATE_PROJECT, PREVIEW_MOVE_TASKS, MOVE_TASKS, POST_PROJECT_UPDATE,
     # STU-ONE-5: the Studio folder of a draft. Each needs studio:write, and
     # shows only for an organization of studio_folder_allowed. None publishes.
-    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH,
+    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH, STUDIO_EXPORT_DATA,
+    STUDIO_IMPORT_DATA,
     # CIV-14b: one image onto a task. It shows only for an organization of
     # `mcp_image_upload_orgs`, and the gateway reads the flag too.
     UPLOAD_TASK_IMAGE,
@@ -17323,6 +17994,10 @@ def _off_text(tool: Tool, organization_id: object) -> str:
         return TEXT_STUDIO_OFF
     if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
         return TEXT_PUBLISH_OFF
+    if tool.studio_data and not agent_oauth.studio_handover_allowed(organization_id):
+        return TEXT_EXPORT_OFF
+    if tool.studio_migrate and not agent_oauth.studio_migrate_allowed(organization_id):
+        return TEXT_IMPORT_OFF
     return TEXT_WRITES_OFF
 
 
@@ -17345,7 +18020,11 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     ``agent_dispatch_record_orgs`` names (SW-108b-1). The three Studio folder
     tools only for an organization of ``agent_oauth.studio_folder_allowed``
     (STU-ONE-5), and ``studio_publish`` only for one of
-    ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1)."""
+    ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1).
+    ``studio_export_data`` only for one of
+    ``agent_oauth.studio_handover_allowed`` (STU-MCP S3a), and
+    ``studio_import_data`` only for one of
+    ``agent_oauth.studio_migrate_allowed`` (S3b)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -17367,6 +18046,10 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
         return False
     if tool.studio_publish and not agent_oauth.studio_publish_allowed(organization_id):
+        return False
+    if tool.studio_data and not agent_oauth.studio_handover_allowed(organization_id):
+        return False
+    if tool.studio_migrate and not agent_oauth.studio_migrate_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False
@@ -17700,7 +18383,6 @@ __all__ = [
     "DISPATCH_RECORD_TEXTS",
     "DISPATCH_ROW_KEYS",
     "DISPATCH_TASK",
-    "REPORT_SESSION_REACH",
     "DOOR_APPS_ROUTE",
     "DOOR_APP_ROUTE",
     "DOOR_LIMIT_ARG",
@@ -17850,6 +18532,7 @@ __all__ = [
     "REPORT_CHECK",
     "REPORT_CHECK_KEYS",
     "REPORT_JOB",
+    "REPORT_SESSION_REACH",
     "REPORT_SUBAGENT",
     "REQUEST_ASK_ROUTE",
     "REQUEST_READ_ROUTE",

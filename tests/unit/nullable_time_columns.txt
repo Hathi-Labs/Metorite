@@ -88,6 +88,7 @@ invite_graph_backfill_at
 invited_at
 joined_at
 labeled_at
+labels_pushed_at
 landing_at
 last_active_at
 last_activity_at
@@ -121,6 +122,7 @@ live_at
 locked_at
 merged_at
 meta_status_at
+migrate_seen_at
 modified_at
 next_attempt_at
 next_check_at
@@ -197,6 +199,7 @@ taken_at
 team_chat_read_at
 trashed_at
 unblocked_at
+undone_at
 unlinked_at
 unreadable_since
 until_at

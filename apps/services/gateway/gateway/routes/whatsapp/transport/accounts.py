@@ -18,8 +18,10 @@ from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user
+from acb_common import db_busy, get_logger
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp import org_events as _org_events
+from gateway.routes.whatsapp import reauth as _reauth
 from gateway.routes.whatsapp.core import (
     WhatsAppAccountModel,
     _instantiate_provider,
@@ -28,7 +30,9 @@ from gateway.routes.whatsapp.core import (
 )
 from pydantic import BaseModel
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import StatementError
+
+_log = get_logger("gateway.whatsapp.accounts")
 
 #: SQLSTATE of a unique violation.
 _UNIQUE_VIOLATION = "23505"
@@ -36,9 +40,12 @@ _UNIQUE_VIOLATION = "23505"
 #: The 409 detail of a number that is already connected, by anyone.
 ALREADY_CONNECTED = "Number already connected"
 
+#: The answer to a save that the database refused, for any other reason.
+NOT_SAVED = "The number was not saved. Check the ids, then try again."
 
-def _is_unique_violation(err: BaseException) -> bool:
-    """True when ``err``, or a driver error under it, is SQLSTATE 23505.
+
+def _sqlstate(err: BaseException) -> str | None:
+    """The SQLSTATE of ``err``, or of a driver error under it.
 
     SQLAlchemy wraps the driver error. psycopg carries ``sqlstate`` and the
     asyncpg adapter carries ``pgcode``, so the check walks ``orig`` and
@@ -47,12 +54,37 @@ def _is_unique_violation(err: BaseException) -> bool:
     seen: BaseException | None = err
     for _ in range(5):
         if seen is None:
-            return False
+            return None
         code = getattr(seen, "sqlstate", None) or getattr(seen, "pgcode", None)
-        if code == _UNIQUE_VIOLATION:
-            return True
+        if code:
+            return str(code)
         seen = getattr(seen, "orig", None) or seen.__cause__
-    return False
+    return None
+
+
+async def _save_token(db: Any, sql: str, params: dict[str, Any]) -> Any:
+    """Run a write that carries the ciphertext of a token, and return its row.
+
+    Every such write goes through here (WS-20 WA-C4a, A13). The text of a
+    failed statement holds its parameters, asyncpg quotes the value that it
+    refuses, and a DETAIL of Postgres quotes the row. An error that leaves the
+    route is logged with its traceback. So the error of the database stops
+    here. The new error is raised outside the ``except``, so it holds no link
+    to the old one."""
+    try:
+        return (await db.execute(text(sql), params)).fetchone()
+    except StatementError as exc:
+        code, kind = _sqlstate(exc), type(exc).__name__
+        busy = db_busy.is_db_unavailable(exc)
+    if code == _UNIQUE_VIOLATION:
+        raise HTTPException(status_code=409, detail=ALREADY_CONNECTED)
+    _log.error("whatsapp.account.save_failed", error_class=kind, sqlstate=code)
+    if busy:
+        db_busy.mark()
+        raise HTTPException(
+            status_code=503, headers={"Retry-After": "3"},
+            detail="The number was not saved. Try again in a moment.")
+    raise HTTPException(status_code=500, detail=NOT_SAVED)
 
 
 class CreateAccountRequest(BaseModel):
@@ -89,7 +121,10 @@ def history_sync_deadline(created_at: Any) -> datetime | None:
 
 def _account_model(row: Any) -> WhatsAppAccountModel:
     from gateway.routes.whatsapp.transport.connect import history_sync_enabled
+    from whatsapp_ingestion.providers.factory import retired_reason
 
+    # A row of a retired provider can still store 'live'. It says so no more.
+    retired = retired_reason(getattr(row, "provider", None))
     state = getattr(row, "history_sync_state", None)
     deadline = history_sync_deadline(getattr(row, "created_at", None))
     progress = getattr(row, "history_import_progress", None)
@@ -100,8 +135,8 @@ def _account_model(row: Any) -> WhatsAppAccountModel:
         waba_id=row.waba_id,
         display_name=row.display_name or "",
         avatar_color=row.avatar_color or "#25D366",
-        sync_status=row.sync_status or "idle",
-        sync_error=row.sync_error,
+        sync_status="disconnected" if retired else row.sync_status or "idle",
+        sync_error=retired or row.sync_error,
         history_import_phase=row.history_import_phase or 0,
         quality_rating=row.quality_rating,
         last_synced_at=row.last_synced_at.isoformat() if row.last_synced_at else None,
@@ -173,9 +208,8 @@ async def verify_cloud_number(
     except HTTPException:
         raise
     except Exception as exc:
-        from gateway.routes.whatsapp.transport.connect import friendly_meta_error
-        raise HTTPException(
-            status_code=400, detail=friendly_meta_error(exc)) from exc
+        from gateway.routes.whatsapp.transport.connect import connect_error
+        raise HTTPException(status_code=400, detail=connect_error(exc)) from exc
     if not isinstance(profile, dict):
         raise HTTPException(status_code=400, detail="Meta returned no profile.")
     # A node read on Graph always returns the `id` of the node. A missing id
@@ -220,9 +254,15 @@ _RESETS = ("(account_state IS NULL OR account_state IN ("
 #: because no event came since, at the time of this connect, so an event
 #: older than the connect changes nothing. Any other state, such as a ban,
 #: keeps its value and its time (delta review B).
+#: WS-20 WA-C4a: the new token also ends `reauth_needed`. The row goes back to
+#: `importing`, the first state of an org row. This reads no flag.
 _REVERIFY_SQL = f"""UPDATE wa_accounts
     SET waba_id = :waba, credentials_encrypted = :creds,
         waba_verified_at = now(),
+        sync_status = CASE WHEN sync_status = '{_reauth.REAUTH_NEEDED}'
+                           THEN 'importing' ELSE sync_status END,
+        sync_error = CASE WHEN sync_status = '{_reauth.REAUTH_NEEDED}'
+                          THEN NULL ELSE sync_error END,
         account_state = CASE WHEN {_RESETS} THEN NULL ELSE account_state END,
         account_state_at = CASE WHEN {_RESETS} THEN now() ELSE account_state_at END,
         updated_at = now()
@@ -246,10 +286,59 @@ async def reverify_org_account(
                             {"pnid": phone_number_id})).fetchone()
     if own is None:
         return None
-    return (await db.execute(text(_REVERIFY_SQL), {
+    return await _save_token(db, _REVERIFY_SQL, {
         "id": own.id, "waba": waba_id,
         "creds": _encrypt_credentials(credentials, phone_number_id, waba_id),
-    })).fetchone()
+    })
+
+
+#: WS-20 WA-C4a: the member's OWN row of a number whose token Meta refused.
+#: The row lock makes a mark that runs now wait, and it then finds the new
+#: ciphertext.
+_OWN_REFUSED_SQL = f"""SELECT id, waba_id FROM wa_accounts
+    WHERE user_id = :uid AND phone_number_id = :pnid
+      AND provider = 'cloud_api' AND owner_kind = 'member'
+      AND sync_status = '{_reauth.REAUTH_NEEDED}'
+    FOR UPDATE"""
+
+#: The new token also ends the words that a refused token left in
+#: ``history_sync_error`` (the two fixed texts of ``reauth.py``). Another
+#: text stays. An org row never holds one, because the history sync serves a
+#: member's row only.
+_RECONNECT_SQL = f"""UPDATE wa_accounts
+    SET credentials_encrypted = :creds, waba_id = :waba,
+        sync_status = 'live', sync_error = NULL,
+        history_sync_error = CASE WHEN history_sync_error IN (:words_call, :words_new)
+                                  THEN NULL ELSE history_sync_error END,
+        updated_at = now()
+  WHERE id = :id AND user_id = :uid AND sync_status = '{_reauth.REAUTH_NEEDED}'
+  RETURNING {_ACCOUNT_COLUMNS}"""
+
+
+async def reconnect_member_account(
+    db: Any, *, user_id: str, phone_number_id: str, waba_id: str | None,
+    credentials: dict[str, Any],
+) -> Any | None:
+    """Save the new token in the member's own row of a number that Meta
+    refused, or None when the member has no such row (WS-20 WA-C4a).
+
+    Both member connect routes call it before :func:`persist_account`, after
+    Meta confirmed the token for this number. The row id, the chats, the name
+    and the history state stay. A number that is not marked gives None, and
+    the insert then answers 409 as before. It reads no flag, so a flip back
+    leaves no number stuck. The caller owns the transaction."""
+    if not credentials.get("access_token"):
+        return None
+    own = (await db.execute(text(_OWN_REFUSED_SQL), {
+        "uid": user_id, "pnid": phone_number_id})).fetchone()
+    if own is None:
+        return None
+    waba = waba_id or own.waba_id
+    return await _save_token(db, _RECONNECT_SQL, {
+        "id": own.id, "uid": user_id, "waba": waba,
+        "words_call": _reauth.WORDS_CALL, "words_new": _reauth.WORDS_NEW_TOKEN,
+        "creds": _encrypt_credentials(credentials, phone_number_id, waba),
+    })
 
 
 async def persist_account(
@@ -350,24 +439,14 @@ async def persist_account(
               "is_default": is_first, "history_sync_state": history_sync_state}
     if org_row:
         params["verified"] = bool(waba_verified)
-    try:
-        inserted = await db.execute(
-            text(f"""INSERT INTO wa_accounts
-                      (id, user_id, phone_number, phone_number_id, waba_id,
-                       display_name, credentials_encrypted, webhook_verify_token,
-                       sync_status, is_default, history_sync_state{org_columns})
-                    VALUES
-                      (:id, :uid, :phone, :pnid, :waba, :name, :creds, :verify,
-                       :sync_status, :is_default, :history_sync_state{org_values})
-                    RETURNING {_ACCOUNT_COLUMNS}"""),
-            params,
-        )
-    except IntegrityError as exc:
-        if _is_unique_violation(exc):
-            raise HTTPException(
-                status_code=409, detail=ALREADY_CONNECTED) from exc
-        raise
-    return inserted.fetchone()
+    return await _save_token(db, f"""INSERT INTO wa_accounts
+              (id, user_id, phone_number, phone_number_id, waba_id,
+               display_name, credentials_encrypted, webhook_verify_token,
+               sync_status, is_default, history_sync_state{org_columns})
+            VALUES
+              (:id, :uid, :phone, :pnid, :waba, :name, :creds, :verify,
+               :sync_status, :is_default, :history_sync_state{org_values})
+            RETURNING {_ACCOUNT_COLUMNS}""", params)
 
 
 @router.post("/accounts", response_model=WhatsAppAccountModel, status_code=201)
@@ -377,17 +456,23 @@ async def create_account(
     """Register a WhatsApp Business number (the manual / guided-wizard path).
 
     Meta must confirm the supplied token for this number first. Then the
-    session opens (WA-C1 review P1)."""
+    session opens (WA-C1 review P1). A number of this member that Meta refused
+    comes back in place (WS-20 WA-C4a)."""
     profile = await verify_cloud_number(req.phone_number_id, req.credentials)
     async with _tenant_session() as db:
-        row = await persist_account(
+        row = await reconnect_member_account(
             db, user_id=user.email or "anonymous",
-            phone_number=req.phone_number, phone_number_id=req.phone_number_id,
-            waba_id=req.waba_id, display_name=req.display_name,
-            credentials=req.credentials,
-            webhook_verify_token=req.webhook_verify_token,
-            verified_profile=profile,
-        )
+            phone_number_id=req.phone_number_id, waba_id=req.waba_id,
+            credentials=req.credentials)
+        if row is None:
+            row = await persist_account(
+                db, user_id=user.email or "anonymous",
+                phone_number=req.phone_number, phone_number_id=req.phone_number_id,
+                waba_id=req.waba_id, display_name=req.display_name,
+                credentials=req.credentials,
+                webhook_verify_token=req.webhook_verify_token,
+                verified_profile=profile,
+            )
         return _account_model(row)
 
 

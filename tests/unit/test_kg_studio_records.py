@@ -16,6 +16,7 @@ Fences (R7):
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -106,6 +107,10 @@ def test_core_refs_reads_what_the_reader_got() -> None:
         f"company:{A}", f"contact:{B}", f"task:{A}"}
     assert sf.core_refs(fields, data, {"claim", "task"}) == {f"company:{A}", f"contact:{B}"}
     assert sf.core_refs(fields, {}, set()) == frozenset()
+    # SHARE-2c-1: a sensitive field names nothing, also when the data holds its value.
+    for level in ("personal", "restricted"):
+        raised = [dataclasses.replace(f, sensitivity=level) for f in fields]
+        assert sf.core_refs(raised, data, {"claim"}) == frozenset()
 
 
 def test_a_review_route_never_shows_a_studio_edge(monkeypatch: Any) -> None:

@@ -146,6 +146,7 @@ def draft_form(
 
 def held_form(
     forms: SignatureForms, body_text: str | None, *, spaced: bool = False,
+    seal: bool = False,
 ) -> str:
     """THE form that a seal or a strip takes out of a text: the one that the
     text holds, whatever the kind of the draft (WS-17 SG-5b part 2).
@@ -158,10 +159,17 @@ def held_form(
     keeps its digest, and its send does not answer 409. It gives the form that
     each seal took before SG-5b part 2.
 
-    The strips compare two texts of one draft. A compact, a full and an
-    unsigned text fold the same, so a draft never reads as edited because of
-    its signature. ``spaced`` is the keyword of :func:`draft_form`."""
-    return forms.for_body("new", body_text, spaced=spaced)
+    The strips compare two texts of one draft (:func:`_fold_own`). A compact,
+    a full and an unsigned text fold the same, and so does a copy with other
+    white space, so a draft does not read as edited because of its signature.
+    A name inside a sentence is a word of the member, and it stays in the fold.
+    ``spaced`` is the keyword of :func:`draft_form`.
+
+    ``seal`` True is for the three seals (task 6608). A digest that a card or
+    a schedule holds took out the first match of the form, also a name inside
+    a sentence. So each seal keeps that rule, and an old digest still sends.
+    The rule is for the digest only, and never for what a send adds."""
+    return forms.for_body("new", body_text, spaced=spaced, in_sentence=seal)
 
 
 def _signed_draft(
@@ -636,8 +644,7 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
 
             def _fold(body: str) -> str:
                 # SG-5a: each text drops the form that it holds.
-                return _normalize_text(
-                    strip_signature_text(held_form(forms, body), body or ""))
+                return _fold_own(forms, body)
 
             wrote = {_fold(r.draft_text) for r in records
                      if (r.draft_text or "").strip()}
@@ -918,6 +925,8 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
             # never leaks into learned prefs.
             # SG-5a: each side drops the form that it holds.
             forms = await _account_forms(db, account_id)
+            # Task 6661: the text before the strip, for the second compare.
+            sent_new = sent_text
             # Task 6457: a sent text can be a live read of a draft, with the
             # signature in the spacing of such a read.
             spaced = draft_stale_body_on()
@@ -936,8 +945,15 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 "DELETE FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
             ), {"aid": account_id, "tid": thread_id})
+        # Task 6661: a line end at the signature name makes it read as a
+        # signature in one text only, so the two strips differ. `_fold_own`
+        # folds the white space BEFORE its strip, for a form of ONE line only,
+        # and it takes no `spaced`. So the first compare stays: its `spaced`
+        # strips cover a form of two or more lines in a live read. The model
+        # never gets the folded text.
         if not original.strip() or \
-                _normalize_text(original) == _normalize_text(sent_text):
+                _normalize_text(original) == _normalize_text(sent_text) or \
+                _fold_own(forms, drafted) == _fold_own(forms, sent_new):
             return  # unchanged → nothing to learn
 
         async with _tenant_session() as db:
@@ -3743,9 +3759,12 @@ _CHAT_RECORD_SQL = (
     " WHERE account_id = :aid AND thread_id = :tid")
 
 
-def _fold_draft(sig: str, body: str) -> str:
-    """A draft body, less the signature, with its whitespace folded."""
-    return _normalize_text(strip_signature_text(sig, body or ""))
+def _fold_draft(sig: str, body: str, *, seal: bool = False) -> str:
+    """A draft body, less the signature, with its whitespace folded.
+    ``seal`` is the keyword of :func:`held_form`. A compare of drafts folds the
+    white space before the strip too (``folded``), and a seal never does."""
+    return _normalize_text(
+        strip_signature_text(sig, body or "", in_sentence=seal, folded=not seal))
 
 
 def _fold_own(forms: SignatureForms, body: str | None) -> str:
@@ -4612,7 +4631,7 @@ async def draft_text_seal(
     """The seal of a draft's text: its subject, its stored text, and its live
     text at the provider. THE one rule (§21 fix round 1, P1-b).
 
-    Each part is folded as ``_fold_draft`` folds it (the signature out, the
+    Each part is folded as ``_fold_draft`` folds it for a seal (the signature out, the
     whitespace and the case folded), so a sync that only reflows text keeps
     the seal. Any edit of a word changes it. A failed or slow read of the
     provider raises, and the caller sends nothing.
@@ -4630,8 +4649,9 @@ async def draft_text_seal(
         live = await asyncio.wait_for(
             provider.get_message_body(provider_message_id), BODY_FETCH_TIMEOUT_S)
     check_draft_text(_live_draft_text(live))
-    parts = (_normalize_text(str(subject or "")), _fold_draft(signature, str(body_text or "")),
-             _fold_draft(signature, _live_draft_text(live)))
+    parts = (_normalize_text(str(subject or "")),
+             _fold_draft(signature, str(body_text or ""), seal=True),
+             _fold_draft(signature, _live_draft_text(live), seal=True))
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -4801,7 +4821,7 @@ async def draft_seal(
                 detail=DRAFT_TEXT_READ_FAILED_DETAIL)
             # Task 6457: by the flag, as at the send. An IMAP draft makes no
             # live read, and its chat save changed the spacing too.
-            signature = held_form(forms, drow.body_text, spaced=draft_stale_body_on(
+            signature = held_form(forms, drow.body_text, seal=True, spaced=draft_stale_body_on(
                 getattr(user, "organization_id", None)))
             try:
                 seal = await draft_text_seal(sess.provider, drow.provider_message_id,
@@ -4932,7 +4952,7 @@ async def send_draft_endpoint(
             if req.expect is not None:
                 await _check_chat_send(
                     provider, drow, req.expect,
-                    held_form(forms, drow.body_text, spaced=spaced), live=live)
+                    held_form(forms, drow.body_text, spaced=spaced, seal=True), live=live)
             # Each To, Cc and Bcc address of the row (EM-G3a review round 1,
             # F1 and F2). Gmail rebuilds the whole draft on the signing
             # update, and Outlook PATCHes each list that it gets.

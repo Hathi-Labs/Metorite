@@ -18,8 +18,8 @@ export type WaAccount = {
   quality_rating: string | null;
   last_synced_at: string | null;
   is_default: boolean;
-  /** 'cloud' (Meta Cloud API) or 'whatsmeow' (QR-paired personal bridge).
-   *  Voice calling exists only on the bridge transport. */
+  /** The transport of the number: 'cloud' or 'cloud_api', the Meta Cloud API.
+   *  An old row can still say 'whatsmeow'. That one is retired (FO-70d). */
   provider?: string;
   /** WS-20 WA-C3: the coexistence history import. null for an account that
    *  is not coexistence. Else pending | requested | failed | declined |
@@ -33,63 +33,6 @@ export type WaAccount = {
   /** True when this server runs the history sync (`WHATSAPP_HISTORY_SYNC`).
    *  While false, the UI offers no start and no reconnect advice. */
   history_sync_available?: boolean;
-};
-
-/** One voice call as the bridge reports it. Mirrors callInfo in calls.go. */
-export type WaCall = {
-  call_id: string;
-  account_id: string;
-  peer: string;
-  direction: "outgoing" | "incoming" | "";
-  kind: "direct" | "group" | "";
-  phase: string;
-  targets?: string[];
-  started_at?: string;
-  ended_at?: string;
-  end_reason?: string;
-  recording?: string;
-  /** Peer audio actually received. Zero on a connected call means signalling
-   *  worked but media never flowed. */
-  audio_seconds?: number;
-  /** Relay bound and frames moving. The authoritative "audio can attach now"
-   *  signal — the phase string is advisory and may never read "active". */
-  media_ready?: boolean;
-};
-
-/** Playable URL for a call's recording, via the binary-safe proxy route. */
-export function callRecordingUrl(accountId: string, callId: string): string {
-  return `/api/whatsapp/calls/${encodeURIComponent(
-    callId
-  )}/recording?account_id=${encodeURIComponent(accountId)}`;
-}
-
-export type WaCallList = {
-  calls: WaCall[];
-  bridge_reachable: boolean;
-};
-
-/** One server-side thing that happened to a call, in order. */
-export type WaCallEvent = { at: string; kind: string; detail: string };
-
-export type WaCallTimeline = {
-  call: WaCall | null;
-  events: WaCallEvent[];
-  bridge_reachable: boolean;
-};
-
-/** Whether a paired number can place a call, and if not, what's missing. */
-export type WaCallDiagnostics = {
-  account_id: string;
-  session_exists: boolean;
-  logged_in: boolean;
-  connected: boolean;
-  caller_ready: boolean;
-  own_jid?: string;
-  push_name?: string;
-  active_calls: number;
-  recording_dir?: string;
-  verdict: string;
-  bridge_reachable: boolean;
 };
 
 // Connect wizard (W11) + Embedded Signup (W12).

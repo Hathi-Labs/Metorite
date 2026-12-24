@@ -34,6 +34,11 @@ one group, in the tenant of the caller. It leaves out a sealed node (D63) and a
 personal node (D-OP-15), on both arms, as ``core._VISIBLE_PROJECTS_SQL`` does.
 A team view holds team spaces only, so no personal node is part of one.
 
+It is ONE template with two readers (task 2886). :class:`TeamScope` puts it in
+the predicate of one team. :func:`teams_reach` runs it for each team of a
+member in one statement, so ``GET /projects/teams`` costs the same number of
+statements for one team as for many.
+
 The tenant and the caller come from the session. ``vis_org`` is the tenant of
 ``resolve_visibility``, and the groups come from ``core._MY_GROUPS_SQL`` and
 ``core.org_groups``, imported and never copied (R5).
@@ -47,6 +52,7 @@ Fence: ``tests/unit/test_teams_read_model_r8.py`` (R8).
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -86,7 +92,11 @@ def team_shape() -> str:
 
 
 #: The projects that the grants of ONE group reach: each project with a grant
-#: of ``:team_subject``, and each project beneath it.
+#: of the subject, and each project beneath it.
+#:
+#: ``{subject}`` is the SQL expression of the subject, and never a value: the
+#: bind ``:team_subject`` for one team, or the column of :data:`_TEAMS_REACH_SQL`.
+#: So the two readers cannot differ in the seal, the personal line or the tenant.
 #:
 #: ⚠️ ``g.organization_id = :vis_org`` binds the GRANT row to the tenant, as in
 #: ``core._VISIBLE_PROJECTS_SQL``. Another organization can hold a group with
@@ -102,7 +112,7 @@ WITH RECURSIVE team_reach AS (
     FROM pm_project_grants g
     JOIN pm_projects gp ON gp.id = g.project_id
     WHERE g.organization_id = CAST(:vis_org AS uuid)
-      AND g.subject = :team_subject
+      AND g.subject = {subject}
       AND gp.organization_id = CAST(:vis_org AS uuid)
       AND gp.sealed_at IS NULL
       AND gp.personal_owner IS NULL
@@ -116,6 +126,18 @@ WITH RECURSIVE team_reach AS (
 )
 SELECT id FROM team_reach
 """
+
+#: The predicate body of one team.
+_ONE_TEAM_SQL = _TEAM_PROJECTS_SQL.format(subject=":team_subject")
+
+#: The reach of each subject of ``:team_subjects``, in one statement (task
+#: 2886): one row for each pair of a team and a project that it holds. Each
+#: subject has a walk of its own, so a row names the team that holds it.
+_TEAMS_REACH_SQL = (
+    "SELECT s.subject AS subject, r.id AS id"
+    " FROM unnest(CAST(:team_subjects AS text[])) AS s(subject)"
+    f" CROSS JOIN LATERAL ({_TEAM_PROJECTS_SQL.format(subject='s.subject')}) AS r"
+)
 
 
 # ── The flag ────────────────────────────────────────────────────────────────
@@ -174,7 +196,52 @@ class TeamScope:
         ⚠️ AND it beside the read's own visibility clause. Alone it is not a
         visibility rule: it says what a team holds, not what a caller may read.
         """
-        return f"{column} IN ({_TEAM_PROJECTS_SQL})"
+        return f"{column} IN ({_ONE_TEAM_SQL})"
+
+
+@dataclass(frozen=True)
+class TeamsReach:
+    """What each of some teams holds, and the union as one narrowing.
+
+    It takes the place of a :class:`TeamScope` in ``tree._visible_projects``
+    and ``tasks._task_scope``, so one read serves every team. The caller then
+    splits the rows with :meth:`of`. ⚠️ A fact of one team ("the parent is
+    outside the view") comes from :meth:`of`, and never from the union.
+    Only :func:`teams_reach` makes one.
+    """
+
+    by_subject: Mapping[str, frozenset[str]]
+
+    def of(self, scope: TeamScope) -> frozenset[str]:
+        """The project ids that one team holds."""
+        return self.by_subject.get(scope.subject, frozenset())
+
+    @property
+    def params(self) -> dict[str, Any]:
+        """The bind of :meth:`project_clause`."""
+        return {"team_ids": sorted(frozenset().union(*self.by_subject.values()))}
+
+    def project_clause(self, column: str = "id") -> str:
+        """A predicate that keeps *column* inside the reach of any of the teams.
+
+        ⚠️ AND it beside the read's own visibility clause, as
+        :meth:`TeamScope.project_clause`. Alone it is not a visibility rule.
+        """
+        return f"{column} = ANY(CAST(:team_ids AS uuid[]))"
+
+
+async def teams_reach(
+    db: Any, vis: Visibility, scopes: Sequence[TeamScope],
+) -> TeamsReach:
+    """The reach of each team of *scopes*, in one statement."""
+    rows = (await db.execute(
+        text(_TEAMS_REACH_SQL),
+        {"vis_org": vis.organization_id, "team_subjects": [s.subject for s in scopes]},
+    )).fetchall()
+    held: dict[str, set[str]] = {s.subject: set() for s in scopes}
+    for row in rows:
+        held[row.subject].add(str(row.id))
+    return TeamsReach({subject: frozenset(ids) for subject, ids in held.items()})
 
 
 def parse_team(value: str) -> str | None:

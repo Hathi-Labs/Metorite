@@ -1621,7 +1621,7 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",
     "own": "the settings, reminders, briefs, goals, focus sessions, push devices, "
-           "machine health reports, Knowledge favourites, calendar entries, connection "
+           "machine health reports, cloud places, Knowledge favourites, calendar entries, connection "
            "asks and the record of acts of the member",
 }
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.
@@ -1633,8 +1633,8 @@ _PURGE_KEEPS: frozenset[str] = frozenset({
     "studio_shared_skills", "crm_member_targets",
 })
 #: The losses that ``purge_member_rows`` adds outside ``_PURGE_DELETES``.
-_PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, and the calendar "
-                      "connections")
+_PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, the calendar "
+                      "connections, and the access to each company project")
 #: What a purge changes in rows that stay (``purge_member_rows``): the
 #: summaries of the member's chats that stay (``clear_for_member``), the
 #: address on the org CRM rules (``crm_rules.scrub_member``) and in the CRM

@@ -184,3 +184,7 @@ evals/studio_builds/results/
 # A stale copy must never reach a commit.
 apps/connectors/tally_bridge/tally_bridge/brand_default.txt
 apps/connectors/tally_bridge/tally_bridge/link_url_default.txt
+
+# FO-70d deleted this folder, with its own .gitignore. An old checkout can still
+# hold a session store there, and that is a secret.
+/apps/services/whatsapp_bridge/

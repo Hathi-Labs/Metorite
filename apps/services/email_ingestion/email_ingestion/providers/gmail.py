@@ -1360,6 +1360,12 @@ class GmailProvider(BaseEmailProvider):
         # fetching the whole label list once per label per message.
         self._label_ids_by_name: dict[str, str] | None = None   # lower name → id
         self._label_names_by_id: dict[str, str] = {}            # id → display name
+        #: Each id of the label list, system labels too. Empty until Gmail
+        #: gives an honest list (task 6640).
+        self._listed_label_ids: set[str] = set()
+        #: The unknown label ids that already caused one more read of the
+        #: list, so one id never causes a read for each mail (task 6640).
+        self._asked_label_ids: set[str] = set()
         #: The record of each message that a fetch could not read, for the
         #: life of this instance (EM-G4a item 10). No entry names content.
         self.fetch_failures: list[str] = []
@@ -1643,6 +1649,34 @@ class GmailProvider(BaseEmailProvider):
         except Exception:  # noqa: BLE001 — labels are optional for a sync
             pass
 
+    def _unknown_label_ids(self, label_ids: list[str]) -> set[str]:
+        """The user label ids of a mail that the label list does not name.
+
+        A system id (``INBOX``, ``CATEGORY_UPDATES``, ``YELLOW_STAR``) has no
+        small letter, and a user label id has one (``Label_12``). So a system
+        id that Gmail does not list is never unknown (task 6640)."""
+        return {lid for lid in label_ids
+                if lid != lid.upper() and lid not in self._listed_label_ids}
+
+    async def _learn_new_labels(self, raw: dict[str, Any]) -> None:
+        """Read the label list again when the mail *raw* has a user label that
+        the cached list does not name (task 6640, point 1).
+
+        The member, or a rule of Metorite, can make a label after this
+        instance read the list. Each unknown id causes one read in the life
+        of the instance. An id that stays unknown makes the parse say
+        ``categories_authoritative=False``."""
+        unknown = (self._unknown_label_ids(raw.get("labelIds") or [])
+                   - self._asked_label_ids)
+        if not unknown or self._label_ids_by_name is None:
+            return
+        self._asked_label_ids |= unknown
+        # Labels are optional for a sync, as in ``_ensure_label_names``.
+        try:
+            await self._label_name_id_map(refresh=True)
+        except Exception as exc:
+            logger.warning("gmail.label_list_failed error=%s", type(exc).__name__)
+
     def _share_spent(self) -> bool:
         """True when this cycle read its ``IMPORT_CYCLE_MAILS`` (EM-G4b-f3)."""
         return self.mails_read >= self.IMPORT_CYCLE_MAILS
@@ -1657,6 +1691,7 @@ class GmailProvider(BaseEmailProvider):
         )
         resp.raise_for_status()
         raw = resp.json()
+        await self._learn_new_labels(raw)
         # The one place of the fill (EM-G2-f1, D-G2-f1-2): each caller of
         # the parse, the HTML route of §14 too, comes through here.
         await self._fill_attachment_bodies(client, raw)
@@ -2385,7 +2420,13 @@ class GmailProvider(BaseEmailProvider):
         client = await self._get_client()
         resp = await client.get("/users/me/labels")
         resp.raise_for_status()
-        labels = resp.json().get("labels", [])
+        labels = resp.json().get("labels") or []
+        if not labels and self._listed_label_ids:
+            return self._label_ids_by_name or {}
+        # Gmail always lists its system labels. An answer with no label is
+        # therefore no list, and no id in it is honest (task 6640, point 4).
+        # The empty map stays cached, so the next mail asks no more.
+        self._listed_label_ids = {lbl["id"] for lbl in labels if lbl.get("id")}
         self._label_ids_by_name = {
             lbl.get("name", "").lower(): lbl["id"]
             for lbl in labels
@@ -2403,6 +2444,23 @@ class GmailProvider(BaseEmailProvider):
             and not lbl["name"].startswith("CATEGORY_")
         }
         return self._label_ids_by_name
+
+    def label_name(self, label_id: str) -> str | None:
+        """See the base. None for a system label and for an unlisted id."""
+        return self._label_names_by_id.get(label_id)
+
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """See the base. A renamed label keeps its id and has its new name."""
+        try:
+            client = await self._get_client()
+            resp = await client.get("/users/me/labels")
+            resp.raise_for_status()
+            return {lbl["id"]: lbl["name"]
+                    for lbl in resp.json().get("labels") or []
+                    if lbl["id"] in label_ids and lbl.get("name")}
+        except Exception as exc:
+            logger.warning("gmail.label_list_failed error=%s", type(exc).__name__)
+            return {}
 
     async def _ensure_label_id(
         self, name: str, color: str | None = None
@@ -3600,10 +3658,15 @@ class GmailProvider(BaseEmailProvider):
             is_flagged=is_flagged,
             importance=importance,
             categories=categories,
-            # Only authoritative once the label map actually loaded — otherwise
-            # an empty list is ignorance, not "the user removed the labels", and
-            # ingest must keep whatever is already stored.
-            categories_authoritative=self._label_ids_by_name is not None,
+            # Only authoritative once the label list actually loaded and names
+            # each user label of this mail. Otherwise a missing name is
+            # ignorance, not "the user removed the label", and ingest must
+            # keep whatever is already stored (tasks 6635 and 6640).
+            categories_authoritative=(
+                bool(self._listed_label_ids)
+                and not self._unknown_label_ids(label_ids)),
+            unnamed_labels=(self._unknown_label_ids(label_ids)
+                            if self._listed_label_ids else set()),
             unsubscribe_link=unsubscribe_link,
             received_at=self._parse_internal_date(raw.get("internalDate")),
             raw=raw,

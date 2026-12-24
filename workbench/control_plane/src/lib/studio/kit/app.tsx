@@ -9,13 +9,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent, ReactElement, ReactNode } from "react";
 
+import { EmptyState as AppEmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
+import { PageHeader as AppPageHeader } from "@/components/PageHeader";
 import Button from "@/components/ui/Button";
 import RailRow from "@/components/ui/RailRow";
 
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { FileBytes } from "@/lib/studio/fileRef";
-import { HEAD_BYTES, imageSize } from "@/lib/studio/fileThumb";
+import { HEAD_BYTES, imageSize, webpSize } from "@/lib/studio/fileThumb";
 
 import { cx, useControllable } from "./cx";
 import "./utilities";
@@ -146,17 +148,14 @@ const PAGE_HEADER: PartSpec = {
   hint: "Use title, description, actions and className.",
 };
 
-export function PageHeader(raw: PageHeaderProps): ReactElement {
+// The export name is PageHeader. The function has its own name, so the app keeps one declaration of each (pageHeading.test.ts).
+function KitPageHeader(raw: PageHeaderProps): ReactElement {
   const { title, description, actions, className } = kitProps("PageHeader", raw, PAGE_HEADER);
+  // STU-KIT-ONE: the one page heading of the app, with the marks that the author check reads. It wraps a long
+  // title, because a screen has no other place that shows it whole.
   return (
-    <div data-cc-chrome="" className={cx("mb-4 flex flex-wrap items-start justify-between gap-3", className)}>
-      <div className="min-w-0">
-        {/* An h2, as each page heading of the app: the screen sits under the bar of the app (pageHeading.test.ts). */}
-        <h2 data-cc-title="" className="text-xl font-semibold text-foreground">{title}</h2>
-        {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
-      </div>
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
-    </div>
+    <AppPageHeader marks={{ "data-cc-chrome": "" }} titleMarks={{ "data-cc-title": "" }} title={title}
+      subtitle={description} actions={actions} className={className} wrapTitle />
   );
 }
 
@@ -237,19 +236,11 @@ const EMPTY_STATE: PartSpec = {
   hint: "Use icon, title, description, action (a node) or actionLabel with onAction.",
 };
 
-export function EmptyState(raw: KitEmptyStateProps): ReactElement {
+function KitEmptyState(raw: KitEmptyStateProps): ReactElement {
   const { icon = "Inbox", title, description, action: node, actionLabel, onAction, className } = kitProps("EmptyState", raw, EMPTY_STATE);
   const action = node ?? (actionLabel ? <Button variant="secondary" size="sm" onClick={onAction}>{actionLabel}</Button> : null);
-  return (
-    <div className={cx("flex flex-col items-center gap-2 rounded-xl border border-dashed border-border px-6 py-10 text-center", className)}>
-      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-secondary text-muted-foreground">
-        <Icon name={icon} size={18} />
-      </div>
-      <div className="text-sm font-medium text-foreground">{title}</div>
-      {description ? <p className="max-w-sm text-xs text-muted-foreground">{description}</p> : null}
-      {action ? <div className="mt-1">{action}</div> : null}
-    </div>
-  );
+  // STU-KIT-ONE: the one empty state of the app. The kit keeps its own prop names, which Mira writes.
+  return <AppEmptyState icon={icon} message={title} hint={description} actionNode={action} className={className} />;
 }
 
 export interface FileDropProps {
@@ -354,6 +345,53 @@ function useBlobUrl(bytes: ArrayBuffer | null | undefined, type: string): string
     return () => URL.revokeObjectURL(made);
   }, [bytes, type]);
   return url;
+}
+
+export interface AppImageProps {
+  /** The door of the screen. With none, no picture can be read. */
+  door: StudioDataDoor;
+  /** The name of the graphic in the manifest key `assets`. */
+  name: string;
+  /** The words for a screen reader. Empty marks the picture as decoration. */
+  alt?: string;
+  /** Drawn when the app has no graphic of this name, or while it loads. */
+  fallback?: ReactNode;
+  className?: string;
+}
+
+const APP_IMAGE: PartSpec = {
+  known: ["door", "name", "alt", "fallback", "className"],
+  aliases: { src: "name", asset: "name" },
+  hint: "Use door, name (of a graphic of the app), alt, fallback and className.",
+};
+
+/**
+ * STU-ART. One graphic of the app. It reads the bytes through the door and draws a `blob:` URL, as
+ * FileView does. A screen must look right without it, so a missing name draws the fallback.
+ */
+export function AppImage(raw: AppImageProps): ReactElement | null {
+  const { door, name, alt = "", fallback = null, className } = kitProps("AppImage", raw, APP_IMAGE);
+  const [got, setGot] = useState<{ name: string; bytes: ArrayBuffer; mime: string } | null>(null);
+  const noDoor = !door;
+  useEffect(() => {
+    if (noDoor) console.error("AppImage: give it the door of the screen, as <AppImage door={door} name=\"...\" />.");
+  }, [noDoor]);
+  useEffect(() => {
+    let live = true;
+    setGot(null);
+    if (typeof name !== "string" || typeof door?.asset !== "function") return;
+    door.asset(name).then(
+      (a) => { if (live && a) setGot({ name, bytes: a.bytes, mime: a.mime }); },
+      () => undefined,
+    );
+    return () => { live = false; };
+  }, [door, name]);
+  const url = useBlobUrl(got?.bytes ?? null, got?.mime ?? "image/webp");
+  if (!url || got?.name !== name) return <>{fallback}</>;
+  // The size from the header, so the room of the picture is right before the decode (UI gate G8).
+  const dims = webpSize(new Uint8Array(got.bytes, 0, Math.min(got.bytes.byteLength, HEAD_BYTES)));
+  // `:where` gives `h-auto` no weight, so a height class of the screen wins over it.
+  return <img src={url} alt={alt} width={dims?.width} height={dims?.height} className={cx("[:where(&)]:h-auto max-w-full", className)} />;
 }
 
 export interface FileFieldProps {
@@ -588,3 +626,5 @@ export function FileViewBody({ state, url, canSave, saving, onSave, className }:
     </div>
   );
 }
+
+export { KitEmptyState as EmptyState, KitPageHeader as PageHeader };

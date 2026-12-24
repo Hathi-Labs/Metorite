@@ -86,12 +86,18 @@ export interface FieldSpec {
   format?: string;
   /** C13. A lines relation: the field of the object `to` that names this record. It holds no value. */
   lines?: string;
+  /** SHARE-2c-2. This member reads the sensitive value, so no value in the answer means an empty field (`withReads`). */
+  reads?: boolean;
+  /** SHARE-2c-2. The label of the object of a sensitive field. It names a record whose title is withheld (`idName`). */
+  record?: string;
   /** C15a. An autonumber: the text before the number, the pad width and `never` or `day`. */
   prefix?: string;
   pad?: number;
   reset?: string;
   /** C23a. The code system of a coded field, as `ICD-10`. */
   system?: string;
+  /** SHARE-2b. The level of a sensitive field, as `personal`. A title never holds its value. */
+  sensitivity?: string;
 }
 
 export type CheckResult = { ok: true; value: unknown } | { ok: false; message: string };
@@ -538,6 +544,42 @@ const safeKey = (k: string): string => (/^[a-z][a-z0-9_]{0,47}$/.test(k) ? k : "
 export type RecordResult =
   | { ok: true; value: Record<string, unknown> }
   | { ok: false; problems: Problem[]; notObject?: true };
+
+/**
+ * The data of a CREATE with each blank text of an optional field left out (task 6674). The twin of
+ * `drop_blank_texts` in `studio_fields.py`: a form gives "" for each empty input, and on a create no value is stored
+ * yet, so a blank text means "no value". A required field keeps its "" and refuses it as before. An update does not
+ * use this.
+ */
+export function dropBlankTexts(fields: readonly FieldSpec[], data: unknown): unknown {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return data;
+  // A sensitive field (SHARE-2b) keeps its "", as the store keeps it.
+  const optional = new Set(fields.filter((f) => !f.required && !f.lines && (!f.sensitivity || f.sensitivity === "normal")).map((f) => f.key));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    if (optional.has(k) && typeof v === "string" && isBlank(v)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * The changes of an UPDATE with each blank text that its field cannot hold left out (task 6685). The twin of
+ * `drop_unsaveable_blanks` in `studio_fields.py`: a resent "" for an email, a phone or a number is no change, so the
+ * stored value stays. A text field holds "" and keeps it. A required, many, lines or sensitive field keeps its "".
+ */
+export function dropUnsaveableBlanks(fields: readonly FieldSpec[], data: unknown): unknown {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return data;
+  const byKey = new Map(fields.map((f) => [f.key, f] as const));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    const f = byKey.get(k);
+    const normal = !f?.sensitivity || f.sensitivity === "normal";
+    if (f && typeof v === "string" && isBlank(v) && !f.required && !f.many && !f.lines && normal && !checkValue(f, v).ok) continue;
+    out[k] = v;
+  }
+  return out;
+}
 
 /**
  * Every problem of a record, in the order of the Python check: an unknown

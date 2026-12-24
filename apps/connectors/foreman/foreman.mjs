@@ -7,10 +7,14 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { connectCommand } from './src/connect.mjs';
-import { redact } from './src/connection.mjs';
+import { connectCommand, whoIs } from './src/connect.mjs';
+import { liveText } from './src/clis.mjs';
+import { updateCli, updateText } from './src/cliupdate.mjs';
+import { loadToken, redact } from './src/connection.mjs';
+import { bindFolder, checkBinding } from './src/bindings.mjs';
+import { createReader } from './src/metorite.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
-import { allowFolder, allowedFolders, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
+import { allowFolder, allowedFolders, bindings, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
 import { watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
 import { appStatus, hasScreen, installApp, openScreen, runScreen, stopScreen, uninstallApp } from './src/screen/desktop.mjs';
@@ -18,9 +22,12 @@ import { updateCommand } from './src/screen/update.mjs';
 import { offerApp } from './src/screen/offer.mjs';
 
 const HELP = `foreman agents                          Show each known coding agent and what it can do.
+foreman agents update claude            Update a native Claude Code with its own updater, check it, and go back when a check fails.
 foreman allow <folder> [--commands] | --list
                                         Allow agents to work in a folder, or list the folders. --commands lets them run commands too.
-foreman disallow <folder>               Remove a folder from the list.
+foreman allow <folder> --project <id> --label <name>
+                                        Bind the folder to one project of Metorite, with a short name that Metorite shows.
+foreman disallow <folder>               Remove a folder and its project from the list.
 foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] (--job "text" | text on stdin)
 foreman jobs [--all]                    List running jobs, or all jobs.
 foreman read <id> [--tail N]            Show the last lines and the result of a job.
@@ -29,6 +36,7 @@ foreman tell <id> <text>                Send a follow-up turn into the same conv
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
 foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off).
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
+foreman connect --runner                Save the runner token of this machine at a hidden prompt. Nothing uses it yet.
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite.
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
@@ -50,6 +58,9 @@ function sentence(e) {
   return redact(String(e && e.message ? e.message : e).split('\n')[0]);
 }
 
+/** Only a person gives a right. An agent that a CLI runs has one of these in its environment. */
+const inAgent = () => ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI'].some((k) => process.env[k]);
+
 /** @param {string[]} argv */
 export async function main(argv) {
   const { values, positionals } = parseArgs({
@@ -57,7 +68,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -91,17 +102,33 @@ export async function main(argv) {
     }
     case 'update': return updateCommand(values, out);
     case 'agents': {
+      if (rest[0] === 'update') {
+        if (rest.length > 2) throw new Error('Give one agent. Run: foreman agents update claude');
+        const u = await updateCli(rest[1], { say: (t) => { if (!values.json) console.log(t); } });
+        out(u, updateText(u, liveText));
+        return u.result === 'failed' ? 1 : 0;
+      }
       const r = agentsReport();
-      out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}${a.found ? `\n             install: ${a.install}, program date: ${a.date || 'unknown'}${a.live ? `, running: ${Object.entries(a.live).map(([v, n]) => `${v} x${n}`).join(', ') || 'none'}` : ''}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));
+      out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}${a.found ? `\n             install: ${a.install}, program date: ${a.date || 'unknown'}${a.live ? `, running: ${liveText(a.live)}` : ''}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));
       return 0;
     }
     case 'allow': case 'disallow': {
-      if (cmd === 'allow' && (values.list || !rest[0])) { const l = allowedFolders(); const c = commandFolders(); out({ allowed: l, commands: l.filter((f) => c.includes(f)) }, l.length ? l.map((f) => `${f}${c.includes(f) ? '  (files and commands)' : '  (files only)'}`).join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
+      const bind = cmd === 'allow' && (values.project !== undefined || values.label !== undefined);
+      if (bind && inAgent()) throw new Error('A person must bind a folder to a project. Run this command yourself, in your own terminal.');
+      if (bind && !rest[0]) throw new Error('Give the folder, the project and the label. Run: foreman allow <folder> --project <id> --label <name>');
+      if (cmd === 'allow' && !bind && (values.list || !rest[0])) { const l = allowedFolders(); const c = commandFolders(); const b = bindings().filter((x) => l.includes(x.folder)); out({ allowed: l, commands: l.filter((f) => c.includes(f)), ...(b.length ? { bindings: b } : {}) }, l.length ? l.map((f) => `${f}${c.includes(f) ? '  (files and commands)' : '  (files only)'}${b.filter((x) => x.folder === f).map((x) => `  "${x.label}", project ${x.projectId}`).join('')}`).join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
       if (!rest[0]) throw new Error('Give the folder after the command.');
       if (cmd === 'allow') {
         const commands = values.commands === true;
-        // Only a person gives this right. An agent that a CLI runs has one of these in its environment.
-        if (commands && ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI'].some((k) => process.env[k])) throw new Error('A person must allow commands. Run this command yourself, in your own terminal.');
+        if (commands && inAgent()) throw new Error('A person must allow commands. Run this command yourself, in your own terminal.');
+        if (bind) {
+          const want = checkBinding(rest[0], values); // before the network
+          const { organizationId } = await whoIs(createReader(loadToken()));
+          if (!organizationId) throw new Error('Metorite did not say which organization this machine is in, so Foreman saved nothing. Run the command again.');
+          const b = bindFolder(rest[0], { ...want, organizationId, commands });
+          out({ allowed: b.folder, commands: b.commands, label: b.label, project: b.projectId }, `Allowed: ${b.folder}\nIts name in Metorite is "${b.label}", for project ${b.projectId}. Foreman did not check that you can open that project.\n${b.commands ? 'Agents may edit files and run commands there.' : 'Agents may edit files there, and they may not run commands.'}`);
+          return 0;
+        }
         const f = allowFolder(rest[0], { commands });
         out({ allowed: f, commands }, `Allowed: ${f}\n${commands
           ? `Agents may edit files and run commands there, and the agent program checks each command. For files only, run: foreman allow "${f}"`

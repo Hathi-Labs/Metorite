@@ -875,6 +875,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
 
+    # Start the daily end of old Studio data backups (gateway/studio/
+    # backups_loop.py; spec ai_studio.md section 6.9). It has no flag, so a
+    # copy of member data never outlives its 30 days.
+    try:
+        from gateway.studio.backups_loop import start_studio_backups
+        _log.info("gateway.studio_backups", started=await start_studio_backups())
+    except Exception as exc:
+        _log.warning("gateway.studio_backups_skipped", error=type(exc).__name__)
+
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
     # day it archives each due install, and it deletes each install that
@@ -1133,6 +1142,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.datasets.sweep import stop_dataset_sweep
         await stop_dataset_sweep()
+    except Exception:
+        pass
+
+    # Stop the daily end of old Studio data backups.
+    try:
+        from gateway.studio.backups_loop import stop_studio_backups
+        await stop_studio_backups()
     except Exception:
         pass
 
@@ -1427,15 +1443,6 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
 
     # Meta webhook — verify-token on GET, signature on POST.
     "/whatsapp/webhook",
-
-    # The Go bridge posts inbound messages with X-Bridge-Secret (constant-time
-    # compare in whatsapp/transport/bridge.bridge_refusal).
-    "/whatsapp/bridge/ingest",
-    "/whatsapp/bridge/reclassify",
-    "/whatsapp/bridge/labels",
-    "/whatsapp/bridge/avatars",
-    "/whatsapp/bridge/paired",
-    "/whatsapp/bridge/avatars",
 
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
@@ -2840,12 +2847,8 @@ except Exception:  # pragma: no cover
 
 try:
     from gateway.routes.whatsapp import router as _whatsapp_router
-    from gateway.routes.whatsapp import ws_router as _whatsapp_ws_router
 
     app.include_router(_whatsapp_router)
-    # Separate router: the feature gate's dependency needs an HTTP Request,
-    # which FastAPI never supplies to a WebSocket route. See core.ws_router.
-    app.include_router(_whatsapp_ws_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -3070,6 +3073,17 @@ try:
     from gateway.routes.agent_access import router as _agent_access_router
 
     app.include_router(_agent_access_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # CLD-3a (metorite_forge.md §19.5) — the cloud places of a member: one
+    # add and one delete. Authenticated by the app-wide `require_authenticated`
+    # above and deliberately NOT in PUBLIC_ROUTES. Ships dark behind
+    # `FORGE_PLACES_ORGS`: off, both routes answer 404.
+    from gateway.routes.agent_cloud_places import router as _agent_cloud_places_router
+
+    app.include_router(_agent_cloud_places_router)
 except Exception:  # pragma: no cover
     pass
 

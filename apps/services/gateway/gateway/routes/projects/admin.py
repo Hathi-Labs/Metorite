@@ -44,9 +44,11 @@ from gateway.routes.projects.core import (
     actor,
     assert_can_manage_settings,
     assert_goal_type_has_no_links,
+    attach_owner_hidden,
     clean_payload,
     clear_goals_of_type,
     count_where,
+    hidden_project_ids,
     holds_lanes,
     hue_values,
     is_epic_type,
@@ -78,7 +80,6 @@ from gateway.routes.projects.core import (
     validate_choice,
     vocabulary_scope,
 )
-from gateway.routes.projects.tree import visible_parent_ids
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -172,15 +173,6 @@ async def _root_for(db: Any, vis: Any, project_id: str) -> str:
 HIDDEN_SPACE_NAME = "a space you cannot see"
 
 
-async def _hidden_ids(db: Any, vis: Any, project_id: str, *ids: str | None) -> set[str]:
-    """The ids in *ids* that the member may not see (task 3885). The node
-    itself was loaded as visible, so it needs no read. One read, or none."""
-    asked = {str(i) for i in ids if i and str(i) != str(project_id)}
-    if not asked:
-        return set()
-    return asked - await visible_parent_ids(db, vis, asked)
-
-
 async def _shown_lanes(db: Any, vis: Any, project_id: str, lanes: list[Any]) -> list[dict]:
     """Lane rows as the member may see them (task 3885, review P1 of PR 4794).
 
@@ -189,7 +181,7 @@ async def _shown_lanes(db: Any, vis: Any, project_id: str, lanes: list[Any]) -> 
     null``. The preview of a switch and the echo of a new lane use it.
     """
     shown = [row_to_dict(lane, StatusModel) for lane in lanes]
-    hidden = await _hidden_ids(
+    hidden = await hidden_project_ids(
         db, vis, project_id, *{str(lane["project_id"]) for lane in shown},
     )
     for lane in shown:
@@ -413,7 +405,7 @@ async def list_statuses(
         # Task 3885. The lanes of a node can come from a space above it that
         # the member cannot see. The lanes show, and the owner's id does not:
         # each lane row carries it too.
-        owner_hidden = bool(await _hidden_ids(db, vis, project_id, root))
+        owner_hidden = bool(await hidden_project_ids(db, vis, project_id, root))
         shown = [row_to_dict(r, StatusModel) for r in rows]
         if owner_hidden:
             for lane in shown:
@@ -1035,8 +1027,8 @@ async def describe_status_set(
         # The write's own rule (`authority.may_edit_statuses`). A lane is
         # the owner's, and a switch of the set is this node's.
         may_edit = await may_edit_statuses(db, user, owner)
-        may_switch = may_edit if owner == str(project_id) else (
-            await may_edit_statuses(db, user, project_id)
+        may_switch = may_edit if owner == str(node.id) else (
+            await may_edit_statuses(db, user, str(node.id))
         )
         # ⚠️ Asked of the OWNER, not of this node. The question the reader
         # has is "I am about to edit these lanes — who sees the change?",
@@ -1048,7 +1040,7 @@ async def describe_status_set(
         # Task 3885 (§14.9 rule 4). The owner, or the node that inheriting
         # takes the lanes from, can be a space above that the member cannot
         # see. Neither is named, by id or by name.
-        hidden = await _hidden_ids(db, vis, project_id, owner, inherit_from)
+        hidden = await hidden_project_ids(db, vis, project_id, owner, inherit_from)
         owner_hidden = owner in hidden
         inherit_hidden = inherit_from in hidden
         return {
@@ -1143,7 +1135,7 @@ async def set_status_set(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
-        await assert_may_edit_statuses(db, user, project_id)
+        await assert_may_edit_statuses(db, user, str(node.id))
         mode = (payload.mode or "").strip().lower()
         source, lanes = await _resolve_set_choice(db, vis, project_id, payload)
         if not lanes:
@@ -1267,7 +1259,7 @@ async def set_status_set(
         )
         # Task 6484: "inherit" can take the lanes of a space above that the
         # writer cannot see. The echo names it by no id, as the status set does.
-        owner_hidden = bool(await _hidden_ids(db, vis, project_id, owner))
+        owner_hidden = bool(await hidden_project_ids(db, vis, project_id, owner))
         return {
             "project_id": project_id, "owns": mode == "own",
             "owner_id": None if owner_hidden else owner,
@@ -1346,9 +1338,11 @@ async def list_types(
             {"root": root},
         )).fetchall()
         rows = shadowed(rows, lambda r: r.name)
-        return {
-            "rows": [row_to_dict(r, TypeModel) for r in rows], "total": len(rows),
-        }
+        # Task 6484: a hidden root is never named, also as the owner of a type.
+        shown = await attach_owner_hidden(
+            db, vis, project_id, [row_to_dict(r, TypeModel) for r in rows],
+        )
+        return {"rows": shown, "total": len(shown)}
 
 
 @router.post("/nodes/{project_id}/types", status_code=201)
@@ -1430,7 +1424,9 @@ async def create_type(
         # second root-only type — or, worse, a type that claims Epic's exemption.
         if row.is_default:
             await _clear_other_defaults(db, "pm_task_types", root, str(row.id))
-        return row_to_dict(row, TypeModel)
+        return (await attach_owner_hidden(
+            db, vis, project_id, [row_to_dict(row, TypeModel)],
+        ))[0]
 
 
 @router.patch("/types/{type_id}")

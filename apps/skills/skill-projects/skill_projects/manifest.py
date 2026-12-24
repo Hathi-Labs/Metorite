@@ -693,7 +693,9 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     # WS-64 OP-6c: the file is the one part of the multipart body.
     ("POST", "/projects/tasks/{task_id}/attachments"): {"file": "attach_to_task.file_name"},
     # WS-64 OP-6b: the one field of a grant.
-    ("POST", "/projects/nodes/{project_id}/grants"): {"subject": "grant_access.subject"},
+    ("POST", "/projects/nodes/{project_id}/grants"): {
+        "subject": "grant_access.subject", "role": "grant_access.role",
+    },
     # WS-ALN ALN-4: the one field of a pin, and the removed pins of a read.
     ("GET", "/projects/nodes/{project_id}/authorities"): {
         "include_removed": "project_authorities.include_removed"
@@ -1068,15 +1070,19 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # PJM-4 (one_projects_app.md §9g.3 rule 10).
+    ("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}"): {
+        "only_if_unused": "The Undo of an assign in the app sends it. The chat has no Undo of "
+                          "an assign, and its card asks before each removal.",
+    },
+    ("GET", "/projects/assignees"): {
+        "project_id": "It marks the members for the picker of the app. The chat card reads the "
+                      "same answer from GET /projects/nodes/{project_id}/audience.",
+    },
     # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
-    # WS-64 PJM-1 (D-OP-18): dark behind PROJECT_MEMBERS_ORGS. PJM-2 (task 6512)
-    # gives `grant_access` the role and removes this row.
-    ("POST", "/projects/nodes/{project_id}/grants"): {
-        "role": "Dark behind PROJECT_MEMBERS_ORGS. PJM-2 (task 6512) gives grant_access the role.",
-    },
     # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
     # person's chat has no session label and holds no PR of a lane.
     ("GET", "/projects/agent-work/landing"): {
@@ -1380,7 +1386,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "emails": "A card passes the assignees that it names (task 3636)."},
     # RX-1: a held card reads these. No tool argument names them.
     ("GET", "/projects/nodes/{project_id}/audience"): {
-        "people": _HELD_CARD_REASON,
+        "people": "A card passes its assignees (RX-1, and PJM-4: who joins the project).",
         "beyond": _HELD_CARD_REASON,
     },
     ("GET", "/projects/tasks/{task_id}/watchers"): {"audience": _HELD_CARD_REASON},
@@ -1633,6 +1639,10 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.deleteProject": "delete_project",
     "projectsApi.convertFolder": "convert_folder_to_project",
     "projectsApi.grants": "project_access",
+    # WS-64 PJM-2: the Members dialog.
+    "projectsApi.members": "project_access",
+    "projectsApi.grantAccess": "grant_access",
+    "projectsApi.revokeAccess": "revoke_access",
     # WS-MDC CC-2: the Today set (`GET /projects/my/today?with_tasks=true`) for
     # the Today chip of My work. ⚠️ my_work has NO Today view: it reads this
     # route for the member's day and zone only, and sends no `with_tasks`
@@ -1813,6 +1823,8 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-64 PJM-3: the switch of the sidebar. A view state, and no permission.
+    "projectsApi.setScope": _x_reason("PUT", "/projects/my/scope"),
     "agentRunsApi.releaseSession": (
         "The Release all runs button of a session on the Agents map (SW-62 item 4). "
         "The route is class X until SW-62 item 5 builds its chat tool."

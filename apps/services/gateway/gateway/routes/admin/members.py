@@ -85,6 +85,7 @@ from gateway.routes.email.teardown import (
 # lives there and this module calls it. Putting the SQL here would be a second
 # definition of "somebody's personal tree", and the two would drift the first
 # time Areas changed shape.
+from gateway.routes.projects.authority import end_person_roles
 from gateway.routes.projects.seal import (
     seal_counts,
     seal_personal_tree,
@@ -436,6 +437,10 @@ async def update_member(
             # DELETE door does. A suspension keeps it (§7 point 6).
             if patch.status == "removed":
                 await forget_member_profile(db, member["email"])
+                # WS-64 PJM-6: a removal ends each project role, and a
+                # suspension keeps it, as the DELETE door does.
+                await end_person_roles(
+                    db, org_id, member["email"], actor_email=admin.email)
             # D63 (H-49) — the personal tree follows the member's standing.
             #
             # IN THE SAME TRANSACTION as the status write, deliberately. A
@@ -612,6 +617,8 @@ async def remove_member_rows(
     # WS-63 PZ-9 (personalization.md §7 point 6): access ended, so the
     # assistant forgets the member at once. The settings row stays.
     await forget_member_profile(db, member["email"])
+    # WS-64 PJM-6: an invitation of the same address gives no old project role.
+    await end_person_roles(db, org_id, member["email"], actor_email=actor_email)
     # D63 (H-49) — the SECOND door, and it reaches the same seal.
     #
     # ⚠️ The remove route's own docstring records why: it "used to hold its
@@ -964,6 +971,11 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # connection row stays (task 1993 sorts it), and its next heartbeat
     # writes a new report. The clause names the bound org, as `reminders` does.
     _PersonRows("box_health", "agent_box_health",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # CLD-3a: the member's cloud places. A row holds the address and the kind,
+    # and no other person reads it. No run points at it. The org clause keeps
+    # the row of the same address in another org.
+    _PersonRows("cloud_places", "agent_cloud_places",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-BRIEF BR-4: the member's briefs and close-outs of THIS organization.
     # A brief is the member's own text, and only the member reads it, so a
@@ -1531,6 +1543,11 @@ async def purge_member_rows(
     # shared room of the member stays, so its summary is cleared here, in
     # this transaction, through the one module of the column.
     await clear_for_member(db, addr)
+
+    # WS-64 PJM-6: their roles on the company's projects. The tasks and the
+    # personal tree stay (D63).
+    deleted["project_grants"] = await end_person_roles(
+        db, org_id, addr, actor_email=actor_email)
 
     # WS-53 CRM-Q33: the member's address in the CRM state that no delete
     # above reaches, in this transaction, and the member's CRM keys.

@@ -134,6 +134,8 @@ const PURGE_LABELS: Record<string, string> = {
   scheduled_sends: "scheduled send",
   // WS-65: the member's own grants on a shared mailbox. The mailbox stays.
   mailbox_grants: "shared mailbox grant",
+  // WS-64 PJM-6: the member's own access to a company project. The project stays.
+  project_grants: "project access right",
   mailbox_member_prefs: "shared mailbox setting",
   email_accounts: "connected mailbox",
   whatsapp_accounts: "connected WhatsApp number",
@@ -158,6 +160,8 @@ const PURGE_LABELS: Record<string, string> = {
   focus_sessions: "focus session",
   // SW-77a: the last health report of a box that the member connected.
   box_health: "machine health report",
+  // CLD-3a: a cloud place that the member added, such as Claude cloud.
+  cloud_places: "cloud place",
   member_actions: "act record",
   // Each label is a singular noun that takes a plain "s". The fence
   // `test_every_purge_count_has_a_label` holds the gateway's keys to this map.

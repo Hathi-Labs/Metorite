@@ -518,10 +518,12 @@ def core_refs(fields: Sequence[FieldSpec], data: Mapping[str, Any],
     """BRAIN-7. The core records that the relation fields of *data* name, as
     ``<node kind>:<id>``. *fields* and *data* are what ONE reader may read, so
     a hidden key gives nothing. *objects* are the declared objects of the app
-    (:func:`core_kind_of`). An id that is no UUID gives nothing. Pure."""
+    (:func:`core_kind_of`). An id that is no UUID gives nothing. SHARE-2c: a
+    sensitive field gives nothing, also when *data* holds its value. Pure."""
     out: set[str] = set()
     for f in fields:
-        target = core_kind_of(f.to, objects) if f.type == "relation" else None
+        plain = f.type == "relation" and f.level == NORMAL
+        target = core_kind_of(f.to, objects) if plain else None
         if target is None:
             continue
         raw = data.get(f.key)
@@ -1364,6 +1366,50 @@ def check_value(field: FieldSpec, value: Any) -> Any:
     return check(field, value)
 
 
+def drop_blank_texts(fields: Sequence[FieldSpec], data: Any) -> Any:
+    """The data of a CREATE with each blank text of an optional field left out (task 6674).
+
+    A form gives "" for each empty input, and a phone or an email refuses "" (round 5 of the Studio build eval:
+    three apps could not save a customer or a quote with no phone). On a create no value is stored yet, so a blank
+    text means "no value" and the key drops before any rule reads it: the key counts as not sent. A required field
+    and a sensitive field (SHARE-2b: a write to it needs the right, whatever the value) keep their "" and refuse it
+    as before. An update does not use this: its changes merge over the stored record,
+    and a blank that is stored or sent keeps today's rules. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(data, Mapping):
+        return data
+    # A sensitive field (SHARE-2b) keeps its "": a write to it needs the right, whatever the value.
+    optional = {f.key for f in fields if not f.required and f.lines is None and f.level == NORMAL}
+    return {k: v for k, v in data.items()
+            if not (k in optional and isinstance(v, str) and not v.strip())}
+
+
+def drop_unsaveable_blanks(fields: Sequence[FieldSpec], changes: Any) -> Any:
+    """The changes of an UPDATE with each blank text that its field cannot hold left out (task 6685).
+
+    A Mira edit screen resends every field, so a record with no email sends ``email: ""`` on each save, and the
+    type of an email refuses "" (round 5: quote-builder could not save any edit of a quote with no email). Such a
+    blank is NO CHANGE: the key drops, so the stored value stays and no rule reads a write to it. It never clears a
+    stored value (send None to clear), so a screen that did not load a field cannot wipe it. A text field holds ""
+    and keeps today's rule (a blanked note clears it). A required field, a lines field and a sensitive field
+    (SHARE-2b) keep their "" and today's refusal. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(changes, Mapping):
+        return changes
+    by_key = {f.key: f for f in fields}
+    out: dict[str, Any] = {}
+    for key, value in changes.items():
+        f = by_key.get(key)
+        if (f is not None and isinstance(value, str) and not value.strip() and not f.required and not f.many
+                and f.lines is None and f.level == NORMAL):
+            try:
+                check_value(f, value)
+            except FieldError:
+                continue
+        out[key] = value
+    return out
+
+
 def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
     """The whole record *data* as the store keeps it, in the order of *fields*.
 
@@ -1475,8 +1521,13 @@ def title_key_of(fields: Sequence[FieldSpec]) -> str | None:
 def record_title(fields: Sequence[FieldSpec], data: Mapping[str, Any]) -> str | None:
     """REL-R1. The words that name a record: the trimmed text of its title
     field, cut at :data:`MAX_TITLE_CHARS`. None when the field holds no text,
-    and then the caller falls back to the id, as ``recordTitle`` does."""
+    and then the caller falls back to the id, as ``recordTitle`` does.
+
+    SHARE-2b: a sensitive field gives no title, also to a viewer who may read
+    it. No other field takes its place, so the id names the record."""
     key = title_key_of(fields)
+    if any(f.key == key and f.level != NORMAL for f in fields):
+        return None
     value = data.get(key) if key is not None else None
     if isinstance(value, str) and value.strip():
         return value.strip()[:MAX_TITLE_CHARS]

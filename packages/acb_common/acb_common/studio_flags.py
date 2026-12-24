@@ -8,8 +8,13 @@ takes effect with no restart (``docs/flag_reload.md``).
 
 ``STUDIO_RECORD_SUMS_ORGS`` (BRAIN-2, task 6534) opens the aggregate mode and
 the one-record mode of ``studio_record_list``: :func:`record_sums_on`.
-``acb_skills.studio_tools`` reads it. Default OFF, and off means that a call
-with a new argument reads nothing.
+``acb_skills.studio_tools`` reads it, and so does the action door of the
+gateway (BRAIN-2b). Default OFF, and off means that a call with a new argument
+reads nothing.
+
+``STUDIO_CHAT_RENDER_ORGS`` (BRAIN-3, task 6535) lets Mira make the PDF of one
+record from the chat, after one approval card: :func:`chat_render_on`. The
+action door and ``acb_skills.studio_tools`` read it. Default OFF.
 
 ``STUDIO_NUM_F8_ORGS`` (C2c) adds the float8 test to a number filter of the
 object query. Default OFF.
@@ -50,7 +55,8 @@ Default OFF, and off means that a member who does not own an app only reads it.
 ``STUDIO_FIELD_SENSITIVITY_ORGS`` (SHARE-2a, task 6585) lets a publish give a
 field a new ``sensitivity``, or a grant a new ``reveal``:
 :func:`field_sensitivity_on`. The object store reads it. A stored level binds
-with the flag on or off. Default OFF, and no org gets it before SHARE-2c.
+with the flag on or off. Default OFF, and no org gets it before SHARE-2c-1 and
+both parts of SHARE-2c-2 (``docs/flag_reload.md``).
 """
 
 from __future__ import annotations
@@ -87,6 +93,21 @@ def record_sums_on(organization_id: str | None) -> bool:
     try:
         listed = _parse_orgs(str(getattr(get_settings(), "studio_record_sums_orgs", "") or ""))
     except Exception:  # no new mode after a fault
+        return False
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def chat_render_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CHAT_RENDER_ORGS`` holds the org, or holds ``*``
+    (BRAIN-3, task 6535). Default OFF. The one reader of the setting. The door
+    also needs ``STUDIO_DOCUMENTS_ORGS`` and ``APP_REQUESTS_ORGS``, and it reads
+    them itself. The caller passes the org of the session or the bound tenant of
+    the run, never a value from request input (R5). It fails closed."""
+    if not organization_id:
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_chat_render_orgs", "") or ""))
+    except Exception:  # no render from the chat after a fault
         return False
     return "*" in listed or str(organization_id).strip().lower() in listed
 

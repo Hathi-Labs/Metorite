@@ -332,6 +332,7 @@ from acb_common.studio_manifest import (
     ManifestError,
     held_targets,
     manifest_hash,
+    reads_core,
     validate_manifest,
 )
 
@@ -369,7 +370,7 @@ from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
 from gateway.studio import assets_store as assets_store
-from gateway.studio import code_right, objects_store, tool_gaps
+from gateway.studio import code_right, data_backups, objects_store, tool_gaps
 
 _log = get_logger("gateway.studio.packages_store")
 
@@ -555,6 +556,16 @@ _VERSION_COPY_SQL = (
 #: of text. :func:`is_tool_version` reads the answer.
 _FILE_PATHS = ("CASE WHEN v.files IS NULL THEN NULL "
                "ELSE ARRAY(SELECT jsonb_object_keys(v.files)) END")
+
+#: BRAIN-8b. The distinct ``uses`` of the actions of each version of one
+#: package of the bound org.
+_VERSION_USES_SQL = (
+    "SELECT DISTINCT a.one ->> 'uses' FROM app_versions v "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'actions') "
+    "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    "AND jsonb_typeof(a.one -> 'uses') = 'string'"
+)
 
 #: The paths of the files of version ``:v`` of a package of the member, or
 #: NULL for no files (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12, G8b
@@ -1769,6 +1780,17 @@ async def lock_create(db: Any, member: str, manifest_id: str) -> None:
         bound = (await db.execute(text(_CREATE_LOCK_SQL), {"m": m, "mid": manifest_id})).first()
     if bound is None or not bound[0]:
         raise PackageStoreError("A create needs a session bound to a tenant")
+
+
+async def ever_reads_core(db: Any, package_id: str) -> bool:
+    """BRAIN-8b. True when some version of the package *package_id* of the
+    bound org declares a core read (``studio_manifest.reads_core``).
+
+    A tab can stay open on an old version after an upgrade, and the door gets
+    no version from it that it can trust. So the no-save rule of a viewer asks
+    each version, and not only the one that is installed now."""
+    rows = (await db.execute(text(_VERSION_USES_SQL), {"id": package_id})).all()
+    return reads_core({"actions": [{"uses": str(r[0])} for r in rows]})
 
 
 async def get_package(db: Any, member: str, package_id: str, *,
@@ -4946,13 +4968,15 @@ class DraftTree:
     folder path to its text (``studio_folder.split_folder``). ``tree_sha`` is
     the base that a save names (``studio_folder.tree_sha``). ``files`` is the
     stored file map, so a folder route checks the files only when a save
-    changes them, as :func:`save_draft_tree` does (STU-ONE-5)."""
+    changes them, as :func:`save_draft_tree` does (STU-ONE-5). ``manifest_id`` is
+    the id of the stored manifest, which an overwrite keeps (STU-MCP S2)."""
 
     folder: dict[str, str]
     tree_sha: str
     manifest_hash: str
     files_sha256: str | None
     files: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    manifest_id: str | None = None
 
 
 def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
@@ -4960,7 +4984,8 @@ def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
     found = manifest_hash(manifest)
     folder = split_folder(manifest, files) if split else {}
     return DraftTree(folder=folder, tree_sha=tree_sha(found, files_sha), manifest_hash=found,
-                     files_sha256=files_sha, files=dict(files))
+                     files_sha256=files_sha, files=dict(files),
+                     manifest_id=manifest.get("id"))
 
 
 async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | None:
@@ -4986,6 +5011,13 @@ class NamedTree:
     manifest_hash: str
     files_sha256: str | None
     live: PackageVersion | None
+
+
+async def live_version(db: Any, package_id: str) -> int | None:
+    """The live version of the package now (STU-MCP S3b-2). The caller holds the
+    row lock of :func:`name_draft_tree`, so no publish changes it after this read."""
+    return (await db.execute(text("SELECT live_version FROM apps WHERE id = CAST(:pid AS uuid)"),
+                             {"pid": package_id})).scalar_one()
 
 
 async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
@@ -5023,8 +5055,8 @@ async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
 
 
 async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
-                            stored: Mapping[str, str], *, studio_held: bool | None
-                            ) -> code_right.Refusal | None:
+                            stored: Mapping[str, str], *, studio_held: bool | None,
+                            whole: bool = False) -> code_right.Refusal | None:
     """The code-right gate of :func:`save_draft_tree`, for a check that
     writes nothing (STU-ONE-5 review P2b). The save asks
     ``code_right.code_refusal`` only when the code files changed and are not
@@ -5034,11 +5066,22 @@ async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
 
     PUB-2a: the code files are the files of :func:`_code_files`, each file
     but ``listing.json``. So an edit of ``listing.json`` alone asks no gate,
-    as an edit of ``app.json`` asks none."""
-    code = _code_files(files)
-    if not code or code == _code_files(stored):
+    as an edit of ``app.json`` asks none.
+
+    STU-MCP S2: with *whole* (an overwrite), a folder with no code asks the gate
+    too when the draft holds code. A revert asks the code right, so a member
+    without it could not bring the removed files back."""
+    if not _asks_code_right(files, stored, whole=whole):
         return None
     return await code_right.code_refusal(db, member, studio_held=studio_held)
+
+
+def _asks_code_right(files: Mapping[str, str], stored: Mapping[str, str], *,
+                     whole: bool) -> bool:
+    """True when a tree save of *files* over *stored* needs the code right. The
+    ONE rule of the save and of its check."""
+    code = _code_files(files)
+    return code != _code_files(stored) and (whole or bool(code))
 
 
 def _code_files(files: Mapping[str, str]) -> dict[str, str]:
@@ -5052,7 +5095,8 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
                           files: Mapping[str, str], *, base: str,
                           author: Author | _NoHistory,
                           studio_held: bool | None,
-                          open_keys: Mapping[str, bool] | None = None) -> DraftTree | None:
+                          open_keys: Mapping[str, bool] | None = None,
+                          whole: bool = False) -> DraftTree | None:
     """Save a joined folder as the draft of the package *package_id* of
     *member*: the manifest and the files, under ONE row lock, with ONE
     revision (ONE-3, ``ai_studio.md`` §6.5 rule 5).
@@ -5072,6 +5116,8 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
        (:func:`_code_files`) changed and are not empty (:class:`CodeRefused`),
        and :func:`check_draft_files` runs on each file. So a member without the
        code right can still save ``app.json`` and ``listing.json`` (PUB-2a).
+       With *whole*, an overwrite, the gate also runs when no code file is
+       left (:func:`_asks_code_right`).
     5. The write of each part that changed, and :func:`_record_save` once.
 
     Answers the new :class:`DraftTree` with no folder (the caller holds it),
@@ -5109,12 +5155,11 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
         if module_entries(files) != module_entries(stored.doc):
             raise ModuleReadOnly(MODULE_READ_ONLY_TEXT)
         after = _NO_FILES
+        if _asks_code_right(files, stored.doc, whole=whole):
+            refused = await code_right.code_refusal(db, m, studio_held=studio_held)
+            if refused is not None:
+                raise CodeRefused(refused)
         if files:
-            code = _code_files(files)
-            if code and code != _code_files(stored.doc):
-                refused = await code_right.code_refusal(db, m, studio_held=studio_held)
-                if refused is not None:
-                    raise CodeRefused(refused)
             files_encoded, files_sha = check_draft_files(files)
             after = _Files(dict(files), files_encoded, files_sha)
     manifest_changed = (manifest_hash(manifest) != manifest_hash(current.manifest)
@@ -5405,6 +5450,8 @@ class DeletePreview:
     #: The sidebar entry of the owner: an active private install of the owner
     #: (PKG-8a fix round 2). The dialog alone reads it, and the token does not.
     own_entries: int = 0
+    #: The backups of the data that go with the app (STU-MCP S3a).
+    data_backups: int = 0
 
     @property
     def fields(self) -> int:
@@ -5522,7 +5569,8 @@ async def _preview(db: Any, current: Package) -> DeletePreview | None:
     return DeletePreview(
         id=current.id, name=current.name, slug=current.slug, objects=found,
         versions=versions, installs=installs, other_member_installs=other,
-        confirm=confirm_token(current.id, found, versions, installs, other), own_entries=own)
+        confirm=confirm_token(current.id, found, versions, installs, other), own_entries=own,
+        data_backups=await data_backups.count(db, current.id))
 
 
 async def _admin_package(db: Any, pid: str, *, for_update: bool = False) -> Package | None:
@@ -5689,7 +5737,12 @@ async def _purge_chunk(db: Any, pid: str, size: int,
     ``cut`` is True when the records purge ran out of time after the history
     purge removed rows. The step made progress, so it counts as a full chunk,
     and the budget check of :func:`delete_package` decides. Else a
-    ``StoreBusy`` of either purge raises."""
+    ``StoreBusy`` of either purge raises.
+
+    STU-MCP S3a: the backups of the data go before both. A full chunk of them
+    counts as ``cut``, so the cascade never meets a large backup."""
+    if await data_backups.purge_chunk(db, pid, limit=size) >= size:
+        return 0, 0, True
     history = await objects_store.purge_record_changes(db, pid, limit=size, deadline=end_at)
     try:
         gone = await objects_store.purge_records(db, pid, limit=size, deadline=end_at)

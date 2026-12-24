@@ -93,13 +93,21 @@ Fences: ``tests/unit/test_projects_write_authority.py`` (R8),
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
-from gateway.routes.projects.core import SETTINGS_REFUSAL, actor, can_manage_settings
+from gateway.routes.projects.core import (
+    SETTINGS_REFUSAL,
+    actor,
+    can_manage_settings,
+    record_activity,
+    record_field_change,
+)
 from gateway.routes.projects.core import personal_tree_owner as _tree_owner
 from gateway.routes.projects.flags import project_members_allowed
+from gateway.routes.projects.seal import PERSONAL_TREE_SQL
 from sqlalchemy import text
 
 #: The 403 of a task delete. The chat (``skill_projects.guarded``) and the
@@ -311,34 +319,68 @@ WITH RECURSIVE named AS (
 SELECT id, bool_or(is_admin) AS is_admin FROM named GROUP BY id
 """
 
+#: Each project that an ``org`` grant opens, on it or above it (PJM-3). It is
+#: ``core._VISIBLE_PROJECTS_SQL`` with the ``org`` arm only, and it never
+#: enters a personal tree or a sealed one. ``UNION`` ends the walk on a cycle.
+OPEN_PROJECTS_SQL = """
+WITH RECURSIVE open AS (
+    SELECT g.project_id AS id
+    FROM pm_project_grants g JOIN pm_projects gp ON gp.id = g.project_id
+    WHERE g.organization_id = CAST(:org AS uuid) AND g.subject = 'org'
+      AND gp.organization_id = CAST(:org AS uuid)
+      AND gp.sealed_at IS NULL AND gp.personal_owner IS NULL
+    UNION
+    SELECT p.id FROM pm_projects p JOIN open o ON p.parent_project_id = o.id
+    WHERE p.organization_id = CAST(:org AS uuid)
+      AND p.sealed_at IS NULL AND p.personal_owner IS NULL
+)
+SELECT id FROM open
+"""
+
+#: The walk from one project up to the top, for a read that names its members.
+#: It keeps the lines of :data:`MEMBER_PROJECTS_SQL`, seen from below. It stops
+#: at a sealed project. ``owned_by`` is the owner of a personal project on the way:
+#: from there up, a grant opens the project to that person and to nobody else.
+#: So a stray grant on a personal tree never reads as a member.
+MEMBERS_UP_SQL = """up AS (
+    SELECT id, parent_project_id, name, lead, 0 AS depth,
+           lower(personal_owner) AS owned_by
+    FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+      AND sealed_at IS NULL
+    UNION ALL
+    SELECT p.id, p.parent_project_id, p.name, p.lead, up.depth + 1,
+           coalesce(up.owned_by, lower(p.personal_owner))
+    FROM pm_projects p JOIN up ON p.id = up.parent_project_id
+    WHERE up.depth < :max_depth AND p.organization_id = CAST(:org AS uuid)
+      AND p.sealed_at IS NULL
+)"""
+
 #: The active people of the organization who are a project admin of one
 #: project, on it or above it. ``granted`` is true for a person with the role
 #: ``admin``, or a member of a group with that role. It is false for a person
 #: who is only a lead: the ``lead`` column opens nothing by itself, so rule 8
 #: does not count it.
-PROJECT_ADMINS_SQL = """
-WITH RECURSIVE up AS (
-    SELECT id, parent_project_id, lead, 0 AS depth FROM pm_projects
-    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
-    UNION ALL
-    SELECT p.id, p.parent_project_id, p.lead, up.depth + 1
-    FROM pm_projects p JOIN up ON p.id = up.parent_project_id
-    WHERE up.depth < :max_depth AND p.organization_id = CAST(:org AS uuid)
+PROJECT_ADMINS_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}, own_groups AS (
+    SELECT id, 'group:' || slug AS subject FROM org_group
+    WHERE organization_id = CAST(:org AS uuid)
 ), roles AS (
-    SELECT g.subject FROM pm_project_grants g JOIN up ON up.id = g.project_id
+    SELECT g.subject, up.owned_by FROM pm_project_grants g JOIN up ON up.id = g.project_id
     WHERE g.organization_id = CAST(:org AS uuid) AND g.role = 'admin'
 ), who AS (
     SELECT lower(btrim(lead)) AS email, false AS granted FROM up
     WHERE nullif(btrim(lead), '') IS NOT NULL
     UNION
-    SELECT lower(subject), true FROM roles WHERE subject NOT LIKE 'group:%'
+    SELECT lower(subject), true FROM roles
+    WHERE subject NOT LIKE 'group:%' AND (owned_by IS NULL OR lower(subject) = owned_by)
     UNION
     SELECT lower(gu.email), true
     FROM roles r
-    JOIN org_group og ON 'group:' || og.slug = r.subject
-                     AND og.organization_id = CAST(:org AS uuid)
+    JOIN own_groups og ON og.subject = r.subject
     JOIN org_group_member ogm ON ogm.group_id = og.id
     JOIN app_user gu ON gu.id = ogm.user_id
+    WHERE r.owned_by IS NULL OR lower(gu.email) = r.owned_by
 )
 SELECT lower(au.email) AS email, bool_or(who.granted) AS granted
 FROM app_user au JOIN who ON who.email = lower(au.email)
@@ -381,6 +423,30 @@ async def project_reach(db: Any, user: Any) -> ProjectReach:
     return ProjectReach(admin=admin, member=admin | {str(r.id) for r in rows})
 
 
+async def open_projects(db: Any, user: Any) -> frozenset[str]:
+    """The ids of the projects that are open to everyone in the company."""
+    rows = (await db.execute(
+        text(OPEN_PROJECTS_SQL), {"org": str(user.organization_id)},
+    )).fetchall()
+    return frozenset(str(r.id) for r in rows)
+
+
+#: The lead of one project and of each project above it, nearest first.
+LEADS_ABOVE_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}
+SELECT lower(btrim(lead)) AS lead, id AS project_id, name AS project_name, depth
+FROM up WHERE nullif(btrim(lead), '') IS NOT NULL ORDER BY depth
+"""
+
+
+async def leads_above(db: Any, organization_id: Any, project_id: Any) -> list[Any]:
+    """The rows of :data:`LEADS_ABOVE_SQL`, for the members read (rule 3)."""
+    return list((await db.execute(text(LEADS_ABOVE_SQL), {
+        "pid": str(project_id), "org": str(organization_id),
+        "max_depth": APP_WALK_MAX_DEPTH,
+    })).fetchall())
+
+
 async def project_admins(
     db: Any, organization_id: Any, project_id: Any, *, granted_only: bool = False,
 ) -> list[str]:
@@ -395,6 +461,165 @@ async def project_admins(
         "max_depth": APP_WALK_MAX_DEPTH,
     })).fetchall()
     return [str(r.email) for r in rows if r.granted or not granted_only]
+
+
+#: Each address that a grant lets into one project, on it or above it (PJM-4):
+#: a person by name, with a login or not, and each active person of a group.
+#: The lead is in it (rule 3). ``org`` is not: :data:`OPEN_PROJECTS_SQL` has it.
+PROJECT_PEOPLE_SQL = f"""
+WITH RECURSIVE {MEMBERS_UP_SQL}, own_groups AS (
+    SELECT id, 'group:' || slug AS subject FROM org_group
+    WHERE organization_id = CAST(:org AS uuid)
+), named AS (
+    SELECT g.subject, up.owned_by FROM pm_project_grants g JOIN up ON up.id = g.project_id
+    WHERE g.organization_id = CAST(:org AS uuid) AND g.subject <> 'org'
+)
+SELECT lower(btrim(lead)) AS email FROM up WHERE nullif(btrim(lead), '') IS NOT NULL
+UNION
+SELECT lower(subject) FROM named
+WHERE subject NOT LIKE 'group:%' AND (owned_by IS NULL OR lower(subject) = owned_by)
+UNION
+SELECT lower(gu.email)
+FROM named n
+JOIN own_groups og ON og.subject = n.subject
+JOIN org_group_member ogm ON ogm.group_id = og.id
+JOIN app_user gu ON gu.id = ogm.user_id
+WHERE gu.status = 'active' AND gu.organization_id = CAST(:org AS uuid)
+  AND (n.owned_by IS NULL OR lower(gu.email) = n.owned_by)
+"""
+
+
+#: The 403 of an assign that would add a person to the project. (Rule 10.)
+ASSIGN_ADD_REFUSED = "Only a project admin can add people."
+
+
+@dataclass(frozen=True)
+class AssignScope:
+    """Who a task of one project may go to without a new member. (Rule 10.)"""
+
+    people: frozenset[str]
+    may_add: bool
+
+    def joiners(self, user: Any, asked: Iterable[str]) -> list[str]:
+        """The people of *asked* whom an assign would make members, sorted.
+
+        Never the caller, an agent, or a free text name (a delegation to
+        "Bob"), which can never be a member.
+        """
+        clean = {str(a).strip().lower() for a in asked} - {_me(user)}
+        return sorted(
+            a for a in clean - self.people if "@" in a and not a.startswith("agent:"))
+
+
+async def assign_scope(db: Any, user: Any, project_id: Any) -> AssignScope | None:
+    """The one answer for the picker and for each assign door. (Rule 10.)
+
+    ``None`` when the rule does not apply: the flag is off, the project is
+    open to everyone, or it is in a personal tree, which has its own guard
+    (``core.assert_assignable_here``).
+    """
+    if not project_id or not members_on(user):
+        return None
+    node = {"id": str(project_id)}
+    if node["id"] in await open_projects(db, user) or await in_personal_tree(db, node):
+        return None
+    rows = (await db.execute(text(PROJECT_PEOPLE_SQL), {
+        "pid": node["id"], "org": str(user.organization_id),
+        "max_depth": APP_WALK_MAX_DEPTH,
+    })).fetchall()
+    return AssignScope(
+        people=frozenset(str(r.email) for r in rows),
+        may_add=await may_write_grant(db, user, node),
+    )
+
+
+async def admit_assignees(
+    db: Any, user: Any, project_id: Any, added: Iterable[str], *, write: bool = True,
+) -> list[dict[str, str]]:
+    """Make each new assignee a member of the project, or refuse. (Rule 10.)
+
+    Each door calls it in the transaction of the assign and before its first
+    write, so the member and the assign commit together or not at all. The
+    answer names each grant that it wrote, for Undo.
+
+    The caller is never refused: "Assign to me" works for each person who sees
+    the task. A signed agent adds nobody, and
+    ``tasks._refuse_agent_assignees`` is its guard. ``user`` is ``None`` for a
+    subtask that a checked move carries. With *write* false it only refuses, for
+    the bulk door, which checks a task before it edits the task.
+    """
+    if user is None or not members_on(user) or getattr(user, "agent", None) is not None:
+        return []
+    asked = list(added)
+    scope = await assign_scope(db, user, project_id) if asked else None
+    joiners = scope.joiners(user, asked) if scope is not None else []
+    if scope is None or not joiners:
+        return []
+    if not scope.may_add:
+        who = ", ".join(joiners)
+        admins = await project_admins(db, user.organization_id, project_id)
+        raise HTTPException(status_code=403, detail=" ".join(filter(None, (
+            f"Not in this project: {who}.", ASSIGN_ADD_REFUSED,
+            f"Ask {', '.join(admins)}." if admins else "",
+        ))))
+    # Imported here: `core` and `activities` import this module's callers.
+    from gateway.routes.projects.core import record_activity, validate_grant_subject
+
+    subjects = [validate_grant_subject(who) for who in joiners]
+    if not write:
+        return []
+    # No `lock_grants` here. The insert only adds a `member`, so it can never
+    # take the last admin (rule 8). The doors hold the project FOR SHARE, and a
+    # lock upgrade would deadlock with a create of a task that waits on them.
+    written: list[dict[str, str]] = []
+    for subject in subjects:
+        row = (await db.execute(
+            text(
+                "INSERT INTO pm_project_grants (project_id, subject, created_by, role) "
+                "VALUES (CAST(:pid AS uuid), :subject, :who, 'member') "
+                "ON CONFLICT (project_id, subject) DO NOTHING RETURNING id"
+            ),
+            {"pid": str(project_id), "subject": subject, "who": actor(user)},
+        )).fetchone()
+        if row is None:
+            continue
+        written.append({
+            "grant_id": str(row.id), "subject": subject, "project_id": str(project_id),
+        })
+        await record_activity(
+            db, activity_type="system", created_by=actor(user),
+            project_id=str(project_id), body=f"Granted to {subject} with a task",
+        )
+    return written
+
+
+#: The 409 of an Undo that would take a membership in use. (PJM-4.)
+GRANT_IN_USE = "This person has other work or a role in the project now."
+
+#: Did one person get a task, not archived, in one project or beneath it since
+#: *since*? A task that they held before the grant is no use of the grant.
+GOT_TASKS_SQL = """
+WITH RECURSIVE down AS (
+    SELECT id FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+    UNION
+    SELECT c.id FROM pm_projects c JOIN down d ON c.parent_project_id = d.id
+    WHERE c.organization_id = CAST(:org AS uuid)
+)
+SELECT 1 FROM pm_task_assignees a
+JOIN pm_tasks t ON t.id = a.task_id AND t.organization_id = CAST(:org AS uuid)
+JOIN down ON down.id = t.project_id
+WHERE lower(a.assignee) = lower(:who) AND a.assigned_at >= :since
+  AND t.archived_at IS NULL
+LIMIT 1
+"""
+
+
+async def got_tasks(db: Any, user: Any, project_id: Any, who: str, since: Any) -> bool:
+    """Did *who* get a task of *project_id*, or of one beneath it, after *since*?"""
+    return (await db.execute(text(GOT_TASKS_SQL), {
+        "pid": str(project_id), "org": str(user.organization_id), "who": who, "since": since,
+    })).fetchone() is not None
 
 
 async def grant_lead(db: Any, user: Any, project: Any) -> None:
@@ -420,6 +645,236 @@ async def grant_lead(db: Any, user: Any, project: Any) -> None:
             "ON CONFLICT (project_id, subject) DO UPDATE SET role = 'admin'"
         ),
         {"pid": pid, "who": actor(user), "lead": lead, "org": org},
+    )
+
+
+async def _record_revokes(db: Any, rows: Any, actor_email: str | None) -> int:
+    """The timeline line of each grant that went, as ``DELETE .../grants`` writes."""
+    for row in rows:
+        await record_activity(
+            db, activity_type="system", created_by=_who(actor_email),
+            project_id=str(row.project_id), body=f"Revoked {row.subject}",
+        )
+    return len(rows)
+
+
+def _who(actor_email: str | None) -> str:
+    return (actor_email or "system").strip().lower()
+
+
+async def drop_group_grants(
+    db: Any, organization_id: Any, slug: str, *, actor_email: str | None,
+) -> int:
+    """Delete each project grant of a group that the caller deletes. (Rule 13.)
+
+    A grant names the slug and not the row. So a new group with the same slug
+    would get the projects, and the admin role, of the old one. The caller holds
+    the group row ``FOR UPDATE``, and ``core.assert_grant_group_exists`` waits
+    for it, so no grant can slip in behind this delete.
+    """
+    bind = {"subject": f"group:{slug}", "org": str(organization_id)}
+    # The project before the grant, as in LOCK_PERSON_PROJECTS_SQL. KEY SHARE is
+    # enough against a project delete. A stronger lock would deadlock with
+    # `create_grant`, which holds the project and then waits for the group.
+    await db.execute(
+        text("SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)"
+             " AND id IN (SELECT project_id FROM pm_project_grants"
+             "   WHERE lower(subject) = lower(:subject) AND organization_id = CAST(:org AS uuid))"
+             " ORDER BY id FOR KEY SHARE"), bind,
+    )
+    rows = (await db.execute(
+        text("DELETE FROM pm_project_grants WHERE lower(subject) = lower(:subject)"
+             " AND organization_id = CAST(:org AS uuid) RETURNING project_id, subject"), bind,
+    )).fetchall()
+    return await _record_revokes(db, rows, actor_email)
+
+
+#: The company projects that a removed person leads lose their lead. (Rule 13.)
+CLEAR_LEAD_SQL = f"""
+UPDATE pm_projects SET lead = NULL, updated_at = now()
+WHERE lower(btrim(lead)) = :who AND organization_id = CAST(:org AS uuid)
+  AND id NOT IN ({PERSONAL_TREE_SQL})
+RETURNING id
+"""
+
+#: Each project that :func:`end_person_roles` writes. A delete of the project
+#: holds the project row before the grant row, so a removal does too, with the
+#: flag on or off. The other order is a deadlock. A revoke in Share takes this
+#: order only with the flag on. A delete of a whole subtree locks the parent
+#: first, so it can still meet a deadlock, and then one act rolls back.
+LOCK_PERSON_PROJECTS_SQL = f"""
+SELECT id FROM pm_projects
+WHERE organization_id = CAST(:org AS uuid) AND id NOT IN ({PERSONAL_TREE_SQL})
+  AND (lower(btrim(lead)) = :who OR id IN (
+    SELECT project_id FROM pm_project_grants
+    WHERE lower(subject) = :who AND organization_id = CAST(:org AS uuid)))
+ORDER BY id FOR NO KEY UPDATE
+"""
+
+
+async def end_person_roles(
+    db: Any, organization_id: Any, email: str, *, actor_email: str | None,
+) -> int:
+    """Take a removed person out of each company project. (Rule 13.)
+
+    Every door that removes a person calls this in its transaction, before the
+    person can come back with the same address. Answers the number of grants.
+
+    - The grants on the person's own personal tree stay. ``seal.py`` closes
+      that tree, and an unseal must give it back whole.
+    - The lead is a project admin too (rule 3), so it goes as well. Only while
+      the flag holds the organization: without members, the lead stays as it is
+      today.
+    - The timeline of each project records what went.
+    """
+    who = {"who": (email or "").strip().lower(), "org": str(organization_id)}
+    if not who["who"]:
+        return 0
+    members = project_members_allowed(who["org"])
+    await db.execute(text(LOCK_PERSON_PROJECTS_SQL), who)
+    rows = (await db.execute(
+        text("DELETE FROM pm_project_grants WHERE lower(subject) = :who"
+             " AND organization_id = CAST(:org AS uuid)"
+             f" AND project_id NOT IN ({PERSONAL_TREE_SQL})"
+             " RETURNING project_id, subject"), who,
+    )).fetchall()
+    if members:
+        for project in (await db.execute(text(CLEAR_LEAD_SQL), who)).fetchall():
+            await record_field_change(
+                db, created_by=_who(actor_email), project_id=str(project.id),
+                changes=[{"field": "lead", "old": who["who"], "new": None}],
+            )
+    return await _record_revokes(db, rows, actor_email)
+
+
+# ── The switch-over (PJM-5, §9g.4) ─────────────────────────────────────────
+
+#: Who the switch-over adds to one open node, with the role and the reason. The
+#: walk goes down from the node, and never enters a personal or a sealed tree.
+#: Only an active person of the organization comes out. A lead of a project
+#: below gets a row on that project, and each other row is on the node itself.
+SWITCH_PEOPLE_SQL = """
+WITH RECURSIVE down AS (
+    SELECT id, name, lead, created_by FROM pm_projects
+    WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+      AND personal_owner IS NULL AND sealed_at IS NULL
+    UNION
+    SELECT c.id, c.name, c.lead, c.created_by
+    FROM pm_projects c JOIN down d ON c.parent_project_id = d.id
+    WHERE c.organization_id = CAST(:org AS uuid)
+      AND c.personal_owner IS NULL AND c.sealed_at IS NULL
+), work AS (
+    SELECT t.id, t.created_by, t.created_at, t.archived_at, s.category
+    FROM pm_tasks t JOIN down ON down.id = t.project_id
+    LEFT JOIN pm_task_statuses s ON s.id = t.status_id
+    WHERE t.organization_id = CAST(:org AS uuid)
+), who AS (
+    SELECT id AS project_id, lower(btrim(lead)) AS email, 'admin' AS role, 'leads it' AS why
+    FROM down WHERE nullif(btrim(lead), '') IS NOT NULL
+    UNION
+    SELECT id, lower(btrim(created_by)), 'admin', 'made the project'
+    FROM down WHERE id = CAST(:pid AS uuid)
+    UNION
+    SELECT CAST(:pid AS uuid), lower(created_by), 'member', 'made a task'
+    FROM work WHERE created_at >= now() - make_interval(days => :days)
+    UNION
+    SELECT CAST(:pid AS uuid), lower(a.assignee), 'member',
+           CASE WHEN w.archived_at IS NULL AND w.category NOT IN ('done', 'cancelled')
+                THEN 'holds an open task' ELSE 'got a task' END
+    FROM pm_task_assignees a JOIN work w ON w.id = a.task_id
+    WHERE a.assigned_at >= now() - make_interval(days => :days)
+       OR (w.archived_at IS NULL AND w.category NOT IN ('done', 'cancelled'))
+    UNION
+    SELECT CAST(:pid AS uuid), lower(c.created_by), 'member', 'commented'
+    FROM pm_activities c JOIN work w ON w.id = c.task_id
+    WHERE c.type = 'comment' AND c.deleted_at IS NULL
+      AND c.created_at >= now() - make_interval(days => :days)
+)
+SELECT who.project_id, p.name AS project_name, who.email, who.role, who.why
+FROM who JOIN pm_projects p ON p.id = who.project_id
+JOIN app_user au ON lower(au.email) = who.email
+WHERE au.status = 'active' AND au.organization_id = CAST(:org AS uuid)
+"""
+
+#: Each project of a personal or a sealed tree, down to the last level. The
+#: switch-over reads none of them and writes none of them.
+CLOSED_TREES_SQL = """
+WITH RECURSIVE shut AS (
+    SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)
+      AND (personal_owner IS NOT NULL OR sealed_at IS NOT NULL)
+    UNION
+    SELECT c.id FROM pm_projects c JOIN shut s ON c.parent_project_id = s.id
+    WHERE c.organization_id = CAST(:org AS uuid)
+) SELECT id FROM shut
+"""
+
+#: The company projects whose lead is a removed person. (Rule 13, old rows.)
+STALE_LEADS_SQL = f"""
+SELECT p.id, p.name, lower(btrim(p.lead)) AS email
+FROM pm_projects p JOIN app_user au ON lower(au.email) = lower(btrim(p.lead))
+WHERE p.organization_id = CAST(:org AS uuid) AND p.id NOT IN ({CLOSED_TREES_SQL})
+  AND au.organization_id = CAST(:org AS uuid) AND au.status = 'removed'
+ORDER BY p.name, p.id
+"""
+
+CLEAR_STALE_LEAD_SQL = """
+UPDATE pm_projects SET lead = NULL, updated_at = now()
+WHERE id = CAST(:pid AS uuid) AND organization_id = CAST(:org AS uuid)
+"""
+
+#: Every company project, in the lock order of :data:`LOCK_PERSON_PROJECTS_SQL`.
+LOCK_SWITCH_PROJECTS_SQL = """
+SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)
+  AND personal_owner IS NULL ORDER BY id FOR NO KEY UPDATE
+"""
+
+
+
+async def end_stale_role(
+    db: Any, organization_id: Any, project_id: str, subject: str, *,
+    lead: bool, actor_email: str,
+) -> None:
+    """End one old role that the switch-over listed, and no other one. (§9g.4.)
+
+    :func:`end_person_roles` ends the roles of one person in each project, also
+    in a sealed one. The switch-over must write only what its list says, so it
+    names the project here. The caller holds the project row.
+    """
+    bind = {"org": str(organization_id), "pid": project_id}
+    if lead:
+        await db.execute(text(CLEAR_STALE_LEAD_SQL), bind)
+        await record_field_change(
+            db, created_by=_who(actor_email), project_id=project_id,
+            changes=[{"field": "lead", "old": subject, "new": None}],
+        )
+        return
+    rows = (await db.execute(
+        text("DELETE FROM pm_project_grants WHERE project_id = CAST(:pid AS uuid)"
+             " AND subject = :subject AND organization_id = CAST(:org AS uuid)"
+             " RETURNING project_id, subject"), {**bind, "subject": subject},
+    )).fetchall()
+    await _record_revokes(db, rows, actor_email)
+
+
+LOCK_PROJECTS_SQL = """
+SELECT id FROM pm_projects WHERE organization_id = CAST(:org AS uuid)
+  AND id = ANY(CAST(:ids AS uuid[])) ORDER BY id FOR NO KEY UPDATE
+"""
+
+
+async def grant_creator(db: Any, organization_id: Any, project_id: Any, who: str) -> None:
+    """The first project admin of a new node: the person who makes it. (Rule 11.)
+
+    Only while the flag holds the organization. The importer has no caller
+    context, so this takes the organization and not a user.
+    """
+    if not who or who == "anonymous" or not project_members_allowed(str(organization_id)):
+        return
+    await db.execute(
+        text("INSERT INTO pm_project_grants (project_id, subject, created_by, role)"
+             " VALUES (CAST(:pid AS uuid), :who, :who, 'admin')"
+             " ON CONFLICT (project_id, subject) DO UPDATE SET role = 'admin'"),
+        {"pid": str(project_id), "who": who.strip().lower()},
     )
 
 
@@ -734,6 +1189,37 @@ async def personal_tree_owner(db: Any, project: Any) -> str:
     return await _tree_owner(db, str(pid)) or ""
 
 
+def _own_email_grant(user: Any, subject: Any) -> bool:
+    """Is *subject* the caller's own address, written by the caller?
+
+    ``False`` with the flag off, so Join and Leave do not exist there. A signed
+    agent never joins or leaves for its member (rule 9).
+    """
+    me = _me(user)
+    return (
+        bool(me) and members_on(user) and getattr(user, "agent", None) is None
+        and str(subject or "").strip().lower() == me
+    )
+
+
+async def assert_may_add_grant(
+    db: Any, user: Any, project: Any, subject: str, role: Any,
+) -> None:
+    """403 or return, for a new grant to *subject* on *project*.
+
+    It is :func:`assert_may_write_grant`, with one more way in: **Join**
+    (WS-64 PJM-3, rule 9). A person may add their own address as a member
+    where an ``org`` grant opens the project. They can see it already, so the
+    grant opens nothing new. It never makes a project admin, and it never
+    enters a personal tree, because :func:`open_projects` holds none.
+    """
+    if _own_email_grant(user, subject) and role in (None, "member") and (
+        str(_field(project, "id")) in await open_projects(db, user)
+    ):
+        return
+    await assert_may_write_grant(db, user, project)
+
+
 async def assert_may_revoke_grant(db: Any, user: Any, project: Any, subject: str) -> None:
     """403 or return, for a revoke of the grant to *subject* on *project*.
 
@@ -745,7 +1231,10 @@ async def assert_may_revoke_grant(db: Any, user: Any, project: Any, subject: str
     """
     owner = await personal_tree_owner(db, project)
     if not owner:
-        await assert_may_write_grant(db, user, project)
+        # PJM-3 (rule 9): Leave. The removal of one's own access takes nothing
+        # from another person. ``assert_admin_remains`` keeps rule 8.
+        if not _own_email_grant(user, subject):
+            await assert_may_write_grant(db, user, project)
         return
     if str(subject or "").strip().lower() == owner:
         raise HTTPException(status_code=403, detail=PERSONAL_GRANT_REFUSED)

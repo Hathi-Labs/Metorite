@@ -39,10 +39,11 @@ from typing import Any
 # loop over each org: an event of org A would then start B's workflow.
 from acb_common.db import current_tenant
 from gateway.core_events import CRM_SOURCE
-from gateway.routes.workflows import unattended
+from gateway.routes.workflows import conversation, unattended
 from gateway.routes.workflows.catalog import CHANNEL_SOURCE
-from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb
+from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, studio_write_on
 from gateway.routes.workflows.service import (
+    ConversationBusy,
     DuplicateDelivery,
     RunRejected,
     _change_link,
@@ -260,6 +261,23 @@ STORM_DAY_REASON = (
     "Skipped: this workflow started too many runs from CRM events today. "
     "A step of the workflow may make the event that starts it."
 )
+#: BRAIN-5a (task 6686). The same two limits for the three Studio record events,
+#: only for an org on ``WORKFLOW_STUDIO_WRITE_ORGS``. A workflow that may write
+#: to a Studio app can make the record change that starts it. The CRM events and
+#: the record events of one workflow keep two counts, so the CRM count does not
+#: change. ``studio.record.breached`` never comes here (``scan_due_timers``), and
+#: ``studio.form.submitted`` needs a member who sends one form.
+RECORD_CAPPED_TYPES = (
+    "studio.record.created", "studio.record.updated", "studio.record.deleted",
+)
+RECORD_WINDOW_REASON = (
+    "Skipped: this workflow started too many runs from record changes in one minute. "
+    "A step of the workflow may make the change that starts it."
+)
+RECORD_DAY_REASON = (
+    "Skipped: this workflow started too many runs from record changes today. "
+    "A step of the workflow may make the change that starts it."
+)
 RUSH_REASON = "Skipped: a rush of events. A workflow runs at most two runs at once."
 
 _EVENT_STORM_SQL = """SELECT count(*) FILTER (
@@ -267,7 +285,8 @@ _EVENT_STORM_SQL = """SELECT count(*) FILTER (
                               count(*) AS daily
                          FROM workflow_runs
                         WHERE workflow_id = CAST(:wid AS uuid)
-                          AND trigger_kind = 'event' AND started_by = 'event:crm'
+                          AND organization_id = CAST(:org AS uuid)
+                          AND trigger_kind = 'event' AND started_by = :by
                           AND trigger_payload->>'event_type' = ANY(:types)
                           AND started_at > now() - interval '1 day'"""
 
@@ -279,25 +298,35 @@ _SKIP_SEEN_SQL = """SELECT count(*) FROM workflow_runs
 
 async def _crm_event_storm(org: str, workflow_id: str, source: str,
                            event_type: str = "") -> str:
-    """The reason to skip this event, or ``""`` to run it. Only the five CRM
-    record events are capped. A fault in the count skips (fail closed). Never
-    raises."""
-    if source != CRM_SOURCE or event_type not in CRM_CAPPED_TYPES:
+    """The reason to skip this event, or ``""`` to run it. The five CRM record
+    events are capped, and so are the three Studio record events for an org on
+    ``WORKFLOW_STUDIO_WRITE_ORGS`` (BRAIN-5a). Each other event sends no query.
+    A fault in the count skips (fail closed). Never raises."""
+    from gateway.studio.preview import RECORD_EVENT_SOURCE
+
+    if source == CRM_SOURCE and event_type in CRM_CAPPED_TYPES:
+        types, window_reason, day_reason = (
+            CRM_CAPPED_TYPES, STORM_WINDOW_REASON, STORM_DAY_REASON)
+    elif (source == RECORD_EVENT_SOURCE and event_type in RECORD_CAPPED_TYPES
+            and studio_write_on(org)):
+        types, window_reason, day_reason = (
+            RECORD_CAPPED_TYPES, RECORD_WINDOW_REASON, RECORD_DAY_REASON)
+    else:
         return ""
     try:
         async with _tenant_session(org) as db:
             row = (await db.execute(text(_EVENT_STORM_SQL), {
-                "wid": workflow_id, "secs": CRM_EVENT_WINDOW_SECONDS,
-                "types": list(CRM_CAPPED_TYPES)})).first()
+                "wid": workflow_id, "org": org, "by": f"event:{source}",
+                "secs": CRM_EVENT_WINDOW_SECONDS, "types": list(types)})).first()
         recent, daily = int(row.recent or 0), int(row.daily or 0)
     except Exception as exc:
         _log.warning("workflows.crm_event_storm_check_failed", workflow_id=workflow_id,
                      error=type(exc).__name__)
         return "Skipped: the event count could not be read."
     if recent >= CRM_EVENT_RUNS_PER_WINDOW:
-        return STORM_WINDOW_REASON
+        return window_reason
     if daily >= CRM_EVENT_RUNS_PER_DAY:
-        return STORM_DAY_REASON
+        return day_reason
     return ""
 
 
@@ -306,7 +335,7 @@ async def _record_skip(org: str, row: Any, source: str, event_type: str, reason:
     run history says why a run is missing. Best effort, never raises."""
     from gateway.routes.workflows.service import record_skipped_run
 
-    window = 3600 if reason == STORM_DAY_REASON else CRM_EVENT_WINDOW_SECONDS
+    window = 3600 if reason in (STORM_DAY_REASON, RECORD_DAY_REASON) else CRM_EVENT_WINDOW_SECONDS
     try:
         async with _tenant_session(org) as db:
             seen = (await db.execute(text(_SKIP_SEEN_SQL), {
@@ -459,6 +488,15 @@ async def dispatch_event(
                     record_id=None if link is None else link[1],
                     change_id=None if link is None else link[2],
                     delivery_key=delivery_key,
+                    # WB-46b-1: the WhatsApp consumer passes this source. A
+                    # signed agent event can name it too, and it then needs
+                    # the UUIDs of a real chat (`for_start`).
+                    conversation=(
+                        conversation.for_start(
+                            serialized, str(row.workflow_id), payload,
+                            parse_jsonb(row.config, {}),
+                        ) if source == CHANNEL_SOURCE else None
+                    ),
                 )
                 started.append({"workflow_id": str(row.workflow_id), "run_id": run_id})
             except DuplicateDelivery as dup:
@@ -466,6 +504,11 @@ async def dispatch_event(
                 _log.info("workflows.event_run_duplicate", workflow_id=str(row.workflow_id))
                 started.append({"workflow_id": str(row.workflow_id), "run_id": dup.run_id,
                                 "duplicate": "true"})
+            except ConversationBusy as busy:
+                # A run of this chat is live. This is no start and no fault, so
+                # the history gets no skipped run. The caller decides.
+                _log.info("workflows.event_conversation_busy",
+                          workflow_id=str(row.workflow_id), run_id=busy.run_id)
             except RunRejected as exc:
                 _log.warning(
                     "workflows.event_run_rejected",

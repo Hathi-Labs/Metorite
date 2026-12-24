@@ -174,6 +174,8 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _FakeDB:
         {"app_id": "app-mine", "scope_kind": "group", "scope_subject": "group:ops",
          "installed_by": PRIYA},
     )
+    # ── her Claude cloud place (CLD-3a), and the one of Ravi ──
+    fake.seed_rows("agent_cloud_places", {"member_email": PRIYA}, {"member_email": RAVI})
     # ── her one private goal record (WS-WEB WEB-10) ──
     fake.seed_rows("goal_records", {"member_email": PRIYA})
     # ── her saved views of a Studio app (WS-STU AF-10a): two private views and
@@ -517,7 +519,8 @@ async def test_the_response_says_what_happened_table_by_table(
     assert out.email == PRIYA
     # Every step reports, so a step that stopped running is a 0 rather than a
     # missing key nobody notices.
-    assert set(out.deleted) == {r.key for r in _PURGE_DELETES}
+    # PJM-6: the grants on company projects end through ``authority.end_person_roles``.
+    assert set(out.deleted) == {r.key for r in _PURGE_DELETES} | {"project_grants"}
     assert set(out.kept) == {r.key for r in _PURGE_KEEPS}
     assert out.deleted == {
         "role_grants": 1,
@@ -532,6 +535,7 @@ async def test_the_response_says_what_happened_table_by_table(
         "scheduled_sends": 0,
         "mailbox_grants": 0,
         "mailbox_member_prefs": 0,
+        "project_grants": 0,
         "email_accounts": 1,
         "whatsapp_accounts": 1,
         "task_accounts": 1,
@@ -566,6 +570,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "focus_sessions": 3,
         # SW-77a: the fake holds no machine health report of the member.
         "box_health": 0,
+        # CLD-3a: her one Claude cloud place. The place of Ravi stays.
+        "cloud_places": 1,
         # WS-BRIEF BR-4: the fake holds no brief of the member.
         "brief_runs": 0,
         # WS-TOF TOF-3a (F12a): the fake holds no skill run of the member.
@@ -679,6 +685,8 @@ def test_no_audit_table_appears_on_the_delete_side_at_all() -> None:
         f"the purge deletes audit history: "
         f"{sorted(deleted_tables & AUDIT_TABLES)}"
     )
+    # STU-MCP S3a: the backup of the data of an app belongs to the org (D63).
+    assert not any(t.startswith(("studio_data_backup", "studio_backup_", "studio_migration_")) for t in deleted_tables)
     kept_tables = {r.table for r in _PURGE_KEEPS}
     assert {"app_audit", "audit_event"} <= kept_tables, (
         "the two audit tables are not even reported as kept, so an admin "
