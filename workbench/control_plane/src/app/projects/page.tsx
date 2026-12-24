@@ -228,6 +228,7 @@ import { invalidate } from "@/lib/dataCache";
 import { useFrontendTool } from "@/hooks/useFrontendTool";
 import {
   SAVED_VIEW_POSITION,
+  dropBoardView,
   optimisticDrop,
   orderBearingView,
   type planDrop,
@@ -346,7 +347,8 @@ import {
   groupByPath,
   splitArchived,
 } from "./lib/archivedRoots";
-import { archiveBar } from "./lib/archiveBar";
+import { archiveBar, restoreFailedTitle } from "./lib/archiveBar";
+import { rootOf } from "./lib/useTaskById";
 import { lanesAfter, planShowView } from "./lib/chatView";
 import ReportsView from "./components/ReportsView";
 import { QuestionsView } from "./components/QuestionsView";
@@ -2192,9 +2194,10 @@ function ProjectsWorkspace() {
             key: `project-archive:${project.id}`,
             loading: `Restoring ${project.name}…`,
             success: () => `Restored ${project.name}`,
-            error: "Couldn't restore the project. Check your connection and try again.",
+            error: restoreFailedTitle,
           }
-        );
+          // The toast shows the refusal, so this only ends the rejection.
+        ).catch(() => {});
       },
       onRename: (project, name) => {
         void toast.promise(
@@ -3649,12 +3652,12 @@ function ProjectsWorkspace() {
         setApp(null);
       }
       setOpenTask(task);
-      if (selected && task.root_project_id === selected.id) {
+      if (selected && rootOf(task) === selected.id) {
         setPanelStatuses(statuses);
         return;
       }
       try {
-        const res = await projectsApi.statuses(task.root_project_id);
+        const res = await projectsApi.statuses(rootOf(task));
         setPanelStatuses(res.rows);
       } catch {
         // A panel with no status options is degraded but usable; failing to
@@ -5004,8 +5007,7 @@ function ProjectsWorkspace() {
         const asked = await subtaskComplete.changeStatus(task, status, statuses, async () => {
           if (!placed) {
             placed = true;
-            const rootViews = await projectsApi.views(task.root_project_id);
-            const board = orderBearingView(rootViews.rows);
+            const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
             if (board) await projectsApi.setPositions(board.id, writes);
           }
           if (selected) await loadProject(selected);
@@ -5038,8 +5040,7 @@ function ProjectsWorkspace() {
           },
         });
       }
-      const rootViews = await projectsApi.views(task.root_project_id);
-      const board = orderBearingView(rootViews.rows);
+      const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
       if (board) await projectsApi.setPositions(board.id, writes);
       if (selected) await loadProject(selected);
     } catch (err) {

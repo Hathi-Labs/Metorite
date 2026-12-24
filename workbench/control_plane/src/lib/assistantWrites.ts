@@ -150,6 +150,7 @@ const ARTIFACT_WRITES: ReadonlySet<string> = new Set([
  * of the Apps view of the library, so the library re-reads.
  * The view tool (STU-AF10b-3, the `studio-views` pack) saves, shares and deletes a
  * saved view of an app. One tool has one name, so its list op fires the refresh too.
+ * The version tool (BRAIN-F1, the `studio-history` pack) restores the draft, and the same is true of it.
  * The read tools (draft, validate, patch, outline, plan, describe, list_actions,
  * package_get, record_list, skill_list, interview, workflow_read,
  * list_approvals) change nothing stored.
@@ -167,6 +168,8 @@ const STUDIO_WRITES: ReadonlySet<string> = new Set([
   "custom_app_save", "custom_app_files", "custom_app_publish", "custom_app_share", "custom_app_data",
   // STU-AF10b-3: studio_view_manage saves, shares and deletes a saved view (the `studio-views` pack).
   "studio_view_manage",
+  // BRAIN-F1: an approved restore of studio_revisions changes the draft (the `studio-history` pack).
+  "studio_revisions",
 ]);
 
 /**
@@ -180,7 +183,7 @@ export const STUDIO_RECORD_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 /** The saves that can change the connections of a draft (STU-I8d). */
-const CONNECT_WRITES: ReadonlySet<string> = new Set(["studio_save", "studio_create_from_template"]);
+const CONNECT_WRITES: ReadonlySet<string> = new Set(["studio_save", "studio_create_from_template", "studio_revisions"]);
 /** The cache prefix of `connectionsKey` (`lib/studio/connect.ts`). A test holds the two equal. */
 export const CONNECTIONS_KEY_PREFIX = "studio/connections/";
 

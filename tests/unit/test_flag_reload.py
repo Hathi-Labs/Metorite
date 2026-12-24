@@ -380,6 +380,7 @@ _READERS = {
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
+    "PLAIN_FLOW_ORGS": ("gateway.routes.projects.flags", "plain_flow_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
@@ -395,6 +396,8 @@ _READERS = {
     "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_CORE_READS_ORGS": ("gateway.routes.studio.flags", "core_reads_allowed"),
+    "STUDIO_DATA_HANDOVER_ORGS": ("gateway.routes.studio.flags", "data_handover_allowed"),
+    "STUDIO_DATA_MIGRATE_ORGS": ("gateway.routes.studio.flags", "data_migrate_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_FIELD_SENSITIVITY_ORGS": ("acb_common.studio_flags", "field_sensitivity_on"),
@@ -439,6 +442,7 @@ _READERS = {
     ),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
+    "WORKFLOW_STUDIO_WRITE_ORGS": ("gateway.routes.workflows.core", "studio_write_on"),
 }
 
 
@@ -446,6 +450,10 @@ _READERS = {
 _NEEDS = {
     # STU-MCP S1: the reader also needs the folder flag (ai_studio.md §6.9).
     "STUDIO_MCP_PUBLISH_ORGS": ("STUDIO_FOLDER_ORGS",),
+    # STU-MCP S3a: the reader needs the publish flag, which needs the folder flag.
+    "STUDIO_DATA_HANDOVER_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
+    "STUDIO_DATA_MIGRATE_ORGS": ("STUDIO_DATA_HANDOVER_ORGS", "STUDIO_MCP_PUBLISH_ORGS",
+                                 "STUDIO_FOLDER_ORGS"),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
