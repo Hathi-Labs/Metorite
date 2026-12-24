@@ -135,6 +135,9 @@ def test_one_path_reaches_the_send() -> None:
                      for a in n.names}
             assert not taken & {"wa_control.answer", "wa_answer.deliver_checked",
                                 "answers.claim"}, path.name
+            assert not [a for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ImportFrom)
+                        for a in n.names if a.name in ("wa_control", "wa_answer") and a.asname
+                        ], path.name
     # No other module names the path of the wire.
     named = {p.relative_to(_GATEWAY).as_posix() for p in _GATEWAY.rglob("*.py")
              if '"/v2/answer"' in p.read_text(encoding="utf-8-sig")}

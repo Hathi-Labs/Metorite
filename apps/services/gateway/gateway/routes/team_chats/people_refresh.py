@@ -10,6 +10,7 @@ Fence: ``tests/unit/test_team_channel_unmatched_r8.py``.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from acb_common import get_logger
@@ -26,8 +27,7 @@ async def refresh(channel_id: Any) -> bool | None:
     bound. True when they are known now. None when the flag leaves the org out,
     or when the channel has no open link.
 
-    A caller that posts goes on for True ONLY. After a fault of the store the
-    old list stays, and the audience still reads it as known."""
+    A caller that posts goes on for True ONLY."""
     async with tenant_session() as db:
         asked = await people.ask(db, channel_id)
     if asked is None:
@@ -42,4 +42,9 @@ async def refresh(channel_id: Any) -> bool | None:
     except DBAPIError as exc:
         _log.warning("team_chats.people_not_kept", channel_id=str(channel_id),
                      error=type(exc).__name__)
-        return False
+    # The list came and nobody kept it. So the people are unknown.
+    with contextlib.suppress(DBAPIError):
+        async with tenant_session() as db:
+            await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+            await people.failed(db, channel_id, at)
+    return False
