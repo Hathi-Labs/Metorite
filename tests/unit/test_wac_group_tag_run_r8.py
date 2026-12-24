@@ -19,6 +19,9 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | T7 | a fault posts a text | ``test_a_fault_is_silence`` |
 | T8 | ``busy`` ends the run | ``test_a_run_waits_while_another_answer_goes_out`` |
 | T9 | the run is not pinned | ``test_the_tools_ask_the_policy`` |
+| T11 | the send does not read the asker again | ``test_a_person_who_is_no_longer_that_member_gets_no_answer`` |
+| T12 | a removed piece goes with no word | ``test_a_removed_piece_says_that_it_cannot_be_shared_here`` |
+| T13 | the read-back tool has no annotation | ``test_the_real_worker_holds_the_channel_tools_only`` |
 | T10 | the door runs the model | ``test_the_door_only_wakes_the_worker`` |
 """
 
@@ -36,6 +39,7 @@ from gateway.routes.team_chats import tag_run
 from gateway.team_channels import tags
 from gateway.team_channels.run_tools import CHANNEL_RUN_TOOLS
 
+from tests.unit import _r8_lists as r8_lists
 from tests.unit import test_wa_trial_transport as t
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_wa_trial_transport import (  # noqa: F401 - the fixtures too
@@ -70,6 +74,10 @@ async def _work(w: Any, runner: Any, org: str | None = None) -> int:
             took = await tag_run.work_org(org or w.a, runner=runner)
     w.ends = [line["end"] for line in logs if line["event"] == "team_chats.tag"]
     return took
+
+
+def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_wac_group_tag_run_r8.py" in r8_lists.must_run()
 
 
 @pytest.fixture(autouse=True)

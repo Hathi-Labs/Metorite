@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from acb_common import get_logger, job_member_scope, run_attribution_scope
+from acb_common import get_logger, job_member_scope
 from acb_common.db import bind_tenant, mark_background, release_tenant
 from gateway.db import tenant_session
 from gateway.routes.team_chats import answer, people_refresh
@@ -152,8 +152,8 @@ async def answer_tag(org: str, tag: tags.Claimed, *, runner: Runner | None = Non
     message = "\n\n".join((
         window.note, window.text, "The question of the person who tagged you:",
         window.run.frame.wrap(readback.MESSAGE_LABEL, tag.body)))
-    with job_member_scope(run.asker, app=APP, agent=AGENT), \
-            run_attribution_scope(app=APP, agent=AGENT), run.pinned():
+    # It bills the asker, as their own chat does.
+    with job_member_scope(run.asker, app=APP, agent=AGENT), run.pinned():
         async with asyncio.timeout(RUN_CAP_S):
             said = await (runner or run_model)(
                 run, message, _read_tools(window), uuid.uuid4().hex)

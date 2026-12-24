@@ -18,6 +18,8 @@
 
 **FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 830. Nothing calls it before Part 4, and it is dark behind the same flag.
 
+**FO-71b part 4 is built (2026-12-24, tasks 6752 and 6769)**: the run of a tag, and the rule for a verified phone that moved, with migration 832. It is dark behind the same flag. **The flag stays off until the owner turns it on for the first group.**
+
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged
@@ -3342,6 +3344,8 @@ The rules of every part:
 3. The gateway keeps the people in `team_channel_participants`. The link of a group refreshes the list, and so does an admin route. Part 4 adds the refresh of a tag. A list that fails, that is not whole, or that the gateway cannot store counts as unknown. A group with no open link is unknown too. Mira then posts nothing (`audience.PAUSE_PEOPLE_UNKNOWN`). An older answer never replaces a newer one.
 4. One person is one row: by the phone, or by the LID when there is no phone. The LID stands beside the phone, so a tag that names only the LID finds the person. A row holds what the newest list shows, and nothing from an older one. When the LID beside a phone changes or goes, the old row ends, with its guest mark, because the number can have moved to another person. A list that gives one address to two persons counts as unknown.
 5. A participant is a member when the phone is the phone of an ACTIVE `whatsapp_member_links` row of the org, or when an admin matched that person. The verified phone always wins, because a tag run acts as the mapped member. An admin gets a refusal for a verified phone. A name is never a match. A match to a member who is not active counts for nothing. WhatsApp can hide the phone in one group and show it in another. So a person with no phone takes the verified phone that another group shows for the same LID, from a list of after the verification.
+
+   **A verified phone can move too (task 6769).** The gateway keeps the first LID that a list shows for the phone after the member verified it (`whatsapp_member_links.wa_lid`). When a later list shows another LID, or none, the phone names nobody. The group is then paused, and an admin can approve the person as a guest. A new code of the member starts again. One case stays open: a number that moved before the first list. The gateway then has no older LID to compare.
 6. A match is of the LID, and never of the phone, because a number can move to another person. It holds for each group of the org that shows this LID (`team_chat_member_matches`). A person whose LID WhatsApp hides cannot be matched. They can verify the phone, or an admin approves them as a guest. A match ends the guest mark of the person.
 
    A guest holds for ONE group, because an invite link can bring the same person to another group. A guest who leaves and comes back needs a new approval. So does a guest who turns out to be a member: the old mark ends, and it does not come back when the member goes. An approval that an admin gives after the member went is a new one.
@@ -3388,6 +3392,11 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 9. Just before the send, the gateway reads the tag again. A tag whose message was deleted gets no answer.
 10. The run bills as the asker's own chat does. With no credits, no run starts, and Mira stays silent in the group.
 11. A gateway that stops during a run leaves no second answer.
+12. Just before the send, the gateway reads again who the sender is. When the sender is no longer the member of the run, nothing goes out.
+
+**How Part 4 runs.** `routes/team_chats/tag_run.py` holds one loop in the gateway, and the door wakes it after its commit. A tag is claimed one time and never again (`team_channel_tags.claimed_at`). The model runs as the internal agent `worker`, with the five read tools of `CHANNEL_RUN_TOOLS` and no way out (`no_egress`). It has 8 rounds and 240 seconds. The groups of one org take turns, because the link service sends one answer at a time for one device. A fault, a time-out and a model call that the credits refuse are silence in the group. No failure text goes there. When the send check removes a piece, the answer says "I cannot share that here. Ask me in the app."
+
+**Not in Part 4.** The write tool of the asker comes with the card of Part 6.
 
 **Part 5, done when.**
 
@@ -3403,7 +3412,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task. Before FO-75 starts, its builder checks its done-when against `team_chats_day` (task 6321).
 
-**Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group.
+**Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group. `tests/unit/test_wac_group_tag_run_r8.py` (R8) holds the run of Part 4.
 
 #### CH-TEAM-5. Metorite's own number and Mira's email address (task 2446)
 

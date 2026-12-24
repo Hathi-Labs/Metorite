@@ -844,6 +844,10 @@ _RUN_AGENT_WITHOUT_SESSION_USER: dict[tuple[str, str], tuple[int, str]] = {
         1, "AUTO-8a: runs inside `job_member_scope` with the goal's payer, read "
            "from `goal_records` and never from the payload; its `user_email` is "
            "that same member, which `_run_member` keeps verified (H-152)"),
+    ("apps/services/gateway/gateway/routes/team_chats/tag_run.py", "run_model"): (
+        1, "FO-71b: runs inside `job_member_scope` with the asker of the tag, whom "
+           "`open_tag_run` maps from the stored participants and never from a text; its "
+           "`user_email` is that same member"),
     # H-240 (2026-11-07): `agent_dispatch._run_and_record` left this list. It
     # passes the assigner that the gateway's emitter took from the session.
     ("apps/services/gateway/gateway/routes/agent.py", "_run"): (
