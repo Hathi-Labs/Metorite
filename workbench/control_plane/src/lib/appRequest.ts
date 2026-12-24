@@ -15,6 +15,8 @@
  *   and shows all of it. The server refuses a call that is too large to show
  *   (413), so the card never cuts a value.
  *
+ * A Studio request reads in words: `lib/appRequestChange.ts` makes that part from the rows of this file (task 6727).
+ *
  * Pure: no fetch and no DOM. Fence: `components/AppRequestCard.test.ts`.
  */
 
@@ -151,7 +153,7 @@ export function valueText(value: unknown): string {
 }
 
 /** The labels of the rows of the frame. A field of the agent never takes one. */
-const FRAME_LABELS: ReadonlySet<string> = new Set(["target", "version"]);
+export const FRAME_LABELS: ReadonlySet<string> = new Set(["target", "version"]);
 
 /**
  * The label of one field of the agent (review P3-3). It is the field's product
@@ -223,6 +225,11 @@ function withoutLineFiles(data: Record<string, unknown>, named: readonly AppRequ
   return out;
 }
 
+/** STU-FILE Q3. `data` as the card may show it: with no value of a file field that `named` holds, of the record or of a line. */
+export function shownData(data: Record<string, unknown>, named: readonly AppRequestFile[]): Record<string, unknown> {
+  return withoutLineFiles(without(data, new Set(named.filter((f) => f.list === undefined).map((f) => f.field))), named);
+}
+
 /** The files of a card by their row: one row for each field of the record, and one for each field of a line. */
 function fileRows(named: readonly AppRequestFile[]): PayloadRow[] {
   const groups = new Map<string, AppRequestFile[]>();
@@ -257,7 +264,6 @@ export function payloadRows(
   call: AppRequestCall, files?: readonly AppRequestFile[] | null, opts: { version?: boolean } = {},
 ): PayloadRow[] {
   const named = cardFiles(files);
-  const fileFields = new Set(named.filter((f) => f.list === undefined).map((f) => f.field));
   const rows: PayloadRow[] = [];
   if (call.path) {
     rows.push({ key: "target", label: "Target", value: valueText(`${call.method ?? ""} ${call.path}`.trim()) });
@@ -273,7 +279,7 @@ export function payloadRows(
     for (const [key, raw] of Object.entries(body as Record<string, unknown>)) {
       let value = raw;
       if (key === "data" && named.length && raw && typeof raw === "object" && !Array.isArray(raw)) {
-        value = withoutLineFiles(without(raw as Record<string, unknown>, fileFields), named);
+        value = shownData(raw as Record<string, unknown>, named);
         if (Object.keys(value as Record<string, unknown>).length === 0) continue;
       }
       rows.push({ key: `body:${withoutBidi(key)}`, label: fieldLabel(key), value: valueText(value) });
