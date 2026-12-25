@@ -2672,6 +2672,106 @@ class TestTheStoredText:
         async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
             assert (await job.count_unread(db, w.box.aid, None, None)).gave_up == int(bool(at))
 
+    #: Two vendors: the address in the header, and the name in the bill (MIQ-9p).
+    _FIRMS = (("ar@acme.test", "Acme Pvt Ltd"), ("ar@brown.test", "Brown Steel"))
+
+    @staticmethod
+    def _forward(firm: str, words: str) -> str:
+        return f"FYI\n\nFrom: N <{firm}>\nSent: Monday\nTo: asha@t14b.test\n\n{words}"
+
+    async def test_two_vendors_through_a_colleague_give_both_amounts(self, w, monkeypatch):
+        """Task 6793 through the real job, the real route and the real tool. The answer
+        and the log name the colleague and no address of a header."""
+        async def _llm(name, messages, *, max_tokens, feature=None, **_kw):
+            said = messages[-1]["content"]
+            line = re.search(r"^Invoice (INV-\d+)? ?of (.+) for (INR [\d,]+)$", said, re.M)
+            return {"facts": [{"type": "invoice", "quote": line[0], "ref": line[1],
+                               "counterpart": line[2], "amount": line[3], "due_on": None,
+                               "direction": "payable"}]}, "", name
+        Model(monkeypatch)
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
+        asha = f"asha{_SUFFIX}"
+        for ref, inr in (("INV-1 ", "5,000"), ("", "700")):
+            for address, name in self._FIRMS:
+                _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, sender=asha,
+                         body=self._forward(address, f"Invoice {ref}of {name} for INR {inr}"))
+        for _read in (1, 2):
+            assert (await self._run(w)).read == 4
+            facts = _facts(w.p.admin_engine, w.box.aid)
+            assert sorted((f["counterpart"], int(f["amount"])) for f in facts) == [
+                ("Acme Pvt Ltd", 700), ("Acme Pvt Ltd", 5000),
+                ("Brown Steel", 700), ("Brown Steel", 5000)]
+            assert {f["counterpart_email"] for f in facts} == {asha}
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+        out = await self._answer(w, monkeypatch)
+        assert "11400.00" in out.replace(",", "")
+        assert not re.search(r"ar@|(acme|brown)\.test", out + repr(w.log))
+
+    @pytest.mark.parametrize("seed", range(12))
+    async def test_random_forwards_lose_no_order(self, w, monkeypatch, seed):
+        """Two vendors, two colleagues, and the vendors themselves. A mail can have no
+        header, and a bill can have no name. Each order has a row that is not PROVEN to be
+        of the other vendor. No clear order has two rows of a known vendor."""
+        rng = random.Random(seed)
+        Model(monkeypatch)
+        given: dict[str, list[store.Fact]] = {}
+
+        async def _file(_aid, att, _stats=None):
+            return att
+
+        async def _facts_of(source, _domains, _stats):
+            return given[re.search(r"#[0-9a-f]+#", source.text)[0]]
+        monkeypatch.setattr(job, "_read_file", _file)
+        monkeypatch.setattr(job, "_extract", _facts_of)
+
+        def token(kind: str, ref: str | None, amount: int, name: str | None) -> str:
+            key = f"#{uuid.uuid4().hex}#"
+            given[key] = [store.Fact(
+                fact_type=kind, title="Bill", quote=f"{ref} {amount}", confidence=0.9, ref=ref,
+                direction="payable", counterpart=name, amount=Decimal(amount), currency="INR")]
+            return key
+
+        mails, truth = [], {}
+        for _ in range(24):
+            firm = rng.randrange(2)
+            address, name = self._FIRMS[firm]
+            direct, header = rng.random() < 0.3, rng.random() < 0.8
+            name = name if rng.random() < 0.8 else None
+            kind = rng.choice(["invoice", "invoice", "credit_note"])
+            ref, amount = rng.choice([None, "INV-1", "INV 1", "INV-2"]), rng.choice([100, 200])
+            body = token(kind, None if rng.random() < 0.5 else ref, amount, name)
+            body = f"{body}\n{self._forward(address, '')}" if header and not direct else body
+            sender = address if direct else f"{rng.choice(['asha', 'ravi'])}{_SUFFIX}"
+            mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body,
+                           sender=sender)
+            at = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=rng.randint(0, 60))
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET received_at = :at, thread_id = :t "
+                               "WHERE id = CAST(:m AS uuid)"),
+                          {"at": at, "t": rng.choice(["t", None, mid]), "m": mid})
+            files = [job._FileText(self._add_file(w, mid), "b.pdf", token(kind, ref, amount, name),
+                                   cut=False, ocr=False)]
+            known = firm if direct or header else None
+            truth[mid] = (kind, ref and ref[-1], amount, known, name)
+            mails.append((job._Mail(mid, "s", sender, at, body, True), files))
+
+        for _read in (1, 2):
+            rng.shuffle(mails)
+            for row, files in mails:
+                async with _as_app(w.p, w.p.org_a):
+                    await job._one_message(w.box.aid, row, files, None, job.BatchStats())
+            rows = [(r["ref"] and r["ref"][-1], *truth[str(r["message_id"])])
+                    for r in _facts(w.p.admin_engine, w.box.aid)]
+            for kind, ref, amount, firm, name in truth.values():
+                assert any((k, a) == (kind, amount) and ref in (None, stored) and not (
+                    None not in (firm, f, name, n) and firm != f)
+                    for stored, k, _ref, a, f, n in rows), (kind, ref, amount, firm, name)
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+
     @pytest.mark.parametrize("seed", [*range(6), 116])
     @pytest.mark.parametrize("apart", [True, False], ids=["apart", "mixed"])
     @pytest.mark.parametrize(("near", "forms"), [

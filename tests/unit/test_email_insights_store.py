@@ -117,6 +117,44 @@ def _invoice(*, ref: str | None = "INV-1", amount: Decimal | None = Decimal("100
     return Fact(**fields)
 
 
+# ── hermetic: the vendor of a forward (WS-MIQ MIQ-9p, tasks 6793 and 6571) ───
+
+
+def _from(address: str, name: str = "N") -> str:
+    """The text of a mail that forwards a mail of *address*."""
+    return f"FYI\n\nFrom: {name} <{address}>\nSent: Monday\nTo: asha@own.test\n\nInvoice"
+
+
+class TestTheVendorOfAForward:
+    """``email-insights-vendor-of-a-forward`` (D-EM-80)."""
+
+    @pytest.mark.parametrize(("one", "two", "differ"), [
+        ("Acme", "Acme Pvt Ltd", False), ("ACME PVT. LTD.", "M/s Acme", False),
+        ("Tata", "Tata Steel", False), ("Tata Steel Limited", "Tata Motors Ltd", True),
+        ("Sharma Traders", "Sharma Steel", True), ("Acme", "Brown", True),
+        ("Apex Logistics", "Mr Sharma", True), ("Acme", None, False), (None, None, False),
+        ("Pvt Ltd", "Acme", False), ("", "Acme", False), ("The Company", "Acme", False),
+        ("\uff21cme", "acme", False), ("Stra\u00dfe GmbH", "STRASSE", False),
+        ("\u0936\u0930\u094d\u092e\u093e", "\u0936\u0930\u094d\u092e\u093e Steel", False),
+        ("\u0936\u0930\u094d\u092e\u093e", "\u0935\u0930\u094d\u092e\u093e", True)])
+    def test_the_table_of_the_names(self, one, two, differ):
+        assert store._names_differ(one, two) is store._names_differ(two, one) is differ
+
+    @pytest.mark.parametrize(("body", "want"), [
+        (_from("a@acme.test"), "acme.test"), (_from("asha@own.test"), None),
+        (_from("a@acme.test") + "\n" + _from("b@ACME.test"), "acme.test"),
+        (_from("a@acme.test") + "\n" + _from("ravi@own.test"), "acme.test"),
+        (_from("a@acme.test") + "\n" + _from("b@brown.test"), None),
+        (_from("a@acme.test") + "\nFrom: Bill Brown\nSent: x", None),
+        (_from("Ravi@Gmail.com"), "ravi@gmail.com"),
+        (_from("ravi@gmail.com") + "\n" + _from("priya@gmail.com"), None),
+        # The member has a free-mail mailbox too, and its address is no vendor.
+        (_from("a@acme.test") + "\n" + _from("me@gmail.com"), "acme.test"),
+        ("Invoice of a@acme.test", None), ("", None), (None, None)])
+    def test_the_one_outside_party(self, body, want):
+        assert store.quoted_party(body, frozenset({"own.test"}), "me@gmail.com") == want
+
+
 # ── hermetic: a scan in doubt (WS-MIQ MIQ-9k, task 6595) ─────────────────────
 
 _PO, _PAID, _ASK = "purchase_order", "payment_confirmation", "payment_request"
@@ -1052,14 +1090,14 @@ class TestSentAgainOrOrderedAgain:
 
         def mail(day: float | None, *, thread: str | None = None, imid: str | None = "new",
                  box: Any = home, org: str = p.org_b, after: timedelta = timedelta(),
-                 sender: str | None = "Buyer@Acme.test") -> str:
+                 sender: str | None = "Buyer@Acme.test", body: str = "b") -> str:
             mid = _message(p.admin_engine, org=org, account_id=box.aid, sender=sender)
             at = None if day is None else self.DAY0 + timedelta(days=day) + after
             with p.admin_engine.begin() as c:
                 c.execute(text(
                     "UPDATE email_messages SET received_at = :at, thread_id = :t, "
-                    "internet_message_id = :i WHERE id = CAST(:m AS uuid)"),
-                    {"at": at, "t": thread, "m": mid,
+                    "body_text = :b, internet_message_id = :i WHERE id = CAST(:m AS uuid)"),
+                    {"at": at, "t": thread, "m": mid, "b": body,
                      "i": f"<{uuid.uuid4().hex}@acme.test>" if imid == "new" else imid})
             return mid
 
@@ -2067,7 +2105,8 @@ class TestSentAgainOrOrderedAgain:
             row = {**store._clean(self.order("77")), "dedupe_key": "x"}
             joins = {"aid": b.home.aid, "mid": b.mail(3), "att": None,
                      "sender": "buyer@acme.test", "free": ["gmail.com"]}
-            assert "|po-77|" in await store._stored_key(db, row, joins)
+            who = store._Parties(db, joins, SimpleNamespace(mailbox="me@own.test", org_domains=[]))
+            assert "|po-77|" in await store._stored_key(db, row, joins, who)
         for mid in (second, b.mail(2)):
             await b.write(mid, self.order("77"), version="fin-2")
             assert [r["state"] for r in b.rows()] == ["dismissed", "open"]
@@ -2090,6 +2129,183 @@ class TestSentAgainOrOrderedAgain:
         await b.write(mail, self.order("PO 88", amount=Decimal(88), fact_type=kind))
         res = await b.write(mail, replace(self.doubt("88", 88), fact_type=kind), att=b.pdf(mail))
         assert res.written == 1 and b.rows()[-1]["confidence"] < 0.2
+
+    # ── the vendor of a forward (MIQ-9p, tasks 6793 and 6571) ─────────────────
+
+    @pytest.fixture
+    def f(self, b):
+        """Vendor A and vendor B. ``fwd`` is a mail of a colleague that forwards one of
+        them. The mailbox has the domain of the colleagues."""
+        own = f"-{b.tag}@t14a.test"
+        b.asha, b.ravi = f"asha{own}", f"ravi{own}"
+        b.firms = {"a": ("Billing@Acme.test", "Acme Pvt Ltd"),
+                   "b": ("ar@brown.test", "Brown Steel"),
+                   "ga": ("ravi@gmail.com", "Ravi Works"), "gb": ("priya@gmail.com", "Priya Works")}
+
+        def fwd(firm: str, day: float = 0, **over: Any) -> str:
+            return b.mail(day, **{"sender": b.asha, "thread": f"t-{uuid.uuid4().hex}",
+                                  "body": _from(b.firms[firm][0]), **over})
+
+        def bill(firm: str, ref: str | None = "INV-1", **over: Any) -> Fact:
+            return self.order(ref, **{"fact_type": "invoice", "counterpart": b.firms[firm][1],
+                                      **over})
+        b.fwd, b.bill = fwd, bill
+        b.shape = lambda: sorted((r["counterpart"] or "", r["ref"] or "") for r in b.rows())
+        b.key = f"invoice|inv-1|5000.00|inr|{own.rpartition('@')[2]}"
+        return b
+
+    BOTH = (("Acme Pvt Ltd", "INV-1"), ("Brown Steel", "INV-1"))
+
+    @pytest.mark.parametrize("order", ["ab", "ba"])
+    @pytest.mark.parametrize("source", ["pdf", "body"])
+    @pytest.mark.parametrize("who", ["one-colleague", "two-colleagues"])
+    @pytest.mark.parametrize("firms", [("a", "b"), ("ga", "gb")], ids=["companies", "gmail"])
+    async def test_two_vendors_behind_a_colleague_are_two_orders(self, f, order, source, who, firms):
+        first, second = firms if order == "ab" else firms[::-1]
+        mails = [f.fwd(first), f.fwd(second, 1, sender=f.asha if who == "one-colleague" else f.ravi)]
+        files = {mid: f.pdf(mid) for mid in mails} if source == "pdf" else {}
+        for _read in (1, 2):
+            for mid, firm in zip(mails, (first, second), strict=True):
+                await f.write(mid, f.bill(firm), att=files.get(mid))
+            assert len(f.rows()) == 2
+            assert f.rows()[0]["dedupe_key"] == f.key
+        end = f.rows()[1]["dedupe_key"].removeprefix(f.key + "|")
+        assert re.fullmatch("[0-9a-f]{16}", end)  # No address and no domain.
+
+    @pytest.mark.parametrize(("one", "two"), [("INV-1", "1"), ("1", "Invoice 1")])
+    async def test_two_vendors_with_two_forms(self, f, one, two):
+        first, second = f.fwd("a"), f.fwd("b", 1)
+        for _read in (1, 2):
+            await f.write(first, f.bill("a", one))
+            await f.write(second, f.bill("b", two))
+            assert [r["ref"] for r in f.rows()] == [one, two]
+        # The exact key of the second one was free, so it has no new form.
+        assert [r["dedupe_key"].count("|") for r in f.rows()] == [4, 4]
+
+    async def test_two_vendors_give_two_credits(self, f):
+        """Two proofs split each type, also when each mail is its own payment."""
+        for firm in ("a", "b"):
+            await f.write(f.fwd(firm), f.bill(firm, fact_type="credit_note"))
+        assert f.shape() == [*self.BOTH]
+
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "body-first"])
+    async def test_the_text_of_the_second_vendor_joins_its_own_number(self, f, number_first):
+        await f.write(f.fwd("a"), f.bill("a"))
+        mid = f.fwd("b", 1)
+        steps = [(f.pdf(mid), [f.bill("b")]), (None, [f.bill("b", None)])]
+        for version in ("fin-1", "fin-1", "fin-2"):
+            numbers: set[store.Money] = set()
+            for att, facts in steps if number_first else steps[::-1]:
+                async with _as_member(f.p, f.p.org_b), tenant_session() as db:
+                    res = await store.write_facts(db, f.home.aid, mid, att, version, facts,
+                                                  numbers=numbers)
+                numbers |= res.numbers
+            assert f.shape() == [*self.BOTH]
+
+    @pytest.mark.parametrize(("name", "header"), [
+        ("Acme", "a"), ("Acme Pvt Ltd", "a"), ("ACME", "b"), (None, "b")])
+    async def test_two_colleagues_forward_one_invoice(self, f, name, header):
+        first, second = f.fwd("a"), f.fwd(header, 1, sender=f.ravi)
+        for _read in (1, 2):
+            await f.write(first, f.bill("a"))
+            await f.write(second, f.bill("a", counterpart=name))
+            assert f.shape() == [self.BOTH[0]]
+
+    @pytest.mark.parametrize(("over", "name"), [
+        ({"body": "Please pay."}, "Brown Steel"),
+        ({"body": _from("ar@brown.test") + _from("x@third.test")}, "Brown Steel"),
+        ({"body": _from("ar@brown.test") + "\nFrom: Third Man\nSent: x"}, "Brown Steel"),
+        ({"body": "From: Bill Brown\nSent: Monday"}, "Brown Steel"),
+        ({"body": _from("billing@acme.test")}, "Brown Steel"),
+        ({}, None), ({}, "Pvt Ltd"), ({}, "Acme")])
+    @pytest.mark.parametrize("ref", ["INV-1", None])
+    @pytest.mark.parametrize("swap", [False, True])
+    async def test_one_signal_never_splits(self, f, over, name, ref, swap):
+        steps = [(f.fwd("a"), f.bill("a", ref)),
+                 (f.fwd("b", 1, **over), f.bill("b", ref, counterpart=name))]
+        for mid, fact in steps[::-1] if swap else steps:
+            await f.write(mid, fact)
+        assert len(f.rows()) == 1
+
+    @pytest.mark.parametrize("order", ["ab", "ba"])
+    @pytest.mark.parametrize("thread", [None, "t"], ids=["two-threads", "one-thread"])
+    async def test_two_vendors_with_no_number_behind_one_colleague(self, f, order, thread):
+        over = {"thread": thread} if thread else {}
+        mails = {firm: f.fwd(firm, n, **over) for n, firm in enumerate(order)}
+        again = {firm: f.fwd(firm, 3, **over) for firm in order}
+        for version in ("fin-1", "fin-2"):
+            for of in (mails, again):  # The second mail of each vendor joins its own row.
+                for firm in order:
+                    await f.write(of[firm], f.bill(firm, None), version=version)
+            assert f.shape() == [("Acme Pvt Ltd", ""), ("Brown Steel", "")]
+            assert {str(r["message_id"]) for r in f.rows()} == set(mails.values())
+
+    @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "plain-first"])
+    async def test_a_number_takes_no_plain_fact_of_another_vendor(self, f, number_first):
+        """One thread. The number of vendor B takes the plain fact of B only."""
+        plain = [(f.fwd("a", thread="t"), f.bill("a", None)),
+                 (f.fwd("b", 40, thread="t"), f.bill("b", None))]
+        number = [(f.fwd("b", 1, thread="t"), f.bill("b"))]
+        for mid, fact in number + plain if number_first else plain + number:
+            await f.write(mid, fact)
+        assert f.shape() == [("Acme Pvt Ltd", ""), ("Brown Steel", "INV-1")]
+
+    @pytest.mark.parametrize("state", ["open", "done", "dismissed"])
+    async def test_the_second_vendor_keeps_its_key(self, f, state):
+        first, second = f.fwd("a"), f.fwd("b", 1)
+        await f.write(first, f.bill("a"))
+        await f.write(second, f.bill("b"))
+        f.mark(second, state)
+        before = [(r["id"], r["dedupe_key"], r["state"]) for r in f.rows()]
+        for version in ("fin-1", "fin-2"):
+            for mid, name in ((second, "Brown Steel"), (second, None), (f.fwd("b", 5), "Brown")):
+                await f.write(mid, f.bill("b", counterpart=name), version=version)
+                assert [(r["id"], r["dedupe_key"], r["state"]) for r in f.rows()] == before
+
+    @pytest.mark.parametrize("sender", ["asha@partner.test", "asha@gmail.com"])
+    @pytest.mark.parametrize("ref", ["INV-1", None])
+    async def test_only_an_own_domain_forwards(self, f, sender, ref):
+        """The limit of task 6571: a forward by a person of another company. With the
+        domain in ``org_domains``, the person is a colleague."""
+        for n, firm in enumerate("ab"):
+            await f.write(f.fwd(firm, n, sender=sender), f.bill(firm, ref))
+        assert len(f.rows()) == 1
+        with f.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_assistant_settings SET org_domains = :d "
+                           "WHERE account_id = CAST(:a AS uuid)"),
+                      {"d": ["https://no", "@Partner.TEST ", "gmail.com"], "a": f.home.aid})
+        await f.write(f.fwd("b", 2, sender=sender), f.bill("b", ref))
+        assert len(f.rows()) == (2 if "partner" in sender else 1)
+
+    async def test_a_mailbox_at_a_free_host_has_no_colleague(self, f):
+        with f.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_accounts SET email_address = :e "
+                           "WHERE id = CAST(:a AS uuid)"),
+                      {"e": f"me-{f.tag}@gmail.com", "a": f.home.aid})
+        for n, firm in enumerate("ab"):
+            await f.write(f.fwd(firm, n), f.bill(firm))
+            await f.write(f.fwd(firm, n, sender=f"me-{f.tag}@gmail.com"), f.bill(firm))
+        assert len(f.rows()) == 2  # One for each sender, as before.
+
+    async def test_the_vendor_is_in_no_column_and_no_log(self, f, capsys, caplog):
+        await f.write(f.fwd("ga"), f.bill("ga"))
+        await f.write(f.fwd("gb", 1), f.bill("gb"))
+        rows = f.rows()
+        assert [r["counterpart_email"] for r in rows] == [f.asha] * 2
+        said = capsys.readouterr()
+        for seen in (repr([dict(r) for r in rows]), said.out, said.err, caplog.text):
+            assert "priya@" not in seen and "ravi@gmail" not in seen
+
+    async def test_the_text_of_another_mailbox_is_never_read(self, f):
+        """The row is of this mailbox, but its mail moved. Its vendor is not known."""
+        other = _mailbox(f.p, f.p.org_b, f.tag)
+        first = f.fwd("a")
+        await f.write(first, f.bill("a"))
+        with f.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET account_id = CAST(:a AS uuid) "
+                           "WHERE id = CAST(:m AS uuid)"), {"a": other.aid, "m": first})
+        await f.write(f.fwd("b", 1), f.bill("b"))
+        assert f.shape() == [self.BOTH[0]]
 
     async def _overlap(self, b, first, second) -> bool:
         """Run *second* while the transaction of *first* is open. True when
