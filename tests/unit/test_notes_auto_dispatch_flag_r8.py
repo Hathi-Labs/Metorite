@@ -13,8 +13,8 @@ The suite runs the REAL ``auto_dispatch``, ``generate_notes`` and
 ``dispatch_action`` on the phase-4 promoted two-org scratch database, as the
 non-privileged app role, so FORCE RLS binds. Only the model, the mailbox, the
 blob store and the audit sink are fakes. No mail leaves. Each fake records
-the bound tenant of its call. The unbound ``dispatch._get_db`` raises in each
-case, so a path that falls back to it fails the case.
+the bound tenant of its call. The notes dispatch has no unbound path since
+task 566 S5 (``test_db_engine_seam.py``).
 
 Fences (R7):
 
@@ -212,7 +212,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
 
     box = _Mailbox()
     calls: dict[str, list[Any]] = {
-        "blob": [], "doc_llm": [], "load": [], "sessions": [], "unbound": [],
+        "blob": [], "doc_llm": [], "load": [], "sessions": [],
     }
     state: dict[str, Any] = {"notes": {}}
 
@@ -250,15 +250,10 @@ def rig(promoted, monkeypatch):  # noqa: F811
         calls["load"].append(current_tenant())
         return await real_load(*a, **kw)
 
-    async def _no_unbound():
-        calls["unbound"].append(current_tenant())
-        raise AssertionError("auto_dispatch opened the unbound get_db()")
-
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
     monkeypatch.setattr(dispatch, "_tenant_session", _counted_session)
-    monkeypatch.setattr(dispatch, "_get_db", _no_unbound)
     monkeypatch.setattr(notes_settings, "load_strict", _counted_load)
     monkeypatch.setattr(summaries, "_single_pass", _single_pass)
     monkeypatch.setattr(summaries, "_llm_json", _doc_llm)
@@ -390,7 +385,7 @@ async def test_flag_off_is_dark(rig, flag) -> None:
     assert _acts(rig) == (0, 0, 0, 0)
     assert rig.calls["sessions"] == [], "the run opened a session with the flag off"
     assert rig.calls["load"] == [], "the run loaded the settings with the flag off"
-    assert rig.calls["doc_llm"] == [] and rig.calls["unbound"] == []
+    assert rig.calls["doc_llm"] == []
     assert _rows(rig) == before_b and _rows(rig, rig.meeting_a) == before_a
 
 
@@ -425,7 +420,6 @@ async def test_flag_on_dispatches_in_the_meetings_org(rig, which) -> None:
     assert rig.calls["doc_llm"] == [b]
     assert rig.calls["load"] == [b], "the settings were not read in org B"
     assert set(rig.calls["sessions"]) == {b}
-    assert rig.calls["unbound"] == []
     rows = {r.description: r for r in _rows(rig)}
     assert {d: (r.status, r.org) for d, r in rows.items()} == {
         TASK["description"]: ("created", b), EMAIL["description"]: ("created", b),
