@@ -3865,7 +3865,7 @@ A batch run with no org and no `source` in its payload logs `run_missing_org` wi
 | I | The Projects assignment dispatch | `gateway/routes/projects/agent_dispatch.py:478-525`, flag `PROJECTS_AGENT_DISPATCH` (`:118`, default off) | Any `agent:<name>` assignee | Refuse each name of `RETIRED_OWNERS` as an assignee, or move the run to the orchestrator with the Projects packs |
 | J | The agent step of a workflow | `gateway/routes/workflows/service.py:319-345`, `gateway/routes/workflows/engine/handlers.py:185`, payload `source=workflow` | Any | Removed by WFC-5 (task 4591, owner 2026-11-30): validate, publish and the run refuse a retired name. Production held no such step on 2026-11-30 |
 | K | A covered org (H-236) | `_drop_pack_covered` (`orchestrator/_tool_injection.py:4025-4042`) builds an empty Projects pack | Projects | Keep the specialist, because the sandbox pins its tool list (`tests/unit/test_delegation_no_egress.py:882`) |
-| L | The rail of My Tasks | `cp/app/tasks/components/AssistantRail.tsx:32`, `cp/lib/nav.ts:307`, `cp/app/tasks/components/TaskSettingsModal.tsx:93` | `task-manager` | A new rail chat goes to the one assistant, with the `projects` pack pinned, as in row F. First close the open gaps of RSA-2d (§10.7): the Next, Waiting, Someday and Reference lists |
+| L | The rail of My Tasks | `cp/app/tasks/components/AssistantRail.tsx:32`, `cp/lib/nav.ts:307`, `cp/app/tasks/components/TaskSettingsModal.tsx:93` | `task-manager` | A new rail chat goes to the one assistant, with the `projects` pack pinned, as in row F. RSA-2e closed the open gaps that blocked this row |
 | M | The chat pickers | `_stamp_retired` in `gateway/routes/agent.py`, `cp/lib/offeredAgents.ts` | Each owner of `RETIRED_OWNERS` | BUILT, dark (RSA-3, 2026-12-25). `GET /agent` marks each retired entry for a member of an org on the flag. The picker of `/chat`, the agent switch and the room panel leave a marked entry out, and `/agents` shows no Chat link for it. The entry stays in the list, because an old chat reads its name and its tier there until row G. A picker that repairs an old conversation with no known agent still draws each one. The list for a gateway that is down names the one assistant only |
 
 **A kept row blocks RSA-4.** RSA-4 refuses each run of a retired owner, so a row that keeps a specialist blocks RSA-4 for that owner. The owner decided each keep on 2026-11-30. RSA-3 gives WhatsApp the pack writes that park today, and that ends row E (RSA-Q3). WFC-5 (task 4591) ends row J. Row K stays until the owner decides the sandbox scope (RSA-Q5).
@@ -4040,7 +4040,7 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 | Acts of `task-manager` | Where each act goes |
 |---|---|
 | Read one task or its subtasks: `my_tasks_detail`, `my_tasks_subtasks` | `task_detail` of `projects` |
-| List my tasks: `my_tasks_list` | **Open gap.** `my_work` of `projects` gives the inbox and the tasks assigned to me. No tool gives the Next, Waiting, Someday or Reference list, or a filter by context. So the chat cannot answer "What am I waiting on?" after a member delegated a task. This gap blocks row L of §10.4 |
+| List my tasks: `my_tasks_list` | `my_work` of `projects`. RSA-2e (task 6762) gave it the Next, Waiting, Someday and Reference lists, and a filter by context. The Waiting list says who each task waits on, and since when. `list_tasks` finds a word in the title or the description |
 | List projects: `my_tasks_list_projects` | `projects_tree` of `projects` for the company projects, and `my_areas` of `projects-reminders` for my private Areas |
 | Find a person: `my_tasks_people` | `people_for` of `projects`, by name, address or title, 8 rows at most. `people_directory` of `people` searches by title, department and team, and by skill with the HR right. `fit_for_task` of `projects-plan` ranks people for one task by skill |
 | Capture: `my_tasks_capture`, `my_tasks_capture_many` | `create_personal_task` of `projects`, one call for each task. The model splits a paragraph itself. Nothing skips a duplicate |
@@ -4050,7 +4050,7 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 | Plan a project: `my_tasks_plan_project` | `propose_plan` and `create_project` of `projects-plan` |
 | The day: `my_tasks_schedule`, `my_tasks_unschedule`, `my_tasks_list_schedule`, `my_tasks_plan_day`, `my_tasks_replan_day`, `my_tasks_rollover`, `my_tasks_day_digest`, `my_tasks_set_one_thing` | The same tools, in the `calendar-day` pack |
 | No connector: `my_tasks_accounts`, `my_tasks_sync` | No home, by choice. Each one only answers that no outside tool exists (D52) |
-| The health of my lists: `my_tasks_inbox_insights` | **Open gap.** No tool counts each list, or gives the oldest capture, the old waiting tasks and the projects with no next action. It closes with the gap of `my_tasks_list` |
+| The health of my lists: `my_tasks_inbox_insights` | `my_work` of `projects` with `view="health"`. It reads `GET /projects/my/health`, which gives the answer of the old route from the one function (RSA-2e) |
 | My estimates: `my_tasks_estimate_stats` | `my_tasks_day_digest` of `calendar-day` says how far my tasks run over the estimate. The End of day screen also gives the number of timed tasks |
 
 | Tools of `apis-config` | Where each act goes |

@@ -852,3 +852,68 @@ class TestTheLevel:
         assert levels["Team"] == "space"
         node = await _ok(armed, A, f"/projects/nodes/{armed.p.team.id}")
         assert node["level"] == "space"
+
+
+class TestTheListsInTheChat:
+    """RSA-2e (task 6762): ``my_work`` of the chat, over the real routes and rows."""
+
+    @staticmethod
+    async def _say(armed, monkeypatch, who: str, **args: Any) -> str:
+        from skill_projects import reads
+
+        async def get(path: str, params: dict[str, Any] | None = None) -> Any:
+            r = await _get(armed, who, path, params)
+            if r.status_code != 200:
+                raise reads.GatewayRefusal("refused", status=r.status_code)
+            return r.json()
+
+        monkeypatch.setattr(reads, "get", get)
+        return await reads.my_work(**args)
+
+    @staticmethod
+    def _keys(armed, out: str) -> set[str]:
+        return {k for k, v in armed.t.items() if f"full_id: {v}" in out}
+
+    async def test_each_list_holds_my_own_rows_only(self, armed, monkeypatch):
+        """Each list equals the rows of that disposition in the one read of mine.
+        Mutation: send another disposition for one view -> red."""
+        s = _Seeder(armed.admin, armed.org, "op11")
+        s.overlay(armed.t["a_personal"], A, "REFERENCE")
+        try:
+            for who in (A, B):
+                every = await _ok(armed, who, "/projects/my/inbox",
+                                  {"include_deferred": "true", "page_size": 100})
+                for view in ("next", "waiting", "someday", "reference"):
+                    want = {r["id"] for r in every["rows"] if r["disposition"] == view.upper()}
+                    out = await self._say(armed, monkeypatch, who, view=view)
+                    assert self._keys(armed, out) == _named(armed, want), (who, view)
+            waits = await self._say(armed, monkeypatch, A, view="waiting")
+            assert self._keys(armed, waits) == {"a_waits"} and f"waiting on «{B}»" in waits
+            assert self._keys(armed, await self._say(armed, monkeypatch, B, view="someday")) \
+                == {"both", "both2"}
+            assert self._keys(armed, await self._say(armed, monkeypatch, A, view="reference")) \
+                == {"a_personal"}
+        finally:
+            with armed.admin.begin() as c:
+                c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
+                c.execute(text("DELETE FROM pm_task_personal WHERE task_id = CAST(:i AS uuid)"
+                               " AND member_email = :m"), {"i": armed.t["a_personal"], "m": A})
+
+    async def test_the_health_counts_my_waiting_and_an_old_one(self, armed, monkeypatch):
+        """Mutation: read another member, or drop the age rule -> red."""
+        def since(days: int) -> None:
+            with armed.admin.begin() as c:
+                c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": armed.org})
+                c.execute(text("UPDATE pm_task_personal SET delegated_at = now()"
+                               " - make_interval(days => :d) WHERE task_id = CAST(:i AS uuid)"
+                               " AND member_email = :m"),
+                          {"d": days, "i": armed.t["a_waits"], "m": A})
+
+        out = await self._say(armed, monkeypatch, A, view="health")
+        assert "waiting 1" in out and "more than 5 days: 0" in out
+        since(9)
+        try:
+            out = await self._say(armed, monkeypatch, A, view="health")
+            assert "more than 5 days: 1" in out
+        finally:
+            since(0)

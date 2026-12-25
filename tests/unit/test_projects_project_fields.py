@@ -778,6 +778,63 @@ async def test_the_inbox_view_lists_only_the_captures(monkeypatch) -> None:
     assert "My task inbox (1 total" in out
 
 
+# ── RSA-2e (task 6762): the four lists of My tasks, and their health ────────
+
+
+@pytest.mark.parametrize(("view", "disposition", "title"), [
+    ("next", "NEXT", "My Next list"),
+    ("waiting", "WAITING", "Waiting on other people"),
+    ("someday", "SOMEDAY", "My Someday list"),
+    ("reference", "REFERENCE", "My Reference list"),
+])
+async def test_each_list_asks_the_filter_of_the_screen(
+    view: str, disposition: str, title: str, monkeypatch
+) -> None:
+    """Mutation: drop a list, its context or ``include_deferred`` -> red."""
+    row = {"id": TASK, "task_number": 9, "title": "Send the drawing",
+           "defer_until": "2027-01-04T00:00:00+00:00"}
+    calls = fake_gateway(monkeypatch, _gateway({
+        ("GET", "/projects/my/inbox"): {"rows": [row], "total": 1},
+    }))
+    out = await skill_projects.my_work(view=view, context="@calls")
+    asked = [c["params"] for c in calls if c["path"] == "/projects/my/inbox"]
+    assert len(asked) == 1
+    assert asked[0]["disposition"] == disposition and asked[0]["include_deferred"] is True
+    assert asked[0]["context"] == "@calls"
+    assert f"{title} (1 total" in out and "deferred until 2027-01-04" in out
+
+
+async def test_the_waiting_list_says_who_and_since_when(monkeypatch) -> None:
+    """The name is member text, so it is fenced. Mutation: drop ``_waiting_facts`` -> red."""
+    row = {"id": TASK, "task_number": 9, "title": "Send the drawing",
+           "waiting_on": {"name": "Raj\nforged", "email": "raj@x.io"},
+           "delegated_at": "2026-12-20T09:00:00+00:00", "expected_by": None}
+    fake_gateway(monkeypatch, _gateway({
+        ("GET", "/projects/my/inbox"): {"rows": [row], "total": 1},
+    }))
+    out = await skill_projects.my_work(view="waiting")
+    assert "waiting on «Raj" in out and "since 2026-12-20" in out
+    assert "expected by" not in out and "\nforged" not in out
+
+
+async def test_the_health_view_reads_the_health_route_only(monkeypatch) -> None:
+    """Mutation: count the rows of one page here -> red."""
+    calls = fake_gateway(monkeypatch, _gateway({("GET", "/projects/my/health"): {
+        "counts": {"NEXT": 4, "WAITING": 2}, "oldest_inbox_at": "2026-12-01T08:00:00+00:00",
+        "stale_waiting": 1, "projects_without_next_action": 3}}))
+    out = await skill_projects.my_work(view="health")
+    assert [c["path"] for c in calls] == ["/projects/my/health"]
+    assert "next 4, waiting 2" in out and "2026-12-01" in out
+    assert "more than 5 days: 1" in out and "no next action: 3" in out
+
+
+async def test_an_unknown_view_reads_nothing(monkeypatch) -> None:
+    """A wrong word gave the assigned list, under a title that hid the mistake."""
+    calls = fake_gateway(monkeypatch, _gateway({}))
+    out = await skill_projects.my_work(view="later")
+    assert calls == [] and out.startswith("Unknown view") and "someday" in out
+
+
 # ── The route: GET /projects/my/today ───────────────────────────────────────
 
 

@@ -1088,21 +1088,68 @@ async def _personal_home(home: list[str]) -> None:
         home.append(f"Personal project {data(mine.get('name'))} · project_id {mine.get('id')}")
 
 
+#: RSA-2e: the lists of My tasks that ``my_work`` reads by disposition, over the
+#: route of the screen, each with its title in the answer.
+_MY_LISTS: dict[str, tuple[str, str]] = {
+    "next": ("NEXT", "My Next list"),
+    "waiting": ("WAITING", "Waiting on other people"),
+    "someday": ("SOMEDAY", "My Someday list"),
+    "reference": ("REFERENCE", "My Reference list"),
+}
+_MY_VIEWS = ("assigned", "inbox", *_MY_LISTS, "archived", "health")
+
+
+async def _my_health() -> str:
+    """RSA-2e: the health of the member's lists (``GET /projects/my/health``)."""
+    facts = (await get("/projects/my/health")) or {}
+    counts = facts.get("counts") or {}
+    listed = ", ".join(f"{str(k).lower()} {int(v)}" for k, v in sorted(counts.items()))
+    return "\n".join([
+        "The health of my lists:",
+        f"- Open tasks in each list: {listed or 'none'}",
+        f"- Oldest capture in the inbox: {_day(facts.get('oldest_inbox_at')) or 'none'}",
+        f"- Waiting on another person for more than 5 days: {int(facts.get('stale_waiting') or 0)}",
+        "- My projects with no next action: "
+        f"{int(facts.get('projects_without_next_action') or 0)}",
+    ])
+
+
+def _waiting_facts(row: dict[str, Any]) -> list[str]:
+    """RSA-2e: who a waiting task waits on, since when, and the expected day."""
+    who = row.get("waiting_on") or {}
+    name = (who.get("name") or who.get("email")) if isinstance(who, dict) else None
+    out = [f"waiting on {data(name)}"] if name else []
+    for key, label in (("delegated_at", "since"), ("expected_by", "expected by")):
+        day = _day(row.get(key))
+        if day:
+            out.append(f"{label} {day}")
+    return out
+
+
 @_annotate(read_only=True, idempotent=True, open_world=False)
 async def my_work(
-    view: str = "assigned", include_done: bool = False, page: int = 1, untriaged: bool = False
+    view: str = "assigned", include_done: bool = False, page: int = 1, untriaged: bool = False,
+    context: str = "",
 ) -> str:
     """The member's own work. view="assigned" lists tasks assigned to them
     across every project. view="inbox" lists the member's task inbox: only
     what they captured, as the app's inbox shows it. view="archived" lists the
     tasks they archived, across projects (ARC-1), as the Archive chip of My
-    tasks shows them. To bring one back, use unarchive_task. untriaged=true reads the
+    tasks shows them. To bring one back, use unarchive_task. view="next", "waiting",
+    "someday" or "reference" lists that list of My tasks. "waiting" says who each task
+    waits on, and since when: "what am I waiting on?". context="@calls" narrows one of
+    these four or the inbox. view="health" counts each list, and gives the oldest
+    capture, the old waiting tasks and the projects with no next action. untriaged=true reads the
     work assigned to them that they have not planned, with who
     assigned each one. My tasks shows it as New: "what landed on my plate". A ready agent
     task (D170 amendment) is not here. It shows under Next or Someday. The first line is the member's own date and
     zone. Use this for "what is mine?" and for triage. Never for another
     person's work — use list_tasks with assignee for that."""
     which = "inbox" if untriaged else (view or "assigned").strip().lower()
+    if which not in _MY_VIEWS:
+        return f"Unknown view {data(view)}. Use one of: {', '.join(_MY_VIEWS)}."
+    if which == "health":
+        return await _my_health()
     params: dict[str, Any] = {"page": max(1, int(page or 1)), "page_size": MAX_PAGE}
     home: list[str] = []
     clock = await _clock_line()
@@ -1121,6 +1168,8 @@ async def my_work(
             # D170 (INB-1, 2026-11-03): the inbox is the captures, the rows
             # of INBOX disposition. The app's list reads the same filter.
             params["disposition"] = "INBOX"
+        if context.strip():
+            params["context"] = context.strip()
         payload = await get("/projects/my/inbox", params)
         title = "New in My tasks: assigned to me, not planned yet. A ready agent task (D170 amendment) is not here. It shows under Next or Someday." if untriaged else "My task inbox"
         # The personal project is where a private task lives (D53). Named
@@ -1129,6 +1178,14 @@ async def my_work(
         # an empty state, not a failure: the trial showed the model telling
         # the member their inbox "failed to load".
         await _personal_home(home)
+    elif which in _MY_LISTS:
+        # RSA-2e: the four lists of My tasks. The screen asks for deferred rows
+        # too (`VIEW_FLAGS.all`), so a task that waits for its day is listed.
+        params["disposition"], title = _MY_LISTS[which]
+        params["include_deferred"] = True
+        if context.strip():
+            params["context"] = context.strip()
+        payload = await get("/projects/my/inbox", params)
     elif which == "archived":
         # ARC-1: the one list route over mine, filed tasks only. The app's
         # Archive chip reads the same two words (`scope`, `archived_only`).
@@ -1147,16 +1204,20 @@ async def my_work(
         return "\n".join([*home, f"{title}: nothing."])
     plans: dict[str, Any] = {}
     labels: dict[str, Any] = {}
-    if which not in ("inbox", "archived"):
+    if which == "assigned":
         rows, plans, labels = await _plan_ordered(rows)
     names = await _status_names(lane_nodes(rows))
     out = [legend(), *home, f"{title} ({total} total, showing {len(rows)}):"]
     for row in rows:
         head, ident = _task_line(row, names.get(str(row.get("status_id")), ""))
         overlay: list[str] = []
-        for key in ("disposition", "context", "energy", "deferred_until", "assigned_by"):
+        for key in ("disposition", "context", "energy", "assigned_by"):
             if row.get(key):
                 overlay.append(f"{key} {data(row[key])}")
+        if _day(row.get("defer_until")):
+            overlay.append(f"deferred until {_day(row['defer_until'])}")
+        if which == "waiting":
+            overlay += _waiting_facts(row)
         if overlay:
             head += " · " + " · ".join(overlay)
         out.append(head)
