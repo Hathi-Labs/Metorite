@@ -257,7 +257,7 @@ def _paths(monkeypatch, orgs: str, unavailable: bool = False) -> list[tuple]:
         return "new"
 
     monkeypatch.setattr("acb_skills.call_agent", specialist, raising=False)
-    monkeypatch.setattr(one, "ask", ask)
+    monkeypatch.setattr(one, "run_consult", ask)
     monkeypatch.setattr(get_settings(), "specialists_retired_orgs", orgs)
     return seen
 

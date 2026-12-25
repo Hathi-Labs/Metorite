@@ -253,7 +253,8 @@ async def _lookup(agent: str, prompt: str, org: str, owner: str) -> str:
     For an organization on ``SPECIALISTS_RETIRED_ORGS`` the one assistant answers,
     with the read tools of one pack (``orchestrator.consult``), as the owner of the
     meeting. Only the owner reads the context pack and the copilot feed
-    (``load_owned_meeting``), so no other member sees the owner's tasks. The live
+    (``load_owned_meeting``), so no other member sees the owner's tasks. A meeting
+    with no owner is open to the organization, and it never starts this run. The live
     loop holds no tenant, so *org*, the tenant of the meeting row, is bound here.
     When that run cannot start, the specialist answers as before."""
     from acb_skills import tool_packs
@@ -265,7 +266,7 @@ async def _lookup(agent: str, prompt: str, org: str, owner: str) -> str:
 
         token = bind_tenant(org)
         try:
-            return await one_consult.ask((slug,), prompt, member=owner)
+            return await one_consult.run_consult((slug,), prompt, member=owner)
         except one_consult.ConsultUnavailable as exc:
             _log.info("notes.copilot_consult_kept_specialist", agent=agent,
                       reason=str(exc)[:160])
