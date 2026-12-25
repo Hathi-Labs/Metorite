@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
@@ -202,6 +203,12 @@ func (f *fleet) relayFor(ctx context.Context, d *device, st *state) *relay {
 		ctx: ctx, org: d.org, gateway: f.gateway, store: d.store, state: st, log: f.log,
 		stopped: stopped, pause: f.pause, awayFrom: lastAway(st),
 		nameOf: func() string { return self.PushName },
+		mine: func() []types.JID {
+			if self.ID == nil {
+				return nil
+			}
+			return []types.JID{*self.ID, self.LID}
+		},
 	}
 	r.onConnected = func() {
 		d.mu.Lock()
