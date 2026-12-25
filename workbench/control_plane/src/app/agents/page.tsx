@@ -2057,13 +2057,18 @@ function AgentSidePanel({
             self-mutation commits awaiting review, not just github-copilot. */}
         <PendingCommits agentName={agent.name} />
 
+        {/* RSA-3 row M: a retired agent starts no new chat. A built-in one has no
+            Remove either, so it has no row of buttons. */}
+        {(!agent.retired || agent.dynamic) && (
         <div className="flex gap-2 pt-2">
-          <Link
-            href={`/chat?agent=${encodeURIComponent(agent.name)}`}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-primary hover:bg-primary-hover text-sm font-medium text-primary-foreground transition-colors"
-          >
-            <AppIcon name="MessageCircle" className="w-4 h-4" /> Chat
-          </Link>
+          {!agent.retired && (
+            <Link
+              href={`/chat?agent=${encodeURIComponent(agent.name)}`}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-primary hover:bg-primary-hover text-sm font-medium text-primary-foreground transition-colors"
+            >
+              <AppIcon name="MessageCircle" className="w-4 h-4" /> Chat
+            </Link>
+          )}
           {agent.dynamic && (
             confirming ? (
               <div className="flex items-center gap-1.5">
@@ -2085,6 +2090,7 @@ function AgentSidePanel({
             )
           )}
         </div>
+        )}
       </div>
     </div>
   );

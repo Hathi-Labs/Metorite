@@ -34,6 +34,8 @@ import ast
 import re
 from pathlib import Path
 
+from tests.unit._word_check import may_hold
+
 ROOT = Path(__file__).resolve().parents[2]
 GATEWAY = ROOT / "apps" / "services" / "gateway" / "gateway"
 MODULE = GATEWAY / "assistant_summaries.py"
@@ -194,6 +196,8 @@ def _sql_reads(paths: list[Path]) -> tuple[int, list[str]]:
     """The count of SQL texts that read `chat_session`, and each whole-row read."""
     seen, bad = 0, []
     for path in paths:
+        if not may_hold(path.read_text(encoding="utf-8-sig"), ("chat_session",), fold=True):
+            continue
         for line, value in _strings(path):
             if not _TABLE_REF.search(value):
                 continue
@@ -241,7 +245,10 @@ def _imports_of_the_module(path: Path) -> list[tuple[str, frozenset[str] | None]
     """Each import of the module in *path*, as ``(statement, names)``. The
     names are None for an import of the whole module, which no entry of
     :data:`IMPORTERS` allows."""
-    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    text = path.read_text(encoding="utf-8-sig")
+    if not may_hold(text, (IMPORT_NAME,)):
+        return []
+    tree = ast.parse(text)
     out: list[tuple[str, frozenset[str] | None]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -343,6 +350,10 @@ def test_the_fences_can_fail(tmp_path: Path) -> None:
     assert any("s.*" in b for b in bad), bad
     assert any("the row cs as JSON" in b for b in bad), bad
     assert any("a star" in b for b in bad), bad
+    # The text check before the parse misses no capital letter and no split string.
+    split = tmp_path / "split.py"
+    split.write_text("Q = ('SELECT S.* FROM CHAT_'  # it's\n  'SESSION S')\n", encoding="utf-8")
+    assert _sql_reads([split])[0] == 1
     assert len(_import_problems([planted])) == 2
     # A listed importer may not take a name off its entry.
     entry = {planted: frozenset({"clear_on_share"})}
