@@ -15802,10 +15802,9 @@ def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
     # The names of the roles that the person loses tell it already.
     if p["named_role"] and not set(p["roles_lost"] or []) - set(p["roles_back"] or []):
         out.append(_PPL_NAMED_ROLE)
-    if not paused:
-        if keeps is not None:
-            out.append(f"Keeps {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-                       else f"Has no role then, and {_ppl_rights(p)}")
+    if not paused and p["keeps"] is not None:
+        out.append(f"Keeps {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
+                   else f"Has no role then, and {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 
