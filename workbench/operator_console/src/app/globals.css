@@ -644,6 +644,47 @@ button.linklike.danger:hover:not(:disabled) {
   margin: 0;
 }
 
+/* Seat tiers (PLN-5b). The line under a tier wraps, and it never makes the
+   column wide. Each choice of the tier step is a radio with its warning. */
+.seatwait {
+  min-width: 150px;
+  max-width: 260px;
+  margin-top: 2px;
+  font-size: 12px;
+  white-space: normal;
+}
+.tierpick {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.tierpick legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-size: 13px;
+}
+.tierpick label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+}
+.tierpick input {
+  flex: none;
+  width: auto;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.tierpick .field-hint {
+  display: block;
+}
+
 /* ── Page head ───────────────────────────────────────────────────────── */
 .pagehead {
   display: flex;

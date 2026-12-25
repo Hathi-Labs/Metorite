@@ -1,0 +1,299 @@
+/**
+ * The WIRING of the seat tiers on the customer page (PLN-5b): which control
+ * calls which route, with which body, and what the page then shows.
+ *
+ * This suite is node-env and has no renderer, so a small driver stands in. It
+ * calls the real `PeopleActions` and each component below it, keeps the state of
+ * each `useState` by its place in the tree, and hands back the tree. A press
+ * calls the real `onClick`. `fetch` is the only other fake.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactElement, ReactNode } from "react";
+
+const hooks = vi.hoisted(() => {
+  const state = new Map<string, unknown>();
+  return {
+    state,
+    at: "",
+    n: 0,
+    useState(first: unknown) {
+      const key = `${hooks.at}#${hooks.n++}`;
+      if (!state.has(key)) state.set(key, typeof first === "function" ? (first as () => unknown)() : first);
+      const set = (next: unknown) =>
+        state.set(key, typeof next === "function" ? (next as (v: unknown) => unknown)(state.get(key)) : next);
+      return [state.get(key), set];
+    },
+  };
+});
+
+vi.mock("react", async (real) => ({ ...(await real<object>()), useState: hooks.useState }));
+
+import type { MemberRow, SeatRow } from "@/lib/format";
+import type { SeatPicture } from "@/lib/seatTiers";
+import { PeopleActions } from "./Actions";
+
+type Node = { type: string; props: Record<string, unknown>; kids: (Node | string)[] };
+
+/** Call each component in the tree, and keep the host elements. */
+function draw(node: ReactNode, at: string): (Node | string)[] {
+  if (node === null || node === undefined || typeof node === "boolean") return [];
+  if (typeof node === "string" || typeof node === "number") return [String(node)];
+  if (Array.isArray(node)) {
+    return node.flatMap((n, i) => draw(n, `${at}/${(n as ReactElement | null)?.key ?? i}`));
+  }
+  const el = node as ReactElement<{ children?: ReactNode }>;
+  if (typeof el.type === "function") {
+    const here = `${at}/${el.type.name}`;
+    hooks.at = here;
+    hooks.n = 0;
+    return draw((el.type as (p: unknown) => ReactNode)(el.props), here);
+  }
+  const kids = draw(el.props.children, `${at}/${String(el.type)}`);
+  return typeof el.type === "string" ? [{ type: el.type, props: el.props, kids }] : kids;
+}
+
+const flat = (nodes: (Node | string)[]): Node[] =>
+  nodes.flatMap((n) => (typeof n === "string" ? [] : [n, ...flat(n.kids)]));
+const words = (nodes: (Node | string)[]): string =>
+  nodes.map((n) => (typeof n === "string" ? n : words(n.kids))).join("");
+
+const at = (name: string) => `${name}@kite.example`;
+const person = (name: string, seats: string[], over: Partial<MemberRow> = {}): MemberRow => ({
+  email: at(name), role: "member", status: "active", seats, ...over,
+});
+const count = (plan_slug: string, purchased: number, assigned: number, available: number): SeatRow => ({
+  plan_slug, purchased, assigned, available, oversubscribed: false,
+});
+const TIERS = [
+  { plan_slug: "core", display_name: "Standard", rank: 1 },
+  { plan_slug: "pro", display_name: "Pro", rank: 2 },
+];
+const PLANS = [{ slug: "core", name: "Metorite", kind: "core", price_paise: 50000, sort_order: 1 }];
+
+/** The counts are not the sum of the rows, on purpose: the page must not add up. */
+const PICTURE: SeatPicture = {
+  seats: [count("core", 9, 8, 1), count("pro", 7, 6, 0)],
+  members: [person("ana", ["core"]), person("bo", ["pro"]), person("cara", ["pro"]), person("dev", [])],
+  tiers: TIERS,
+  changes: [
+    { member_email: at("bo"), to_tier: "core", to_name: "Standard", effective_at: "2031-03-01T00:00:00Z", blocked: false },
+    { member_email: at("cara"), to_tier: "core", to_name: "Standard", effective_at: "2026-12-20T00:00:00Z", blocked: true },
+  ],
+  readAt: Date.parse("2026-12-25T00:00:00Z"),
+};
+const summary = (p: SeatPicture) => ({
+  seats: p.seats, members: p.members, tiers: p.tiers, tier_changes: p.changes,
+});
+
+let props: Parameters<typeof PeopleActions>[0];
+const show = () => draw({ type: PeopleActions, props, key: null } as unknown as ReactElement, "");
+const row = (name: string) => flat(show()).find((n) => n.type === "tr" && words(n.kids).startsWith(at(name)))!;
+const buttons = (nodes: (Node | string)[]) => flat(nodes).filter((n) => n.type === "button");
+const button = (nodes: (Node | string)[], label: string) => buttons(nodes).find((b) => words(b.kids) === label);
+/** Press a control as a browser does: a disabled one does nothing. */
+const press = async (b: Node | undefined) => {
+  if (!b) throw new Error("no such control");
+  if (!b.props.disabled) await (b.props.onClick as () => unknown)();
+};
+
+/** What `fetch` answers, by path. A function runs while the request is open. */
+let answers: Record<string, () => { status: number; body: unknown } | null>;
+let sent: { path: string; body: unknown }[];
+const reload = vi.fn();
+
+beforeEach(() => {
+  hooks.state.clear();
+  sent = [];
+  answers = { "/api/operator/seats/summary?org_slug=kite": () => ({ status: 200, body: summary(PICTURE) }) };
+  props = {
+    slug: "kite", plans: PLANS, members: PICTURE.members, membersError: null,
+    seats: PICTURE.seats, picture: PICTURE,
+  };
+  vi.stubGlobal("window", { location: { reload } });
+  reload.mockReset();
+  vi.stubGlobal("fetch", async (path: string, init?: { body?: string }) => {
+    sent.push({ path, body: init?.body ? JSON.parse(init.body) : null });
+    const said = answers[path]?.() ?? null;
+    if (!said) throw new Error("the network dropped");
+    return new Response(JSON.stringify(said.body), { status: said.status });
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("what the page shows with two tiers", () => {
+  it("names the tier of each member and keeps Unassigned", () => {
+    const cell = (name: string) => words([row(name).kids[2]]);
+    expect(cell("ana")).toBe("Standard");
+    expect(cell("bo")).toBe("ProMoves to Standard on 2031-03-01.");
+    expect(cell("dev")).toBe("Unassigned");
+  });
+  it("shows a blocked change in the warning tone, and a change ahead without it", () => {
+    const line = (name: string) => flat([row(name)]).find((n) => String(n.props.className).startsWith("seatwait"))!;
+    expect(words(line("cara").kids)).toBe("Moves to Standard, due since 2026-12-20. Waits for a free seat.");
+    expect(line("cara").props.className).toContain("warn-t");
+    expect(line("bo").props.className).not.toContain("warn-t");
+  });
+  it("shows the Console's own counts by name, and adds nothing up", () => {
+    const table = flat(show()).find((n) => n.type === "table")!;
+    const lines = flat([table]).filter((n) => n.type === "tr").map((r) =>
+      flat(r.kids).map((c) => words(c.kids)));
+    expect(lines).toEqual([
+      ["Plan", "Bought", "Seated", "Free"],
+      ["Standard", "9", "8", "1"],
+      ["Pro", "7", "6", "0"],
+    ]);
+  });
+  it("offers a move only to a member who holds a tier, and a cancel only where a change waits", () => {
+    const labels = (name: string) => buttons([row(name)]).map((b) => words(b.kids));
+    expect(labels("ana")).toContain("Change tier");
+    expect(labels("ana")).not.toContain("Cancel change");
+    // Standard already waits for bo, so no other tier is left to move to.
+    expect(labels("bo")).toEqual(expect.arrayContaining(["Release", "Cancel change"]));
+    expect(labels("bo")).not.toContain("Change tier");
+    expect(labels("dev")).toEqual(expect.arrayContaining(["Assign seat"]));
+    expect(labels("dev")).not.toContain("Change tier");
+  });
+});
+
+describe("with one tier, or with an older Console", () => {
+  const plain = (tiers: SeatPicture["tiers"]) => {
+    const members = [person("ana", ["core"]), person("dev", [])];
+    const seats = [count("core", 3, 1, 2)];
+    props = { ...props, members, seats, picture: { seats, members, tiers, changes: [], readAt: 0 } };
+  };
+  for (const [name, tiers] of [["one tier", TIERS.slice(0, 1)], ["no list", []]] as const) {
+    it(`looks as before (${name})`, async () => {
+      plain([...tiers]);
+      const page = show();
+      expect(words([row("ana").kids[2]])).toBe("Seated");
+      expect(words(page)).not.toMatch(/Seats by plan|Change tier|Cancel change|Standard/);
+      expect(flat(page).filter((n) => n.props.role === "status")).toEqual([]);
+    });
+  }
+  it("reloads the page after a write, and reads nothing by itself", async () => {
+    plain(TIERS.slice(0, 1));
+    answers["/api/operator/seats/release"] = () => ({ status: 200, body: { released: true } });
+    await press(button([row("ana")], "Release"));
+    expect(sent).toEqual([
+      { path: "/api/operator/seats/release", body: { org_slug: "kite", plan_slug: "core", email: at("ana") } },
+    ]);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+  it("shows no tier when the summary did not arrive", () => {
+    props = { ...props, picture: null };
+    expect(words([row("bo").kids[2]])).toBe("Seated");
+  });
+});
+
+/** Open the step of ana, pick Pro, and give back its confirm button. */
+async function pickPro() {
+  await press(button([row("ana")], "Change tier"));
+  const step = () => flat(show()).find((n) => n.props.className === "confirmrow")!;
+  const radio = flat([step()]).filter((n) => n.type === "input");
+  expect(radio.map((r) => r.props.value)).toEqual(["pro"]);
+  expect(button([step()], "Move")!.props.disabled).toBe(true);
+  (radio[0].props.onChange as () => void)();
+  return button([step()], "Move to Pro");
+}
+const MOVED = { changed: true, from_tier: "core", seat_tier: "pro", effective_at: null, blocked: false };
+const after: SeatPicture = {
+  ...PICTURE,
+  seats: [count("core", 9, 7, 2), count("pro", 7, 7, 0)],
+  members: PICTURE.members.map((m) => (m.email === at("ana") ? { ...m, seats: ["pro"] } : m)),
+};
+const said = () => {
+  const page = flat(show());
+  const of = (role: string) => words(page.filter((n) => n.props.role === role));
+  return { status: of("status"), alert: of("alert") };
+};
+
+describe("a move", () => {
+  it("says when it applies before the write, and posts nothing until the confirm", async () => {
+    await pickPro();
+    const step = words(flat(show()).find((n) => n.props.className === "confirmrow")!.kids);
+    expect(step).toContain(`Move ${at("ana")} from Standard to another tier.`);
+    expect(step).toContain("No free seat now. The move works only when a seat is free.");
+    expect(sent).toEqual([]);
+  });
+  it("posts the pick to the tier door for the org of the page, then reads again", async () => {
+    const go = await pickPro();
+    answers["/api/operator/seats/tier"] = () => ({ status: 200, body: MOVED });
+    answers["/api/operator/seats/summary?org_slug=kite"] = () => ({ status: 200, body: summary(after) });
+    await press(go);
+    expect(sent).toEqual([
+      { path: "/api/operator/seats/tier", body: { org_slug: "kite", member_email: at("ana"), seat_tier: "pro" } },
+      { path: "/api/operator/seats/summary?org_slug=kite", body: null },
+    ]);
+    expect(reload).not.toHaveBeenCalled();
+    expect(said()).toEqual({ status: `✓ ${at("ana")} is now on Pro.`, alert: "" });
+    expect(words([row("ana").kids[2]])).toBe("Pro");
+    // The counts panel follows the same read.
+    expect(words(show())).toContain("Standard972");
+    expect(flat(show()).some((n) => n.props.className === "confirmrow")).toBe(false);
+  });
+  it("keeps the rows and the result when the read fails, and reads again on a press", async () => {
+    const go = await pickPro();
+    answers["/api/operator/seats/tier"] = () => ({ status: 200, body: MOVED });
+    const good = answers["/api/operator/seats/summary?org_slug=kite"];
+    answers["/api/operator/seats/summary?org_slug=kite"] = () => ({ status: 502, body: {} });
+    await press(go);
+    expect(said().status).toContain(`${at("ana")} is now on Pro.`);
+    expect(said().status).toContain("Could not refresh. This list can be out of date.");
+    expect(row("bo")).toBeDefined();
+    answers["/api/operator/seats/summary?org_slug=kite"] = good;
+    await press(button(show(), "Try again"));
+    expect(said().status).not.toContain("Could not refresh");
+    expect(said().status).toContain("is now on Pro");
+  });
+  it("shows a full tier as an alert, in the Console's numbers, and reads again", async () => {
+    const go = await pickPro();
+    answers["/api/operator/seats/tier"] = () => ({ status: 409, body: { detail: {
+      reason: "seat_cap_exceeded", buy_more: { plan_slug: "pro", plan_name: "Pro", purchased: 7, assigned: 7 } } } });
+    await press(go);
+    expect(said()).toEqual({ status: "", alert:
+      "Not done (409): every Pro seat is in use (7 of 7). Raise the seat count first. " +
+      `The seat of ${at("ana")} did not change.` });
+    expect(sent).toHaveLength(2);
+  });
+  it("does not claim that nothing changed when no answer came", async () => {
+    await press(await pickPro());
+    expect(said().alert).toBe(
+      `The Console did not confirm the change for ${at("ana")}. Check the row, then try again.`);
+  });
+});
+
+describe("the other acts", () => {
+  it("a cancel posts to the cancel door, for this member", async () => {
+    answers["/api/operator/seats/tier/cancel"] = () => ({ status: 200, body: { cancelled: true } });
+    await press(button([row("cara")], "Cancel change"));
+    expect(sent[0]).toEqual({
+      path: "/api/operator/seats/tier/cancel", body: { org_slug: "kite", member_email: at("cara") },
+    });
+    expect(said().status).toBe(`✓ The change is cancelled. ${at("cara")} keeps the present tier.`);
+  });
+  it("a release names the tier that the member holds", async () => {
+    answers["/api/operator/seats/release"] = () => ({ status: 200, body: { released: true } });
+    await press(button([row("bo")], "Release"));
+    expect(sent[0].body).toEqual({ org_slug: "kite", plan_slug: "pro", email: at("bo") });
+    expect(said().status).toContain("The move to Standard no longer waits.");
+  });
+  it("an assign keeps the page too", async () => {
+    answers["/api/operator/seats"] = () => ({ status: 200, body: { assigned: true, seat: "allocated" } });
+    await press(button([row("dev")], "Assign seat"));
+    expect(sent[0]).toEqual({
+      path: "/api/operator/seats", body: { org_slug: "kite", plan_slug: "core", email: at("dev") },
+    });
+    expect(said().status).toBe(`✓ ${at("dev")} now holds a seat.`);
+  });
+  it("one write runs at a time: every write control of the tab is off meanwhile", async () => {
+    let open: string[] = [];
+    const look = () => {
+      open = buttons(show()).filter((b) => !b.props.disabled).map((b) => words(b.kids));
+      return { status: 200, body: { cancelled: true } };
+    };
+    answers["/api/operator/seats/tier/cancel"] = look;
+    await press(button([row("cara")], "Cancel change"));
+    expect(open).toEqual([]);
+    expect(button([row("cara")], "Cancel change")!.props.disabled).toBe(false);
+  });
+});

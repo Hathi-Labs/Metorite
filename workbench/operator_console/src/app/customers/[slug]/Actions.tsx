@@ -33,7 +33,26 @@ import {
 } from "@/lib/makeOwner";
 import { renameBlocked } from "@/lib/orgRename";
 import { brand, productName } from "@/lib/brand";
-import { firstPlan, planLabel, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAssign";
+import { firstPlan, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAssign";
+import {
+  afterRead,
+  brandTiers,
+  changeFor,
+  isTiered,
+  planText,
+  readSeatPicture,
+  seatRequest,
+  seatText,
+  seatWords,
+  STALE,
+  tierOptions,
+  waitingLine,
+  type SeatAct,
+  type SeatPicture,
+  type SeatPlane,
+  type SeatTier,
+} from "@/lib/seatTiers";
+import { ChangeTier, SeatCounts, WaitingLine } from "./SeatTiers";
 
 // The management ACTIONS for one customer. Every action POSTs to a server-side
 // `/api/operator/*` BFF route that holds the operator token; NOTHING here holds
@@ -61,6 +80,19 @@ export async function post(path: string, body: unknown): Promise<Result> {
       ok: false,
       text: "no answer — the network dropped before the Console replied. Nothing was changed for certain; reload and check before retrying.",
     };
+  }
+}
+
+/** Read the seats of the organization again, or null when no good answer came. */
+export async function readSeats(slug: string): Promise<SeatPicture | null> {
+  try {
+    const res = await fetch(
+      `/api/operator/seats/summary?org_slug=${encodeURIComponent(slug)}`,
+      { cache: "no-store" },
+    );
+    return res.ok ? readSeatPicture(await res.json(), Date.now()) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -115,13 +147,21 @@ export function BillingActions({
   );
 }
 
-/** "People & seats": who is seated, how many seats they hold. */
+/**
+ * "People & seats": who is seated, how many seats they hold.
+ *
+ * With more than one seat tier (PLN-5b), a seat write reads the seats again and
+ * keeps the page. So this component holds the seats of the newest good read,
+ * and the counts and the rows below always come from one read. With one tier, a
+ * write reloads the page, as before.
+ */
 export function PeopleActions({
   slug,
   plans,
   members,
   membersError,
   seats = [],
+  picture = null,
 }: {
   slug: string;
   plans: CatalogPlan[];
@@ -131,15 +171,58 @@ export function PeopleActions({
   membersError: string | null;
   /** Purchased and assigned seats per plan, from the org row. */
   seats?: SeatRow[];
+  /** The seats, the roster and the tiers of one summary read, or null. */
+  picture?: SeatPicture | null;
 }) {
+  // Null for good with one tier. An org that drops to one tier while the page is
+  // open keeps the plane, so its rows and the last result stay.
+  const [live, setLive] = useState<SeatPlane | null>(
+    picture && isTiered(picture.tiers) ? { picture, stale: false } : null,
+  );
+  // The one write that runs on this tab: the email of a row, or the name of a
+  // form. While it is set, no control of the tab starts another one.
+  const [busy, setBusy] = useState("");
+  const tiers = brandTiers(live?.picture.tiers ?? [], brand().key, productName());
+  const grid = live?.picture.seats ?? seats;
+
+  async function refresh() {
+    const read = await readSeats(slug);
+    setLive((now) => (now ? afterRead(now, read) : now));
+  }
+
   return (
     <>
-      {/* The roster comes FIRST. An operator should see who is unseated and
-          click, rather than type an address (launch_surface.md §7). */}
-      <MembersPanel slug={slug} plans={plans} members={members} membersError={membersError} />
+      <SeatCounts seats={grid} tiers={tiers} />
+      {/* The roster comes before the forms. An operator should see who is
+          unseated and click, rather than type an address (launch_surface.md §7). */}
+      <MembersPanel
+        slug={slug}
+        plans={plans}
+        members={live?.picture.members ?? members}
+        membersError={membersError}
+        tiers={tiers}
+        live={live}
+        busy={busy}
+        setBusy={setBusy}
+        refresh={refresh}
+      />
       <div className="row">
-        <SeatCountPanel slug={slug} plans={plans} seats={seats} />
-        <SeatsPanel slug={slug} plans={plans} seats={seats} />
+        <SeatCountPanel
+          slug={slug}
+          plans={plans}
+          seats={grid}
+          tiers={tiers}
+          writing={busy}
+          setWriting={setBusy}
+        />
+        <SeatsPanel
+          slug={slug}
+          plans={plans}
+          seats={grid}
+          tiers={tiers}
+          writing={busy}
+          setWriting={setBusy}
+        />
       </div>
     </>
   );
@@ -205,20 +288,41 @@ export function AccessActions({
  * the app, and the line under the table names both results. The act adds an
  * owner and demotes nobody. The row reads `owner` at once, with no reload,
  * so the line stays on the screen.
+ *
+ * **Seat tiers (PLN-5b, `seat_plans.md` §5).** With more than one tier, a row
+ * names its tier and any change that waits, and "Change tier" opens a step of
+ * its own that says when each move applies. `lib/seatTiers.ts` holds the rules
+ * and the words. `live` is null with one tier, and the panel then looks and
+ * acts as it did before.
  */
 function MembersPanel({
   slug,
   plans,
   members,
   membersError,
+  tiers,
+  live,
+  busy,
+  setBusy,
+  refresh,
 }: {
   slug: string;
   plans: CatalogPlan[];
   members: MemberRow[];
   membersError: string | null;
+  tiers: SeatTier[];
+  /** The newest seats when the org had more than one tier, else null. */
+  live: SeatPlane | null;
+  /** The write that runs on the tab: the email of a row, or a form. */
+  busy: string;
+  setBusy: (who: string) => void;
+  /** Read the seats again. It never throws, and a failed read keeps the rows. */
+  refresh: () => Promise<void>;
 }) {
   const [result, setResult] = useState<Result>(null);
-  const [busy, setBusy] = useState("");
+  // What the last seat write said, and the row whose tier step is open.
+  const [said, setSaid] = useState<SeatAnswer | null>(null);
+  const [moving, setMoving] = useState<{ email: string; tier: string } | null>(null);
   // The one sellable plan under D49; read from the catalog rather than
   // hardcoded, so this follows the catalog if a second plan ever returns.
   const plan = plans[0]?.slug ?? "core";
@@ -249,6 +353,32 @@ function MembersPanel({
     if (r?.ok) reload();
   }
 
+  /** One seat write of a tiered org: post, say what came back, read again. */
+  async function seatAct(m: MemberRow, act: SeatAct) {
+    const before = changeFor(m, live?.picture.changes ?? []);
+    const { path, body } = seatRequest(act, slug, m, tiers, plan);
+    setBusy(m.email);
+    clearLines();
+    setMoving(null);
+    setSaid(seatWords(act, m, await post(path, body), tiers, before));
+    // Also after a refusal: a write that failed is when an old row misleads.
+    await refresh();
+    setBusy("");
+  }
+
+  function clearLines() {
+    setResult(null);
+    setOwnerLine(null);
+    setSaid(null);
+  }
+
+  function askMove(email: string) {
+    clearLines();
+    setConfirming(null);
+    setOwning(null);
+    setMoving({ email, tier: "" });
+  }
+
   async function removeMember(email: string, mode: MemberRemoveMode) {
     setBusy(email);
     const r = await post("/api/operator/members/remove", {
@@ -267,8 +397,8 @@ function MembersPanel({
   }
 
   function ask(email: string, mode: MemberRemoveMode) {
-    setResult(null);
-    setOwnerLine(null);
+    clearLines();
+    setMoving(null);
     setOwning(null);
     setTyped("");
     setNewOwner("");
@@ -276,8 +406,8 @@ function MembersPanel({
   }
 
   function askOwner(email: string) {
-    setResult(null);
-    setOwnerLine(null);
+    clearLines();
+    setMoving(null);
     setConfirming(null);
     setOwning(email);
   }
@@ -337,6 +467,11 @@ function MembersPanel({
                   const open = confirming?.email === m.email ? confirming : null;
                   const role = madeOwner.includes(m.email) ? "owner" : m.role;
                   const canOwn = rowOffersMakeOwner(m, brandKey, madeOwner, splitOwner);
+                  const state = seatText(m, tiers);
+                  const change = live ? changeFor(m, live.picture.changes) : null;
+                  const moves = live
+                    ? tierOptions(m, tiers, change, live.picture.seats)
+                    : [];
                   return (
                     <Fragment key={m.email}>
                       <tr>
@@ -346,10 +481,14 @@ function MembersPanel({
                         </td>
                         <td>{role}</td>
                         <td>
-                          <strong>{seated ? "Seated" : "Unassigned"}</strong>
-                          {seated && m.seats.length > 1
-                            ? ` · ${m.seats.join(", ")}`
-                            : ""}
+                          <strong>{state.main}</strong>
+                          {state.more ? ` · ${state.more}` : ""}
+                          {live && change && (
+                            <WaitingLine
+                              text={waitingLine(change, tiers, live.picture.readAt)}
+                              blocked={change.blocked === true}
+                            />
+                          )}
                         </td>
                         <td>
                           {/* Buttons keep their words on one line, and each
@@ -371,14 +510,16 @@ function MembersPanel({
                                       : "Give this person a seat from the " +
                                         "purchased pool."
                                 }
-                                disabled={busy === m.email}
+                                disabled={busy !== ""}
                                 onClick={() =>
-                                  act(
-                                    m.email,
-                                    seated
-                                      ? "/api/operator/seats/release"
-                                      : "/api/operator/seats",
-                                  )
+                                  live
+                                    ? seatAct(m, { kind: seat })
+                                    : act(
+                                        m.email,
+                                        seated
+                                          ? "/api/operator/seats/release"
+                                          : "/api/operator/seats",
+                                      )
                                 }
                               >
                                 {busy === m.email
@@ -386,6 +527,31 @@ function MembersPanel({
                                   : seated
                                     ? "Release"
                                     : "Assign seat"}
+                              </button>
+                            )}
+                            {moves.length > 0 && (
+                              <button
+                                type="button"
+                                className="secondary"
+                                title={
+                                  "Move this person to another seat tier. " +
+                                  "The next step says when it applies."
+                                }
+                                disabled={busy !== ""}
+                                onClick={() => askMove(m.email)}
+                              >
+                                Change tier
+                              </button>
+                            )}
+                            {change && (
+                              <button
+                                type="button"
+                                className="secondary"
+                                title="Drop the change that waits. The person keeps the present tier."
+                                disabled={busy !== ""}
+                                onClick={() => seatAct(m, { kind: "cancel" })}
+                              >
+                                Cancel change
                               </button>
                             )}
                           </div>
@@ -440,6 +606,23 @@ function MembersPanel({
                           </div>
                         </td>
                       </tr>
+                      {moving?.email === m.email && moves.length > 0 && (
+                        <tr className="confirmrow">
+                          <td colSpan={5}>
+                            <ChangeTier
+                              email={m.email}
+                              present={state.main}
+                              replaces={change !== null}
+                              options={moves}
+                              picked={moving.tier}
+                              busy={busy !== ""}
+                              onPick={(tier) => setMoving({ email: m.email, tier })}
+                              onConfirm={(tier) => seatAct(m, { kind: "move", tier })}
+                              onCancel={() => setMoving(null)}
+                            />
+                          </td>
+                        </tr>
+                      )}
                       {owning === m.email && canOwn && (
                         <tr className="confirmrow">
                           <td colSpan={5}>
@@ -488,6 +671,36 @@ function MembersPanel({
         </>
       )}
       {ownerLine !== null && <div className="result ok">✓ {ownerLine}</div>}
+      {live && (
+        // The two regions are always there. A screen reader does not say a
+        // region that comes with its text.
+        <>
+          <div role="status">
+            {said?.ok && <div className="result ok">✓ {said.text}</div>}
+            {live.stale && (
+              <div className="banner">
+                {STALE}{" "}
+                <button
+                  type="button"
+                  className="linklike"
+                  title="Read the seats of this organization again."
+                  disabled={busy !== ""}
+                  onClick={async () => {
+                    setBusy("read");
+                    await refresh();
+                    setBusy("");
+                  }}
+                >
+                  Try again
+                </button>
+              </div>
+            )}
+          </div>
+          <div role="alert">
+            {said && !said.ok && <div className="result err">{said.text}</div>}
+          </div>
+        </>
+      )}
       {/* `refusedBy` reads the BFF's mark: the tenant plane, the operator
           console itself, or else the Console. A seat answer carries no mark,
           so it keeps "The Console refused". */}
@@ -825,17 +1038,25 @@ function SeatCountPanel({
   slug,
   plans,
   seats,
+  tiers,
+  writing,
+  setWriting,
 }: {
   slug: string;
   plans: CatalogPlan[];
   seats: SeatRow[];
+  /** The seat tiers of the org. They name the plans when there is more than one. */
+  tiers: SeatTier[];
+  /** The one write that runs on this tab, or "". */
+  writing: string;
+  setWriting: (who: string) => void;
 }) {
   const [plan, setPlan] = useState(plans[0]?.slug ?? "core");
   const line = seats.find((s) => s.plan_slug === plan);
   const [count, setCount] = useState(line ? String(line.purchased) : "");
   const [reason, setReason] = useState("");
   const [result, setResult] = useState<Result>(null);
-  const [busy, setBusy] = useState(false);
+  const busy = writing !== "";
 
   const n = Number(count);
   const valid = count.trim() !== "" && Number.isInteger(n) && n >= 0;
@@ -843,7 +1064,7 @@ function SeatCountPanel({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
+    setWriting("seat count");
     const r = await post("/api/operator/seats/count", {
       org_slug: slug,
       plan_slug: plan,
@@ -851,7 +1072,7 @@ function SeatCountPanel({
       reason: reason.trim(),
     });
     setResult(r);
-    setBusy(false);
+    setWriting("");
     if (r?.ok) reload();
   }
 
@@ -867,7 +1088,7 @@ function SeatCountPanel({
       <PlanPicker
         plans={plans}
         value={plan}
-        label={(p) => planLabel(p, productName())}
+        label={(p) => planText(p, tiers, productName())}
         onChange={(p) => {
           setPlan(p);
           const l = seats.find((s) => s.plan_slug === p);
@@ -906,7 +1127,7 @@ function SeatCountPanel({
         }
         disabled={busy || !valid || belowInUse || reason.trim().length < 3}
       >
-        {busy ? "Saving…" : "Set seat count"}
+        {writing === "seat count" ? "Saving…" : "Set seat count"}
       </button>
       <ResultLine result={result} />
     </form>
@@ -925,24 +1146,32 @@ function SeatsPanel({
   slug,
   plans,
   seats,
+  tiers,
+  writing,
+  setWriting,
 }: {
   slug: string;
   plans: CatalogPlan[];
   seats: SeatRow[];
+  /** The seat tiers of the org. They name the plans when there is more than one. */
+  tiers: SeatTier[];
+  /** The one write that runs on this tab, or "". */
+  writing: string;
+  setWriting: (who: string) => void;
 }) {
   const offered = seatPlans(plans, seats);
   const [plan, setPlan] = useState(firstPlan(offered));
   const [email, setEmail] = useState("");
   const [answer, setAnswer] = useState<SeatAnswer | null>(null);
-  const [busy, setBusy] = useState(false);
+  const busy = writing !== "";
   const product = productName();
 
   async function act(path: string) {
-    setBusy(true);
+    setWriting("seat by email");
     setAnswer(null);
     const typed = email.trim();
     const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
-    setBusy(false);
+    setWriting("");
     if (r === null) return;
     if (r.status === undefined) {
       // `post` answered for a dropped network, with its own sentence.
@@ -966,7 +1195,7 @@ function SeatsPanel({
       </p>
       {offered.length === 1 ? (
         <p className="muted" data-testid="seat-plan">
-          Plan: <strong>{planLabel(offered[0], product)}</strong>
+          Plan: <strong>{planText(offered[0], tiers, product)}</strong>
         </p>
       ) : (
         <>
@@ -975,7 +1204,7 @@ function SeatsPanel({
             plans={offered}
             value={plan}
             onChange={setPlan}
-            label={(p) => planLabel(p, product)}
+            label={(p) => planText(p, tiers, product)}
           />
         </>
       )}
@@ -997,7 +1226,7 @@ function SeatsPanel({
           disabled={busy || !email}
           onClick={() => act("/api/operator/seats")}
         >
-          {busy ? "Working…" : "Assign seat"}
+          {writing === "seat by email" ? "Working…" : "Assign seat"}
         </button>
         <button
           type="button"

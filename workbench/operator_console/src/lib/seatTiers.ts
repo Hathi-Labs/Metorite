@@ -1,0 +1,378 @@
+// The seat tiers on the customer page (PLN-5b, task 6842).
+//
+// Owning spec: `project-docs/specs/seat_plans.md` §5 and §11.2. The customer's
+// own seat tab (PLN-5a) holds the same rules and nearly the same words. The two
+// apps never import from each other, so each one has its own copy.
+//
+// The Console decides each fact: which tiers the organization holds, when a
+// change applies, and whether a tier is full. This module turns those facts
+// into words and requests. It computes no seat count.
+//
+// ⚠️ **With one tier, the page looks as it did before tiers.** `isTiered` is
+// the one question. It is false too for a Console that is older than this page
+// and sends neither list.
+
+import { formatDate, readMembers, type CatalogPlan, type MemberRow, type SeatRow } from "./format";
+import { CORE_PLAN, planLabel, refusalReason, seatAnswer, type SeatAnswer } from "./seatAssign";
+
+export type SeatTier = { plan_slug: string; display_name: string; rank: number };
+
+/** A tier change that waits. `blocked`: the time has come and the tier is full. */
+export type TierChange = {
+  member_email: string;
+  to_tier: string;
+  to_name: string;
+  effective_at: string;
+  blocked: boolean;
+};
+
+/** The seats of one organization, from one `GET /billing/summary`. */
+export type SeatPicture = {
+  seats: SeatRow[];
+  members: MemberRow[];
+  tiers: SeatTier[];
+  changes: TierChange[];
+  /** When the read came back. A waiting change is due, or not, against this. */
+  readAt: number;
+};
+
+/** What the page shows. `stale`: the newest read failed, and the rows are older. */
+export type SeatPlane = { picture: SeatPicture; stale: boolean };
+
+// ── The read ───────────────────────────────────────────────────────────────
+
+/**
+ * Read the picture off a `/billing/summary` body, or null when it holds no
+ * roster. A bad row is dropped, so one bad row never blanks the page.
+ */
+export function readSeatPicture(body: unknown, readAt: number): SeatPicture | null {
+  const raw = body as Record<string, unknown> | null;
+  if (!raw || !Array.isArray(raw.members) || !Array.isArray(raw.seats)) return null;
+  const list = <T>(v: unknown, ok: (row: T) => boolean): T[] =>
+    Array.isArray(v) ? (v as (T | null)[]).filter((r): r is T => r !== null && ok(r as T)) : [];
+  return {
+    seats: list<SeatRow>(raw.seats, (s) => typeof s.plan_slug === "string"),
+    members: readMembers(raw),
+    tiers: list<SeatTier>(
+      raw.tiers,
+      (t) => typeof t.plan_slug === "string" && typeof t.display_name === "string",
+    ),
+    changes: list<TierChange>(
+      raw.tier_changes,
+      (c) => typeof c.member_email === "string" && typeof c.to_tier === "string",
+    ),
+    readAt,
+  };
+}
+
+/** The page after a read. A failed read says nothing, so the rows stay. */
+export function afterRead(now: SeatPlane, picture: SeatPicture | null): SeatPlane {
+  return picture ? { picture, stale: false } : { ...now, stale: true };
+}
+
+export const STALE = "Could not refresh. This list can be out of date.";
+
+// ── Names ──────────────────────────────────────────────────────────────────
+
+/** Whether the page talks about tiers at all. */
+export function isTiered(tiers: readonly SeatTier[]): boolean {
+  return tiers.length > 1;
+}
+
+/**
+ * The tiers with the names of this brand. On another brand than Metorite the
+ * Core plan is the product (`planLabel`), so it keeps that name here.
+ */
+export function brandTiers(
+  tiers: readonly SeatTier[],
+  brandKey: string,
+  product: string,
+): SeatTier[] {
+  return tiers.map((t) =>
+    brandKey !== "metorite" && t.plan_slug === CORE_PLAN ? { ...t, display_name: product } : t,
+  );
+}
+
+/** The name of a plan for a person: "Standard", not `core`. A slug when it is no tier. */
+export function tierName(slug: string, tiers: readonly SeatTier[]): string {
+  return tiers.find((t) => t.plan_slug === slug)?.display_name ?? slug;
+}
+
+/** The name of a plan in a picker: the tier name when there are tiers, else `planLabel`. */
+export function planText(plan: CatalogPlan, tiers: readonly SeatTier[], product: string): string {
+  const tier = isTiered(tiers) ? tiers.find((t) => t.plan_slug === plan.slug) : undefined;
+  return tier?.display_name ?? planLabel(plan, product);
+}
+
+function changeName(change: TierChange, tiers: readonly SeatTier[]): string {
+  const known = tiers.find((t) => t.plan_slug === change.to_tier)?.display_name;
+  return known || change.to_name || change.to_tier;
+}
+
+// ── One row ────────────────────────────────────────────────────────────────
+
+/** The tier that this member holds, or null. The database allows only one. */
+export function tierOf(m: MemberRow, tiers: readonly SeatTier[]): SeatTier | null {
+  return tiers.find((t) => m.seats.includes(t.plan_slug)) ?? null;
+}
+
+/** The state of a row. The seats beside the tier, for example an app seat, follow it. */
+export function seatText(m: MemberRow, tiers: readonly SeatTier[]): { main: string; more: string } {
+  if (m.seats.length === 0) return { main: "Unassigned", more: "" };
+  const tier = isTiered(tiers) ? tierOf(m, tiers) : null;
+  if (!tier) return { main: "Seated", more: m.seats.length > 1 ? m.seats.join(", ") : "" };
+  return {
+    main: tier.display_name,
+    more: m.seats.filter((s) => s !== tier.plan_slug).join(", "),
+  };
+}
+
+/** The change that waits for this member. Emails match with no regard to case. */
+export function changeFor(m: MemberRow, changes: readonly TierChange[]): TierChange | null {
+  const email = m.email.toLowerCase();
+  return changes.find((c) => c.member_email.toLowerCase() === email) ?? null;
+}
+
+/** What a move to a higher tier says before the click. */
+export const APPLIES_NOW =
+  "Applies now. A move back down waits for the end of the paid period, if paid time is left.";
+
+/** What a move to a lower tier says before the click. The answer then says which case it was. */
+export const APPLIES_LATER =
+  "Applies at the end of the paid period, or now if no paid time is left.";
+
+/**
+ * A higher tier with no free seat on the page. The count can be old, so the
+ * pick stays possible and the Console has the final word.
+ */
+export const FULL_NOW = "No free seat now. The move works only when a seat is free.";
+
+/** A lower tier with no free seat. It needs one only when the move applies. */
+export const FULL_LATER = `${APPLIES_LATER} It needs a free seat then, and none is free now.`;
+
+export type TierOption = { value: string; label: string; description: string };
+
+/**
+ * The tiers that this row may move to. An empty list draws no control.
+ *
+ * It is a courtesy, not the rule: the Console refuses an inactive member and a
+ * member with no seat. It leaves out the tier that already waits, because a
+ * second request for it changes nothing.
+ */
+export function tierOptions(
+  m: MemberRow,
+  tiers: readonly SeatTier[],
+  change: TierChange | null,
+  seats: readonly SeatRow[],
+): TierOption[] {
+  const present = tierOf(m, tiers);
+  if (!present || !isTiered(tiers)) return [];
+  if (m.status === "suspended" || m.status === "removed") return [];
+  const full = (slug: string) => seats.find((s) => s.plan_slug === slug)?.available === 0;
+  return tiers
+    .filter((t) => t.plan_slug !== present.plan_slug && t.plan_slug !== change?.to_tier)
+    .map((t) => ({
+      value: t.plan_slug,
+      label: t.display_name,
+      description:
+        t.rank > present.rank
+          ? full(t.plan_slug) ? FULL_NOW : APPLIES_NOW
+          : full(t.plan_slug) ? FULL_LATER : APPLIES_LATER,
+    }));
+}
+
+/** The UTC day with its year, as the page writes "Paid period ends", or null. */
+function dayOf(iso: string | null | undefined): string | null {
+  return iso && !Number.isNaN(Date.parse(iso)) ? formatDate(new Date(iso).toISOString()) : null;
+}
+
+/**
+ * The line on a row whose change waits. Three states: the date is ahead, the
+ * tier is full (`blocked`), or the date has passed and the Console applies the
+ * change on its next pass. A locked organization waits in the last state too.
+ */
+export function waitingLine(
+  change: TierChange,
+  tiers: readonly SeatTier[],
+  nowMs: number,
+): string {
+  const name = changeName(change, tiers);
+  const at = dayOf(change.effective_at);
+  if (change.blocked) {
+    return `Moves to ${name}${at ? `, due since ${at}` : ""}. Waits for a free seat.`;
+  }
+  if (!at) return `Moves to ${name} at the end of the paid period.`;
+  return Date.parse(change.effective_at) <= nowMs
+    ? `Due to move to ${name} since ${at}.`
+    : `Moves to ${name} on ${at}.`;
+}
+
+// ── The four writes of a row ───────────────────────────────────────────────
+
+/** `tier` is the tier to move to. Each other act names no tier. */
+export type SeatAct =
+  | { kind: "move"; tier: string }
+  | { kind: "cancel" | "release" | "assign" };
+
+/**
+ * The route and the body of one act. `slug` is the organization of the page.
+ *
+ * A release names the plan that the member HOLDS. The first plan of the catalog
+ * is Standard, and a release of Standard frees nothing for a member on Pro.
+ */
+export function seatRequest(
+  act: SeatAct,
+  slug: string,
+  m: MemberRow,
+  tiers: readonly SeatTier[],
+  offered: string,
+): { path: string; body: Record<string, string> } {
+  switch (act.kind) {
+    case "move":
+      return {
+        path: "/api/operator/seats/tier",
+        body: { org_slug: slug, member_email: m.email, seat_tier: act.tier },
+      };
+    case "cancel":
+      return {
+        path: "/api/operator/seats/tier/cancel",
+        body: { org_slug: slug, member_email: m.email },
+      };
+    case "release":
+      return {
+        path: "/api/operator/seats/release",
+        body: { org_slug: slug, plan_slug: releaseSlug(m, tiers), email: m.email },
+      };
+    case "assign":
+      return {
+        path: "/api/operator/seats",
+        body: { org_slug: slug, plan_slug: offered, email: m.email },
+      };
+  }
+}
+
+function releaseSlug(m: MemberRow, tiers: readonly SeatTier[]): string {
+  return tierOf(m, tiers)?.plan_slug ?? m.seats[0] ?? CORE_PLAN;
+}
+
+function parse(text: string): Record<string, unknown> {
+  try {
+    const body: unknown = JSON.parse(text);
+    return body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** An answer that does not say whether the write happened, or no answer. */
+export function notConfirmed(who: string, status?: number): string {
+  const code = status === undefined ? "" : ` (${status})`;
+  return (
+    `The Console did not confirm the change for ${who}${code}. ` +
+    "Check the row, then try again."
+  );
+}
+
+/**
+ * The sentence for a waiting change that this write replaced or dropped. The
+ * Console does not name the old change, so `before` is what the page knew. "No
+ * longer waits" is true also when somebody else cancelled it.
+ */
+function dropped(before: TierChange | null, now: string | null, tiers: readonly SeatTier[]): string {
+  if (!before || before.to_tier === now) return "";
+  return ` The move to ${changeName(before, tiers)} no longer waits.`;
+}
+
+/**
+ * What one write says to the operator. The answer of the server decides it.
+ *
+ * A 4xx is a refusal, so nothing changed, and the Console's own words follow.
+ * A 5xx, a lost connection and an answer that cannot be read say nothing about
+ * the write, so the words never claim that nothing changed.
+ */
+export function seatWords(
+  act: SeatAct,
+  m: MemberRow,
+  answer: { status?: number; text: string } | null,
+  tiers: readonly SeatTier[],
+  before: TierChange | null,
+): SeatAnswer {
+  const who = m.email;
+  const status = answer?.status;
+  if (!answer || status === undefined) return { ok: false, text: notConfirmed(who) };
+  // The seat route has whole sentences that name the person: on a success, and
+  // on the Aroh brand for the membership too. A bare refusal goes on below.
+  if (act.kind === "assign") {
+    const said = seatAnswer(who, status, answer.text);
+    if (said.ok && parse(answer.text).assigned !== true) {
+      return { ok: false, text: notConfirmed(who, status) };
+    }
+    if (said.ok || said.text.includes(who)) return said;
+  }
+  if (status >= 500) return { ok: false, text: notConfirmed(who, status) };
+  if (status < 200 || status >= 300) {
+    const reason = refusalReason(answer.text, (slug, name) =>
+      tiers.some((t) => t.plan_slug === slug) ? tierName(slug, tiers) : name,
+    ).replace(/[\s.]+$/, "");
+    return {
+      ok: false,
+      text: `Not done (${status}): ${reason}. The seat of ${who} did not change.`,
+    };
+  }
+  const said = parse(answer.text);
+  if (act.kind === "cancel") return cancelWords(said, who, status);
+  if (act.kind === "release") return releaseWords(said, m, status, tiers, before);
+  return moveWords(said, who, status, tiers, before);
+}
+
+function cancelWords(said: Record<string, unknown>, who: string, status: number): SeatAnswer {
+  if (said.cancelled === true) {
+    return { ok: true, text: `The change is cancelled. ${who} keeps the present tier.` };
+  }
+  return said.cancelled === false
+    ? { ok: true, text: `No change was waiting for ${who}.` }
+    : { ok: false, text: notConfirmed(who, status) };
+}
+
+function releaseWords(
+  said: Record<string, unknown>,
+  m: MemberRow,
+  status: number,
+  tiers: readonly SeatTier[],
+  before: TierChange | null,
+): SeatAnswer {
+  const name = tierName(releaseSlug(m, tiers), tiers);
+  if (said.released === true) {
+    return {
+      ok: true,
+      text:
+        `${m.email} holds no ${name} seat now. They stay on the list.` +
+        dropped(before, null, tiers),
+    };
+  }
+  return said.released === false
+    ? { ok: true, text: `${m.email} held no ${name} seat any more.` }
+    : { ok: false, text: notConfirmed(m.email, status) };
+}
+
+function moveWords(
+  said: Record<string, unknown>,
+  who: string,
+  status: number,
+  tiers: readonly SeatTier[],
+  before: TierChange | null,
+): SeatAnswer {
+  // An answer that names no tier says nothing that the page can repeat.
+  if (typeof said.seat_tier !== "string" || typeof said.from_tier !== "string") {
+    return { ok: false, text: notConfirmed(who, status) };
+  }
+  const to = tierName(said.seat_tier, tiers);
+  const from = tierName(said.from_tier, tiers);
+  const at = dayOf(typeof said.effective_at === "string" ? said.effective_at : null);
+  const waits = said.blocked === true || at !== null;
+  let text = `${who} stays on ${from}.`;
+  if (said.changed === true) text = `${who} is now on ${to}.`;
+  else if (said.blocked === true) text = `${who} keeps ${from} until a ${to} seat is free.`;
+  else if (at) text = `${who} keeps ${from} until ${at}, and then moves to ${to}.`;
+  return { ok: true, text: text + dropped(before, waits ? said.seat_tier : null, tiers) };
+}

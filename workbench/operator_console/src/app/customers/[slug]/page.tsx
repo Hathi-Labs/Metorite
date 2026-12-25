@@ -49,6 +49,7 @@ import {
   type UsageBreakdown,
   type UsageDay,
 } from "@/lib/usage";
+import { readSeatPicture, type SeatPicture } from "@/lib/seatTiers";
 import { AccessActions, BillingActions, PeopleActions } from "./Actions";
 import CustomerBreakdown from "./CustomerBreakdown";
 import CustomerUsage from "./CustomerUsage";
@@ -68,6 +69,8 @@ type Loaded = {
   plansError: string | null;
   /** The org's roster with seat state (LS-9). Empty when none arrived. */
   members: MemberRow[];
+  /** The seats, the roster and the tiers of the summary read (PLN-5b), or null. */
+  picture: SeatPicture | null;
   /** What the balance is MADE OF (migration 028), in the order lots burn.
    *
    * ⚠️ **`undefined` means the Console sent no `credit_lots` key**, which is a
@@ -157,6 +160,7 @@ async function loadOrg(slug: string, authToken?: string, range?: UsageRange): Pr
         plansError: null,
         members: [],
         membersError: null,
+        picture: null,
         lots: undefined,
         keys: [],
         keysError: null,
@@ -179,6 +183,7 @@ async function loadOrg(slug: string, authToken?: string, range?: UsageRange): Pr
       catRes.status === 200 ? (JSON.parse(catRes.body) as Catalog).plans : [];
     let members: MemberRow[] = [];
     let membersError: string | null = null;
+    let picture: SeatPicture | null = null;
     // 022/027 — where the balance came from. `undefined` means a Console that
     // predates migration 028 and is NOT the same as "this customer has none".
     let lots: CreditLot[] | undefined;
@@ -188,6 +193,7 @@ async function loadOrg(slug: string, authToken?: string, range?: UsageRange): Pr
       try {
         const body = JSON.parse(sumRes.body);
         members = readMembers(body);
+        picture = readSeatPicture(body, Date.now());
         lots = readCreditLots(body);
       } catch {
         membersError = "The summary read could not be parsed.";
@@ -282,6 +288,7 @@ async function loadOrg(slug: string, authToken?: string, range?: UsageRange): Pr
       plansError: plansNotice(catRes.status, plans.length),
       members,
       membersError,
+      picture,
       lots,
       keys,
       keysError,
@@ -304,6 +311,7 @@ async function loadOrg(slug: string, authToken?: string, range?: UsageRange): Pr
       plansError: null,
       members: [],
       membersError: null,
+      picture: null,
       keys: [],
       keysError: null,
       ledger: [],
@@ -343,7 +351,7 @@ export default async function CustomerDetailPage({
   // WS-50 slice 7: the period for the money on the Overview tab.
   const range = rangeFrom(sp, new Date());
   const {
-    org, plans, plansError, members, membersError, lots, keys, keysError,
+    org, plans, plansError, members, membersError, picture, lots, keys, keysError,
     usageRow, usageDays, usageError, price, priceReported, drawsSince,
     breakdown, breakdownError,
     ledger, ledgerError, error,
@@ -652,42 +660,13 @@ export default async function CustomerDetailPage({
               cannot list plans until it loads.
             </div>
           )}
-          {org.seats.length > 1 && (
-            <div className="panel">
-              <h2 style={{ marginTop: 0 }}>Seats by plan</h2>
-              <div className="tablewrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Plan</th>
-                      <th>Bought</th>
-                      <th>Seated</th>
-                      <th>Free</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {org.seats.map((s) => (
-                      <tr key={s.plan_slug}>
-                        <td>{s.plan_slug}</td>
-                        <td>{s.purchased}</td>
-                        <td>
-                          {s.assigned}
-                          {s.oversubscribed ? " ⚠" : ""}
-                        </td>
-                        <td>{s.available}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
           <PeopleActions
             slug={org.slug}
             plans={plans}
             members={members}
             membersError={membersError}
             seats={org.seats}
+            picture={picture}
           />
         </>
       )}
