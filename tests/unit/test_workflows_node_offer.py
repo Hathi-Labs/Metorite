@@ -497,12 +497,14 @@ def test_the_picker_knows_each_kind_of_rule_that_computes_a_field() -> None:
     from types import SimpleNamespace
 
     from acb_common import studio_rules
+    from gateway.routes.workflows.record_values import COMPUTING
     from gateway.studio.objects_store import StudioObject, computed_targets
 
     kinds = {v for k, v in vars(studio_rules).items() if k.isupper() and isinstance(v, str)}
     rules = [SimpleNamespace(kind=k, target=k) for k in kinds]
     computed = StudioObject.computed.fget(SimpleNamespace(constraints=rules))
-    assert sorted(set(computed)) == sorted(computed_targets(rules)) == _record_values()["values"]["computing"]
+    want = _record_values()["values"]["computing"]
+    assert sorted(set(computed)) == sorted(computed_targets(rules)) == sorted(COMPUTING) == want
 
 
 def test_the_editor_warns_at_the_fields_that_a_card_hides() -> None:

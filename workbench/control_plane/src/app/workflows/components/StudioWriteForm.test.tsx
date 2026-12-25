@@ -469,9 +469,10 @@ describe("a record change can start the step (BRAIN-5c)", () => {
  * BRAIN-5d-2. The owner takes a value of the record that starts the workflow.
  *
  * Mutations (each was run, and each turned this block red):
- * M7. Drop `values.` from the catalog test of `useValueContext`: "changes nothing without the rules".
+ * M7. Give `useValueContext` empty rules when the gateway sends none: "changes nothing without the flag".
  * M8. Drop `record?.problems` from the errors of either form: "says at the field why".
- * M9. Drop the "Try again" button: "reads the package again".
+ * M9. Drop the refresh of the "Try again" button: "reads the package again".
+ * M10. Drop the owner test of `useValueContext`: "reads the source app for the owner only".
  */
 describe("a value of the record (BRAIN-5d-2)", () => {
   const SRC = "44444444-4444-4444-8444-444444444444";
@@ -600,6 +601,13 @@ describe("a value of the record (BRAIN-5d-2)", () => {
     const older = cat({ open_cards_max: 5, blocked: null });
     expect(draw(write(stored), started(), older)).toContain("The step cannot copy a value");
     expect(draw(write(stored), started(), older)).not.toContain("Where Title comes from");
+  });
+
+  it("reads the source app for the owner only, and runs no action", () => {
+    const src = readFileSync(new URL("./RecordValues.tsx", import.meta.url), "utf8");
+    expect(src).toContain("const rules = isOwner ? recordWrite?.values : undefined;");
+    expect(src.match(/useCachedResource\(/g) ?? []).toHaveLength(1);
+    expect(src).not.toMatch(/fetch\(|\.run\(|\.read\(|<(input|select|textarea|button)\b/);
   });
 
   // The hook seats an error only after a real read, so the source holds this one. The capture shows it.
