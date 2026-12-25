@@ -32,7 +32,7 @@ import { emailPlaceholder } from "@/lib/brandText";
 
 import Icon from "@/components/Icon";
 
-import { addressHint, canSend, parseAddresses, resultTone, type ResultTone } from "./inviteAddresses";
+import { addressHint, canSend, MAX_ADDRESSES, parseAddresses, resultTone, type ResultTone } from "./inviteAddresses";
 
 /**
  * Each tone has its own border and fill. The text stays `text-foreground`,
@@ -85,6 +85,13 @@ export interface InviteFormProps {
   initialText?: string;
   /** The display name to start with. Only the form for one address reads it. */
   initialName?: string;
+  /**
+   * The chat or a link wrote the start text (OB-5). The form says so, takes no
+   * focus from the page, and shows how many people the button invites.
+   */
+  aiFilled?: boolean;
+  /** Tells the caller that a send runs, so its frame does not close the form. */
+  onBusy?: (busy: boolean) => void;
   /** The label of the send button. */
   submitLabel?: string;
   /** The label of the close button. */
@@ -108,6 +115,8 @@ export default function InviteForm({
   multi = false,
   initialText = "",
   initialName = "",
+  aiFilled = false,
+  onBusy,
   submitLabel = "Invite",
   closeLabel = "Cancel",
   stayOpen = false,
@@ -146,6 +155,7 @@ export default function InviteForm({
 
   const submit = async () => {
     setBusy(true);
+    onBusy?.(true);
     setResults([]);
     const targets = multi ? parseAddresses(text).valid : [text.trim()];
     const done: { address: string; outcome: InviteOutcome }[] = [];
@@ -173,10 +183,14 @@ export default function InviteForm({
       if (!stayOpen && clean) onClose();
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   };
 
   const hint = multi ? addressHint(text) : "";
+  const people = aiFilled && multi ? parseAddresses(text).valid.length : 0;
+  // Each filled address is on its own line, and each line shows.
+  const rows = aiFilled ? Math.min(MAX_ADDRESSES, Math.max(2, text.split("\n").length)) : 2;
   const label = "block text-[11px] font-medium text-muted-foreground";
 
   return (
@@ -190,14 +204,21 @@ export default function InviteForm({
         }
       }}
     >
+      {/* navigation_shell.md §6.4 rule 2: a filled field says who filled it. */}
+      {aiFilled ? (
+        <p className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="invite-form-filled">
+          <Icon name="Sparkles" size={13} className="shrink-0 text-primary" />
+          Filled by AI. Check it before you press {submitLabel}.
+        </p>
+      ) : null}
       <label htmlFor="invite-form-email" className={`mb-1 ${label}`}>
         {multi ? "Work emails" : "Work email"}
       </label>
       {multi ? (
         <Textarea
           id="invite-form-email"
-          autoFocus
-          rows={2}
+          autoFocus={!aiFilled}
+          rows={rows}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={`${emailPlaceholder()}, …`}
@@ -208,7 +229,7 @@ export default function InviteForm({
       ) : (
         <Input
           id="invite-form-email"
-          autoFocus
+          autoFocus={!aiFilled}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={emailPlaceholder()}
@@ -289,7 +310,7 @@ export default function InviteForm({
           onClick={() => void submit()}
           data-testid="invite-form-send"
         >
-          {submitLabel}
+          {people > 1 ? `${submitLabel} ${people} people` : submitLabel}
         </Button>
       </div>
     </div>

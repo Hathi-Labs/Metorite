@@ -2371,6 +2371,13 @@ each call, so a reload applies a change there. The edge reads its flags at
 start, so set the same value for both units and restart the agent edge. Any
 value other than empty is gate `enforcement-flip`.
 
+`SETUP_CHAT_ORGS` lets `home_read` serve the view `setup` in the chat of each
+listed org (`onboarding.md`, OB-5, task 1346). The view names the open setup
+steps and the page of each, and it writes nothing. `*` lists every org, and
+the default is empty. It also needs `HOME_TOOLS_ORGS`. Its one reader is
+`acb_skills.home_tools.setup_view_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
 org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
 a text or a task. With the flag off, it answers 404 with no SQL and no embed

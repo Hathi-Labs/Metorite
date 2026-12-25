@@ -6389,8 +6389,8 @@ function ProjectsWorkspace() {
         id="new-project"
         ready={!loading && mountSettled}
         onOpen={(f) => {
-          // OB-5: the chat may fill the name. The member presses Enter to save.
-          const name = f.name?.trim() || undefined;
+          // OB-5: the chat may fill the name. The member saves the row.
+          const name = f.name?.trim().slice(0, 200) || undefined;
           setCreating({ parent: null, kind: "project", label: "New space", level: "space", name });
           if (isMobile) setSheet("tree");
           else setRailOpen(true);

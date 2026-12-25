@@ -67,3 +67,36 @@ export function resultTone(outcome: InviteOutcome): ResultTone {
   if (!memberExists(outcome)) return "destructive";
   return shouldStayOpen(outcome) ? "warning" : "success";
 }
+
+/** What a link or the chat gave the form to start with (OB-5). */
+export interface InviteFill {
+  /** One address, or one address on each line. */
+  text: string;
+  /** The display name. Only one address takes a name. */
+  name: string;
+  /** True when the text holds more than one token, valid or not. */
+  many: boolean;
+}
+
+export const NO_FILL: InviteFill = { text: "", name: "", many: false };
+
+/** A control, format or other character that no person sees. A line break is not one. */
+const HIDDEN = /[^\P{C}\n\r\t]/u;
+
+/**
+ * The start of the form from filled text. The text is a suggestion that a model
+ * or a link wrote, so the admin must SEE each address before they send.
+ * A hidden character empties the fill. Each token gets its own line, so no run
+ * of blank lines can push an address out of sight. One token that is no address
+ * keeps the form for many, which names it and does not send.
+ */
+export function inviteFill(emails: string | undefined, name: string | undefined): InviteFill {
+  const raw = emails ?? "";
+  const label = (name ?? "").trim().slice(0, 200);
+  if (HIDDEN.test(raw) || HIDDEN.test(label)) return NO_FILL;
+  // "Ann <ann@acme.test>" gives the word and the address.
+  const { valid, invalid } = parseAddresses(raw.replace(/[<>"]/g, " "));
+  const tokens = [...valid, ...invalid];
+  const many = tokens.length > 1 || invalid.length > 0;
+  return { text: tokens.join("\n"), name: many ? "" : label, many };
+}

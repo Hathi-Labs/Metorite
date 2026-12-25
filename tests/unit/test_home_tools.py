@@ -59,7 +59,7 @@ from typing import Any
 
 import httpx
 import pytest
-from acb_common import bind_run_context, get_settings, run_context_scope
+from acb_common import bind_run_context, db, get_settings, run_context_scope
 from acb_skills import ask_tools, egress
 from acb_skills import chat_parity as cp
 from acb_skills import home_tools as ht
@@ -280,6 +280,8 @@ def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
     app = _app(gateway, monkeypatch)
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", TOKEN)
     monkeypatch.setattr(get_settings(), "gateway_internal_token", TOKEN, raising=False)
+    # The view `setup` has its own flag (OB-5). The dark test below turns it off.
+    monkeypatch.setattr(get_settings(), "setup_chat_orgs", "*", raising=False)
     monkeypatch.setattr(ht, "_transport", lambda: httpx.ASGITransport(app=app))
     monkeypatch.setattr(egress, "write_must_show_card", _async(False))
     return gateway
@@ -578,7 +580,7 @@ async def test_the_setup_read_lists_the_steps_that_are_not_done(gw: Gateway, car
         ("invite_team", "open"), ("first_project", "open"), ("ask_assistant", "open"),
         ("org_profile", "open"), ("know_me", "open"), ("phone_push", "skipped")]
     assert (got["open"], got["done"], got["total"]) == (5, 1, 7)
-    assert "The member presses the button" in got["note"]
+    assert "The member checks it and presses the button" in got["note"]
 
 
 async def test_the_setup_read_with_nothing_open_and_with_a_step_it_does_not_know(
@@ -638,6 +640,43 @@ def test_the_page_of_each_step_opens_for_a_member_who_holds_it(step: str) -> Non
         assert f"f.{name}" in mount, (step, name)
 
 
+async def test_the_setup_view_is_dark_without_its_own_flag(gw: Gateway, monkeypatch) -> None:
+    """Mutation: drop ``setup_view_on`` from ``home_read`` -> red."""
+    monkeypatch.setattr(get_settings(), "home_tools_orgs", "*", raising=False)
+    for value in ("", "another-org"):
+        monkeypatch.setattr(get_settings(), "setup_chat_orgs", value, raising=False)
+        with _run():
+            got = await ht.home_read("setup")
+        assert got["ok"] is False and "setup" not in got["message"]
+    assert gw.calls == []
+    monkeypatch.setattr(get_settings(), "setup_chat_orgs", ORG, raising=False)
+    token = db.bind_tenant(ORG)
+    try:
+        with _run():
+            assert (await ht.home_read("setup"))["ok"]
+    finally:
+        db.release_tenant(token)
+
+
+#: A send of the invite: the workbench route, its mail, or a POST to the exact
+#: gateway route ``/admin/members``. A GET of the roster is not a send.
+_INVITE_SEND = re.compile(
+    r"members/invite|send_invite_email"
+    r"|(?:[\"']POST[\"']\s*,\s*|_post\(\s*|\.post\(\s*)(?:f?[\"'][^\"']*/admin/members/?[\"']|\w*\.?MEMBERS_PATH\b)",
+)
+
+
+@pytest.mark.parametrize(("line", "is_send"), [
+    ('await oa._send("POST", "/admin/members", body)', True),
+    ('await _send(\n    "POST", MEMBERS_PATH, body)', True),
+    ('await client.post(f"{base}/admin/members", json=b)', True),
+    ('await _get(MEMBERS_PATH)', False),
+    ('await _send("POST", "/admin/members/requests/x/approve", b)', False),
+])
+def test_the_invite_fence_sees_each_form_of_a_send(line: str, is_send: bool) -> None:
+    assert bool(_INVITE_SEND.search(line)) is is_send
+
+
 def test_no_chat_path_sends_an_invite() -> None:
     """D-PM-40: the chat fills the form, and a person sends. Mutation: add a tool
     that posts to the invite route -> red."""
@@ -646,7 +685,7 @@ def test_no_chat_path_sends_an_invite() -> None:
     hits = [p.relative_to(_REPO).as_posix() for base in bases if (_REPO / base).is_dir()
             for p in (_REPO / base).rglob("*.py")
             if not {"node_modules", ".venv", "tests"} & set(p.parts)
-            and re.search(r"members/invite|send_invite_email", p.read_text(encoding="utf-8"))]
+            and _INVITE_SEND.search(p.read_text(encoding="utf-8"))]
     # The parity table names the route as a row that no tool covers.
     assert hits == ["packages/acb_skills/acb_skills/chat_parity.py"], hits
 

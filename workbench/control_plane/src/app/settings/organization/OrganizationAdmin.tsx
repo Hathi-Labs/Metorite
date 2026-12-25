@@ -87,7 +87,7 @@ import type {
 } from "@/app/settings/members/types";
 import { AppTopBar } from "@/components/AppTopBar";
 import InviteForm from "@/components/InviteForm";
-import { parseAddresses } from "@/components/inviteAddresses";
+import { inviteFill, NO_FILL, type InviteFill } from "@/components/inviteAddresses";
 
 const STATUS_STYLES: Record<Member["status"], string> = {
   active: "text-success",
@@ -301,10 +301,12 @@ export default function OrganizationAdmin() {
   const [filter, setFilter] = useState("all");
   const [inviting, setInviting] = useState(false);
   // OB-5: what the chat filled in. It only starts the form, and the admin presses Invite.
-  const [inviteFill, setInviteFill] = useState<InviteFill>(NO_FILL);
+  const [filled, setFilled] = useState<InviteFill>(NO_FILL);
+  // While a send runs, the dialog neither closes nor starts again, so each result shows.
+  const [inviteBusy, setInviteBusy] = useState(false);
   const closeInvite = () => {
     setInviting(false);
-    setInviteFill(NO_FILL);
+    setFilled(NO_FILL);
   };
   // ORG-USAGE-1: for a holder of `admin:audit:read` only, the page asks the
   // check of the report, and draws the Usage tab only on its 200 (§12.7). The
@@ -577,10 +579,10 @@ export default function OrganizationAdmin() {
           reaches this far, and the gateway authorizes the invite itself. */}
       <ShellJob
         id="invite"
-        ready={access.is_admin && !loading}
+        ready={access.is_admin && !loading && !inviteBusy}
         onOpen={(f) => {
           setTab("members");
-          setInviteFill({ emails: f.emails ?? "", name: f.name ?? "" });
+          setFilled(inviteFill(f.emails, f.name));
           setInviting(true);
         }}
       />
@@ -805,9 +807,11 @@ export default function OrganizationAdmin() {
 
       {inviting && (
         <InviteDialog
-          key={`${inviteFill.emails}|${inviteFill.name}`}
+          key={`${filled.text}|${filled.name}`}
           roles={roles}
-          fill={inviteFill}
+          fill={filled}
+          busy={inviteBusy}
+          onBusy={setInviteBusy}
           onClose={closeInvite}
           onDone={async (keepOpen) => {
             if (!keepOpen) closeInvite();
@@ -1410,30 +1414,26 @@ function RequestRow({
  * Invite a member (`launch_surface.md` §6.3). The dialog is the frame. The form
  * is the shared `InviteForm`, which the Get started card draws as well (OB-1c).
  */
-interface InviteFill {
-  /** One address or more, as text. */
-  emails: string;
-  name: string;
-}
-const NO_FILL: InviteFill = { emails: "", name: "" };
-
 function InviteDialog({
   roles,
   fill,
+  busy,
+  onBusy,
   onClose,
   onDone,
 }: {
   roles: Role[];
   fill: InviteFill;
+  /** A send runs. The frame waits, as the form's own Close does. */
+  busy: boolean;
+  onBusy: (busy: boolean) => void;
   onClose: () => void;
   onDone: (keepOpen: boolean) => Promise<void>;
 }) {
-  // Two addresses or more take the field for many, as the Get started card does.
-  const many = parseAddresses(fill.emails).valid.length > 1;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/60" onClick={busy ? undefined : onClose} />
+      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-2xl">
         <div className="mb-4 flex items-start justify-between">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -1446,7 +1446,8 @@ function InviteDialog({
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1 text-muted-foreground hover:bg-secondary"
+            disabled={busy}
+            className="rounded-lg p-1 text-muted-foreground hover:bg-secondary disabled:opacity-50"
             aria-label="Close"
           >
             <Icon name="X" size={15} />
@@ -1454,11 +1455,13 @@ function InviteDialog({
         </div>
         <InviteForm
           roles={roles}
-          multi={many}
-          initialText={fill.emails}
+          multi={fill.many}
+          initialText={fill.text}
           initialName={fill.name}
+          aiFilled={fill.text !== "" || fill.name !== ""}
+          onBusy={onBusy}
           // With many addresses, a refused one stays on the form for the admin to read.
-          onSent={({ clean }) => onDone(many && !clean)}
+          onSent={({ clean }) => onDone(fill.many && !clean)}
           onClose={onClose}
         />
       </div>

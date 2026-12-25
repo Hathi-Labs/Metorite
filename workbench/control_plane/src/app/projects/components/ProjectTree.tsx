@@ -186,7 +186,7 @@ export interface CreatingDraft {
   label: string;
   /** The level the new node will occupy, for its glyph. */
   level: NodeLevel;
-  /** A name that the chat filled in (OB-5). The member checks it and presses Enter. */
+  /** A name that the chat or a link filled in (OB-5). The member checks it and saves it. */
   name?: string;
 }
 
@@ -224,12 +224,10 @@ function DraftRow({
     if (trimmed) onCommit(trimmed);
     else onCancel();
   };
-  // OB-5: a filled name is a suggestion, never an act. The member did not type
-  // it, so leaving the field saves nothing and the row stays. Enter saves it.
-  const leave = () => {
-    if (draft.name && name === draft.name) return;
-    commit();
-  };
+  // OB-5: a filled name is a suggestion, never an act (navigation_shell.md §6.4
+  // rule 2). The row can open while the member types in the chat, so it takes no
+  // focus, and leaving the field saves nothing, edited or not. Save and Enter do.
+  const filled = Boolean(draft.name);
   return (
     <li>
       <RailRow
@@ -250,7 +248,7 @@ function DraftRow({
             className={`${MARKER_SIZE} shrink-0 text-muted-foreground`}
           />
           <Input
-            autoFocus
+            autoFocus={!filled}
             inputSize="sm"
             value={name}
             // The placeholder is the level's word ALONE. It does not name
@@ -261,7 +259,7 @@ function DraftRow({
             aria-label={draft.label}
             className="min-w-0 flex-1"
             onChange={(e) => setName(e.target.value)}
-            onBlur={leave}
+            onBlur={filled ? undefined : commit}
             onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               // The substrate binds Escape on `document`, above React's
@@ -275,6 +273,15 @@ function DraftRow({
         </form>
         }
       />
+      {/* Below the name, so the rail shows the whole of it to check. */}
+      {filled ? (
+        <div className="flex items-center gap-1.5 px-3 py-1 text-xs text-muted-foreground">
+          <Icon name="Sparkles" size={13} className="shrink-0 text-primary" />
+          <span className="min-w-0 flex-1">Filled by AI</span>
+          <Button variant="ghost" size="icon-xs" icon="Check" onClick={commit} disabled={!name.trim()} aria-label={`Save ${draft.label.toLowerCase()}`} />
+          <Button variant="ghost" size="icon-xs" icon="X" onClick={onCancel} aria-label={`Cancel ${draft.label.toLowerCase()}`} />
+        </div>
+      ) : null}
     </li>
   );
 }

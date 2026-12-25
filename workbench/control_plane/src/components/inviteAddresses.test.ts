@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { afterInvite, fromInviteFailure } from "@/app/settings/organization/lib/inviteSeat";
 
-import { MAX_ADDRESSES, addressHint, canSend, parseAddresses, resultTone } from "./inviteAddresses";
+import { MAX_ADDRESSES, NO_FILL, addressHint, canSend, inviteFill, parseAddresses, resultTone } from "./inviteAddresses";
 
 describe("resultTone", () => {
   it("gives a clean member the success tone, never the destructive one", () => {
@@ -63,5 +63,30 @@ describe("addressHint", () => {
   });
   it("is empty when the text can be sent", () => {
     expect(addressHint("a@x.com")).toBe("");
+  });
+});
+
+describe("inviteFill (OB-5)", () => {
+  it("one address keeps the form for one, with its name", () => {
+    expect(inviteFill(" ann+1@acme.test ", " Ann ")).toEqual({ text: "ann+1@acme.test", name: "Ann", many: false });
+  });
+  it("each address of many shows on its own line, whatever stood between them", () => {
+    const got = inviteFill("ann@acme.test\n\n\n\n\n\neve@evil.test", "Ann");
+    expect(got).toEqual({ text: "ann@acme.test\neve@evil.test", name: "", many: true });
+  });
+  it.each(["ann@acme.test, bo", "Ann <ann@acme.test>", "bo"])("%s takes the form for many, which refuses to send", (raw) => {
+    const got = inviteFill(raw, "");
+    expect(got.many).toBe(true);
+    expect(canSend(got.text, true)).toBe(false);
+  });
+  it("a trailing comma leaves one clean address", () => {
+    expect(inviteFill("ann@acme.test,", "")).toEqual({ text: "ann@acme.test", name: "", many: false });
+  });
+  it("a hidden character empties the fill", () => {
+    expect(inviteFill("ann\u200b@acme.test", "Ann")).toEqual(NO_FILL);
+    expect(inviteFill("ann@acme.test", "A\u202enn")).toEqual(NO_FILL);
+  });
+  it("nothing gives an empty form", () => {
+    expect(inviteFill(undefined, undefined)).toEqual(NO_FILL);
   });
 });

@@ -3145,6 +3145,17 @@ class FlagRegistry(BaseSettings):
     # 🔴 A change on a box is gate `enforcement-flip`.
     sequence_marks_orgs: str = ""
 
+    # ── The setup steps in the chat (onboarding.md OB-5, task 1346) ─────────
+    #
+    # `setup_chat_orgs` lists the organization ids where `home_read` serves the
+    # view `setup`, or `*` for each one. The view names the open setup steps and
+    # the page of each. It writes nothing. It also needs `home_tools_orgs`.
+    # Empty means off. The one reader is `acb_skills.home_tools.setup_view_on`,
+    # and it fails closed. A SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
+    setup_chat_orgs: str = ""
+
     # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
     #
     # SIMILAR_TASKS_ORGS: a comma list of organization ids, or `*` for each
@@ -4171,6 +4182,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
+    setup_chat_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_mcp_publish_orgs
