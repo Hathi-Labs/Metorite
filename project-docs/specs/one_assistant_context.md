@@ -1028,6 +1028,7 @@ calls only.
 | The Insights job `insights_job._read_file` (task 5644): a background batch | the batch, with text files only | no (`ocr=False`) |
 | The file text job `attachment_texts._read` (WS-MIQ MIQ-2, task 5656): a background job for each new mail | 200 s for a run, and a parse starts only with 60 s or more left | yes, one file at a time |
 | The viewer text preview `table_preview.text_response` (FV-4): an OpenDocument text, never a scan | the 20 s of the parse | no (`ocr=False`) |
+| The chat tool `open_team_chat_file` (`team_chat_tools.py`, FILES-3b): one file of a team chat | none: a tool call | yes |
 
 A no-OCR read also uses the flag-off cache name. So it never writes a "no
 text" answer where an OCR read looks, and it never reads an OCR answer.

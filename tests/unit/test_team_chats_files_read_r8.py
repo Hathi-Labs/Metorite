@@ -65,6 +65,7 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures 
     _later,
     _msg,
     _nodes,
+    _rows,
     ns,
     world,
 )
@@ -197,6 +198,13 @@ def test_each_statement_of_the_list_has_the_whole_order() -> None:
         sql = files.list_sql(**form)
         whole = "ORDER BY f.sent_at DESC NULLS FIRST, f.id DESC NULLS FIRST"
         assert (sql.count("ORDER BY"), sql.count(whole)) == (2, 2)
+
+
+def test_the_search_for_files_asks_only_media_messages() -> None:
+    """A row that is no media message costs no read of the table of the files."""
+    for files_ in (chat_messages.FILE_ANY, "image"):
+        assert "AND n.kind = 'media' AND EXISTS (" in chat_messages.found_sql(files=files_)
+    assert "team_channel_files f\n          WHERE" not in chat_messages.found_sql()
 
 
 # ── The world ───────────────────────────────────────────────────────────────
@@ -640,17 +648,36 @@ async def test_mira_opens_a_file_for_a_reader_only(wa, gateway) -> None:  # noqa
         made = await _ask(wa, who, "open_team_chat_file", org=org, message=link)
         assert made == await _ask(wa, who, "open_team_chat_file", org=org, message=absent), who
         assert "4200" not in made and not any(p.endswith("/content") for p in gateway.paths)
-    held = _admin(wa.p, wa.a, "SELECT count(*) FROM chat_message WHERE content LIKE '%4200%' "
-                              "AND organization_id = CAST(:o AS uuid)")[0]
-    assert held == 0, "the tool writes no copy"
+    # A reader who is taken off the list hears the same words, at once.
+    r = await _http(wa, "admin", "PATCH", f"/team-chats/{chat}",
+                    json={"remove_readers": [_email("asha")]})
+    assert r.status_code == 200, r.text
+    gateway.paths.clear()
+    former = await _ask(wa, "asha", "open_team_chat_file", message=link)
+    assert former == await _ask(wa, "asha", "open_team_chat_file", message=absent)
+    assert not any(p.endswith("/content") for p in gateway.paths)
+    # No table holds the text. The bytes of the file read as hex here.
+    tables = [t for t, in _rows(wa.p, wa.a, "SELECT quote_ident(relname) FROM pg_class WHERE "
+                                "relkind = 'r' AND relnamespace = 'public'::regnamespace")]
+
+    def holders(words: str) -> list[str]:
+        each = " UNION ALL ".join(
+            f"SELECT '{t}' AS name WHERE EXISTS (SELECT 1 FROM public.{t} r "
+            "WHERE strpos(r::text, :w) > 0)" for t in tables)
+        return [name for name, in _rows(wa.p, wa.a, each, w=words)]
+
+    assert "team_channel_messages" in holders("offer.txt"), "non-vacuity"
+    assert holders("price is 4200") == []
 
 
 @_DB_GATE
-@pytest.mark.parametrize("cause", intake.CAUSES)
-async def test_mira_opens_no_file_that_went(wa, gateway, cause) -> None:  # noqa: F811
+@pytest.mark.parametrize(("cause", "code"), list(zip(intake.CAUSES, (
+    "no_file", "no_file", "no_file", "no_group", "no_message", "no_message"), strict=True)))
+async def test_mira_opens_no_file_that_went(wa, gateway, cause, code) -> None:  # noqa: F811
     chat = await intake._link(wa)
     await _share(wa, "M1", b"the price is 4200", media_name="offer.txt")
     link = _link_of(wa, chat)
     await cause(wa)
     text = await _ask(wa, "asha", "open_team_chat_file", message=link)
-    assert text in {tc.refusal(c) for c in ("no_file", "no_message", "no_group")}, text
+    assert text == tc.refusal(code)
+    assert not any(p.endswith("/content") for p in gateway.paths)

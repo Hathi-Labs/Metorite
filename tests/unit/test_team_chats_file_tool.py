@@ -9,7 +9,10 @@ the door of ``test_team_chats_pack.py``, and the readers are the real ones.
 from __future__ import annotations
 
 import io
+import re
+import struct
 import zipfile
+import zlib
 from typing import Any
 
 import httpx
@@ -22,11 +25,19 @@ from acb_skills import team_chat_tools as tc
 from acb_skills import tool_result_spill as spill
 
 from tests.unit.test_attachment_analyze_image import _Resp
+from tests.unit.test_attachment_ocr import (  # noqa: F401 - the fixtures too
+    _bound_tenant,
+    _image,
+    _scan,
+    needs_real_ocr,
+    ocr_on,
+)
 from tests.unit.test_read_attachment import _docx, _pdf, _xlsx
 from tests.unit.test_team_chats_pack import (  # noqa: F401 - the fixtures too
     DISPATCH,
     SECRET,
     _blocks,
+    _chat,
     _id,
     _kind,
     _row,
@@ -91,7 +102,9 @@ async def test_a_file_gives_its_words(door, mark, share, data, mime, words) -> N
 
 async def test_a_sheet_gives_its_rows(share) -> None:
     share(_xlsx(), XLSX)
-    assert "This is the text of the file, characters 0 to" in await _open()
+    text = await _open()
+    assert re.search(r"^  \| .*\b1\b", _blocks(text), re.M), text
+    assert "This is the text of the file, characters 0 to" in text
 
 
 async def test_offset_reads_on_to_the_end(share) -> None:
@@ -244,11 +257,13 @@ async def test_only_a_link_of_a_message_opens(door, mark, message) -> None:  # n
     assert door.calls == [] and mark.asked == 0
 
 
-async def test_an_unread_group_and_an_unknown_one_say_the_same(share) -> None:
+async def test_an_unread_group_and_an_unknown_one_say_the_same(door, share) -> None:  # noqa: F811
     share(b"x", "text/plain")
+    door.chats.append(_chat(SECRET, "Payroll", reads=False, count=812))
     for gid in (SECRET, _id(5)):
         got = await _open(message=f"/team-chats/{gid}?message={_id(1)}")
         assert got == tc.refusal("unknown_group")
+    assert not [p for p in door.paths() if SECRET in p or p.endswith("/content")]
 
 
 @pytest.mark.parametrize("kind", ["room", "workflow", "headless", "delegated", "batch",
@@ -309,6 +324,36 @@ async def test_a_hostile_file_gives_one_sentence(share, data, mime) -> None:
     share(data, mime)
     text = await _open()
     assert "The file was found, and its text could not be read." in text
+
+
+def _wide() -> bytes:
+    """The head of a PNG that claims 50,001 by 50,001 pixels, with no pixels."""
+    def part(name: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + name + body + struct.pack(
+            ">I", zlib.crc32(name + body))
+
+    head = struct.pack(">IIBBBBB", 50_001, 50_001, 1, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", head) + part(
+        b"IDAT", zlib.compress(b"\x00")) + part(b"IEND", b"")
+
+
+@needs_real_ocr
+async def test_a_picture_with_too_many_pixels_gives_one_sentence(share, ocr_on) -> None:  # noqa: F811
+    share(_wide(), "image/png", "image")
+    text = await _open()
+    assert attachment_ocr._REASONS["pixels"] in text
+    assert "The file was found, and its text could not be read." in text
+
+
+@needs_real_ocr
+@pytest.mark.parametrize(("data", "mime", "kind"), [
+    (_scan([["INVOICE 7741"]]), "application/pdf", "document"),
+    (_image(["INVOICE 7741"], "JPEG"), "image/jpeg", "image"),
+], ids=["scan", "jpeg"])
+async def test_the_real_ocr_reads_a_scan_and_a_photo(share, ocr_on, data, mime, kind) -> None:  # noqa: F811
+    share(data, mime, kind)
+    text = await _open()
+    assert "7741" in _blocks(text) and "so a word can be wrong" in text, text
 
 
 # ── No copy ─────────────────────────────────────────────────────────────────

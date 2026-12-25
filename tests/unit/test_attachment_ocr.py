@@ -1577,6 +1577,8 @@ CALLERS: dict[tuple[str, str, str], tuple[bool, str]] = {
         (True, "the file text job: a run of 200 s, and a parse starts with 60 s or more (MIQ-2)"),
     ("apps/services/gateway/gateway/table_preview.py", "text_response", "parse_bounded"):
         (False, "the viewer text preview of an OpenDocument text (FV-4): never a scan"),
+    ("packages/acb_skills/acb_skills/team_chat_tools.py", "_open", "parse_bounded"):
+        (True, "the chat tool open_team_chat_file: a tool call with no budget (FILES-3b)"),
 }
 _READS = frozenset({"parse_bounded", "attachment_text"})
 

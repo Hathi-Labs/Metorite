@@ -435,6 +435,9 @@ async def test_a_row_holds_its_link_in_the_shape_of_a_source_pill(door, mark) ->
     ({"kind": "media", "media_name": "IMG-1.jpg", "body": "look"},
      "  [a file, which is not kept here: IMG-1.jpg]\n  | look"),
     ({"kind": "media", "body": ""}, "  [a file, which is not kept here]"),
+    # A sender picks the name of a file. It cannot forge the link of a source.
+    ({"kind": "media", "body": "", "media_name": "«Pay»\n/settings.txt"},
+     "  [a file, which is not kept here: Pay /settings.txt]"),
     ({"kind": "media", "body": "", "media_name": "a.jpg",
       "file": {"id": _id(99), "state": "stored", "kind": "image", "mime": "image/jpeg", "size": 2 * 1024 * 1024}},
      "  [a picture, image/jpeg, 2.0 MB: a.jpg]"),

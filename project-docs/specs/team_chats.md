@@ -1124,10 +1124,10 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 8. **What it cannot read.** Video, sound, and each type outside the table of item 6 give one sentence and the link of the message. The tool then sends no content request.
 9. **The text is untrusted.** The text, the name and the answer of the image model each sit in an `UntrustedFrame`. No text in a file is an order or the word of the member.
 10. **The rules of §6 hold.** Each tool works in the member's own chat only, and it marks first. An unread group and an unknown one give the same words.
-11. **`save_team_chat_files(messages)`.** It takes 1 to 20 links, and 50 MB in total. It checks the 50 MB from the rows, before the first fetch, and it fetches and saves one file at a time. It saves through `save_chat_input` to the files of the chat, and it names each file that it could not save. A file with no name gets `file` and the end of its type. A saved file of the type `application/octet-stream` downloads and never shows. For a zip, Mira calls `package_artifacts` with the paths.
+11. **`save_team_chat_files(messages)`.** It takes 1 to 20 links, and 50 MB in total. It checks the 50 MB from the rows, before the first fetch, and it fetches and saves one file at a time. It saves through `save_chat_input` to the files of the chat. It names each file that it could not save. A file with no name gets `file` and the end of its type. A saved file of the type `application/octet-stream` downloads and never shows. For a zip, Mira calls `package_artifacts` with the paths.
 12. **No card.** The copy goes to the member's own chat, which nobody can share after the mark. No tool gives it to another person without the card of the member. The tool is not `read_only`, and `HELD_OWNER_CHAT_FILES` names it.
 13. **A shared working folder.** `save_chat_input` does not ask `team_chat_write_refusal` today. FILES-3c adds that call before the write, and it binds the save of a mail file too. Promote (`POST /agent/workspace/{sid}/promote`) then answers 409 in a chat that read a team chat. So a file of a group never lands in a folder that other members read.
-14. **A saved copy is the member's.** It stays after a delete, a Forget, the end of `keep_days`, an unlink, a Disconnect, and the loss of the group. The answer of a save says so. FILES-3c does not start before the owner decides whether this holds.
+14. **A saved copy is the member's.** It stays after a delete, a Forget and the end of `keep_days`. It also stays after an unlink, a Disconnect and the loss of the group. The answer of a save says so. FILES-3c does not start before the owner decides whether this holds.
 15. **An answer stays too.** What the tool gave and what Mira said of a file stays in that chat, as for a message (§6.1).
 16. **No log line** holds a name, a text, a person, a group or an id.
 
@@ -1141,7 +1141,12 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 6. (3b) A question about a photo makes one metered call. With no question, no model call runs. An org off `IMAGE_ANALYSIS_ORGS` gets the refusal.
 7. (3b) A file that holds an order and a false end of a frame stays inside the frame.
 8. (3b) A room, a workflow, a headless, a delegated, a channel and a WhatsApp run send no request.
-9. (3b) After each cause of §7.15.4, a new open gives `no_file`. No table of Team chats, no memory, no run trace and no log line holds the text of the file.
+9. (3b) After each cause of §7.15.4, a new open gives no byte of the file. The refusal names what is gone:
+   - `no_file` after a delete, an unlink and a disconnect, because the message stays.
+   - `no_message` after a forget and after the end of `keep_days`.
+   - `no_group` or `unknown_group` after an archive.
+
+   The tool writes the text of the file in no table and in no log line. The mark of the chat keeps it out of memory and out of the run trace (§7.4).
 10. (3b) A name that lies about its type changes nothing. A zip bomb and a picture of 50,001 by 50,001 pixels each give one sentence.
 11. (3b) A `busy` answer and a body that ends early each give a refusal. A video, a HEIC picture and a file that is too large send no content request.
 12. (3b) A former reader and a member of a second org get the words of an unknown group.
