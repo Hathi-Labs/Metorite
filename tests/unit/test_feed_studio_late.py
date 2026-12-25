@@ -63,8 +63,9 @@ def _card(due: datetime, *, now: datetime = NOW, tz: ZoneInfo = UTC_ZONE,
     return feed.build_cards([signal], now, tz, now.astimezone(tz).date())[0]
 
 
-def _studio_member():
-    return dataclasses.replace(member(*FULL, "studio"), organization_id=ORG)
+def _studio_member(*features: str):
+    """A member of the org, with the Studio when *features* is empty."""
+    return dataclasses.replace(member(*(features or (*FULL, "studio"))), organization_id=ORG)
 
 
 @pytest.fixture
@@ -180,7 +181,7 @@ def test_the_id_takes_a_dismiss_and_a_new_due_time_brings_the_card_back() -> Non
 
 def test_a_member_without_the_studio_reads_absent(fakes, listed) -> None:  # noqa: F811
     listed.cards = (_late(NOW),)
-    answer = run_feed(member(*FULL))
+    answer = run_feed(_studio_member(*FULL))
     assert answer["sources"]["studio_late"] == "absent" and listed.users == []
     assert run_feed(_studio_member())["sources"]["studio_late"] == "ok"
     assert len(listed.users) == 1

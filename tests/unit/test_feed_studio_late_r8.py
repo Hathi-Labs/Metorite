@@ -38,6 +38,7 @@ from acb_common import get_settings
 from acb_common.db import bind_tenant, get_engine, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_rules import parse_rules
+from gateway.package_host.viewer import version_app
 from gateway.routes.shell import feed, needs
 from gateway.studio import late_records, objects_store, packages_store
 from sqlalchemy import event, text
@@ -281,7 +282,7 @@ def test_r8_a_timer_with_no_pause_or_no_person_gives_no_card(late, gone) -> None
             timers = await objects_store.late_timers(db, Viewer(ANA), budget_s=20)
             obj = await objects_store.get_object_by_name(db, "claim", package_id=pid)
             read = await objects_store.late_records(
-                db, Viewer(OWEN), objects_store.LateTimer(obj.id, pid, "claim", "sla"),
+                db, Viewer(ANA), objects_store.LateTimer(obj.id, pid, "claim", "sla"),
                 parse_rules([rule])[0], app=objects_store.OWNER_READ,
                 limit=5, budget_s=20)
         return rid, await _cards(late.a, ANA), timers, read
@@ -590,10 +591,22 @@ def test_r8_a_version_with_no_read_action_or_no_field_gives_no_card(late) -> Non
         no_action = await _cards(late.a, ANA)
         old = await _shared(late, fields=slim, rules=[])
         await _next(late.a, OWEN, old)
-        await _claim(late, old, ANA)
-        return no_action, await _cards(late.a, ANA)
+        rid = await _claim(late, old, ANA)
+        no_rule = await _cards(late.a, ANA)
+        # The store read alone, with a version that has a rule and not its field.
+        rows = []
+        async with tenant_session(late.a) as db:
+            obj = await objects_store.get_object_by_name(db, "claim", package_id=old)
+            for fields in (slim, FIELDS):
+                app = version_app(old, 1, _manifest("x", fields=fields))
+                got, _more = await objects_store.late_records(
+                    db, Viewer(ANA), objects_store.LateTimer(obj.id, old, "claim", "sla"),
+                    parse_rules([RULE])[0], app=app, limit=5, budget_s=20)
+                rows.append([r.record_id for r in got])
+        return no_action, no_rule, rows, rid
 
-    assert _run(late, go) == ([], [])
+    no_action, no_rule, rows, rid = _run(late, go)
+    assert no_action == [] and no_rule == [] and rows == [[], [rid]]
 
 
 # ── 12: the bell and My Day never hold one timer together ───────────────────
@@ -772,7 +785,7 @@ def test_r8_the_two_reads_stay_small_on_a_big_object(late, monkeypatch) -> None:
     assert len(found.signals()) == 5 and found.capped is True
     assert len(plans) == 2, "the read of the timers, and the read of the records"
     for took_ms, pages in plans:
-        assert pages < 5_000, plans
+        assert pages < 2_500, plans
         assert took_ms < 300, plans
 
 
