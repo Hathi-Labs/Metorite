@@ -45,6 +45,7 @@ from acb_common.db import bind_tenant, release_tenant
 from acb_skills import egress
 from acb_skills import whatsapp_acts as wacts
 from acb_skills import whatsapp_ui as wui
+from acb_skills.answer_claims import UNKNOWN, call_outcome
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 from gateway.routes.whatsapp_channel import acts, bot_run
 
@@ -208,7 +209,41 @@ async def test_the_yes_lets_one_call_run_and_no_second(env: _Env) -> None:
     await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
 
     assert REACHED == [{"url": URL}]
-    assert env.world.agent.outputs[-1] == wacts.EGRESS_PARKED_TEXT
+    # Task 6852: the call started once, so no text says that it did not run. The
+    # member reads the same on the new summary. Mutation: answer_egress gives
+    # EGRESS_PARKED, or the summary leaves EGRESS_REPEAT_NOTE out -> red.
+    assert env.world.agent.outputs[-1] == wacts.EGRESS_REPEAT_PARKED_TEXT
+    summaries = [t for t in _texts(env) if t.startswith("*Run fetch_page?")]
+    assert [wacts.EGRESS_REPEAT_NOTE in t for t in summaries] == [False, True]
+    assert URL in summaries[1]
+
+    # A repeated read is normal, so the new Confirm runs the call again.
+    env.world.agent.script.append({"url": URL})
+    await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
+    assert REACHED == [{"url": URL}, {"url": URL}]
+
+
+async def test_a_repeat_that_cannot_wait_never_reads_as_not_run(env: _Env) -> None:
+    """Another act waits already, so the repeat cannot park. The text of the refusal
+    would say that the call needs an approval. Mutation: ``answer_egress`` gives None
+    for a repeat -> red."""
+    await _ask(env)
+    env.world.agent.script.append([{"url": URL}, {"url": EVIL}, {"url": URL}])
+    await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
+
+    assert REACHED == [{"url": URL}]
+    assert env.world.agent.outputs[-3:] == [
+        f"The page at {URL}.", wacts.EGRESS_PARKED_TEXT, wacts.EGRESS_REPEAT_TEXT]
+    (waits,) = [r for r in env.acts.rows.values() if r["state"] == "pending"]
+    assert waits["arguments"] == {"url": EVIL}
+
+
+@pytest.mark.parametrize("text", [
+    wacts.EGRESS_REPEAT_PARKED_TEXT, wacts.EGRESS_REPEAT_TEXT])
+def test_the_repeat_texts_claim_no_outcome(text: str) -> None:
+    """Mutation: start a text with "Not done yet" -> red."""
+    assert call_outcome(text, tool="send_email") == UNKNOWN
+    assert "Not done" not in text and "did not run a second time" in text
 
 
 async def test_a_yes_never_reaches_a_run_with_no_whatsapp_profile() -> None:
