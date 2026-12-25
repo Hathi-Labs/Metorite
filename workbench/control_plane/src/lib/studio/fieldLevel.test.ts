@@ -119,6 +119,11 @@ describe("the words that name a record on the screen", () => {
     expect(draw("personal")).toContain(NAME);
     expect(draw("personal")).not.toContain("Ada");
     expect(draw()).toContain("Ada");
+    // SHARE-1f-2: a role hides a name with no level on some records. The label stays, and a record with no name has its id marks.
+    const some = { ...model({ key: "name", type: "text", record: "People", reads: false }), labelField: "name" };
+    const mixed = (row: object) => renderToStaticMarkup(createElement(StudioTreeView, { model: some as never, rows: [row] as never, door: null }));
+    expect(mixed(ROW)).toContain("Ada");
+    expect(mixed({ ...ROW, name: undefined })).toContain(NAME);
     expect(fieldGrid(fieldsOf("personal"), [{ id: ID, note: "x" }]).rows[0].cells.slice(0, 2)).toEqual([NAME, "x"]);
   });
   it("a tree view and a calendar view carry the sensitive field to the block", () => {
@@ -239,7 +244,7 @@ describe("a form that saves twice", () => {
     expect(back.ok && back.value).toEqual({ mail: "a" });
     const src = readFileSync(new URL("../../components/studio/StudioForm.tsx", import.meta.url), "utf8");
     expect(src).toContain("if (out.ok) setBase((prev) => prev && { ...prev, ...check.value });");
-    expect(src.match(/\{ opened: base, create \}/g)).toHaveLength(3);
+    expect(src.match(/\{ opened: base, create, locked \}/g)).toHaveLength(3);
   });
 });
 

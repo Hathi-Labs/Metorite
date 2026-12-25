@@ -574,7 +574,7 @@ async def _post_provision(
     never sent the field, so every self-serve organization was born with exactly
     one Core seat. The founder takes that seat at their own first resolve. The
     WelcomeDialog then tells them to invite their team, the colleague's first
-    sign-in hits ``_allocate_core_seat``'s cap 409, and ``resolve_for_signin``
+    sign-in hits ``_allocate_member_seat``'s cap 409, and ``resolve_for_signin``
     renders it as *"ask your admin for an invite"* — to the admin who just
     invited them. The signup form now asks how many people will use Metorite and
     that count arrives here.

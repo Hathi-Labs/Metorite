@@ -124,6 +124,7 @@ def decide_assignment(
     *,
     already_assigned: bool = False,
     price_inr: Decimal | None = None,
+    plan_name: str | None = None,
 ) -> AssignmentDecision:
     """Decide whether one more seat may be assigned on this plan.
 
@@ -137,6 +138,8 @@ def decide_assignment(
             counter drifts upward in production.
         price_inr: unit price, echoed into the upsell payload so the UI can say
             what the next seat costs without a second lookup.
+        plan_name: the name of the tier for a person to read (PLN-2). A refusal
+            must say WHICH tier is full, because an org can hold several.
     """
     if already_assigned:
         return AssignmentDecision(allowed=True, reason="already_assigned")
@@ -150,6 +153,7 @@ def decide_assignment(
         reason="seat_cap_exceeded",
         buy_more={
             "plan_slug": counts.plan_slug,
+            "plan_name": plan_name or counts.plan_slug,
             "purchased": counts.purchased,
             "assigned": counts.assigned,
             "additional_seats_required": 1,

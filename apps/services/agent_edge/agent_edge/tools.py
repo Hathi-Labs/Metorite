@@ -16779,7 +16779,7 @@ TEXT_REQUEST_TOO_LARGE = "This change is too large for the member's card. Make i
 TEXT_REQUEST_SECRET = branded("This change holds a key that names a secret. Metorite refuses it.")
 TEXT_REQUEST_UNSHOWABLE = (
     "This change holds a value that the member's card cannot show exactly. Check the"
-    " numbers and the characters.")
+    " numbers and the characters, and use at most 20 levels of lists and objects.")
 #: MCP-P1b-2. The texts of a wait.
 TEXT_REQUEST_OTHER_APP = "That request is for another app. Send the app of the request."
 TEXT_REQUEST_SPENT = (
