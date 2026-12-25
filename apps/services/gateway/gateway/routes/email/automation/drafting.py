@@ -2421,7 +2421,7 @@ async def _orchestrate_draft(
     # _draft_consult_plan; most emails come back with an empty plan).
     if plan:
         try:
-            from acb_common.db import current_tenant  # noqa: PLC0415
+            from acb_common.db import current_tenant
             from orchestrator.executor import run_agent  # noqa: PLC0415
             # R5: the org of the request or of the rule run, bound by the
             # server (task 6833). Read here: a slot holds the leaf call only.

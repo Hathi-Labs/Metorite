@@ -219,7 +219,9 @@ class TestTheWorkflowAgentNode:
 
         monkeypatch.setattr(service, "_get_db", _db)
         monkeypatch.setattr(executor, "run_agent", _fake_run_agent)
-        asyncio.run(service._agent_runner("wf", "org-of-the-run")("a", "m", None))
+        # Through the builder, so the fence holds the wiring of the node too.
+        nodes = service.build_node_services("actor", "wf", "org-of-the-run")
+        asyncio.run(nodes.run_agent("a", "m", None))
         payload, kw = calls[0]
         assert "user_email" not in payload and "user_id" not in payload
         assert kw["session_user"] == "owner@acme.com"
