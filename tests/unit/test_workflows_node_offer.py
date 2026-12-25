@@ -398,7 +398,7 @@ def test_an_update_with_no_approval_above_it_fails() -> None:
 
 _ORG = "0d4b8f5e-0000-4000-8000-0000000000b2"
 _OTHER_ORG = "0d4b8f5e-0000-4000-8000-0000000000b3"
-_ANSWER_KEYS = ["node_types", "condition_ops", "event_topics", "agents", "integrations",
+_ANSWER_KEYS = ["node_types", "condition_ops", "step_timeouts", "event_topics", "agents", "integrations",
                 "tools", "modules"]
 _RECORD_STEPS = ["studio_write.create", "studio_write.update"]
 
@@ -439,7 +439,7 @@ def _search(org: str | None = _ORG, **params: Any) -> dict[str, Any]:
 
 @pytest.mark.parametrize("flag", ["", _OTHER_ORG])
 def test_with_the_flag_off_the_two_answers_are_the_old_ones(switches, flag: str) -> None:
-    """The catalog holds the seven keys of before, in their order. The search
+    """The catalog holds the eight keys of before, in their order. The search
     ignores ``record_write``, so its bytes are the same with it and without it."""
     switches(flag)
     assert list(_catalog()) == _ANSWER_KEYS
