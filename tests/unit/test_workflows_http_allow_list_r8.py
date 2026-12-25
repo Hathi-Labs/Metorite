@@ -24,6 +24,8 @@ Mutations that these tests catch (R7), each run on 2026-12-25:
 * M10: a Host header goes through.
 * M11: the PUT takes no lock.
 * M12: the flag reader answers False.
+* M13: the guard, and its DNS lookup, runs before the list check.
+* M14: the 422 of the PUT echoes the raw text.
 
 ⚠️ A skip is not a pass. The gate is ``TENANT_LADDER_DATABASE_URL``.
 """
@@ -60,6 +62,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 from tests.unit.test_workflows_author_gate_r8 import (  # noqa: F401
     TAG,
+    _app,
     _email,
     _resolver,
     _run,
@@ -173,7 +176,7 @@ def test_a_listed_org_calls_only_a_host_on_its_list(world, lists, net, monkeypat
     refused = _step(world, world.a, "https://user:pw@other.example.com/p?token=SECRET")
     assert "'other.example.com' is not on the list" in refused and "admin can add" in refused
     assert not any(s in refused for s in ("SECRET", "pw", "/p", "https:"))
-    assert net.called == ["api.example.com"]
+    assert net.called == net.looked_up == ["api.example.com"]
 
 
 @pytest.mark.parametrize("flag", ["{a}", "*"])
@@ -181,7 +184,7 @@ def test_an_empty_list_refuses_each_host(world, lists, net, monkeypatch, flag: s
     _flag(monkeypatch, flag.format(a=world.a))
     lists(world.b, "api.example.com")  # the list of another org opens nothing
     assert "not on the list" in _step(world, world.a, "https://api.example.com/")
-    assert net.called == []
+    assert net.called == net.looked_up == []
 
 
 def test_an_org_off_the_flag_calls_any_public_host(world, lists, net, monkeypatch) -> None:  # noqa: F811
@@ -219,7 +222,7 @@ def test_a_call_with_no_org_is_refused_when_the_flag_lists_any_org(
         _flag(monkeypatch, flag)
         assert "no organization" in _step(world, org, "https://api.example.com/")
         assert "no organization" in _go(world, direct)
-    assert net.called == []
+    assert net.called == net.looked_up == []
     _flag(monkeypatch, "")
     assert _step(world, org, "https://api.example.com/")["ok"] and _go(world, direct)["ok"]
 
@@ -235,7 +238,7 @@ def test_only_the_org_of_the_run_picks_the_list(world, lists, net, monkeypatch) 
     try:
         out = _step(world, world.a, url, method="POST", body={"organization_id": world.b},
                     headers={"X-Organization-Id": world.b})
-        assert "not on the list" in out and net.called == []
+        assert "not on the list" in out and net.called == net.looked_up == []
         assert _step(world, world.b, url)["ok"]
     finally:
         release_tenant(token)
@@ -284,7 +287,7 @@ def test_the_host_that_is_checked_is_the_host_that_is_called(
     lists(world.a, "example.com", "xn--bcher-kva.example")
     out = _step(world, world.a, url)
     if called is None:
-        assert "not on the list" in out and net.called == [], out
+        assert "not on the list" in out and net.called == net.looked_up == [], out
     else:
         assert out["ok"] and net.called == net.looked_up == [called]
 
@@ -299,7 +302,7 @@ def test_a_failed_read_refuses(world, lists, net, monkeypatch) -> None:  # noqa:
     finally:
         with world.p.admin_engine.begin() as c:
             c.execute(text("ALTER TABLE workflow_http_hosts_gone RENAME TO workflow_http_hosts"))
-    assert "could not be read" in out and "SECRET" not in out and net.called == []
+    assert "could not be read" in out and "SECRET" not in out and net.called == net.looked_up == []
 
 
 def test_a_redirect_and_a_host_header_reach_no_other_host(world, lists, net, monkeypatch) -> None:  # noqa: F811
@@ -311,7 +314,7 @@ def test_a_redirect_and_a_host_header_reach_no_other_host(world, lists, net, mon
     for name in ("Host", "hOST", "host "):
         assert "no Host header" in _step(world, world.a, "https://api.example.com/",
                                          headers={name: "other.example.com"})
-    assert net.called == ["api.example.com"]
+    assert net.called == net.looked_up == ["api.example.com"]
 
 
 def test_a_real_run_of_a_workflow_stops_at_a_host_off_the_list(
@@ -358,19 +361,20 @@ def test_a_real_run_of_a_workflow_stops_at_a_host_off_the_list(
     assert (good["status"], good["error"]) == ("succeeded", None)
     assert bad["status"] == "failed" and "'evil.example.com' is not on the list" in json.dumps(
         bad, ensure_ascii=False)
-    assert net.called == ["api.example.com"]
+    assert net.called == net.looked_up == ["api.example.com"]
 
 
 # ── The routes ────────────────────────────────────────────────────────────
 
 
-def _admin(world: Any, key: str) -> None:  # noqa: F811
-    """Give the member of *key* only ``admin:members:read``."""
+def _admin(world: Any, key: str, permission: str) -> None:  # noqa: F811
+    """Give the member of *key* one admin right."""
     with world.p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO user_permission_override (user_id, permission, effect, reason, set_by, "
-            "organization_id) SELECT id, 'admin:members:read', 'allow', 'FO-62', 'x@y.test', "
-            "organization_id FROM app_user WHERE email = :e"), {"e": _email(key)})
+            "organization_id) SELECT id, :p, 'allow', 'FO-62', 'x@y.test', "
+            "organization_id FROM app_user WHERE email = :e"),
+            {"e": _email(key), "p": permission})
 
 
 def test_an_admin_replaces_the_list_and_another_org_reads_none_of_it(
@@ -406,7 +410,8 @@ def test_an_admin_replaces_the_list_and_another_org_reads_none_of_it(
 
 def test_only_an_admin_reads_and_only_a_settings_admin_writes(world, lists) -> None:  # noqa: F811
     lists(world.a, "api.example.com")
-    _admin(world, "studio_denied")
+    _admin(world, "studio_denied", "admin:members:read")
+    _admin(world, "member", "admin:settings:manage")  # the PUT needs both rights
     body = {"hosts": ["evil.example.com"]}
 
     async def fn(call: Any) -> dict[str, tuple[int, int]]:
@@ -437,6 +442,22 @@ def test_a_bad_list_changes_nothing(world, lists) -> None:  # noqa: F811
 
     assert _run(world, fn) == [422] * len(bodies)
     assert _hosts(world, world.a) == [("api.example.com", None)]
+
+
+def test_a_text_with_no_utf8_form_gets_a_422_and_not_a_500(world, lists) -> None:  # noqa: F811
+    async def fn(call: Any) -> httpx.Response:
+        app = _app({"owner": await call.resolve("owner")})
+        token = bind_tenant(world.a)
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://workflows.test") as client:
+                return await client.put(PATH, content=b'{"hosts": ["\\ud800.com"]}', headers={
+                    "x-test-as": "owner", "content-type": "application/json"})
+        finally:
+            release_tenant(token)
+
+    res = _run(world, fn)
+    assert res.status_code == 422 and "'\\\\ud800.com' cannot be on the list" in res.text
 
 
 def test_two_saves_at_once_leave_one_of_the_two_lists(world, lists) -> None:  # noqa: F811
@@ -517,6 +538,13 @@ def test_the_migration_runs_twice_and_the_table_refuses_a_bad_host(world, lists)
     for bad in ("Example.com", "", "a" * 254):
         with pytest.raises(DBAPIError):
             lists(world.a, bad)
+
+
+def test_the_migration_file_forces_row_security() -> None:
+    """On the file, because the fixture applies the generated policies again."""
+    sql = " ".join(MIGRATION.read_text(encoding="utf-8").split())
+    for part in ("ENABLE ROW LEVEL SECURITY", "FORCE ROW LEVEL SECURITY"):
+        assert f"ALTER TABLE workflow_http_hosts {part};" in sql
 
 
 def test_this_file_is_on_the_list_that_must_run() -> None:

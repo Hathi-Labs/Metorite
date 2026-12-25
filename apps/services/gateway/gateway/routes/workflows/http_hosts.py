@@ -13,8 +13,9 @@ Both work with the org off ``WORKFLOW_HTTP_ALLOWLIST_ORGS``, because an admin
 fills the list before the flip. The org is the tenant of the session, and no
 request field names it (R5).
 
-:func:`check_call` is the check. ``tools.http_request`` calls it after its
-public-host guard, with the host that httpx puts on the wire. Each fault
+:func:`check_call` is the check. ``tools.http_request`` calls it before its
+public-host guard, with the host that httpx puts on the wire. So a refused
+name gets no DNS lookup, which would send the name out. Each fault
 refuses the call: no org, a host off the list, an empty list, and a list that
 cannot be read.
 
@@ -178,8 +179,10 @@ def _clean(raw: list[str]) -> list[str]:
         try:
             hosts.add(normalise_host(item))
         except HostRefused as exc:
+            # A lone surrogate has no UTF-8 form, so the answer shows its escape.
+            shown = item[:HOST_CHARS_MAX].encode("utf-8", "backslashreplace").decode("utf-8")
             raise HTTPException(
-                status_code=422, detail=f"'{item[:HOST_CHARS_MAX]}' cannot be on the list: {exc}.",
+                status_code=422, detail=f"'{shown}' cannot be on the list: {exc}.",
             ) from exc
     return sorted(hosts)
 

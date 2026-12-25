@@ -805,6 +805,15 @@ def test_org_ids_pass_the_signup_guard_while_signup_is_on(box):
     ff.check_star(box.app, "COMPUTE_RUN_ORGS", [ORG1])
 
 
+def test_each_probe_names_a_real_reader_of_a_real_flag():
+    from acb_common import flag_registry as fr
+
+    assert "WORKFLOW_HTTP_ALLOWLIST_ORGS" in ff.READER_PROBES  # FO-62a (task 4476)
+    assert {k.lower() for k in ff.READER_PROBES} <= set(fr.FlagRegistry.model_fields)
+    for mod, fn, _ in ff.READER_PROBES.values():
+        assert callable(getattr(importlib.import_module(mod), fn)), (mod, fn)
+
+
 def test_the_proof_asks_the_reader_and_fails_when_the_listed_org_is_off(monkeypatch, tmp_path):
     asked = []
 

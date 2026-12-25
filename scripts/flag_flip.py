@@ -181,6 +181,7 @@ def signup_on(app: Path) -> bool:
 #: ``expects_listed`` is False where a second gate (the compute scope) can say
 #: no for a listed org, so that answer is shown and not judged.
 READER_PROBES = {
+    "WORKFLOW_HTTP_ALLOWLIST_ORGS": ("gateway.routes.workflows.core", "http_allowlist_on", True),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on", True),
     "WORKFLOW_UNATTENDED_ORGS": ("gateway.routes.workflows.unattended", "org_allowed", True),
     "SANDBOX_DOOR_ORGS": ("acb_auth.sandbox_capabilities", "door_orgs", True),

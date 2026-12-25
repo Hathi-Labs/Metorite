@@ -158,11 +158,13 @@ async def http_request(
         # The name on the wire. `parsed.host` is the Unicode form, and DNS can
         # read it in another way ("faß.de" and "fass.de" are two hosts).
         called = parsed.raw_host.decode("ascii")
-        _assert_public_host(called)
+        # Each refusal comes before the DNS lookup of the guard. A lookup sends
+        # the name out, and a name can hold company data.
         await http_hosts.check_call(organization_id, called)
         if any(k.strip().lower() == "host" for k in headers):
             # A Host header can reach another site on the server of a listed host.
             raise NodeExecutionError("http.request takes no Host header")
+        _assert_public_host(called)
     else:
         _assert_public_host(parsed.host)
     headers.setdefault("User-Agent", "Metorite-Workflows/1.0")
