@@ -7455,8 +7455,9 @@ WRITE_REFUSALS: dict[str, str] = {
                           "password, credential or api_key in it. Nothing was saved. Tell the "
                           "member to change that field in the app."),
     "bad_args": ("The change holds a value that the approval cannot show exactly: a whole "
-                 "number past 2^53 - 1, a number that is not finite, or a hidden character. "
-                 "Nothing was saved. Change the value and ask again."),
+                 "number past 2^53 - 1, a number that is not finite, a hidden character, or "
+                 "more than 20 levels of lists and objects. Nothing was saved. Change the "
+                 "value and ask again."),
     "payload_too_large": ("The change is too large for one approval, so nothing was saved. "
                           "Send a smaller change."),
     "body_too_large": ("The change is too large for one approval, so nothing was saved. "

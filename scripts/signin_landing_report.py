@@ -105,7 +105,6 @@ def report(console: Engine, tenant: Engine, *, deployment_label: str, out: TextI
     """Print each finding. Returns how many, or -1 when the report cannot run."""
     from customer_console import store
     from customer_console.lifecycle import capabilities_of
-    from customer_console.seats import CORE_PLAN_SLUG, seat_counts
 
     aliases = console_org_aliases()
     slug_of = {org: slug for slug, org in aliases.items()}
@@ -145,27 +144,38 @@ def report(console: Engine, tenant: Engine, *, deployment_label: str, out: TextI
                 print(f"ORG org={slug} console_org={want} state={row['status']} "
                       f"trial_ends_at={row['trial_ends_at'] or 'none'}", file=out)
 
-            unseated: list[str] = []
+            unseated: dict[str, list[str]] = {}  # by the tier that the sign-in takes
             for email, _status in members:
                 kind, detail = _member(cc, dep, email, row["id"] if row else None)
                 if kind == "UNSEATED":
-                    unseated.append(email)
+                    unseated.setdefault(detail, []).append(email)
                 elif kind:
                     say(f"{kind} org={slug} member={email}{detail}")
 
             if unseated and row is not None:
-                grants, assigned = store.seat_rows(cc, org_id=row["id"], plan_slug=CORE_PLAN_SLUG)
-                free = seat_counts(CORE_PLAN_SLUG, grants, assigned).available
-                if len(unseated) > free:
-                    for email in unseated:
-                        say(f"WAITS org={slug} member={email} "
-                            f"unseated={len(unseated)} free_seats={free}")
+                for line in _waits(cc, str(row["id"]), slug, unseated):
+                    say(line)
             invited = sum(1 for _, status in members if status == "invited")
             if invited:
                 print(f"INVITED org={slug} count={invited}", file=out)
 
     print(f"FINDINGS {found}" if found else "CLEAN", file=out)
     return found
+
+
+def _waits(cc: Connection, org_id: str, slug: str, unseated: dict[str, list[str]]) -> list[str]:
+    """One line for each person of a tier that has fewer free seats than people."""
+    from customer_console import store
+    from customer_console.seats import seat_counts
+
+    lines = []
+    for tier, people in unseated.items():
+        grants, assigned = store.seat_rows(cc, org_id=org_id, plan_slug=tier)
+        free = seat_counts(tier, grants, assigned).available
+        if len(people) > free:
+            lines += [f"WAITS org={slug} member={email} tier={tier} "
+                      f"unseated={len(people)} free_seats={free}" for email in people]
+    return lines
 
 
 def _member(cc: Connection, dep: str, email: str, console_org: str | None) -> tuple[str, str]:
@@ -192,21 +202,25 @@ def _seat_finding(cc: Connection, org: dict) -> tuple[str, str]:
     The rules are the ones of ``_resolve_for_deployment`` and of the landing. A
     state of the org that locks seats refuses nobody. A paused or removed
     Console membership gets no seat, and the landing then refuses.
+    The detail of ``UNSEATED`` is the seat tier that the sign-in would take.
     """
     from customer_console import store
     from customer_console.lifecycle import capabilities_of
-    from customer_console.main import _SEATLESS_MEMBERSHIP_STATUSES
-    from customer_console.seats import CORE_PLAN_SLUG
+    from customer_console.main import (
+        _SEATLESS_MEMBERSHIP_STATUSES,
+        _holds_seat_tier,
+        _member_seat_tier,
+    )
 
     if not capabilities_of(org["status"]).can_write_seats:
         return "", ""
     who = {"org_id": org["organization_id"], "identity_id": org["identity_id"]}
-    if store.has_live_seat(cc, plan_slug=CORE_PLAN_SLUG, **who):
+    if _holds_seat_tier(cc, **who):
         return "", ""
     status = store.membership_status(cc, **who)
     if status in _SEATLESS_MEMBERSHIP_STATUSES:
         return "CONSOLE-INACTIVE", f" console_membership={status}"
-    return "UNSEATED", ""
+    return "UNSEATED", _member_seat_tier(cc, **who)
 
 
 def _engine(url: str) -> Engine:

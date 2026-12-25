@@ -1522,6 +1522,48 @@ class TestAppRequestsOnARealDatabase:
             [row] = (await ctx(w.a, "GET", "/agent-access/requests")).json()["rows"]
         assert row["call"]["body"] == {"name": emoji, "note": indic}
 
+    @pytest.mark.parametrize("wrap", ["list", "object", "mixed"])
+    async def test_27_a_change_with_too_many_levels_is_refused(self, w, wrap: str):
+        """Task 6776. The body is level 1. 20 levels open a card. 21 levels,
+        and a depth that ends Python's recursion, are 422 ``bad_args`` in
+        words, and nothing is stored. Mutation: drop the ``_too_deep`` check
+        of ``open_request``."""
+
+        def args(levels: int) -> dict[str, Any]:
+            value: Any = 1
+            for n in range(levels - 1):
+                value = ([value] if wrap == "list" or (wrap == "mixed" and n % 2)
+                         else {"k": value})
+            return {"name": "x", "meta": value}
+
+        limit = app_requests.MAX_CALL_DEPTH
+        assert limit == 20
+        async with _session(w.p) as ctx:
+            for levels in (limit + 1, 450, 600):
+                got = await _ask(ctx, w, args(levels))
+                assert got.status_code == 422, (levels, got.status_code, got.text[:200])
+                detail = got.json()["detail"]
+                assert detail["error"] == "bad_args", detail
+                assert "at most 20 levels" in detail["message"]
+            assert _count(w.p, "SELECT count(*) FROM pm_agent_runs") == 0
+            fits = await _ask(ctx, w, args(limit))
+            assert fits.status_code == 201, fits.text
+            [row] = (await ctx(w.a, "GET", "/agent-access/requests")).json()["rows"]
+        assert row["call"]["body"] == args(limit)
+
+
+def test_the_depth_check_never_calls_itself() -> None:
+    """Task 6776. The check runs before each recursive one, so a depth past
+    the recursion limit of Python gives an answer and no error."""
+    value: Any = []
+    for _ in range(50_000):
+        value = [value]
+    assert app_requests._too_deep(value) is True
+    assert app_requests._too_deep({"a": [1] * 5_000, "b": "x"}) is False
+    assert app_requests._too_deep(None) is False
+    while value:  # free it level by level
+        value = value.pop()
+
 
 # ══ R8, branch 0 (MCP-P1b-2) ═══════════════════════════════════════════════════
 #

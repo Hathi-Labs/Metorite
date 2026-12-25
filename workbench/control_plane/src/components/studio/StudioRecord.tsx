@@ -35,6 +35,7 @@ import { labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { titleFieldOf, titleSlot } from "@/lib/studio/fieldLevel";
+import { type MemberCan, maySet, mayWrite } from "@/lib/studio/memberCan";
 import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
 import { detailFields, fieldSpecs, formFields, recordName, tableFields } from "@/lib/studio/packagePreview";
 import {
@@ -54,8 +55,9 @@ export interface StudioRecordProps {
   recordId: string;
   door: StudioDataDoor;
   actions: readonly DeclaredAction[];
-  /** The owner may write. A viewer reads only (J2a) and sees no "New". */
+  /** The owner may write. A viewer writes only what `can` opens (J2a, SHARE-1f-2). */
   owner: boolean;
+  can?: MemberCan;
   /** The wanted tab. An unknown tab shows the first one. */
   tab: string | null;
   onTab: (tab: string) => void;
@@ -77,10 +79,10 @@ function useRecordRead(object: ObjectRow, recordId: string, door: StudioDataDoor
   return { declared, read, record: read.data?.[0], names: rowsMeta(read.data)?.names };
 }
 
-function Details({ object, recordId, door, actions, owner, onDeleted, targets, declared: objectNames }: Pick<StudioRecordProps, "object" | "recordId" | "door" | "actions" | "owner" | "onDeleted" | "declared"> & { targets: RelationTargets }) {
+function Details({ object, recordId, door, actions, owner, can, onDeleted, targets, declared: objectNames }: Pick<StudioRecordProps, "object" | "recordId" | "door" | "actions" | "owner" | "can" | "onDeleted" | "declared"> & { targets: RelationTargets }) {
   const fields = useMemo(() => detailFields(fieldSpecs(object)), [object]);
   const [editing, setEditing] = useState(false);
-  const buttons = recordButtons(object.name, actions, owner);
+  const buttons = recordButtons(object.name, actions, owner, can);
   const form = useMemo(() => formFields(fieldSpecs(object), computedKeys(object.rules)), [object]);
   const { declared, read, record, names } = useRecordRead(object, recordId, door, actions);
   if (!declared) {
@@ -119,11 +121,11 @@ function Details({ object, recordId, door, actions, owner, onDeleted, targets, d
   return <RecordsStatus loading error={null} onRetry={read.refresh} />;
 }
 
-function RelatedTable({ list, recordId, door, actions, owner, recordBase, child, targets, declared }: {
+function RelatedTable({ list, recordId, door, actions, owner, can, recordBase, child, targets, declared }: {
   targets: RelationTargets;
   declared?: readonly string[];
   list: RelatedList; recordId: string; door: StudioDataDoor; actions: readonly DeclaredAction[];
-  owner: boolean; recordBase: (object: string) => string | null; child: ObjectRow | undefined;
+  owner: boolean; can?: MemberCan; recordBase: (object: string) => string | null; child: ObjectRow | undefined;
 }) {
   const [adding, setAdding] = useState(false);
   const verbs = verbMap(actions);
@@ -131,6 +133,8 @@ function RelatedTable({ list, recordId, door, actions, owner, recordBase, child,
   const createAction = `object:${list.object}.create`;
   const canList = verbs[listAction] !== undefined;
   const canCreate = verbs[createAction] !== undefined;
+  // The dialog fills the link (`linkedDoor`), so a member who may not set the link makes no child here.
+  const newState = newButtonState(mayWrite({ owner, can }, list.object, "create") && maySet({ owner, can }, list.object, list.field), canCreate);
   const specs = useMemo(() => (child ? fieldSpecs(child) : []), [child]);
   const others = useMemo(() => specs.filter((f) => f.key !== list.field), [specs, list.field]);
   const source = useMemo(() => ({ action: listAction, args: relatedArgs(list, recordId) }), [listAction, list, recordId]);
@@ -147,7 +151,7 @@ function RelatedTable({ list, recordId, door, actions, owner, recordBase, child,
     <section aria-label={list.title} className="space-y-2" data-related={list.object}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-foreground">{list.title}</h3>
-        {newButtonState(owner, canCreate) !== "hidden" ? (
+        {newState !== "hidden" ? (
           <Button variant="secondary" size="sm" icon="Plus" aria-haspopup="dialog"
             disabled={!canCreate}
             onClick={() => setAdding(true)}>
@@ -155,10 +159,10 @@ function RelatedTable({ list, recordId, door, actions, owner, recordBase, child,
           </Button>
         ) : null}
       </div>
-      {newButtonState(owner, canCreate) === "off" ? (
+      {newState === "off" ? (
         <p role="status" className={NOTE}>This app does not declare a create action for {list.objectLabel}, so New is off.</p>
       ) : null}
-      {canCreate ? (
+      {canCreate && newState === "on" ? (
         // The same dialog as "New" on a page, with the link filled by `linkedDoor` (STU-AF6).
         <StudioFormDialog open={adding} onClose={() => setAdding(false)} title={`New ${list.objectLabel}`}
           fields={form} door={formDoor} action={createAction} targets={targets} declared={declared} submitLabel="Add record" savedMessage="Record added" />
@@ -197,8 +201,14 @@ function Files({ object, recordId, door, actions }: Pick<StudioRecordProps, "obj
   );
 }
 
-export default function StudioRecord({ object, objects, declared, recordId, door, actions, owner, tab, onTab, recordBase, onTitle, onDeleted }: StudioRecordProps) {
-  const reads = useMemo(() => activityReads(verbMap(actions), object.name, objects), [actions, object.name, objects]);
+export default function StudioRecord({ object, objects, declared, recordId, door, actions, owner, can, tab, onTab, recordBase, onTitle, onDeleted }: StudioRecordProps) {
+  const reads = useMemo(() => {
+    const found = activityReads(verbMap(actions), object.name, objects);
+    // SHARE-1f-2: a comment sets `on` and `body`, so the box needs both.
+    const note = found.notes;
+    const may = !note || (["on", "body"].every((k) => maySet({ owner, can }, note.object, k)) && mayWrite({ owner, can }, note.object, "create"));
+    return may || !note ? found : { ...found, notes: { ...note, create: false } };
+  }, [actions, object.name, objects, owner, can]);
   const activityDeclared = activityShown(reads);
   const tabs = useMemo(() => recordTabs(object, objects, activityDeclared), [object, objects, activityDeclared]);
   const active = pickRecordTab(tabs, tab);
@@ -234,14 +244,14 @@ export default function StudioRecord({ object, objects, declared, recordId, door
           <Tabs variant="underline" activeTab={active} onTabChange={onTab}
             tabs={tabs.map((t) => ({ id: t.id, label: t.id === "files" && files > 0 ? `${t.title} (${files})` : t.title }))} />
         ) : null}
-        {active === "details" ? <Details object={object} recordId={recordId} door={door} actions={actions} owner={owner} onDeleted={onDeleted} targets={targets} declared={declared} /> : null}
+        {active === "details" ? <Details object={object} recordId={recordId} door={door} actions={actions} owner={owner} can={can} onDeleted={onDeleted} targets={targets} declared={declared} /> : null}
         {active === "lines" ? (
           <div className="space-y-5">
             {sheets.map((l) => {
               const child = objects.find((o) => o.name === l.child);
               return child ? (
                 <StudioSheet key={l.key} parent={object} lines={l} child={child} recordId={recordId} door={door}
-                  actions={actions} owner={owner} record={record} />
+                  actions={actions} owner={owner} can={can} record={record} />
               ) : null;
             })}
           </div>
@@ -251,7 +261,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
             <div className="space-y-5">
               {lists.map((l) => (
                 <RelatedTable key={`${l.object}.${l.field}`} list={l} recordId={recordId} door={door} actions={actions}
-                  owner={owner} recordBase={recordBase} child={objects.find((o) => o.name === l.object)} targets={targets} declared={declared} />
+                  owner={owner} can={can} recordBase={recordBase} child={objects.find((o) => o.name === l.object)} targets={targets} declared={declared} />
               ))}
             </div>
           ) : <p role="status" className={NOTE}>No other object of this app links to {object.label ?? object.name}.</p>

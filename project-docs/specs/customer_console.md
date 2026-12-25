@@ -3272,7 +3272,7 @@ enforcement stays per-capability)* enforced as a dependency
 `infra/customer_console/006_deployment_key.sql`; and `POST /registry/resolve`
 answering **two schemes with two response shapes chosen by the credential**
 (`customer_console/main.py` — `_resolve_for_operator`,
-`_resolve_for_deployment`, `_allocate_core_seat`), with the visibility predicate
+`_resolve_for_deployment`, `_allocate_member_seat`), with the visibility predicate
 in `store.deployment_visible_orgs` and the key lookup in
 `store.resolve_deployment_key`; and — landed with the deployment half —
 `_capability_block` (`main.py:771`), which puts the three
@@ -3377,7 +3377,7 @@ recorded so the next reader does not discover them in a billing incident:
    landed (measured, 10 races on a real server). CP-2b adds
    `store.lock_seat_capacity` — `pg_advisory_xact_lock` on
    `(organization_id, plan_slug)`, taken before the count — and routes **both
-   arms of resolve** through the single `_allocate_core_seat` path that takes
+   arms of resolve** through the single `_allocate_member_seat` path that takes
    it, fenced by
    `test_two_concurrent_first_resolves_cannot_oversubscribe_the_cap`.
    ~~`POST /billing/seats` remains unserialised; closing it is one call and one
@@ -6274,12 +6274,12 @@ second dispatcher, not a new auth scheme.
   seat-assignable, so the word is stale rather than load-bearing. A status-write
   door is a separate ticket.)*
 - **No seat is burned here.** The membership row is not a seat: **Core-seat burn
-  stays at first resolve** (D19.3 / D32.5, `_allocate_core_seat`), unchanged. What
+  stays at first resolve** (D19.3 / D32.5, `_allocate_member_seat`), unchanged. What
   the row buys is that the seats grid can SEE the person and a *paid* seat can be
   assigned to them before they have ever signed in (D50.2).
 
 **What lands (the promotion, D50.3).** In `_resolve_for_deployment`'s
-**single-admissible-org** branch, beside `_allocate_core_seat`, a Console
+**single-admissible-org** branch, beside `_allocate_member_seat`, a Console
 membership whose status is exactly `invited` is promoted to `active` with
 `joined_at = COALESCE(joined_at, now())`. **The guard is structural**: it is the
 `AND status = 'invited'` in the UPDATE's own `WHERE`, so `suspended`, `removed`
@@ -6416,7 +6416,7 @@ it is a *notification*, D50.1 — no token, ever) · does NOT change the tenant
 plane's `app_user` write, which stays byte-identical · does NOT activate the
 tenant plane's `app_user.status` — `colleague_onboarding.md` §2 Step 1b is
 unchanged and remains N6b's open half, named rather than quietly claimed · does
-NOT accept or map a `role` · does NOT alter seat accounting, `_allocate_core_seat`
+NOT accept or map a `role` · does NOT alter seat accounting, `_allocate_member_seat`
 or D19.3 · does NOT filter `deployment_visible_orgs` on `status` (the recorded
 finding at `store.py:720-726` is untouched) · does NOT add a chooser · does NOT
 mint a migration.

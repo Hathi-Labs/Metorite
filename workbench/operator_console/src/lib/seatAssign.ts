@@ -70,9 +70,11 @@ function reasonOf(body: unknown): string {
       const more = field(detail, "buy_more");
       const purchased = field(more, "purchased");
       const assigned = field(more, "assigned");
+      const name = field(more, "plan_name");
+      const every = typeof name === "string" && name ? `every ${name} seat` : "every seat";
       return typeof purchased === "number" && typeof assigned === "number"
-        ? `every seat is in use (${assigned} of ${purchased}). Raise the seat count first.`
-        : "every seat is in use. Raise the seat count first.";
+        ? `${every} is in use (${assigned} of ${purchased}). Raise the seat count first.`
+        : `${every} is in use. Raise the seat count first.`;
     }
     if (typeof reason === "string" && reason) return reason;
   }

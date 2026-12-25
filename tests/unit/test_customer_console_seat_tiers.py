@@ -393,7 +393,7 @@ def test_a_sign_in_of_a_pro_member_does_not_claim_a_new_seat(eng, org_with_pro_s
         try:
             _, user = _org_and_user(conn)
             _seat(conn, org["id"], user, "pro")
-            said = main._allocate_core_seat(
+            said = main._allocate_member_seat(
                 conn, org_id=org["id"], identity_id=user, seats_locked=False)
             assert said == main._SEAT_ALREADY_HELD
             held = conn.execute(text(
@@ -418,7 +418,7 @@ def test_a_pro_member_signs_in_when_the_core_pool_is_full(eng, org_with_pro_seat
                 _seat(conn, org["id"], filler, "core")
             _, user = _org_and_user(conn)
             _seat(conn, org["id"], user, "pro")
-            said = main._allocate_core_seat(
+            said = main._allocate_member_seat(
                 conn, org_id=org["id"], identity_id=user, seats_locked=seats_locked)
             assert said == main._SEAT_ALREADY_HELD
         finally:

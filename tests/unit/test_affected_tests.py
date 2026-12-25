@@ -1199,17 +1199,18 @@ def test_gate_json_cli_reads_the_three_dot_diff(tmp_path: Path, capsys, monkeypa
     assert out["full"] is True
 
 
-def test_selector_imports_only_the_standard_library() -> None:
+@pytest.mark.parametrize("script", ["affected_tests.py", "red_fences.py"])
+def test_selector_imports_only_the_standard_library(script: str) -> None:
     import ast
 
-    tree = ast.parse((_ROOT / "scripts" / "affected_tests.py").read_text(encoding="utf-8"))
+    tree = ast.parse((_ROOT / "scripts" / script).read_text(encoding="utf-8"))
     mods = set()
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
             mods |= {a.name.split(".")[0] for a in n.names}
         elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
             mods.add(n.module.split(".")[0])
-    allowed = set(sys.stdlib_module_names) | {"fences"}  # fences.py is stdlib-only too
+    allowed = set(sys.stdlib_module_names) | {"fences", "red_fences", "affected_tests"}  # stdlib-only too
     assert mods <= allowed, mods - allowed
 
 

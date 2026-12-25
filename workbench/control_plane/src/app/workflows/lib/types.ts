@@ -100,6 +100,8 @@ export type RunSummary = {
   id: string;
   version: number;
   trigger_kind: string;
+  /** "safe" for a safe test, which sent nothing (FO-61a). */
+  run_mode?: "safe" | null;
   status: RunStatus;
   error: string | null;
   started_by: string;
@@ -112,6 +114,8 @@ export type NodeResult = {
   output?: unknown;
   error?: string;
   duration_ms?: number;
+  /** In a safe test: the steps that gave this step no data to read. */
+  no_data_from?: string[];
 };
 
 export type RunDetail = RunSummary & {
@@ -129,6 +133,7 @@ export type RunEvent = {
   output?: unknown;
   error?: string;
   duration_ms?: number;
+  no_data_from?: string[];
   ts?: number;
 };
 
