@@ -2578,7 +2578,9 @@ never defaulted; a blank one raises `TenantUnbound` (the seam's own exception, n
 second vocabulary) **before any statement is issued**, and the roots query is now
 `WHERE parent_project_id IS NULL AND organization_id = CAST(:org AS uuid)`. The fence is
 on the roots query alone because everything below reaches its rows through `project.id`.
-`workflows/service._pm_lifecycle_sweeper` resolves the tenant on an unbound session
+Since task 566 S4 (2026-12-25), `workflows/service._pm_lifecycle_sweeper` takes the org of
+the run, and a run with no org raises `TenantUnbound`. The rest of this note tells the shape
+of 2026-08-10, which is gone. It resolved the tenant on an unbound session
 (`SELECT au.organization_id FROM workflows w JOIN app_user au ON lower(au.email) =
 lower(w.owner_email) WHERE w.id = CAST(:wid AS uuid)`) and then opens
 `tenant_session(org)` for the sweep — auto_lead's shape, re-derived, not a second one.

@@ -69,13 +69,10 @@ def _install(monkeypatch, module, db: _ScriptedDb) -> None:
 
     ``publish`` is member-reached and converted: its seam is the
     ``_tenant_session`` context manager (commit on clean exit, like the real
-    wrapper). ``service`` is the unattended run lifecycle and mostly still
-    acquires via ``_get_db`` (H4) — the health check commits its own writes
-    there.
+    wrapper). ``service`` is the unattended run lifecycle. It binds the org of
+    the run, and it keeps ``_get_db`` for two tenant-discovery reads.
 
-    ⚠️ **Both, never "whichever" — a module can hold both, and `service` does
-    since WS-27aa** (`_pm_lifecycle_sweeper` resolves on `_get_db` and then
-    binds `_tenant_session(org)`). The earlier `if hasattr(...): return` form
+    ⚠️ **Both, never "whichever", because a module can hold both.** The earlier `if hasattr(...): return` form
     stopped patching `_get_db` the moment the second name appeared, and four
     health tests went looking for a real Postgres on 127.0.0.1:5432 — failing
     with `Connect call failed`, which reads as an environment problem rather

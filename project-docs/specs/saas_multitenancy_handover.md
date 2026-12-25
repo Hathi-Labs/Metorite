@@ -1043,8 +1043,8 @@ phase-4 policies it currently writes unowned rows or fails.
 > it runs as a scheduled `/workflows` node — and it is tenant-bound two ways: it **refuses**
 > without an explicit `organization_id` (`TenantUnbound`, `automation.py:362-368`) and its
 > roots query is org-scoped (`automation.py:376-383`); its one caller
-> `routes/workflows/service.py::_pm_lifecycle_sweeper` (`:244`, `:284-288`) resolves the org
-> from the workflow owner's `app_user` row (a stored fact, R11) and opens
+> `routes/workflows/service.py::_pm_lifecycle_sweeper` (`:244`, `:284-288`) takes the org
+> of the run (a stored fact, R11, and required since task 566 S4) and opens
 > `_tenant_session(org)` for the sweep. `routes/projects` holds ZERO unbound sites (H2 note
 > above). No fence added for Part B (no code change).
 

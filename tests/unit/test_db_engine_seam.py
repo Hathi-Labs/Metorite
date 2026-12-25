@@ -751,7 +751,7 @@ def test_exempt_call_edge_allowlist_has_no_stale_entries() -> None:
 #: counted against H2_BASELINE_ELSEWHERE.
 #:
 #: ⚠️ **Each read returns ZERO rows once FORCE RLS covers its table**, the
-#: same limit every H4 resolver has (`_workflow_organization`). Each
+#: same limit every H4 resolver has. Each
 #: function fails CLOSED on that: it returns
 #: `None`, the job runs memberless, and the deployment key's Router refuses
 #: it with a 400. It never bills a guessed member. H-152 records the move to

@@ -15,9 +15,6 @@ What only a database can answer, and why a fake cannot:
   ``pm_projects`` without asyncpg complaining about the inferred type? (The
   fake has no type system; WS-27r and WS-27k were both real CAST defects that
   a green hermetic suite shipped.)
-* does the owner join — ``FROM workflows w JOIN app_user au ON lower(au.email)
-  = lower(w.owner_email) WHERE w.id = CAST(:wid AS uuid)`` — actually resolve,
-  on a ``workflows`` table that carries **no** ``organization_id`` column?
 * does ``tenant_session(org)``'s ``SET LOCAL app.tenant_id`` survive the whole
   sweep transaction (it is a no-op outside one, and a silent one)?
 * and the whole point: with two organizations holding IDENTICALLY stale tasks
@@ -225,14 +222,14 @@ async def sweep_checks(orgs):
     finally:
         await db.close()
 
-    # The orphan workflow cannot sweep at all.
+    # A run with no organization cannot sweep at all (task 566 S4).
     try:
         await wf_service._pm_lifecycle_sweeper(ORPHAN_WF, None)()
-        check("a workflow with no resolvable org cannot sweep",
-              "no exception", "NodeExecutionError")
+        check("a run with no org cannot sweep",
+              "no exception", "TenantUnbound")
     except Exception as exc:
-        check("a workflow with no resolvable org cannot sweep",
-              type(exc).__name__, "NodeExecutionError")
+        check("a run with no org cannot sweep",
+              type(exc).__name__, "TenantUnbound")
 
 
 async def dispatch_checks(orgs):
