@@ -1089,7 +1089,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload`. ACC-3b added `GET /api/me/integrations`, and ACC-3c (task 5235) paid it with `people_my_integrations` |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
-| workflows | 24 | 1 | P-6 | 3115, 3903 (PAR-8a built), 6794 (Safe test of the editor, added by task 4475) |
+| workflows | 24 | 1 | P-6 | 3115, 3903 (PAR-8a built), 6794 (Safe test of the editor, added by FO-61a) |
 | apps | 29 | 28 | P-6 | 3115, 3950 (PAR-9 built) |
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 1 | P-7 | 3115. PAR-13c exempted the two file uploads as `file-upload` |
