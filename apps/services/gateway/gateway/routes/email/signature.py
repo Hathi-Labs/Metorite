@@ -1040,7 +1040,7 @@ def _pasted_html(value: Any) -> str:
 #: line, an ``@``, or an address that starts with ``www.`` or ``http``. A bare
 #: ``contoso.com`` is none, because ``v.kumar`` and ``Dr.med`` look the same.
 _CONTACT_FACT = re.compile(
-    r"(?:[0-9](?:[^\S\n]|[-+.()/])*){6}|@|(?<![^\W_])(?i:www\.|https?://)[^\W_]")
+    r"(?:[0-9](?:[^\S\n]|[-+.()/\u2010-\u2013])*){6}|@|(?<![^\W_])(?i:www\.|https?://)[^\W_]")
 
 
 def _pasted_text(signature: str) -> str:
@@ -1300,7 +1300,8 @@ async def keep_pasted(db: Any, account_id: str, new: str | None) -> None:
       the same time never stores the signature that the clear takes away.
       A mailbox with no row in
       ``email_signature_settings`` gets the default one, which reads as no row
-      does. With nothing to keep, no row is made.
+      does. A clear of a stored signature makes that row too. Any other save
+      with nothing to keep makes no row.
     * It runs in a savepoint. A fault leaves the list as it was, and the save
       goes on. A clear that fails has its own log event, because the entries
       stay. The next empty save takes them out."""

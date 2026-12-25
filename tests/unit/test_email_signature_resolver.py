@@ -541,8 +541,10 @@ READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
         ("_signed_draft", frozenset({"reply"})),
     ("routes/email/automation/drafting.py", "save_draft"):
         ("_signed_draft", frozenset({"reply"})),
+    ("routes/email/automation/actions.py", "_reply_draft"):
+        ("_signed_draft", frozenset({"reply"})),
     ("routes/email/automation/actions.py", "_apply_rule_actions"):
-        ("_signed_draft", frozenset({"reply", "forward"})),
+        ("_signed_draft", frozenset({"forward"})),
     ("routes/email/automation/followups.py", "_read_scan"):
         ("_load_assistant_about", frozenset({"new"})),
     ("routes/email/automation/assistant.py", "_load_assistant_about"):
@@ -2724,7 +2726,7 @@ async def test_sg3e_an_entry_that_never_counts(
 
 @pytest.mark.parametrize("line", [
     "98450 1", "9-8.4(5)0/+1", "+91\u00a098450\t12345", "\u0967\u0968\u0969\u0967\u0968\u0969",
-    "24.12.2026", "ravi@contoso", "@ravi", "www.contoso", "WWW.CONTOSO", "(www.contoso.com)",
+    "98450\u201112345", "98\u201045\u201301\u201223", "24.12.2026", "ravi@contoso", "@ravi", "www.contoso", "WWW.CONTOSO", "(www.contoso.com)",
     "HTTPS://CONTOSO", "See http://x-y.co.in, please",
 ])
 async def test_sg3e_a_contact_fact_in_the_text_makes_an_old_one_count(
