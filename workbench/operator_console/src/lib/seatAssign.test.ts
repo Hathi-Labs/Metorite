@@ -112,6 +112,17 @@ describe("seatAnswer — one sentence for every answer", () => {
     expect(a.text).toBe("Not done (409): every seat is in use (25 of 25). Raise the seat count first.");
   });
 
+  it("names the tier that is full", () => {
+    const a = seatAnswer(
+      A,
+      409,
+      JSON.stringify({
+        detail: { reason: "seat_cap_exceeded", buy_more: { plan_slug: "pro", plan_name: "Pro", purchased: 2, assigned: 2 } },
+      }),
+    );
+    expect(a.text).toBe("Not done (409): every Pro seat is in use (2 of 2). Raise the seat count first.");
+  });
+
   it("reads the route's own refusal", () => {
     const a = seatAnswer(A, 503, JSON.stringify({ error: "the gateway operator door is not configured. Nothing was changed." }));
     expect(a.text).toBe("Not done (503): the gateway operator door is not configured. Nothing was changed.");
