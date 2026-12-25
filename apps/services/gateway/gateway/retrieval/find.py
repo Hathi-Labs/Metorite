@@ -411,11 +411,14 @@ def stamped(hit: Any, words: list[str], matched_by: str, **extra: Any) -> Any:
 
 def asked_form(query: str, word: str) -> str:
     """*word*, a content word of *query*, as the member typed it: "Sharath"
-    for ``sharath`` in "Sharath's printer". Pure."""
-    for token in _TOKEN.findall(query or ""):
-        if name_match.words(token) == [word]:
-            return token[:name_match.NEAR_MAX_CHARS]
-    return word
+    for ``sharath`` in "Sharath's printer". Two tokens can fold to one word.
+    Then the token with a letter of ``name_match.LETTERS`` wins, because the
+    folded word stands for the other one: "Oyvind Øyvind" gives "Øyvind". Pure."""
+    same = [t for t in _TOKEN.findall(query or "") if name_match.words(t) == [word]]
+    if not same:
+        return word
+    return next((t for t in same if name_match.holds_letter(t)), same[0])[
+        :name_match.NEAR_MAX_CHARS]
 
 
 def searchable(typed: str, word: str) -> str:
@@ -791,6 +794,15 @@ def _edge_class() -> str:
     ) + "]"
 
 
+def _typed_lower(typed: str) -> str:
+    """*typed* in lower case, as ``lower()`` of Postgres gives it, or ``""``
+    when that is no single token. Python turns "\u0130" (a capital I with a
+    dot) into "i" and a combining dot, and Postgres gives a plain "i". It never
+    raises, because *typed* is member input. Pure."""
+    low = typed.replace("\u0130", "i").lower()
+    return low if _TOKEN.fullmatch(low) else ""
+
+
 def stem_filter(word: str, typed: str = "") -> str:
     """The ``LIKE`` pattern of the cheap test before
     :func:`whole_word_pattern`, with the same arguments. Each text that the
@@ -798,9 +810,10 @@ def stem_filter(word: str, typed: str = "") -> str:
     letters that the stem and *typed* share, because no one stem starts both
     "oyvind" and "øyvind". Pure."""
     stem = word_stem(word)
-    if not typed or typed == word:
+    raw = _typed_lower(typed)
+    if not raw or raw == word:
         return f"%{stem}%"
-    shared = [run for run in _FORM.findall(typed.lower()) if run in stem]
+    shared = [run for run in _FORM.findall(raw) if run in stem]
     return f"%{max(shared, key=len)}%" if shared else "%"
 
 
@@ -816,14 +829,13 @@ def whole_word_pattern(word: str, typed: str = "") -> str:
 
     *typed* is one more form: the word as the member typed it, from
     :func:`searchable`. So "Øyvind" finds the chat that says «Øyvind», and the
-    chat that says «Oyvind» (task 5427)."""
+    chat that says «Oyvind» (task 5427). A *typed* that is no single token
+    adds no form (:func:`_typed_lower`)."""
     forms = stem_forms(word)
     if not forms or not all(_FORM.fullmatch(f) for f in forms):
         raise ValueError("a word of the chat search is letters and digits only")
-    raw = typed.lower()
+    raw = _typed_lower(typed)
     if raw and raw not in forms:
-        if not _TOKEN.fullmatch(raw):
-            raise ValueError("a word of the chat search is letters and digits only")
         forms = (raw, *forms)
     edge = _edge_class()
     return f"(^|{edge})({'|'.join(forms)})({edge}|$)"

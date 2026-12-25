@@ -49,6 +49,8 @@ TAG = uuid.uuid4().hex[:8]
 A = f"letters-{TAG}@letters-r8.test"
 #: The Turkish "isik" with two dotless letters.
 ISIK = "\u0131\u015f\u0131k"
+#: A capital I with a dot, and a dotless one: Python lowers the first to two characters.
+ISMAYILOVA = "\u0130smay\u0131lova"
 
 
 @pytest.fixture
@@ -146,7 +148,10 @@ async def test_a_past_chat_with_the_letter_is_found(world, monkeypatch) -> None:
     chats = {}
     for name, said in (("letter", f"Ask {ISIK} for the printer"),
                        ("plain", "Isik has the printer"), ("other", "The printer is late"),
-                       ("oyvind", "Mail Øyvind today"), ("longer", "The Øyvinder is out")):
+                       ("oyvind", "Mail Øyvind today"), ("longer", "The Øyvinder is out"),
+                       ("dotted", f"Call {ISMAYILOVA} now"),
+                       ("undotted", "Call Ismayilova now"),
+                       ("torre", "." * (chat_search.MATCH_CHARS - 5) + " tørrere")):
         chats[name] = _chat(p.admin_engine, org=p.org_a, user_id=A, title="Talk")
         _typed(p.admin_engine, p.org_a, chats[name], A, said)
     try:
@@ -158,6 +163,16 @@ async def test_a_past_chat_with_the_letter_is_found(world, monkeypatch) -> None:
 
         assert set(await ask(f"{ISIK} printer")) == {chats["letter"], chats["plain"]}
         assert await ask("Øyvind") == {chats["oyvind"]: "Mail Øyvind today"}
+        # Python and Postgres lower U+0130 in two ways, and no word may raise.
+        with p.admin_engine.begin() as c:
+            assert c.execute(text("SELECT lower(:w)"), {"w": ISMAYILOVA}).scalar_one() == (
+                "ismay\u0131lova")
+        assert set(await ask(ISMAYILOVA)) == {chats["dotted"], chats["undotted"]}
+        for q in ("\u0130lk\u0131\u015f\u0131k", "\u0130p\u015f\u0131ro\u011flu", "\u0130Ø"):
+            assert await ask(q) == {}, q
+        # The text is cut after «tørr», and the cut mark is no "é".
+        assert await ask("Tørré") == {}
+        assert set(await ask("Oyvind Øyvind")) == {chats["oyvind"]}
         assert set(await ask("printer")) == {chats[k] for k in ("letter", "plain", "other")}
     finally:
         with p.admin_engine.begin() as c:

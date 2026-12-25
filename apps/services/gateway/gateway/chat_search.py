@@ -94,9 +94,10 @@ SNIPPET_LEAD = 60
 #: The longest typed row that may give a snippet (``assistant_profile.TYPED_MAX``).
 TYPED_MAX = 1500
 #: The character that ends a CUT text (review P2-1). It is no word edge
-#: (``find.WORD_EDGES``) and no form holds it, so the cut end of a text is no
-#: end of a word: «print» of a cut «printers» matches nothing.
-CUT = "\u00e9"
+#: (``find.WORD_EDGES``), so the cut end of a text is no end of a word:
+#: «print» of a cut «printers» matches nothing. It is a private-use character,
+#: no letter and no digit, so no form holds it, a typed one too (task 5427).
+CUT = "\ue000"
 
 #: The bound tenant, named beside RLS, as each store module names it.
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"

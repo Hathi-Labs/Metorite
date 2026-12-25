@@ -158,8 +158,42 @@ class TestTheCompanySearch:
         # A word with no such letter keeps its old filter and its old pattern.
         assert find.stem_filter("printer", "printer") == "%printer%"
         assert find.whole_word_pattern("printer", "printer") == find.whole_word_pattern("printer")
-        with pytest.raises(ValueError):
-            find.whole_word_pattern("oyvind", "øy.*")
+        # Member input never raises: a typed form that is no token adds none.
+        for bad in ("øy.*", "ø y", "ø\u0307"):
+            assert find.whole_word_pattern("oyvind", bad) == find.whole_word_pattern("oyvind")
+            assert find.stem_filter("oyvind", bad) == "%oyvind%"
+
+    @pytest.mark.parametrize("typed, lower", [
+        # `lower` is what Postgres gives (`test_name_letters_r8.py`).
+        (f"\u0130smay{DOTLESS}lova", f"ismay{DOTLESS}lova"),
+        (f"\u0130lk{DOTLESS}\u015f{DOTLESS}k", f"ilk{DOTLESS}\u015f{DOTLESS}k"),
+        (f"\u0130p\u015f{DOTLESS}ro\u011flu", f"ip\u015f{DOTLESS}ro\u011flu"),
+        ("\u0130Ø", "iø"),
+    ])
+    def test_a_dotted_capital_i_never_raises(self, typed: str, lower: str) -> None:
+        """Python lowers it to "i" and a combining dot, which is no token."""
+        word, = find.content_words(typed)
+        raw = find.searchable(find.asked_form(typed, word), word)
+        assert raw == typed
+        pattern, like = find.whole_word_pattern(word, raw), find.stem_filter(word, raw)
+        for text in (f"mail {lower} now", f"mail {word} now"):
+            assert re.search(pattern, text), text
+            assert like.strip("%") in text, text
+
+    def test_the_cut_mark_is_in_no_typed_form(self) -> None:
+        """«Tørr» of a cut text and the mark never read as "Tørré"."""
+        assert not find._TOKEN.fullmatch(chat_search.CUT)
+        assert chat_search.CUT not in find.WORD_EDGES
+        pattern = find.whole_word_pattern("torre", "Tørré")
+        assert re.search(pattern, "the tørré")
+        assert not re.search(pattern, "the tørr" + chat_search.CUT)
+        assert not re.search(pattern, "the tørré" + chat_search.CUT)
+
+    def test_the_form_with_the_letter_wins(self) -> None:
+        for query in ("Oyvind Øyvind", "Øyvind Oyvind"):
+            assert find.content_words(query) == ["oyvind"]
+            assert find.asked_form(query, "oyvind") == "Øyvind"
+        assert find.asked_form("Sharath's SHARATH", "sharath") == "Sharath"
 
     def test_the_snippet_starts_near_the_typed_form(self) -> None:
         said = "x " * 60 + "Øyvind wrote"
