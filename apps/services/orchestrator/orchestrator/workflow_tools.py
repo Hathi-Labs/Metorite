@@ -142,7 +142,9 @@ async def _wait_and_report(run_id: str, wait_seconds: int, org: str) -> str:
     deadline = asyncio.get_running_loop().time() + wait_seconds
     summary = await run_summary(run_id, organization_id=org)
     while (
-        summary.get("status") not in _TERMINAL
+        # A run reads `paused` a moment before its pause row names the reason.
+        (summary.get("status") not in _TERMINAL
+         or (summary.get("status") == "paused" and not summary.get("waits_for")))
         and not summary.get("error")
         and asyncio.get_running_loop().time() < deadline
     ):
@@ -151,16 +153,23 @@ async def _wait_and_report(run_id: str, wait_seconds: int, org: str) -> str:
     return _describe(summary)
 
 
+#: What a paused run waits for, by the reason of its pause (task 6756).
+_WAITS_FOR = {
+    "approval": "It waits for a person to approve its next step in the approvals inbox.",
+    "wait": "It waits for a set time. It goes on by itself.",
+    "task": "It waits for a person to finish a task. It goes on after that.",
+    "message": "It waits for the next message of the chat.",
+}
+_WAITS_UNKNOWN = "It paused just now. Ask again in a moment to read what it waits for."
+
+
 def _describe(summary: dict[str, Any]) -> str:
     if summary.get("error") and not summary.get("status"):
         return f"Workflow run lookup failed: {summary['error']}"
     status = summary.get("status")
     parts = [f"Run {summary.get('run_id')} ('{summary.get('workflow_name')}'): {status}."]
     if status == "paused":
-        parts.append(
-            "It is waiting for human approval in the approvals inbox; "
-            "it will resume when an operator approves."
-        )
+        parts.append(_WAITS_FOR.get(str(summary.get("waits_for") or ""), _WAITS_UNKNOWN))
     if summary.get("error"):
         parts.append(f"Error: {summary['error']}")
     if summary.get("output") is not None:

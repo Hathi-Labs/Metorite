@@ -408,7 +408,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       </header>
       {stepsView ? (
         <>
-      <ul className="mt-1 divide-y divide-border">
+      {/* The tour names this list of open steps while it is on the page (GD-5b). "You're set up" and a form with a result draw no list. */}
+      <ul data-guide="home.get-started" className="mt-1 divide-y divide-border">
         {stepsView.shown.map((s) => (
           <OpenRow key={s.id} step={s} onSkip={skipStep} formOpen={inviteOpen} onToggleForm={toggleInvite} />
         ))}

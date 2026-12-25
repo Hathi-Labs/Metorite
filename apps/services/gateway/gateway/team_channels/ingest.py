@@ -548,7 +548,8 @@ RETURNING id
 """
 
 #: The delete of one message of the live source: the text goes, and the row
-#: stays as a mark. ``:admin`` is the rule of :func:`admin_delete_erases`.
+#: stays as a mark. ``:admin`` is the rule of :func:`admin_delete_erases`. A tag
+#: of Mira in the message goes too (FO-71b), so nobody answers a deleted one.
 _DELETE_SQL = f"""
 WITH changed AS (
 UPDATE team_channel_messages
@@ -561,6 +562,12 @@ UPDATE team_channel_messages
         OR (CAST(:sid AS text) IS NOT NULL AND sender_id = CAST(:sid AS text))
         OR (CAST(:phone AS text) IS NOT NULL AND sender_address = CAST(:phone AS text)))
 RETURNING id
+),
+untagged AS (
+    DELETE FROM team_channel_tags
+     WHERE organization_id = {_BOUND_ORG}
+       AND channel_id = CAST(:cid AS uuid)
+       AND message_id IN (SELECT id FROM changed)
 ){_DROP_INSIGHTS}
 """
 

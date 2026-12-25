@@ -6412,6 +6412,10 @@ async def _apply_tool_packs(
     # coding agents and no team chat.
     if read_only:
         allow -= tool_packs.WEB_CHAT_PACKS
+    # RSA-2a: the four CRM set-up packs take the place of the CRM assistant. A run that
+    # keeps it (a covered org, a WhatsApp turn) holds none of them.
+    if "crm-assistant" not in retired:
+        allow -= frozenset(tool_packs.CRM_SETUP_PACKS)
     # WS-STU F3: the published skills that the words of this turn name. G2: a
     # WhatsApp turn loads none.
     # TOF-3a F12b: the facts of each skill that the turn reads, for the record

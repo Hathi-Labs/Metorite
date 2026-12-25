@@ -698,6 +698,16 @@ async def test_draft_cleanup_keeps_a_member_draft(monkeypatch) -> None:
     assert [p["id"] for p in db.ran("DELETE FROM email_messages")] == ["row-p-ai"]
 
 
+async def test_draft_cleanup_never_trashes_the_mail_that_just_went(monkeypatch) -> None:
+    """Task 6754: the database dropped after the send, so the row of the sent draft is
+    still here with the unchanged AI text. It is a sent mail now."""
+    db, trashed = _drafts_rig(monkeypatch, [AI_TEXT], [
+        _draft("p-sent", AI_TEXT), _draft("p-other", AI_TEXT)])
+    await drafting._cleanup_thread_drafts(ACC, "t-1", "row-p-sent")
+    assert trashed == ["p-other"]
+    assert [p["id"] for p in db.ran("DELETE FROM email_messages")] == ["row-p-other"]
+
+
 async def test_no_stored_ai_draft_trashes_nothing(monkeypatch) -> None:
     db, trashed = _drafts_rig(monkeypatch, [], [_draft("p-own", "Mine.")])
     await drafting._cleanup_thread_drafts(ACC, "t-1")
@@ -795,12 +805,13 @@ def test_a_template_draft_records_its_text_under_its_own_key() -> None:
     The readers that learn from edits read the bare thread id only."""
     from gateway.routes.email.automation import actions
 
-    src = inspect.getsource(actions._apply_rule_actions)
+    src = inspect.getsource(actions._reply_draft)
     assert "template=bool(tmpl)" in src
     assert "template_draft_key(thread_id) if template" in inspect.getsource(
         drafting._record_rule_draft)
     assert drafting.template_draft_key("t-9") == "template:t-9"
-    for fn in (drafting._learn_from_sent, drafting._resolve_existing_thread_draft):
+    for fn in (drafting._learn_from_sent, drafting._resolve_existing_thread_draft,
+               drafting.look_at_thread_draft):
         assert "template_draft_key" not in inspect.getsource(fn), fn.__name__
 
 

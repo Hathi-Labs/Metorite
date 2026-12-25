@@ -530,33 +530,15 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: `settings.load_for_meeting` take a required bound `db` and lost their
 #: unbound branch (-2). `copilot_agenda.instructions_for_meeting` had no
 #: caller and is gone (-1). Fence: `test_notes_copilot_bound_r8.py`.
-H2_BASELINE_ELSEWHERE = 27
+#: 27 → 16: task 566 S1 (2026-12-24). The four app action sites and the publish
+#: approval in routes/apps moved to `tenant_session(<bound org>)` (-5). The count
+#: was 21 and not 27, so six new sites could pass. This figure is exact.
+H2_BASELINE_ELSEWHERE = 16
 
-#: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
-#: seam, as file → exact remaining count. Counts rather than whole files
-#: because ``tools.py`` is mixed — its request handlers are converted while
-#: its broker-invoked ``_apply_publish_review`` stays. Each entry is a
-#: decision, not a grandfathering — H4 owns retiring them, and each site's
-#: own ``H4`` comment names the reason and the tenant source (the app row's
-#: organization):
-#:
-#:   * ``actions.py`` (4) — ``execute_app_action`` + its ``_run_storage_*``
-#:     helpers are dual-audience: the HTTP route AND the orchestrator's
-#:     in-process agent tools (``orchestrator/app_tools.py``), which run with
-#:     no request and no bound tenant.
-#:   * ``tools.py`` (1) — ``_apply_publish_review``, an Action Broker
-#:     handler that runs when an admin approves a queued proposal.
-#:
-#: ``_common.py`` (1 → 0): task 1317 (2026-11-11) removed the unbound
-#: ``record_app_audit``. Under FORCE RLS its insert wrote no row as
-#: ``acb_app``. The request handlers now write through
-#: ``record_app_audit_bound``, and ``execute_app_action`` writes through
-#: ``tenant_session(<the org of the app row>)``. Fence:
-#: ``test_app_audit_bound_r8.py``.
-H2_APPS_EXEMPT_SITES: dict[str, int] = {
-    "apps/services/gateway/gateway/routes/apps/actions.py": 4,
-    "apps/services/gateway/gateway/routes/apps/tools.py": 1,
-}
+#: routes/apps holds no unbound site since task 566 S1 (2026-12-24). The app
+#: actions and the publish approval take the bound tenant. Fence:
+#: ``test_app_actions_bound_r8.py``. Never add an entry here.
+H2_APPS_EXEMPT_SITES: dict[str, int] = {}
 
 
 def _get_db_sites() -> dict[str, int]:
@@ -612,7 +594,7 @@ def test_routes_whatsapp_holds_at_its_named_remainder() -> None:
 
 def test_routes_apps_is_converted_and_stays_converted() -> None:
     """The Custom Apps package acquires sessions through `tenant_session`,
-    except the named H4 sites — pinned by EXACT count, both directions.
+    with no exception since task 566 S1 — pinned by EXACT count.
 
     A count above an entry (or a new file) is a handler whose queries will
     silently return nothing under RLS; a count below it is banked progress

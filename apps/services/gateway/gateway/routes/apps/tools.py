@@ -49,6 +49,7 @@ from urllib.parse import parse_qsl
 
 from acb_auth import UserContext
 from acb_common import get_settings
+from acb_common.db import current_tenant
 from acb_skills.integrations import build_integrations
 from action_broker import (
     ActionProposal,
@@ -60,7 +61,6 @@ from action_broker import (
 from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
 from gateway.routes.apps._common import (
-    _get_db,
     _log,
     _tenant_session,
     _uid,
@@ -68,7 +68,7 @@ from gateway.routes.apps._common import (
     manifest_scopes,
     parse_db_manifest,
     record_app_audit_in,
-    require_app_user,
+    require_app_viewer,
     router,
 )
 from pydantic import BaseModel
@@ -151,24 +151,27 @@ def _broker_action_name(tool: str) -> str:
     return f"{BROKER_ACTION_PREFIX}{tool.replace('.', '_')}"
 
 
+def _refused(why: str) -> dict[str, Any]:
+    """The refusal form of a broker handler (``broker.execute``)."""
+    return {"ok": False, "error": why}
+
+
 async def _apply_publish_review(proposal: ActionProposal) -> dict[str, Any]:
     """Runs when an admin approves an ``app.publish_review`` proposal
     (``publish.py``'s org+write-scope publish gate, §4.8): flips the held
     version to ``review_status='approved'`` and repoints ``apps.live_version``
-    (+ ``visibility``, if the publish also changed it). Own session, own
-    commit — the use-and-close shape of the old unbound audit writer, on the same
-    async engine as the rest of this package (``_common._get_db``).
+    (+ ``visibility``, if the publish also changed it).
 
-    ⚠️ H4, DELIBERATELY NOT H2 (`saas_multitenancy_handover.md`): this is a
-    BROKER-invoked action handler, not a request handler — it runs whenever
-    the ``app.publish_review`` proposal is approved, which can be minutes
-    after (and structurally outside) the publishing request, from the generic
-    approvals surface. The runbook's rule for that category is "do not let a
-    job inherit an ambient tenant", so it stays on the unbound ``get_db()``
-    until H4 threads an EXPLICIT tenant through the proposal payload — the
-    app row's organization, resolvable from ``payload["app_id"]`` — as
-    ``tenant_session(org_id)``. The H2 ratchet in ``test_db_engine_seam.py``
-    carries this site as a named, counted exemption.
+    🔒 Task 566: the approve request binds the tenant of the approver, and
+    ``pending_actions`` gives that request only the rows of that tenant. So the
+    write runs in ``_tenant_session(<that org>)``, never in an org of the
+    payload. The approval can come long after the publish. So a version that no
+    longer waits, an archived app, a newer live version or a changed visibility
+    is a refusal, ``{"ok": False, "error": ...}``: the broker marks the row
+    ``failed`` and the approver reads why. No write comes before a refusal, and
+    the row lock, as in ``publish.lock_app_row``, keeps that state still. Until
+    2026-12-24 the session was unbound, FORCE RLS hid both rows, and each
+    approval did nothing. Fence: ``tests/unit/test_app_actions_bound_r8.py``.
 
     Known accepted gap (do not build a reconciliation job for this): a
     REJECTED review leaves this version's ``review_status`` stuck at
@@ -184,25 +187,41 @@ async def _apply_publish_review(proposal: ActionProposal) -> dict[str, Any]:
         raise ToolExecutionError(
             "app.publish_review payload missing app_id/version"
         )
-    db = await _get_db()
-    try:
-        await db.execute(
+    org = current_tenant()
+    if not org:
+        raise ToolExecutionError("app.publish_review has no organization")
+    sets = "live_version = :version, status = 'live', updated_at = now()"
+    params: dict[str, Any] = {"app_id": app_id, "version": version}
+    visibility = payload.get("visibility")
+    if visibility:
+        sets += ", visibility = :visibility"
+        params["visibility"] = visibility
+    async with _tenant_session(org) as db:
+        locked = (await db.execute(
+            text("SELECT visibility, live_version, status FROM apps "
+                 "WHERE id = :app_id FOR NO KEY UPDATE"),
+            {"app_id": app_id},
+        )).fetchone()
+        if locked is None:
+            return _refused("The app of this review does not exist.")
+        if locked.status == "archived":
+            return _refused("The app is archived. Publish the app again.")
+        if locked.live_version is not None and locked.live_version > int(version):
+            return _refused("A newer version is live. Publish the app again.")
+        if visibility and locked.visibility not in (
+                visibility, payload.get("visibility_before")):
+            return _refused("The sharing of the app changed. Publish the app again.")
+        approved = await db.execute(
             text(
                 "UPDATE app_versions SET review_status = 'approved' "
-                "WHERE app_id = :app_id AND version = :version"
+                "WHERE app_id = :app_id AND version = :version "
+                "AND review_status = 'pending'"
             ),
             {"app_id": app_id, "version": version},
         )
-        sets = "live_version = :version, status = 'live', updated_at = now()"
-        params: dict[str, Any] = {"app_id": app_id, "version": version}
-        visibility = payload.get("visibility")
-        if visibility:
-            sets += ", visibility = :visibility"
-            params["visibility"] = visibility
+        if approved.rowcount != 1:
+            return _refused("This version does not wait for a review.")
         await db.execute(text(f"UPDATE apps SET {sets} WHERE id = :app_id"), params)
-        await db.commit()
-    finally:
-        await db.close()
     _log.info("apps.publish_review_approved", app_id=app_id, version=version)
     return {"app_id": app_id, "version": version, "review_status": "approved"}
 
@@ -288,11 +307,9 @@ async def _audit_tool(row: Any, email: str, detail: dict[str, Any]) -> None:
     """Write one ``tool`` row of ``app_audit`` in the tenant that the request
     bound. Best-effort: a failure logs and never raises (task 1317).
 
-    ``app_audit`` has FORCE RLS, so the row needs a bound session. This file
-    is an H4-exempt file (``_apply_publish_review``), so it opens
-    ``_tenant_session()`` here, as its request handlers do, and runs the one
-    statement through ``record_app_audit_in``. An import of a helper that
-    opens the session would need a reviewed edge in ``test_db_engine_seam.py``.
+    ``app_audit`` has FORCE RLS, so the row needs a bound session. This opens
+    ``_tenant_session()``, as the request handlers do, and runs the one
+    statement through ``record_app_audit_in``.
     Only ``call_app_tool`` reaches this, inside a bound request.
     Fence: ``test_app_audit_bound_r8.py``.
     """
@@ -398,7 +415,7 @@ async def call_app_tool(
     slug: str,
     tool: str,
     body: ToolCallRequest,
-    user: UserContext = Depends(require_app_user),
+    user: UserContext = Depends(require_app_viewer),
 ) -> Any:
     """``cc.tools.call(tool, args)`` — the App Runtime API's integration proxy.
 

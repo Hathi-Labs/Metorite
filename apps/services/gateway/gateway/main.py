@@ -1683,9 +1683,10 @@ async def _http_refusal(request: Request, exc: StarletteHTTPException):
 # ⚠️ The driver's message is NOT echoed. It names the pooler host and limits.
 # Fence: tests/unit/test_db_busy.py.
 # ⚠️ A write whose connection closed between two calls keeps the 500 (task 6737).
-# A drop during a call still answers 503 on a write (task 6754). The
-# mail can be gone already, and "try again" would send it twice. The clients
-# read a bare 500 as "check Sent first" (task 6029).
+# The mail can be gone already, and "try again" would send it twice. The clients
+# read a bare 500 as "check Sent first" (task 6029). A drop during a call still
+# answers 503 on a write. The member's send routes answer "sent" by themselves once
+# the provider has the message (`sent_anyway.py`, task 6754).
 def _answers_busy(method: Any, exc: BaseException) -> bool:
     if method not in ("GET", "HEAD") and db_busy.is_connection_closed(exc):
         return False
@@ -2883,6 +2884,16 @@ try:
     from gateway.routes.team_chats.whatsapp import router as _team_chats_whatsapp_router
 
     app.include_router(_team_chats_whatsapp_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # FO-77 (task 5110): the people of the linked groups, for an admin. Before
+    # the router of /team-chats too. Dark behind TEAM_CHATS_REPLY_ORGS.
+    # `test_team_channel_unmatched_r8.py` fails if this mount is lost.
+    from gateway.routes.team_chats.people import router as _team_chats_people_router
+
+    app.include_router(_team_chats_people_router)
 except Exception:  # pragma: no cover
     pass
 

@@ -14,6 +14,9 @@ senders, rules) and tests keep addressing the runner seam.
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from email_ingestion.llm_cap import LLMBudgetExhausted, llm_slot
@@ -24,9 +27,6 @@ from gateway.routes.email.automation.drafting import (
     _NO_FORMS,
     _agent_draft_reply,
     _build_reply_context,
-    _fetch_reply_memories,
-    _fetch_sender_reply_examples,
-    _fetch_thread_context,
     _is_no_draft,
     _record_rule_draft,
     _resolve_existing_thread_draft,
@@ -37,18 +37,35 @@ from gateway.routes.email.automation.identity import (
     draft_skip_in_pair,
     resolve_self,
 )
+from gateway.routes.email.automation.rule_draft import (
+    DraftSteps,
+    SplitDraft,
+    base_reply_context,
+    draft_settings,
+)
+from gateway.routes.email.automation.rule_run import (
+    NO_DATABASE,
+    NOT_REPEATED,
+    RUN_NOT_ENDED,
+    NotOpened,
+    OneBlock,
+    RuleRun,
+    RunWaits,
+    Step,
+    no_connection,
+    own_block,
+)
 from gateway.routes.email.core import (
     RESERVED_INDICATORS,
-    _attachment_summaries,
     _log,
     _persist_rotated_creds,
     _provider_for_message,
     _savepoint,
-    _trash_message_id,
 )
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL, is_message_gone
 from gateway.routes.email.signature import SignatureForms
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 
 async def apply_label(
@@ -454,10 +471,9 @@ def _move_can_be_a_noop(provider: Any) -> bool:
 
 
 async def _move_folder_action(
-    db: Any, provider: Any, message_id: str, provider_msg_id: str,
-    label: str, account_id: str,
-) -> str:
-    """The MOVE_FOLDER rule action. Returns the provider id of the message
+    mail: OneBlock | RuleRun, provider: Any, label: str, account_id: str,
+) -> None:
+    """The MOVE_FOLDER rule action. *mail* keeps the provider id of the message
     after the move, which is a new one when the provider re-keys it.
 
     WS-17 EM-G3b item 7 (``email_app_master_plan.md`` §12.3.4, E-M12). The
@@ -487,23 +503,69 @@ async def _move_folder_action(
         raise ValueError(f"this mailbox cannot move a message to {dest!r}")
     # Provider first: if the move raises, the local folder is NOT
     # rewritten to a destination the message never reached.
-    new_pid = await provider.move_to_folder(provider_msg_id, dest)
-    await db.execute(text("UPDATE email_messages SET folder=:f, updated_at=now() WHERE id=:id"), {"id": message_id, "f": folder})
-    if folder != canon:
-        # The provider filed the name as no folder of that name. A Gmail
-        # user label is a label and never a folder (O-GM-1). The mirror
-        # takes the check of ``push_label``, so a reserved name such as
-        # "Uncategorized" writes no mirror (review round 1).
-        await mirror_label(db, message_id, _writable_label(message_id, dest))
-    if new_pid:
-        # Outlook /move re-keys the message — keep follow-up actions valid.
-        await db.execute(text("UPDATE email_messages SET provider_message_id=:pid WHERE id=:id"), {"id": message_id, "pid": new_pid})
-        return new_pid
-    if canon not in SYSTEM_FOLDER_KEYS and _move_can_be_a_noop(provider):
+    new_pid = await provider.move_to_folder(mail.pmid, dest)
+    # The provider filed the name as no folder of that name. A Gmail user
+    # label is a label and never a folder (O-GM-1). The mirror takes the check
+    # of ``push_label``, so a reserved name such as "Uncategorized" writes no
+    # mirror (review round 1).
+    lbl = _writable_label(mail.message_id, dest) if folder != canon else None
+    await mail.moved(folder, new_pid, (
+        lambda db: mirror_label(db, mail.message_id, lbl)) if lbl else None)
+    if (not new_pid and canon not in SYSTEM_FOLDER_KEYS
+            and _move_can_be_a_noop(provider)):
         # A user folder that produced no move id usually means the
         # provider couldn't resolve/create it — surface it.
         _log.info("email.move_folder_noop", account_id=account_id, folder=canon)
-    return provider_msg_id
+
+
+async def _set_flag(mail: OneBlock | RuleRun, provider: Any, column: str) -> None:
+    """MARK_READ and STAR: *column* is one of two fixed names."""
+    await provider.apply_flags(mail.pmid, **{column: True})
+    await mail.write(lambda db: db.execute(text(
+        f"UPDATE email_messages SET {column}=true, updated_at=now() WHERE id=:id"
+    ), {"id": mail.message_id}))
+
+
+async def _mailbox_act(
+    mail: OneBlock | RuleRun, provider: Any, a: dict[str, Any],
+    email: dict[str, str], account_id: str,
+) -> bool:
+    """The actions that change the mail itself. False when *a* is none of them.
+
+    PROVIDER FIRST, then the local row. An act that the mail server refuses
+    (Outlook re-keyed or deleted the message, a 404, a throttle) raises before
+    the local write, so it leaves NO local change. The old order wrote
+    folder='trash' first. The refused call then left a folder that no server
+    had, and a failed TRASH left itself out of its own repair.
+
+    *mail* writes the row, in the block of the caller or in a short block of
+    its own, and it keeps the id of the mail after a move (EM-T4a-3 PR 4a)."""
+    t = a.get("type")
+    if t == "ARCHIVE":
+        await mail.moved("archive", await provider.move_to_folder(mail.pmid, "archive"))
+    elif t == "TRASH":
+        # Task 4095: the IMAP trash checks the stored Message-ID.
+        await mail.moved("trash", await trash_checked(
+            provider, mail.pmid, await mail.trash_message_id(provider)))
+    elif t == "MARK_SPAM":
+        await mail.moved("junk", await provider.move_to_folder(mail.pmid, "junk"))
+    elif t == "MARK_READ":
+        await _set_flag(mail, provider, "is_read")
+    elif t == "STAR":
+        await _set_flag(mail, provider, "is_starred")
+    elif t == "MOVE_FOLDER" and a.get("label"):
+        await _move_folder_action(mail, provider, a["label"], account_id)
+    elif t == "LABEL" and a.get("label"):
+        # label_ai: the label is an AI prompt ({{...}}) resolved per-email.
+        lbl = a["label"]
+        if a.get("label_ai"):
+            lbl = (await _render_template(lbl, email)).strip()
+        put = await push_label(provider, mail.message_id, mail.pmid, lbl) if lbl else None
+        if put:
+            await mail.write(lambda db: mirror_label(db, mail.message_id, put))
+    else:
+        return False
+    return True
 
 
 async def _notify_me(
@@ -519,8 +581,10 @@ async def _notify_me(
     from gateway.reach import requests as reach_requests
     from gateway.routes.shell.needs import _email_href
 
-    org = current_tenant() or (await db.execute(text(
-        "SELECT NULLIF(current_setting('app.tenant_id', true), '')"))).scalar()
+    org = current_tenant()
+    if not org and db is not None:  # the rules job gives no block
+        org = (await db.execute(text(
+            "SELECT NULLIF(current_setting('app.tenant_id', true), '')"))).scalar()
     if not org or not user_email or not rule_id or not account_id:
         raise RuntimeError("tell me on WhatsApp needs the mailbox owner and the rule")
     # A request that Reach cannot deliver is not a silent success. History
@@ -613,12 +677,226 @@ async def _unsigned_reply_to(
     return [to]
 
 
+async def _save_forward_copy(
+    db: Any, *, account_id: str, draft_pid: str, email: dict[str, str],
+    to: str, subject: str, body: str,
+    cc: list[str] | None, bcc: list[str] | None,
+) -> None:
+    """The local copy of a FORWARD draft that the provider holds."""
+    await _upsert_local_draft(
+        db, account_id, draft_pid, kind="forward", thread_id=None,
+        owner_email=await _draft_from_address(db, account_id, email),
+        to_email=to, subject=subject, body=body, cc=cc, bcc=bcc)
+
+
+@dataclass
+class _OneBlockDraft(DraftSteps):
+    """The steps of a reply draft in the open block of the caller. The try-lock
+    of the paired mailboxes holds until that block commits."""
+
+    async def begin(
+        self, db: Any, fill: Callable[[], Awaitable[str]],
+    ) -> tuple[str, bool] | None:
+        """The pair check runs FIRST. A run that skips changes nothing, so it
+        never trashes the draft of the thread check and then leaves the thread
+        with no draft (WS-17 EM-T8g-3, review round 1, F1).
+
+        The subject fill runs before the thread check, because it can raise. A
+        failed fill then keeps the old draft (task 1128)."""
+        if await _skip_for_paired_mailbox(db, self.account_id, self.message_id):
+            return None
+        subject = await fill()
+        if not self.one_per_thread:
+            return subject, False
+        verdict = await _resolve_existing_thread_draft(
+            db, self.provider, self.account_id, self.thread_id, trash=False)
+        return None if self._kept(verdict) else (subject, verdict == "replace")
+
+    def _kept(self, verdict: str) -> bool:
+        if verdict == "keep":
+            _log.info("email.draft_skipped_existing", account_id=self.account_id)
+        return verdict == "keep"
+
+    async def context(self, db: Any) -> dict[str, Any]:
+        return await _build_reply_context(
+            db, self.account_id, self.message_id, self.user_email,
+        ) or await base_reply_context(db, self)
+
+    async def confirm(self, db: Any, replace_old: bool) -> bool:
+        """The old draft goes now. The call looks again: a member who edited
+        that draft while the model wrote keeps it."""
+        return not (replace_old and self._kept(await _resolve_existing_thread_draft(
+            db, self.provider, self.account_id, self.thread_id)))
+
+    async def save(self, db: Any, write: Step) -> None:
+        await write(db)
+
+
+async def _reply_draft(
+    db: Any, at: _OneBlockDraft | SplitDraft, a: dict[str, Any], about: str,
+    forms: SignatureForms, settings: tuple[str, bool],
+) -> bool:
+    """The one flow of REPLY and DRAFT_EMAIL. False when it makes no draft.
+
+    *at* does each database step. The rules job gives a ``SplitDraft`` and no
+    *db*, and then no session is open here (EM-T4a-3 PR 4b, ``rule_draft.py``)."""
+    email, account_id, provider = at.email, at.account_id, at.provider
+    confidence, protect = settings
+    # Manual template wins; otherwise the AI drafts. A template with
+    # {{...}} placeholders is rendered against the email first.
+    raw = (a.get("content") or "").strip()
+    tmpl = await _render_template(raw, email) if raw else ""
+    # Sensitive-data protection: never auto-draft an AI reply on an email that
+    # looks like it carries secrets (OTPs, passwords, card or account numbers).
+    # Static templates are fine: the member wrote them.
+    if not tmpl and protect and _email_looks_sensitive(email):
+        _log.info("email.draft_skipped_sensitive", account_id=account_id)
+        return False
+    # Dedup (inbox-zero handlePreviousDraftDeletion parity): at most one AI
+    # draft per thread. It replaces an unmodified one and preserves one that
+    # the user edited. Checked BEFORE generating, so a preserved draft costs no
+    # LLM call. ⚠️ This is a LOOK. It trashes nothing, so a NO_DRAFT answer or
+    # an empty To leaves the old draft in place (task 1128 follow-up).
+    began = await at.begin(db, partial(
+        _render_template, a.get("subject") or f"Re: {email.get('subject', '')}", email))
+    if began is None:
+        return False
+    subj, replace_old = began
+    context: dict[str, Any] | None = None
+    body = tmpl
+    if not tmpl:
+        # The SAME single builder as the interactive paths (/draft-reply, "Draft
+        # with AI"): hydrated body, thread, sender examples + reply memories AND
+        # the direction/recipient-role signals (self / sender_scope / To / Cc)
+        # that make the drafter greet the right person in the right register.
+        context = await at.context(db)
+        # The files of the mail, as an interactive draft reads them (H-377). No
+        # member waits, so the budget is longer.
+        context["_files"] = await _rule_draft_files(db, at.message_id, at.user_email)
+        context["_rule_draft"] = True  # old thread cap (task 5890)
+        # Our code chooses the tier, and no stored choice changes it (D-EM-61).
+        body = await _agent_draft_reply(
+            context, about, forms.of("reply"), at.user_email, use_agent=True,
+            confidence=confidence, model=EMAIL_TASK_TIERS["draft"],
+            account_id=account_id)
+        # Draft-confidence gate: the drafter returns the NO_DRAFT sentinel (or
+        # nothing) when it isn't confident enough.
+        if _is_no_draft(body):
+            _log.info("email.draft_skipped_low_confidence",
+                      account_id=account_id, confidence=confidence)
+            return False
+    # Signature-in-body: the rule-created draft shows the signature upstream
+    # too (idempotent; send re-signing dedups).
+    body = _signed_draft(forms, body, "reply")
+    to = a.get("to_address") or email.get("from", "")
+    if not to:
+        return False
+    # H-404: the Cc and the Bcc that the rule names go on the draft, as the card
+    # that saved the rule showed them.
+    cc, bcc = _action_copies(a)
+    # A good new draft exists, so the old unmodified one goes now.
+    if not await at.confirm(db, replace_old):
+        return False
+    files = _load_action_attachments(a, at.user_email) or None
+    at.started = True
+    # A To that the member typed into the rule is their choice, so Outlook
+    # writes it over the To of createReply. With none, createReply keeps its To,
+    # which honours a Reply-To (EM-T10 review round 1).
+    draft_pid = await provider.create_draft(
+        to=[to], subject=subj, body_text=body,
+        reply_to_message_id=at.pmid,
+        thread_id=email.get("thread_id") or None,
+        attachments=files,
+        cc=cc, bcc=bcc,
+        exact_to=bool(a.get("to_address")),
+    )
+    held_to = [to]
+    if draft_pid and account_id and not a.get("to_address"):
+        held_to = await _unsigned_reply_to(provider, draft_pid, forms, to)
+
+    async def _write(block: Any) -> None:
+        """Mirror the draft locally, so it shows in the Drafts folder and
+        in-thread immediately. The From is the sending mailbox (MB-14, EM-T8e-1).
+        Then remember its text, for the edit-learning. A TEMPLATE draft records
+        its text under its own key, for the cleanup after a send only (WS-17
+        EM-G11c2 fix round 1, G7). ``_record_rule_draft`` never commits, or the
+        tenant of the block would end with it (H2)."""
+        if not account_id:
+            return
+        if draft_pid:
+            await _upsert_local_draft(
+                block, account_id, draft_pid, kind="reply",
+                thread_id=email.get("thread_id") or None,
+                owner_email=await _draft_from_address(block, account_id, context, email),
+                to_email=to, to_addresses=held_to,
+                subject=subj, body=body, cc=cc, bcc=bcc,
+            )
+        await _record_rule_draft(
+            block, account_id, email.get("thread_id") or "", body, template=bool(tmpl))
+
+    await at.save(db, _write)
+    return True
+
+
+def _reads_settings(a: dict[str, Any]) -> bool:
+    """True for a draft that the AI writes. A template reads no setting."""
+    return a.get("type") in ("REPLY", "DRAFT_EMAIL") and not (a.get("content") or "").strip()
+
+
+#: The settings of a mailbox with no row.
+_DEFAULT_SETTINGS = ("ALL_EMAILS", True)
+
+
+async def _split_reply_draft(
+    provider: Any, mail: RuleRun, action: dict[str, Any], email: dict[str, str],
+    about: str, forms: SignatureForms, user_email: str, account_id: str,
+) -> bool:
+    """A reply draft of the rules job, with no session open (EM-T4a-3 PR 4b).
+
+    No connection before ``create_draft``: no draft exists, so the mark and the
+    claim go in one block, and the run waits for the next cycle. Any other
+    failure fails the act, and the claim goes. A stop of the process leaves
+    both, so neither this mailbox nor its pair makes a second draft."""
+    at = SplitDraft(provider, account_id, str(mail.message_id), mail.pmid, email, user_email)
+    try:
+        settings = _DEFAULT_SETTINGS
+        if account_id and _reads_settings(action):
+            settings = await own_block(partial(draft_settings, account_id=account_id))
+        made = await _reply_draft(None, at, action, about, forms, settings)
+    except Exception as exc:
+        if not at.started and (isinstance(exc, NotOpened) or no_connection(exc)):
+            await mail.release(action, also=at.claim.drop)
+            raise RunWaits(type(exc).__name__) from exc
+        await at.drop()
+        if isinstance(exc, SQLAlchemyError) and not at.started:
+            raise NotOpened(type(exc).__name__) from exc
+        raise
+    if not made:
+        await at.drop()
+    return made
+
+
+def _action_error(kind: str | None, exc: Exception) -> str:
+    """The History text of a failed action. It never shows the text of a
+    database error. In the one block of a caller, that error can be from before
+    or after ``create_draft``."""
+    if isinstance(exc, outbound_guard.OutboundRefused):
+        # It names the host and the reason, and never the path or the query of
+        # the URL (EM-T13b-2).
+        return f"webhook refused: {exc}"
+    if isinstance(exc, NotOpened):
+        return NO_DATABASE  # nothing of the act ran
+    if isinstance(exc, SQLAlchemyError) or no_connection(exc):
+        return RUN_NOT_ENDED if kind in ("REPLY", "DRAFT_EMAIL") else NO_DATABASE
+    return str(exc)
+
+
 async def _apply_rule_actions(
     db: Any, provider: Any, message_id: str, provider_msg_id: str,
     actions: list[dict[str, Any]], email: dict[str, str] | None = None,
     about: str = "", forms: SignatureForms = _NO_FORMS, user_email: str = "",
     account_id: str = "", errors_out: list[dict[str, str]] | None = None,
-    rule_id: str = "",
+    rule_id: str = "", mail: OneBlock | RuleRun | None = None,
 ) -> list[str]:
     """Apply a rule's actions. Reply/forward/draft create provider DRAFTS (never
     auto-send) so a misfiring rule can't email anyone without review.
@@ -629,224 +907,39 @@ async def _apply_rule_actions(
     the mailbox: a reply draft takes its ``reply`` form and FORWARD takes its
     ``forward`` form (SG-5b part 2, §23.3.6 decision 10).
 
+    ``mail`` takes the local writes (EM-T4a-3 PR 4a, ``rule_run.py``), and its
+    ``pmid`` is the id of the mail after the actions. With ``db`` None, the
+    rules job runs: ``mail`` is its :class:`RuleRun`, and no session is open
+    during an act. With no ``mail``, each write goes in ``db``.
+
     If ``errors_out`` is provided, each action that raises is appended as
     ``{"type", "error"}`` so the History view can show inbox-zero-style
     "Action issues" (the action is still dropped from the returned list)."""
     email = email or {}
+    mail = mail or OneBlock(db, message_id, provider_msg_id)
     done: list[str] = []
-    # Draft-confidence threshold (gates AI-written REPLY/DRAFT_EMAIL drafts).
-    draft_conf = "ALL_EMAILS"
-    sensitive_protection = True
-    # The tier of an AI rule draft (REPLY / DRAFT_EMAIL). Our code chooses it,
-    # and no stored choice changes it (D-EM-61).
-    draft_tier = EMAIL_TASK_TIERS["draft"]
-    if account_id and any(
-        a.get("type") in ("REPLY", "DRAFT_EMAIL") and not (a.get("content") or "").strip()
-        for a in actions
-    ):
-        cr = (await db.execute(text(
-            "SELECT draft_confidence, sensitive_data_protection "
-            "FROM email_assistant_settings WHERE account_id = :aid"
-        ), {"aid": account_id})).fetchone()
-        if cr and cr.draft_confidence:
-            draft_conf = cr.draft_confidence
-        if cr and getattr(cr, "sensitive_data_protection", None) is not None:
-            sensitive_protection = bool(cr.sensitive_data_protection)
-    # Sensitive-data protection: don't auto-draft on emails that look like they
-    # carry secrets (OTPs, passwords, card/account numbers) when the setting is on.
-    skip_ai_drafts = sensitive_protection and _email_looks_sensitive(email)
+    settings = _DEFAULT_SETTINGS
+    if db is not None and account_id and any(_reads_settings(a) for a in actions):
+        settings = await draft_settings(db, account_id)
     for a in actions:
         t = a.get("type")
         try:
-            # PROVIDER FIRST, then mirror locally — the same order apply_label
-            # uses, and the opposite of what these branches used to do. A rule
-            # action that the mail server refuses (Outlook re-keyed or deleted
-            # the message, a 404, throttling) must leave NO local change: the
-            # old order stamped folder='trash'/'archive' locally, the provider
-            # call then raised into errors_out, and the fabricated folder was
-            # committed anyway — analytics read it as truth, and a failed TRASH
-            # even excluded itself from its own repair. With provider-first, a
-            # raised call skips the local UPDATE below and the row is untouched.
-            if t == "ARCHIVE":
-                await provider.move_to_folder(provider_msg_id, "archive")
-                await db.execute(text("UPDATE email_messages SET folder='archive', updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "TRASH":
-                # Task 4095: the IMAP trash checks the stored Message-ID.
-                await trash_checked(provider, provider_msg_id,
-                                    await _trash_message_id(db, provider, message_id))
-                await db.execute(text("UPDATE email_messages SET folder='trash', updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "MARK_SPAM":
-                await provider.move_to_folder(provider_msg_id, "junk")
-                await db.execute(text("UPDATE email_messages SET folder='junk', updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "MARK_READ":
-                await provider.apply_flags(provider_msg_id, is_read=True)
-                await db.execute(text("UPDATE email_messages SET is_read=true, updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "STAR":
-                await provider.apply_flags(provider_msg_id, is_starred=True)
-                await db.execute(text("UPDATE email_messages SET is_starred=true, updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "MOVE_FOLDER" and a.get("label"):
-                provider_msg_id = await _move_folder_action(
-                    db, provider, message_id, provider_msg_id, a["label"],
-                    account_id)
-            elif t == "LABEL" and a.get("label"):
-                # label_ai: the label is an AI prompt ({{...}}) resolved per-email.
-                lbl = a["label"]
-                if a.get("label_ai"):
-                    lbl = (await _render_template(lbl, email)).strip()
-                if lbl:
-                    await apply_label(
-                        db, provider, message_id, provider_msg_id, lbl)
+            if (t in NOT_REPEATED and isinstance(mail, RuleRun)
+                    and not await mail.start(a)):
+                continue  # another run started it
+            if await _mailbox_act(mail, provider, a, email, account_id):
+                pass
             elif t in ("REPLY", "DRAFT_EMAIL"):
-                # Manual template wins; otherwise the AI drafts. A template with
-                # {{...}} placeholders is rendered against the email first.
-                raw = (a.get("content") or "").strip()
-                manual = bool(a.get("content_manual")) or bool(raw)
-                tmpl = await _render_template(raw, email) if (manual and raw) else ""
-                # Sensitive-data protection: never auto-draft an AI reply on an
-                # email that looks like it carries secrets (static templates are
-                # fine — the user authored them).
-                if not tmpl and skip_ai_drafts:
-                    _log.info("email.draft_skipped_sensitive", account_id=account_id)
-                    continue
-                # The draft dedupe across mailboxes (WS-17 EM-T8g-3 items 3
-                # and 5) runs FIRST. A run that skips changes nothing, so it
-                # never trashes the draft of the thread check below and then
-                # leaves the thread with no draft (review round 1, F1).
-                if await _skip_for_paired_mailbox(db, account_id, message_id):
-                    continue
-                # The subject fill runs BEFORE the thread check below, because
-                # it can raise and the check can trash the old draft. A failed
-                # fill then keeps that draft (task 1128). A kept draft pays one
-                # fill for a {{...}} subject, as a template body already does.
-                subj = await _render_template(
-                    a.get("subject") or f"Re: {email.get('subject', '')}", email)
-                # Dedup (inbox-zero handlePreviousDraftDeletion parity): at most
-                # one AI draft per thread — replace an unmodified prior draft,
-                # preserve one the user edited. Checked BEFORE generating so we
-                # don't waste an LLM call when preserving the user's draft.
-                # ⚠️ This is a LOOK. It trashes nothing. A NO_DRAFT answer or
-                # an empty To then leaves the old draft in place. The old
-                # draft is trashed below, after a good new draft exists
-                # (task 1128 follow-up, as the subject fill above).
-                tid = email.get("thread_id") or ""
-                replace_old = False
-                if tid and account_id and provider is not None:
-                    verdict = await _resolve_existing_thread_draft(
-                        db, provider, account_id, tid, trash=False)
-                    if verdict == "keep":
-                        _log.info("email.draft_skipped_existing",
-                                  account_id=account_id)
-                        continue
-                    replace_old = verdict == "replace"
-                # Static template wins; otherwise the orchestrating drafter
-                # (memory + sales/task-manager + thread history) writes a
-                # context-aware reply. Only the AI path needs the thread.
-                if tmpl:
-                    body = tmpl
+                if isinstance(mail, RuleRun):
+                    made = await _split_reply_draft(
+                        provider, mail, a, email, about, forms, user_email, account_id)
                 else:
-                    # Build the draft context through the SAME single builder the
-                    # interactive paths use (/draft-reply, "Draft with AI"), so the
-                    # highest-volume path gets full parity: hydrated body, thread,
-                    # sender examples + reply memories AND the direction/recipient-
-                    # role signals (self / sender_scope / To / Cc) that make the
-                    # drafter greet the right person and pick the right register.
-                    # Those signals were silently absent on the rule path before —
-                    # the hand-assembled dict carried neither sender_scope nor the
-                    # To/Cc lines. Fall back to a hydrated copy of the base dict if
-                    # the row can't be resolved (it always should here).
-                    draft_email = await _build_reply_context(
-                        db, account_id, str(message_id), user_email)
-                    if draft_email is None:
-                        from gateway.routes.email.core import (
-                            hydrate_message_body,
-                        )
-                        _hb = await hydrate_message_body(
-                            db, str(message_id), user_email)
-                        draft_email = {
-                            **email,
-                            "body": (_hb or "").strip() or email.get("body", ""),
-                            "thread": await _fetch_thread_context(
-                                db, account_id, email.get("thread_id", ""),
-                                provider_msg_id) if email.get("thread_id") else "",
-                            "sender_examples": await _fetch_sender_reply_examples(
-                                db, account_id, email.get("from", "")),
-                            "reply_memories": await _fetch_reply_memories(
-                                db, account_id, email),
-                            "attachments": (await _attachment_summaries(
-                                db, [message_id])).get(str(message_id), ""),
-                        }
-                    # The files of the mail, as an interactive draft reads them
-                    # (H-377). No member waits, so the budget is longer.
-                    draft_email["_files"] = await _rule_draft_files(
-                        db, str(message_id), user_email)
-                    draft_email["_rule_draft"] = True  # old thread cap (task 5890)
-                    body = await _agent_draft_reply(
-                        draft_email, about, forms.of("reply"), user_email, use_agent=True,
-                        confidence=draft_conf,
-                        model=draft_tier, account_id=account_id,
-                    )
-                # Draft-confidence gate: the drafter returns the NO_DRAFT
-                # sentinel (or empty) when it isn't confident enough — skip.
-                if not tmpl and _is_no_draft(body):
-                    _log.info("email.draft_skipped_low_confidence",
-                              account_id=account_id, confidence=draft_conf)
+                    made = await _reply_draft(
+                        db, _OneBlockDraft(provider, account_id, str(message_id),
+                                           provider_msg_id, email, user_email),
+                        a, about, forms, settings)
+                if not made:
                     continue
-                # Signature-in-body: the rule-created draft shows the signature
-                # upstream too (idempotent; send re-signing dedups).
-                body = _signed_draft(forms, body, "reply")
-                to = a.get("to_address") or email.get("from", "")
-                if not to:
-                    continue
-                # A To that the member typed into the rule is their choice,
-                # so Outlook writes it over the To of createReply. With none,
-                # createReply keeps its To, which honours a Reply-To (EM-T10
-                # review round 1).
-                # H-404: the Cc and the Bcc that the rule names go on the
-                # draft, as the card that saved the rule showed them.
-                cc, bcc = _action_copies(a)
-                # A good new draft exists, so the old unmodified one goes now.
-                # The call looks again: a member who edited the old draft
-                # while the model wrote keeps it.
-                if replace_old and await _resolve_existing_thread_draft(
-                        db, provider, account_id, tid) == "keep":
-                    _log.info("email.draft_skipped_existing",
-                              account_id=account_id)
-                    continue
-                draft_pid = await provider.create_draft(
-                    to=[to], subject=subj, body_text=body,
-                    reply_to_message_id=provider_msg_id,
-                    thread_id=email.get("thread_id") or None,
-                    attachments=_load_action_attachments(a, user_email) or None,
-                    cc=cc, bcc=bcc,
-                    exact_to=bool(a.get("to_address")),
-                )
-                # Mirror the draft locally so it shows in the Drafts folder and
-                # in-thread immediately (matches the manual draft write-path).
-                # The From is the sending mailbox (MB-14, EM-T8e-1).
-                if draft_pid and account_id:
-                    held_to = ([to] if a.get("to_address") else
-                               await _unsigned_reply_to(provider, draft_pid, forms, to))
-                    await _upsert_local_draft(
-                        db, account_id, draft_pid, kind="reply",
-                        thread_id=email.get("thread_id") or None,
-                        owner_email=await _draft_from_address(
-                            db, account_id, None if tmpl else draft_email, email),
-                        to_email=to, to_addresses=held_to,
-                        subject=subj, body=body, cc=cc, bcc=bcc,
-                    )
-                # AI-written (non-template) drafts: remember for edit-learning.
-                # commit=False: every caller of _apply_rule_actions holds a
-                # _tenant_session — a mid-block commit would end that
-                # transaction and drop the tenant GUC for everything after it
-                # (H2; found by the adversarial review, not the suites).
-                # WS-17 EM-G11c2 fix round 1 (G7): a TEMPLATE draft records
-                # its text too, under its own key, so the cleanup after a send
-                # trashes it, as on main. The key keeps it out of the
-                # edit-learning, which reads the bare thread id only.
-                if account_id:
-                    await _record_rule_draft(
-                        db, account_id, email.get("thread_id") or "", body,
-                        template=bool(tmpl))
             elif t == "FORWARD" and a.get("to_address"):
                 note = await _render_template(
                     (a.get("content") or "").strip(), email)
@@ -871,13 +964,12 @@ async def _apply_rule_actions(
                     cc=fcc, bcc=fbcc,
                 )
                 if fwd_pid and account_id:
-                    await _upsert_local_draft(
-                        db, account_id, fwd_pid, kind="forward", thread_id=None,
-                        owner_email=await _draft_from_address(
-                            db, account_id, email),
-                        to_email=a["to_address"],
-                        subject=fwd_subject, body=fwd, cc=fcc, bcc=fbcc,
-                    )
+                    # `partial`, because the write can wait for the final
+                    # block, and this loop then holds a later action.
+                    await mail.write(partial(
+                        _save_forward_copy, account_id=account_id,
+                        draft_pid=fwd_pid, email=email, to=a["to_address"],
+                        subject=fwd_subject, body=fwd, cc=fcc, bcc=fbcc))
             elif t == "NOTIFY_ME":
                 await _notify_me(db, a, email, message_id, user_email=user_email,
                                  account_id=account_id, rule_id=rule_id)
@@ -891,6 +983,8 @@ async def _apply_rule_actions(
             else:
                 continue
             done.append(t)
+        except RunWaits:
+            raise  # not an error of the act: the next cycle does it
         except Exception as exc:
             if t not in _NO_MAILBOX_ACTIONS and is_message_gone(exc):
                 # The provider has no such message: it moved or was deleted
@@ -903,11 +997,7 @@ async def _apply_rule_actions(
                     errors_out.append({"type": t or "?",
                                        "error": MESSAGE_GONE_DETAIL})
                 continue
-            # A refusal names the host and the reason, and never the path
-            # or the query of the URL (EM-T13b-2).
-            err = (f"webhook refused: {exc}"
-                   if isinstance(exc, outbound_guard.OutboundRefused)
-                   else str(exc))
+            err = _action_error(t, exc)
             _log.warning("email.rule_action_failed", action=t, error=err[:160])
             if errors_out is not None:
                 errors_out.append({"type": t or "?", "error": err[:160]})

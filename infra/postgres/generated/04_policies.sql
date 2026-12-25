@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 219
+-- Tables in this phase: 221
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -2199,6 +2199,13 @@ CREATE POLICY studio_code_favourites_tenant_isolation ON studio_code_favourites
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE team_channel_tags ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_tags FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_tags_tenant_isolation ON team_channel_tags;
+CREATE POLICY team_channel_tags_tenant_isolation ON team_channel_tags
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE team_channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team_channels FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS team_channels_tenant_isolation ON team_channels;
@@ -2287,6 +2294,13 @@ ALTER TABLE team_channel_forgotten_senders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team_channel_forgotten_senders FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS team_channel_forgotten_senders_tenant_isolation ON team_channel_forgotten_senders;
 CREATE POLICY team_channel_forgotten_senders_tenant_isolation ON team_channel_forgotten_senders
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_chat_member_matches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_chat_member_matches FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_chat_member_matches_tenant_isolation ON team_chat_member_matches;
+CREATE POLICY team_chat_member_matches_tenant_isolation ON team_chat_member_matches
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

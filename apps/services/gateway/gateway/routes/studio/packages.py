@@ -44,6 +44,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
 ``GET /packages/{id}/audience``          who can use the app, for its owner only
                                          (WS-STU SHARE-3a-1)
+``POST /packages/{id}/share/check``      what a share or an unshare does, before
+                                         it happens (WS-STU SHARE-3a-3a)
 ``POST /packages/{id}/versions/{n}/``    the owner asks for the approval for
 ``approval``                             the org (202)
 ``GET /approvals?state=pending``         what waits for an approval (holders)
@@ -86,7 +88,8 @@ that names nothing get 404, so a holder learns nothing of a private package.
 Another state is 409 ``review_conflict``. The store writes the audit row in
 the same transaction. The chat twins of these four routes are J2b-3a
 (``studio_tools.studio_request_approval``, ``studio_list_approvals``,
-``studio_approve`` and ``studio_reject``). The twin of a share is J2b-3b.
+``studio_approve`` and ``studio_reject``). The twin of a share is
+SHARE-3a-3b.
 
 **The read of a member who is not the owner (WS-STU J2a).** ``GET
 /packages/{id}`` reads the owner first, and that answer does not change.
@@ -332,6 +335,15 @@ for an install that is not private, active and kept, 403 ``not_owner`` and
 404 ``install_not_found``. ``shared_by_another_owner`` is 409, because the
 list is good and the state of the org refuses it.
 
+**The check of a share (WS-STU SHARE-3a-3a,
+``ai_studio_rows/SHARE-3a-3.md``).** ``POST /packages/{id}/share/check`` finds
+people by name or address and gives a ``share_hash`` over all that it shows. It
+takes no lock and writes nothing. The share takes ``version`` and
+``share_hash`` back, and builds the same card under its locks. A difference is
+409 ``version_changed`` or ``consent_changed``, and nothing is written. An
+outside agent and a sandbox get 401 at the door. A dispatched run gets 404 on
+the check, the share and the unshare.
+
 **The per-person unshare (WS-STU J2b-5, ``ai_studio.md`` §14 J2b-5).**
 ``DELETE /packages/{id}/share/{email}`` takes the share back from one
 person, through ``promotion.unshare_person``. The order is the order of the
@@ -528,7 +540,7 @@ from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from gateway.db import tenant_session as _tenant_session
-from gateway.package_host import audience, promotion, studio_app, viewer
+from gateway.package_host import audience, promotion, share_check, studio_app, viewer
 from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
@@ -1154,12 +1166,26 @@ def _template_served(template_id: object, organization_id: str | None) -> bool:
     return flags.ops_apps_allowed(organization_id) and flags.logic_allowed(organization_id)
 
 
+def _publish_served(app_id: object, organization_id: str | None) -> bool:
+    """True when a draft with the manifest id *app_id* may publish (task 6770).
+
+    Only a listing of ``templates.OPS_TEMPLATE_IDS`` keeps its gate here. The id
+    of a reference app is no gate: a member chooses the id of their own app, and
+    ``expenses`` or ``visits`` is a plain word. An org off ``STUDIO_CODE_FIRST_ORGS``
+    still cannot see or install the reference app (:func:`_template_listed`), and a
+    draft with files still asks the code-right gate. The org comes from the
+    session (R5)."""
+    if isinstance(app_id, str) and app_id in templates.CODE_TEMPLATE_IDS:
+        return True
+    return _template_served(app_id, organization_id)
+
+
 def _template_listed(template_id: object, organization_id: str | None) -> bool:
     """True when the gallery shows *template_id* to the org, and the install
     takes it (task 6415). That is :func:`_template_served`, less a block
     template of ``templates.REPLACED_BY`` for an org on
     ``STUDIO_CODE_FIRST_ORGS``: that org sees the reference app in its place.
-    The publish asks :func:`_template_served` only, so a package that a member
+    The publish asks :func:`_publish_served` only, so a package that a member
     made from the block template before still publishes. The org comes from the
     session (R5)."""
     if not _template_served(template_id, organization_id):
@@ -2308,7 +2334,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     OPM-1: a draft whose manifest id is an Operations listing
     (``templates.OPS_TEMPLATE_IDS``) publishes only for an org on
     ``OPS_APPS_ORGS``. Else the answer is 422 :data:`TEMPLATE_OFF`, before
-    any write. So the publish route is no second door to the listing.
+    any write. So the publish route is no second door to the listing. The id
+    of a reference app is no gate here (:func:`_publish_served`, task 6770).
 
     G8b: the call asks ``members_holding_studio`` (``_studio_held``) BEFORE
     it opens its session, and the store asks the code-right gate only when
@@ -2336,7 +2363,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             if current is None:
                 raise _not_found()
             draft_id = current.manifest.get("id") if isinstance(current.manifest, dict) else None
-            if not _template_served(draft_id, user.organization_id):
+            if not _publish_served(draft_id, user.organization_id):
                 raise _unprocessable(TEMPLATE_OFF, [{"path": "$.id", "message": TEMPLATE_OFF}])
             if first_of is not None:
                 if current.live_version is not None:
@@ -3873,6 +3900,48 @@ NO_PRIVATE_SHARE = ("A share with people starts from your own private install, a
                     "has none. Publish the app first.")
 
 
+#: SHARE-3a-3a: the 409 of a share whose card is not the card of now.
+SHARE_MOVED = ("The app or a person changed after you checked this share, so nothing was shared. "
+               "Check it again, then share it.")
+#: SHARE-3a-3a: the 422 of a share that names one of the two keys only.
+BAD_SHARE_KEYS = ("version and share_hash come together from the check of the share. Send both as "
+                  "they are, or leave both out.")
+BAD_ACT = "act is share or unshare. Send one of the two, or leave it out for a share."
+
+
+def _share_card_sent(body: Mapping[str, Any]) -> tuple[int, str] | None:
+    """The ``version`` and the ``share_hash`` that the member agreed to, or None
+    when the body holds neither key (SHARE-3a-3a). A null, a bad value or one
+    key alone is 422, so a broken caller never shares with no check."""
+    if "version" not in body and "share_hash" not in body:
+        return None
+    version, sent = body.get("version"), body.get("share_hash")
+    if (isinstance(version, int) and not isinstance(version, bool)
+            and 1 <= version <= store.MAX_VERSION
+            and isinstance(sent, str) and _HASH.fullmatch(sent)):
+        return version, sent
+    raise _unprocessable(BAD_SHARE_KEYS, [{"path": "$.share_hash", "message": BAD_SHARE_KEYS}])
+
+
+async def _share_card(db: Any, user: UserContext, pid: str, target: store.InstallTarget,
+                      install_id: str, act: str, people: object, *,
+                      locked: bool = False) -> dict[str, Any]:
+    """The ONE builder of a share card, for the check and for the share
+    (SHARE-3a-3a). It runs each refusal of the share, then
+    ``share_check.card``. *locked* is True in the share, which holds the
+    ``apps`` row and takes only addresses. A store refusal is
+    ``host_store.InstallError``."""
+    owner = user.email or ""
+    wanted = (share_check.addresses(people, owner) if locked
+              else share_check.asks(people, owner))
+    if act == share_check.SHARE:
+        _approval_gate(pid, target)
+    return await share_check.card(
+        db, act=act, app_id=pid, live_version=target.live_version, paused=target.paused,
+        install_id=install_id, owner=owner, wanted=wanted,
+        org=user.organization_id, locked=locked)
+
+
 def _share_refused(user: UserContext, exc: host_store.InstallError) -> HTTPException:
     """A refusal of the share store, as :func:`_refused` answers it, with one
     change: ``shared_by_another_owner`` is 409 and not 422."""
@@ -3891,10 +3960,16 @@ async def share_package(
 
     The body is ``{"people": [address, ...]}``. The share needs
     ``studio:publish`` (D180.3). The install stays private, and each person
-    reads the installed version as a viewer (J2a). 200 with the addresses."""
+    reads the installed version as a viewer (J2a). 200 with the addresses.
+
+    SHARE-3a-3a: the body can hold the ``version`` and the ``share_hash`` of
+    ``POST .../share/check``. The card is then built again under the locks, and
+    a difference is 409 with nothing written. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
         raise _not_found()
     pid = _package_id(package_id)
     # D180.3: the share verb gates each share to others. Fail closed, before a session.
@@ -3909,9 +3984,20 @@ async def share_package(
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        agreed = _share_card_sent(body)
+        if agreed is not None and agreed[0] != target.live_version:
+            raise HTTPException(status_code=409, detail={
+                "code": VERSION_CHANGED, "message": SHARE_MOVED,
+                "live_version": target.live_version})
         # SBX-6c: a code package goes to people only at an approved version.
         _approval_gate(pid, target)
         try:
+            if agreed is not None:
+                now = await _share_card(db, user, pid, target, install_id, share_check.SHARE,
+                                        body.get("people"), locked=True)
+                if now["share_hash"] != agreed[1]:
+                    raise HTTPException(status_code=409, detail={
+                        "code": CONSENT_CHANGED, "message": SHARE_MOVED})
             people = await promotion.share_with_people(
                 db, install_id=install_id, emails=body.get("people"), sharer=user.email or "")
         except host_store.InstallError as exc:
@@ -3927,6 +4013,53 @@ async def share_package(
                     "count": len(people), "people": list(people)})
     _log.info("studio.packages.shared", package_id=pid, count=len(people))
     return {"people": list(people)}
+
+
+@router.post("/packages/{package_id}/share/check")
+async def check_share(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """What a share or an unshare of a package of the caller does, before it
+    happens (``ai_studio_rows/SHARE-3a-3.md``, SHARE-3a-3a).
+
+    The body is ``{"people": [name or address, ...]}``, at most 10, with an
+    optional ``act``: ``share`` or ``unshare``. The gates and the refusals are
+    those of the act. ``asked`` holds one row for each entry: the person, the
+    people to choose from, or one text for nobody. It never repeats the entry.
+    ``share_hash`` is a text only when each entry names one person. A share says
+    who has the app now (``shared``, ``opens``), and an unshare what each person
+    ``keeps``. ``roles`` and ``can_save`` hold after the act. A 422 of one entry
+    names its ``position``. The hash is no one-time approval (``share_check``).
+
+    A read: no lock, no write, no audit row, no message and no log line about a
+    person. The DELETE of the share takes no hash, because it only takes a
+    right away. A dispatched run gets 404."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
+        raise _not_found()
+    pid = _package_id(package_id)
+    # D180.3: the right of the share reads what a share does. Fail closed.
+    if not user.has_permission(SHARE_RIGHT):
+        raise _forbidden(NO_SHARE_PEOPLE_RIGHT)
+    raw = await _raw_body(request, MAX_SHARE_BODY_BYTES)
+    async with _tenant_session() as db:
+        target, install_id = await _owned_private_install(db, user, pid, lock=False)
+        body = _parse_json(raw)
+        act = body.get("act", share_check.SHARE)
+        if act not in share_check.ACTS:
+            raise _unprocessable(BAD_ACT, [{"path": "$.act", "message": BAD_ACT}])
+        if install_id is None:
+            raise HTTPException(status_code=409, detail={
+                "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        try:
+            return await _share_card(db, user, pid, target, install_id, act, body.get("people"))
+        except host_store.InstallError as exc:
+            raise _share_refused(user, exc) from None
 
 
 # ── The roles of an install (WS-STU SHARE-1a, task 6550) ───────────────────
@@ -4059,10 +4192,13 @@ async def unshare_package(
     The right is ``studio:publish`` (D180.3), as for the share. Only the
     share row that the caller made for that person goes. A consent row and
     a share of another member stay. A pause never blocks it. 200 with
-    ``{removed: bool}``: ``false`` when the person had no share row."""
+    ``{removed: bool}``: ``false`` when the person had no share row. An agent
+    gets 404 (SHARE-3a-3a)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
         raise _not_found()
     pid = _package_id(package_id)
     # D180.3: the share verb gates each share to others. Fail closed, before a session.
@@ -4099,8 +4235,8 @@ async def unshare_package(
 # ── Keep and Restore of the private install (WS-PKG PKG-10d) ───────────────
 
 
-async def _owned_private_install(db: Any, user: UserContext,
-                                 pid: str) -> tuple[store.InstallTarget, str | None]:
+async def _owned_private_install(db: Any, user: UserContext, pid: str, *, lock: bool = True,
+                                 ) -> tuple[store.InstallTarget, str | None]:
     """The ONE owner rule of the private install (PKG-10d, PKG-10e-1). It
     answers the package row that ``lock_for_install`` read, and the id of
     the private install of the session member for the package *pid*, in the
@@ -4112,9 +4248,11 @@ async def _owned_private_install(db: Any, user: UserContext,
     archived package, so each of them is 404 ``Not found``. Keep and Restore
     call it through :func:`_own_private_install`. The lifetime read and the
     unshare call it direct. The share with people reads the row for the
-    approval of SBX-6c (:func:`_approval_gate`)."""
+    approval of SBX-6c (:func:`_approval_gate`). The check of a share passes
+    *lock* False, because it writes nothing (SHARE-3a-3a)."""
     with _store_errors():
-        target = await store.lock_for_install(db, user.email, pid)
+        target = await (store.lock_for_install(db, user.email, pid) if lock
+                        else store.read_install_target(db, user.email, pid))
     if target is None:
         raise _not_found()
     found = await host_store.private_install_id(db, app_id=pid, member=user.email or "")

@@ -1,6 +1,6 @@
 # Onboarding — the first hour of a founder and of a member
 
-**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04.** Verified against code on 2026-11-02, at
+**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 and OB-10 are built dark, 2026-12-24.** Verified against code on 2026-11-02, at
 `origin/main` `a5cbbdee2`. Board row: **WS-OB** (`work_plan.md` §2). Metorite:
 the Onboarding project, epics 669 and 1351. The owner accepted §9 on 2026-11-02,
 recorded as **D150**. The owner accepted §12.10 the same day, recorded as
@@ -194,14 +194,15 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **OB-1a** | `setup_status` and `GET /shell/setup`, with the steps of §4 and §5 | A test per step shows `open`, then `done` after its row lands. R8: a real database | AGENT-SAFE · MEDIUM |
 | **OB-1b** | The Get started card on My Day (§6), and the `setup` prefs key (§7.2) | A vitest test per rule of §6. An e2e test: hide, reload, still hidden | AGENT-SAFE · MEDIUM. BUILT 2026-12-04, dark behind `NEXT_PUBLIC_GET_STARTED_CARD` (task 1342). `setup` is in `PREF_KEYS`. The card steps are the ids of `setup_status.REGISTRY`, and `company_context` and `connect_surfaces` join when their slices ship |
 | **OB-1c** | Invite on the card. One `InviteForm`, moved out of `OrganizationAdmin.tsx`, serves the card and Settings | One component in both places, with `lib/inviteSeat.ts` unchanged. An e2e test sends from the card | AGENT-SAFE · MEDIUM. BUILT 2026-12-04, dark behind `NEXT_PUBLIC_GET_STARTED_CARD` (task 1343). `InviteForm` is in `src/components/`. The card sends one call for each address through the same code as Settings, and `lib/inviteSeat.ts` is unchanged. A refusal or a failed mail keeps the form on the card until the member presses Close |
-| **OB-4** | One welcome dialog (F2, M2). The invite step leaves it, because the card does that now | A founder sees one dialog, then My Day with the card. The welcome e2e cases change in the same PR | AGENT-SAFE · LOW |
+| **OB-4** | One welcome dialog (F2, M2). The invite step leaves it, because the card does that now | A founder sees one dialog, then My Day with the card. The welcome e2e cases change in the same PR | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1344), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs My Day and the shell nav (`oneWelcome`). The founder of an Aroh build keeps "Your company is ready", the only dialog that person sees. "Show me around" leaves with the invite step, and GD-5b (task 1493) adds it to the new dialog. Fences: `welcomeSteps.test.ts` and `e2e/shell-presets.spec.ts`, "one welcome dialog (OB-4)" |
 | **HLP-1** | Help → Get started opens the card again. It is part of task 673 | Clears `hidden_at`. One e2e test | AGENT-SAFE · LOW. BUILT 2026-12-24, dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. Fences: `getStartedOpen.test.ts`, `shellNav.test.ts` and `e2e/get-started-card.spec.ts`. The other Help rows of task 673 (guides, what is new, report, contact) wait for their pages and a support address |
 | **OB-2** | One useful answer after the first mail sync (§12.4). Task 671 | A new member who finishes the first sync sees one answer built from that mail | AGENT-SAFE · MEDIUM |
 | **OB-3** | The empty state of each live app teaches (P8), through `components/EmptyState.tsx`. Task 672 | Each live pane has one first act and one "Ask the assistant how". A source test lists the panes | AGENT-SAFE · LOW |
 | **OB-5** | The chat reads `setup_status`, and opens each step's form filled | A tool test per step. The chat never sends an invite itself (D89 jobs, D-PM-40) | AGENT-SAFE · MEDIUM |
 | **OB-6** | `connect_calendar` joins the registry | Waits on CE-10 | AGENT-SAFE · LOW |
 | **OB-7** | An admin sees which members have open steps. It joins SH-8 (task 953) | Waits on SH-8 | AGENT-SAFE · MEDIUM |
-| **OB-10 to OB-26** | The AI-led layer. §12.7 holds the order | Each task holds its own test | Mixed. OB-26 is OWNER-GATE |
+| **OB-10** | Three first asks from the welcome answer, on My Day and in the empty chat (§12.2) | A test for each preset shows three asks. A click sends the ask. No ask needs a connection | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1345), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs `NEXT_PUBLIC_CHAT_FIRST`. Fences: `firstAsks.test.ts` and `e2e/first-asks.spec.ts` |
+| **OB-11 to OB-26** | The AI-led layer. §12.7 holds the order | Each task holds its own test | Mixed. OB-26 is OWNER-GATE |
 
 **Metorite tasks.** OB-0 is 1337, OB-0b is 1339, OB-0c is 1340 and OB-0d is
 1350. OB-1 is 670, with OB-1a 1341, OB-1b 1342 and OB-1c 1343. OB-2 is 671 and
@@ -321,6 +322,20 @@ The welcome question already exists. OB-10 uses its answer. My Day and the empty
 chat show three clickable asks for that answer. An empty box never greets a new
 member. The hello of §13 (D177) is the one greeting, and it carries its own
 three asks.
+
+**The rules of the asks** (`src/lib/shell/firstAsks.ts`).
+
+1. A fixed table holds three asks for each preset. No model writes an ask.
+2. "Skip for now" gives the asks of the role's preset. The default layout of the
+   company wins over the role, as it does for the layout.
+3. No ask needs a mailbox, a calendar or an integration. An ask that reads work
+   says what to do when there is none.
+4. A member who cannot open the app of an ask gets a general ask in its place.
+5. A feed card that makes a pill takes the place of the asks. On My Day an open
+   chat hides them too, because it shows the same three.
+6. On My Day the asks leave when the member first writes to the assistant. The
+   server holds that mark (`chat_first_message_at`). In the empty chat they stay
+   the fixed list.
 
 ### 12.3 The new organization: company context
 
