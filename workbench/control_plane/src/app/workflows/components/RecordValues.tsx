@@ -169,6 +169,7 @@ export function useTakenValues(
             return { value: String(i), label: v && !v.problem ? sourceName(v) : "An app that you cannot open now" };
           })}
           onChange={(i) => setChosen(ctx.triggers.sources[Number(i)] ?? null)}
+          containFocus
           widthClass="w-full"
         />
       )}
@@ -195,6 +196,8 @@ export function useTakenValues(
         ]}
         onChange={(key) => pick(f.key, key)}
         filterAbove={8}
+        // This list is the one way back to a fixed value, so a keyboard must reach it.
+        containFocus
         align="end"
         widthClass="max-w-[9rem]"
       />

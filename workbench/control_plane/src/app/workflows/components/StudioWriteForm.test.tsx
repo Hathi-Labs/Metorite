@@ -561,6 +561,9 @@ describe("a value of the record (BRAIN-5d-2)", () => {
     expect(ways(taken({ title: REF }), [{ kind: "schedule", enabled: true, config: {} }])).toEqual(BUTTON);
     const gone = trigger();
     expect(ways(taken({ title: REF }), [{ ...gone, config: { ...gone.config, event_type: "studio.record.deleted" } }])).toEqual(BUTTON);
+    // A keyboard reaches both lists. The browser run showed that Tab skips a list without this.
+    const src = readFileSync(new URL("./RecordValues.tsx", import.meta.url), "utf8");
+    expect(src.match(/^\s+containFocus$/gm) ?? []).toHaveLength(src.match(/<SelectButton\b/g)!.length);
     // The app of the source is not read yet.
     clearAll();
     seed();
