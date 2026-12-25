@@ -976,6 +976,13 @@ def test_the_counted_size_is_never_less_than_the_real_one_and_moves_only_by_a_st
                 assert counts[0] == counts[1] == counts[12], kind
             if bound < sf.MAX_RECORD_BYTES:
                 assert store._kept_bytes(field, bound + 1) == (sf.MAX_RECORD_BYTES,) * 2, kind
+    # A choice list of up to 4,096 bytes shows no size at all, and a wider one counts in steps.
+    for options, whole in ((40, True), (60, False)):
+        field = _of("multiSelect", options=[f"{i:02d}" + "o" * 78 for i in range(options)])
+        bound = sf.max_entry_bytes(field)
+        assert (bound <= 4_096) is whole and bound > 1_024
+        assert store._kept_bytes(field, 0) == store._kept_bytes(field, 100) == (
+            bound if whole else 1_024, bound)
     # A key with no field: the whole record is its bound.
     assert store._kept_bytes(None, 0) == store._kept_bytes(None, 99) == (1_024, sf.MAX_RECORD_BYTES)
     # Each of these types shows nothing of ONE value. A list of them counts in steps.
