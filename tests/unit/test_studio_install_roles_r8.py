@@ -341,10 +341,13 @@ def test_r8_the_reach_is_the_open_route_over_random_states(aworld) -> None:
     seen: set[str | None] = set()
 
     async def go() -> None:
-        await aud._share(w, ANA, BEN, DEB)
+        await aud._share(w, ANA, BEN, DEB, CAT)
         # ENG is the older team, so it wins for Ben, who is in both.
         for scope in (ENG, SALES, "org", CAT):
             await aud._install(w, scope)
+        # The pin of Cat is older than the share, so it wins for her.
+        _admin(w, "UPDATE package_install SET created_at = now() - interval '9 days' WHERE "
+                  "app_id = CAST(:p AS uuid) AND scope_subject = :u", u=CAT)
         for scope in ("private", ENG, SALES, "org"):
             await _map_all(w, scope)
         for _ in range(12):
@@ -442,7 +445,7 @@ def test_r8_no_name_of_org_b_shows(aworld, monkeypatch, bypass: bool) -> None:
     _run(w, go)
     # The address of org B in a stored map: the PUT refuses it, so this is a seed.
     _admin(w, "UPDATE package_install SET role_map = CAST(:m AS jsonb) WHERE app_id = "
-              "CAST(:p AS uuid)", m=json.dumps({EDITOR: [ANA_LOW, SALES, ZED]}))
+              "CAST(:p AS uuid)", m=json.dumps({EDITOR: [ANA_LOW, SALES, ZED, "org"]}))
     _admin(w, "UPDATE org_group SET display_name = 'Zebra' WHERE organization_id = "
               "CAST(:o AS uuid)", o=w.b)
     if bypass:
@@ -455,7 +458,10 @@ def test_r8_no_name_of_org_b_shows(aworld, monkeypatch, bypass: bool) -> None:
 
     got, others = _run(w, read)
     assert {s: one["name"] for s, one in got["reach"].items()} == {
-        ANA_LOW: "Ana Diaz", SALES: "Sales", ZED: None}
+        ANA_LOW: "Ana Diaz", SALES: "Sales", ZED: None, "org": None}
+    # The counts hold the people of org A only.
+    assert got["reach"]["org"]["people"] == len(_members(w, "org"))
+    assert got["reach"][SALES]["people"] == 1
     assert got["reach"][ZED]["reason"] == "not_active"
     assert "Zed" not in json.dumps(got) and "Zebra" not in json.dumps(got)
     assert others == [(404, "Not found")] * 4

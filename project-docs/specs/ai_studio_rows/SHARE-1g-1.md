@@ -47,7 +47,7 @@ The dialog can then say "3 of 12 people". At zero, the reason is the one of the 
 **The locks and the time.** The GET takes no lock. The PUT reads its facts after the commit, so no lock waits for them. When that read fails, the save stands. The answer is then 200 with the map and its `map_hash`. `can`, `core`, `changed` and `reach` are null, and one log line names the kind of the error.
 
 - The org of the test has 5,000 people in 40 teams. The map names 160 people and 40 teams.
-- The GET took 310 ms to 400 ms on a busy box, and the PUT held the org lock for at most 30 ms.
+- The GET took 310 ms to 490 ms on a busy box, and the PUT held the org lock for at most 30 ms.
 - An app at each cap (50 objects, 60 fields, 16 roles) gives an answer of 700 KB, and `can` takes 230 ms.
 - The page of `store.read_audience` holds each named person, because only a person on the page has each team.
 
