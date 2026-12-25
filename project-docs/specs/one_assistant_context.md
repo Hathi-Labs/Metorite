@@ -3771,7 +3771,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/packSwi
 
 ## 10. Retire the specialist assistants (RSA, owner 2026-11-30)
 
-**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749), RSA-2a (CRM, task 4564) and RSA-2d (`task-manager` and `apis-config`, task 6759) are BUILT, dark (2026-12-24). RSA-3 (task 4551) has rows H, I and M BUILT, dark, and its other rows and RSA-4 are DESIGN.
+**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749), RSA-2a (CRM, task 4564) and RSA-2d (`task-manager` and `apis-config`, task 6759) are BUILT, dark (2026-12-24). RSA-3 (task 4551) has rows A, H, I and M BUILT, dark, and its other rows and RSA-4 are DESIGN.
 
 The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
 
@@ -3854,7 +3854,7 @@ A batch run with no org and no `source` in its payload logs `run_missing_org` wi
 
 | Row | Caller | Where | Agents | What RSA-3 does |
 |---|---|---|---|---|
-| A | The email draft consult | `gateway/routes/email/automation/drafting.py:1746` (`_CONSULT_AGENTS`), run at `:2301` | CRM and Projects | Move it to a read-only run of the orchestrator with the `crm-records` and `projects` read tools |
+| A | The email draft consult | `gateway/routes/email/automation/drafting.py:1746` (`_CONSULT_AGENTS`), run at `:2301` | CRM and Projects | BUILT (task 4551), dark. For an organization on the flag, `orchestrator/consult.py` runs the orchestrator with the read tools of one pack and no other tool, as the owner of the mailbox, with `no_egress`. A run that cannot start keeps the specialist, such as Projects in a covered organization. RSA-4 removes that path |
 | B | The meeting notes copilot | `gateway/routes/notes/copilot_context.py:69-79` and `:279-282`, call at `:237-244` | Projects | Move it to a read-only run of the orchestrator with the `projects` read tools |
 | C | The batch path of a hand-off tool | `orchestrator/agents.py:1059` (`delegate_to_agent`), `:1182` (a specialist tool with no queue), `acb_skills/agent_tools.py:225` and `:407` | Any | RSA-2 refuses each name of `RETIRED_OWNERS` only in a run that holds a non-read-only pack record, in an org that is not covered (§10.7, point B2c). A shared room, a delegated run, a run with no card and a batch run keep the hand-off. RSA-3 moves each of them |
 | D | `call_agent_background` | `acb_skills/agent_tools.py:921`, run at `:961` | Any | The same rule as row C. The function asks `pack_only_refusal` today (`:944`), and RSA-2 adds the retired-owner refusal beside it, for a run with a record. A run with no record keeps the hand-off until RSA-3 |

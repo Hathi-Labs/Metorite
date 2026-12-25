@@ -6920,6 +6920,9 @@ class _BatchPacks:
     run_ctx: dict[str, Any]
     is_authorized: Any = None
     applied: Any = None
+    #: RSA-3 row A: the packs of a consult run (``orchestrator.consult``). With
+    #: one, the run holds the read tools of these packs and nothing else.
+    consult: tuple[str, ...] = ()
 
 
 def _whatsapp_pack_turn_due(agent_name: str, organization_id: str | None) -> bool:
@@ -6942,7 +6945,7 @@ def _whatsapp_pack_turn_due(agent_name: str, organization_id: str | None) -> boo
 def _batch_packs_for_run(
     agent_name: str, organization_id: str | None, thread_id: str, *, run_id: str,
     session_user: str | None, parent_ctx: Any, batch_thread: bool, no_egress: bool,
-    is_authorized: Any,
+    is_authorized: Any, consult: tuple[str, ...] = (),
 ) -> _BatchPacks | None:
     """G2 (task 3494): the :class:`_BatchPacks` of this batch run, or None.
 
@@ -6951,9 +6954,15 @@ def _batch_packs_for_run(
     stamp, the session's member (*session_user*), the solo answer
     (:func:`run_is_solo`) and the parent's binding. With the flag empty, or
     off the WhatsApp channel, it is None. :func:`_start_pack_turn` checks
-    each gate again."""
+    each gate again.
+
+    RSA-3 row A: *consult* names the packs of a consult run. It never comes from a
+    payload. A consult that has no org of its own gets no holder, and
+    :func:`_assemble_batch_agents` then refuses it."""
     org = _current_run_org()
-    if not org or org != organization_id or not _whatsapp_pack_turn_due(agent_name, org):
+    if not org or org != organization_id:
+        return None
+    if not consult and not _whatsapp_pack_turn_due(agent_name, org):
         return None
     from acb_skills.write_artifact import artifact_context
 
@@ -6965,7 +6974,7 @@ def _batch_packs_for_run(
         run_ctx={**dict(artifact_context()), "run_id": run_id, "session_id": thread_id,
                  "agent_name": agent_name, "member": member,
                  "batch_thread": batch_thread, "no_egress": no_egress},
-        is_authorized=is_authorized,
+        is_authorized=is_authorized, consult=consult,
     )
 
 
@@ -7043,6 +7052,15 @@ async def _assemble_batch_agents(
     agents = loaded.build_agents()
     # Honour .github/agents/<name>.agent.md (instructions override).
     md_spec = _apply_agent_md_overrides(agents, loaded.agent_dir, agent_name)
+    if packs is not None and packs.consult:
+        # RSA-3 row A: the read tools of the named packs, and none of the steps
+        # below, so no platform tool, hand-off, MCP server or API tool goes in.
+        from orchestrator.consult import apply_consult_packs
+
+        packs.applied = await apply_consult_packs(
+            agents, packs.consult, packs.run_ctx, member=packs.member)
+        agents = _unknown_tool_view(_gemini_view(agents, agent_name), step=step)
+        return agents, md_spec, frozenset()
     if packs is not None:
         packs.applied = await _apply_batch_packs(packs, agents, loaded, agent_name=agent_name)
     _apply_own_tool_scope(
@@ -7118,6 +7136,7 @@ async def run_agent(
     organization_id: str | None = None,
     session_user: str | None = None,
     solo_room: bool | None = None,
+    consult_packs: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Dynamically load and execute a named agent.
 
@@ -7145,6 +7164,9 @@ async def run_agent(
         solo_room:     True when the run boundary knows this run is the
                        member's own, not a shared room (WS-63 PZ-2,
                        :data:`_RUN_SOLO_ROOM`). ``None`` keeps the parent's.
+        consult_packs: RSA-3 row A. The packs of a consult run. Only
+                       ``orchestrator.consult.ask`` passes it. The run then
+                       holds the read tools of these packs and nothing else.
 
         The final MAF agent result dict.
 
@@ -7192,6 +7214,7 @@ async def run_agent(
                     run_id=run_id, thread_id=thread_id, model=model,
                     organization_id=organization_id,
                     session_user=session_user,
+                    consult_packs=consult_packs,
                 )
             finally:
                 # WS-43d (§16.3): inside the scope, so the run's own context
@@ -7220,6 +7243,7 @@ async def _run_agent_inner(
     organization_id: str | None = None,
     #: The signed-in member, from the route's session. See `_run_member`.
     session_user: str | None = None,
+    consult_packs: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The batch run itself. Call :func:`run_agent`, not this — this one assumes
     the acting-user scope is already open.
@@ -7577,8 +7601,12 @@ async def _run_agent_inner(
                 agent_name, organization_id, thread_id, run_id=run_id,
                 session_user=session_user, parent_ctx=_parent_ctx,
                 batch_thread=_batch_thread, no_egress=_no_egress,
-                is_authorized=_authorizer,
+                is_authorized=_authorizer, consult=consult_packs,
             )
+            if consult_packs and _batch_packs is None:
+                from orchestrator.consult import ConsultUnavailable
+
+                raise ConsultUnavailable("the consult has no organization of its own")
             # The one batch assembly. The self-anneal retry calls it too.
             agents, _batch_md_spec, _run_tools = await _assemble_batch_agents(
                 loaded, agent_name=agent_name,
@@ -7999,6 +8027,13 @@ async def _run_agent_inner(
             raise AgentRunError(
                 budget_line(_budget), agent_name=agent_name, run_id=run_id,
                 original=exc,
+            ) from exc
+
+        # RSA-3 row A: a retry holds no pack tool, so a retried consult would
+        # answer from nothing. It fails, and the caller goes on without a fact.
+        if consult_packs:
+            raise AgentRunError(
+                str(exc), agent_name=agent_name, run_id=run_id, original=exc,
             ) from exc
 
         # ── Self-annealing: detect → fix in-process → retry → LLM recovery ──
