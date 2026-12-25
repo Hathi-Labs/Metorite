@@ -295,6 +295,19 @@ async def test_the_assignee_picker_offers_no_retired_agent(
     assert got == (["app-builder"] if hidden else names)
 
 
+async def test_the_picker_hides_a_retired_agent_in_any_case(monkeypatch) -> None:
+    """Mutation: compare the stored name with no ``lower()`` -> red."""
+    from gateway.routes.projects import assignees
+
+    class _Db:
+        async def execute(self, *_a: Any) -> Any:
+            row = SimpleNamespace(name="Task-Manager", description="")
+            return SimpleNamespace(fetchall=lambda: [row])
+
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG)
+    assert await assignees._agent_rows(_Db(), "", ORG) == []
+
+
 def test_the_picker_reads_the_tenant_of_the_session() -> None:
     """Mutation: pass no org, or one of the request -> red."""
     import inspect
