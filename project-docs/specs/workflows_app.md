@@ -94,7 +94,7 @@ Feature IDs `F1..F15`; Must/Should/Could is for v1 (phases in §8).
 | F8 | **Triggers: manual + webhook + schedule** — Run button / `POST /workflows/{id}/run`; per-workflow tokened webhook URL; cron schedule with a scheduler loop | Must | RFC §7; all converge on one entrypoint |
 | F9 | **Run history** — list of runs per workflow with status, duration, trigger kind; drill into per-node inputs/outputs | Must | G6 |
 | F10 | **Event triggers** — bind a workflow to platform events the way `webhook_routes` binds agents today | Must (shipped) | Fed by `/agent/webhook/{source}` and the ClickUp receiver via the ingestion event-hook registry; empty event_type matches all events from a source; full durability still rides BO‑20 |
-| F11 | **Approval node** — pause the run, surface in the approvals inbox, resume on approve / cancel on reject | Must (shipped) | A run whose approval was given and whose resume failed is cancelled too, on its next read, and it says that no step after the approval ran and that the steps before it did (task 6742, `test_workflows_dead_approval_r8.py`). Rides the Action Broker verbatim: the pause files a `workflow.resume_run` proposal into `pending_actions` (the /approvals inbox). Resume replays completed nodes from stored outputs (no repeated side effects) — snapshot-based, no MAF checkpoint storage needed |
+| F11 | **Approval node** — pause the run, surface in the approvals inbox, resume on approve / cancel on reject | Must (shipped) | A run whose approval was given and whose resume failed is cancelled too, and it says that no step after the approval ran and that the steps before it did (task 6742, `test_workflows_dead_approval_r8.py`). A scan ends each run whose approval was refused, failed, was lost with its process or got no card, so a list never shows it as paused for long (task 6756). A read of one run ends the first two cases at once. The agent tool names what a paused run waits for. Rides the Action Broker verbatim: the pause files a `workflow.resume_run` proposal into `pending_actions` (the /approvals inbox). Resume replays completed nodes from stored outputs (no repeated side effects) — snapshot-based, no MAF checkpoint storage needed |
 | F12 | **Describe → generate → refine** — prompt bar on an empty canvas emits a full graph JSON conforming to the node schema | Should | Superseded by F14, which delivers this conversationally inside the editor |
 | F13 | **Workflows as tools** — published workflows callable by every agent through a `list_workflows`/`run_workflow`/`get_workflow_run` tool trio (`orchestrator/workflow_tools.py`, mirroring `app_tools.py`. The tools use the same in-process entrypoints as the Run button, so approval gates bind identically). MCP exposure comes later | Must (shipped) | Three generic tools, not one per workflow — the catalog scales without bloating agent tool schemas. **Chat parity (checked in the code 2026-11-26):** F13 does not carry the editor acts. HTTP tools of AI Studio carry some of them. `studio_workflow_read` reads a workflow. It is in the pack `studio-more`, which follows `studio`. `studio_workflow_publish` (publish and rollback) and `studio_workflow_live` (enable and disable) are in the pack `studio-workflows`. That pack is dark, and only an owner `TOOL_PACKS` line turns it on. No chat tool arms or disarms one trigger, because `studio_workflow_trigger` is not built. `ai_studio.md` rows E13a, E13b and E13c own these acts (STB-6, task 2134) |
 | F14 | **Workflow Copilot** — a chat panel in the editor (Palette \| Copilot tabs): the maker describes a change, the copilot emits the full updated graph; **modules the graph needs that don't exist are generated, AST-validated, and saved automatically** (provenance `auto_created`, `generated_by: workflow-copilot`); graph applies to the canvas with one-click undo, and is never saved server-side without the maker | Must (shipped) | One named-issue repair round against the same validators as publish; the copilot never invents capabilities — it only wires what the catalog serves |
@@ -701,7 +701,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ## 16. Workflow parity with n8n (WS-FO, D241, 2026-11-30)
 
-**Status: SPECIFIED, 2026-11-30 (FO-25, task 4440).** Nothing of this section is built. The plan that orders it is `front_office_apps.md` §5 and its Rungs 5 and 9 (WS-FO, epic task 4425). That plan holds the full parity table against n8n. This section holds the rows that the table names as new, and the scope of tasks 4403, 4404 and 4405.
+**Status: SPECIFIED, 2026-11-30 (FO-25, task 4440).** FO-W3 (§16.4) is built. Nothing else of this section is. The plan that orders it is `front_office_apps.md` §5 and its Rungs 5 and 9 (WS-FO, epic task 4425). That plan holds the full parity table against n8n. This section holds the rows that the table names as new, and the scope of tasks 4403, 4404 and 4405.
 
 **Anchor.** `origin/main` at `adddd7cfbb`, read on 2026-11-30. Each path below exists on that commit, unless the text says "planned".
 
@@ -746,28 +746,47 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ### 16.4 FO-W3: a timeout for one node (FO-60, task 4474, STANDARD)
 
-1. **The setting.** A node may hold `timeout_seconds`, from 1 to the ceiling of its type. The ceiling is `NODE_TIMEOUTS` of its type, or `DEFAULT_NODE_TIMEOUT` (60 seconds) for a type with no row (`engine/handlers.py`).
+**Status: BUILT 2026-12-24.** Fence: `tests/unit/test_workflows_node_timeout.py`.
+
+1. **The setting.** The config of a node may hold `timeout_seconds`, a whole number from 1 to the ceiling of its type. The ceiling is `NODE_TIMEOUTS` of its type, or `DEFAULT_NODE_TIMEOUT` (60 seconds) for a type with no row (`engine/handlers.py`). A module stops itself at 10 seconds (`MODULE_WALL_TIMEOUT_SECS`), so its setting ends there too.
 2. **Publish refuses a value above the ceiling** with a 422 that names the ceiling. The check goes in `compile_graph` (`engine/graph.py`), beside the check of the wait maximum.
 3. **The run uses it.** The runner takes the setting in place of `NODE_TIMEOUTS.get(...)` (`engine/runner.py`).
 4. **At the timeout,** the node fails as a node fails today. When the error path of task 4404 lands, the node takes its error branch.
 5. **No migration.** The setting lives in the graph of the version.
+6. **The types that take none.** A trigger, a gate node, a `studio_write` and a `channel_post` refuse the setting. A gate does no work. A step that one approval clears uses that approval up when it is cut short.
+7. **The form.** The inspector shows the field on an AI step, a tool and a module. `GET /workflows/catalog` serves the ceilings as `step_timeouts`. The Copilot knows the setting too.
+8. **A write that is cut short may have happened.** A tool that sends can reach its provider before the timeout. The run then fails, as it does at the ceiling today.
 
 **Done when.** A node stops at its own timeout. Publish refuses a value above the ceiling with a 422 that names the ceiling.
 
-### 16.5 FO-W4: pinned data and a run again from stored input (FO-61, task 4475, STANDARD)
+### 16.5 FO-W4: a safe test, a run again and sample data (FO-61, task 4475, HIGH)
+
+**Status: FO-61a IN BUILD, 2026-12-25.** The server part comes first, and then the buttons. FO-61b and FO-61c are not built.
 
 **The need.** The clinic tests the whole flow before it goes live, with no message and no charge to a real person.
 
-1. **A pin.** A builder pins the output of a node: from a past run, or as typed JSON. The pin lives in the node data of the draft graph (`workflows.graph`). A pin is at most 64 KiB.
-2. **Publish removes each pin.** Neither `workflow_versions.serialized` nor `workflow_versions.graph` holds a pin.
-3. **A pin from a run waits for C9.** C9 (FO-8, task 1417) is not built, so a run output can hold a clinic value in clear. Until C9 lands, a pin from a run is refused in an org that has a `clinical` object (`ai_studio.md` §19.11.2). A typed pin is allowed.
-4. **The safe test mode.** A test run takes `mode: "safe"`. In this mode a pinned node does not run, and its pin flows on.
-5. **The stub set.** In safe mode, these nodes do not run. A tool does not run when its `WorkflowToolSpec` reads `open_world=True` or `read_only=False`. An agent node, each `notify.*` tool, each MCP node, `pm_task`, `pm_lifecycle` and `studio_write` do not run either. Each one gives its pin, or an empty output marked `test_stub`. So a safe test run sends nothing outside and writes no record.
-6. **The current test run stays.** "Test" of F5 still runs each node for real (`routes/workflows/runs.py`). The safe mode is a second button.
-7. **The run mode.** An expand-only migration adds a nullable column `run_mode` to `workflow_runs`. A null reads as today's mode.
-8. **Run again.** On a past run, "Run again" starts a safe test run with the stored `trigger_payload` of that run. A run again from one node waits for the node inputs of U3 (§13.3).
+**The safe test (FO-61a)**
 
-**Done when.** A builder pins data on a node and runs again from the stored input. A safe test run calls no handler of the stub set. A published version holds no pin.
+1. **The door.** `POST /workflows/{id}/safe-test` runs the stored draft in the run mode `safe`. It has the author gate of a Test of the draft (`check_author`). It is a route of its own. An older gateway ignores an unknown field of `/run`, and it would then run each step for real.
+2. **The current Test stays.** "Test" of F5 still runs each step for real (`routes/workflows/runs.py`). The safe test is a second button.
+3. **The allow list.** In a safe test, only these step types run: `trigger`, `condition`, `set` and `output`. Each other type does not run, also a type that a later slice adds. A `module` does not run either. It runs the Python of a member, and its runner is no sandbox, so its code could reach the network. A pin gives its data (FO-61b). It gives an output with the mark `test_stub`. The list is `SAFE_RUN_TYPES` (`engine/safe.py`), and it names what runs, never what stops.
+4. **The place of the gate.** The gate is in the runner, before the pause check. The run also gets services with no live seam: each one that acts is closed. So a miss in the gate fails the step and sends nothing.
+5. **No pause.** An approval passes as "yes", with the mark. A wait passes at once. A human step makes no task. A safe test writes no card, no decision, no pause row and no task. It must never pause, because a resume does not know the mode of the run.
+   **A step with no data says so.** A reference to a stand-in finds no value, so a condition on it takes a branch that no data decided. The result of that step then holds `no_data_from`, with the ids of the steps that gave no data. A number test on such a value fails the step, and the mark says why. Sample data (FO-61b) repairs it. The mark is on the step that read the stand-in. A later step that reads `vars` or the output of that step has no mark of its own.
+6. **The run mode.** The migration `837_workflow_run_mode.sql` adds the nullable column `run_mode` to `workflow_runs`. A null reads as today's mode. The run list and the run detail return it. The "last run" of the workflow list skips a safe test.
+7. **Run again.** The body of the safe test may name `from_run_id`. The server reads the stored `trigger_payload` of that run in the tenant session, and only for the same workflow. Each other id gives a 404. The new run carries no delivery key, no record link and no conversation key. A run again from one step waits for the step inputs of U3 (§13.3).
+
+**The sample data (FO-61b, task 6791, STANDARD)**
+
+8. **A pin.** A builder types the output of a step as JSON. The pin is `data.pin` of the node in the draft graph (`workflows.graph`), never inside `config`, and at most 64 KiB. In a safe test, a pinned step does not run, and its pin flows on.
+9. **A pin stays in the draft.** Publish, Duplicate and the prompt of the Copilot never carry a pin. Neither `workflow_versions.serialized` nor `workflow_versions.graph` holds one.
+10. **The editor keeps it.** `flowFromGraph` and `toGraph` drop an unknown key of the node data today. So FO-61b carries the pin through each Save.
+
+**Sample data from a run (FO-61c, task 6792, STANDARD)**
+
+11. **It waits.** C9 (FO-8, task 1417) is not built, so a run output can hold a clinic value in clear. Until C9 lands, a pin from a run is refused in an org that has a `clinical` object (`ai_studio.md` §19.11.2). FO-61c also waits for FO-63.
+
+**Done when.** A safe test calls no seam that acts, for each step type that exists. It never pauses. "Run again" uses the stored input of a run of the same workflow only. A builder types sample data on a step, and a safe test gives it to the next step. A published version holds no pin.
 
 ### 16.6 FO-62: the host allow list of `http.request` (task 4476, HIGH, Rung 9)
 
@@ -823,7 +842,9 @@ Each node compiles to MAF. If MAF cannot express a node, its pull request says s
 | FO-58 (FO-W1) | 5 | HIGH | AGENT-SAFE. `WORKFLOW_UNATTENDED_ORGS` is owner-only | 4472 | `timeout 600 uv run pytest tests/unit/test_workflows_wait_event_r8.py -q` |
 | FO-59 (FO-W2) | 5 | HIGH | AGENT-SAFE | 4473 | `timeout 600 uv run pytest tests/unit/test_workflows_node_retry.py -q` |
 | FO-60 (FO-W3) | 5 | STANDARD | AGENT-SAFE | 4474 | `timeout 600 uv run pytest tests/unit/test_workflows_node_timeout.py -q` |
-| FO-61 (FO-W4) | 5 | STANDARD | AGENT-SAFE | 4475 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` |
+| FO-61a (FO-W4) | 5 | HIGH | AGENT-SAFE | 4475 | `timeout 600 uv run pytest tests/unit/test_workflows_safe_test.py tests/unit/test_workflows_safe_test_r8.py -q` |
+| FO-61b (FO-W4) | 5 | STANDARD | AGENT-SAFE, after FO-61a | 6791 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` (planned) |
+| FO-61c (FO-W4) | 5 | STANDARD | AGENT-SAFE, after FO-61b, FO-63 and C9 | 6792 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` (planned) |
 | FO-62 | 9 | HIGH | AGENT-SAFE. The flag flip is `enforcement-flip` | 4476 | `timeout 600 uv run pytest tests/unit/test_workflows_http_allow_list_r8.py -q` |
 | WFC-GAP-1 | Later | HIGH | AGENT-SAFE, after B1b-4 has a row | 4403 | `timeout 600 uv run pytest tests/unit/test_workflows_mcp_step_r8.py -q` (planned) |
 | WFC-GAP-2 | Later | STANDARD, the sub-workflow step HIGH | AGENT-SAFE | 4404 | `timeout 600 uv run pytest tests/unit/test_workflows_logic_nodes.py -q` (planned), and `tests/unit/test_workflows_subworkflow_r8.py` (planned) for the sub-workflow step |

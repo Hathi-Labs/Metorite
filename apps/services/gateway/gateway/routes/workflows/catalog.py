@@ -31,6 +31,7 @@ from gateway.routes.workflows.core import (
     router,
     studio_write_on,
 )
+from gateway.routes.workflows.engine.handlers import own_timeout_max
 from gateway.routes.workflows.tools import list_tools
 from sqlalchemy import text
 
@@ -46,6 +47,10 @@ ASK_MIRA_DESCRIPTION = branded(
 )
 #: The agent names that a member or the Copilot may put in a NEW node.
 OFFERED_AGENTS = frozenset({ASK_MIRA_AGENT})
+
+#: The step types whose form offers a time limit (FO-W3, ``workflows_app.md``
+#: §16.4). The other types that take one end in at most a few seconds.
+TIMED_STEP_TYPES = ("agent", "tool", "module")
 
 #: Static metadata for the non-capability node types (Logic / Output).
 NODE_TYPE_META = [
@@ -506,6 +511,7 @@ async def get_catalog(
     return {
         "node_types": node_types_for(org),
         "condition_ops": CONDITION_OPS,
+        "step_timeouts": {t: int(own_timeout_max(t)) for t in TIMED_STEP_TYPES},
         "event_topics": event_topics(org),
         "agents": _agent_entries(),
         "integrations": _offered_integrations(),

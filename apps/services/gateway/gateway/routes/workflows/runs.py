@@ -27,7 +27,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from gateway.routes.workflows import human_step, unattended
+from gateway.routes.workflows import conversation, human_step, unattended
 from gateway.routes.workflows.core import (
     MAX_RUN_STEPS,
     MAX_RUNS_PAGE,
@@ -59,16 +59,8 @@ from sqlalchemy import text
 
 #: What a run says when its approval ended with no resume. The person of the
 #: approval reads the reason on the Approvals page.
-APPROVAL_REJECTED = "approval rejected"
-#: True by the claim of ``resume_run``: one transaction settles the pause and
-#: moves the run. So a pause that is still ``pending`` proves that no node
-#: after THAT gate ran. The steps before it did run, and a new run does them
-#: again, so the words never say only "run it again".
-APPROVAL_FAILED = (
-    "This run stopped at its last approval. No step after that approval ran. "
-    "The steps before it ran already, so check their results before you run "
-    "the workflow again."
-)
+APPROVAL_REJECTED = conversation.REFUSED_ERROR
+APPROVAL_FAILED = conversation.APPROVAL_FAILED
 #: The final states of the approval row that leave the run with no way on.
 _DEAD_APPROVALS = {"rejected": APPROVAL_REJECTED, "failed": APPROVAL_FAILED}
 
@@ -76,6 +68,34 @@ _DEAD_APPROVALS = {"rejected": APPROVAL_REJECTED, "failed": APPROVAL_FAILED}
 class RunRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
     draft: bool = False  # compile + run the current draft (Test ▸)
+
+
+async def compile_draft(db: Any, row: Any) -> dict[str, Any]:
+    """The run model of the stored draft of *row*, or a 422 with its issues.
+    A Test and a safe test (``safe_test.py``) both run it."""
+    ready_modules = (
+        await db.execute(
+            text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
+        )
+    ).fetchall()
+    from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
+
+    try:
+        return compile_graph(
+            parse_jsonb(row.graph, {"nodes": [], "edges": []}),
+            known_modules={str(m.id) for m in ready_modules},
+            known_agents=known_agent_names(),
+            retired_agents=retired_agent_names(),
+            record_values=studio_write_on(getattr(row, "organization_id", None)),
+        )
+    except GraphValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "graph_invalid",
+                "issues": [i.as_dict() for i in exc.issues],
+            },
+        ) from exc
 
 
 @router.post("/{workflow_id}/run", status_code=202)
@@ -93,29 +113,7 @@ async def run_workflow(
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
         if body.draft:
-            ready_modules = (
-                await db.execute(
-                    text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
-                )
-            ).fetchall()
-            from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
-
-            try:
-                serialized = compile_graph(
-                    parse_jsonb(row.graph, {"nodes": [], "edges": []}),
-                    known_modules={str(m.id) for m in ready_modules},
-                    known_agents=known_agent_names(),
-                    retired_agents=retired_agent_names(),
-                    record_values=studio_write_on(getattr(row, "organization_id", None)),
-                )
-            except GraphValidationError as exc:
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error": "graph_invalid",
-                        "issues": [i.as_dict() for i in exc.issues],
-                    },
-                ) from exc
+            serialized = await compile_draft(db, row)
             version = int(row.latest_version or 0)
         else:
             if row.status != "published" or not row.latest_version:
@@ -209,7 +207,7 @@ async def list_runs(
         rows = (
             await db.execute(
                 text(
-                    """SELECT id, version, trigger_kind, status, error,
+                    """SELECT id, version, trigger_kind, run_mode, status, error,
                           started_by, started_at, finished_at
                      FROM workflow_runs WHERE workflow_id = :wid
                     ORDER BY started_at DESC LIMIT :limit"""
@@ -222,6 +220,7 @@ async def list_runs(
             "id": str(r.id),
             "version": r.version,
             "trigger_kind": r.trigger_kind,
+            "run_mode": r.run_mode,
             "status": r.status,
             "error": r.error,
             "started_by": r.started_by,
@@ -263,6 +262,7 @@ async def get_run(
         "workflow_name": row.workflow_name,
         "version": row.version,
         "trigger_kind": row.trigger_kind,
+        "run_mode": row.run_mode,
         "trigger_payload": parse_jsonb(row.trigger_payload, {}),
         "status": status,
         "error": error,
@@ -485,7 +485,8 @@ async def _reconcile_rejected_pause(
     and its resume failed, the run is over: mark it cancelled (and the pause
     rejected). Nobody can approve that proposal again. Best-effort on read.
 
-    ``conversation.py`` ends the run of a chat in the same two cases. Each
+    The scan of ``conversation.py`` ends each such run too, with nobody who
+    opens it (task 6756). This read is faster for the person who looks. Each
     UPDATE names the status that it read, as ``resume_run`` does. So a resume
     that wins the row keeps the run (task 6742).
 

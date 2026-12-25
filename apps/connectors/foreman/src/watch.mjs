@@ -26,7 +26,8 @@ import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob, sto
 import { createReader, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
-import { allowedFolders, bindings, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, writeFileAtomic, writeJson, testNumber } from './store.mjs';
+import { allowedFolders, bindings, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, updateRuns, writeFileAtomic, writeJson, testNumber } from './store.mjs';
+import { dailyReport, watchDaily } from './dailyupdate.mjs';
 import { sessionName } from './bg.mjs';
 import { closeIdle, closeSessionsOf, rememberRun, reportReach, sessionWorks, stuckSessions } from './reach.mjs';
 import { busy, copiesHere, copyFor, isProject, worksIn } from './worktree.mjs';
@@ -412,6 +413,7 @@ export async function tick(w) {
     if ('dead' in next) { gaveUp(w, c, next.dead); continue; }
     if (runningCount() >= settings().maxRunning) { wait('Waits for room.', `${settings().maxRunning} jobs run here, which is the limit. The next one waits.`); break; }
     if (freeMb() < floorMb()) { wait('Waits for memory.', `Less than ${Math.round(floorMb())} MB of memory is free. The next job waits.`); break; }
+    if (w.agent === 'claude' && updateRuns()) { wait('Waits for the update of Claude Code.', 'Claude Code is being updated on this machine. The next job waits.'); break; }
     if (!isProject(w.folder) && busy(listJobs(), w.folder)) { wait('Waits for the folder.', 'A job works in this folder, and the folder is no git project, so the next one waits.'); break; }
     let found;
     try {
@@ -491,6 +493,7 @@ async function startOne(w, c, n) {
     const background = settings().remoteControl && Boolean(getAdapter(w.agent).bg);
     const title = background ? await titleOf(w.reader, c.taskId) : null;
     if (!closeSessionsOf(c.taskId)) { dropAttempt(mine); later(w, c.id, Date.now()); return null; } // also after the setting went off. One copy has one writer.
+    if (w.agent === 'claude' && updateRuns()) { dropAttempt(mine); later(w, c.id, Date.now()); return null; } // it began while the copy was made
     job = startJob({ agent: w.agent, folder: place.folder, job: promptFor(c, place), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig(), ...(title ? { background, title } : {}) });
     if (title) rememberRun(job.id, { run: c.id, task: c.taskId, title, org: w.me?.organizationId ?? null });
   } catch (e) {
@@ -566,7 +569,8 @@ function report() {
   const trouble = s && Array.isArray(s.trouble) ? s.trouble : [];
   const here = copiesHere().length;
   const stuck = stuckSessions();
-  const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning, copies: here, trouble, ...(stuck.length ? { openSessions: stuck.map((x) => x.job) } : {}), ...(hasRunner() ? { sync: true, projects: boundCount() } : {}) };
+  const daily = dailyReport();
+  const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning, copies: here, trouble, ...(stuck.length ? { openSessions: stuck.map((x) => x.job) } : {}), ...(hasRunner() ? { sync: true, projects: boundCount() } : {}), dailyUpdate: daily.out };
   const text = [
     c ? `Connected as ${shown(c.email)} on ${shown(c.machine)}.` : NOT_CONNECTED,
     out.on ? 'Watching is on.' : 'Watching is off. Run: foreman watch --on',
@@ -574,6 +578,7 @@ function report() {
     live ? `A watcher looked ${age} seconds ago. ${out.state}` : 'No watcher runs here. Run: foreman watch',
     `Jobs: ${out.running} of ${out.maxRunning}.`,
     `Copies of projects: ${here}.`,
+    ...daily.lines,
     ...stuck.map((x) => x.text),
     ...trouble.map((t) => `${t.dead ? 'No agent could take a task' : 'A task waits'}: https://app.metorite.com/projects?task=${uuid(t.task)} ${shown(String(t.reason), 400)}${t.dead ? ' To try again, run: foreman watch --on' : ''}`),
   ].join('\n');
@@ -624,6 +629,7 @@ export async function watchCommand(values, rest, out) {
     return 0;
   }
   if (!hasRunner()) tell();
+  watchDaily(say); // beside both loops, also while watching is off (§20.7)
   let fails = 0;
   let failing = null;
   let saidOff = false;

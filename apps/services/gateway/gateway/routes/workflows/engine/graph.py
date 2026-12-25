@@ -38,7 +38,12 @@ from acb_common.studio_manifest import (
     connection_scopes,
 )
 from gateway.routes.workflows.engine import record_refs
-from gateway.routes.workflows.engine.handlers import MAX_WAIT_SECONDS
+from gateway.routes.workflows.engine.handlers import (
+    MAX_WAIT_SECONDS,
+    TIMEOUT_KEY,
+    is_node_timeout,
+    own_timeout_max,
+)
 from gateway.routes.workflows.engine.templating import (
     RESERVED_ROOTS,
     collect_refs,
@@ -106,6 +111,11 @@ GATE_TYPES = frozenset({"approval", "wait", "human_step", "wait_for_message"})
 #: step, so ``_validate_studio_writes`` and ``runtime_gate_of`` hold the
 #: shape for each type of this set.
 APPROVED_STEP_TYPES = frozenset({"studio_write", "channel_post"})
+
+#: The node types that take no timeout of their own (FO-W3). A trigger and a gate
+#: do no work: a gate waits for a person, a time or a message. An approved step
+#: may not be cut short, because its one approval is then used up.
+NO_OWN_TIMEOUT = GATE_TYPES | APPROVED_STEP_TYPES | {"trigger"}
 
 #: The config keys of a ``channel_post`` node, and no other (CH-TEAM-2b).
 #: ``digest`` (CH-TEAM-3b) names a text that the step computes at each run.
@@ -877,6 +887,7 @@ def _validate_node(
                 )
             )
             break
+    _validate_timeout(nid, ntype, config, issues)
     _validate_node_config(
         nid,
         ntype,
@@ -887,6 +898,27 @@ def _validate_node(
         retired_agents=retired_agents,
         record_values=record_values,
     )
+
+
+def _validate_timeout(
+    nid: str, ntype: str, config: dict[str, Any], issues: list[GraphIssue]
+) -> None:
+    """The timeout of one node (FO-W3): a whole number, at most the ceiling of
+    its type. The issue names the ceiling."""
+    value = config.get(TIMEOUT_KEY)
+    if value is None:
+        return
+    if ntype in NO_OWN_TIMEOUT:
+        issues.append(GraphIssue("bad_timeout", "this step cannot have its own time limit", nid))
+    elif not is_node_timeout(value, ntype):
+        issues.append(
+            GraphIssue(
+                "bad_timeout",
+                "the time limit of this step must be a whole number of seconds "
+                f"from 1 to {own_timeout_max(ntype):.0f}",
+                nid,
+            )
+        )
 
 
 def _validate_node_config(

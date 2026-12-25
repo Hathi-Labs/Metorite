@@ -16,6 +16,7 @@ from gateway.routes.workflows import search as _search  # noqa: F401
 from gateway.routes.workflows import modules as _modules  # noqa: F401
 from gateway.routes.workflows import hooks as _hooks  # noqa: F401
 from gateway.routes.workflows import runs as _runs  # noqa: F401
+from gateway.routes.workflows import safe_test as _safe_test  # noqa: F401
 from gateway.routes.workflows import publish as _publish  # noqa: F401
 from gateway.routes.workflows import channel_post_level as _channel_post_level  # noqa: F401
 from gateway.routes.workflows import channel_post_view as _channel_post_view  # noqa: F401

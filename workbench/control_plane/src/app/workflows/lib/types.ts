@@ -223,6 +223,8 @@ export type ModuleDetail = ModuleSummary & {
 export type Catalog = {
   node_types: { type: NodeType; category: string; label: string; description: string }[];
   condition_ops: string[];
+  /** The longest time of a step, in seconds, for each type that offers a limit (FO-W3). */
+  step_timeouts?: Partial<Record<NodeType, number>>;
   /** The event topics of the org. WhatsApp `channel.message` shows only on the flag. */
   event_topics?: { source: string; event_type: string; label: string }[];
   agents: CatalogAgent[];
