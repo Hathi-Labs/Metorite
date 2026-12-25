@@ -13,6 +13,7 @@
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
 > module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
+> 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
 > It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 575). No flag.
 > `PROJECTS_AGENT_DISPATCH` stays OFF. The owner confirms the three defaults (task 4693). Gaps 2 to 5 stay open.
@@ -9056,6 +9057,10 @@ two existing mechanisms and no new one:
 
 1. `POST /projects/my/project` creates (or adopts) the caller's personal project.
 2. The task is written with `visibility = private` — D12's model, unchanged.
+
+**Two first captures at once make one project (task 6850).** The unique index of migration 191
+decides the race. The later request waits, inserts nothing, and reads the project of the first.
+Its own rows stay. Fence: `tests/unit/test_personal_project_race_r8.py`.
 
 **Promotion is a move, not a publish.** Deciding a personal task *should* be on the
 company board is `PATCH` of `project_id` + `visibility`. The row keeps its id, its

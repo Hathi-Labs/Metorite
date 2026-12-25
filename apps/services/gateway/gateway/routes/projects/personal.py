@@ -517,12 +517,26 @@ PERSONAL_SEED_STATUSES: tuple[tuple[str, str], ...] = (
 )
 
 
+#: The key and the predicate of ``uq_pm_projects_personal_root`` (migration
+#: 191), as an ``ON CONFLICT`` target. Postgres refuses the insert when no
+#: unique index matches, so a new index there must change this too.
+PERSONAL_ROOT_KEY = (
+    "(lower(personal_owner)) "
+    "WHERE personal_owner IS NOT NULL AND parent_project_id IS NULL"
+)
+
+
 async def ensure_personal_project(db: Any, email: str) -> Any:
     """This member's personal project, created on first use.
 
-    Idempotent by the partial unique index on ``lower(personal_owner)``: two
-    concurrent captures cannot mint two personal projects, and the loser of that
-    race re-reads the winner's rather than failing the capture.
+    Two concurrent first captures make ONE project (task 6850). The unique
+    index of :data:`PERSONAL_ROOT_KEY` decides the race. The loser waits in its
+    insert until the winner ends. If the winner commits, the loser inserts
+    nothing and reads the project again. The grant, the board and the lanes are
+    there, because the winner commits them with the project. If the winner
+    rolls back, the loser makes the project itself. No statement fails, so the
+    transaction of the caller stays usable. The second read needs READ
+    COMMITTED, the level of each caller. Fence: ``test_personal_project_race_r8.py``.
 
     It is an ordinary project — it gets statuses, a counter and a grant like any
     other. That is what makes a private todo a first-class task: the board, the
@@ -539,7 +553,7 @@ async def ensure_personal_project(db: Any, email: str) -> Any:
     # signature change would push the decision back out to them.
     organization_id = await require_organization_of(db, email)
 
-    project = await insert_row(db, "pm_projects", {
+    values = {
         "name": PERSONAL_PROJECT_NAME,
         "description": "Work only you can see. Tasks assigned to you from team "
                        "projects appear in your inbox without living here.",
@@ -551,7 +565,15 @@ async def ensure_personal_project(db: Any, email: str) -> Any:
         # seeded below. Migration 196's CHECK refuses a root that owns nothing,
         # because a root has nothing above it to inherit from.
         "owns_statuses": True,
-    })
+    }
+    project = await insert_row(db, "pm_projects", values, unless=PERSONAL_ROOT_KEY)
+    if project is None:
+        winner = await _load_personal_project(db, email)
+        if winner is not None:
+            return winner
+        # A row holds the key and this session cannot see it, such as a row of
+        # another organization. The plain insert raises the true error.
+        project = await insert_row(db, "pm_projects", values)
     project_id = str(project.id)
     await grant_personal_owner(db, project_id, email)
     await seed_order_board(db, project_id, email)
