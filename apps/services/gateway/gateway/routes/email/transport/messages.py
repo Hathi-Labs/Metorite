@@ -850,7 +850,7 @@ async def _near_from(
     found = await asyncio.to_thread(
         name_match.near_names, asked[0], sender_names(rows), NEAR_FROM_NAMES,
         deadline=name_match.scoring_deadline())
-    best = name_match.best_spelling(asked[0], found)
+    best = name_match.best_spelling(wanted, found)
     if best is None:
         return None
     spelt = name_match.words(best.spelling)[0]
