@@ -813,6 +813,63 @@ class TestTheSameAnswer:
             assert artifacts.title_of("a.md", body.encode(), "document") == title, body
 
 
+_MIME_FROM = "From: Ravi K <ravi@acme.test>"
+
+
+class TestTheHeadersOfAForward:
+    """``email-insights-vendor-of-a-forward`` (WS-MIQ MIQ-9p, D-EM-80)."""
+
+    A, B = "ravi@acme.test", "bill@brown.test"
+
+    @pytest.mark.parametrize(("body", "want"), [
+        # Gmail, Outlook, Apple, a bold header, a reply of each of them.
+        ("FYI\n---------- Forwarded message ---------\n" + _MIME_FROM + "\nDate: Mon\n", {A}),
+        ("Pl pay\r\n\r\nFrom: Ravi K <Ravi@ACME.test>\r\nSent: Mon\r\nTo: x", {A}),
+        ("Begin forwarded message:\n\n> From: Ravi <ravi@acme.test>\n> Subject: x", {A}),
+        ("*From:* Ravi <ravi@acme.test>\n*Sent:* Monday", {A}),
+        ("From: ravi@acme.test [mailto:ravi@acme.test]\nSent: Mon", {A}),
+        ("From: 'Ravi' via Accounts\n<ravi@acme.test>\nSent: Mon", {A}),
+        ("From:Ravi<ravi@acme.test>\n\nTo: x\n", {A}),
+        ("On Mon, 5 Jan 2026 at 10:00, Ravi <ravi@acme.test> wrote:\n> hi", {A}),
+        ("On Mon, 5 Jan 2026 at 10:00, Ravi K <\nravi@acme.test> wrote:\n> hi", {A}),
+        ("> On Mon, 5 Jan 2026,\n> at 10:00, Ravi K\n> <ravi@acme.test> wrote:", {A}),
+        # Each header counts, also one inside another.
+        (_MIME_FROM + "\nSent: a\n\n> From: Bill <bill@brown.test>\n> Date: b", {A, B}),
+        ("From: Ravi <ravi@acme.test> on behalf of bill@brown.test\nSent: a", {A, B}),
+        # A header with no address hides a writer, so nothing is known.
+        ("From: Ravi K\nSent: Mon\nTo: x@own.test", None),
+        (_MIME_FROM + "\nSent: a\n\nFrom: Bill Brown\nSent: b", None),
+        ("On Mon, Ravi K wrote:\n> hi", None),
+        # No header.
+        ("From: the team at acme, thank you.\nWe hope to see you.", set()),
+        ("As he wrote:\nall is well", set()),
+        ("Von: Ravi <ravi@acme.test>\nGesendet: Montag", set()),
+        ("Invoice INV-1 of ravi@acme.test for INR 5,000", set()),
+        ("", set()),
+        # Past the limit, and an address that the limit cuts.
+        ("x" * 8_000 + "\n" + _MIME_FROM + "\nSent: a", set()),
+        ("Subject: a\n" + "x" * 7_960 + "\nFrom: Ravi K <ravi@acme.test.example>\nSent: a", set()),
+    ])
+    def test_the_table_of_the_headers(self, body: str, want: set[str] | None) -> None:
+        assert quoting.quoted_senders(body) == want
+
+    def test_random_text_never_raises(self) -> None:
+        pieces = ["From:", "From: ", "On ", " wrote:", "\n", "\r\n", "> ", "*", "a@b.test", "@", "<",
+                  ">", "Sent: x", "To:", " ", "\u00a0", "\x00", "\ud800", "b", "c@d.e.test"]
+        answers = {quoting.quoted_senders(t) for t in _random(pieces, 5_000, 14)}
+        assert len(answers) > 4 and None in answers
+
+    @pytest.mark.parametrize("piece", [
+        "a", "a@", "a.", "@a.", "From: ", "From: \n", "From: a@b.test\nTo: x\n", "On \n", "wrote:\n",
+        "On a wrote:\n", "* ", "> ", "\n", " "])
+    def test_500000_characters_read_in_time(self, piece: str) -> None:
+        body = piece * (500_000 // len(piece))
+        start = time.process_time()
+        for _ in range(20):
+            quoting.quoted_senders(body)
+        assert time.process_time() - start < 2  # 0.3 s, and a busy machine gets 2 s
+
+
 # ── 3. The limits ───────────────────────────────────────────────────────────
 
 
