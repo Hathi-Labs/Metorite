@@ -165,6 +165,12 @@ _INTEGRITY_READS: dict[tuple[str, str], str] = {
         "commit with no member, and it hands the text to the embed door "
         "only, never to a person."
     ),
+    ("sweep.py", "chunk_missing"): (
+        "The embed sweep chunks the published pages that have no chunk (task "
+        "5717), for each org on KNOWLEDGE_EMBED. It runs in a background loop "
+        "with no member to apply the clause for. It writes kb_chunks only, "
+        "and its answer is a count."
+    ),
     ("sweep.py", "select_waiting"): (
         "The embed sweep of KB-3c reads the oldest chunks of published pages "
         "that have no vector, for each org on KNOWLEDGE_EMBED. It runs in a "
