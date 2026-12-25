@@ -3734,6 +3734,27 @@ _BEGINS_ON_MAIN = {
     ("off", "dismiss"): 2, ("off", "reopen"): 2}
 
 
+async def _blocked_by(look, pid: int, task: asyncio.Task) -> str:
+    """The statement that waits for the locks of *pid*, or "" when *task* ends.
+
+    PostgreSQL names a blocked session at once, so no fixed wait is necessary.
+    The same statement must block in two looks, 0.1 s apart. A wait that ends by
+    itself, such as a lock timeout, is then not the answer."""
+    seen, end = "", asyncio.get_running_loop().time() + 30
+    while not task.done():
+        now = look.execute(text(
+            "SELECT query FROM pg_stat_activity WHERE :me = ANY(pg_blocking_pids(pid)) "
+            "AND datname = current_database()"), {"me": pid}).scalar() or ""
+        look.rollback()  # pg_stat_activity is a snapshot of the transaction
+        if now and now == seen:
+            return now
+        if asyncio.get_running_loop().time() > end:
+            raise AssertionError("the act neither ended nor waited for a lock in 30 s")
+        seen = now
+        await asyncio.wait({task}, timeout=0.1 if now else 0.02)
+    return ""
+
+
 async def _waits(w, run, engine, row: str) -> str:
     """The statement of *run* that waits for a row that another session holds
     ``FOR UPDATE``: the mailbox, its organization, or the status row, which the
@@ -3762,19 +3783,14 @@ async def _waits(w, run, engine, row: str) -> str:
                 {"a": w.box}).all()
             release.set()
             task = task or asyncio.create_task(run())
-            done, _ = await asyncio.wait({task}, timeout=1.5)
-            if not done:
-                with engine.connect() as look:
-                    waits = look.execute(text(
-                        "SELECT query FROM pg_stat_activity WHERE "
-                        ":me = ANY(pg_blocking_pids(pid)) AND datname = "
-                        "current_database()"), {"me": c.execute(text(
-                            "SELECT pg_backend_pid()")).scalar()}).scalar()
+            mine = c.execute(text("SELECT pg_backend_pid()")).scalar()
+            with engine.connect() as look:
+                waits = await _blocked_by(look, mine, task)
         finally:
             release.set()
             tx.rollback()
     await asyncio.wait_for(task, 60)
-    return "" if done else " ".join(waits.split())
+    return " ".join(waits.split())
 
 
 @pytest.mark.parametrize("flag,act", _ACTS)
