@@ -2352,6 +2352,7 @@ _STUDIO_WORKFLOWS_WORDS = (
     # PAR-8a: the other acts of the Workflows app.
     "run the workflow", "run this workflow", "run my workflow", "run workflow",
     "test run the workflow", "test the workflow", "start the workflow",
+    "safe test of the workflow", "safe test of this workflow", "safe test of my workflow",
     "workflow runs", "workflow run", "runs of the workflow", "last run of the workflow",
     "check the workflow", "validate the workflow", "new workflow", "create a workflow",
     "make a workflow", "rename the workflow", "duplicate the workflow", "copy the workflow",

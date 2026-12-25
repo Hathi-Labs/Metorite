@@ -780,7 +780,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 9. **The chat (task 6794, BUILT 2026-12-25).** The tool `studio_workflow_run` takes `safe`, and `from_run_id` for "Run again". It sends one `POST /workflows/{id}/safe-test`.
    - **No card.** A safe test sends nothing, uses no model credit and writes only its own run row. A real run and a draft Test keep their card. The route keeps its author gate.
    - **A safe test never becomes a real run.** The tool refuses a wrong value for `safe`, `safe` with `draft`, and a past run with no `safe`. No refusal and no fault of the safe path leads to `/run`.
-   - **No person present.** The tool keeps `open_world`. So a covered run and a chat that read outside mail do not hold it, for a safe test too.
+   - **No person present.** Such a run gets a refusal, because no card stops it. The tool keeps `open_world`. So a chat that read outside mail and a `no_egress` run do not hold it, for a safe test too.
    - **The read of the run.** `studio_workflow_runs` gives the state `did_not_run` to each step that a safe test does not run, and says if it gave sample data. A step that found no data gets `no_data_from`, with at most 10 steps. The run result holds the id of a step and not its label, so the chat names the id.
    - Fences: `tests/unit/test_studio_workflow_acts.py` and `tests/unit/test_workflows_safe_test_r8.py`.
 

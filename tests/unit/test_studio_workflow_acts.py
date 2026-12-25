@@ -54,6 +54,7 @@ from typing import Any
 
 import httpx
 import pytest
+from acb_common.no_person import no_person_scope
 from acb_skills import ask_tools, egress
 from acb_skills import skill_families as sf
 from acb_skills import studio_tools as st
@@ -637,13 +638,24 @@ async def test_an_answer_with_no_run_id_reads_as_a_lost_answer(gw: Gateway) -> N
     assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_SAFE_MAYBE
 
 
-def test_a_held_chat_and_a_covered_run_hold_no_safe_test(monkeypatch) -> None:
-    """The guards key on the tool and not on ``safe``. Mutation: the tool says
-    ``open_world=False`` for its safe test -> red."""
-    assert egress.is_held_chat_off(st.studio_workflow_run) is True
-    assert egress.is_held_run_off(st.studio_workflow_run) is True
-    monkeypatch.setattr(egress, "covered_chain", lambda: True)
-    assert egress.is_egress_tool(st.studio_workflow_run) is True
+@pytest.mark.parametrize("chat_hold", [True, False])
+@pytest.mark.parametrize("reads_open", [True, False])
+def test_a_held_chat_and_a_no_egress_run_do_not_hold_the_tool(
+    chat_hold: bool, reads_open: bool,
+) -> None:
+    """The guards key on the tool and not on ``safe``. ``_held_test`` is the test
+    that the guard of such a run asks. A covered run with no mark asks it with no
+    *chat_hold*. Mutation: the tool says ``open_world=False`` -> red."""
+    assert egress._held_test(chat_hold, None, reads_open)(st.studio_workflow_run) is True
+
+
+async def test_a_run_with_no_person_starts_no_safe_test(gw: Gateway, card: Card) -> None:
+    """It reads text of strangers, and no card stops it. Mutation: drop the read
+    of ``no_person_present`` -> red."""
+    with no_person_scope():
+        out = await st.studio_workflow_run(gw.add(_workflow()), safe=True)
+    assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_SAFE_NO_PERSON
+    assert gw.calls == [] and card.shown == []
 
 
 def _safe_run(results: dict[str, Any], **over: Any) -> tuple[int, dict[str, Any]]:

@@ -11363,8 +11363,9 @@ STUDIO_WORKFLOW_WRITE_TOOLS = (studio_workflow_publish, studio_workflow_live)
 #   too. A make, a rename, a copy and a module test show a card only where
 #   ``_must_ask`` says so (a chat that read outside mail), as a pause does.
 #   A safe test (task 6794) shows no card. It sends nothing and writes only its
-#   own run row. The tool stays ``open_world=True``, so a held chat and a covered
-#   run hold no part of it (``egress.is_egress_tool``).
+#   own run row. A run with no person present gets a refusal. The tool stays
+#   ``open_world=True``, so a held chat and a ``no_egress`` run, a covered one
+#   too, do not hold it (``egress.is_egress_tool``).
 #   Only ``approved`` sends the write. A tool that reads a record before its
 #   card reads it again after ``approved``, and sends nothing when it changed.
 # * A change by the helper that adds a NEW AI step that is not Ask Mira gets
@@ -11416,6 +11417,7 @@ _WFA_BAD_PAYLOAD = ("The input must be one JSON object of at most {limit} charac
                     "nothing. Nothing ran.")
 _WFA_BAD_DRAFT = "Send draft as true for a test run of the draft, or false. Nothing ran."
 _WFA_BAD_SAFE = "Send safe as true for a safe test, or false. Nothing ran."
+_WFA_SAFE_NO_PERSON = "This run has no person present, so it starts no safe test. Nothing ran."
 _WFA_SAFE_IS_DRAFT = ("A safe test always runs the draft and sends nothing. Send safe true with no "
                       "draft for it, or draft true with no safe for a real test. Nothing ran.")
 _WFA_PAST_NEEDS_SAFE = ("Only a safe test can take the input of a past run. Send safe true with it. "
@@ -11694,7 +11696,14 @@ async def _safe_test(workflow_id: Any, payload_json: Any, draft: Any,
 
     The route runs the stored draft, sends nothing and writes only its own run
     row, so nothing waits for a person. The route keeps its author gate. Each
-    way out of this function is a return, so no fault here can start a real run."""
+    way out of this function is a return, so no fault here can start a real run.
+
+    A run with no person present refuses (AUTO-7a). It reads text of strangers,
+    and there is no card here to stop it. The card stops a real run there."""
+    from acb_common.no_person import no_person_present
+
+    if no_person_present():
+        return _refusal(_WFA_SAFE_NO_PERSON)
     if _live_arg(draft) is not False:
         return _refusal(_WFA_SAFE_IS_DRAFT)
     wid = _skill_path(workflow_id)
