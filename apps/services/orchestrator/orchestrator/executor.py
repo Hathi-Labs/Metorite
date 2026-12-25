@@ -36,18 +36,17 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator, Callable, Iterator
 
 from acb_audit import AuditEvent, record
 from acb_common import failure_log, get_logger, get_settings
-from acb_common.brand import branded, product_name
 from acb_common.child_env import child_env, copilot_env
 from acb_common.no_person import no_person_present
 from acb_common.settings import internal_auth_headers, internal_service_token
-from acb_llm import budget_stop as _budget_stop
 from acb_llm.context import MAX_HISTORY_TURNS as _MAX_HISTORY_TURNS
+from acb_llm import budget_stop as _budget_stop
 from acb_llm.run_errors import budget_code, classify_run_error, run_error_event
 from acb_skills import run_phase as _run_phase
 from acb_skills import step_narration as _step_narration
@@ -64,6 +63,7 @@ from acb_skills.loader import (
     load_agent,
     refuse_copilot_specialist,
 )
+from acb_common.brand import branded, product_name
 
 from orchestrator.answer_cap import CODE as _ANSWER_CAP
 from orchestrator.answer_cap import RunSteps as _RunSteps
@@ -94,8 +94,6 @@ _MAX_ANNEAL_ATTEMPTS = 2
 # names are unchanged (COPILOT_TOOL_TIMEOUT_SECONDS etc.).
 from orchestrator.watchdog import (
     LoopDetector as _LoopDetector,
-)
-from orchestrator.watchdog import (
     default_watchdog,
 )
 
@@ -107,32 +105,39 @@ _WATCHDOG = default_watchdog()
 # Re-exported so existing bare-name call sites + the copilot-infinite-sessions
 # tests (which reach them as ``executor.<name>``) keep resolving unchanged.
 from orchestrator._copilot_session import (
+    _apply_copilot_infinite_sessions,
+    _copilot_infinite_session_config,
     _copilot_permission_handler,  # noqa: F401 — re-exported for tests
     _install_copilot_permission_handler,
 )
+
 
 # Platform tool injection extracted to orchestrator/_tool_injection.py
 # (maintainability refactor). Re-exported so bare-name call sites in the run
 # paths + external importers (tests, tool-addendum eval) keep resolving.
 from orchestrator._tool_injection import (
-    NoEgressRefused,
     _add_crm_facts_block,
     _apply_own_tool_scope,
-    _chat_marked,
-    _close_mcp_tools,
-    _count_agent_tools,
-    _covered_chain,
     _drop_mirror_record_writes,
+    _build_injected_tools_addendum,
+    _count_agent_tools,
+    _log_agent_tools_resolved,
+    _build_registry_block,
+    _chat_marked,
+    _covered_chain,
+    _gate_injected_tool,
     _held_tool_names,
     _host_shell_refused,
     _inject_agent_tools,
+    _narrow_to_held,
+    _close_mcp_tools,
     _inject_api_connections,
     _inject_job_api_tools,
     _inject_mcp_servers,
-    _log_agent_tools_resolved,
-    _narrow_to_held,
+    NoEgressRefused,
     _run_covered,
     _run_no_egress,
+    _tool_name,
     _withheld_shell_tools,
     materialize_skill_bodies_for_agent,
 )
@@ -358,7 +363,7 @@ _TOOL_RESULT_RE = re.compile(
 # Set by run_agent_stream so that call_agent (injected as a tool) can push
 # SUB_AGENT_* events into the parent stream, making sub-agent progress visible
 # in the UI in real time.
-_active_run_queue: contextvars.ContextVar[asyncio.Queue[dict[str, Any] | None] | None] = (
+_active_run_queue: contextvars.ContextVar["asyncio.Queue[dict[str, Any] | None] | None"] = (
     contextvars.ContextVar("_active_run_queue", default=None)
 )
 
@@ -371,7 +376,7 @@ _active_run_queue: contextvars.ContextVar[asyncio.Queue[dict[str, Any] | None] |
 # stream (write_artifact, emit_generative_ui) resolve the queue from HERE first
 # (survives the thread hop), then fall back to the ContextVar for native-MAF
 # runs. Set/cleared alongside _active_run_queue by every run path.
-_RUN_QUEUES: dict[str, asyncio.Queue[dict[str, Any] | None]] = {}
+_RUN_QUEUES: dict[str, "asyncio.Queue[dict[str, Any] | None]"] = {}
 
 # Plain (non-ContextVar) registry of the active run's tenant (organization_id),
 # keyed by session/thread id — the tenant twin of ``_RUN_QUEUES`` above, and it
@@ -415,7 +420,7 @@ async def _mark_untrusted_session(agent_name: str, parent_ctx: Any) -> None:
         from acb_skills.egress import mark_untrusted_session
 
         await mark_untrusted_session(agent_name, parent_ctx)
-    except Exception:
+    except Exception:  # noqa: BLE001 — the mark must never kill the run
         _log.warning("executor.untrusted_session_mark_failed", agent=agent_name)
 
 
@@ -626,7 +631,7 @@ def _clean_org_name(raw: str) -> str:
     gateway's ``chat_recovery._plain_unicode``, which the orchestrator
     cannot import (it is a gateway module).
     """
-    import unicodedata
+    import unicodedata  # noqa: PLC0415
 
     folded = unicodedata.normalize("NFKC", raw or "")
     folded = "".join(
@@ -649,14 +654,14 @@ def _read_org_display_name(org: str) -> str:
     if opener is None:
         return ""
     try:
-        from sqlalchemy import text
+        from sqlalchemy import text  # noqa: PLC0415
 
         with opener() as session:
             row = session.execute(
                 text("SELECT display_name FROM organization WHERE id = CAST(:id AS uuid)"),
                 {"id": org},
             ).first()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ""
     return _clean_org_name(str(row[0] or "")) if row else ""
 
@@ -671,7 +676,7 @@ def _run_org_display_name() -> str:
     break, so the static prompt of every agent names no tenant
     (``tests/unit/test_orchestrator_one_source.py``).
     """
-    import time
+    import time  # noqa: PLC0415
 
     org = _current_run_org()
     if not org:
@@ -719,13 +724,13 @@ def _read_member_display_name(org: str, member: str) -> str:
     if opener is None:
         return ""
     try:
-        from sqlalchemy import text
+        from sqlalchemy import text  # noqa: PLC0415
 
         with opener() as session:
             row = session.execute(
                 text(_MEMBER_NAME_SQL), {"org": org, "m": member},
             ).first()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ""
     return _clean_org_name(str(row[0] or "")) if row and row[0] else ""
 
@@ -734,7 +739,7 @@ def _run_member_display_name() -> str:
     """The display name of the run's verified member, or ``""``. Cached per
     org and member for ``_MEMBER_NAME_TTL_SECONDS``, so a turn pays at most
     one read."""
-    import time
+    import time  # noqa: PLC0415
 
     org = _current_run_org()
     member = _verified_run_member()
@@ -3338,7 +3343,7 @@ def _resolve_sub_agent_org() -> str | None:
 
 
 def _register_run_queue(
-    key: str | None, queue: asyncio.Queue[dict[str, Any] | None],
+    key: str | None, queue: "asyncio.Queue[dict[str, Any] | None]",
 ) -> None:
     """Register the active run's event queue under *key* (session/thread id).
 
@@ -3357,7 +3362,7 @@ def _unregister_run_queue(key: str | None) -> None:
 
 def resolve_run_queue(
     key: str | None = None,
-) -> asyncio.Queue[dict[str, Any] | None] | None:
+) -> "asyncio.Queue[dict[str, Any] | None] | None":
     """Return the active run's event queue for pushing CUSTOM SSE events.
 
     Resolution order: the ContextVar (native-MAF, same-context tool calls) →
@@ -3584,7 +3589,7 @@ async def _push_sse_to_stream(
 # Per-thread chains of in-flight Redis pushes.  Each new push awaits the
 # previous one so events land in Redis in EXACT emission order (bare
 # fire-and-forget create_task calls can interleave under load).
-_push_chains: dict[str, asyncio.Task[None]] = {}
+_push_chains: dict[str, "asyncio.Task[None]"] = {}
 
 
 def _tee_sse_line(line: str) -> None:
@@ -3803,7 +3808,7 @@ def _respond_input_applier(thread_id: str) -> Callable[[dict[str, Any]], bool]:
 
 
 async def wait_user_future(
-    fut: asyncio.Future[dict[str, Any]],
+    fut: "asyncio.Future[dict[str, Any]]",
     timeout: float,
     thread_id: str | None = None,
     slice_seconds: float = 60.0,
@@ -3849,7 +3854,7 @@ async def wait_user_future(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     tid = thread_id or resolve_relay_thread_id() or ""
-    from orchestrator import pending_ask
+    from orchestrator import pending_ask  # noqa: PLC0415
 
     durable = pending_ask.durable_asks_enabled()
     rid = _request_id_of(fut) if durable else None
@@ -3867,7 +3872,7 @@ async def wait_user_future(
         while True:
             remaining = deadline - loop.time()
             if remaining <= 0:
-                raise TimeoutError
+                raise asyncio.TimeoutError
             wait = min(slice_seconds, remaining)
             if park_at is not None:
                 wait = max(0.0, min(wait, park_at - loop.time()))
@@ -3882,7 +3887,7 @@ async def wait_user_future(
                 result = fut.result()
                 answer = _settled_answer(result)
                 return result
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 if fut.done():
                     result = fut.result()
                     answer = _settled_answer(result)
@@ -3918,7 +3923,7 @@ async def wait_user_future(
 
 
 async def _wait_slice(
-    fut: asyncio.Future[dict[str, Any]], stop: asyncio.Future[None] | None,
+    fut: "asyncio.Future[dict[str, Any]]", stop: "asyncio.Future[None] | None",
     wait: float,
 ) -> bool:
     """One slice of :func:`wait_user_future`. False when *fut* is done, and
@@ -3936,11 +3941,11 @@ async def _wait_slice(
         return False
     if stop.done():
         return True
-    raise TimeoutError
+    raise asyncio.TimeoutError
 
 
 async def _park_at_stop(
-    rid: str, tid: str, fut: Any, woken: asyncio.Future[None] | None,
+    rid: str, tid: str, fut: Any, woken: "asyncio.Future[None] | None",
 ) -> bool:
     """RESUME-5: park the run of this wait at the stop, in this task. True
     when parked. False ends the stop's entry, so the route reads the outcome,
@@ -3977,8 +3982,8 @@ def _request_id_of(fut: Any) -> str | None:
 def _ask_tools_or_none() -> Any:
     """``acb_skills.ask_tools``, or None when the platform package is absent."""
     try:
-        from acb_skills import ask_tools
-    except Exception:
+        from acb_skills import ask_tools  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
         return None
     return ask_tools
 
@@ -4068,7 +4073,7 @@ def _make_user_input_handler(thread_id: str) -> Any:
                 organization_id=_org_at_build,
             )
             _outcome = _ask.question_outcome(result) if _ask is not None else "ANSWERED"
-        except TimeoutError:
+        except asyncio.TimeoutError:
             _outcome = "TIMEOUT"
             result = {"answer": "", "wasFreeform": True}
         except asyncio.CancelledError:
@@ -4099,7 +4104,7 @@ def _make_user_input_handler(thread_id: str) -> Any:
         if isinstance(result, dict) and result.get("declined") is True:
             try:
                 from acb_skills.ask_tools import declined_text
-            except Exception:
+            except Exception:  # noqa: BLE001 — the platform package is absent
                 return {"answer": "The member chose not to answer this question now.",
                         "wasFreeform": True}
             return {"answer": declined_text(), "wasFreeform": True}
@@ -4348,7 +4353,7 @@ async def _load_agent_off_loop(agent_name: str, **kwargs: Any) -> Any:
     except asyncio.CancelledError:
         # A Stop during the load leaves the thread running. When it ends, it
         # holds a LoadedAgent that nobody owns, with its sys.path entries.
-        def _release(done: asyncio.Future[Any]) -> None:
+        def _release(done: "asyncio.Future[Any]") -> None:
             if not done.cancelled() and done.exception() is None:
                 done.result().cleanup()
 
@@ -4418,7 +4423,7 @@ async def _run_sub_agent_streaming(
     agent_name: str,
     message_str: str,
     run_id: str,
-    event_queue: asyncio.Queue[dict[str, Any] | None] | None = None,
+    event_queue: "asyncio.Queue[dict[str, Any] | None] | None" = None,
     model: str | None = None,
 ) -> str:
     """Run a sub-agent and forward its streaming events to *event_queue*.
@@ -5834,8 +5839,6 @@ from orchestrator._model_resolution import (
     _byok_default_model,
     _is_gateway_model,
 )
-
-
 async def _get_current_head(agent_dir: str) -> str:
     """Return the current HEAD SHA of *agent_dir*, or '' on error.
 
@@ -6397,7 +6400,8 @@ async def _detect_agent_commits(
             count=len(all_lines),
         )
 
-        from orchestrator.mutation import _git_diff, _register_pending_commit
+        from orchestrator.mutation import _git_diff
+        from orchestrator.mutation import _register_pending_commit
 
         # ── System-generated commit messages to skip ──────────────────
         # These are infrastructure commits (initial clones, auto-seeds,
@@ -6921,6 +6925,8 @@ class _BatchPacks:
     run_ctx: dict[str, Any]
     is_authorized: Any = None
     applied: Any = None
+    #: The read of the turn (:func:`_start_pack_turn`), once for all attempts.
+    read: asyncio.Future[Any] | None = None
     #: RSA-3 row A: the packs of a consult run (``orchestrator.consult``). With
     #: one, the run holds the read tools of these packs and nothing else.
     consult: tuple[str, ...] = ()
@@ -6984,7 +6990,9 @@ def _retry_packs(packs: _BatchPacks | None) -> _BatchPacks | None:
 
     Only a WhatsApp turn that retired its specialists has one. Such a retry
     with no pack and no loader has no path to that work. The copy starts with
-    nothing applied, so the retry makes its own run key and record."""
+    nothing applied, so the retry makes its own run key and record. It keeps
+    *read*, so the retry chooses the packs that the first attempt chose. A
+    pack that the model loaded in the first attempt is then on offer again."""
     record = getattr(getattr(packs, "applied", None), "record", None)
     if packs is None or not getattr(record, "retired", None):
         return None
@@ -7010,14 +7018,15 @@ async def _apply_batch_packs(
     The read starts here and the apply awaits it at once, so no task outlives
     a fault before it. It is the batch twin of the stream path's two calls,
     through the same :func:`_start_pack_turn` and :func:`_apply_pack_turn`.
-    Never raises."""
-    task = _start_pack_turn(
+    A retry uses the read of the first attempt again, so the member's turn
+    counts once. Never raises."""
+    packs.read = packs.read or _start_pack_turn(
         agent_name, packs.organization_id, packs.thread_id, member=packs.member,
         delegated=packs.delegated, solo_room=packs.solo_room, batch_thread=False,
         shows_cards=False, whatsapp=True,
     )
     return await _apply_pack_turn(
-        task, agents, packs.run_ctx, agent_name=agent_name,
+        packs.read, agents, packs.run_ctx, agent_name=agent_name,
         tool_scope=_job_tool_scope(agent_name, loaded.config.get("tool_scope") or None),
         agent_config=loaded.config, is_authorized=packs.is_authorized, read_only=True,
     )
@@ -7965,7 +7974,8 @@ async def _run_agent_inner(
         # Trigger the Copilot SDK mutation sandbox to auto-fix the repo and open a PR.
         # The sandbox receives the full error + the agent_repo_compatibility.md guide
         # so the SDK agent knows exactly what the repo needs to look like.
-        from orchestrator.mutation import attempt_self_mutation
+        from orchestrator.mutation import \
+            attempt_self_mutation
         mutation_result = await attempt_self_mutation(
             agent_name=agent_name,
             run_id=run_id,
@@ -8121,7 +8131,8 @@ async def _run_agent_inner(
             ) from exc
 
         # All anneal attempts exhausted — attempt self-mutation (ADR-021)
-        from orchestrator.mutation import attempt_self_mutation
+        from orchestrator.mutation import \
+            attempt_self_mutation
 
         mutation_result = await attempt_self_mutation(
             agent_name=agent_name,
@@ -8399,23 +8410,16 @@ def _sse(payload: dict[str, Any]) -> str:
 # batch, sub-agent).  These aliases preserve the executor's historical API
 # (tests and older call sites import them from here).
 from orchestrator.event_translator import (
+    ToolCallStreamState as _FcStreamState,
     TranslationState as _TranslationState,
-)
-from orchestrator.event_translator import (
     TranslatorHooks as _TranslatorHooks,
-)
-from orchestrator.event_translator import (
     close_text_message as _close_text_message,
-)
-from orchestrator.event_translator import (
+    function_call_events as _native_fc_events,
     text_message_events as _text_message_events,
-)
-from orchestrator.event_translator import (
     translate_update as _translate_update,
-)
-from orchestrator.event_translator import (
     wrap_sub_agent_events as _wrap_sub_agent_events,
 )
+
 
 # ── RESUME-2a: the prologue of a continuation run ───────────────────────────
 # Spec: chat_run_continuity.md §4.12.4 item 2, case B. A late Approve of a
@@ -8993,14 +8997,8 @@ async def run_agent_stream(
     with contextlib.suppress(Exception):
         from orchestrator.stream_relay import (
             mark_active as _relay_mark_active,
-        )
-        from orchestrator.stream_relay import (
             mark_inactive as _relay_mark_inactive,
-        )
-        from orchestrator.stream_relay import (
             register_live_run as _relay_register_live,
-        )
-        from orchestrator.stream_relay import (
             unregister_live_run as _relay_unregister_live,
         )
     # H-201 part 3: the relay mark and the RUN_STARTED yield run INSIDE the
@@ -9032,7 +9030,8 @@ async def run_agent_stream(
     _registry_local_path: str | None = None
     _agent_runtime: str = "maf"
     try:
-        from gateway.routes.agent import _AGENT_REGISTRY, _load_dynamic_agents
+        from gateway.routes.agent import _AGENT_REGISTRY
+        from gateway.routes.agent import _load_dynamic_agents
         _all = _load_dynamic_agents() + _AGENT_REGISTRY
         entry = next((e for e in _all if e["name"] == agent_name), None)
         if entry:
@@ -10041,7 +10040,7 @@ async def run_agent_stream(
                         _tc_args: dict[str, str] = {}
                         _loop_detector = _LoopDetector(max_repeats=_loop_max)
                         _loop_tripped = False
-                        _next_task: asyncio.Task[Any] | None = None
+                        _next_task: "asyncio.Task[Any] | None" = None
                         _hitl_pending = False
                         while True:
                             if _next_task is None:
@@ -10860,7 +10859,7 @@ async def run_agent_stream(
                                 _req_id = uuid.uuid4().hex
                                 _active_elicitation_request_id.set(_req_id)
                                 _loop = asyncio.get_running_loop()
-                                _fut: asyncio.Future[dict[str, Any]] = (
+                                _fut: "asyncio.Future[dict[str, Any]]" = (
                                     _loop.create_future()
                                 )
                                 _pending_user_input[_req_id] = _fut
@@ -11242,6 +11241,7 @@ async def run_agent_stream(
             def _make_tool_shim(original_fn: Any, tool_name: str) -> Any:
                 """Return an async wrapper that emits TOOL_CALL_* events."""
                 import functools
+                import inspect
 
                 @functools.wraps(original_fn)
                 async def _shim(*args: Any, **kwargs: Any) -> Any:
@@ -11291,8 +11291,6 @@ async def run_agent_stream(
                     try:
                         from acb_skills.permission_policy import (
                             build_tool_call_context as _perm_context,
-                        )
-                        from acb_skills.permission_policy import (
                             decide as _perm_decide,
                         )
                         _ok, _code, _det = _perm_decide(
@@ -11371,7 +11369,7 @@ async def run_agent_stream(
                                 })
                                 raise
                             else:
-                                from acb_common.tool_refusals import (
+                                from acb_common.tool_refusals import (  # noqa: PLC0415
                                     is_refusal as _is_refusal,
                                 )
                                 result_str = str(result) if result is not None else ""
@@ -11392,7 +11390,7 @@ async def run_agent_stream(
                             "success": False,
                         })
                         raise
-                    except TimeoutError:
+                    except asyncio.TimeoutError:
                         await queue.put({
                             "type": "TOOL_CALL_RESULT",
                             "toolCallId": tool_call_id,
@@ -11416,7 +11414,7 @@ async def run_agent_stream(
                         # Task 2494: a mid-run steer never joins a tool
                         # result. The model reads it as a user turn of its
                         # next call (`steer.SteerTurns`).
-                        from acb_common.tool_refusals import (
+                        from acb_common.tool_refusals import (  # noqa: PLC0415
                             is_refusal,
                         )
                         # A refused call returns its text for the model, and
@@ -11437,6 +11435,7 @@ async def run_agent_stream(
             # Discover and patch tools on the agent.
             # MAF agents expose tools as `agent.tools` (list) or as annotated
             # methods decorated with @tool.  Try both patterns.
+            import inspect
             patched: list[tuple[str, str, Any]] = []  # (attr, name, original)
 
             _tool_attrs: list[str] = []
@@ -11598,7 +11597,7 @@ async def run_agent_stream(
                             yield _sse(ev)
                             for _ml in _mark.after(ev):
                                 yield _ml
-                    except TimeoutError:
+                    except asyncio.TimeoutError:
                         if run_task.done():
                             # Drain any remaining events
                             while not queue.empty():
@@ -11763,7 +11762,6 @@ async def run_agent_stream(
             try:
                 import sys as _sys
                 import time as _time
-
                 from acb_common import publish_activity
                 _status = "error" if _sys.exc_info()[0] is not None else "completed"
                 _dur_ms = int((_time.monotonic() - _activity_started) * 1000)
@@ -12313,7 +12311,8 @@ async def _run_with_maf_agent(
         # _compose_maf_run_input, replacing the old blind last-50 count cap.
         try:
             from acb_llm import assemble_run_context
-            from agent_framework._types import Message as _Message
+            from agent_framework._types import \
+                Message as _Message
 
             # The per-turn context blocks go in as the one leading system
             # message (the assembler emits a single leading system block).
@@ -13692,7 +13691,6 @@ def _with_tier_policy(view: Any, policy: Any) -> Any:
         return view
     from acb_skills.gemini_adapter import GeminiAdapterProvider
     from acb_skills.tier_policy import TierPolicyProvider
-
     from orchestrator._native_run_context import agent_with_providers
 
     providers = list(getattr(view, "context_providers", None) or [])
@@ -14576,7 +14574,8 @@ def _store_session_id(thread_id: str, service_session_id: str) -> None:
         # the frontend upsert overwrote it — a race where the owner could not
         # cancel their own run (403).
         try:
-            from acb_skills.memory_tools import _get_memory_user_id
+            from acb_skills.memory_tools import \
+                _get_memory_user_id
             _uid = _get_memory_user_id() or "system"
         except Exception:
             _uid = "system"

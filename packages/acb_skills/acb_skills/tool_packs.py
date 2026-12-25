@@ -48,12 +48,12 @@ the tenant wrapper (R5). Fences: ``tests/unit/test_tool_packs_registry.py``,
 from __future__ import annotations
 
 import asyncio
+import copy
+import inspect
 import contextlib
 import contextvars
-import copy
 import functools
 import hashlib
-import inspect
 import json
 import re
 import sys
@@ -77,9 +77,9 @@ _log = get_logger("acb_skills.tool_packs")
 __all__ = [
     "AGENTS_PACK",
     "ALL",
+    "BATCH_NAMESPACE",
     "BATCH_KEPT_OWNERS",
     "BATCH_LOADER_RULES",
-    "BATCH_NAMESPACE",
     "BATCH_READ_RULES",
     "BATCH_WRITES_ONLY",
     "BATCH_WRITE_REFUSED",
@@ -120,10 +120,10 @@ __all__ = [
     "PackRun",
     "PackTurn",
     "Sticky",
-    "batch_acts",
     "batch_allowed",
     "batch_read_tools",
     "batch_rules",
+    "batch_acts",
     "batch_write_refusal",
     "begin_turn",
     "catalog",

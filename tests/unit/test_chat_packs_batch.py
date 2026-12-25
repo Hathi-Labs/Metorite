@@ -646,7 +646,7 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
     _stub_owners(monkeypatch)
     seen: list[dict[str, Any]] = []
     #: A test may set the agent builder and the errors of the first attempts.
-    knobs: dict[str, Any] = {"build": _Orch, "errors": []}
+    knobs: dict[str, Any] = {"build": _Orch, "errors": [], "load": "", "loaded": []}
 
     @contextlib.contextmanager
     def _load(name: str, **_kw: Any) -> Iterator[Any]:
@@ -661,6 +661,8 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
                      "record": ctx.get(tp.PACKS_KEY), "key": ctx.get(tp.PACK_RUN_KEY),
                      "agent": agents[0], "ctx": dict(ctx)})
         if knobs["errors"]:
+            if knobs["load"]:  # the model loads a pack, then the request fails
+                knobs["loaded"].append(await _load_pack(agents[0], knobs["load"]))
             raise knobs["errors"].pop(0)
         return {"answer": "ok"}
 
@@ -777,6 +779,16 @@ def test_no_other_batch_run_gets_a_pack(wa_run: Any, case: str) -> None:
     _no_pack(wa_run(**kw))
 
 
+async def _load_pack(agent: Any, slug: str) -> tuple[str, list[str]]:
+    """One call of ``load_skill_tools`` in the bound run: its answer, and the
+    names of the tools that it added."""
+    from tests.unit.test_load_skill_tools import _call
+
+    live: list[Any] = []
+    answer, _passed = await _call(ex._pack_loader(agent), slug, live)
+    return answer, [ti._tool_name(t) for t in live]
+
+
 def _real_orchestrator() -> Any:
     """The real persona, which can lose the text of a retired specialist."""
     from orchestrator.agents import build_orchestrator_agent
@@ -795,7 +807,7 @@ def test_a_retry_of_a_turn_that_retired_holds_the_same_tools(
 ) -> None:
     """RSA-3 row E. The model meets a rate limit, and the self-anneal runs the
     turn again. The retry holds the same reads, the same load tool and the
-    same persona, with a run key of its own, and its load tool loads. Without
+    same persona, with a run key of its own. Without
     its packs it has no path to that work, because each specialist is gone.
     Mutation: drop ``packs=packs`` or ``_bind_batch_packs`` from
     ``_retry_once`` -> red."""
@@ -810,21 +822,35 @@ def test_a_retry_of_a_turn_that_retired_holds_the_same_tools(
     assert _shape(first) == _shape(second) == _shape(third)
     assert len({first["key"], second["key"], third["key"]}) == 3
 
-    loader = ex._pack_loader(got["agent"])
-    live: list[Any] = []
-
-    async def _load_one() -> str:
-        from tests.unit.test_load_skill_tools import _call
-
-        with artifact_context_scope(), _tenant():
-            bind_artifact_context(**got["ctx"])
-            return (await _call(loader, "projects-plan", live))[0]
-
-    assert "projects-plan" in loader.offered
-    answer = asyncio.run(_load_one())
-    assert answer.startswith("Loaded the ") and live, answer
-    # ``delegate_to_agent`` and ``call_agent_background`` ask this one rule.
     assert tp.retired_refusal(PA, got["ctx"]) == tp.LOAD_RETIRED_PLAIN
+
+
+def test_a_retry_can_load_the_pack_that_the_first_attempt_loaded(
+    wa_run: Any, monkeypatch: pytest.MonkeyPatch, store: Any,
+) -> None:
+    """RSA-3 row E. The model loads a pack, and its next request meets a rate
+    limit. That load made the pack sticky. With a new read of the turn, the
+    retry would count the pack as held, and the narrowing to the first
+    attempt would drop its tools. So the retry uses the first read, and it can
+    load the pack again. The member's turn counts once. Mutation: start a new
+    read for the retry -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    begun: list[int] = []
+    real = tp.begin_turn
+
+    async def _begin(*args: Any, **kw: Any) -> Any:
+        begun.append(1)
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(tp, "begin_turn", _begin)
+    wa_run.knobs.update(build=_real_orchestrator, load="projects-plan",
+                        errors=[RuntimeError("429 rate limit"), RuntimeError("429 rate limit")])
+    wa_run()
+    first, second = wa_run.knobs["loaded"]
+    assert first[0].startswith("Loaded the ") and first[1], first
+    assert ("hset", _key(tp.BATCH_NAMESPACE)) in _pack_calls(store), "non-vacuity: sticky"
+    assert second == first and len(begun) == 1
+    assert _shape(wa_run.seen[0]) == _shape(wa_run.seen[-1])
 
 
 def test_a_retry_that_kept_its_specialists_holds_no_pack(wa_run: Any) -> None:
