@@ -27,6 +27,7 @@ R7 fences named here:
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 from pathlib import Path
@@ -392,7 +393,56 @@ async def test_the_yes_answers_one_card_only(gw) -> None:
         await _call(fn, dict(act.arguments))
         again = await _call(fn, dict(act.arguments))
     assert len(gw.sent) == 1
-    assert again == wacts.EMAIL_PARKED_TEXT
+    assert again == wacts.EMAIL_REPEAT_TEXT
+
+
+@pytest.mark.parametrize(("tool", "call"), [
+    ("manage_inbox", {"action": "archive", "message_ids": [MAIL]}),
+    ("compose_reply", {"email_id": MAIL, "account_id": BOX, "instruction": "say yes"}),
+])
+async def test_a_retry_after_the_yes_asks_for_no_second_code(
+    gw, tool: str, call: dict[str, Any],
+) -> None:
+    """Task 6849. The approved act runs, then the model call fails, and the retry of
+    the same run makes the call again. Each attempt runs in its own task, as in the
+    executor. Nothing goes out twice, and no act waits, so ``bot_run`` sends no code.
+    Mutation: drop the ``state.used`` branch of ``answer_email_card`` -> red."""
+    fn = getattr(agents, tool)
+    _out, act = await _park(fn, dict(call))
+    with wui.whatsapp_run("orchestrator", writes=True) as run, wacts.approving_email(
+            act.card, tool=act.tool, arguments=act.arguments, org=ORG, member=MEMBER,
+            thread=THREAD) as yes:
+        first = await asyncio.create_task(_call(fn, dict(act.arguments)))
+        done = list(gw.sent)
+        retry = await asyncio.create_task(_call(fn, dict(act.arguments)))
+        assert yes.used and run.parked is None
+    assert done and gw.sent == done
+    assert first != wacts.EMAIL_REPEAT_TEXT and wacts.EMAIL_REPEAT_TEXT in retry
+
+
+def test_the_repeat_text_claims_no_outcome() -> None:
+    """Task 6849. "Nothing was sent" would be a guess, and the member could send the
+    mail again. Mutation: start the text with "Not sent" -> red."""
+    from acb_skills.answer_claims import ACT_TOOLS, UNKNOWN, call_outcome
+
+    tools = sorted(wacts.EMAIL_ACTS & set(ACT_TOOLS))
+    assert "compose_reply" in tools
+    for tool in tools:
+        assert call_outcome(wacts.EMAIL_REPEAT_TEXT, tool=tool) == UNKNOWN, tool
+
+
+async def test_another_email_after_the_yes_still_asks_for_its_code(gw) -> None:
+    """Task 6849. Only the approved call is refused. Mutation: drop ``_same_call``
+    from that branch -> red."""
+    fn = agents.manage_inbox
+    _out, act = await _park(fn, {"action": "archive", "message_ids": [MAIL]})
+    with wui.whatsapp_run("orchestrator", writes=True) as run, wacts.approving_email(
+            act.card, tool=act.tool, arguments=act.arguments, org=ORG, member=MEMBER,
+            thread=THREAD):
+        await _call(fn, dict(act.arguments))
+        other = await _call(fn, {**act.arguments, "action": "trash"})
+    assert other == wacts.EMAIL_PARKED_TEXT
+    assert run.parked is not None and run.parked.arguments["action"] == "trash"
 
 
 async def test_a_failed_record_sends_nothing(gw, monkeypatch) -> None:

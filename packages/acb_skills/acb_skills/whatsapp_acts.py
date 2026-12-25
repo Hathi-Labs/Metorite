@@ -679,10 +679,23 @@ EMAIL_TOO_LONG_TEXT = (
 )
 
 
+#: Task 6849: the approved call comes a second time in one run, for example in the
+#: retry after a rate limit. The first call used the yes, and its result can be lost.
+#: So the text says neither "done" nor "not done", and ``answer_claims`` reads it as
+#: unknown. "Nothing was sent" could make the member send the same mail again.
+EMAIL_REPEAT_TEXT = (
+    "The member approved this act once, and this run already used that approval. The "
+    "tool does not run a second time. Do not call it again for this act, and do not "
+    "ask for a new code. If you did not see a result, say that you do not know if it "
+    "went through, and ask the member to look in their mailbox, such as in Sent."
+)
+
+
 def waiting_line() -> str | None:
     """Why the email card of this call did not park, or None.
 
-    :data:`EMAIL_TOO_LONG_TEXT` for a card that the gate had to cut, and
+    :data:`EMAIL_TOO_LONG_TEXT` for a card that the gate had to cut,
+    :data:`EMAIL_REPEAT_TEXT` for the approved call a second time, and
     :data:`EMAIL_WAITING_TEXT` when another act of the run already waits.
     Only for an email act of a WhatsApp run with writes on."""
     run = current_run()
@@ -1086,6 +1099,9 @@ async def answer_email_card(title: str, detail: str, context: str,
     * In a WhatsApp run with writes on, for a tool of :data:`EMAIL_ACTS` that
       the email assistant calls: park the card (one act a run) and give no
       approval.
+    * The approved call a second time, inside the same :func:`approving_email`:
+      no approval and no new park (task 6849). A second code would let the same
+      mail go out twice.
     * Else :data:`NOT_EMAIL`, and the card gate goes on as before.
 
     *cut* is True when the gate cut the title, the detail or the context of
@@ -1106,6 +1122,9 @@ async def answer_email_card(title: str, detail: str, context: str,
     if (call is None or call.arguments is None or call.name not in EMAIL_ACTS
             or call.agent != EMAIL_AGENT):
         return NOT_EMAIL
+    if state is not None and state.used and _same_call(state, call):
+        call.refused_text = EMAIL_REPEAT_TEXT
+        return _not_yet(rows, reply, with_answer)
     if reply is not None and not str(reply.get("body") or "").strip():
         # A reply with no text has nothing to approve: no summary, no code.
         return NOT_EMAIL

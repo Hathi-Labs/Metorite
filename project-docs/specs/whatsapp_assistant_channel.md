@@ -2193,6 +2193,12 @@ with no text does not park.
 **One act at a time.** A second email card in the same run gets
 `EMAIL_WAITING_TEXT`, and the tool writes nothing.
 
+**One yes, one run of the act (task 6849).** After the approval run used the yes, the
+model can make the same call again, for example in the retry after a rate limit. That
+call gets `EMAIL_REPEAT_TEXT`. It does not run, and it asks for no second code. The text
+does not say if the mail went out, because the retry can lose the first result. A
+different email in the same run still asks for its own code.
+
 ### 18.5 What did not change
 
 - `WHATSAPP_ASSISTANT_WRITES` still turns this on, per org (§14.6). It is
