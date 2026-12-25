@@ -40,10 +40,33 @@ export function didNotRun(output: unknown): boolean {
   return !!output && typeof output === "object" && (output as Record<string, unknown>).test_stub === true;
 }
 
-/** The status to show: a step that a safe test did not run is "skipped", never "ok". */
-export function shownStatus(status: string | undefined, output: unknown, safe: boolean): string | undefined {
-  return safe && didNotRun(output) ? "skipped" : status;
+/**
+ * How a safe test treated a step: it ran, it gave its sample data (FO-61b), or
+ * it gave no data. The mark of the sample data is beside the output, so it comes
+ * first, and no data of the member can look like a mark.
+ */
+export function safeStep(
+  step: { output?: unknown; sample_data?: boolean } | undefined,
+  safe: boolean,
+): "ran" | "sample" | "no data" {
+  if (!safe || !step) return "ran";
+  if (step.sample_data === true) return "sample";
+  return didNotRun(step.output) ? "no data" : "ran";
 }
+
+/** The status to show: a step that a safe test did not run is "skipped", never "ok". */
+export function shownStatus(
+  step: { status?: string; output?: unknown; sample_data?: boolean } | undefined,
+  safe: boolean,
+): string | undefined {
+  return safeStep(step, safe) === "ran" ? step?.status : "skipped";
+}
+
+/** What the console says of a step. */
+const SAFE_STEP_WORDS = {
+  sample: "did not run in this safe test, and gave its sample data",
+  "no data": "did not run in this safe test",
+};
 
 /** The live events of a safe test, with the "no data" marks that only the run detail holds. */
 export function withNoData(events: RunEvent[], detail: RunDetail): RunEvent[] {
@@ -71,6 +94,7 @@ function eventsFromDetail(detail: RunDetail): RunEvent[] {
       error: r.error,
       duration_ms: r.duration_ms,
       no_data_from: r.no_data_from,
+      sample_data: r.sample_data,
     })),
     {
       event: "run" as const,
@@ -263,9 +287,11 @@ export default function RunConsole({
               recorded results onto the canvas.
             </p>
           )}
-          {shownEvents.map((ev, i) => (
+          {shownEvents.map((ev, i) => {
+            const how = safeStep(ev, shownSafe);
+            return (
             <div key={i} className="flex items-start gap-2">
-              <span className="mt-px shrink-0">{STATUS_ICON(shownStatus(ev.status, ev.output, shownSafe))}</span>
+              <span className="mt-px shrink-0">{STATUS_ICON(shownStatus(ev, shownSafe))}</span>
               {ev.event === "run" ? (
                 <span className="text-foreground font-medium">
                   {shownSafe ? safeTestWords(ev.status) : `run ${ev.status}`}
@@ -275,9 +301,9 @@ export default function RunConsole({
                 <span className="min-w-0">
                   <span className="text-foreground">{stepName(ev.node_id)}</span>{" "}
                   <span className="text-muted-foreground">
-                    {shownSafe && didNotRun(ev.output) ? "did not run in this safe test" : ev.status}
+                    {how === "ran" ? ev.status : SAFE_STEP_WORDS[how]}
                   </span>
-                  {typeof ev.duration_ms === "number" && !(shownSafe && didNotRun(ev.output)) && (
+                  {typeof ev.duration_ms === "number" && how === "ran" && (
                     <span className="text-muted-foreground">
                       {" "}
                       · {ev.duration_ms}ms
@@ -292,7 +318,7 @@ export default function RunConsole({
                       — no data from {ev.no_data_from.map(stepName).join(", ")}, so this result may differ in a real run
                     </span>
                   )}
-                  {ev.output !== undefined && ev.status === "ok" && !(shownSafe && didNotRun(ev.output)) && (
+                  {ev.output !== undefined && ev.status === "ok" && how !== "no data" && (
                     <span className="text-muted-foreground break-all">
                       {" "}
                       → {JSON.stringify(ev.output).slice(0, 400)}
@@ -301,7 +327,8 @@ export default function RunConsole({
                 </span>
               )}
             </div>
-          ))}
+            );
+          })}
           {note && !inspected && (
             <p role="status" className="font-sans text-warning">
               {note}

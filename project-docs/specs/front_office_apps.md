@@ -739,7 +739,7 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | Rung 5 | A hold expires with its link, and a late payment confirms only a free slot | `tests/unit/test_booking_hold_payment_r8.py` (planned, FO-28) |
 | Rung 5 | Each row of the refund table gives its outcome, and each refund asks | `tests/unit/test_booking_refund_rules.py` (planned, FO-29) |
 | Rung 5 | A price for each currency, and the link keeps the price of its moment | `tests/unit/test_catalog_prices_currency_r8.py` (planned, FO-30) |
-| Rung 5 | The engine rows FO-W1 to FO-W4 | `tests/unit/test_workflows_wait_event_r8.py` (planned, FO-58), `tests/unit/test_workflows_node_retry.py` (planned, FO-59), `tests/unit/test_workflows_node_timeout.py` (planned, FO-60), `tests/unit/test_workflows_pinned_data.py` (planned, FO-61) |
+| Rung 5 | The engine rows FO-W1 to FO-W4 | `tests/unit/test_workflows_wait_event_r8.py` (planned, FO-58), `tests/unit/test_workflows_node_retry.py` (planned, FO-59), `tests/unit/test_workflows_node_timeout.py` (planned, FO-60), `tests/unit/test_workflows_pinned_data.py` (FO-61b) |
 | Rung 5 | A workflow step reads no record past a row rule | `tests/unit/test_studio_row_rules_r8.py` (V) with the C8d cases (FO-65) |
 | Rung 6 | The emergency word gets the fixed reply, and a clinical question gets a staff draft | `tests/unit/test_auto_reply_policy.py` (planned with O18) |
 | Rung 6 | A suppressed contact gets no send | `tests/unit/test_crm_suppression.py` (planned with CRM-M11) |

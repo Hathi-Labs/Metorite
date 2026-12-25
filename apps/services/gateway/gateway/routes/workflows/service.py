@@ -2624,17 +2624,24 @@ async def run_published_workflow(
     }
 
 
+#: What :func:`run_summary` says in place of the result of a safe test.
+SAFE_TEST_NOTE = ("This run was a safe test, so its output and its error are not given here. "
+                  "Its result shows in the workflow editor.")
+
+
 async def run_summary(run_id: str, *, organization_id: str) -> dict[str, Any]:
     """Status + outputs for one run of *organization_id* (the polling half).
 
-    A run of another org reads as ``no run``: RLS hides the row.
+    A run of another org reads as ``no run``: RLS hides the row. A model reads
+    this answer. A safe test can hold the sample data of a step (FO-61b), so
+    its answer holds the status and a ``note``, and no output and no error.
     """
     org = _require_org(organization_id)
     async with _tenant_session(org) as db:
         row = (
             await db.execute(
                 text(
-                    "SELECT r.status, r.error, r.output, r.workflow_name, "
+                    "SELECT r.status, r.error, r.output, r.workflow_name, r.run_mode, "
                     "(SELECT p.reason FROM workflow_run_pauses p "
                     " WHERE p.run_id = r.id AND p.status = 'pending' "
                     " ORDER BY p.created_at DESC LIMIT 1) AS waits_for "
@@ -2648,11 +2655,13 @@ async def run_summary(run_id: str, *, organization_id: str) -> dict[str, Any]:
     status = row.status
     if status == "running" and hub_for(run_id) is None:
         status = "failed"
+    safe = row.run_mode == RUN_MODE_SAFE
     return {
         "run_id": run_id,
         "workflow_name": row.workflow_name,
         "status": status,
-        "error": row.error,
-        "output": parse_jsonb(row.output, None),
+        "error": None if safe else row.error,
+        "output": None if safe else parse_jsonb(row.output, None),
+        **({"note": SAFE_TEST_NOTE} if safe else {}),
         **({"waits_for": row.waits_for} if status == "paused" else {}),
     }

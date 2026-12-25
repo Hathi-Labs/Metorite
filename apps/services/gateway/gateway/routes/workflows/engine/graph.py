@@ -2,7 +2,7 @@
 
 The edit-model is React-Flow-native JSON persisted verbatim:
 
-    {"nodes": [{id, type, position, data: {label, config, outputs?}}, …],
+    {"nodes": [{id, type, position, data: {label, config, outputs?, pin?}}, …],
      "edges": [{id, source, target, sourceHandle?, label?}, …]}
 
 Publish compiles it to the serialized run-model executed by ``runner``:
@@ -10,6 +10,10 @@ Publish compiles it to the serialized run-model executed by ``runner``:
     {"version": 1, "entry": "<trigger node id>",
      "blocks": [{id, type, label, config}, …],
      "connections": [{source, target, handle}, …]}
+
+``data.pin`` is the sample data of a step for a safe test (FO-61b,
+``workflows_app.md`` §16.5). It stays in the draft: :func:`compile_graph` never
+reads it, and :func:`without_pins` takes it out at each door that copies a graph.
 
 Validation is design-time and exhaustive — the run time assumes a valid DAG.
 v1 shape limits (spec §8 Slice 1): exactly one trigger, no cycles, no fan-in
@@ -20,6 +24,7 @@ separately). Fan-out from a node is allowed (parallel branches).
 from __future__ import annotations
 
 import json
+import math
 import re
 import uuid
 from collections.abc import Collection
@@ -43,6 +48,7 @@ from gateway.routes.workflows.engine.handlers import (
     is_node_timeout,
     own_timeout_max,
 )
+from gateway.routes.workflows.engine.safe import BLOCK_PIN_KEY, takes_pin
 from gateway.routes.workflows.engine.templating import (
     RESERVED_ROOTS,
     collect_refs,
@@ -691,6 +697,101 @@ def studio_write_prints(graph: Any) -> set[tuple[str, str, str]]:
         config = json.dumps(_node_config(node), sort_keys=True, default=str)
         prints.add((node_id, kind, config))
     return prints
+
+
+# ── Sample data (FO-61b) ─────────────────────────────────────────────────────
+
+#: The key of the sample data in ``node.data``, never inside ``config``. The key
+#: decides, and never the value: null, 0, false and "" are values.
+PIN_KEY = "pin"
+#: The most bytes of one pin, as compact UTF-8 JSON. The editor measures the same.
+MAX_PIN_BYTES = 64 * 1024
+#: The most levels of one pin. A deeper value can fail each later read of the draft.
+MAX_PIN_DEPTH = 40
+
+
+def _nodes_of(graph: Any) -> list[Any]:
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    return nodes if isinstance(nodes, list) else []
+
+
+def _pinned_nodes(graph: Any) -> list[tuple[dict[str, Any], Any]]:
+    """Each node of *graph* that holds a pin, with the value of the pin."""
+    return [(n, n["data"][PIN_KEY]) for n in _nodes_of(graph)
+            if isinstance(n, dict) and isinstance(n.get("data"), dict) and PIN_KEY in n["data"]]
+
+
+def without_pins(graph: Any) -> Any:
+    """*graph* with no pin. It changes no input. Each door that copies a draft
+    out of the draft calls it: Publish, a rollback, Duplicate and the prompt of
+    the Copilot. ``test_workflows_pinned_data.py`` finds a door that forgets it."""
+    if not _pinned_nodes(graph):
+        return graph
+    return {**graph, "nodes": [
+        {**n, "data": {k: v for k, v in n["data"].items() if k != PIN_KEY}}
+        if isinstance(n, dict) and isinstance(n.get("data"), dict) else n
+        for n in graph["nodes"]
+    ]}
+
+
+def keep_pins(graph: Any, stored: Any) -> Any:
+    """*graph* with the pins of *stored* on each node that keeps its id and its
+    type, and with no other pin. The Copilot sees no pin and answers with a
+    whole graph, so a pin of its own is not the member's data."""
+    kept = {(str(n.get("id")), _node_type(n)): pin for n, pin in _pinned_nodes(stored)}
+    clean = without_pins(graph)
+    if not kept or not _nodes_of(clean):
+        return clean
+
+    def put(node: Any) -> Any:
+        key = (str(node.get("id")), _node_type(node)) if isinstance(node, dict) else None
+        if key not in kept:
+            return node
+        data = node["data"] if isinstance(node.get("data"), dict) else {}
+        return {**node, "data": {**data, PIN_KEY: kept[key]}}
+
+    return {**clean, "nodes": [put(n) for n in clean["nodes"]]}
+
+
+def add_pins(serialized: dict[str, Any], graph: Any) -> dict[str, Any]:
+    """The run model of a SAFE run: *serialized* with the pins of *graph*. Only
+    ``safe_test.py`` calls it, so no version and no real run holds a pin."""
+    pins = {str(n.get("id")): pin for n, pin in _pinned_nodes(graph)}
+    return {**serialized, "blocks": [
+        {**b, BLOCK_PIN_KEY: pins[b["id"]]} if b["id"] in pins and takes_pin(b["type"]) else b
+        for b in serialized["blocks"]
+    ]}
+
+
+def pin_problem(graph: Any) -> str | None:
+    """Why the pins of *graph* cannot be saved, in plain words, or None."""
+    for node, pin in _pinned_nodes(graph):
+        why = _pin_value_problem(pin) if takes_pin(_node_type(node)) else (
+            "cannot be saved. This step runs in a safe test, so it makes its own data.")
+        if why:
+            label = str(node["data"].get("label") or node.get("id") or "a step")[:80]
+            return f"The sample data of the step \"{label}\" {why}"
+    return None
+
+
+def _pin_value_problem(pin: Any) -> str | None:
+    """The database refuses NaN, a NUL and half of a character pair, and the
+    JSON reader of Python takes each one. The walk uses no recursion."""
+    stack: list[tuple[Any, int]] = [(pin, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_PIN_DEPTH:
+            return f"has too many levels. The limit is {MAX_PIN_DEPTH}."
+        if isinstance(value, float) and not math.isfinite(value):
+            return "holds a number that is too large."
+        if isinstance(value, str) and re.search("[\x00\ud800-\udfff]", value):
+            return "holds a character that cannot be saved."
+        if isinstance(value, dict):
+            stack.extend((v, depth + 1) for pair in value.items() for v in pair)
+        elif isinstance(value, list):
+            stack.extend((v, depth + 1) for v in value)
+    size = len(json.dumps(pin, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+    return "is larger than 64 KiB. Make it shorter." if size > MAX_PIN_BYTES else None
 
 
 def _validate_studio_write_config(

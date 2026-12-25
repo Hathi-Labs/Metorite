@@ -64,7 +64,7 @@ from tests.unit._egress_mark_store import install_memory_mark_store
 REPO = Path(__file__).resolve().parents[2]
 GOLDEN = Path(__file__).parent / "golden" / "specialists_retired_off.json"
 #: The commit of main that the golden came from.
-GOLDEN_BASE = "23cf489746"
+GOLDEN_BASE = "80ae10a0b6"
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
                     .read_text(encoding="utf-8"))
 EA, PA, CRM = "email-assistant", "projects-assistant", "crm-assistant"

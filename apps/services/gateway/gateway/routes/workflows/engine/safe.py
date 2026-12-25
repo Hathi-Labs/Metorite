@@ -3,7 +3,8 @@
 A safe test walks the graph and sends nothing. Only the types of
 :data:`SAFE_RUN_TYPES` run. Each other type gives a stand-in output with the
 mark ``test_stub``, also a type that a later slice adds, because the list names
-what runs and never what stops. The runner asks :func:`stand_in` before the
+what runs and never what stops. A step that holds sample data (FO-61b) gives that
+data in place of the stand-in. The runner asks :func:`stand_in` before the
 pause check, so a safe test never pauses. :func:`safe_services` closes each
 seam that acts, so a miss in that gate fails the step and sends nothing.
 
@@ -12,6 +13,7 @@ Fence: ``tests/unit/test_workflows_safe_test.py``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, NoReturn
 
 from gateway.routes.workflows.engine.handlers import NodeExecutionError, NodeServices
@@ -28,20 +30,48 @@ SAFE_RUN_TYPES = frozenset({"trigger", "condition", "set", "output"})
 #: The mark on the output of a step that did not run.
 STUB_KEY = "test_stub"
 
+#: On the result of a step that gave the stand-in output (task 6794). It is a key of the result,
+#: as :data:`SAMPLE_KEY` is. :data:`STUB_KEY` is in the output, and a run input can hold it too.
+STAND_IN_KEY = "stand_in"
+
 #: On the result of a step that read a stand-in: the ids of the steps with no data.
 NO_DATA_KEY = "no_data_from"
+
+#: On the result of a step that gave its sample data (FO-61b). It is a key of the
+#: result, beside ``output``, so no key of the member's own data collides with it.
+SAMPLE_KEY = "sample_data"
+
+#: The key of the sample data on a block of the run model of a SAFE run. Only
+#: ``graph.add_pins`` writes it, and a real run never reads it.
+BLOCK_PIN_KEY = "pin"
 
 _CLOSED = "A safe test does not run this step."
 
 
-def stand_in(block: dict[str, Any]) -> dict[str, Any] | None:
-    """The output of a step that a safe test does not run, or None when the
-    step runs. An approval passes as "yes", so the test walks on. It holds no
-    ``branch``, so it takes no edge of a condition."""
+def takes_pin(ntype: str) -> bool:
+    """True for a step type that a safe test does not run, so it takes sample data."""
+    return ntype not in SAFE_RUN_TYPES
+
+
+@dataclass(frozen=True, slots=True)
+class StandIn:
+    """What a step that did not run gives to the next step. ``sample`` is True
+    for the member's own data. ``output`` is then any JSON value, also None."""
+
+    output: Any
+    sample: bool = False
+
+
+def stand_in(block: dict[str, Any]) -> StandIn | None:
+    """The stand-in of a step that a safe test does not run, or None when the
+    step runs. An approval passes as "yes", so the test walks on. The runner
+    never reads a ``branch`` from it, so it takes no edge of a condition."""
     ntype = str(block.get("type") or "")
-    if ntype in SAFE_RUN_TYPES:
+    if not takes_pin(ntype):
         return None
-    return {**({"approved": True} if ntype == "approval" else {}), STUB_KEY: True}
+    if BLOCK_PIN_KEY in block:  # the key decides, because null is a value
+        return StandIn(block[BLOCK_PIN_KEY], sample=True)
+    return StandIn({**({"approved": True} if ntype == "approval" else {}), STUB_KEY: True})
 
 
 def mark_no_data(
@@ -55,7 +85,8 @@ def mark_no_data(
     and the run must say so."""
     if not services.safe:
         return
-    stubs = {str(b["id"]) for b in blocks if stand_in(b) is not None}
+    # Sample data is data, so a step that holds it is never named here.
+    stubs = {str(b["id"]) for b in blocks if (s := stand_in(b)) is not None and not s.sample}
     for block in blocks:
         result = node_results.get(str(block["id"]))
         if stand_in(block) is not None or result is None or result["status"] == "skipped":

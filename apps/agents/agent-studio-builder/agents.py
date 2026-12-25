@@ -75,6 +75,7 @@ from acb_skills.studio_tools import (
     STUDIO_WORKFLOW_LEVEL_TOOLS,
     STUDIO_WORKFLOW_TOOLS,
     STUDIO_WORKFLOW_WRITE_TOOLS,
+    studio_workflow_run,
 )
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
@@ -99,8 +100,13 @@ def _register_agent_tools() -> dict[str, Any]:
 
 
 def _agent_tools() -> list[Any]:
-    """Each tool as the agent registers it. The pack reads this list."""
-    return list(_TOOLS)
+    """Each tool as the agent registers it. The pack reads this list.
+
+    Task 6794: the run of a workflow refuses an argument that it does not declare,
+    so a wrong name for ``safe`` never starts a real run."""
+    from acb_skills.pack_tool_guard import strict_tool
+
+    return [strict_tool(fn) if fn is studio_workflow_run else fn for fn in _TOOLS]
 
 
 def _llm_provider() -> dict[str, Any]:

@@ -53,6 +53,8 @@ export type CCNodeData = {
   /** Wall time of the last run of this node, in ms. */
   durationMs?: number;
   issueCount?: number;
+  /** The text of the sample data box (FO-61b, `lib/sampleData.ts`). */
+  sampleText?: string;
   [key: string]: unknown;
 };
 

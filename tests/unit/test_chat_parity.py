@@ -637,6 +637,7 @@ def test_brain4c_the_consent_tool_sends_the_delete_too() -> None:
 _HOOK_SHAPED = {
     ("GET", "/api/workflows/{}/runs"): "/workflows/{}/runs",
     ("POST", "/api/workflows/{}/run"): "/workflows/{}/run",
+    ("POST", "/api/workflows/{}/safe-test"): "/workflows/{}/safe-test",
     ("POST", "/api/workflows/{}/copilot"): "/workflows/{}/copilot",
     ("POST", "/api/workflows/{}/validate"): "/workflows/{}/validate",
     ("POST", "/api/workflows/{}/duplicate"): "/workflows/{}/duplicate",

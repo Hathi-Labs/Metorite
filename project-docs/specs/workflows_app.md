@@ -761,7 +761,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ### 16.5 FO-W4: a safe test, a run again and sample data (FO-61, task 4475, HIGH)
 
-**Status: FO-61a BUILT, 2026-12-25.** The server part is PR 5032, and the buttons are the PR after it. FO-61b and FO-61c are not built.
+**Status: FO-61a BUILT, 2026-12-25.** The server part is PR 5032, and the buttons are the PR after it. **FO-61b BUILT, 2026-12-25** (task 6791). **The chat part BUILT, 2026-12-25** (task 6794, item 9). FO-61c is not built.
 
 **The need.** The clinic tests the whole flow before it goes live, with no message and no charge to a real person.
 
@@ -777,13 +777,36 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 7. **Run again.** The body of the safe test may name `from_run_id`. The server reads the stored `trigger_payload` of that run in the tenant session, and only for the same workflow. Each other id gives a 404. The new run carries no delivery key, no record link and no conversation key. A run again from one step waits for the step inputs of U3 (§13.3).
 8. **The buttons.** The editor has "Safe test" beside "Test". A past run has "Run again safely", which sends only `from_run_id`. The console says "Nothing was sent" at the end. It marks each step that did not run, and each step that had no data. The history marks a safe test. The stream does not carry `no_data_from`, so the page reads the run detail at the end.
    **A safe test saves no trigger.** It saves the name and the steps before the run. A saved trigger of a published workflow goes live at once, so a changed trigger waits for Save. The page runs one test at a time, and a late answer of an older test or of the history changes nothing. If the page loses the run or its detail, the console says so. On a phone, the button is in the menu of the workflow. Fence: `e2e/workflow-safe-test.spec.ts`.
-9. **The chat.** The chat cannot start a safe test yet (task 6794).
+9. **The chat (task 6794, BUILT 2026-12-25).** The tool `studio_workflow_run` takes `safe`, and `from_run_id` for "Run again". It sends one `POST /workflows/{id}/safe-test`.
+   - **No card.** A safe test sends nothing, uses no model credit and writes only its own run row. A real run and a draft Test keep their card. The route keeps its author gate.
+   - **A safe test never becomes a real run.** The tool refuses a wrong value for `safe`, `safe` with `draft`, and a past run with no `safe`. It also refuses an argument that it does not declare, such as `safe_test`. No refusal and no fault of the safe path leads to `/run`. The card of a real run says that the run is real and is not a safe test.
+   - **No person present.** Such a run gets a refusal, because no card stops it. The tool keeps `open_world`. So a chat that read outside mail and a `no_egress` run do not get it, for a safe test too.
+   - **The read of the run.** `studio_workflow_runs` gives the state `did_not_run` to each step that a safe test does not run, and says if it gave sample data, an automatic yes (an approval) or no data. A step that found no data gets `no_data_from`, with at most 10 steps. The runner writes the mark `stand_in` beside the output, so a run input that holds `test_stub` marks no step. The run result holds the id of a step and not its label, so the chat names the id.
+   - **A plain "test" is a safe test.** The usual words of a test load the pack, also with a name between, as in "test the booking workflow". Other words can miss. The run then holds only the older tool `run_workflow`. Its text says that it runs for real and is never a test, but it asks for no card. Task 6820 owns that limit.
+   - Fences: `tests/unit/test_studio_workflow_acts.py`, `tests/unit/test_pack_requests.py` and `tests/unit/test_workflows_safe_test_r8.py`.
 
 **The sample data (FO-61b, task 6791, STANDARD)**
 
 10. **A pin.** A builder types the output of a step as JSON. The pin is `data.pin` of the node in the draft graph (`workflows.graph`), never inside `config`, and at most 64 KiB. In a safe test, a pinned step does not run, and its pin flows on.
-11. **A pin stays in the draft.** Publish, Duplicate and the prompt of the Copilot never carry a pin. Neither `workflow_versions.serialized` nor `workflow_versions.graph` holds one.
-12. **The editor keeps it.** `flowFromGraph` and `toGraph` drop an unknown key of the node data today. So FO-61b carries the pin through each Save.
+    - **The key decides, never the value.** `null`, `0`, `false` and `""` are pins too.
+    - **Only a step that a safe test does not run takes a pin** (`safe.takes_pin`). The catalog serves these types in `sample_data_types`, so the editor holds no list. The other steps make their own data.
+    - **The mark is beside the output.** The result of the step holds `sample_data: true`, and the stream carries it. So no key of the member's own data can look like a mark. The console says "did not run in this safe test, and gave its sample data".
+    - **A pin is data only.** A `branch` key in a pin steers no edge. A step with a pin has data, so `no_data_from` never names it, also when a reference finds no value in the pin.
+    - **A real run ignores a pin.** `compile_graph` never reads it. Only `safe_test.py` calls `graph.add_pins`, and the runner reads a pin only in the mode `safe`.
+    - **A Save refuses a bad pin with a 422 in plain words.** The causes are the size, more than 40 levels, NaN, an infinite number, a NUL, half of a character pair, and a step that runs. The size is the compact JSON in UTF-8, and the editor measures the same. `lib/sampleSizes.json` holds the cases that both test files read.
+11. **A pin stays in the draft.** Publish, a rollback, Duplicate and the prompt of the Copilot never carry a pin. Neither `workflow_versions.serialized` nor `workflow_versions.graph` holds one.
+    - **One helper strips it**, `graph.without_pins`, at each of these doors. The fence lists each function that reads a stored graph, so a new door fails until a person decides. An enable copies no graph.
+    - **The answer of the Copilot gets the pins back.** `graph.keep_pins` puts them on each step that keeps its id and its type, after the last prompt. A pin that the model wrote itself is dropped. So a change of the steps in the chat keeps the pins too.
+    - **The chat never shows a pin.** The read of a safe test that used sample data hides the output and each error, because they can repeat it. The list of runs hides the error of each safe test, and it points to the read of that run. The tool `get_workflow_run` gives no output and no error of a safe test. It says that the result shows in the workflow editor. The cut is in `service.run_summary`, so each later caller has it.
+12. **The editor keeps it.** The form of the step has the box "Sample data for a safe test", with a Clear button. The card of the step says "sample data".
+    - **The canvas holds the text of the box and no second copy.** A text that is not JSON stays in the box, also when the member opens another step.
+    - **Nothing is saved while a box holds a wrong text.** Save, Validate, Test, Safe test and Publish stop, and the words name the step.
+    - **The canvas wins over the answer of the Copilot**, because it can hold a text that is not saved yet. An undo gives back the text of each box, also a wrong text and also for a step that the answer removed.
+    - **A refused Save shows its words in full**, on the line under the toolbar. This holds for a 422 and a 413, from each button that saves first.
+    - **A whole number above 2^53 is refused in the box.** The browser rounds it, so the words say to put it in quotes.
+    - **A known gap.** An editor tab from before the release drops the sample data on Save.
+
+    Fences: `tests/unit/test_workflows_pinned_data.py`, `tests/unit/test_workflows_pinned_data_r8.py`, `lib/sampleData.test.ts`, `components/SampleDataField.test.tsx` and `e2e/workflow-sample-data.spec.ts`.
 
 **Sample data from a run (FO-61c, task 6792, STANDARD)**
 
@@ -846,7 +869,7 @@ Each node compiles to MAF. If MAF cannot express a node, its pull request says s
 | FO-59 (FO-W2) | 5 | HIGH | AGENT-SAFE | 4473 | `timeout 600 uv run pytest tests/unit/test_workflows_node_retry.py -q` |
 | FO-60 (FO-W3) | 5 | STANDARD | AGENT-SAFE | 4474 | `timeout 600 uv run pytest tests/unit/test_workflows_node_timeout.py -q` |
 | FO-61a (FO-W4) | 5 | HIGH | AGENT-SAFE | 4475 | `timeout 600 uv run pytest tests/unit/test_workflows_safe_test.py tests/unit/test_workflows_safe_test_r8.py -q` |
-| FO-61b (FO-W4) | 5 | STANDARD | AGENT-SAFE, after FO-61a | 6791 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` (planned) |
+| FO-61b (FO-W4) | 5 | STANDARD | AGENT-SAFE, after FO-61a | 6791 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py tests/unit/test_workflows_pinned_data_r8.py -q` |
 | FO-61c (FO-W4) | 5 | STANDARD | AGENT-SAFE, after FO-61b, FO-63 and C9 | 6792 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` (planned) |
 | FO-62 | 9 | HIGH | AGENT-SAFE. The flag flip is `enforcement-flip` | 4476 | `timeout 600 uv run pytest tests/unit/test_workflows_http_allow_list_r8.py -q` |
 | WFC-GAP-1 | Later | HIGH | AGENT-SAFE, after B1b-4 has a row | 4403 | `timeout 600 uv run pytest tests/unit/test_workflows_mcp_step_r8.py -q` (planned) |

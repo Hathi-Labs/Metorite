@@ -120,6 +120,7 @@ from gateway.routes.workflows.engine.graph import (
     compile_graph,
     trigger_configs,
     trigger_connection_issues,
+    without_pins,
 )
 from gateway.routes.workflows.service import UNATTENDED_TRIGGERS
 from pydantic import BaseModel, ConfigDict, StrictBool
@@ -547,7 +548,8 @@ async def publish_workflow(
 ) -> dict[str, Any]:
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
-        graph = parse_jsonb(row.graph, {"nodes": [], "edges": []})
+        # FO-61b: a version holds no sample data, in either column.
+        graph = without_pins(parse_jsonb(row.graph, {"nodes": [], "edges": []}))
         ready_modules = (
             await db.execute(
                 text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
@@ -676,7 +678,7 @@ async def rollback_workflow(
                 "wid": workflow_id,
                 "v": new_version,
                 "serialized": json.dumps(parse_jsonb(vrow.serialized, {}), default=str),
-                "graph": json.dumps(parse_jsonb(vrow.graph, {}), default=str),
+                "graph": json.dumps(without_pins(parse_jsonb(vrow.graph, {})), default=str),
                 "by": _uid(user),
             },
         )

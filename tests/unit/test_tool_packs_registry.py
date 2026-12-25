@@ -943,7 +943,8 @@ def test_the_built_studio_packs_are_the_tools_as_coroutines() -> None:
     # STB-6b: the owner builds the second pack from the same module.
     writes = tp.owner_tools("studio-workflows", load_agent_module(STUDIO_DIR))
     assert tuple(tool_name(fn) for fn in writes) == WORKFLOW_WRITES
-    assert all(inspect.iscoroutinefunction(fn) for fn in writes)
+    # Task 6794: the run is a strict MAF tool, so its function is ``func``.
+    assert all(inspect.iscoroutinefunction(getattr(fn, "func", fn)) for fn in writes)
     # STU-AF10b-3: the pack of the saved views, from the same module.
     views = tp.owner_tools("studio-views", load_agent_module(STUDIO_DIR))
     assert tuple(tool_name(fn) for fn in views) == VIEW_TOOLS

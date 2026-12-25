@@ -1835,11 +1835,11 @@ _STUDIO_WORKFLOWS_RULES = """STUDIO WORKFLOW TOOLS. You hold the tools that make
   studio_workflow_check checks the draft and lists its problems.
   studio_workflow_catalog lists the parts that a step can use, searches them,
   lists the code modules, or reads one module. These three only read.
-- RUN. studio_workflow_run runs a workflow once, as the member. It runs the live
-  version, or the draft as a test when the member asks for a test. Send the input
-  as one JSON object only when the member gives one. It ALWAYS shows ONE card.
-  After approved, read the run for its state. Use it, and not the older tool
-  that runs a workflow by name, when the member asks you to run a workflow.
+- RUN. studio_workflow_run runs a workflow once. When the member asks to test, send
+  safe: it runs the draft, sends nothing and shows no card. Send draft only when the
+  member asks for a real test that sends. Else it runs the live version. A real run
+  shows ONE card. Send an input only when the member gives one. Then read the run for
+  its state. Never use the older tool that runs a workflow by name.
 - CHANGES. studio_workflow_save makes, renames, copies or deletes a workflow. A
   delete always shows ONE card. studio_workflow_build sends the words of the
   member to the workflow helper of the editor. When the helper gives new steps,
@@ -2378,6 +2378,23 @@ _STUDIO_APPS_WORDS = (
     "my custom app", "the custom app", "publish the custom app", "share the custom app",
     "roll back the custom app", "pin the app", "unpin the app", "app checkpoint",
     "app checkpoints", "stored data of the app", "app template",
+)
+
+#: Task 6794: a test word and "workflow" in one sentence, in either order, at most ten words
+#: apart. ⚠️ The pattern leans towards a load. A wrong load costs only tokens. A miss can reach a
+#: real run, because the run then holds only the older ``run_workflow``, which asks for no card. So
+#: a name, a quote or a joining word can stand between, and "test the email rule in the workflow"
+#: loads too. A bare "flow" is weaker: it needs "the", "my" or the like before, and no noun after it.
+#: Each part is bounded and possessive, so the time is linear. Fence: ``test_pack_requests.py``.
+_TEST_WORD = (r"\b(?:re[\s-]?)?(?:test(?:s|ed|ing)?|try(?:ing)?|safe(?:ly|[\s-]+mode)|dry[\s-]+runs?"
+              r"|simulat(?:e|es|ed|ing|ion)|trials?)\b")
+_TEST_SPACE = r"(?:(?![.!?](?:\s|$))[^\w\n]){1,20}+"
+_TEST_GAP = rf"{_TEST_SPACE}(?:\w{{1,60}}+{_TEST_SPACE}){{0,10}}?"
+_WORKFLOW_TEST = re.compile(
+    rf"(?i){_TEST_WORD}{_TEST_GAP}(?:workflows?\b"
+    rf"|(?:the|my|our|this|that){_TEST_SPACE}(?:\w{{1,60}}+{_TEST_SPACE}){{0,5}}?"
+    r"flow(?=\s*(?:[.,!?;:]|$)|\s+(?:first|now|again|please|safely|before|with|and|so|for\s+me)\b))"
+    rf"|\bworkflows?{_TEST_GAP}{_TEST_WORD}"
 )
 
 #: The words of the ``studio-workflows`` pack (STB-6b, PAR-8a). Each names a
@@ -3458,9 +3475,10 @@ PACKS: dict[str, Pack] = {
     # it ships dark, and it is on only where TOOL_PACKS names it (owner-only).
     "studio-workflows": Pack(
         slug="studio-workflows",
-        when="Load to run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it.",
+        when="Load to safe test or run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it.",
         rules=_STUDIO_WORKFLOWS_RULES,
         words=_STUDIO_WORKFLOWS_WORDS,
+        references=(_WORKFLOW_TEST,),
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
     # WS-TOF TOF-3a F12c: the repair of a skill and its undo. As
