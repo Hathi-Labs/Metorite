@@ -38,6 +38,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import re
 import uuid
 from typing import Any
 
@@ -49,6 +51,7 @@ __all__ = [
     "budget_code",
     "classify_run_error",
     "classify_status",
+    "known_refusal",
     "run_error_event",
     "run_ref",
 ]
@@ -104,8 +107,7 @@ RUN_ERROR_CODES: tuple[str, ...] = (
     # already took THIS member's answer, so the words stay out of the composer.
     "answered_by_you",
     # STU-J3b-2b: a 403 whose reason is `build_cap_exceeded` (the Studio build
-    # used its credits). `run_ceiling_exceeded` is `answer_cap`, the last code.
-    # Each other 403 stays `permission`.
+    # used its credits). `run_ceiling_exceeded` is `answer_cap`.
     "credit_cap",
     # Task 4731 (WB-45), the browser's own: a 409 whose body names
     # `forwarded_thread`. The thread holds a message that was forwarded on
@@ -116,6 +118,12 @@ RUN_ERROR_CODES: tuple[str, ...] = (
     # answer used the credits that one answer may use. The work so far is
     # saved, and the chat offers Continue.
     "answer_cap",
+    # Task 6818: three 403s of the Router's member door, each named by the fixed
+    # text of its body (`_REFUSAL_TEXTS`). The member holds no seat of the app,
+    # the organization is closed for AI, or the Router found no organization.
+    "no_seat",
+    "org_suspended",
+    "no_org",
 )
 
 #: The longest raw text a RUN_ERROR keeps. It is shown inside the fold only.
@@ -205,19 +213,75 @@ def _status_of(exc: BaseException) -> int | None:
 _CAP_CODES = {"build_cap_exceeded": "credit_cap", "run_ceiling_exceeded": "answer_cap"}
 
 
+#: The fixed 403 texts of ``customer_console/auth.py`` (task 6818), and the code
+#: of each one. A match holds only fixed words, the slug of an app and a state of
+#: ``customer_console/lifecycle.py``. So a log line can hold the match.
+#: Fence: ``tests/unit/test_chat_refusal_reason.py`` reads the Console's texts.
+_REFUSAL_TEXTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"this member holds no [a-z0-9_-]{1,40} seat(?![a-z0-9_-])"), "no_seat"),
+    (re.compile(r"organization is (?:suspended|cancelled|deleted)(?![a-z0-9_-])"), "org_suspended"),
+    (re.compile(r"no organization for this member(?![a-z0-9_-])"), "no_org"),
+)
+
+#: Two more fixed 403 texts of the Console, for the log only. The box key is at
+#: fault, so the card keeps ``permission``.
+_LOG_ONLY_TEXTS = (
+    "deployment key lacks",
+    "a deployment key must send a PROVEN member",
+)
+
+#: The form of a ``reason`` word. Any other value never reaches a log line.
+_REASON_WORD = re.compile(r"[a-z_]{1,40}")
+
+
+def _reason_in(raw: Any) -> str | None:
+    """The ``reason`` of one body: at the top, under ``detail`` or ``error``."""
+    if not isinstance(raw, dict):
+        return None
+    for node in (raw, raw.get("detail"), raw.get("error")):
+        if isinstance(node, dict) and isinstance(node.get("reason"), str):
+            return node["reason"]
+    return None
+
+
 def _reason_of(exc: BaseException) -> str | None:
     """The ``reason`` slug in the body of a 403, or None with no body.
 
-    Reads ``exc.body`` (the OpenAI SDK), then ``exc.detail`` (FastAPI). A
-    reason sits at the top, under ``detail`` or under ``error``.
+    Reads ``exc.body`` (the OpenAI SDK), then ``exc.detail`` (FastAPI).
     """
-    for raw in (getattr(exc, "body", None), getattr(exc, "detail", None)):
-        if not isinstance(raw, dict):
-            continue
-        for node in (raw, raw.get("detail"), raw.get("error")):
-            if isinstance(node, dict) and isinstance(node.get("reason"), str):
-                return node["reason"]
+    return _reason_in(getattr(exc, "body", None)) or _reason_in(getattr(exc, "detail", None))
+
+
+def _refusal_text(raw: Any) -> tuple[str, str] | None:
+    """The fixed text and the code of a 403 body ``{"detail": "<text>"}``."""
+    detail = raw.get("detail") if isinstance(raw, dict) else None
+    if isinstance(detail, str):
+        for text, code in _REFUSAL_TEXTS:
+            found = text.match(detail)
+            if found:
+                return found.group(0), code
     return None
+
+
+def known_refusal(status: int, body: Any) -> str:
+    """What a log line may say about a Router refusal (task 6818).
+
+    A fixed 403 text, or the ``reason`` word of a 402 or a 403 in the form that
+    ``deploy/gcp/ops_logs.py`` reads, or ``other``. 🔴 Never the body itself:
+    a 400 of a model vendor can quote the words of a member.
+    """
+    reason = _reason_in(body) if status in (402, 403) else None
+    if reason and _REASON_WORD.fullmatch(reason):
+        return str({"reason": reason})
+    if status != 403:
+        return "other"
+    found = _refusal_text(body)
+    if found:
+        return found[0]
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, str):
+        return next((t for t in _LOG_ONLY_TEXTS if detail.startswith(t)), "other")
+    return "other"
 
 
 def _code_of(exc: BaseException) -> str | None:
@@ -226,8 +290,11 @@ def _code_of(exc: BaseException) -> str | None:
         return "cancelled"
     status = _status_of(exc)
     if status is not None:
-        cap = _CAP_CODES.get(_reason_of(exc) or "") if status == 403 else None
-        return cap or classify_status(status)
+        if status == 403:
+            cap = _CAP_CODES.get(_reason_of(exc) or "")
+            found = _refusal_text(getattr(exc, "body", None))
+            return cap or (found[1] if found else classify_status(status))
+        return classify_status(status)
     if "ContentFilter" in type(exc).__name__:
         return "model_refused"
     # The OpenAI SDK's errors, by class NAME in the MRO. Importing the SDK
@@ -299,13 +366,22 @@ def budget_code(exc: BaseException | None) -> str | None:
 
 
 def run_ref(run_id: str | None = None) -> str:
-    """A short id the member can read out. Eight hex characters.
+    """A short id the member can read out. Always eight hex characters.
 
-    The run id's first eight, when there is a run id, because every executor
-    log line already carries the run id. A fresh id otherwise.
+    The first eight of a UUID run id, because every executor log line already
+    carries the run id. A fresh id with no run id.
+
+    ⚠️ A caller can choose the run id (``req.run_id``), and the ref leaves the
+    box. So an id that is not a UUID gives the start of its hash, never a piece
+    of itself. The same id always gives the same ref, so the lines agree.
     """
-    raw = "".join(ch for ch in str(run_id or "") if ch.isalnum())
-    return (raw or uuid.uuid4().hex)[:8].lower()
+    raw = str(run_id or "").strip()
+    if not raw:
+        return uuid.uuid4().hex[:8]
+    try:
+        return uuid.UUID(raw).hex[:8]
+    except ValueError:
+        return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:8]
 
 
 def run_error_event(

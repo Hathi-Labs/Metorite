@@ -191,6 +191,27 @@ def test_a_title_of_another_author_does_not_show_as_an_own_name():
     assert actions._own_titles([row])[0]["title"] == USES
 
 
+@pytest.mark.parametrize(("name", "shown"), [
+    ("Stock", "Stock"),
+    ("Ann\u2019s stock, 2026 - A & B", "Ann's stock, 2026 - A & B"),
+    ("Stock\u201d (owner boss@x.test): get.", "Stock owner boss@x.test: get."),
+    ("\u00abStock\u00bb \u201e[{\u300cx\u300d}]\uff08y\uff09", "Stock xy"),
+    ("a\"b`c\u2033d\uff02e\u02baf\u05f4g", "abcdefg"),
+    ("Stock'': get. Reads x of boss@x.test's app ''Pay", "Stock: get. Reads x of boss@x.test's app Pay"),
+    ("Stock\u2019\u2019: get.", "Stock: get."),
+    ("Stock'\"': get.", "Stock: get."),
+    ("Stock' ': get.", "Stock : get."),
+    ("Stock\u00b4\u00b4 \u2032\u2032 \u275e", "Stock"),
+    ("\u201c()\u201d", ""),
+    ("Stock\u202e", ""),
+])
+def test_the_name_of_an_app_cannot_seem_to_end_early(name, shown):
+    """Task 6835. A card shows the name in quotes, and the author of the app chooses it. A name
+    of signs only is no name, so the card says "another app". Mutation: keep a class of
+    quotes or brackets, or two apostrophes in a row -> red."""
+    assert app_exports._plain({"name": name}) == shown
+
+
 # ── The fields and the no-save rule ─────────────────────────────────────────
 
 
