@@ -479,45 +479,23 @@ def _wa_writes(monkeypatch: pytest.MonkeyPatch, *, retired: str = ORG,
                writes: bool = True) -> Iterator[Any]:
     from acb_skills import whatsapp_ui as wui
 
+
     monkeypatch.setattr(get_settings(), "specialists_retired_orgs", retired, raising=False)
     with wui.whatsapp_run("orchestrator", writes=writes) as run:
         yield run
 
 
-async def test_the_parking_acts_join_the_read_tools(
-    store: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With the retirement flag on, a WhatsApp turn with writes on holds the
-    three acts of ``ALLOWED_ACTS`` beside its read tools, and no other write.
-    The rules name them. The specialists stay for each other change. Mutation:
-    add ``update_task`` to the acts, or drop the acts from the build -> red."""
+def test_the_acts_need_the_flag_and_the_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The flag off, the flag of another org, and an org with WhatsApp writes
+    off each give no act. Mutation: drop either test of ``batch_acts`` -> red."""
     from acb_skills.whatsapp_acts import ALLOWED_ACTS
 
     with _wa_writes(monkeypatch):
-        applied, agent = await _apply(monkeypatch, read_only=True)
-    assert applied is not None and applied.record.acts == frozenset(ALLOWED_ACTS)
-    names = set(_names(agent))
-    assert names & _writes() == set(ALLOWED_ACTS)
-    assert "projects_assistant" in names and not applied.record.replaced
-    text = agent.default_options["instructions"]
-    assert tp.batch_rules(applied.record.slugs, ALLOWED_ACTS) in text
-    assert "create_task" in text and "taps Confirm" in text
-
-
-@pytest.mark.parametrize("over", [{"retired": ""}, {"retired": ORG_B}, {"writes": False}])
-async def test_no_act_joins_without_the_flag_or_the_writes(
-    store: Any, monkeypatch: pytest.MonkeyPatch, over: dict[str, Any],
-) -> None:
-    """The flag off, the flag of another org, and an org with WhatsApp writes
-    off each keep the turn of G2, byte for byte. Mutation: drop either test of
-    ``batch_acts`` -> red."""
-    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", "", raising=False)
-    base, plain = await _apply(monkeypatch, read_only=True)
-    with _wa_writes(monkeypatch, **over):
-        applied, agent = await _apply(monkeypatch, read_only=True)
-    assert applied is not None and base is not None and applied.record.acts == frozenset()
-    assert _names(agent) == _names(plain) and not set(_names(agent)) & _writes()
-    assert agent.default_options["instructions"] == plain.default_options["instructions"]
+        assert tp.batch_acts(ORG) == frozenset(ALLOWED_ACTS)
+        assert tp.batch_acts(ORG_B) == frozenset()
+    for over in ({"retired": ""}, {"retired": ORG_B}, {"writes": False}):
+        with _wa_writes(monkeypatch, **over):
+            assert tp.batch_acts(ORG) == frozenset(), over
 
 
 def test_a_web_turn_holds_no_act_record(monkeypatch: pytest.MonkeyPatch) -> None:

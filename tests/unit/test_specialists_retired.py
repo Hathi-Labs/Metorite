@@ -615,52 +615,133 @@ async def test_covered_org_keeps_projects_specialist(store, monkeypatch) -> None
     assert ti._retired_owners(ORG, read_only=False) == GONE, "non-vacuity"
 
 
-async def test_read_only_whatsapp_turn_keeps_both_specialists(store, monkeypatch) -> None:
-    """B2b. G2 passes ``read_only=True``. The read-only record retires no
-    owner, and the request keeps both specialists for the writes. Mutation:
-    retire in a read-only turn -> red."""
+#: The owners that a WhatsApp turn retires: each one but email (RSA-3 row E).
+WA_GONE = GONE - {EA}
+#: The packs that a WhatsApp turn may hold here. No email pack loads there.
+WA_PACKS = tp.batch_allowed(tp.PACKS)
+
+
+async def test_a_whatsapp_turn_retires_each_owner_but_email(store, monkeypatch) -> None:
+    """RSA-3 row E part 2 (was B2b). The turn holds no specialist but the
+    email assistant, and it holds the load tool, because a pack is then the
+    one path to that work. No line of its persona names a retired owner. It
+    gets no ``find_tools``. Mutation: retire email too, offer no loader, or
+    skip the persona swap -> red."""
+    _flag(monkeypatch, ORG)
+    monkeypatch.setattr(tp, "tool_search_on", lambda _org: True)
+    agents = _agents()
+    applied = await _apply(agents, read_only=True, allowed=WA_PACKS)
+    assert applied is not None and applied.record.read_only
+    assert applied.record.retired == applied.record.replaced == frozenset(WA_GONE)
+    names = _names(agents[0])
+    assert "email_assistant" in names
+    assert not {"projects_assistant", "crm_assistant", "whatsapp_assistant"} & set(names)
+    offer = _loader_offer(agents[0])
+    assert "crm-records" in offer and not set(offer) & set(tp.owner_packs(EA))
+    assert not [p for p in agents[0].context_providers if isinstance(p, tp.FindToolsProvider)]
+    text = agents[0].default_options["instructions"]
+    gone = [n for n in RETIRED_NAMES if not n.startswith("email")]
+    assert not [n for n in gone if n in text]
+    assert "email-assistant" in text or "email_assistant" in text, "email keeps its line"
+    assert tp.batch_rules(applied.record.slugs, (), loader=True) in text
+    record = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=GONE)
+    assert record.retired == frozenset(WA_GONE)
+    assert record.refusal(EA) is None and record.refusal(PA) == tp.LOAD_RETIRED_PLAIN
+
+
+async def test_a_whatsapp_turn_with_no_pack_in_its_words_still_has_the_load_tool(
+    store, monkeypatch,
+) -> None:
+    """The words name no pack, so layer (a) loads none. The retired owners
+    leave all the same, and the load tool is the path. Mutation: keep the
+    early exit of a read-only turn -> the specialists stay -> red."""
     _flag(monkeypatch, ORG)
     agents = _agents()
-    applied = await _apply(agents, read_only=True)
-    assert applied is not None and applied.record.read_only
-    assert applied.record.retired == frozenset() and applied.record.replaced == frozenset()
-    names = _names(agents[0])
-    assert "email_assistant" in names and "projects_assistant" in names
-    record = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=(EA, PA))
-    assert record.retired == frozenset() and record.refusal(EA) is None
+    applied = await _apply(agents, "good morning", read_only=True, allowed=WA_PACKS)
+    assert applied is not None and applied.record.slugs == ()
+    assert "projects_assistant" not in _names(agents[0])
+    assert "projects" in _loader_offer(agents[0])
 
 
-async def test_a_read_only_turn_equals_the_flag_off_turn(store, monkeypatch) -> None:
-    """B2b, fix round 1 (S1). With the flag on, a read-only turn passes no
-    retired owner to ``choose``, and its persona and each tool (name and
-    description) equal those of the same turn with the flag off. Mutation:
-    drop ``read_only or`` from ``_retired_owners`` -> ``choose`` gets both
-    owners and the run's copy of ``delegate_to_agent`` loses the Projects
-    line -> red."""
-    seen: list[frozenset[str]] = []
-    real = tp.choose
+async def test_a_load_in_a_whatsapp_turn_gives_reads_and_the_acts_only(
+    store, monkeypatch,
+) -> None:
+    """``load_skill_tools`` in a WhatsApp turn goes through the filter of layer
+    (a): the reads of the pack and the three acts, and no other write. Its
+    answer holds the WhatsApp rules, never the rules of the web chat, which
+    name writes that the turn does not hold. Mutation: give the loader
+    ``_build_pack_for_load`` -> red."""
+    from acb_skills import whatsapp_ui as wui
+    from acb_skills.subagent_contract import annotated_read_only
+    from acb_skills.whatsapp_acts import ALLOWED_ACTS
 
-    def spy(*a: Any, **k: Any) -> Any:
-        seen.append(frozenset(k.get("retired") or ()))
-        return real(*a, **k)
+    _flag(monkeypatch, ORG)
+    with wui.whatsapp_run("orchestrator", writes=True):
+        agents = _agents()
+        applied = await _apply(agents, "good morning", read_only=True, allowed=WA_PACKS)
+        loader = next(p.loader for p in agents[0].context_providers
+                      if isinstance(p, tp.LoadSkillToolsProvider))
+        for slug, want in (("projects", set(ALLOWED_ACTS)), ("crm-records", set())):
+            live: list[Any] = []
+            with _in_run(applied):
+                answer, _passed = await LS._call(loader, slug, live)
+            names = {ti._tool_name(t) for t in live}
+            assert answer.startswith("Loaded the "), answer
+            assert names and {n for n in names if not annotated_read_only(n)} == want, names
+            assert tp.batch_rules((slug,), applied.record.acts, loader=True) in answer
+            assert not _NAMED.search(answer), answer
 
-    monkeypatch.setattr(tp, "choose", spy)
+
+async def test_a_whatsapp_turn_holds_the_acts_of_its_words(store, monkeypatch) -> None:
+    """Layer (a) keeps the three acts of the Projects pack beside its reads,
+    and no other write, only with WhatsApp writes on. Mutation: drop *acts*
+    from the build of layer (a), or add ``update_task`` to it -> red."""
+    from acb_skills import whatsapp_ui as wui
+    from acb_skills.tool_packs import WRITE_KINDS
+    from acb_skills.whatsapp_acts import ALLOWED_ACTS
+
+    _flag(monkeypatch, ORG)
+    for writes in (True, False):
+        with wui.whatsapp_run("orchestrator", writes=writes):
+            agents = _agents()
+            applied = await _apply(agents, read_only=True, allowed=WA_PACKS)
+        assert applied is not None and "projects" in applied.record.slugs, "non-vacuity"
+        want = set(ALLOWED_ACTS) if writes else set()
+        assert set(_names(agents[0])) & (set(WRITE_KINDS) | set(ALLOWED_ACTS)) == want
+        assert applied.record.acts == frozenset(want)
+        assert ("taps Confirm" in agents[0].default_options["instructions"]) is writes
+
+
+async def test_a_covered_org_and_the_flag_off_keep_the_whatsapp_turn(
+    store, monkeypatch,
+) -> None:
+    """With the flag off, or on for another org, a WhatsApp turn retires no
+    owner and gets no load tool, so its persona and each tool are those of
+    G2. A covered org keeps each specialist too. Mutation: offer the loader
+    with no retired owner -> red."""
+    from orchestrator import sandbox_broker as sb
 
     async def shape(flag: str) -> tuple[str, list[tuple[str, str]]]:
         _flag(monkeypatch, flag)
         agents = _agents()
-        applied = await _apply(agents, read_only=True)
+        applied = await _apply(agents, read_only=True, allowed=WA_PACKS)
         assert applied is not None and applied.record.read_only, "non-vacuity: a pack loads"
+        assert applied.record.retired == frozenset() and _loader_offer(agents[0]) == ()
         return (agents[0].default_options["instructions"],
                 [(ti._tool_name(t), str(getattr(t, "description", "")))
                  for t in agents[0].default_options["tools"]])
 
     off = await shape("")
-    on = await shape(ORG)
-    assert on == off
-    assert seen and all(not r for r in seen), seen
-    assert ti._retired_owners(ORG, read_only=True) == frozenset()
-    assert ti._retired_owners(ORG, read_only=False) == GONE, "non-vacuity"
+    assert "projects_assistant" in [name for name, _text in off[1]]
+    assert off[0].endswith(tp.batch_rules(("projects",)) + "\n")
+    assert await shape(OTHER) == off
+
+    _flag(monkeypatch, ORG)
+    monkeypatch.setattr(sb, "covers", lambda _agent, _org: True)
+    agents = _agents()
+    await _apply(agents, read_only=True, allowed=WA_PACKS)
+    assert _loader_offer(agents[0]) == ()
+    assert {"projects_assistant", "crm_assistant"} <= set(_names(agents[0]))
 
 
 # ── 6. B2c: where a refusal acts ────────────────────────────────────────────

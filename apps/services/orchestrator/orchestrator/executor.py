@@ -2502,8 +2502,9 @@ async def _apply_pack_turn(
     check, which the MCP lookahead of the loader plan reads.
 
     G2 (task 3494): *read_only* is the WhatsApp turn of the batch path. It
-    offers no loader and no ``find_tools``, and the apply keeps the read
-    tools of each pack only.
+    offers no ``find_tools``, and the apply keeps the read tools of each pack
+    only. RSA-3 row E: where the turn retires its specialists, the apply
+    itself offers the loader and adds the acts that park behind Confirm.
     """
     if task is None:
         return None
