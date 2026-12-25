@@ -150,12 +150,20 @@ async def put_back(db: Any, backup: data_backups.Backup) -> objects_store.PutBac
         raise Refused("org_full", str(exc), holds=exc.holds, limit=exc.limit) from None
 
 
-async def put_files_back(db: Any, backup: data_backups.Backup, done: objects_store.PutBack,
-                         version: int) -> None:
-    """Put each file of *backup* back. *version* is live now."""
+async def put_files_back(db: Any, backup: data_backups.Backup, done: objects_store.PutBack) -> None:
+    """Put each file of *backup* back. :func:`renew_renders` comes after the sync."""
     await files_store.put_copy_back(
-        db, package_id=backup.package_id, backup_id=backup.id, stay=done.stay,
-        was=int(backup.app_version or 0), version=version)
+        db, package_id=backup.package_id, backup_id=backup.id, stay=done.stay)
+
+
+async def renew_renders(db: Any, backup: data_backups.Backup, done: objects_store.PutBack,
+                        version: int) -> None:
+    """Make each render that was current at the backup current at *version*, which is live
+    now. A table that is more closed than then stops it, and the owner makes the PDFs again."""
+    if await objects_store.same_reach(db, package_id=backup.package_id, backup_id=backup.id):
+        await files_store.renew_renders(
+            db, package_id=backup.package_id, backup_id=backup.id, stay=done.stay,
+            was=int(backup.app_version or 0), version=version)
 
 
 async def follow_ledgers(db: Any, member: str, backup: data_backups.Backup, done: objects_store.PutBack,

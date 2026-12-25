@@ -9165,3 +9165,23 @@ async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:
                              f"{now:,}.", now, limit)
     await _back_hot(db, bid, back)
     return PutBack(tuple(stay), tuple(sorted(o.name for o in gone)), newer)
+
+
+async def same_reach(db: Any, *, package_id: str, backup_id: str) -> bool:
+    """STU-MCP S3c. True when each table of the backup *backup_id* has the ``access``
+    and the field levels of the backup now. A render prints its record, the lines and
+    the titles of other tables, so one table that differs answers False for the app.
+
+    ⚠️ Call it after :func:`sync_objects`, which can raise a computed field too."""
+    pid, bid = _uuid(package_id, "package_id"), _uuid(backup_id, "backup_id")
+    now = {o.id: (o.access, {f.key: f.level for f in o.fields}) for o in await list_objects(db, pid)}
+    for kind, oid, raw in (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": bid})).all():
+        body = _json(raw)
+        access, levels = now.get(str(oid), ((), {}))
+        if kind == "object":
+            if str(oid) not in now or stored_access(_json(body["access"])) != access:
+                return False
+        elif levels.get(str(body["key"])) != stored_field(
+                str(body["key"]), str(body["type"]), body["spec"], bool(body["hot"])).level:
+            return False
+    return True
