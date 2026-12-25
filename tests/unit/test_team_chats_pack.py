@@ -1031,7 +1031,8 @@ def _chosen(words: str, **over: Any) -> tuple[str, ...]:
     "what happened in my groups today", "give me the daily brief", "WhatsApp summary",
     "a group summary for yesterday",
     # FO-75 (task 5108, D251): the owner's own question.
-    "What happened on WhatsApp today?", "what has happened in WhatsApp since Monday",
+    "What happened on WhatsApp today?", "what happened in WhatsApp yesterday",
+    "tell me what happened on whatsapp this week",
     f"open /team-chats/{DISPATCH}?message={_id(1)}",
 ])
 def test_the_words_load_the_pack(packs, words: str) -> None:
@@ -1043,7 +1044,9 @@ def test_the_words_load_the_pack(packs, words: str) -> None:
 @pytest.mark.parametrize("words", [
     "add Ben to the group", "open my chat list", "send a WhatsApp to Ravi", "chat with me",
     "what happened in Dispatch this week", "what happened today",
-    "what happened to the WhatsApp I sent Ravi",
+    # FO-75: the member's own chats, and WhatsApp itself.
+    "what happened on WhatsApp with Ravi", "what happened on WhatsApp with my customer today",
+    "something happened on WhatsApp, the number got banned", "what happened on WhatsApp Web today",
 ])
 def test_other_words_load_no_pack(packs, words: str) -> None:
     assert PACK not in _chosen(words)

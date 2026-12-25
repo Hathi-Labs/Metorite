@@ -2869,7 +2869,9 @@ _TEAM_CHATS_WORDS = (
     # stays with My Day.
     "my groups", "daily brief", "whatsapp summary", "group summary",
     # FO-75 (task 5108, D251): the owner's own question, "What happened on WhatsApp today?".
-    "happened on whatsapp", "happened in whatsapp",
+    # The time word is part of it: "what happened on WhatsApp with Ravi" is a chat of the member.
+    *(f"happened {where} whatsapp {when}" for where in ("on", "in")
+      for when in ("today", "yesterday", "this morning", "this week", "last week")),
 )
 
 #: A link of the page Team chats, of a group or of one message.

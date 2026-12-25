@@ -116,6 +116,35 @@ def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> Non
                      gateway / "team_chat_insights_job.py"}
 
 
+#: A name that leads to the text, the items or the day of a group.
+_GROUP_DATA = re.compile(
+    r"team_channel_(?:messages|insights?)\b|team_channels\b|team_chats_day\b|team_chat_(?:tools|rows)\b"
+    r"|/team-chats\b")
+
+
+def test_no_writer_of_memory_knowledge_or_a_profile_reads_a_group() -> None:
+    """D251 and done-when 7 of CH-TEAM-4 (FO-75, task 5108). A summary of a
+    group stays in the chat of the member. No module that writes memory, the
+    graph, Knowledge or a profile names the data of a group."""
+    gateway, packages = _PACKAGE.parent, _ROOT / "packages"
+    trees = [gateway / t for t in ("kb_entities", "kb_index", "kb_sync", "routes/knowledge",
+                                   "routes/people")]
+    trees += [packages / t for t in ("acb_memory/acb_memory", "acb_graph/acb_graph")]
+    files = [gateway / "routes" / "tasks" / "task_memory.py",
+             packages / "acb_skills" / "acb_skills" / "memory_tools.py"]
+    for tree in trees:
+        found = sorted(tree.rglob("*.py"))
+        assert found, f"the scan finds {tree}"
+        files += found
+    for path in files:
+        hit = _GROUP_DATA.search(path.read_text(encoding="utf-8-sig"))
+        assert hit is None, (path, hit)
+    # The positive control: the pattern finds the modules that may read a group.
+    for path in (_PACKAGE / "chat_messages.py", gateway / "routes" / "team_chats" / "reads.py",
+                 packages / "acb_skills" / "acb_skills" / "team_chat_tools.py"):
+        assert _GROUP_DATA.search(path.read_text(encoding="utf-8-sig")), path
+
+
 def test_no_kind_of_the_feed_is_a_team_chat() -> None:
     from gateway.routes.shell import feed_rank
 
