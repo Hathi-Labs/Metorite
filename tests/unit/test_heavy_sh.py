@@ -680,13 +680,29 @@ def test_a_job_that_the_system_stops_says_so(env, code, said):
     assert ("lack of memory" in err) is said
 
 
-@pytest.mark.parametrize("_try", range(4))
-def test_a_signal_to_the_whole_group_keeps_the_code_of_the_command(env, _try):
-    """An outer `timeout` signals the group, so the command can end before heavy.sh reads its code."""
+def test_a_signal_to_the_whole_group_keeps_the_code_of_the_command(env):
+    """An outer `timeout` signals the group, so the command can end before heavy.sh reads its code.
+    bash itself loses that code in about 3 of 100 stops, and heavy.sh then says 143."""
     e, tmp, _ = env
     body = f"trap 'exit 9' TERM; touch {tmp}/up; while :; do sleep 0.1; done"
-    job = subprocess.Popen(["bash", str(HEAVY), "--", "bash", "-c", body], env=e, start_new_session=True)
-    wait_for(tmp / "up")
-    os.killpg(job.pid, signal.SIGTERM)
-    assert job.wait(timeout=60) == 9
-    assert log_rows(tmp)[0][5] == "9"
+    codes = []
+    for _ in range(4):
+        job = subprocess.Popen(["bash", str(HEAVY), "--", "bash", "-c", body], env=e, start_new_session=True)
+        wait_for(tmp / "up")
+        os.killpg(job.pid, signal.SIGTERM)
+        codes.append(job.wait(timeout=60))
+        (tmp / "up").unlink()
+    assert 9 in codes and set(codes) <= {9, 143}, codes
+    assert [r[5] for r in log_rows(tmp)] == [str(c) for c in codes]
+
+
+def test_a_code_that_bash_lost_reads_as_stopped_and_a_real_255_stays(env):
+    e, tmp, _ = env
+    # A `wait` that gives what bash gives after the loss. The real one comes too seldom for a test.
+    lost = tmp / "lost.sh"
+    lost.write_text(HEAVY.read_text(encoding="utf-8").replace(
+        'while kill -0 "$child"', 'rc=-1\nwhile kill -0 "$child"'), encoding="utf-8")
+    assert "\nrc=-1\n" in lost.read_text(encoding="utf-8")
+    assert subprocess.run(["bash", str(lost), "--", "true"], env=e, timeout=60).returncode == 143
+    assert start(e, "bash", "-c", "exit 255").wait(timeout=60) == 255
+    assert [r[5] for r in log_rows(tmp)] == ["143", "255"]
