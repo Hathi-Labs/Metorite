@@ -11837,10 +11837,10 @@ def _safe_marks(res: dict[str, Any]) -> dict[str, Any]:
         marks = {"state": SAFE_NOT_RUN, "gave": "no data"}
     missing = res.get("no_data_from")
     if isinstance(missing, list) and missing:
-        marks["no_data_from"] = [_member_text(m, MAX_OUTLINE_NAME_CHARS)
-                                 for m in missing[:MAX_NO_DATA_STEPS]]
-        if len(missing) > MAX_NO_DATA_STEPS:
-            marks["no_data_more"] = len(missing) - MAX_NO_DATA_STEPS
+        names, more = first_names(missing, MAX_NO_DATA_STEPS)
+        marks["no_data_from"] = [_member_text(m, MAX_OUTLINE_NAME_CHARS) for m in names]
+        if more:
+            marks["no_data_more"] = more
     return marks
 
 
