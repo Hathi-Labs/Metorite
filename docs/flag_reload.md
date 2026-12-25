@@ -2384,13 +2384,26 @@ Its one reader is
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
-CRM, Email, Projects or WhatsApp specialist in a pack-turn run, and it turns on
+CRM, Email, Projects or WhatsApp specialist, no `task-manager` and no `apis-config`
+in a pack-turn run, and it turns on
 the four CRM set-up packs for an org that has `crm-records`
 (`one_assistant_context.md` §10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
 is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. The routes
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3). Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
+`STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
+Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
+`app:<package uuid>.<object>.list` or `.get` reads the exported fields as the
+member who uses the app. `*` lists every org, and the default is empty. Empty
+means the catalog lists no export, and the door answers `not_in_catalog`. Its one
+reader is `gateway.routes.studio.flags.app_exports_allowed`, and each request
+asks it.
+
+The door also needs `STUDIO_ORGS`, and a member who does not own the
+other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
+approves the flip.
 
 `STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
 (`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
@@ -3219,7 +3232,8 @@ The scheduler process reads the answers, so `WORKFLOW_SCHEDULER_ENABLED` stays o
 
 The one reader of `WORKFLOW_STUDIO_WRITE_ORGS` is
 `gateway.routes.workflows.core.studio_write_on`. Each record event, each card and
-each write asks it. So a flip to off also stops a write that waits on its card. A
+each write asks it. The catalog of the workflow editor asks it too, and then the
+editor says what starts the step, and which other list stops it. So a flip to off also stops a write that waits on its card. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books

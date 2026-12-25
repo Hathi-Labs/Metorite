@@ -320,13 +320,15 @@ def _moved_row(folder="receipt", labels=("Receipt",)):
 async def test_our_mid_conversation_move_is_undone() -> None:
     provider = AsyncMock()
     provider.move_to_folder.return_value = "pm2-new"
-    db = _db([_result(fetchall=[_moved_row()]), _result()])
+    db = _db([_result(fetchall=[_moved_row()]), _result(), _result()])
     await _rz._restore_conversation_messages(db, provider, "acc", "t1")
     provider.move_to_folder.assert_awaited_once_with("pm2", "inbox")
-    upd = db.execute.await_args_list[1]
-    assert "folder = 'inbox'" in str(upd[0][0])
+    move, rekey = db.execute.await_args_list[1:]
+    assert "folder = 'inbox'" in str(move[0][0])
+    # A move by the member meanwhile keeps its folder.
+    assert move[0][1] == {"id": "m2", "was": "receipt"}
     # Outlook re-keys on move — the new id must be persisted (the #100 lesson).
-    assert upd[0][1]["pid"] == "pm2-new"
+    assert rekey[0][1] == {"id": "m2", "old": "pm2", "pid": "pm2-new"}
 
 
 async def test_a_message_the_user_refiled_is_left_alone() -> None:
@@ -352,7 +354,7 @@ async def test_one_failed_restore_does_not_abort_the_rest() -> None:
     rows = [_moved_row(),
             SimpleNamespace(id="m3", provider_message_id="pm3",
                             folder="receipt", move_labels=["Receipt"])]
-    db = _db([_result(fetchall=rows), _result()])
+    db = _db([_result(fetchall=rows), _result(), _result()])
     await _rz._restore_conversation_messages(db, provider, "acc", "t1")
     assert provider.move_to_folder.await_count == 2
 

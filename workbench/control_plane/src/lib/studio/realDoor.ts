@@ -223,13 +223,30 @@ export function flattenRecord(answer: unknown): Row | null {
 }
 
 /**
+ * Task 6781. The `files` of a get or a list answer: `{id: {name, mime}}`, or undefined. An entry with another shape
+ * is dropped.
+ */
+export function answerFiles(answer: unknown): Record<string, { name: string; mime: string }> | undefined {
+  if (!isObject(answer) || !isObject(answer.files)) return undefined;
+  const out: Record<string, { name: string; mime: string }> = {};
+  for (const [id, f] of Object.entries(answer.files)) {
+    if (UUID_PART.test(id) && isObject(f) && typeof f.name === "string" && typeof f.mime === "string") {
+      out[id] = { name: f.name, mime: f.mime };
+    }
+  }
+  return out;
+}
+
+/**
  * REL-R1. The `names` of a get or a list answer, as `{id: title or null}`, or undefined.
  * An entry that is not text or null is dropped, so a block never reads a wrong type.
  */
 export function answerNames(answer: unknown): Record<string, string | null> | undefined {
-  if (!isObject(answer) || !isObject(answer.names)) return undefined;
-  const out: Record<string, string | null> = {};
-  for (const [id, title] of Object.entries(answer.names)) {
+  const files = answerFiles(answer);
+  if (!isObject(answer) || (!isObject(answer.names) && !files)) return undefined;
+  // Task 6781: a file name goes in the same map, so each block that names a link names a file too. Both keys are UUIDs.
+  const out: Record<string, string | null> = Object.fromEntries(Object.entries(files ?? {}).map(([id, f]) => [id, f.name]));
+  for (const [id, title] of Object.entries(isObject(answer.names) ? answer.names : {})) {
     if (id !== "__proto__" && (typeof title === "string" || title === null)) out[id] = title;
   }
   return out;
@@ -676,7 +693,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       if (source.action.endsWith(".get")) {
         const one = flattenRecord(out.body);
         if (!one) throw new DoorReadError(GONE_SENTENCE, 404);
-        return withMeta([one], { names: answerNames(out.body) });
+        return withMeta([one], { names: answerNames(out.body), files: answerFiles(out.body) });
       }
       // An aggregate answers ONE row, the C2b result, as `parseAggregate` reads it.
       if (isAggregate) {
@@ -706,6 +723,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
         ...(typeof b.total === "number" ? { total: b.total } : {}),
         ...(typeof b.total_at_least === "number" ? { atLeast: b.total_at_least } : {}),
         names: answerNames(b),
+        files: answerFiles(b),
       });
     },
 
@@ -1126,6 +1144,20 @@ export async function listPackages(fetchImpl: typeof fetch = fetch): Promise<Pac
     description: typeof p.description === "string" ? p.description : "",
     logo: typeof p.logo === "string" ? p.logo : "",
   }));
+}
+
+/**
+ * BRAIN-1. The apps that the member can open: their own, then the ones that an install gives them. The gateway
+ * leaves the installed ones out while `STUDIO_APP_INDEX_ORGS` leaves the org out.
+ */
+export async function listSeenApps(fetchImpl: typeof fetch = fetch): Promise<{ id: string; name: string; mine: boolean }[]> {
+  const body = await getJson("/api/studio/packages?scope=seen", fetchImpl);
+  const rows = (key: "packages" | "installed", mine: boolean) => {
+    const raw = isObject(body) && Array.isArray(body[key]) ? (body[key] as unknown[]) : [];
+    return raw.filter(isObject).map((p) => ({ id: String(p.id), name: String(p.name ?? ""), mine }));
+  };
+  const own = rows("packages", true);
+  return [...own, ...rows("installed", false).filter((p) => !own.some((o) => o.id === p.id))];
 }
 
 /** One package in the admin view (J4). The gateway names the owner, and holds no manifest and no reason text. */

@@ -67,7 +67,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from gateway.db import tenant_session
 from gateway.routes.team_chats import voice
 from gateway.routes.team_chats.upload import read_capped
-from gateway.team_channels import ingest, tags, wa_link, wa_wire
+from gateway.team_channels import answers, ingest, tags, wa_link, wa_wire
 from gateway.team_channels.flags import (
     team_chats_connect_allowed,
     team_chats_reply_allowed,
@@ -213,7 +213,13 @@ async def _ingest(db: Any, body: dict[str, Any], org: str
                 tagged += await tags.record(db, cid, "trial", news)
             news.clear()
 
+    # FO-71b: a person can send a message with the id of an answer of Mira. The
+    # store then holds the words of that person as hers.
+    fresh = [m["id"] for m in messages if m["op"] == "new"]
+    taken = await answers.mine(db, cid, fresh) if fresh else set()
     for m in messages:
+        if m["op"] == "new" and m["id"] in taken:
+            continue
         if m["op"] == "new":
             news.append(tags.Heard(_source(m), bool(m.get("mentions_me"))))
             continue

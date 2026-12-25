@@ -19,6 +19,7 @@ import { useAgentChat } from "@/hooks/useAgentChat";
 import type { ArtifactEntry, ChatMessage } from "@/hooks/useAgentChat";
 import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import type { AgentEntry } from "@/app/api/agent/list/route";
+import { offeredAgents } from "@/lib/offeredAgents";
 import type { UnifiedModel } from "@/app/api/models/all/route";
 import ArtifactViewerModal from "@/components/ArtifactViewerModal";
 import { subscribe as subscribeSidePanel, getOpenDocsForSession, autoOpenGenUI } from "@/lib/sidePanelStore";
@@ -584,6 +585,8 @@ export default function AgentChat({
   const [thinkMode, setThinkMode] = useState<ThinkMode>("auto");
   const [showAgentMenu, setShowAgentMenu] = useState(false);
   const [agents, setAgents] = useState<AgentEntry[]>(externalAgents ?? []);
+  // RSA-3 row M: a menu draws these. A lookup by name reads `agents`.
+  const offered = useMemo(() => offeredAgents(agents), [agents]);
   // True once the agent list has answered (or the parent passed one). The
   // UI flag reads coverage from it, so nothing is decided before it lands.
   const [agentsKnown, setAgentsKnown] = useState(!!externalAgents);
@@ -3997,10 +4000,10 @@ export default function AgentChat({
                   {showAgentMenu && (
                     <div className="absolute bottom-full left-0 mb-1.5 w-64 rounded-lg border border-border bg-popover shadow-xl z-50 py-1 tech-glass-subtle"
                       onMouseLeave={() => setShowAgentMenu(false)}>
-                      {agents.length === 0 ? (
+                      {offered.length === 0 ? (
                         <div className="px-3 py-2 text-xs text-muted-foreground">No agents available</div>
                       ) : (
-                        agents.map((a) => (
+                        offered.map((a) => (
                           <button type="button" key={a.name} onClick={() => handleSwitchAgent(a)}
                             className={`w-full text-left px-3 py-1.5 text-xs hover:bg-secondary tech-transition ${a.name === currentAgentName ? "text-foreground bg-secondary/60" : "text-muted-foreground"}`}>
                             <div className="flex items-center justify-between gap-1">
@@ -4291,13 +4294,13 @@ export default function AgentChat({
       <>
         <div className="hidden lg:flex lg:shrink-0">
           <PresenceRail room={room} presence={presence} timeline={timeline}
-            availableAgents={agents.map((a) => a.name)}
+            availableAgents={offered.map((a) => a.name)}
             onChanged={refreshRoom} />
         </div>
         {railOpen && (
           <div className="fixed inset-y-0 right-0 z-50 flex w-72 max-w-[85vw] lg:hidden">
             <PresenceRail room={room} presence={presence} timeline={timeline}
-              availableAgents={agents.map((a) => a.name)}
+              availableAgents={offered.map((a) => a.name)}
               onChanged={refreshRoom} onClose={() => setRailOpen(false)} />
           </div>
         )}

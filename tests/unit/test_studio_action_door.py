@@ -1332,10 +1332,11 @@ class TestTheTables:
         assert set(invoke.OPEN_EXECUTORS) == {("object", "get"), ("object", "list"),
                                               ("object", "aggregate"), ("object", "tree"),
                                               ("object", "history"), ("object", "runs"),
+                                              ("app_export", "list"), ("app_export", "get"),
                                               invoke.DOOR_OP}
         # Each open object read has one executor, and no other verb has one.
         assert set(invoke._READS) == {str(op) for src, op in invoke.OPEN_EXECUTORS
-                                      if (src, op) != invoke.DOOR_OP}
+                                      if src == "object"}
 
     def test_the_accepted_keys_are_the_properties_of_the_input_schema(self):
         assert set(list_input_schema()["properties"]) == invoke.LIST_INPUT_KEYS

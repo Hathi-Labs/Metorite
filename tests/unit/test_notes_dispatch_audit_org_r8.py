@@ -104,16 +104,13 @@ def task_rig(monkeypatch):
         async def __aexit__(self, *_a):
             return False
 
-    async def _get_db():
-        return _Cm()
-
     async def _create(_db, _owner, _action, **_kw):
         return "task-2189"
 
     async def _mark(*_a, **_k):
         return None
 
-    monkeypatch.setattr(dispatch, "_get_db", _get_db)
+    monkeypatch.setattr(dispatch, "_tenant_session", _Cm)
     monkeypatch.setattr(dispatch, "_create_task_from_action", _create)
     monkeypatch.setattr(dispatch, "_mark", _mark)
 

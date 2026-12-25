@@ -369,7 +369,7 @@ async def approve_all(
     created: list[str] = []
     for action in rows:
         ref, error = await notes_dispatch._dispatch(
-            action, meeting, user.email or "anonymous", bound=True,
+            action, meeting, user.email or "anonymous",
             task_source=acting_task_source(user, "manual"),
         )
         if error is None and ref is not None:
