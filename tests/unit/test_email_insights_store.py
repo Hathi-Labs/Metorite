@@ -2292,6 +2292,14 @@ class TestSentAgainOrOrderedAgain:
             await f.write(mid, bill, version=version)
             assert [(r["id"], r["dedupe_key"]) for r in f.rows()] == before
 
+    async def test_a_new_number_takes_not_the_one_plain_fact_of_another_vendor(self, f):
+        """No second plain fact is there, so only the proof against the number keeps it."""
+        await f.write(f.fwd("b", thread="t"), f.bill("b", None))
+        mid = f.fwd("a", 1, thread="t")
+        for _read in (1, 2):
+            await f.write(mid, f.bill("a"))
+            assert f.shape() == [("Acme Pvt Ltd", "INV-1"), ("Brown Steel", "")]
+
     async def test_a_number_with_no_vendor_takes_no_two_vendors(self, f):
         """Two plain bills are proven to be of two vendors, so one number is not both. The
         mail of the number does not say which one it is. The double shows."""
@@ -2308,19 +2316,20 @@ class TestSentAgainOrOrderedAgain:
         await f.write(f.fwd("a", 1, thread="t"), f.bill("a", counterpart=None))
         assert f.shape() == [("", "INV-1"), ("Brown Steel", "")]
 
-    async def test_a_number_takes_no_row_whose_text_it_did_not_read(self, f, monkeypatch):
+    @pytest.mark.parametrize("own", [True, False])
+    async def test_a_number_takes_no_row_whose_text_it_did_not_read(self, f, monkeypatch, own):
         """Above the limit of the texts, nothing proves the vendor of a row. It stays. The
         row of the mail itself goes first, so the limit does not keep that one."""
-        for n, name in enumerate(("Brown Steel", "Cole Works", "Dale Mills")):
+        for n, name in enumerate(("Brown Steel", "Cole Works")):
             await f.write(f.fwd("b", n, body=_from(f"ar@v{n}.test"), thread="t"),
                           f.bill("b", None, counterpart=name))
         mid = f.fwd("a", 9, thread="t")
-        await f.write(mid, f.bill("a", None))
-        assert [r["ref"] for r in f.rows()] == [None] * 4
+        if own:
+            await f.write(mid, f.bill("a", None))
+        assert [r["ref"] for r in f.rows()] == [None] * (2 + own)
         monkeypatch.setattr(store, "MAX_TEXTS", 1)
         await f.write(mid, f.bill("a"), att=f.pdf(mid))
-        assert f.shape() == [
-            ("Acme Pvt Ltd", "INV-1"), ("Brown Steel", ""), ("Cole Works", ""), ("Dale Mills", "")]
+        assert f.shape() == [("Acme Pvt Ltd", "INV-1"), ("Brown Steel", ""), ("Cole Works", "")]
 
     @pytest.mark.parametrize("state", ["open", "done", "dismissed"])
     async def test_the_second_vendor_keeps_its_key(self, f, state):
