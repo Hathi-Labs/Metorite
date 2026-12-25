@@ -625,14 +625,17 @@ async def test_a_whatsapp_turn_retires_each_owner_but_email(store, monkeypatch) 
     """RSA-3 row E part 2 (was B2b). The turn holds no specialist but the
     email assistant, and it holds the load tool, because a pack is then the
     one path to that work. No line of its persona names a retired owner. It
-    gets no ``find_tools``. Mutation: retire email too, offer no loader, or
-    skip the persona swap -> red."""
+    gets no ``find_tools``. Mutation: retire email too, offer no loader, skip
+    the persona swap, or hide each owner of the loader plan -> red."""
     _flag(monkeypatch, ORG)
     monkeypatch.setattr(tp, "tool_search_on", lambda _org: True)
     agents = _agents()
     applied = await _apply(agents, read_only=True, allowed=WA_PACKS)
     assert applied is not None and applied.record.read_only
     assert applied.record.retired == applied.record.replaced == frozenset(WA_GONE)
+    # The block of the hand-offs leaves out the retired owners only. An owner that
+    # the loader reaches, such as org-admin, keeps its hand-off here.
+    assert getattr(agents[0], ti.PACK_REFUSED_ATTR) == frozenset(WA_GONE)
     names = _names(agents[0])
     assert "email_assistant" in names
     assert not {"projects_assistant", "crm_assistant", "whatsapp_assistant"} & set(names)

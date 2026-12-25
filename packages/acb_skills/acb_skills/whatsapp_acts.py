@@ -331,10 +331,16 @@ def parked_line() -> str | None:
 
 def busy_line() -> str | None:
     """:data:`BUSY_TEXT` for an act of :data:`ALLOWED_ACTS` that did not park
-    because another act of this run waits, or None (RSA-3 row E)."""
+    because another act of this run waits, or None (RSA-3 row E). It speaks only for
+    an organization on ``SPECIALISTS_RETIRED_ORGS``. Any other run keeps the text of a
+    card that did nothing."""
+    from acb_common.db import current_tenant
+    from acb_skills import tool_packs
+
     call, run = _CALL.get(), current_run()
     if (call is None or call.parked or run is None or run.parked is None
-            or ALLOWED_ACTS.get(call.name) != call.module):
+            or ALLOWED_ACTS.get(call.name) != call.module
+            or not tool_packs.specialists_retired_on(current_tenant())):
         return None
     return BUSY_TEXT
 

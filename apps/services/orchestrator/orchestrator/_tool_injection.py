@@ -6654,9 +6654,11 @@ async def _apply_tool_packs(
     # Fix round 1: the "Delegatable agents" block of the injection leaves out
     # an owner that the run may not hand off to, and only such an owner.
     # OA-7i: an owner that the loader replaces is one of them. RSA-2: so is
-    # each retired owner.
+    # each retired owner. The record names no via owner for a WhatsApp turn, because
+    # the hand-off of such an owner stays open there (RSA-3 row E).
     with contextlib.suppress(Exception):
-        setattr(agent, PACK_REFUSED_ATTR, frozenset(record.refusals) | via | record.retired)
+        setattr(agent, PACK_REFUSED_ATTR,
+                frozenset(record.refusals) | record.via_loader | record.retired)
     # OA-7h counts each ``executor.packs_loaded`` line before the first model
     # call as a pack load, so only a turn that built a pack logs it. The facts
     # of the plan ride on their own event (OA-7i fix round 1).
