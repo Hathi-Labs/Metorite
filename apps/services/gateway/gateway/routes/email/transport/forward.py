@@ -90,6 +90,7 @@ from gateway.routes.email.transport.attachments import (
     _canonical_uuid,
     _fetch_owned_attachment,
 )
+from gateway.sent_anyway import keeps_the_send, took
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -287,6 +288,7 @@ def _too_big(total: int) -> HTTPException:
 
 
 @router.post("/forward")
+@keeps_the_send
 async def forward_email(
     req: ForwardEmailRequest,
     user: UserContext = Depends(get_current_user),
@@ -401,11 +403,13 @@ async def _send_forward(
                 )
             sent_names = [str(f.filename or "attachment") for f in chosen]
             total = sum(int(f.size_bytes or 0) for f in chosen)
+            answer = {"id": sent_id, "ok": True, "subject": subject,
+                      "attachments": sent_names, "bytes": total}
+            took(answer)  # task 6754: from here the mail has gone
             _log.info("email.forwarded", account_id=account_id, message_id=mid,
                       attachments=len(sent_names), bytes=total, native=True)
             await _record_forward(db, user, row, req)
-            return {"id": sent_id, "ok": True, "subject": subject,
-                    "attachments": sent_names, "bytes": total}
+            return answer
         # Graph's forward carries every file or none of them, so a subset
         # on Outlook would leave files out of the member's sight.
         if native and chosen:
@@ -442,20 +446,22 @@ async def _send_forward(
             )
         # Only this SMTP path can name a refused recipient (§21.15).
         refused = sorted(getattr(sess.provider, "last_refused", None) or ())
+        answer = {
+            "id": sent_id,
+            "ok": True,
+            "subject": subject,
+            "attachments": [a["filename"] for a in attachments],
+            "bytes": total,
+            **({"refused": refused} if refused else {}),
+        }
+        took(answer)  # task 6754: from here the mail has gone
         await _record_forward(db, user, row, req, refused=refused)
 
     _log.info(
         "email.forwarded", account_id=account_id, message_id=mid,
         attachments=len(attachments), bytes=total, native=False,
     )
-    return {
-        "id": sent_id,
-        "ok": True,
-        "subject": subject,
-        "attachments": [a["filename"] for a in attachments],
-        "bytes": total,
-        **({"refused": refused} if refused else {}),
-    }
+    return answer
 
 
 def _sender_address(value: Any) -> str | None:

@@ -182,6 +182,11 @@ export function stepAnchor(step: GuideStep | undefined): string | null {
   return step && step.kind === "point" ? step.anchor : null;
 }
 
+/** The part inside the ringed one that the step names while it is on the page, or null (GD-5b). */
+export function stepAlso(step: GuideStep | undefined): { anchor: string; say: string } | null {
+  return step && step.kind === "point" ? (step.also ?? null) : null;
+}
+
 /** The label of the primary button: "Done" on the last stop, where it ends the tour, else "Next". */
 export function nextLabel(last: boolean | undefined): string {
   return last ? "Done" : "Next";

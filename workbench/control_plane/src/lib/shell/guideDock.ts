@@ -1,12 +1,12 @@
 "use client";
 
 /**
- * The two boxes that the guide host reads off the page (GD-10b-2). They live
+ * What the guide host reads off the page (GD-10b-2, GD-5b). The hooks live
  * apart from `GuideHost.tsx`, whose fence (`guide.test.ts`, F4) allows no timer
  * in that file, so that Escape stays one synchronous call.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { findAnchor, type Rect } from "./GuideSpotlight";
 
@@ -60,4 +60,26 @@ export function useAnchorDialogRect(anchor: string | null, rect: Rect | null): R
     return () => window.clearTimeout(t);
   }, [anchor, rect]);
   return box;
+}
+
+/**
+ * Whether a part is on the page now. A step names a second part this way
+ * (`also`, GD-5b), because the Get started steps can be hidden, done or late.
+ * The first read is in the render, so a screen reader hears one line and not
+ * two. The same short poll as `useDockRect` sees the part come and go.
+ */
+export function useAnchorShown(anchor: string | null): boolean {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      if (!anchor) return () => {};
+      const t = window.setInterval(changed, 250);
+      return () => window.clearInterval(t);
+    },
+    [anchor],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => anchor !== null && findAnchor(anchor) !== null,
+    () => false,
+  );
 }

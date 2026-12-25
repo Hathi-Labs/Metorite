@@ -211,6 +211,25 @@ describe("a write that asked with a card (BRAIN-F1)", () => {
   });
 });
 
+describe("the run-as answer of the chat (BRAIN-4c)", () => {
+  // Mutation: drop the `studio_install_package` case of `describeOne` -> red.
+  it("a consent and a no read in plain words, and an install keeps its words", () => {
+    const say = (act: string | undefined, status: "running" | "done", result?: string) =>
+      describeToolStep({ name: "studio_install_package", args: { package_id: PKG, scope: "org", ...(act ? { act } : {}) }, status, result }).label;
+    const yes = '{"ok": true, "decision": "approved"}';
+    const no = '{"ok": false, "decision": "stopped"}';
+    const refused = '{"ok": false, "decision": "approved", "status": 422}';
+    expect(say("consent", "running")).toBe("Asking for your consent");
+    expect(say("consent", "done", yes)).toBe("Saved your consent for the app");
+    expect(say("consent", "done", no)).toBe("Did not save your consent for the app");
+    expect(say("consent", "done", refused)).toBe("Could not save your consent for the app");
+    expect(say("withdraw", "running")).toBe("Asking you to confirm your no");
+    expect(say("withdraw", "done", yes)).toBe("Saved your answer · the app does not run as you");
+    expect(say("withdraw", "done", no)).toBe("Did not save your answer");
+    expect(say(undefined, "done", yes)).toBe("Added the app to your workspace");
+  });
+});
+
 describe("no Studio step shows a raw tool name", () => {
   const names = [
     "studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_interview", "studio_plan",
