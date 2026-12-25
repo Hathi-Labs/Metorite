@@ -1,10 +1,10 @@
 -- ============================================================================
--- 844_email_thread_status_label_tries.sql - the tries to send a refused label
+-- 846_email_thread_status_label_tries.sql - the tries to send a refused label
 -- again (WS-17, Metorite task 6501, part 2b)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §6.6 · R1 · R5 · R6.
 --
--- R1: main held 837 on 2026-12-25, and open branches hold 838 to 843.
+-- R1: main held 837 on 2026-12-25, and open branches hold 838 to 845.
 --   Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: a mail server can refuse the label of an act of the member. A sweep
