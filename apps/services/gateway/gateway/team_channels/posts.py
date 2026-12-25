@@ -65,10 +65,13 @@ Rules that must stay true:
   ``_OPEN_REPORTS_SQL`` reads it, and the sweep files it to the owner of
   the row only. It lives only until the report: the claim of the report
   and the end state ``failed`` set it to NULL. The sweep reads it before
-  its claim (fence: ``test_workflow_channel_post_report_sweep.py``). A row
-  that gets no report lives at most one lookback with its text: the sweep
-  clears the text of each row older than the lookback (CH-TEAM-3e). The
-  clear and the read take the same bound, so no row is in both.
+  its claim (fence: ``test_workflow_channel_post_report_sweep.py``). The
+  sweep clears the text of each row older than the lookback (CH-TEAM-3e),
+  so a row that gets no report keeps its text for about one lookback. The
+  clear and the read take the same bound, so no row is in both. The clear
+  runs only for an org that ``channel_post.org_allowed`` opens: an org
+  that the gate closes after a post keeps the text of its old rows until
+  the gate opens it again, or until the org is purged.
 
 Fences: ``tests/unit/test_workflow_channel_post.py`` and
 ``tests/unit/test_workflow_channel_post_r8.py`` (R8). The offer:

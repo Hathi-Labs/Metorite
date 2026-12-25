@@ -907,7 +907,7 @@ async def test_3e_dw1_a_row_older_than_the_lookback_loses_its_text(rw, monkeypat
     """A standup sent at Act and report and lost its report. The row is 25 h
     old, so the sweep files no report. One pass sets its text to NULL, and
     it leaves ``updated_at``, the state and ``reported_at`` as they were.
-    Mutants F17 and F19 go red here."""
+    Mutant F19 goes red here."""
     await _lost_standup(rw, monkeypatch)
     _age(rw, 25 * 60)
     [before] = _posts(rw)
@@ -925,13 +925,17 @@ async def test_3e_dw1_a_row_older_than_the_lookback_loses_its_text(rw, monkeypat
 async def test_3e_dw2_a_row_inside_the_lookback_keeps_its_text_for_the_report(
     rw, monkeypatch,
 ) -> None:
-    """Two open rows of one org: one 23 h old and one 25 h old, both with a
-    text. One pass files the report of the young row with its exact text,
-    and clears the text of the old row only. Mutant F18 goes red here."""
+    """Three open rows of one org, each with a text: one 5 min old (inside
+    the grace, so no report this pass), one 23 h old and one 25 h old. One
+    pass files the report of the 23 h row with its exact text, clears the
+    text of the 25 h row, and leaves the text of the 5 min row for the
+    report of a later pass. Mutant F18 goes red here, on the 5 min row."""
+    fresh = _seed_open(rw)
     young = _seed_open(rw)
     old = _seed_open(rw)
-    _seed_text(rw, young)
-    _seed_text(rw, old)
+    for run in (fresh, young, old):
+        _seed_text(rw, run)
+    _age_run(rw, fresh, 5)
     _age_run(rw, young, 23 * 60)
     _age_run(rw, old, 25 * 60)
     texts: list[Any] = []
@@ -949,6 +953,8 @@ async def test_3e_dw2_a_row_inside_the_lookback_keeps_its_text_for_the_report(
     assert by_run[old].digest_text is None and by_run[old].reported_at is None
     assert by_run[young].reported_at is not None
     assert by_run[young].digest_text is None, "the claim of the report kept the text"
+    assert (by_run[fresh].digest_text, by_run[fresh].reported_at) == (STANDUP_TEXT, None), \
+        "the clear took the text of a row inside the lookback"
 
 
 async def test_3e_an_org_off_the_lists_keeps_its_text(clean_b, monkeypatch) -> None:

@@ -25,7 +25,7 @@ with no migration. Done-when → test:
 |---|---|---|
 | 1. A row older than 24 h has no text after one pass | ``test_3e_the_clear_takes_the_complement_of_the_lookback``, ``test_3e_the_sweep_clears_each_open_org_after_its_reports`` | ``test_3e_dw1_a_row_older_than_the_lookback_loses_its_text`` |
 | 2. A row inside the lookback keeps its text for the report | ``test_3e_the_clear_takes_the_complement_of_the_lookback`` | ``test_3e_dw2_a_row_inside_the_lookback_keeps_its_text_for_the_report`` |
-| Dark, and a fault | ``test_3e_an_org_off_the_lists_gets_no_clear``, ``test_3e_a_fault_of_the_clear_keeps_the_reports_and_the_next_org`` | ``test_3e_an_org_off_the_lists_keeps_its_text`` |
+| Dark, and a fault | ``test_3e_an_org_off_the_lists_gets_no_clear``, ``test_3e_a_fault_of_the_clear_keeps_the_reports_and_the_next_org``, ``test_3e_a_fault_of_the_read_still_clears_the_org`` | ``test_3e_an_org_off_the_lists_keeps_its_text`` |
 
 This file needs no database. The R8 half, with a real run, the real claim
 under FORCE RLS and a second org, is
@@ -52,10 +52,11 @@ the named tests red. Then it was reverted.
 | F14 | ``_RECENT_SQL`` reads ``digest_text`` | ``test_only_the_sweep_read_names_digest_text``, ``test_open_reports_reads_the_stored_text`` |
 | F15 | ``_CLAIM_REPORT_SQL`` keeps ``digest_text`` after the report | ``test_the_claim_is_one_conditional_update_of_the_run_and_the_node``, ``test_only_the_sweep_read_names_digest_text``. R8 ``test_3d_the_run_report_clears_the_text``, ``test_3d_the_sweep_report_clears_the_text``, ``test_3d_a_failed_run_report_keeps_the_text_for_the_sweep``. The digest R8 ``test_act_and_report_*`` |
 | F16 | ``_FINISH_SQL`` keeps ``digest_text`` on a ``failed`` row | ``test_only_the_sweep_read_names_digest_text``. R8 ``test_3d_a_failed_send_clears_the_text`` |
-| F17 | ``_CLEAR_STALE_TEXT_SQL`` takes ``<`` for ``<=`` and ``:grace`` for ``:lookback`` | ``test_3e_the_clear_takes_the_complement_of_the_lookback``. R8 ``test_3e_dw1_a_row_older_than_the_lookback_loses_its_text`` |
+| F17 | ``_CLEAR_STALE_TEXT_SQL`` takes ``<`` for ``<=`` | ``test_3e_the_clear_takes_the_complement_of_the_lookback``. No R8 test sits on the exact bound |
 | F18 | ``_CLEAR_STALE_TEXT_SQL`` drops the lookback bound | ``test_3e_the_clear_takes_the_complement_of_the_lookback``. R8 ``test_3e_dw2_a_row_inside_the_lookback_keeps_its_text_for_the_report`` |
-| F19 | ``_report_org`` drops the call of ``_clear_stale_texts`` | ``test_3e_the_sweep_clears_each_open_org_after_its_reports``. R8 ``test_3e_dw1_a_row_older_than_the_lookback_loses_its_text`` |
+| F19 | ``scan_channel_reports`` drops the call of ``_clear_stale_texts`` | ``test_3e_the_sweep_clears_each_open_org_after_its_reports``. R8 ``test_3e_dw1_a_row_older_than_the_lookback_loses_its_text`` |
 | F20 | ``_clear_stale_texts`` drops its ``try`` | ``test_3e_a_fault_of_the_clear_keeps_the_reports_and_the_next_org`` |
+| F21 | The call of ``_clear_stale_texts`` moves into ``_report_org``, after the reports | ``test_3e_a_fault_of_the_read_still_clears_the_org`` |
 """
 
 from __future__ import annotations
@@ -678,3 +679,12 @@ def test_3e_a_fault_of_the_clear_keeps_the_reports_and_the_next_org(monkeypatch)
     [(event, kw)] = seen["warned"]
     assert event == "workflows.channel_text_clear_failed" and kw["organization_id"] == ORG
     assert seen["cleared"] == [(ORG_B, {"lookback": scheduler.REPORT_LOOKBACK})]
+
+
+def test_3e_a_fault_of_the_read_still_clears_the_org(monkeypatch) -> None:
+    """A read that raises each pass must not keep old texts with no end
+    date. The org logs ``workflows.channel_reports_org_failed``, and its
+    clear still runs, in its own session. Mutant F21 goes red here."""
+    seen = _sweep(monkeypatch, allowed={ORG}, org_fault={ORG}, rows={})
+    assert [e for e, _ in seen["warned"]] == ["workflows.channel_reports_org_failed"]
+    assert seen["cleared"] == [(ORG, {"lookback": scheduler.REPORT_LOOKBACK})]
