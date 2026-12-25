@@ -113,7 +113,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   no_seat: {
     title: "You have no seat",
     body:
-      `You need a ${productName()} seat to use the AI. ` +
+      `You need a seat in ${productName()} to use the AI. ` +
       "Ask an admin of your organization to give you one.",
     retry: false,
   },

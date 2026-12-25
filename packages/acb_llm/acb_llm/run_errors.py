@@ -224,6 +224,14 @@ _REFUSAL_TEXTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"no organization for this member(?![a-z0-9_-])"), "no_org"),
 )
 
+#: Three more fixed 403 texts of the Console, for the log only. The box key is at
+#: fault, so the card keeps ``permission``.
+_LOG_ONLY_TEXTS = (
+    "deployment key lacks",
+    "a deployment key must send a PROVEN member",
+    "a deployment key must send X-CC-Member",
+)
+
 #: The form of a ``reason`` word. Any other value never reaches a log line.
 _REASON_WORD = re.compile(r"[a-z_]{1,40}")
 
@@ -260,15 +268,22 @@ def _refusal_text(raw: Any) -> tuple[str, str] | None:
 def known_refusal(status: int, body: Any) -> str:
     """What a log line may say about a Router refusal (task 6818).
 
-    A fixed 403 text, or the ``reason`` word in the form that
+    A fixed 403 text, or the ``reason`` word of a 402 or a 403 in the form that
     ``deploy/gcp/ops_logs.py`` reads, or ``other``. 🔴 Never the body itself:
     a 400 of a model vendor can quote the words of a member.
     """
-    reason = _reason_in(body)
+    reason = _reason_in(body) if status in (402, 403) else None
     if reason and _REASON_WORD.fullmatch(reason):
         return str({"reason": reason})
-    found = _refusal_text(body) if status == 403 else None
-    return found[0] if found else "other"
+    if status != 403:
+        return "other"
+    found = _refusal_text(body)
+    if found:
+        return found[0]
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, str):
+        return next((t for t in _LOG_ONLY_TEXTS if detail.startswith(t)), "other")
+    return "other"
 
 
 def _code_of(exc: BaseException) -> str | None:

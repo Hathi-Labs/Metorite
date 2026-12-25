@@ -52,7 +52,15 @@ CAUSES = [
      "answer_cap", "run_ceiling_exceeded"),
     (403, {"detail": {"reason": "build_cap_exceeded"}}, "credit_cap", "build_cap_exceeded"),
     (402, {"detail": {"reason": "insufficient_credits"}}, "credits", "insufficient_credits"),
+    # The key of the box is at fault. The log names it, and the card stays general.
+    (403, {"detail": f"deployment key lacks the 'serve' capability {WORDS}"},
+     "permission", "key_capability"),
+    (403, {"detail": "a deployment key must send a PROVEN member; an unsigned X-CC-Member"},
+     "permission", "member_unproven"),
+    (403, {"detail": "a deployment key must send X-CC-Member; the organization is"},
+     "permission", "member_missing"),
     # Text that we do not know never reaches a line.
+    (400, {"error": {"reason": "salary"}}, "model_refused", "other"),
     (403, {"detail": f"{MEMBER} of {ORG} is blocked"}, "permission", "other"),
     (400, {"detail": f"provider said: '{WORDS}' {MEMBER}"}, "model_refused", "other"),
     (400, {"detail": f"organization is suspended {WORDS}"}, "model_refused", "other"),

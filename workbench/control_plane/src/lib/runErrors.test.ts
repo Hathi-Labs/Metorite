@@ -76,7 +76,8 @@ describe("the code maps to the product's words", () => {
       expect(RUN_ERROR_WORDS[c].body).toMatch(/Ask an (admin|owner or an admin) of your organization/);
       expect(RUN_ERROR_WORDS[c].retry).toBe(false);
     }
-    expect(RUN_ERROR_WORDS.no_seat.body).toContain("seat");
+    // "a Aroh seat" reads wrong, so no article stands before the product name.
+    expect(RUN_ERROR_WORDS.no_seat.body).toContain("a seat in ");
     expect(RUN_ERROR_WORDS.org_suspended.body).toContain("suspended or closed");
     expect(RUN_ERROR_WORDS.permission.body).not.toContain("spending limit");
   });
