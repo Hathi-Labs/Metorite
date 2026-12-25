@@ -165,9 +165,12 @@ function AgentPickerCard({
 }
 
 function AgentPickerModal({
+  repairing,
   onSelect,
   onClose,
 }: {
+  /** The picker names the agent of a conversation that exists. */
+  repairing: boolean;
   onSelect: (agentName: string, description?: string, agentEntry?: AgentEntry) => void;
   onClose: () => void;
 }) {
@@ -180,7 +183,7 @@ function AgentPickerModal({
   useEffect(() => {
     fetch("/api/agent/list")
       .then((r) => r.json())
-      .then((data: AgentEntry[]) => setAgents(offeredAgents(data)))
+      .then((data: AgentEntry[]) => setAgents(data))
       .catch(() => {})
       .finally(() => setLoading(false));
     // Fetch integration statuses in background for badges
@@ -189,6 +192,10 @@ function AgentPickerModal({
       .then((data: IntegrationStatus[]) => setAllStatuses(data))
       .catch(() => {});
   }, []);
+
+  // RSA-3 row M: a new chat offers no retired agent. A repair draws each one,
+  // because the old conversation may belong to a retired agent.
+  const shown = repairing ? agents : offeredAgents(agents);
 
   /** True when all mandatory integrations for this agent are already configured. */
   function isReady(agent: AgentEntry): boolean {
@@ -252,7 +259,7 @@ function AgentPickerModal({
             <div className="text-xs text-muted-foreground py-2 text-center">Loading agents…</div>
           ) : (
             <div className="flex flex-col gap-1.5">
-              {agents.filter(a => a.agent_runtime === "github-copilot").map((a) => (
+              {shown.filter(a => a.agent_runtime === "github-copilot").map((a) => (
                 <AgentPickerCard
                   key={a.name}
                   name={a.name}
@@ -268,7 +275,7 @@ function AgentPickerModal({
                   onClick={() => handleAgentClick(a)}
                 />
               ))}
-              {agents.filter(a => a.agent_runtime === "github-copilot").length === 0 && (
+              {shown.filter(a => a.agent_runtime === "github-copilot").length === 0 && (
                 <div className="text-xs text-muted-foreground py-1">No Copilot SDK agents registered</div>
               )}
             </div>
@@ -284,7 +291,7 @@ function AgentPickerModal({
             <div className="text-xs text-muted-foreground py-2 text-center">Loading agents…</div>
           ) : (
             <div className="flex flex-col gap-1.5">
-              {agents.filter(a => a.agent_runtime !== "github-copilot").map((a) => (
+              {shown.filter(a => a.agent_runtime !== "github-copilot").map((a) => (
                 <AgentPickerCard
                   key={a.name}
                   name={a.name}
@@ -1201,6 +1208,7 @@ function ChatPageInner() {
       {/* Agent picker modal */}
       {pickerShows && (
         <AgentPickerModal
+          repairing={repairingAgent}
           onSelect={handleSelectAgent}
           onClose={() => setShowPicker(false)}
         />

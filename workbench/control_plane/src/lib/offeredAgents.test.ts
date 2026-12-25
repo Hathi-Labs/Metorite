@@ -23,8 +23,12 @@ describe("offeredAgents (RSA-3 row M)", () => {
 
 describe("each place that offers an agent reads it", () => {
   // Mutation: draw the whole list in one of these places -> its case is red.
-  it("the picker of /chat filters the list as it lands", () => {
-    expect(read("app/chat/page.tsx")).toContain("setAgents(offeredAgents(data))");
+  it("the picker of /chat draws the offered list, and a repair draws each agent", () => {
+    const page = read("app/chat/page.tsx");
+    expect(page).toContain("const shown = repairing ? agents : offeredAgents(agents);");
+    expect(page).toContain("repairing={repairingAgent}");
+    expect(page.match(/\{shown\.filter\(/g)).toHaveLength(3);
+    expect(page).not.toMatch(/[^.\w]agents\.(map|filter)\(/);
   });
 
   it("the agent switch and the room panel of the composer draw the offered list", () => {
