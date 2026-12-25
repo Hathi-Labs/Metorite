@@ -20,8 +20,8 @@ the network or a database, and the same input gives the same output.
 
 **The name.** Each name becomes its words through ``acb_common.name_match``
 (the one matcher, HRD-18a), one token of the text at a time. A token with
-a letter that does not fold to ``a`` to ``z``, such as "Łukasz", gives a
-placeholder that equals no word. Two words are equal when
+a letter that does not fold to ``a`` to ``z``, such as "Гюнтер", gives a
+placeholder that equals no word. "Łukasz" folds to ``lukasz`` (task 5427). Two words are equal when
 ``name_match.word_score`` gives 1.0 in either direction, so a fold variant
 and an initial are equal. Two words are near at ``name_match.NEAR_SCORE``.
 
@@ -158,10 +158,11 @@ def _tokens(text: str | None) -> Words:
     the company run compares it as text, so the same company still cuts
     the name.
 
-    ``name_match.words`` splits a token at a letter with no fold (the dotless
-    i, ø, ł, đ, æ, œ), and keeps the pieces: "Łukasz" gives ``ukasz``. Those
-    pieces are false initials. The placeholder makes no initial, and it
-    keeps its place in the name. So "Jan Michał Kowalski" never reads as
+    ``name_match.words`` splits a token at a letter with no fold, such as "ð"
+    or "ħ", and keeps the pieces: "Ħasan" gives ``asan``. Those pieces are
+    false initials. A letter of ``name_match.LETTERS`` (the dotless i, ø, ł,
+    đ, æ, œ, þ) folds, so it makes no placeholder (task 5427). The placeholder makes no initial, and it
+    keeps its place in the name. So "Jan Miħal Kowalski" never reads as
     the whole name "Jan Kowalski".
     """
     out: list[str] = []
