@@ -937,9 +937,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-7 (5960, and 7c is task 6745) | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
 | FORGE-8 (5961) | Connect a machine, in the four slices below. They end in the demo of rung 2: the editor is closed, the owner presses "Ask an agent" on the phone, and an agent starts on the PC | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7, FORGE-4 (task 5957): the door `POST /foreman/sync` and the 401 code `revoked` | none |
 | FORGE-8a (6828) | The start at sign-in: `foreman service install`, `uninstall` and `status`. BUILT on branch `forge8-connect`, not merged | 2 | HIGH | AGENT-SAFE | none: a person runs it | FORGE-7 | none |
-| FORGE-8b (6829) | One command for each system that installs the Foreman | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8a | none |
+| FORGE-8b (6829) | A served installer for each system, and the command that removes all | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8a | none |
 | FORGE-8c (6830) | A machine that runs the Foreman is a place in "Ask an agent" (§11.4) | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-4 | none |
-| FORGE-8d (6831) | The dialog "Run agents on this machine", with the two tokens and the one command | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8b | none |
+| FORGE-8d (6831) | The dialog "Run agents on this machine", with the two tokens, the project pin, the commands and "Connected" | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8b, FORGE-8c | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart: 10a is the server, and 10b is the screens | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
