@@ -2579,8 +2579,8 @@ second vocabulary) **before any statement is issued**, and the roots query is no
 `WHERE parent_project_id IS NULL AND organization_id = CAST(:org AS uuid)`. The fence is
 on the roots query alone because everything below reaches its rows through `project.id`.
 Since task 566 S4 (2026-12-25), `workflows/service._pm_lifecycle_sweeper` takes the org of
-the run, and a run with no org raises `TenantUnbound`. The rest of this note tells the shape
-of 2026-08-10, which is gone. It resolved the tenant on an unbound session
+the run, and a run with no org raises `TenantUnbound`. The rest of this
+paragraph and the next one tell the shape of 2026-08-10, which is gone. It resolved the tenant on an unbound session
 (`SELECT au.organization_id FROM workflows w JOIN app_user au ON lower(au.email) =
 lower(w.owner_email) WHERE w.id = CAST(:wid AS uuid)`) and then opens
 `tenant_session(org)` for the sweep — auto_lead's shape, re-derived, not a second one.
@@ -2588,8 +2588,8 @@ lower(w.owner_email) WHERE w.id = CAST(:wid AS uuid)`) and then opens
 ⚠️ **The tenant source is the workflow OWNER, not the workflow row.** Verified against
 `infra/postgres/132_workflows.sql` *and* a live catalog: `workflows` has **no
 `organization_id` column** — it exists only in the unapplied `generated/01_add_columns.sql`
-(H3 phase 1). `live_ws27aa.py` asserts that absence, so the day phase 1 lands this script
-goes red and `_workflow_organization` becomes a one-column read.
+(H3 phase 1). Task 566 S4 removed the resolver `_workflow_organization` and
+the check of `live_ws27aa.py` that asserted that absence.
 
 ⚠️ **MT-1d's "it needs a per-tenant loop" is wrong and is struck.** A loop inside the
 sweep would be one tenant's scheduled workflow acting for every other tenant — the

@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from gateway.routes.workflows import scheduler, service, unattended
 from gateway.routes.workflows.engine.graph import compile_graph, validate_graph
 from gateway.routes.workflows.engine.handlers import (
@@ -331,3 +332,29 @@ def test_scan_due_waits_survives_a_bad_snapshot(monkeypatch) -> None:
     resumed = _install_wait_rows(monkeypatch, [bad, _pause_row("due", now - 1)])
     assert asyncio.run(scheduler.scan_due_waits(now)) == 1
     assert resumed == ["due"]
+
+
+# ── No organization, no run (task 566 S4) ───────────────────────────────────
+
+
+@pytest.mark.parametrize("org", [None, "", "  "])
+def test_a_run_with_no_org_neither_starts_nor_resumes(monkeypatch, org) -> None:
+    """A tenant is bound around the call, and the run must not take it. A
+    refused start leaves no hub and no slot."""
+    from acb_common.db import TenantUnbound, bind_tenant, release_tenant
+
+    opened: list[Any] = []
+    monkeypatch.setattr(service, "_tenant_session", opened.append)
+    hubs, active = dict(service._HUBS), service._ACTIVE_TOTAL
+    token = bind_tenant("00000000-0000-4000-8000-000000000001")
+    try:
+        with pytest.raises(TenantUnbound):
+            asyncio.run(service.start_run(
+                workflow_id="w1", workflow_name="Nudge", version=1, serialized={},
+                trigger_kind="manual", trigger_payload={}, organization_id=org))
+        with pytest.raises(TenantUnbound):
+            asyncio.run(service.resume_run("r1", organization_id=org))
+    finally:
+        release_tenant(token)
+    assert opened == []
+    assert (service._HUBS, service._ACTIVE_TOTAL) == (hubs, active)

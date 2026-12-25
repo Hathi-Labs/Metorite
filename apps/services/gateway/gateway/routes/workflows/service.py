@@ -777,7 +777,8 @@ def build_node_services(
     *organization_id* has no default, so a call site that forgets it fails at
     once. The value comes from the run (:func:`_execute_run`), never from the
     ambient tenant or from node input. ``None`` means that the run carries no
-    organization, so each service raises :class:`TenantUnbound` (task 566 S4).
+    organization. Then the module read, the task write, the sweep and
+    ``notify.whatsapp`` raise :class:`TenantUnbound` (task 566 S4).
 
     The module node reads ``organization_id`` too: ``run_module_code`` runs
     the code of a module only for an org on ``MODULE_RUN_ORGS``, and never

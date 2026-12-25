@@ -266,7 +266,7 @@ Studio uses the built engine (`gateway/routes/workflows/`, D6, ADR-028). It comp
 - **Fan-in and loops** (E2): `workflows_app.md` §8.3b and §8.3c, unchanged.
 - **Mail** (D238.1): an email rule decides which mail matches, and a workflow does the steps in other apps. The rule action `START_WORKFLOW` starts a workflow through the event `email.rule.matched` (`workflows_app.md` §15).
 
-⚠️ **An unattended run must bind its tenant first.** Today the event, schedule and webhook runs do not (`workflows_app.md` header, HANDOFF H-328, H4 slice 6c). No S1 workflow goes live on production for a second organization until that lands.
+⚠️ **An unattended run must bind its tenant first.** Since H-328 (task 856) and task 566 S4, the event, schedule and webhook runs do, and a run with no organization raises `TenantUnbound`.
 
 ### 3.4 Views
 
