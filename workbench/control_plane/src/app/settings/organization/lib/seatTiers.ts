@@ -64,8 +64,12 @@ export function changeFor(row: SeatRow, changes: readonly TierChange[]): TierCha
   return changes.find((c) => c.member_email.toLowerCase() === email) ?? null;
 }
 
-/** What a move to a higher tier says before the click. */
-export const APPLIES_NOW = "Applies now.";
+/**
+ * What a move to a higher tier says before the click. There is no confirm step,
+ * so it warns that the way back is not always immediate.
+ */
+export const APPLIES_NOW =
+  "Applies now. A move back down waits for the end of the paid period, if paid time is left.";
 
 /**
  * What a move to a lower tier says before the click. The tab does not know the
@@ -99,20 +103,12 @@ export function tierOptions(
     }));
 }
 
-/** A time in the words of the member, or null when the text is not a time. */
-export type WhenText = (ms: number) => string;
+/** The day of an ISO time in the words and the zone of the member. */
+export type DayText = (iso: string) => string;
 
-function timeText(iso: string | null | undefined, when: WhenText): string | null {
-  const ms = iso ? Date.parse(iso) : Number.NaN;
-  return Number.isNaN(ms) ? null : when(ms);
-}
-
-/**
- * The name of the tier that a change goes to. A change can go to a tier that
- * the organization has no seat of, and then the read has no name for it.
- */
-function targetName(slug: string, tiers: readonly SeatTier[]): string {
-  return tiers.find((t) => t.plan_slug === slug)?.display_name ?? "a lower tier";
+/** The day of a time, or null when the text is not a time. */
+function dayOf(iso: string | null | undefined, day: DayText): string | null {
+  return iso && !Number.isNaN(Date.parse(iso)) ? day(iso) : null;
 }
 
 /**
@@ -126,11 +122,11 @@ function targetName(slug: string, tiers: readonly SeatTier[]): string {
 export function waitingLine(
   change: TierChange,
   tiers: readonly SeatTier[],
-  when: WhenText,
+  day: DayText,
   nowMs: number,
 ): string {
-  const name = targetName(change.to_tier, tiers);
-  const at = timeText(change.effective_at, when);
+  const name = change.to_name || planName(change.to_tier, tiers);
+  const at = dayOf(change.effective_at, day);
   if (change.blocked) {
     const since = at ? `, due since ${at}` : "";
     return `Moves to ${name}${since}. Waits for a free seat.`;
@@ -188,7 +184,7 @@ export function tierWriteWords(
   body: unknown,
   who: string,
   tiers: readonly SeatTier[],
-  when: WhenText,
+  day: DayText,
 ): TierWriteWords {
   const problem = refusal(status, body);
   if (problem) return { kind: "problem", text: problem };
@@ -199,13 +195,13 @@ export function tierWriteWords(
     effective_at?: string | null;
     blocked?: boolean;
   };
-  const to = targetName(said.seat_tier ?? "", tiers);
+  const to = planName(said.seat_tier ?? "", tiers);
   if (said.changed) return { kind: "done", text: `${who} is now on ${to}.` };
   const from = planName(said.from_tier ?? "", tiers) || "the present tier";
   if (said.blocked) {
     return { kind: "done", text: `${who} keeps ${from} until a ${to} seat is free.` };
   }
-  const at = timeText(said.effective_at, when);
+  const at = dayOf(said.effective_at, day);
   if (at) {
     return { kind: "done", text: `${who} keeps ${from} until ${at}, and then moves to ${to}.` };
   }

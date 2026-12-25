@@ -1119,11 +1119,13 @@ class SeatTierView(BaseModel):
 class TierChangeView(BaseModel):
     """A tier change that waits for one member (PLN-3b, ``seat_plans.md`` §5.4).
 
-    ``blocked`` says that the time has come and ``to_tier`` is full.
+    ``blocked`` says that the time has come and ``to_tier`` is full. ``to_name``
+    is here because ``tiers`` leaves out a tier that the org holds no seat of.
     """
 
     member_email: str
     to_tier: str
+    to_name: str
     effective_at: datetime
     blocked: bool
 

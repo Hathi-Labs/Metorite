@@ -408,14 +408,14 @@ def _seated(db, org: dict, name: str, tier: str = "pro") -> str:
     return email
 
 
-def _wait(db, org: dict, email: str, *, blocked: bool = False,
-          at: datetime = datetime(2031, 3, 1, tzinfo=UTC)) -> None:
-    """A change of this member from Pro to Standard that waits."""
+def _wait(db, org: dict, email: str, *, blocked: bool = False, held: str = "pro",
+          to: str = "core", at: datetime = datetime(2031, 3, 1, tzinfo=UTC)) -> None:
+    """A change of this member that waits, from Pro to Standard by default."""
     with db.begin() as c:
         who = store.identity_id_for_email(c, email=email)
         assert store.schedule_tier_change(
             c, org_id=org["id"], identity_id=who,
-            from_tier="pro", to_tier="core", effective_at=at) is not None
+            from_tier=held, to_tier=to, effective_at=at) is not None
         if blocked:
             assert store.block_tier_change(c, org_id=org["id"], identity_id=who)
 
@@ -462,11 +462,23 @@ class TestTheTiersAndTheWaitingChanges:
 
         assert _overview(
             client, seat_key, actor_email=org["owner"]).json()["tier_changes"] == [
-            {"member_email": ana, "to_tier": "core",
+            {"member_email": ana, "to_tier": "core", "to_name": "Standard",
              "effective_at": "2031-03-01T00:00:00Z", "blocked": False},
-            {"member_email": bo, "to_tier": "core",
+            {"member_email": bo, "to_tier": "core", "to_name": "Standard",
              "effective_at": "2031-03-01T00:00:00Z", "blocked": True},
         ]
+
+    def test_a_change_names_a_tier_that_the_org_holds_no_seat_of(
+        self, client, db, seat_key
+    ):
+        """``tiers`` leaves Pro out here, so the row itself must name it."""
+        org = _new_org(client)
+        _grant(db, org, "max", 1)
+        email = _seated(db, org, "ana", "max")
+        _wait(db, org, email, held="max", to="pro")
+        body = _overview(client, seat_key, actor_email=org["owner"]).json()
+        assert [t["display_name"] for t in body["tiers"]] == ["Standard", "Max"]
+        assert [(c["to_tier"], c["to_name"]) for c in body["tier_changes"]] == [("pro", "Pro")]
 
     def test_one_query_reads_the_changes_of_any_number_of_members(
         self, client, db, seat_key, monkeypatch

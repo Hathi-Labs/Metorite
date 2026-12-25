@@ -70,7 +70,7 @@ import Button from "@/components/ui/Button";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import { useAccess } from "@/components/AccessProvider";
 import { hasCapability } from "@/lib/access";
-import { whenText } from "@/lib/reminderClock";
+import { updateDay } from "@/app/projects/lib/projectUpdateLine";
 import { useMemberZone } from "@/lib/shell/memberZone";
 import { snoozeZone } from "@/lib/shell/reminderBand";
 import { statusAccent } from "@/lib/statusAccent";
@@ -259,7 +259,7 @@ export default function SeatsTab({
 
   // The member's saved zone, else the browser's: the zone of every date below.
   const zone = snoozeZone(useMemberZone());
-  const when = useCallback((ms: number) => whenText(ms, zone), [zone]);
+  const day = useCallback((iso: string) => updateDay(iso, zone), [zone]);
 
   /** A tier write: post it, show what the Console said, then read it all again. */
   const writeTier = useCallback(
@@ -458,12 +458,12 @@ export default function SeatsTab({
                 onAssign={() => void act(row, "assign")}
                 onRelease={() => void act(row, "release")}
                 badge={seatBadge(row, tiers)}
-                waiting={change ? waitingLine(change, tiers, when, readAt) : null}
+                waiting={change ? waitingLine(change, tiers, day, readAt) : null}
                 blocked={change?.blocked ?? false}
                 moves={tierOptions(row, tiers, change, canManage)}
                 onMove={(tier) =>
                   void writeTier(row.email, "tier", tierBody(row.email, tier), (s, p) =>
-                    tierWriteWords(s, p, row.displayName, tiers, when),
+                    tierWriteWords(s, p, row.displayName, tiers, day),
                   )
                 }
                 onCancelMove={() =>

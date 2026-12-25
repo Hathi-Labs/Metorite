@@ -49,6 +49,8 @@ export interface SeatTier {
 export interface TierChange {
   member_email: string;
   to_tier: string;
+  /** The name of `to_tier`. `tiers` can leave that tier out. */
+  to_name: string;
   effective_at: string;
   /** The time has come, and `to_tier` has no free seat. */
   blocked: boolean;

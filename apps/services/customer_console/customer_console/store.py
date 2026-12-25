@@ -585,9 +585,10 @@ def waiting_tier_changes(conn: Connection, *, org_id: str) -> list[dict[str, Any
         dict(r)
         for r in conn.execute(
             text(
-                "SELECT u.email AS member_email, c.to_tier, c.effective_at, "
-                f"c.blocked_at IS NOT NULL AS blocked {_CURRENT_TIER_CHANGE}"
+                "SELECT u.email AS member_email, c.to_tier, t.display_name AS to_name, "
+                f"c.effective_at, c.blocked_at IS NOT NULL AS blocked {_CURRENT_TIER_CHANGE}"
                 "JOIN user_identity u ON u.id = c.user_identity_id "
+                "JOIN seat_tier t ON t.plan_slug = c.to_tier "
                 "WHERE c.organization_id = :org ORDER BY u.email"
             ),
             {"org": org_id},

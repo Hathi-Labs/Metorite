@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { updateDay } from "@/app/projects/lib/projectUpdateLine";
+
 import { SeatRowCard } from "./SeatsTab";
 import type { SeatRow, SeatTier, TierChange } from "./lib/seatRoster";
 import {
@@ -48,13 +50,14 @@ const row = (over: Partial<SeatRow> = {}): SeatRow => ({
 const change = (over: Partial<TierChange> = {}): TierChange => ({
   member_email: "Priya@example.com",
   to_tier: "core",
+  to_name: "Standard",
   effective_at: "2031-03-01T00:00:00Z",
   blocked: false,
   ...over,
 });
 
 const NOW = Date.parse("2031-02-01T00:00:00Z");
-const when = (ms: number) => `<${new Date(ms).toISOString().slice(0, 10)}>`;
+const when = (iso: string) => `<${iso.slice(0, 10)}>`;
 const said = (status: number, body: unknown) => tierWriteWords(status, body, "Priya", TWO, when);
 
 /** One row, drawn as the tab draws it. */
@@ -184,8 +187,13 @@ describe("a change that waits", () => {
     ).toBe("Due to move to Standard since <2031-01-01>.");
   });
 
-  it("never shows a slug or a bad date", () => {
-    expect(waitingLine(change({ to_tier: "core" }), [PRO], when, NOW)).toContain("a lower tier");
+  it("names a tier that the org holds no seat of, and shows no bad date", () => {
+    const noSeatOf = [STANDARD, MAX];
+    expect(waitingLine(change({ to_tier: "pro", to_name: "Pro" }), noSeatOf, when, NOW)).toBe(
+      "Moves to Pro on <2031-03-01>.",
+    );
+    // The last fallback, for a read with no name at all.
+    expect(waitingLine(change({ to_tier: "pro", to_name: "" }), noSeatOf, when, NOW)).toContain("Moves to pro");
     expect(waitingLine(change({ effective_at: "soon" }), TWO, when, NOW)).toBe(
       "Moves to Standard at the end of the paid period.",
     );
@@ -247,6 +255,19 @@ describe("the words after a write are the answer of the Console", () => {
       "No change was waiting for Priya.",
     );
     expect(cancelWriteWords(503, null, "Priya")).toEqual({ kind: "problem", text: NOT_CONFIRMED });
+  });
+});
+
+describe("the date", () => {
+  it("is the day with the year in the zone of the member, with no clock time", () => {
+    const line = (zone: string) =>
+      waitingLine(change(), TWO, (iso) => updateDay(iso, zone), NOW);
+    expect(line("Asia/Kolkata")).toBe("Moves to Standard on 1 Mar 2031.");
+    expect(line("America/New_York")).toBe("Moves to Standard on 28 Feb 2031.");
+  });
+
+  it("warns, before the click, that the way back down can wait", () => {
+    expect(APPLIES_NOW).toMatch(/^Applies now\. A move back down waits .*if paid time is left\.$/);
   });
 });
 
