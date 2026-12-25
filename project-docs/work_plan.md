@@ -6846,7 +6846,7 @@ The owner wrote: "specialist assistants like CRM projects email should be remove
 
 6a. **Workflows (owner, 2026-11-30, chat).** The owner asked to remove the specialists from the AI Studio workflows too. D223 already offers one AI step, Ask Mira. WFC-5 (task 4591) removes the retired names from the back end: validate, publish and the run refuse them. Production held no such step on 2026-11-30, so this ends the keep of row J of §10.4.
 
-6b. **WhatsApp (owner, 2026-12-24, chat).** The owner wrote: "I think we should remove and cut all of that system out so that there's no confusion whatsoever, and we use the tools-on-the-fly system unless it's still critical in some places." So `whatsapp-assistant` retires under the same flag (RSA-2c, task 6749). Epic 4547 also decides each other agent in `apps/agents`. This replaces the answer to RSA-Q1.
+6b. **WhatsApp (owner, 2026-12-24, chat).** The owner wrote: "I think we should remove and cut all of that system out so that there's no confusion whatsoever, and we use the tools-on-the-fly system unless it's still critical in some places." So `whatsapp-assistant` retires under the same flag (RSA-2c, task 6749). Epic 4547 also decides each other agent in `apps/agents`: `task-manager` and `apis-config` retire too (RSA-2d, task 6759), and the table in `specs/one_assistant_context.md` §10.1 gives the reason for each one that stays. This replaces the answer to RSA-Q1.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D242 entries exist. Each slice of §10.7 names its own test. Until a slice lands, its rule is advisory (R7). **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D241, and the branch `ppl-spec-mt-8fb5c672` held D240.
 

@@ -65,7 +65,7 @@
 #
 # EXIT 0: merge now. EXIT 1: merge origin/main into the branch, fix, push, and
 # wait for pr-check. EXIT 75: the release freeze (step 00). Wait, and run it again
-# later. Fence: tests/unit/test_premerge.py and the two test_premerge_*_caps.py.
+# later. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
 # ════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 

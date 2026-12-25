@@ -59,8 +59,7 @@ def _commit(repo: Path, path: str, text: str = "x\n") -> None:
     _git(repo, "commit", "-q", "-m", f"add {path}")
 
 
-@pytest.fixture()
-def repo(tmp_path: Path) -> Path:
+def make_repo(tmp_path: Path) -> Path:
     """A clone of a bare origin. main holds migration 315. Branch `feat` is cut."""
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
@@ -73,6 +72,11 @@ def repo(tmp_path: Path) -> Path:
     _git(work, "push", "-q", "origin", "main")
     _git(work, "checkout", "-q", "-b", "feat")
     return work
+
+
+@pytest.fixture()
+def repo(tmp_path: Path) -> Path:
+    return make_repo(tmp_path)
 
 
 def _advance_main(repo: Path, path: str, text: str = "x\n") -> None:
@@ -354,21 +358,6 @@ def _bash_stub(repo: Path, name: str, body: str) -> str:
     return f"bash {path.as_posix()}"
 
 
-def test_a_picker_that_hits_its_cap_fails(repo):
-    """Verifier of PR 2407 at 4cdde6256d, 3a: main has no picker cap and blocked a red-together
-    test. A picker with no verdict is a FAIL, never a pass. The cap is 20 s, so the real
-    `timeout` in sel() must end the 60 s stub (task 4052)."""
-    _stub_picker(repo, "import time\ntime.sleep(60)\n")
-    _advance_main(repo, "other.py")
-    fake = _fake_pytest(repo)
-    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PICKER_TIMEOUT="20",
-               PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
-    assert res.returncode == 1, res.stdout
-    assert "the picker hit its cap of 20 s with no verdict" in res.stderr
-    assert "stage picker:" in res.stdout
-    assert not (repo.parent / "pytest-args").exists(), "no test may run after a picker timeout"
-
-
 def test_no_time_for_the_picker_fails_and_names_the_seconds(repo):
     """Verifier of PR 2407 at 4cdde6256d, 3b: with too little budget left, the picker did not
     start, no test ran, and the run passed with "no verdict within -23s". Now it FAILs and
@@ -451,15 +440,6 @@ def test_an_early_kill_of_the_type_check_fails(repo):
     res = _run(repo, PREMERGE_TSC_CMD="kill -9 $$")
     assert res.returncode == 1, res.stdout
     assert "the type check of the merge result was killed after" in res.stderr
-
-
-def test_a_type_check_at_its_full_cap_is_unproven(repo):
-    """A tsc run that hits its own full cap (PREMERGE_TSC_TIMEOUT) has no verdict, as on main:
-    UNPROVEN, exit 0. Only a cap that the budget cut FAILs."""
-    _frontend_pair(repo)
-    res = _run(repo, PREMERGE_TSC_TIMEOUT="20", PREMERGE_TSC_CMD="sleep 60")
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "UNPROVEN. The type check hit its time cap" in res.stdout
 
 
 def test_each_stage_says_how_long_it_took(repo):
@@ -905,19 +885,6 @@ def test_auto_always_runs_the_type_check(repo):
     assert res.returncode == 0, res.stdout + res.stderr
     assert marker.exists() and "type check passed" in res.stdout
     assert _SKIP_LINE in res.stdout and _pytest_ran(repo) == ""
-
-
-def test_auto_fails_when_the_picker_hits_its_cap(repo):
-    """Fence 7, the time-out case."""
-    _stub_picker(repo, "import time\ntime.sleep(60)\n")
-    _stub_r8(repo)
-    fake = _fake_pytest(repo)
-    _advance_main(repo, "infra/postgres/316_other.sql")
-    res = _run_auto(repo, db=_R8_VARS, PREMERGE_PICKER_TIMEOUT="20",
-                    PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
-    assert res.returncode == 1, res.stdout
-    assert "the picker hit its cap of 20 s with no verdict" in res.stderr
-    assert _pytest_ran(repo) == ""
 
 
 def test_auto_fails_with_no_picker(repo):
