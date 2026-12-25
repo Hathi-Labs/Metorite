@@ -86,7 +86,7 @@ no migration). Each card of a listed org holds `why_seen`, and the card menu
 shows it in a box. It is dark behind the same flag. The rest of MD-9 is not
 built. That includes the judged group and weight in words.
 
-**BRAIN-11 is BUILT, 2026-12-25** (task 6597, `ai_studio_rows/BRAIN-11.md`,
+**BRAIN-11 is BUILT, 2026-12-25** (task 6597, the row BRAIN-11 of `ai_studio_rows/`,
 no migration). The gated source `studio_late` gives the kind `record_late`: a
 Studio record that is late and names me. It is dark, because
 `MY_DAY_PROVIDERS` does not list it. So the answer keeps its bytes.
@@ -783,7 +783,7 @@ needs kind still starts above it.
 | `agent_asks` | 43 |
 | `agent_questions` | 43 (WS-55 EA-18c, ties with `decision`) |
 | `idle_work` | 42 (IDLE-6d, below `agent_questions`, ties with `promise_due`) |
-| `record_late` | 42 (BRAIN-11, `ai_studio_rows/BRAIN-11.md`, ties with `promise_due`) |
+| `record_late` | 42 (the row BRAIN-11 of `ai_studio_rows/`, ties with `promise_due`) |
 | `promise_due` | 42 |
 | `crm_followup_due` | 41 |
 | `block_overlap` | 40 |

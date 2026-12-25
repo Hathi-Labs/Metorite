@@ -193,6 +193,8 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
     ("routes/workflows/record_values.py", "RecordValues"): ["none", "none"],
     ("studio/graph_records.py", "open_records"): ["none"],
+    ("studio/late_records.py", "_read_store"): ["none"],
+    ("studio/late_records.py", "_running_apps"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
     ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
