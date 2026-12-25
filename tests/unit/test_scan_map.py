@@ -178,6 +178,13 @@ def test_an_entry_goes_old_when_a_helper_with_the_folder_list_changes(repo):
     assert not _left_out(repo, "lib/two.py")
 
 
+def test_a_script_counts_by_a_string_and_not_by_a_comment(repo):
+    """A docstring named affected_tests.py, and that one name tied 47 entries to eleven scripts."""
+    _write(repo, "scripts/tool.py")
+    _write(repo, SCANNER, SCANNER_BODY + 'P = "scripts/tool.py"\n# see scan_map.py\n')
+    assert scan_map.entry(SCANNER, _seen(), repo)["sources"] == ["scripts/tool.py", SCANNER]
+
+
 def test_a_module_that_only_the_test_loads_counts_as_read(repo):
     """test_app_door_coverage.py loads a router by its name in a manifest and checks its routes.
     No import rule sees that, and the test opens no file of the router (review of PR 5101)."""
@@ -335,6 +342,21 @@ def test_the_recorder_sees_a_listing_and_a_read_through_a_helper(tmp_path):
     assert seen["files"] == ["data/x.json", "in.txt", "lib/one.py"]
     assert seen["sources"] == ["tests/unit/_look.py", "tests/unit/test_probe.py"]
     assert {"pkg/mod.py", "tests/unit/_look.py"} <= set(seen["loads"]), "but it is a load"
+
+
+def test_an_app_module_that_only_calls_the_lister_at_import_is_no_source(tmp_path):
+    """The one that lists is a source, and so is a function that picks the folder."""
+    root = tmp_path / "repo"
+    _write(root, "apps/lister.py", 'import os\n\ndef names(d="src"):\n    return os.listdir(d)\n')
+    _write(root, "apps/const.py", "from apps.lister import names\nNAMES = names()\n")
+    _write(root, "apps/picks.py", 'from apps.lister import names\n\ndef pick():\n    return names("lib")\n')
+    _write(root, "src/a.py")
+    _write(root, "lib/a.py")
+    head = 'import sys\nsys.path[:0] = ["."]\nimport apps.const\n'
+    seen = _record(root, head + "\ndef test_a():\n    pass\n")
+    assert seen["folders"] == ["src"] and seen["sources"] == ["apps/lister.py"]
+    seen = _record(root, head + "from apps.picks import pick\n\ndef test_a():\n    pick()\n")
+    assert seen["sources"] == ["apps/lister.py", "apps/picks.py", "tests/unit/test_probe.py"]
 
 
 def test_the_recorder_reports_a_child_process(tmp_path):

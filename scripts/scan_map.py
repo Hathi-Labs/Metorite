@@ -61,14 +61,15 @@ def named_helpers(test: str, root: Path = ROOT) -> set[str]:
     """The test helpers and scripts that the test imports or names, and those of each of them.
 
     Such a file can hold the list of folders and do no listing itself, so the recorder does not
-    see it. ``x.py`` in the text counts too, for a script that a test loads by its path."""
+    see it. A string that ends in ``x.py`` counts too, for a script that a test loads by its
+    path. A name in a comment does not."""
     paths = [*(root / "tests/unit").glob("_*.py"), *(root / "scripts").rglob("*.py")]
     files = {p.relative_to(root).as_posix(): p.stem for p in paths if p.stem != "__init__"}
     out: set[str] = set()
     todo = [test]
     while todo:
         body = (root / todo.pop()).read_text(encoding="utf-8", errors="replace")
-        names = affected_tests.imports(body) | set(re.findall(r"[\w-]+(?=\.py\b)", body))
+        names = affected_tests.imports(body) | set(re.findall(r"""([\w-]+)\.py["']""", body))
         new = {f for f, stem in files.items() if stem in names or f[:-3].replace("/", ".") in names} - out
         out |= new
         todo += new

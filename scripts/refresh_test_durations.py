@@ -230,7 +230,7 @@ def refresh_scan_map() -> str:
 
     A test that it does not reach has no entry, so each pull request runs it. A failure here
     must not stop the durations. `uv run`, because this script runs with the system Python."""
-    cmd = ["uv", "run", "python", "scripts/scan_map.py", "--minutes", "6", "--timeout", "120"]
+    cmd = ["uv", "run", "python", "scripts/scan_map.py", "--workers", "4", "--minutes", "6", "--timeout", "120"]
     try:
         done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=600)
         done.check_returncode()

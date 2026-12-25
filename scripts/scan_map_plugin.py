@@ -51,7 +51,9 @@ def _inside(path: object) -> str | None:
 def _callers() -> set[str] | None:
     """The repo files on the stack. None when an import statement or pytest asks.
 
-    The walk ends at an import: a module that imports the scanning module lists nothing."""
+    The walk ends at an import: a module that imports the scanning module lists nothing. An app
+    module that calls a listing function while it is imported counts only when it lists itself.
+    ``routes/admin/me.py`` fills a constant that way, and each edit of it aged 149 entries."""
     frame = sys._getframe(2)
     if _NOT_A_SCAN.search(frame.f_code.co_filename.replace("\\", "/")):
         return None
@@ -61,7 +63,8 @@ def _callers() -> set[str] | None:
         if out and name.startswith("<frozen importlib"):
             break
         rel = None if name.startswith("<") else _inside(name)
-        if rel and rel != ".":
+        app = rel is not None and rel.startswith(("apps/", "packages/"))
+        if rel and rel != "." and not (out and app and frame.f_code.co_name == "<module>"):
             out.add(rel)
         frame = frame.f_back
     return out or None
