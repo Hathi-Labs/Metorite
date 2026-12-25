@@ -508,7 +508,10 @@ def test_r8_case_15_no_log_line_holds_an_address_and_nothing_is_sent(
         assert _do(chat, "share", UNKNOWN)["ok"] is False
         assert _do(chat, "unshare", ANA)["ok"] is True
     said = (json.dumps(lines, default=str) + caplog.text).lower()
-    # httpx names the URL of each request, so the DELETE proves the point.
+    # A server logs each path, and httpx each URL. The mask of httpx can hide a name that looks
+    # like a key, so the paths themselves count too.
+    assert ("DELETE", "share/") in {(m, p[:6]) for m, p in chat.sent}
+    assert not [p for _m, p in chat.sent if "@" in p or "%40" in p], chat.sent
     assert "studio.packages.unshared" in said and "http request: delete" in said
     for word in (ANA_LOW, CAT, UNKNOWN, "%40s3a1", "diaz", "moss"):
         assert word not in said, word
