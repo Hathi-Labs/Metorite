@@ -160,6 +160,17 @@ WHEN = {
         "Load to publish the changes of a live web form, or to go back to an old version of one."),
     # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
     "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
+    # RSA-2a (task 4564): dark, off SPECIALISTS_RETIRED_ORGS.
+    "crm-setup": (
+        "Load to set up the CRM: stages, lost reasons, the fields of its forms, business "
+        "rules or settings."),
+    "crm-mapping": (
+        "Load for the Zoho field map of the CRM, its mapping plans, its AI analysis or its "
+        "set-up questions."),
+    "crm-sync": "Load for the Zoho sync of the CRM: its state, a sync now, or the move away from Zoho.",
+    "crm-more": (
+        "Load for a CRM delete, contacts of a deal, a module record, a rename of "
+        "a record type, saved CRM views, digests or record counts."),
     # STU-MAPS MAPS-1b-i (task 6256): dark, off MAPS_ORGS. No route words (task 6297).
     # Task 6440: a map of India loads the pack, and no file draws a border by hand.
     "maps": "Load for a map: places, figures by region, or India, its states and districts. Never draw a border in a file.",

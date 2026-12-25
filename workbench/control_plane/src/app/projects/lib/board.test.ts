@@ -14,6 +14,7 @@ import {
   currentAxisKey,
   dropBoardView,
   dropRefusal,
+  openBoardId,
   optimisticDrop,
   orderBearingView,
   planDrop,
@@ -301,7 +302,7 @@ describe("orderBearingView", () => {
   });
 });
 
-describe("dropBoardView (task 6656)", () => {
+describe("dropBoardView (tasks 6656 and 6725)", () => {
   const board = (id: string) => ({ id, view_type: "board" });
   const asked: string[] = [];
   const read = async (id: string) => {
@@ -314,21 +315,37 @@ describe("dropBoardView (task 6656)", () => {
     return (await dropBoardView({ project_id: project, root_project_id: root }, open, read))?.id ?? null;
   };
 
-  it("writes into the board of the task's space", async () => {
-    expect(await drop("space", "p")).toBe("board-of-space");
-    expect(asked).toEqual(["space"]);
+  it("writes into the open board, also when the member sees the space", async () => {
+    // Mutation: read `task.root_project_id` first. The page then reads one
+    // board and writes to another, and the card jumps back.
+    expect(await drop("space", "child")).toBe("board-of-child");
+    expect(asked).toEqual(["child"]);
+    expect(await drop(null, "child")).toBe("board-of-child");
   });
 
-  it("uses the open board, then the task's project, when the space is hidden", async () => {
-    expect(await drop(null, "open")).toBe("board-of-open");
+  it("uses the space, then the task's project, with no open board", async () => {
+    expect(await drop("space", null)).toBe("board-of-space");
     expect(await drop(null, null)).toBe("board-of-p");
     expect(asked).toEqual(["p"]);
   });
 
+  it("answers null when the open node has no board, and reads no other", async () => {
+    // Mutation: fall through to the space. The page never reads that order.
+    const views = async (id: string) => ({ rows: id === "space" ? [board("b")] : [] });
+    const task = { project_id: "p", root_project_id: "space" };
+    expect(await dropBoardView(task, "child", views)).toBeNull();
+  });
+
+  it("the seeded board of a child wins over a saved board (task 6725)", () => {
+    // The server sends the views in order of position: 200, 300, then none.
+    const rows = [board("seeded"), board("saved"), board("chat")];
+    expect(orderBearingView(rows)?.id).toBe("seeded");
+  });
+
   it("answers null, not an error, when no board can be read", async () => {
     expect(await drop(null, "locked")).toBeNull();
-    // A space that the member can see keeps its error.
-    await expect(drop("locked", "p")).rejects.toThrow("404");
+    // A task whose space the member can see keeps its error.
+    await expect(drop("space", "locked")).rejects.toThrow("404");
   });
 
   it("no path of the page reads a root id with no fallback", async () => {
@@ -337,6 +354,55 @@ describe("dropBoardView (task 6656)", () => {
     const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8");
     expect(page).not.toMatch(/projectsApi\.\w+\([^)]*root_project_id/);
     expect(page.match(/dropBoardView\(task, selected\?\.id \?\? null/g)).toHaveLength(2);
+  });
+});
+
+describe("openBoardId (task 6725)", () => {
+  const view = (id: string, project_id: string, view_type = "board") => ({ id, project_id, view_type });
+
+  it("takes the first board of the open project", () => {
+    expect(openBoardId([view("l", "a", "list"), view("b", "a"), view("mine", "a")], "a", {})).toBe("b");
+  });
+
+  it("never takes the board of the project that was open before", () => {
+    // Mutation: read `orderBearingView(views)`. The cards then jump on a switch.
+    expect(openBoardId([view("b-of-a", "a")], "b", {})).toBeNull();
+    expect(openBoardId([view("b-of-a", "a")], "b", { b: "b-of-b" })).toBe("b-of-b");
+  });
+
+  it("knows nothing with no open project, and a fresh read wins over an old id", () => {
+    expect(openBoardId([view("b", "a")], null, { a: "b" })).toBeNull();
+    expect(openBoardId([view("new", "a")], "a", { a: "old" })).toBe("new");
+  });
+
+  it("the page reads the open board only, and a late reload asks what the page asks now", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8").replace(/\r\n/g, "\n");
+    const load = page.slice(page.indexOf("const loadProject = useCallback("), page.indexOf("const onMyTasks ="));
+    // The three wires of `openBoardId`.
+    expect(page).toContain("openBoardId(views, selected?.id, knownBoards)");
+    expect(page).toMatch(/setKnownBoards\(\(known\) =>[^;]*\[selected\.id\]: board/);
+    // A write reloads through `reloadBoard`, which runs the read of the newest
+    // render. A direct call after a write asks the old project and filter, and
+    // its answer wins. So only the effect, `reloadBoard` and `refreshSurface`
+    // may call `loadProject`.
+    expect(page.match(/\bloadProject\(/g)).toHaveLength(3);
+    // Each render sets the ref, with no condition before it.
+    expect(page).toMatch(
+      /\n  const reloadRef = [^\n]+\n  reloadRef\.current = async \(\) => \{\s*if \(selected\) await loadProject\(selected\);\s*\};/
+    );
+    expect(page.match(/reloadRef\.current = /g)).toHaveLength(1);
+    // `refreshSurface` from a closure asks the old question too: only its ref.
+    expect(page.match(/\brefreshSurface\b(?=\(|;)/g)).toEqual(["refreshSurface"]);
+    expect(page).toContain("refreshRef.current = refreshSurface;");
+    expect(page).toContain("const reloadBoard = useCallback(() => reloadRef.current(), []);");
+    const [held, landed] = load.split("await Promise.all([");
+    expect(held).toContain("const gen = readGen.current;");
+    expect(landed.split("setStatuses(")[0]).toContain("if (gen !== readGen.current) return;");
+    expect(landed.split("} catch (err) {")[1].split("setError(")[0]).toContain(
+      "if (gen !== readGen.current) return;"
+    );
   });
 });
 
