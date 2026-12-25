@@ -852,8 +852,9 @@ A party is a domain, or the address at a free-mail host. "Vendor" is a short wor
 | A forward with no header that the code can read | As before | As before |
 
 - **The key.** A new key comes only on a proven collision. When rule 1 proves that the row of the exact key is of another party, the new row gets the exact key, "|" and a hash of its party. The hash needs only the party, so a new version and a second mailbox make the same one. No old key changes. A fact with no number has the key of its new group. Two mails of one day with no Message-ID have one such key, so the same rule holds there.
+- ⚠️ **What a number removes.** A new number takes the equal facts with no number of its thread, as in MIQ-9e. For a mail of a colleague, it never takes a fact that is proven to be of another vendor. When two of those facts are proven to be of two vendors, it takes only the ones of its own known vendor. It takes no fact above the limit of 20 texts. A number that has its row already takes no fact of another mail, when a colleague sent one of the two mails. That row took each such fact when it came, and each later one joined it. So a fact that is still there is an order of another vendor, and this mail can have no header that says so.
 - ⚠️ **The party is private and it is no proof of identity.** A sender can write any text. So the code only compares two rows with it. It is in no log, in no answer, not in `counterpart_email` and in no CRM link. The key holds a hash of it and not the address. The colleague stays the sender of the row.
-- **The cost.** A mail of an outside sender sends the same number of statements as before. It reads one text more only when a colleague has a row of the same order. A mail of a colleague reads its own text, and the texts of at most 20 rows that match. All the reads are bound to the mailbox. On the scratch database, with 10,000 rows of one amount, one fact of a colleague takes 36 to 42 ms, and 25 ms before. One fact of an outside sender takes 23 to 30 ms, and 23 to 25 ms before.
+- **The cost.** A mail of an outside sender sends the same number of statements as before. It reads one text more only when a colleague has a row of the same order. A mail of a colleague reads its own text, and the texts of at most 20 rows that match. All the reads are bound to the mailbox. On the scratch database, with 10,000 rows of one amount, one fact of a colleague takes 35 to 42 ms, and 25 ms before. One fact of an outside sender takes 21 to 30 ms, and 22 to 25 ms before.
 
 ⚠️ **A new version can remove a mark.** A new version of the extractor can read the same source in another way. It can read a number that the old version missed, read another amount, or give no fact at all. `_DELETE_OLDER_SQL` then removes the old row of that source, also when the member marked it. The mark goes with it.
 
@@ -955,6 +956,8 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 14. Random mails with headers and two vendors lose no order.
 15. Our PO-77 to a company and the PO-77 of that company to us are 2 rows. Two facts that name two companies never join by rule 2.
 16. No log, no answer and no key holds the party. No read of a text leaves the mailbox.
+17. INV-1 of vendor A and a plain bill of vendor B are in one thread. The number comes again: from vendor A itself, from a colleague with no header or with both headers, or in a second read with no name. The 2 rows stay.
+18. Two plain bills of two vendors are in one thread, and a number comes with no known vendor. It removes none of them.
 
 **Wrong counts that stay.**
 
@@ -996,13 +999,18 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - ⚠️ Too low (MIQ-9p): two vendors in one mail, or in the headers of one mail. The vendor is then not known.
 - ⚠️ Too low (MIQ-9p): a colleague quotes an old mail of vendor A and attaches a new bill of vendor B with no header of B. The headers then name A only. When the bill also gives no name, and vendor A sent the same number, amount and direction, the bill of B gets no row.
 - Too low (MIQ-9p): one company with one domain and two units that each send INV-1 for one amount. One unit sends it to the member, and a colleague forwards the other one. The two now count once. Two such mails from the company itself did before too.
-- Too low (MIQ-9p): the member dismissed the invoice of the vendor, and a colleague forwards it. It joins the dismissed row, as an equal mail of the vendor did before.
+- Too low (MIQ-9p): the member dismissed the invoice of the vendor, and a colleague forwards it. It joins the dismissed row, as an equal mail of the vendor did before. The same is true when the member dismissed the forward, and the vendor then sends the invoice.
+- ⚠️ Too low (MIQ-9p): an invoicing service sends INV-1 of vendor A to the member, and a colleague forwards INV-1 of vendor B from the same service. With one amount and with no name in one of the two bills, the two count once. Before, they counted as two.
+- ⚠️ Too low (MIQ-9p): the outer header is one that the code cannot read, such as "Von: B", and an inner one is "From: A". The code then reads vendor A. With no name in the bill of B, the bill joins an equal invoice of A.
 - Too low (MIQ-9p): a standing PO that comes from the customer and also through a colleague. Its months now join across the two senders too.
 - Too low (MIQ-9p): the orders that were lost before stay lost. Only a second read of the mail brings them back. That reset is OWNER-GATE, and it costs credits.
 - ⚠️ Too high (MIQ-9p, task 6571): a forward by a person OUTSIDE the own domains, such as an accountant or a second company. The code reads no header of such a mail, so the invoice counts twice. Put a second company domain in `org_domains`.
 - Too high (MIQ-9p): the vendor sends an invoice with no number, and a colleague forwards it.
 - Too high (MIQ-9p): the vendor sends an invoice and a colleague forwards it, but the forward has no readable header, names another company, or has another direction. When the code is not sure, it shows the double.
 - Too high (MIQ-9p): one invoice with two outside parties in its two headers, and two names that share too few words.
+- Too high (MIQ-9p): the two names of one company that share too few words, such as "A.B. Traders" and "AB Traders", or "L&T" and "Larsen & Toubro". A split still needs two known vendors that differ.
+- Too high (MIQ-9p): two plain bills of two vendors in one thread, and then the number of one of them in a mail with no known vendor. The number removes none of them.
+- Too high (MIQ-9p): a fact with no number of a colleague that was stored before MIQ-9e beside its number. A second read of the number no longer removes it.
 - Too high (MIQ-9p): the doubles that are stored today. A merge of rows is a production data write.
 - Too high (MIQ-9p): the mail of the vendor in one pooled mailbox, and the forward in another one. As before.
 - Too high (MIQ-9p): two pooled mailboxes that each read the forwards of two vendors in another order. The fold gives 3 for 2 orders. Both mailboxes must hold both forwards, so this is very rare.
