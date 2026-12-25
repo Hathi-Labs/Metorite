@@ -130,6 +130,8 @@ class TestTheVendorOfAForward:
 
     @pytest.mark.parametrize(("one", "two", "differ"), [
         ("Acme", "Acme Pvt Ltd", False), ("ACME PVT. LTD.", "M/s Acme", False),
+        ("Acme Corporation", "Acme Incorporated", False), ("Corporation", "Acme", False),
+        ("A.B. Traders", "AB Traders", True), ("L&T", "Larsen & Toubro", True),
         ("Tata", "Tata Steel", False), ("Tata Steel Limited", "Tata Motors Ltd", True),
         ("Sharma Traders", "Sharma Steel", True), ("Acme", "Brown", True),
         ("Apex Logistics", "Mr Sharma", True), ("Acme", None, False), (None, None, False),
@@ -2261,6 +2263,64 @@ class TestSentAgainOrOrderedAgain:
         for mid, fact in number + plain if number_first else plain + number:
             await f.write(mid, fact)
         assert f.shape() == [("Acme Pvt Ltd", ""), ("Brown Steel", "INV-1")]
+
+    @pytest.mark.parametrize("route", [
+        "the-vendor-itself", "a-colleague-with-no-header", "a-colleague-in-another-thread",
+        "both-vendors-in-the-headers", "a-second-read-with-no-name"])
+    async def test_a_number_that_comes_again_takes_no_other_vendor(self, f, route):
+        """INV-1 of Acme and a plain bill of Brown, in one thread. The number comes again,
+        and nothing proves that THIS mail is not of Brown. The row of the number took each
+        plain fact that it can take when it came, so it takes none now."""
+        acme = f.fwd("a", thread="t")
+        await f.write(acme, f.bill("a"))
+        await f.write(f.fwd("b", 1, thread="t"), f.bill("b", None))
+        before = [(r["id"], r["dedupe_key"]) for r in f.rows()]
+        assert f.shape() == [("Acme Pvt Ltd", "INV-1"), ("Brown Steel", "")]
+        both = _from("ar@brown.test") + "\n" + _from("billing@acme.test")
+        mid, bill = {
+            "the-vendor-itself": lambda: (
+                f.mail(2, sender="billing@acme.test", thread="u"), f.bill("a")),
+            "a-colleague-with-no-header": lambda: (
+                f.fwd("a", 2, body="Any news?", thread="t"), f.bill("a", counterpart=None)),
+            "a-colleague-in-another-thread": lambda: (
+                f.fwd("a", 2, body="Any news?", sender=f.ravi), f.bill("a")),
+            "both-vendors-in-the-headers": lambda: (
+                f.fwd("a", 2, body=both, thread="t"), f.bill("a")),
+            "a-second-read-with-no-name": lambda: (acme, f.bill("a", counterpart=None)),
+        }[route]()
+        for version in ("fin-1", "fin-1", "fin-2"):  # The second read has no name to compare.
+            await f.write(mid, bill, version=version)
+            assert [(r["id"], r["dedupe_key"]) for r in f.rows()] == before
+
+    async def test_a_number_with_no_vendor_takes_no_two_vendors(self, f):
+        """Two plain bills are proven to be of two vendors, so one number is not both. The
+        mail of the number does not say which one it is. The double shows."""
+        for firm in "ab":
+            await f.write(f.fwd(firm, thread="t"), f.bill(firm, None))
+        mid = f.fwd("a", 1, body="Any news?", thread="t")
+        for _read in (1, 2):
+            await f.write(mid, f.bill("a", counterpart=None))
+            assert [r["ref"] for r in f.rows()] == [None, None, "INV-1"]
+
+    async def test_a_number_with_no_name_takes_the_plain_fact_of_its_vendor(self, f):
+        for firm in "ab":
+            await f.write(f.fwd(firm, thread="t"), f.bill(firm, None))
+        await f.write(f.fwd("a", 1, thread="t"), f.bill("a", counterpart=None))
+        assert f.shape() == [("", "INV-1"), ("Brown Steel", "")]
+
+    async def test_a_number_takes_no_row_whose_text_it_did_not_read(self, f, monkeypatch):
+        """Above the limit of the texts, nothing proves the vendor of a row. It stays. The
+        row of the mail itself goes first, so the limit does not keep that one."""
+        for n, name in enumerate(("Brown Steel", "Cole Works", "Dale Mills")):
+            await f.write(f.fwd("b", n, body=_from(f"ar@v{n}.test"), thread="t"),
+                          f.bill("b", None, counterpart=name))
+        mid = f.fwd("a", 9, thread="t")
+        await f.write(mid, f.bill("a", None))
+        assert [r["ref"] for r in f.rows()] == [None] * 4
+        monkeypatch.setattr(store, "MAX_TEXTS", 1)
+        await f.write(mid, f.bill("a"), att=f.pdf(mid))
+        assert f.shape() == [
+            ("Acme Pvt Ltd", "INV-1"), ("Brown Steel", ""), ("Cole Works", ""), ("Dale Mills", "")]
 
     @pytest.mark.parametrize("state", ["open", "done", "dismissed"])
     async def test_the_second_vendor_keeps_its_key(self, f, state):

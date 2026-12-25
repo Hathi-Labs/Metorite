@@ -115,7 +115,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
-from itertools import groupby
+from itertools import combinations, groupby
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
@@ -482,8 +482,8 @@ def number_form(fact_type: str, ref: str, *, zeros: bool = False) -> str:
 
 #: The words of a company name that say nothing about which company it is.
 _LEGAL_WORDS = frozenset({
-    "pvt", "private", "ltd", "limited", "llp", "llc", "inc", "corp", "co", "company",
-    "gmbh", "the", "m", "s"})
+    "pvt", "private", "ltd", "limited", "llp", "llc", "inc", "incorporated", "corp",
+    "corporation", "co", "company", "gmbh", "the", "m", "s"})
 
 
 def _name_words(name: str | None) -> frozenset[str]:
@@ -802,11 +802,17 @@ _TAKEN = (
     "AND p.currency IS NOT DISTINCT FROM g.currency "
     f"AND {_number_takes('p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')}")
 _DROP_UNNUMBERED_SQL = text(f"DELETE FROM email_insights p USING {_TAKEN}")
-# For a mail of a colleague (MIQ-9p): the same rows, and then a delete of the ones that
-# are not proven to be of another vendor.
+# For the row of a colleague that was there already (MIQ-9p): only the rows of THIS mail.
+# ⚠️ That row took each plain fact of its thread when it came, and each later one joined it.
+# So a plain fact of another mail that is still there is proven to be of another vendor.
+# This mail can have no header or no name, and then it cannot see that proof again.
+_DROP_HERE_SQL = text(
+    f"DELETE FROM email_insights p USING {_TAKEN} AND p.message_id = CAST(:mid AS uuid)")
+# For a NEW number of a colleague: the rows, for :meth:`_Parties.taken`, and the delete.
 _TAKEN_SQL = text(
     "SELECT p.id, p.message_id, p.counterpart, p.counterpart_email "
-    f"FROM email_insights p, {_TAKEN} ORDER BY p.created_at, p.id")
+    f"FROM email_insights p, {_TAKEN} "
+    "ORDER BY p.message_id = CAST(:mid AS uuid) DESC, p.created_at, p.id")
 _DROP_ROWS_SQL = text(
     "DELETE FROM email_insights WHERE account_id = CAST(:aid AS uuid) "
     "AND id = ANY(CAST(:ids AS uuid[])) AND state = 'open'")
@@ -986,7 +992,8 @@ class _Parties:
     """The parties behind the mails of one write (MIQ-9p, D-EM-80).
 
     ``forwarded``: the sender of this mail is a colleague, so it is not the vendor. With
-    False, nothing here reads a text and :meth:`apart` is always False."""
+    False, :meth:`apart` is always empty, and only :meth:`together` reads a text: the one
+    of a colleague's mail whose row is ``wide``."""
 
     def __init__(self, db: Any, joins: dict[str, Any], box: Any) -> None:
         self._db, self._aid, self._mid = db, joins["aid"], joins["mid"]
@@ -997,6 +1004,8 @@ class _Parties:
         self.forwarded = self._ours(joins["sender"])
         #: The keys of the rows of another sender that :meth:`together` proved.
         self.across: set[str] = set()
+        #: The keys that a row of a colleague, or for a colleague, held before this write.
+        self.held_before: set[str] = set()
         self.party = None if self.forwarded else _party(joins["sender"])
 
     def _ours(self, sender: str | None) -> bool:
@@ -1034,6 +1043,24 @@ class _Parties:
                  and _names_differ(row["counterpart"], r.counterpart)]
         theirs = await self.of_rows(named)
         return [r for r in named if theirs[r] not in (None, self.party)]
+
+    async def taken(self, row: dict[str, Any], rows: list[Any]) -> list[Any]:
+        """The plain rows of *rows* that the NEW number *row* takes.
+
+        ⚠️ A delete with no proof loses an order with no trace, and a double shows. So a row
+        above :data:`MAX_TEXTS` stays. When two of the rows are proven to be of two vendors,
+        the number is not both, and it takes only the rows of its own known vendor."""
+        rows = rows[:MAX_TEXTS]
+        apart = await self.apart(row, rows)
+        rows = [r for r in rows if r not in apart]
+        if not any(_names_differ(a.counterpart, b.counterpart) for a, b in combinations(rows, 2)):
+            return rows
+        theirs = await self.of_rows(rows)
+        if any(None not in (theirs[a], theirs[b]) and theirs[a] != theirs[b]
+               and _names_differ(a.counterpart, b.counterpart) for a, b in combinations(rows, 2)):
+            return [r for r in rows if str(r.message_id) == self._mid
+                    or (self.party is not None and theirs[r] == self.party)]
+        return rows
 
     async def together(self, row: dict[str, Any], rows: list[Any]) -> list[Any]:
         """*rows* with no ``wide`` row that is not proven to be the order of *row* (task
@@ -1080,11 +1107,12 @@ async def _take_unnumbered(
     gone = 0
     for row in paid:
         ids, drop = {**joins, "key": row["dedupe_key"]}, _DROP_UNNUMBERED_SQL
-        if parties.forwarded:
-            taken = (await db.execute(_TAKEN_SQL, ids)).fetchall()
-            apart = await parties.apart(row, taken)
-            ids["ids"], drop = [str(r.id) for r in taken if r not in apart], _DROP_ROWS_SQL
-        if drop is _DROP_UNNUMBERED_SQL or ids["ids"]:
+        if row["dedupe_key"] in parties.held_before:
+            drop = _DROP_HERE_SQL
+        elif parties.forwarded:
+            taken = await parties.taken(row, (await db.execute(_TAKEN_SQL, ids)).fetchall())
+            ids["ids"], drop = [str(r.id) for r in taken], _DROP_ROWS_SQL
+        if drop is not _DROP_ROWS_SQL or ids["ids"]:
             gone += (await db.execute(drop, ids)).rowcount or 0
         if row["dedupe_key"] in held:
             gone += (await db.execute(_DROP_IN_MAIL_SQL, {
@@ -1174,9 +1202,12 @@ async def _stored_key(
     numbered row alone never adds to the fold."""
     found, apart = await _rows_of_number(db, row, joins, parties)
     if found:
+        key = str(found[0].dedupe_key)
         if found[0].wide:
-            parties.across.add(str(found[0].dedupe_key))
-        return str(found[0].dedupe_key)
+            parties.across.add(key)
+        if found[0].wide or parties.forwarded:
+            parties.held_before.add(key)
+        return key
     return parties.free_key(str(row["dedupe_key"]), apart)
 
 
