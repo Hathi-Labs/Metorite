@@ -282,3 +282,24 @@ class TestScratchLease:
         _run(tmp_path, "--export")
         _run(tmp_path, "--down", METORITE_SCRATCH_SLOT="4")
         assert not (tmp_path / "repo" / "lease").exists()
+
+
+# ── Task 6837: a word that the script does not know starts nothing ─────────
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake docker needs a POSIX PATH")
+@pytest.mark.parametrize("args", [("--help",), ("-h",)])
+def test_help_prints_the_usage_and_touches_no_docker(tmp_path, args):
+    done, calls = _run(tmp_path, *args)
+    assert done.returncode == 0, done.stderr
+    assert "--down" in done.stdout and "METORITE_SCRATCH_SLOT" in done.stdout
+    assert calls == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake docker needs a POSIX PATH")
+@pytest.mark.parametrize("args", [("--dwon",), ("down",), ("--export", "--down"), ("--down", "3")])
+def test_an_unknown_word_stops_before_docker(tmp_path, args):
+    """On 2026-12-25 `--help` applied an old schema to the slot of another lane."""
+    done, calls = _run(tmp_path, *args)
+    assert done.returncode == 2 and args[-1] in done.stderr
+    assert done.stdout == "" and calls == []
