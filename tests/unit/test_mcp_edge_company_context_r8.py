@@ -57,6 +57,7 @@ from sqlalchemy.engine import make_url
 from tests.unit import test_mcp_edge_task_writes as tw
 from tests.unit import test_mcp_edge_writes as w
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._warm_gateway import warm
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
 
 pytestmark = w._DB_GATE
@@ -161,7 +162,7 @@ def live_app(monkeypatch, world, redis_fake):
     monkeypatch.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
     monkeypatch.setattr(access_module, "_tables_missing", False)
     invalidate_access()
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:
