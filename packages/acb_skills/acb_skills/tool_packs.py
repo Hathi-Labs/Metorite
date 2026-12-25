@@ -2342,7 +2342,7 @@ _STUDIO_APPS_WORDS = (
 #: apart. ⚠️ The pattern leans towards a load. A wrong load costs only tokens. A miss can reach a
 #: real run, because the run then holds only the older ``run_workflow``, which asks for no card. So
 #: a name, a quote or a joining word can stand between, and "test the email rule in the workflow"
-#: loads too. A bare "flow" is weaker: it needs "my", "our", "this" or "that", and no noun after it.
+#: loads too. A bare "flow" is weaker: it needs "the", "my" or the like before, and no noun after it.
 #: Each part is bounded and possessive, so the time is linear. Fence: ``test_pack_requests.py``.
 _TEST_WORD = (r"\b(?:re[\s-]?)?(?:test(?:s|ed|ing)?|try(?:ing)?|safe(?:ly|[\s-]+mode)|dry[\s-]+runs?"
               r"|simulat(?:e|es|ed|ing|ion)|trials?)\b")
@@ -2350,7 +2350,7 @@ _TEST_SPACE = r"(?:(?![.!?](?:\s|$))[^\w\n]){1,20}+"
 _TEST_GAP = rf"{_TEST_SPACE}(?:\w{{1,60}}+{_TEST_SPACE}){{0,10}}?"
 _WORKFLOW_TEST = re.compile(
     rf"(?i){_TEST_WORD}{_TEST_GAP}(?:workflows?\b"
-    rf"|(?:my|our|this|that){_TEST_SPACE}(?:\w{{1,60}}+{_TEST_SPACE}){{0,5}}?"
+    rf"|(?:the|my|our|this|that){_TEST_SPACE}(?:\w{{1,60}}+{_TEST_SPACE}){{0,5}}?"
     r"flow(?=\s*(?:[.,!?;:]|$)|\s+(?:first|now|again|please|safely|before|with|and|so|for\s+me)\b))"
     rf"|\bworkflows?{_TEST_GAP}{_TEST_WORD}"
 )

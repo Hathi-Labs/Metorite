@@ -492,7 +492,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                             "test the email to CRM workflow",
                             "test the order of service workflow",
                             "test the Leads to CRM workflow", "test the v2.1 booking workflow",
-                            "test my booking flow please"),
+                            "test my booking flow please", "test the flow"),
     "studio_workflow_save": ("create a workflow called Weekly digest",
                              "delete the workflow that chases invoices"),
     "studio_workflow_build": ("change the workflow so it also sends a summary",),
