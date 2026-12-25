@@ -7032,6 +7032,32 @@ async def _apply_batch_packs(
     )
 
 
+def _close_consult_run(
+    agent_name: str, run_id: str, thread_id: str | None, exc: BaseException,
+    error_class: str, traceback_text: str = "",
+) -> None:
+    """RSA-3 row A: write the end row of a consult run that gives no answer.
+
+    A failure, a refusal inside the run and a timeout each come here, so no consult
+    leaves an ``agent_run_start`` row with no end. Fence: ``test_consult_run.py``."""
+    record(
+        AuditEvent(
+            actor=f"agent:{agent_name}",
+            action="agent_run_error",
+            target=f"agent:{agent_name}",
+            payload={
+                "run_id": run_id,
+                "error": str(exc),
+                "error_type": type(exc).__name__,
+                "error_class": error_class,
+                "traceback": traceback_text,
+                "mutation_pr": None,
+            },
+            organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
+        )
+    )
+
+
 async def _assemble_batch_agents(
     loaded: Any, *, agent_name: str, no_egress: bool,
     held: frozenset[str] | None = None,
@@ -7903,6 +7929,13 @@ async def _run_agent_inner(
         )
         return final_state
 
+    except asyncio.CancelledError as exc:
+        # RSA-3 row A: the drafter bounds a consult with a timeout, which cancels
+        # this run. The row ends here, and the cancel goes on.
+        if consult_packs:
+            _close_consult_run(agent_name, run_id, thread_id, exc, "consult_cancelled")
+        raise
+
     except RunWorkspaceRefused as exc:
         # H-201 part 3: fail closed. No self-anneal and no self-mutation: the
         # agent is fine, the run has no tenant.
@@ -7917,6 +7950,8 @@ async def _run_agent_inner(
     except NoEgressRefused as exc:
         # H-236: a refusal, never a fault. Before the self-anneal and the
         # self-mutation clauses, so nothing retries a run the control refused.
+        if consult_packs:
+            _close_consult_run(agent_name, run_id, thread_id, exc, "consult_refused")
         raise AgentRunError(
             str(exc), agent_name=agent_name, run_id=run_id, original=exc,
         ) from exc
@@ -8055,22 +8090,7 @@ async def _run_agent_inner(
         # RSA-3 row A: a retry holds no pack tool, so a retried consult would
         # answer from nothing. It fails, and the caller goes on without a fact.
         if consult_packs:
-            record(
-                AuditEvent(
-                    actor=f"agent:{agent_name}",
-                    action="agent_run_error",
-                    target=f"agent:{agent_name}",
-                    payload={
-                        "run_id": run_id,
-                        "error": str(exc),
-                        "error_type": type(exc).__name__,
-                        "error_class": "consult",
-                        "traceback": _run_tb,
-                        "mutation_pr": None,
-                    },
-                    organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
-                )
-            )
+            _close_consult_run(agent_name, run_id, thread_id, exc, "consult", _run_tb)
             raise AgentRunError(
                 str(exc), agent_name=agent_name, run_id=run_id, original=exc,
             ) from exc
