@@ -7010,6 +7010,16 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
     }
 
 
+def _holds_another_tier() -> HTTPException:
+    """The 409 for a second seat tier (PLN-1). A seat door raises it before the
+    cap. It raises it again when ``try_assign_seat`` says False and the member
+    does not hold the plan: another tier landed after the check, because
+    ``lock_seat_capacity`` is per plan."""
+    return HTTPException(
+        status_code=409, detail={"reason": "holds_another_tier", "buy_more": None}
+    )
+
+
 def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bool) -> str:
     """Consume a Core seat for one person, idempotently. Raises 409 at the cap.
 
@@ -7043,6 +7053,11 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
             org_id=org_id,
             plan_slug=CORE_PLAN_SLUG,
             identity_id=identity_id,
+        ) or store.holds_another_tier(
+            conn,
+            org_id=org_id,
+            plan_slug=CORE_PLAN_SLUG,
+            identity_id=identity_id,
         )
         return _SEAT_ALREADY_HELD if held else _SEAT_NOT_ALLOCATED
 
@@ -7051,7 +7066,11 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
     # to the INSERT is one serialised critical section per (org, plan).
     store.lock_seat_capacity(conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG)
 
+    # A member with a higher tier holds a seat. Without this, a full Core pool
+    # refuses that member's sign-in and asks the org to buy a seat it cannot use.
     held = store.has_live_seat(
+        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
+    ) or store.holds_another_tier(
         conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
     )
     grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG)
@@ -7070,14 +7089,16 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
 
     if held:
         return _SEAT_ALREADY_HELD
-    store.try_assign_seat(
+    took = store.try_assign_seat(
         conn,
         org_id=org_id,
         plan_slug=CORE_PLAN_SLUG,
         identity_id=identity_id,
         source="core",
     )
-    return _SEAT_ALLOCATED
+    # The lock is per plan, so another tier can land after the check above. False
+    # then means that nothing was written, and "allocated" would be false.
+    return _SEAT_ALLOCATED if took else _SEAT_ALREADY_HELD
 
 
 @app.get("/billing/summary")
@@ -7415,6 +7436,10 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
         )
+        if store.holds_another_tier(
+            conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
+        ):
+            raise _holds_another_tier()
         grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=req.plan_slug)
         decision = decide_assignment(
             seat_counts(req.plan_slug, grants, assigned),
@@ -7427,13 +7452,14 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 detail={"reason": decision.reason, "buy_more": decision.buy_more},
             )
         if not held:
-            store.try_assign_seat(
+            if not store.try_assign_seat(
                 conn,
                 org_id=org_id,
                 plan_slug=req.plan_slug,
                 identity_id=identity_id,
                 source=req.source,
-            )
+            ):
+                raise _holds_another_tier()
             _audit(
                 conn,
                 org_id,
@@ -8349,6 +8375,10 @@ def assign_seat_admin(
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=target_id
         )
+        if store.holds_another_tier(
+            conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=target_id
+        ):
+            raise _holds_another_tier()
         grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=req.plan_slug)
         decision = decide_assignment(
             seat_counts(req.plan_slug, grants, assigned),
@@ -8360,13 +8390,15 @@ def assign_seat_admin(
                 status_code=decision.status,
                 detail={"reason": decision.reason, "buy_more": decision.buy_more},
             )
-        store.try_assign_seat(
+        took = store.try_assign_seat(
             conn,
             org_id=org_id,
             plan_slug=req.plan_slug,
             identity_id=target_id,
             source=req.source,
         )
+        if not took and not held:
+            raise _holds_another_tier()
         _audit(
             conn,
             org_id,
