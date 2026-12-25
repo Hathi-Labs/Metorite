@@ -704,7 +704,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         }
         return (
           <div className={PANEL}>
-            <StudioForm fields={model.fields} door={door} action={model.action} view={model.view} title={model.title}
+            <StudioForm fields={model.fields} door={door} action={model.action} object={model.object} view={model.view} title={model.title}
               targets={targets} declared={detail.objectNames} submitLabel="Add record" savedMessage="Record added" />
           </div>
         );

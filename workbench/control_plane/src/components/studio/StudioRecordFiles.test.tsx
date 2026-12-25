@@ -22,8 +22,9 @@ const words = (html: string) => html.replace(/<[^>]*>/g, " ");
 describe("StudioRecordFiles", () => {
   it("draws the picture of an image, the name of each file and a link that saves it", () => {
     const html = draw([{ id: A }, { id: B }], FILES);
-    expect(html).toMatch(new RegExp(`<img src="/api/x/${A}"`));
-    expect(html).not.toMatch(new RegExp(`<img src="/api/x/${B}"`));
+    // A picture waits for its turn, so the first paint holds its box and no request.
+    expect(html.match(/h-14 w-14/g)).toHaveLength(1);
+    expect(html).not.toContain("<img");
     expect(html).toContain(`href="/api/x/${B}"`);
     expect(html).toContain('download="quote.pdf"');
     expect(words(html)).toContain("gate.jpg");

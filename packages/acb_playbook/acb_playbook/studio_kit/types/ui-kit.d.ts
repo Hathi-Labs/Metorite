@@ -1005,6 +1005,7 @@ export interface StudioFormProps {
     fields: readonly FieldSpec[];
     door: StudioDataDoor;
     action: string;
+    object?: string;
     initial?: Record<string, unknown>;
     extraArgs?: Record<string, unknown>;
     view?: string;

@@ -1823,6 +1823,21 @@ def _core_chunks(refs: list[str]) -> list[list[str]]:
             for i in range((rounds + CORE_NAMES_CHUNK - 1) // CORE_NAMES_CHUNK)]
 
 
+def _get_action(manifest: dict[str, Any], object_name: str) -> str | None:
+    """The id of the first action with ``uses`` of ``object:<object_name>.get``,
+    or None. A viewer needs it, as the door needs it for a ``get`` of the
+    object. The id feeds the I1a gate."""
+    actions = manifest.get("actions")
+    if not isinstance(actions, list):
+        return None
+    for entry in actions:
+        ref = parse_uses(entry.get("uses")) if isinstance(entry, dict) else None
+        if ref is not None and ref.source == "object" and ref.object == object_name \
+                and ref.op == "get" and isinstance(entry.get("id"), str):
+            return str(entry["id"])
+    return None
+
+
 #: Task 6781. The most files of one page that get a name. A cell past it says that a
 #: file is there, with no name.
 FILE_NAMES_CAP = 500
@@ -1841,6 +1856,7 @@ async def _file_names(db: Any, package: _App, obj: Any, records: Any,
 
     * The installed version is the live version, unless the viewer carries the
       installed access (SHARE-1f), which the store compared already.
+    * The installed version declares a ``get`` of the object, as the route asks.
     * A render gives no name to a viewer. Its version rule (D13c-3) belongs to
       the route, so this function does not copy it.
 
@@ -1851,6 +1867,8 @@ async def _file_names(db: Any, package: _App, obj: Any, records: Any,
             if f.type == "file"]
     if not keys:
         return None
+    if installed and _get_action(package.manifest, obj.name) is None:
+        return {}
     wanted: dict[tuple[str, str, str], None] = {}
     for rec in records:
         for key in keys:

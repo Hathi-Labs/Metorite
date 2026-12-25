@@ -653,6 +653,8 @@ export interface StudioFormProps {
   door: StudioDataDoor;
   /** The typed action that saves: `object:<name>.create` or `.update`. */
   action: string;
+  /** Task 6781. The object that the form writes, for an `action` that is a declared id. A typed action names its own. */
+  object?: string;
   /** The stored record of an edit. Omit it for a new record. */
   initial?: Record<string, unknown>;
   /** Sent with the record, as `{ id }` for an update. */
@@ -684,7 +686,7 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  fields, door, action, object: written, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
   onSaved,
 }: StudioFormProps) {
   const toast = useToast();
@@ -704,8 +706,8 @@ export function StudioForm({
   const [focusKey, setFocusKey] = useState<string | null>(null);
   // Task 6781: a file field sends its file through the door, for the object that this form writes.
   const [pending] = useState(() => new Set<string>());
-  const object = objectOfAction(action);
-  const files = useMemo(() => (object ? { door, object, pending } : null), [door, object, pending]);
+  const object = written ?? objectOfAction(action);
+  const files = useMemo(() => (object ? { door, object, pending, saving: submitting } : null), [door, object, pending, submitting]);
 
   useEffect(() => {
     if (!focusKey) return;

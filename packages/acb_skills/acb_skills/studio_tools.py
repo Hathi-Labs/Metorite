@@ -1171,27 +1171,13 @@ DRAFT_DESIGN_NOTE = ('Before you write `pages`, call studio_describe with part "
                      "`design` step: who uses the app, and what its first screen is.")
 
 
-def _landing(manifest: dict[str, Any], pages: list[Any]) -> Any:
-    """The page that the app opens on (task 6781): the page of the first menu row
-    that names one, else the first page. The frame uses the same rule
-    (``lib/studio/railModel.ts`` ``landingPage``)."""
-    nav = manifest.get("nav")
-    by_id = {p.get("id"): p for p in reversed(pages)
-             if isinstance(p, dict) and isinstance(p.get("id"), str)}
-    for section in nav if isinstance(nav, list) else []:
-        rows = section.get("rows") if isinstance(section, dict) else None
-        for row in rows if isinstance(rows, list) else []:
-            page = row.get("page") if isinstance(row, dict) else None
-            if isinstance(page, str) and page in by_id:
-                return by_id[page]
-    return pages[0]
-
-
 def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
     """The audience and the first screen of the plan card (STU-LOOK-3, section 11.5).
 
-    The first screen is the page of :func:`_landing`. The audience is the words of the model, so it
-    is cut and fenced. It is never stored, and it is not part of the approved plan."""
+    The first screen is the page of ``studio_look.landing_page``. The audience is the
+    words of the model, so it is cut and fenced. It is never stored, and it is not part of the approved plan."""
+    from acb_common.studio_look import landing_page
+
     lines: list[str] = []
     def plain(value: str, room: int) -> str:
         # No format character (a direction override) and no mark of the fence.
@@ -1203,7 +1189,7 @@ def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
         if who.strip():
             lines.append(f"For: «{who}»")
     pages = manifest.get("pages") if isinstance(manifest, dict) else None
-    first = _landing(manifest, pages) if isinstance(pages, list) and pages else None
+    first = landing_page(manifest) if isinstance(pages, list) and pages else None
     if not isinstance(first, dict):
         return [*lines, "First screen: the default pages"]
     name = str(first.get("title") or first.get("id") or "?")

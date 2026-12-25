@@ -7,12 +7,13 @@
  * The names come from the read of the record (`RowsMeta.files`). The server names only a file that the member may
  * open. So a file with no name gets no link, and it reads "File attached". No id shows.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import type { ShownFiles, StudioDataDoor } from "@/lib/studio/dataDoor";
 import { fileIds } from "@/lib/studio/blocks";
 import { fileWords } from "@/lib/studio/formFile";
+import { PICTURE_RETRY_MS, pictureTurns } from "@/lib/studio/pictureQueue";
 
 /** The types that a browser draws from the serve route. */
 const PICTURE = new Set(["image/png", "image/jpeg"]);
@@ -27,13 +28,45 @@ export interface StudioRecordFilesProps {
   files?: ShownFiles;
 }
 
-/** A small picture. The serve route takes few reads at one time, so a picture that does not come is an icon. */
+const BOX = "flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded border border-border";
+
+/**
+ * A small picture. It loads when it is on the screen and has its turn (`pictureQueue.ts`), and a picture that did not
+ * come tries again. An icon holds the place before that, and for a picture that never comes.
+ */
 function Picture({ src }: { src: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) return <Icon name="Image" size={16} className="shrink-0 text-muted-foreground" />;
+  const box = useRef<HTMLSpanElement | null>(null);
+  const [near, setNear] = useState(false);
+  const [tries, setTries] = useState(0);
+  const [turn, setTurn] = useState(false);
+  const back = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || near) return;
+    const watch = new IntersectionObserver((hits) => { if (hits.some((h) => h.isIntersecting)) setNear(true); });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [near]);
+  useEffect(() => {
+    if (!near || tries > PICTURE_RETRY_MS.length) return;
+    const start = () => { back.current = pictureTurns.take(() => setTurn(true)); };
+    const wait = tries === 0 ? 0 : PICTURE_RETRY_MS[tries - 1];
+    const timer = setTimeout(start, wait);
+    return () => {
+      clearTimeout(timer);
+      back.current?.();
+      back.current = null;
+    };
+  }, [near, tries]);
+  const failed = () => {
+    setTurn(false);
+    setTries((n) => n + 1);
+  };
   return (
-    <img src={src} alt="" loading="lazy" width={56} height={56} onError={() => setFailed(true)}
-      className="h-14 w-14 shrink-0 rounded border border-border object-cover" />
+    <span ref={box} className={BOX}>
+      {turn ? <img src={src} alt="" width={56} height={56} className="h-14 w-14 object-cover" onLoad={() => back.current?.()} onError={failed} />
+        : <Icon name="Image" size={16} className="text-muted-foreground" />}
+    </span>
   );
 }
 

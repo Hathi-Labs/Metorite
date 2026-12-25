@@ -1801,6 +1801,20 @@ def test_r8_a_read_names_no_file_that_the_serve_route_refuses(
     assert list(_shown(world, OWEN)["files"]) == [fid]
 
 
+def test_r8_a_read_names_no_file_to_a_viewer_of_a_version_with_no_get(
+        world, store, installed, staff, uploads_on, monkeypatch) -> None:
+    """Task 6781. The serve route needs a declared ``get``. A save adds one, so only a
+    version from before that rule has none, and the patch stands for it. Such a viewer
+    gets 404 for the file, and no name. Mutation: drop the ``_get_action`` test of
+    ``_file_names``."""
+    fid = _hold_upload(world, store, "receipt", "Gate photo.png")
+    for module in (files, invoke):
+        monkeypatch.setattr(module, "_get_action", lambda *_: None)
+    assert _run(world, lambda: _serve(world.a, ANA, world.pid, world.r1, fid))[0] == 404
+    assert _shown(world, ANA)["files"] == {}
+    assert list(_shown(world, OWEN)["files"]) == [fid]
+
+
 def test_r8_a_read_has_no_files_key_with_the_upload_flag_off(world, store, uploads_on, monkeypatch) -> None:
     """Task 6781. Flag off: the answer is the answer of before."""
     _hold_upload(world, store, "receipt", "Gate photo.png")

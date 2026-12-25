@@ -2,12 +2,15 @@
  * Fence of task 6781: what a file field of a ready form draws.
  * Mutation: drop the `useFormFiles` line of `Control` in `StudioForm.tsx`. "a create form" turns red.
  */
+import { readFileSync } from "node:fs";
+
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fact = vi.hoisted(() => ({ on: true }));
 vi.mock("@/lib/shell/shellPrefs", async (orig) => ({ ...(await orig<object>()), useStudioFileUploadOn: () => fact.on }));
 
+import StudioFileControl from "@/components/studio/StudioFileControl";
 import StudioForm, { FormView } from "@/components/studio/StudioForm";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { FILE_TYPES_LINE, NO_FILE_LINE, SAMPLE_FILE_LINE } from "@/lib/studio/formFile";
@@ -29,6 +32,19 @@ describe("a file field of a ready form", () => {
     expect(html).toMatch(/<input[^>]*type="file"/);
     expect(html).not.toMatch(/<input[^>]*type="text"/);
     expect(html).not.toContain("multiple");
+  });
+  // Three shipped templates have a file field and a declared submit. Mutation: drop `object` from the call below.
+  it("a form with a declared submit has a picker, because the page names its object", () => {
+    const html = renderToStaticMarkup(<StudioForm fields={[PHOTO]} door={door()} action="candidate_create" object="candidate" />);
+    expect(html).toContain("Choose a file");
+    expect(html).not.toContain("The id of an uploaded file");
+    const frame = readFileSync(new URL("../../app/studio/package-preview/AppFrame.tsx", import.meta.url), "utf8");
+    expect(frame).toContain("action={model.action} object={model.object}");
+  });
+  it("waits while a save is on its way", () => {
+    const files = { door: door(), object: "visit", pending: new Set<string>(), saving: true };
+    const html = renderToStaticMarkup(<StudioFileControl field={PHOTO} draft={ID} id="x" files={files} onChange={() => {}} />);
+    expect(html.match(/<button[^>]*disabled/g)).toHaveLength(2);
   });
   it("a field of many files takes more than one", () => {
     const html = draw(door(), { many: true });

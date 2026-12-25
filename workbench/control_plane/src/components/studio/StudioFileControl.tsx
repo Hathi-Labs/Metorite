@@ -28,6 +28,8 @@ export interface FormFilesValue {
   object: string;
   /** The keys of the fields with a file on its way. A save waits for them. */
   pending: Set<string>;
+  /** A save is on its way. A file that the member adds now would be lost, so the control waits. */
+  saving: boolean;
 }
 
 /** What a file field needs to take a file. `StudioForm` gives it. */
@@ -45,7 +47,7 @@ export interface StudioFileControlProps {
 }
 
 export default function StudioFileControl({ field, draft, id, errorId, files, stored, onChange }: StudioFileControlProps) {
-  const { door, object, pending } = files;
+  const { door, object, pending, saving } = files;
   const way = fileWay(door, useFormUploads());
   const input = useRef<HTMLInputElement | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
@@ -98,7 +100,7 @@ export default function StudioFileControl({ field, draft, id, errorId, files, st
     setFaults(said);
   };
   const choose = () => {
-    if (busy) return;
+    if (busy || saving) return;
     if (way === "upload") {
       input.current?.click();
       return;
@@ -130,7 +132,7 @@ export default function StudioFileControl({ field, draft, id, errorId, files, st
                   <img src={thumbs[fid]} alt="" className="h-8 w-8 shrink-0 rounded border border-border object-cover" />
                 ) : <Icon name="Paperclip" size={14} className="shrink-0 text-muted-foreground" />}
                 <span className="min-w-0 flex-1 break-words text-xs text-foreground">{name}</span>
-                <Button type="button" variant="ghost" size="icon-xs" icon="X" aria-label={`Remove ${name} from ${label}`}
+                <Button type="button" variant="ghost" size="icon-xs" icon="X" disabled={saving} aria-label={`Remove ${name} from ${label}`}
                   onClick={() => {
                     set(live.current.ids.filter((x) => x !== fid));
                     document.getElementById(id)?.focus();
@@ -141,7 +143,7 @@ export default function StudioFileControl({ field, draft, id, errorId, files, st
         </ul>
       ) : null}
       {way ? (
-        <Button id={id} type="button" variant="secondary" size="md" icon="Paperclip" loading={busy}
+        <Button id={id} type="button" variant="secondary" size="md" icon="Paperclip" loading={busy} disabled={saving}
           aria-label={`${words}, ${label}`} aria-describedby={errorId} onClick={choose}>
           {words}
         </Button>

@@ -291,12 +291,16 @@ export function parseRecordLink(href: string | null | undefined): { object: stri
  * A door that fills the link of a new child. "New" on a related table makes a child of the
  * record, so the relation field of the create holds `{ id: <record id> }`. The write still goes
  * through `door.run`, the one write path. The caller takes the field out of the form, so the member
- * never types the id, and a second value for the key cannot reach the door.
+ * never types the id, and a second value for the key cannot reach the door. Task 6781: the ways of a file go along, so
+ * the form of the child takes a file too. No other way of the door goes along, because each write needs the link.
  */
 export function linkedDoor(door: StudioDataDoor, field: string, recordId: string): StudioDataDoor {
   return {
     scope: door.scope,
     read: (source) => door.read(source),
+    ...(door.sample ? { sample: true } : {}),
+    ...(door.upload ? { upload: (object, key, file) => door.upload!(object, key, file) } : {}),
+    ...(door.pickFile ? { pickFile: (req) => door.pickFile!(req) } : {}),
     run: (action, args) => {
       const data = args && typeof args.data === "object" && args.data !== null && !Array.isArray(args.data)
         ? (args.data as Record<string, unknown>) : {};

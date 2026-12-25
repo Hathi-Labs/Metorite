@@ -189,7 +189,7 @@ function Files({ object, recordId, door, actions }: Pick<StudioRecordProps, "obj
         return (
           <li key={f.key} data-field={f.key} className="rounded-lg border border-border bg-card px-3 py-2">
             <p className="text-xs font-medium text-muted-foreground">{labelOf(f)}</p>
-            {fileIds(raw).length ? <StudioRecordFiles door={door} object={object.name} record={recordId} field={f.key} label={labelOf(f)} value={raw} files={stored} /> : <p className={`mt-1 ${NOTE}`}>No file yet</p>}
+            {fileIds(raw).length ? <StudioRecordFiles door={door} object={object.name} record={recordId.toLowerCase()} field={f.key} label={labelOf(f)} value={raw} files={stored} /> : <p className={`mt-1 ${NOTE}`}>No file yet</p>}
           </li>
         );
       })}

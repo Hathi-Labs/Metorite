@@ -78,6 +78,8 @@ export interface ViewForm {
    * action or a logic action. Else it is the typed verb `object:<name>.create`.
    */
   action: string;
+  /** Task 6781. The object that a create form writes. A declared submit id does not name it. Absent for a logic action. */
+  object?: string;
   /** STU-E3-2a. The id of the form view. The submit sends it, and the gateway checks it. */
   view: string;
   title: string;
@@ -446,7 +448,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       // plain action of a verb and skips an action with a `set`, so it can name another action.
       // The gateway checks that the action of a form view is its `submit`.
       return {
-        kind: "form", fields: formFields(shown, computed), action: view.submit ?? uses, view: view.id,
+        kind: "form", fields: formFields(shown, computed), action: view.submit ?? uses, object: name, view: view.id,
         title: view.title ?? `New ${object.label ?? object.name}`,
       };
     }
