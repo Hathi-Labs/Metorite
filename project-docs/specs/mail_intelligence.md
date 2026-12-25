@@ -995,7 +995,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - ⚠️ Too low (MIQ-9o): one company has two series, such as INV-7 and BILL-7, or PO-77 and Order 77. With one amount, the two orders count once.
 - Too low (MIQ-9o): two orders in one mail or one thread that differ only in their zeros, such as A00B1 and A0B1.
 - ⚠️ Too low (MIQ-9o): two vendors in ONE mail, with one amount and one form. "INV-001" of one vendor and "1" of the other count once. In two mails of one thread they count once when a proof of MIQ-9p is missing.
-- ⚠️ Too low (MIQ-9p): two vendors behind a colleague with one amount, when one of the two proofs is missing. Examples are a new mail with only the PDF, a header with no address, a header in another language, a mail stored as HTML only, and a header after 8,000 characters. A fact with no name, two facts that name our own company, and names such as "Tata" and "Tata Steel" are more.
+- ⚠️ Too low (MIQ-9p): two vendors behind a colleague with one amount, when one of the two proofs is missing. Examples are a new mail with only the PDF, a header with no address, a header in another language, a mail stored as HTML only, and a header after 8,000 characters. A fact with no name, two facts that name our own company, and names such as "Tata" and "Tata Steel" are more. A fact with no name stays one also when only a repeat of the fact gives the name. Task 6718 holds the repair.
 - ⚠️ Too low (MIQ-9p): a shared address of our own company, such as a group "accounts@", that sends the mail of a vendor on with the own domain as its sender. The text then holds no header, so two vendors behind it with one amount count once, as before.
 - ⚠️ Too low (MIQ-9p): two vendors in one mail, or in the headers of one mail. The vendor is then not known.
 - ⚠️ Too low (MIQ-9p, task 6718): a new version of the extractor reads a plain bill again and gives no name. The bill can then join the number of another vendor in its thread, and its own row goes. **Check this before the next version bump.** Only one version exists today.
@@ -1017,7 +1017,9 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high (MIQ-9p): the doubles that are stored today. A merge of rows is a production data write.
 - Too high (MIQ-9p): the mail of the vendor in one pooled mailbox, and the forward in another one. As before.
 - Too high (MIQ-9p): two pooled mailboxes that each read the forwards of two vendors in another order. The fold gives 3 for 2 orders. Both mailboxes must hold both forwards, so this is very rare.
+- Too high (MIQ-9p): one invoice in two mailboxes of one owner, when one mailbox read the mail of the vendor first and the other one the forward first. The two rows have two keys, so the invoice counts twice.
 - Too high (MIQ-9p): a chase of a colleague with the amount alone, in the thread of a forward that joined the row of the vendor. The forward left no trace in its thread.
+- Too high (MIQ-9p): a colleague writes the amount alone after the direct invoice of the vendor came. The fact of the colleague makes a second row.
 - Dark (MIQ-9p): two scans in doubt of two vendors, with one number and one amount. They make one key, so the answer names one of them.
 - Dark (MIQ-9o): a mail gives INV-001 for 5,000, and a scan in it gives INV-1 for 6,000. The scan is in doubt. When it is a real second order, it is outside the total, and the answer names it.
 - Too low (MIQ-9o): two orders that differ only in a symbol, such as "PO-77*" and "PO-77", with one company and one amount.
