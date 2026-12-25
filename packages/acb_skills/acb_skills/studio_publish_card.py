@@ -36,7 +36,13 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from acb_common.studio_consent import consent, widens
-from acb_common.studio_sensitivity import NO_ROLE_LOSES, Levels, closed_objects, raw_levels, with_levels
+from acb_common.studio_sensitivity import (
+    NO_ROLE_LOSES,
+    Levels,
+    closed_objects,
+    raw_levels,
+    with_levels,
+)
 
 from acb_skills.hidden_text import strip_hidden
 
