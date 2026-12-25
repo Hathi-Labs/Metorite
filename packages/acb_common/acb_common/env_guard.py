@@ -633,6 +633,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # FILES-1a (task 6748): TEAM_CHATS_FILES_ORGS keeps the photos and the files
     # of a group. A tenant must not open it, so only the owner writes it.
     "TEAM_CHATS_FILES_ORGS",
+    # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
+    # group of real people. Only the owner writes it.
+    "TEAM_CHATS_REPLY_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
     # FO-70d: the other three names of the link service. The env fence reads

@@ -78,6 +78,9 @@ type message struct {
 	Body        string `json:"body"`
 	MediaName   string `json:"media_name"`
 	ReplyToID   string `json:"reply_to_id"`
+	// MentionsMe is true when a new message mentions this device (tag.go). It
+	// is on the wire only when it is true.
+	MentionsMe bool `json:"mentions_me,omitempty"`
 }
 
 type verdict int
@@ -140,6 +143,11 @@ func (g *gateway) post(ctx context.Context, path, org string, body any) (verdict
 func (g *gateway) ingest(ctx context.Context, org string, b batch) (verdict, stored, string) {
 	var said stored
 	answer, plain, code := g.send(ctx, g.http, maxRequest, ingestPath, org, b)
+	if code == "gateway_422" && b.tagged() {
+		// A gateway from before the tag refuses the field, as after a rollback.
+		// The message matters more than its tag, so it goes again without it.
+		answer, plain, code = g.send(ctx, g.http, maxRequest, ingestPath, org, b.untagged())
+	}
 	if answer == taken && json.Unmarshal(plain, &said) != nil {
 		said = stored{}
 	}

@@ -574,7 +574,8 @@ _CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers"
                 "team_channel_imports", "team_channel_insights",
                 "team_channel_insight_marks", "team_channel_forgotten_senders",
                 "team_chat_wa_devices", "team_chat_wa_links", "team_channel_gaps",
-                "team_channel_files", "team_channel_file_drops")
+                "team_channel_files", "team_channel_file_drops",
+                "team_channel_tags")
 
 
 def _seed_team_chat(conn, org: str) -> None:
@@ -609,6 +610,11 @@ def _seed_team_chat(conn, org: str) -> None:
         "SELECT i.organization_id, i.id, r.user_id, 'not_needed' FROM team_channel_insights i "
         "JOIN team_channel_readers r ON r.channel_id = i.channel_id "
         "WHERE i.channel_id = CAST(:c AS uuid)"), {"c": cid})
+    # FO-71b (task 6168): the message tags Mira.
+    conn.execute(text(
+        "INSERT INTO team_channel_tags (organization_id, channel_id, message_id, how) "
+        "SELECT organization_id, channel_id, id, 'mention' FROM team_channel_messages "
+        "WHERE channel_id = CAST(:c AS uuid)"), {"c": cid})
     # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
     conn.execute(text(
         "INSERT INTO team_channel_forgotten_senders (organization_id, channel_id, sender_hash) "

@@ -120,6 +120,7 @@ It keeps the text of a group message, a caption, the question of a poll, an edit
 docker run --rm -e GOMEMLIMIT=400MiB -v "$PWD:/src" -w /src golang:1.26 go test -run 'TestMeasureTwoFiles/song' -v . -args -measure
 ```
 
+**A tag is one yes or no.** A new message that mentions the linked device has `mentions_me`. The service compares the mention data of WhatsApp with the phone JID and the LID of its own device (`tag.go`). It never reads the text for a tag, and it never sends who else is mentioned. The field is on the wire only when it is true.
 
 It drops the rest, and keeps a count of each:
 

@@ -228,6 +228,10 @@
           "description": "The message that this one answers, in the same group. Empty for none.",
           "type": "string",
           "maxLength": 200
+        },
+        "mentions_me": {
+          "description": "True when WhatsApp says that a new message mentions the linked device. The service leaves it out when it is false. It never sends who else is mentioned. A reply to Mira is not a mention: the gateway finds it from reply_to_id.",
+          "type": "boolean"
         }
       },
       "allOf": [
@@ -250,6 +254,9 @@
             "properties": {
               "target_id": {
                 "minLength": 1
+              },
+              "mentions_me": {
+                "const": false
               }
             }
           }

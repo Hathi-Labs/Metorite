@@ -27,6 +27,7 @@ import {
   fetchStreams,
   fetchTemplates,
   generateDraft,
+  SENT_NOT_SHOWN,
   sendTemplate,
   sendText,
   snoozeChat,
@@ -842,6 +843,7 @@ function Conversation({
     if (res.ok) {
       setText("");
       await onReload();
+      if (res.data?.recorded === false) setError(SENT_NOT_SHOWN);
     } else {
       setError(res.error ?? "send failed");
     }
@@ -864,8 +866,10 @@ function Conversation({
       const res = await sendTemplate(chat.id, t.name, t.language);
       setSending(false);
       setShowTemplates(false);
-      if (res.ok) await onReload();
-      else setError(res.error ?? "send failed");
+      if (res.ok) {
+        await onReload();
+        if (res.data?.recorded === false) setError(SENT_NOT_SHOWN);
+      } else setError(res.error ?? "send failed");
     },
     [chat.id, onReload]
   );

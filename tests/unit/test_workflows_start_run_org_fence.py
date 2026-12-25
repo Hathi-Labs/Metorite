@@ -71,6 +71,10 @@ ALLOWED: dict[tuple[str, str, str], str] = {
         "The hook door (H-328 part (c)). The org is the org of the WORKFLOW "
         "ROW that the token names, read in that org's own session. The loop "
         "skips an org that is not on the allowlist before it reads.",
+    ("safe_test.py", "safe_test_workflow", "start_run"):
+        "The safe test door (FO-61a). The org is the org of the WORKFLOW ROW that "
+        "the member read in the member's own tenant, as in `run_workflow`. A person "
+        "pressed the button. The run gets no seam that acts, so it sends nothing.",
     ("triggers.py", "dispatch_event", "start_run"):
         "The event door (H-328 part (c)). The org is `current_tenant()`, read "
         "once at entry. Only a member request that emits binds it. No tenant "

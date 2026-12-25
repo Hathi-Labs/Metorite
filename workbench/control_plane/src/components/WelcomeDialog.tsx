@@ -36,6 +36,12 @@
  *    also offers "Show me around", which closes the dialog and starts the
  *    tour (`assistant_guide.md` §4.1).
  *
+ * **One dialog (OB-4, D150).** Where My Day draws the Get started card
+ * (`oneWelcome`), a first visit has step 1 only, titled "Welcome to {Org}".
+ * The answer saves its default apps at once. Step 3 leaves, because the card
+ * holds "Invite your team". "Change my layout" keeps steps 1 and 2. The founder
+ * of an Aroh build keeps step 3: it is the only dialog that person sees.
+ *
  * ⚠️ A read that fails asks nothing. "Never asked" is a fact only the server
  * knows, and asking on a fault would ask a member who already answered.
  *
@@ -80,6 +86,7 @@ import { arohLook, productName } from "@/lib/brand";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 import { visibleSections, type NavSection } from "@/lib/nav";
 import { chatFirstOn } from "@/lib/shell/chatFlag";
+import { getStartedCardOn } from "@/lib/shell/getStartedFlag";
 import { TOUR_GUIDE_ID, startGuide, useGuideAllowed } from "@/lib/shell/guide";
 import {
   ANSWERS,
@@ -94,8 +101,16 @@ import {
   starsToSave,
   type PresetId,
 } from "@/lib/shell/presets";
+import { myDayOn } from "@/lib/shell/myDayFlag";
 import { launcherGroups, shellNavOn } from "@/lib/shell/shellNav";
-import { layoutQuestionOpen, setWelcomeOpen, skipsAppsStep, withoutWelcome } from "@/lib/shell/welcomeSteps";
+import {
+  layoutQuestionOpen,
+  oneWelcome,
+  setWelcomeOpen,
+  skipsAppsStep,
+  welcomeTitle,
+  withoutWelcome,
+} from "@/lib/shell/welcomeSteps";
 import { useModeQuestionPending } from "@/lib/theme/modeQuestion";
 import { CHANGE_LAYOUT, askedInThisPage, markAsked, saveShellPrefs, useShellPrefs } from "@/lib/shell/shellPrefs";
 
@@ -282,7 +297,10 @@ function WelcomeDialogInner() {
   // no sidebar to choose apps for (`chat_first_surface.md` §4.7).
   const [chatFirst] = useState(() => chatFirstOn());
   const { isMobile } = useViewMode();
-  const noAppsStep = skipsAppsStep({ chatFirst, phone: isMobile });
+  // OB-4: one dialog on a first visit, where My Day draws the Get started card.
+  const [one] = useState(() => oneWelcome({ navOn, myDay: myDayOn(), card: getStartedCardOn() }));
+  // The founder's own step stays in an Aroh build, and wherever the card is off.
+  const founderStep = !one || aroh;
   const shell = useShellPrefs();
   // GD-5a: "Show me around" shows only while `GUIDE_ORGS` holds the org.
   const tourOn = useGuideAllowed();
@@ -337,6 +355,7 @@ function WelcomeDialogInner() {
   // to the question it should follow.
   const inviteOpen =
     newOrg &&
+    founderStep &&
     !questionOpen &&
     !(navOn && shell.loading) &&
     // Task 6341, Aroh only: wait for access, so the main act ("Connect my
@@ -348,6 +367,13 @@ function WelcomeDialogInner() {
     setWelcomeOpen(questionOpen || inviteOpen);
     return () => setWelcomeOpen(false);
   }, [questionOpen, inviteOpen]);
+
+  // OB-4: a founder who was asked before gets no dialog here, so nothing would
+  // take the mark out of the address.
+  const markLeft = newOrg && !founderStep && !loading && !shell.loading && !asking && !reopened;
+  useEffect(() => {
+    if (markLeft) window.history.replaceState(null, "", withoutWelcome(window.location.href, WELCOME_PARAM));
+  }, [markLeft]);
 
   // "Back" puts the focus on the answer the member chose. The dialog stays
   // open, so its own first focus does not run again.
@@ -373,8 +399,9 @@ function WelcomeDialogInner() {
       window.history.replaceState(null, "", withoutWelcome(window.location.href, WELCOME_PARAM));
     }
   };
-  const next = () => (newOrg ? setStep("invite") : close());
+  const next = () => (newOrg && founderStep ? setStep("invite") : close());
   const again = reopened && !asking;
+  const noAppsStep = skipsAppsStep({ chatFirst, phone: isMobile, one, again });
 
   /**
    * ⚠️ Every way out closes FIRST, and the write follows (round 2). A write
@@ -414,7 +441,8 @@ function WelcomeDialogInner() {
   // An answer goes to step 2, and saves nothing yet. Asked again with the
   // same answer, the ticks are the member's current stars. Otherwise they
   // are the answer's defaults. On a phone with the chat-first flag on there
-  // is no step 2: the answer writes those stars at once (CF-2).
+  // is no step 2: the answer writes those stars at once (CF-2). A first visit
+  // with one dialog does the same on each screen (OB-4).
   const answer = (preset: PresetId) => {
     const same = again && shell.stored?.answered === "answered" && shell.stored.preset === preset;
     const current = starredHrefs(shell.layout, sections);
@@ -485,14 +513,29 @@ function WelcomeDialogInner() {
   if (questionOpen) {
     const apps = step === "apps";
     const intro = "Tell us how you work, and we'll set up your sidebar.";
+    // OB-4: the first visit greets by the company name, and asks the one question.
+    const greets = one && !again;
     return (
       <Modal
         open
         onClose={apps ? leaveApps : dismiss}
-        title={apps ? APPS_STEP : QUESTION}
+        title={
+          apps ? (
+            APPS_STEP
+          ) : greets ? (
+            // The kit cuts a long title. A company name wraps instead.
+            <span className="whitespace-normal break-words">
+              {welcomeTitle(access.organization?.display_name, productName())}
+            </span>
+          ) : (
+            QUESTION
+          )
+        }
         description={
           apps
             ? "A ticked app shows in your sidebar, under its own category."
+            : greets
+              ? `${QUESTION} Your answer sets up your sidebar, and you can change it later.`
             : newOrg
               ? `${aroh ? "Your company is ready" : "Your organization is ready"}, and you are its owner. ${intro}`
               : `${intro} It changes the layout only, never what you can open.`
