@@ -85,6 +85,7 @@ import { workflowDeleteCopy, workflowDeleteUrl } from "@/lib/studio/libraryDelet
 import { refusalNotice } from "@/app/workflows/lib/refusalNotice";
 import { agentLabel } from "@/app/workflows/lib/types";
 import { readOnlyNote } from "@/app/workflows/lib/humanStep";
+import { keepSampleText, pinOf, readSample, sampleSaveProblem, sampleTextOf } from "@/app/workflows/lib/sampleData";
 import { studioWriteSummary, writerRole } from "@/app/workflows/lib/studioWrite";
 import { newWorkflowGraph, normalizeTriggerId } from "@/app/workflows/lib/triggerId";
 import type {
@@ -127,6 +128,7 @@ function flowFromGraph(
         label: n.data?.label ?? n.id,
         nodeType: n.type,
         config: n.data?.config ?? {},
+        sampleText: sampleTextOf(n.data),
         ...describeNode(n.type, n.data?.config ?? {}, catalog),
       },
     })),
@@ -438,7 +440,7 @@ function EditorInner({ id }: { id: string }) {
           id: n.id,
           type: d.nodeType,
           position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
-          data: { label: d.label, config: d.config ?? {} },
+          data: { label: d.label, config: d.config ?? {}, ...pinOf(d.sampleText) },
         };
       }),
       edges: edges.map((e) => ({
@@ -454,10 +456,16 @@ function EditorInner({ id }: { id: string }) {
   // The gateway puts a saved trigger of a published workflow live at once.
   const save = useCallback(async (parts: "all" | "draft" = "all"): Promise<boolean> => {
     const withTriggers = parts === "all";
-    setSaving(true);
     setNotice(null);
     setRefusal(null);
     setSaveError(null);
+    // FO-61b: a wrong text in a sample data box is never lost without a word.
+    const wrong = sampleSaveProblem(nodes);
+    if (wrong) {
+      setRefusal(wrong);
+      return false;
+    }
+    setSaving(true);
     try {
       const wf = await updateWorkflow(id, {
         name: name.trim() || "Untitled workflow",
@@ -477,7 +485,7 @@ function EditorInner({ id }: { id: string }) {
     } finally {
       setSaving(false);
     }
-  }, [id, name, toGraph, triggers]);
+  }, [id, name, nodes, toGraph, triggers]);
 
   // ── Canvas callbacks ────────────────────────────────────────────────────
   const onNodesChange = useCallback((changes: NodeChange[]) => {
@@ -683,11 +691,14 @@ function EditorInner({ id }: { id: string }) {
 
   const displayNodes = useMemo(
     () =>
-      nodes.map((n) =>
-        (n.data as CCNodeData).nodeType === "trigger"
-          ? { ...n, data: { ...n.data, ...triggerFacts } }
-          : n,
-      ),
+      nodes.map((n) => {
+        const d = n.data as CCNodeData;
+        if (d.nodeType === "trigger") return { ...n, data: { ...d, ...triggerFacts } };
+        // FO-61b: the card says that the step holds sample data.
+        return readSample(d.sampleText).value === undefined
+          ? n
+          : { ...n, data: { ...d, badges: [...(d.badges ?? []), "sample data"] } };
+      }),
     [nodes, triggerFacts],
   );
 
@@ -786,6 +797,17 @@ function EditorInner({ id }: { id: string }) {
     [selectedId],
   );
 
+  const setSelectedSample = useCallback(
+    (sampleText: string) => {
+      if (!selectedId) return;
+      setNodes((ns) =>
+        ns.map((n) => (n.id === selectedId ? { ...n, data: { ...n.data, sampleText } } : n)),
+      );
+      setDirty(true);
+    },
+    [selectedId],
+  );
+
   const deleteSelected = useCallback(() => {
     if (!selectedId) return;
     setNodes((ns) => ns.filter((n) => n.id !== selectedId));
@@ -801,7 +823,7 @@ function EditorInner({ id }: { id: string }) {
     (graph: WorkflowGraph) => {
       setUndoGraph(toGraph()); // snapshot for one-click undo
       const flow = flowFromGraph(graph, catalog);
-      setNodes(flow.nodes);
+      setNodes((ns) => keepSampleText(flow.nodes, ns));
       setEdges(flow.edges);
       setSelectedId(null);
       setDirty(true);
@@ -812,7 +834,7 @@ function EditorInner({ id }: { id: string }) {
   const undoCopilot = useCallback(() => {
     if (!undoGraph) return;
     const flow = flowFromGraph(undoGraph, catalog);
-    setNodes(flow.nodes);
+    setNodes((ns) => keepSampleText(flow.nodes, ns));
     setEdges(flow.edges);
     setUndoGraph(null);
     setDirty(true);
@@ -894,7 +916,7 @@ function EditorInner({ id }: { id: string }) {
       setNodes((ns) =>
         ns.map((n) => {
           const r = results?.[n.id];
-          const status = shownStatus(r?.status, r?.output, safe) as CCNodeData["runStatus"];
+          const status = shownStatus(r, safe) as CCNodeData["runStatus"];
           return {
             ...n,
             data: {
@@ -963,7 +985,7 @@ function EditorInner({ id }: { id: string }) {
           const event = JSON.parse(ev.data) as RunEvent;
           setRunEvents((prev) => [...prev, event]);
           if (event.event === "node" && event.node_id) {
-            const status = shownStatus(event.status, event.output, safe);
+            const status = shownStatus(event, safe);
             setNodeRunStatus(
               event.node_id,
               status as CCNodeData["runStatus"],
@@ -1608,6 +1630,8 @@ function EditorInner({ id }: { id: string }) {
             onLabel={relabelSelected}
             onDelete={deleteSelected}
             studioWrite={studioWrite}
+            sampleText={(nodes.find((n) => n.id === selectedId)?.data as CCNodeData | undefined)?.sampleText}
+            onSampleText={setSelectedSample}
             fill={phone}
           />
         )}

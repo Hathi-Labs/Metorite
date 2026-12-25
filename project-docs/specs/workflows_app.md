@@ -761,7 +761,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ### 16.5 FO-W4: a safe test, a run again and sample data (FO-61, task 4475, HIGH)
 
-**Status: FO-61a BUILT, 2026-12-25.** The server part is PR 5032, and the buttons are the PR after it. FO-61b and FO-61c are not built.
+**Status: FO-61a BUILT, 2026-12-25.** The server part is PR 5032, and the buttons are the PR after it. **FO-61b BUILT, 2026-12-25** (task 6791). FO-61c is not built.
 
 **The need.** The clinic tests the whole flow before it goes live, with no message and no charge to a real person.
 
@@ -782,8 +782,22 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 **The sample data (FO-61b, task 6791, STANDARD)**
 
 10. **A pin.** A builder types the output of a step as JSON. The pin is `data.pin` of the node in the draft graph (`workflows.graph`), never inside `config`, and at most 64 KiB. In a safe test, a pinned step does not run, and its pin flows on.
-11. **A pin stays in the draft.** Publish, Duplicate and the prompt of the Copilot never carry a pin. Neither `workflow_versions.serialized` nor `workflow_versions.graph` holds one.
-12. **The editor keeps it.** `flowFromGraph` and `toGraph` drop an unknown key of the node data today. So FO-61b carries the pin through each Save.
+    - **The key decides, never the value.** `null`, `0`, `false` and `""` are pins too.
+    - **Only a step that a safe test does not run takes a pin** (`safe.takes_pin`). The catalog serves these types in `sample_data_types`, so the editor holds no list. The other steps make their own data.
+    - **The mark is beside the output.** The result of the step holds `sample_data: true`, and the stream carries it. So no key of the member's own data can look like a mark. The console says "did not run in this safe test, and gave its sample data".
+    - **A pin is data only.** A `branch` key in a pin steers no edge. A step with a pin has data, so `no_data_from` never names it, also when a reference finds no value in the pin.
+    - **A real run ignores a pin.** `compile_graph` never reads it. Only `safe_test.py` calls `graph.add_pins`, and the runner reads a pin only in the mode `safe`.
+    - **A Save refuses a bad pin with a 422 in plain words.** The causes are the size, more than 40 levels, NaN, an infinite number, a NUL, half of a character pair, and a step that runs. The size is the compact JSON in UTF-8, and the editor measures the same.
+11. **A pin stays in the draft.** Publish, a rollback, Duplicate and the prompt of the Copilot never carry a pin. Neither `workflow_versions.serialized` nor `workflow_versions.graph` holds one.
+    - **One helper strips it**, `graph.without_pins`, at each of these doors. The fence lists each function that reads a stored graph, so a new door fails until a person decides. An enable copies no graph.
+    - **The answer of the Copilot gets the pins back.** `graph.keep_pins` puts them on each step that keeps its id and its type, after the last prompt. A pin that the model wrote itself is dropped. So a change of the steps in the chat keeps the pins too.
+    - **The chat never shows a pin.** The read of a safe test that used sample data hides the output and each error, because they can repeat it. The list of runs hides the error of each safe test, and it points to the read of that run.
+12. **The editor keeps it.** The form of the step has the box "Sample data for a safe test", with a Clear button. The card of the step says "sample data".
+    - **The canvas holds the text of the box and no second copy.** A text that is not JSON stays in the box, also when the member opens another step.
+    - **Nothing is saved while a box holds a wrong text.** Save, Validate, Test, Safe test and Publish stop, and the words name the step.
+    - **The canvas wins over the answer of the Copilot**, because it can hold a text that is not saved yet.
+
+    Fences: `tests/unit/test_workflows_pinned_data.py`, `tests/unit/test_workflows_pinned_data_r8.py`, `lib/sampleData.test.ts`, `components/SampleDataField.test.tsx` and `e2e/workflow-sample-data.spec.ts`.
 
 **Sample data from a run (FO-61c, task 6792, STANDARD)**
 
@@ -846,7 +860,7 @@ Each node compiles to MAF. If MAF cannot express a node, its pull request says s
 | FO-59 (FO-W2) | 5 | HIGH | AGENT-SAFE | 4473 | `timeout 600 uv run pytest tests/unit/test_workflows_node_retry.py -q` |
 | FO-60 (FO-W3) | 5 | STANDARD | AGENT-SAFE | 4474 | `timeout 600 uv run pytest tests/unit/test_workflows_node_timeout.py -q` |
 | FO-61a (FO-W4) | 5 | HIGH | AGENT-SAFE | 4475 | `timeout 600 uv run pytest tests/unit/test_workflows_safe_test.py tests/unit/test_workflows_safe_test_r8.py -q` |
-| FO-61b (FO-W4) | 5 | STANDARD | AGENT-SAFE, after FO-61a | 6791 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` (planned) |
+| FO-61b (FO-W4) | 5 | STANDARD | AGENT-SAFE, after FO-61a | 6791 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py tests/unit/test_workflows_pinned_data_r8.py -q` |
 | FO-61c (FO-W4) | 5 | STANDARD | AGENT-SAFE, after FO-61b, FO-63 and C9 | 6792 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` (planned) |
 | FO-62 | 9 | HIGH | AGENT-SAFE. The flag flip is `enforcement-flip` | 4476 | `timeout 600 uv run pytest tests/unit/test_workflows_http_allow_list_r8.py -q` |
 | WFC-GAP-1 | Later | HIGH | AGENT-SAFE, after B1b-4 has a row | 4403 | `timeout 600 uv run pytest tests/unit/test_workflows_mcp_step_r8.py -q` (planned) |

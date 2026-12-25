@@ -1,7 +1,7 @@
 /** WB-46b-2: the idle end of a conversation shows as words, not as a code. */
 import { describe, expect, it } from "vitest";
 
-import { didNotRun, runErrorText, safeTestWords, shownStatus, withNoData } from "./RunConsole";
+import { didNotRun, runErrorText, safeStep, safeTestWords, shownStatus, withNoData } from "./RunConsole";
 
 describe("the error of a run", () => {
   it("maps the idle end to words, and keeps each other error", () => {
@@ -22,11 +22,24 @@ describe("a safe test in the console", () => {
   });
 
   it("never shows such a step as done", () => {
-    expect(shownStatus("ok", { test_stub: true }, true)).toBe("skipped");
-    expect(shownStatus("ok", { result: 1 }, true)).toBe("ok");
-    expect(shownStatus("error", undefined, true)).toBe("error");
+    expect(shownStatus({ status: "ok", output: { test_stub: true } }, true)).toBe("skipped");
+    expect(shownStatus({ status: "ok", output: { result: 1 } }, true)).toBe("ok");
+    expect(shownStatus({ status: "error" }, true)).toBe("error");
+    expect(shownStatus(undefined, true)).toBeUndefined();
     // A real run can hold the same key in its own data.
-    expect(shownStatus("ok", { test_stub: true }, false)).toBe("ok");
+    expect(shownStatus({ status: "ok", output: { test_stub: true } }, false)).toBe("ok");
+  });
+
+  /** FO-61b. Mutation: read `test_stub` before the mark of the sample data. */
+  it("tells sample data from no data by the mark beside the output", () => {
+    for (const output of [{ result: "x" }, { test_stub: true }, null, 0, false, ""]) {
+      expect(safeStep({ output, sample_data: true }, true)).toBe("sample");
+      expect(shownStatus({ status: "ok", output, sample_data: true }, true)).toBe("skipped");
+    }
+    // The key in the member's own data is no mark, and a real run has none.
+    expect(safeStep({ output: { sample_data: true } }, true)).toBe("ran");
+    expect(safeStep({ output: null, sample_data: true }, false)).toBe("ran");
+    expect(safeStep({ output: { test_stub: true } }, true)).toBe("no data");
   });
 
   it("says that nothing was sent only at the end of the run", () => {
