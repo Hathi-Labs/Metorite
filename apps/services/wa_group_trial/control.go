@@ -16,7 +16,7 @@ import (
 )
 
 // The control address: the gateway calls it to pair, to read the status, to
-// list the groups, to cancel and to log out (rule 12). It listens on loopback
+// list the groups, to cancel, to log out and to post one answer (rule 12). It listens on loopback
 // only, it answers a loopback peer only, and each request is sealed and
 // signed. The org comes from the signed header, and never from a body.
 const (
@@ -47,7 +47,7 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	switch req.URL.Path {
-	case pathPair, pathStatus, pathGroups, pathCancel, pathLogout, pathPeople:
+	case pathPair, pathStatus, pathGroups, pathCancel, pathLogout, pathPeople, pathAnswer:
 	default:
 		refuse(http.StatusNotFound)
 		return
@@ -65,10 +65,15 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	signature := req.Header.Get("X-Metorite-Signature")
 	plain, err := c.keys.checkRequest(c.now(), req.Header.Get("X-Metorite-Time"), req.URL.Path, org, signature, env)
 	var group types.JID
+	var ask answerAsk
 	good := err == nil
-	if good && req.URL.Path == pathPeople {
+	switch {
+	case !good:
+	case req.URL.Path == pathPeople:
 		group, good = peopleOf(plain)
-	} else if good {
+	case req.URL.Path == pathAnswer:
+		ask, good = answerOf(plain)
+	default:
 		good = emptyObject(plain)
 	}
 	if !good {
@@ -91,6 +96,10 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case pathPeople:
 		ctx, cancel := context.WithTimeout(req.Context(), groupsWait)
 		status, body = c.fleet.people(ctx, org, group)
+		cancel()
+	case pathAnswer:
+		ctx, cancel := context.WithTimeout(req.Context(), answerWait)
+		status, body = c.fleet.answer(ctx, org, ask)
 		cancel()
 	case pathCancel:
 		status, body = c.fleet.cancel(org)
