@@ -10361,8 +10361,10 @@ async def _run_as_withdraw(pid: str, scope: str) -> dict[str, Any]:
                 *_RUN_CARD_ROWS[False]]
         context = await _card(_RUN_CARD_NOTE[False], rows, _RUN_WONT_FIT)
         which = f"the app {_title_name(name)}" if app.startswith("«") else "this app"
-        title = (f"Decline to let {which} run as you?" if row.get("consented") is False
-                 else f"Take back your consent for {which}?")
+        title = (f"Take back your consent for {which}?" if row.get("consented") is True
+                 else f"Decline to let {which} run as you?" if row.get("consented") is False
+                 # The list did not say. So the title names no consent of the member.
+                 else f"Say no: {which} does not run as you?")
         decision = await _decide(title, _RUN_ONLY_YOU, context)
         asked = {"decision": decision}
         if decision != "approved":
