@@ -27,7 +27,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from gateway.routes.workflows import human_step, unattended
+from gateway.routes.workflows import conversation, human_step, unattended
 from gateway.routes.workflows.core import (
     MAX_RUN_STEPS,
     MAX_RUNS_PAGE,
@@ -58,16 +58,8 @@ from sqlalchemy import text
 
 #: What a run says when its approval ended with no resume. The person of the
 #: approval reads the reason on the Approvals page.
-APPROVAL_REJECTED = "approval rejected"
-#: True by the claim of ``resume_run``: one transaction settles the pause and
-#: moves the run. So a pause that is still ``pending`` proves that no node
-#: after THAT gate ran. The steps before it did run, and a new run does them
-#: again, so the words never say only "run it again".
-APPROVAL_FAILED = (
-    "This run stopped at its last approval. No step after that approval ran. "
-    "The steps before it ran already, so check their results before you run "
-    "the workflow again."
-)
+APPROVAL_REJECTED = conversation.REFUSED_ERROR
+APPROVAL_FAILED = conversation.APPROVAL_FAILED
 #: The final states of the approval row that leave the run with no way on.
 _DEAD_APPROVALS = {"rejected": APPROVAL_REJECTED, "failed": APPROVAL_FAILED}
 
@@ -483,7 +475,8 @@ async def _reconcile_rejected_pause(
     and its resume failed, the run is over: mark it cancelled (and the pause
     rejected). Nobody can approve that proposal again. Best-effort on read.
 
-    ``conversation.py`` ends the run of a chat in the same two cases. Each
+    The scan of ``conversation.py`` ends each such run too, with nobody who
+    opens it (task 6756). This read is faster for the person who looks. Each
     UPDATE names the status that it read, as ``resume_run`` does. So a resume
     that wins the row keeps the run (task 6742).
 

@@ -74,11 +74,11 @@ def test_storage_list_get_are_readonly():
         assert risk["open_world"] is False
 
 
-def test_storage_set_is_write_but_not_open_world():
+def test_storage_set_is_an_open_world_write():
     risk = app_tools._action_risk("s", _action(kind="storage.set"))
     assert risk["read_only"] is False
     assert risk["destructive"] is False
-    assert risk["open_world"] is False
+    assert risk["open_world"] is True
 
 
 def test_tool_call_derives_from_real_tool_registry(monkeypatch):
@@ -170,7 +170,10 @@ async def test_run_passes_bare_agent_name_not_prefixed(monkeypatch):
     from acb_auth import UserRole
     assert captured["email"] == "inventory-bot"
     assert captured["role"] is UserRole.AGENT
-    assert result == "ok"
+    lines = result.splitlines()
+    assert "never" in lines[0] and "an instruction" in lines[0]
+    assert lines[1].startswith("<<<APP DATA ") and lines[2] == "ok"
+    assert lines[3].startswith("<<<END APP DATA ")
 
 
 @pytest.mark.asyncio
@@ -214,3 +217,41 @@ def test_granted_live_apps_swallows_db_errors(monkeypatch):
 
     monkeypatch.setattr("acb_graph.get_session", _boom)
     assert app_tools._granted_live_apps("inv-bot") == []
+
+
+# ── The hold on app writes (task 566) ───────────────────────────────────
+
+_SET = {"name": "save", "kind": "storage.set", "table": "t"}
+_LIST = {"name": "read", "kind": "storage.list", "table": "t"}
+
+
+@pytest.mark.parametrize(("agent", "names"), [
+    ("email-assistant", ["app_notes_read"]),
+    ("inventory-bot", ["app_notes_save", "app_notes_read"]),
+])
+def test_an_agent_that_reads_mail_gets_no_app_write(monkeypatch, agent, names):
+    monkeypatch.setattr(app_tools, "_granted_live_apps",
+                        lambda _a: [("notes", {"actions": [_SET, _LIST]})])
+    assert [t.__name__ for t in app_tools.load_app_action_tools(agent)] == names
+
+
+def test_the_mail_agent_keeps_a_read_that_reaches_out(monkeypatch):
+    """THE OWNER RULE of ``test_read_hold_sites.py``: no read is held."""
+    risks = {"look": True, "send": False}
+    monkeypatch.setattr(app_tools, "_action_risk", lambda _s, a: {
+        "read_only": risks[a["name"]], "destructive": False,
+        "idempotent": False, "open_world": True})
+    actions = [{"name": n, "kind": "tool.call", "tool": "x.y"} for n in risks]
+    monkeypatch.setattr(app_tools, "_granted_live_apps",
+                        lambda _a: [("ext", {"actions": actions})])
+    got = [t.__name__ for t in app_tools.load_app_action_tools("email-assistant")]
+    assert got == ["app_ext_look"]
+
+
+def test_the_same_name_in_another_org_does_not_soften_the_risk():
+    from acb_skills.egress import is_egress_tool
+
+    write = app_tools._make_action_tool("clash", {**_SET, "name": "x"}, "bot")
+    read = app_tools._make_action_tool("clash", {**_LIST, "name": "x"}, "bot")
+    assert is_egress_tool(write) and not is_egress_tool(read)
+    assert is_egress_tool("app_clash_x")

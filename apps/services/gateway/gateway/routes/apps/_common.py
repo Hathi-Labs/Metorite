@@ -30,13 +30,11 @@ from acb_skills import safe_open
 from fastapi import APIRouter, Depends, HTTPException
 
 # The shared gateway engine (BO-10) — see the DB section below.
-from gateway.db import get_db as _get_db  # noqa: F401
 from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 
 # The tenant-bound seam (BO-10 → MT-1c/H2). `_tenant_session` IS
-# `acb_common.db.tenant_session`, aliased per-package for the same reason
-# `_get_db` was: every submodule imports it from here BY NAME, which is the
-# per-module seam the hermetic tests patch. The tenant comes from the request
+# `acb_common.db.tenant_session`, aliased per-package: every submodule
+# imports it from here BY NAME, which is the per-module seam the hermetic tests patch. The tenant comes from the request
 # context — bound once in `_with_resolved_access` — so no call site passes
 # one (H2). A call outside a bound request raises `TenantUnbound` rather than
 # defaulting: fail closed, never "the usual org".
@@ -52,6 +50,7 @@ router = APIRouter(prefix="/apps", tags=["apps"])
 MAX_SOURCE_FILE_BYTES = 2 * 1024 * 1024        # per workspace file (read/write)
 MAX_BUNDLE_BYTES = 5 * 1024 * 1024             # published entry-file snapshot
 MAX_STORAGE_VALUE_BYTES = 64 * 1024            # one app_data value (JSON)
+MAX_STORAGE_KEY_CHARS = 256                    # one app_data key
 MAX_STORAGE_ROWS_PER_APP = 5000                # total app_data rows per app
 MAX_AI_OUTPUT_TOKENS = 2000                    # cc.ai.complete max_tokens clamp
 DEFAULT_AI_BUDGET_TOKENS = 2_000_000           # monthly tokens when manifest is silent
@@ -86,12 +85,11 @@ DEFAULT_AI_TIER = "tier-fast"
 # ── DB (the one shared gateway engine — gateway/db.py, BO-10) ────────────────
 #
 # This package used to build its own engine here with its own 10+20 pool. It now
-# has none: `_get_db` / `_get_session_factory` / `_tenant_session` at the top of
+# has none: `_get_session_factory` / `_tenant_session` at the top of
 # this module are re-exports of the shared seam. Since H2 the request handlers
-# acquire sessions through `_tenant_session` only. `_get_db` remains ONLY for
-# the named H4-deferred sites (`actions.py`'s dual-audience dispatch and
-# `tools.py`'s broker handler), which `test_db_engine_seam.py` pins by exact
-# count. This module opens no unbound session (task 1317).
+# acquire sessions through `_tenant_session` only, and since task 566 so do the
+# app actions and the publish approval. No unbound session is left in this
+# package, and `test_db_engine_seam.py` keeps the count at zero.
 
 
 # ── Auth gate ────────────────────────────────────────────────────────────────
