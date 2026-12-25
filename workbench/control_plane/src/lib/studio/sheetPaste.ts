@@ -74,6 +74,9 @@ export type PasteResult =
   | { ok: true; buf: SheetBuffer; rows: number; headerSkipped: boolean }
   | { ok: false; message: string };
 
+/** SHARE-1f-2. The refusal of a paste that would make a line, for a member whose role adds none. */
+export const NO_NEW_LINES = "Your role cannot add a line here. Click a cell of a line first, and paste no more rows than there are lines from it down.";
+
 const norm = (s: string) => s.trim().toLowerCase();
 
 const TRUE_WORDS = new Set(["true", "yes", "y", "1", "x", "✓"]);
@@ -107,6 +110,8 @@ function keepsStored(row: SheetRow, field: FieldSpec, raw: string): boolean {
  */
 export function pasteInto(
   buf: SheetBuffer, columns: readonly SheetColumn[], text: string, focus: PasteFocus,
+  /** SHARE-1f-2. False when the server takes no new line from this member (`mayAddLine`). */
+  canAdd = true,
 ): PasteResult {
   const editable = columns.filter((c) => c.editable);
   if (editable.length === 0) return { ok: false, message: "No column of this sheet takes a paste." };
@@ -144,6 +149,7 @@ export function pasteInto(
   for (const [r, cells] of parsed.entries()) {
     const pos = first + r;
     if (cells.every((c) => c.trim() === "")) continue;
+    if (!canAdd && (next.rows[pos]?.id ?? null) === null) return { ok: false, message: NO_NEW_LINES };
     while (next.rows.length <= pos) next = addRow(next);
     const uid = next.rows[pos].uid;
     for (const [c, raw] of cells.entries()) {

@@ -2306,7 +2306,7 @@ def _stamp_retired(agents: list[dict], org: object) -> None:
     is the ONE reader of the flag. Off the flag no entry gets the key, so the answer
     stays as it was. *org* is the caller's own organization, never a request field (R5).
     """
-    from acb_skills import tool_packs as tp  # noqa: PLC0415
+    from acb_skills import tool_packs as tp
 
     if not tp.specialists_retired_on(org):
         return
@@ -6249,7 +6249,7 @@ def _refuse_retired_agent(agent: str, user: UserContext) -> None:
     a request field (R5). With the flag empty, each run starts as before. The
     stream route is not here: an old chat of a specialist is row G, and RSA-4
     moves it. Fence: ``tests/unit/test_specialists_retired_callers.py``."""
-    from acb_skills import tool_packs as tp  # noqa: PLC0415
+    from acb_skills import tool_packs as tp
 
     if agent in tp.RETIRED_OWNERS and tp.specialists_retired_on(
         getattr(user, "organization_id", None)
