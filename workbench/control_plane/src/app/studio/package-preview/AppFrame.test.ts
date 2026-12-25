@@ -157,6 +157,20 @@ beforeEach(() => {
   nodes.length = 0;
 });
 
+describe("the landing page (task 6781)", () => {
+  const menu = { ...DETAIL, nav: [{ title: "", rows: [{ page: "done", label: "Done" }, { page: "today", label: "Today" }] }] } as PackageDetail;
+  const page = (html: string) => /aria-current="page"[^>]*>(?:<[^>]*>)*([^<]+)/.exec(html)?.[1];
+  // Mutation: use `asked` in place of `built` in `AppFrame.tsx`. "opens on the first menu row" turns red.
+  it("opens on the first menu row, and not on the first page file", () => {
+    expect(page(draw("pkg=p1", true, menu))).toBe("Done");
+    expect(page(draw("pkg=p1", false, menu))).toBe("Done");
+  });
+  it("keeps the page of the address, and opens the first page of an app with no menu", () => {
+    expect(page(draw("pkg=p1&page=today", true, menu))).toBe("Today");
+    expect(page(draw("pkg=p1"))).toBe("Today");
+  });
+});
+
 describe("the usual view", () => {
   it("draws the rail, the owner verbs, the end-date bar, the setup card and the list bar", () => {
     const html = draw("pkg=p1");
@@ -482,7 +496,7 @@ describe("the code view (L1b)", () => {
     const src = (rel: string) => readFileSync(path.resolve(__dirname, "../../..", rel), "utf8");
     const frame = src("app/studio/package-preview/AppFrame.tsx");
     const cell = src("components/studio/CodeScreenCell.tsx");
-    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} from=\{draft \|\| detail\.draft \? "draft" : "live"\} screen=\{model\.screen\} door=\{door\} version=\{draft \? filesKey : liveScreenVersion\(detail\.liveVersion\)\}\s+stay=\{inside\} pickWords=\{pickWordsOf\(detail\.name, detail\.objects\)\} \/>/);
+    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} from=\{draft \|\| detail\.draft \? "draft" : "live"\} screen=\{model\.screen\} door=\{door\} version=\{draft \? filesKey : liveScreenVersion\(detail\.liveVersion\)\}\s+stay=\{inside\} rights=\{screenRights\} pickWords=\{pickWordsOf\(detail\.name, detail\.objects\)\} \/>/);
     // STU-RUN-2: inside the editor, in Draft and in Live, a link of a screen does not leave. Else it loses unsaved code.
     expect(frame).toContain("const inside = draft || embedded;");
     for (const text of [frame, cell]) {

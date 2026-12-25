@@ -23,12 +23,14 @@
 import { useEffect, useRef, useState } from "react";
 
 import { FencedTaskRef } from "@/components/ChatTaskRef";
+import CardMarkdown from "@/components/CardMarkdown";
 import FencedText from "@/components/FencedText";
 import Icon from "@/components/Icon";
 import ValueChip from "@/components/ValueChip";
 import {
   type FieldKind,
   type ValueItem,
+  cardMarkdown,
   formatCardDate,
   formatMinutes,
   formatPlain,
@@ -203,6 +205,8 @@ export default function CardFieldValue({
   fenced?: boolean;
 }) {
   if (!fenced) return <span className="min-w-0 break-words">{value}</span>;
+  const markdown = kind === "markdown" ? cardMarkdown(value) : null;
+  if (markdown !== null) return <CardMarkdown text={markdown} />;
   const parsed = parseFieldValue(value, many);
   if (parsed.before && isLongTextChange(parsed, kind)) {
     return <LongChange before={parsed.before} after={parsed.after} kind={kind} plain={parsed.plain} />;

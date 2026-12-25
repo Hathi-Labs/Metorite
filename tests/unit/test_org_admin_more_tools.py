@@ -931,7 +931,7 @@ _PURGE_LOSSES: dict[str, str] = {
     "app_grants": "grants", "app_tool_grants": "grants", "mailbox_grants": "grants",
     "private_app_installs": "grants", "sandbox_capabilities": "grants",
     "room_participations": "chats", "chat_member_rows": "chats", "chat_card_rows": "chats",
-    "team_chat_readers": "chats",
+    "team_chat_readers": "chats", "team_chat_matches": "chats",
     "chat_join_rows": "chats", "failure_event_rows": "chats", "tool_gaps": "chats",
     "private_chat_sessions": "chats", "chat_topics": "chats", "chat_pending_asks": "chats",
     "crm_member_rules": "crm", "crm_private_changes": "crm", "crm_private_views": "crm",
@@ -1278,7 +1278,9 @@ async def test_a_409_at_the_cap_after_the_card_is_plain_words_and_buys_nothing(s
      "The Customer Console refused: the Core seat"),
     (503, {"detail": "Seat management is temporarily unavailable."},
      "Seats need the Customer Console, which is not connected here"),
-], ids=["not-admin", "locked", "no-member", "core", "no-console"])
+    (409, {"detail": {"reason": "holds_another_tier", "buy_more": None}},
+     "already holds a seat of another tier"),
+], ids=["not-admin", "locked", "no-member", "core", "no-console", "other-tier"])
 async def test_a_console_refusal_after_the_card_is_plain_words(sgw, card, status, body,
                                                               words) -> None:
     sgw.status[("POST", om.SEAT_ASSIGN_PATH)] = (status, body)

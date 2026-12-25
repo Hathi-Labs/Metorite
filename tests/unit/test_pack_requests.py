@@ -91,7 +91,6 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
-    # -- crm-records --
     # -- crm-setup (RSA-2a, task 4564) --
     "crm_apply_setup": ("set up our crm with a sales and a service pipeline",),
     "crm_conversion_mapping": ("show the conversion map of our leads",),
@@ -459,6 +458,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_revisions": ("which versions of my claims app do I have?",
                          "undo my last change to the app",
                          "restore version 4 of my claims app"),
+    # SHARE-3a-3b (task 6701): the people of an app, in the dark pack studio-people.
+    "studio_app_people": ("who can use my claims app?",
+                          "share the leave app with Ana",
+                          "stop sharing my claims app with Ben"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),

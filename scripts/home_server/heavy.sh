@@ -211,19 +211,37 @@ wait_s=$((began - start))
 # `<&0` keeps the stdin, which bash takes from a background command.
 # bash also makes such a command ignore INT and QUIT, and each process below it inherits
 # that. `env --default-signal` (GNU coreutils 8.31) undoes it, so Ctrl-C works as before.
+# A full memory limit must kill a test first. On 2026-12-24 the kernel took the systemd
+# manager of the user, and the lane keeper with it (task 6763). To raise the score needs no
+# root, and each process below the command inherits it. A higher score of the caller stays.
+# tests/conftest.py gives 500 to a pytest run outside this queue, which it knows by the
+# missing HEAVY_JOB. So the kernel takes that run before a job that waited for its slot.
+OOM_ADJ="${HEAVY_OOM_ADJ:-300}"
+oom_first() {
+  local now
+  read -r now 2>/dev/null < /proc/self/oom_score_adj || return 0
+  { [ "$now" -ge "$OOM_ADJ" ] || echo "$OOM_ADJ" > /proc/self/oom_score_adj; } 2>/dev/null || true
+}
 signals=()
 env --default-signal=INT,QUIT true 2>/dev/null && signals=(env "--default-signal=INT,QUIT")
 # The short sleep: an outer `timeout` signals the whole group, so the command often has the
 # signal already. A second one at once can cut its own EXIT trap short.
 stopped=0
 trap 'stopped=1; sleep 0.3; [ -z "${child:-}" ] || kill -TERM "$child" 2>/dev/null' TERM INT HUP
-"${signals[@]}" "${runner[@]}" "$@" {SLOT_FD}<&- <&0 &
+(oom_first; export HEAVY_JOB=1; exec "${signals[@]}" "${runner[@]}" "$@") {SLOT_FD}<&- <&0 &
 child=$!
 [ "$stopped" = 0 ] || kill -TERM "$child" 2>/dev/null  # a signal before the line above
 wait "$child"; rc=$?
+# After a trap, the first code is of the signal. The second read gives the one of the command.
+# bash keeps the code of a command that is already gone.
+[ "$stopped" = 0 ] || { wait "$child"; rc=$?; }
 # A trap ends `wait` early. Wait again until the command is gone, and keep its own code.
 while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
 ended=$(date +%s)
+# When the kernel kills one process of a scope, systemd stops the whole scope with TERM.
+if [ "$stopped" = 0 ] && { [ "$rc" = 143 ] || [ "$rc" = 137 ]; }; then
+  echo "heavy.sh: the system stopped this job (exit $rc), most often for lack of memory. A 'timeout -k' in the command gives 137 too. It gave no verdict." >&2
+fi
 
 clean() { printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-300; }
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \

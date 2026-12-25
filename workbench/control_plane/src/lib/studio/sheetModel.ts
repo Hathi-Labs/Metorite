@@ -48,7 +48,7 @@ export interface SheetColumn {
 
 /**
  * The columns of a sheet: the fields of the line object, with no back-link and no lines field.
- * A cell edits only for the owner, only for a scalar type, and never for a computed key.
+ * A cell edits only for a member who may write, only for a scalar type, and never for a computed or a closed key.
  */
 export function sheetColumns(
   child: readonly FieldSpec[], back: string, computed: ReadonlySet<string>, canWrite: boolean,

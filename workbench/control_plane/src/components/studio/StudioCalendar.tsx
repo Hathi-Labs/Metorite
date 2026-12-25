@@ -25,7 +25,7 @@ import {
 } from "@/lib/studio/calendarWindow";
 import { displayValue } from "@/lib/studio/blocks";
 import { moreLine, rowsMeta, sourceKey, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
-import { idNameCut } from "@/lib/studio/fieldLevel";
+import { idNameCut, isSensitive, isWithheld } from "@/lib/studio/fieldLevel";
 import type { ViewCalendar } from "@/lib/studio/viewBlocks";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -59,7 +59,7 @@ export default function StudioCalendar({ model, door, onOpenRecord, now: nowProp
     const kept = model.titleWithheld;
     const names = rowsMeta(rows.data)?.names;
     const list: ObjectRow[] = (rows.data ?? []).filter((r) => r.id != null).map((r) => ({
-      id: String(r.id), values: kept ? { ...r, [model.titleField]: idNameCut(kept, r.id) } : rel ? { ...r, [rel.key]: displayValue(rel, r[rel.key], names) } : r,
+      id: String(r.id), values: kept && (kept.reads !== false || isSensitive(kept) || isWithheld(kept, r[model.titleField])) ? { ...r, [model.titleField]: idNameCut(kept, r.id) } : rel ? { ...r, [rel.key]: displayValue(rel, r[rel.key], names) } : r,
     }));
     return rowsToEvents(list, {
       dateField: model.start, titleField: model.titleField, ...(model.end ? { endField: model.end } : {}),

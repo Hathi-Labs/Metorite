@@ -1474,6 +1474,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # WS-STU SHARE-3a-3b (task 6701): the tool that lists who can use an app, and shares or
+    # unshares it with people. A pack of the same owner, after studio-history and before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: only the owner's
+    # pack list turns it on. Fence: test_studio_people_tool.py.
+    "studio-people": {
+        "label": "AI Studio app sharing",
+        "summary": (
+            "List who can use a Studio app of the member, or share or unshare it with people."
+        ),
+        "description": (
+            "A tool pack: the one tool that reads who can use an app of the member, and shares "
+            "or unshares it with named people of the organization. Each share and each unshare "
+            "shows one card first, and no message goes out. A run loads a pack only where tool "
+            "packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_app_people",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU J2d (TOF-4b): the share of a skill with the org is one tool, in a
     # small pack of the same owner. It has no surface, so a plain Studio turn
     # holds no new tool. It is not in FOLLOWS: only the owner's pack list turns it
