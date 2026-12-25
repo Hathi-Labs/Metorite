@@ -214,7 +214,10 @@ export default function StudioSheet({ parent, lines, child, recordId, door, acti
         ) : null}
       </div>
       {!mayEdit ? (
-        <p role="status" className={NOTE}>{writesAny({ owner, can })
+        // SHARE-1g-2: a newer publish stops the lines, so the app needs an update, and not a role.
+        <p role="status" className={NOTE}>{can?.[child.name]?.changed || can?.[parent.name]?.changed
+          ? "You can read these lines. A newer version of the app has other rules for them. Ask the owner of the app to update it."
+          : writesAny({ owner, can })
           ? "You can read these lines. Your role in this app does not let you change them."
           : can ? "You can read these lines. Ask the owner of the app for a role to change them."
             : "You can read these lines. Only the owner of the app can change them."}</p>

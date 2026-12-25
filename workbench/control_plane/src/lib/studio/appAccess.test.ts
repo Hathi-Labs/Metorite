@@ -17,7 +17,7 @@ import { clearAll } from "@/lib/dataCache";
 import real from "./__fixtures__/appAccess.json";
 import {
   CHANGED_WORDS, FULL_WORDS, GONE_WORDS, LOAD_WORDS, MARKED_WORDS, NOT_SAVED_WORDS, REFUSED_WORDS, SAME_CHANGE_WORDS,
-  SAVED_WORDS, UNSURE_WORDS, createRolesFlow, markKey, readAudience, rolesState,
+  SAVED_WORDS, SIGNED_OUT_WORDS, UNSURE_WORDS, WAITS_WORDS, createRolesFlow, markKey, readAudience, rolesState,
 } from "./appAccess";
 import { serverForm } from "./appAccessModel";
 
@@ -102,6 +102,38 @@ describe("a save", () => {
     await g.flow.add("manager", `rohan${K}`, "Rohan Mehta");
     expect(g.flow.view()).toMatchObject({ changes: [], problem: null, notice: SAME_CHANGE_WORDS });
   });
+  it("a 409 with a role that the new version dropped: the change goes, the words say so, and the next save works", async () => {
+    const g = await open({ accountant: [`rohan${K}`] });
+    // Another tab took version 2, which has no accountant.
+    const two = { ...real.goneRoles.body, role_map: { accountant: [`rohan${K}`] } };
+    g.state.next.PUT.push(real.stale);
+    g.state.next.GET.push({ status: 200, body: { ...two, map_hash: hashOf(g.state.map) } });
+    await g.flow.add("accountant", `priya${K}`, "Priya Nair");
+    expect(g.flow.view()).toMatchObject({ changes: [], busy: false, notice: null,
+      problem: { words: "The role Accountant is no longer in the app, so this change is not saved.", next: null } });
+    await g.flow.add("manager", `priya${K}`, "Priya Nair");
+    expect(puts(g)[1].body!.role_map).toEqual({ manager: [`priya${K}`] });
+    expect(g.flow.view()).toMatchObject({ changes: [], problem: null, notice: SAVED_WORDS });
+  });
+  it("a remove that failed can be taken back, so the next save does not send it", async () => {
+    const g = await open({ manager: [`rohan${K}`, `karthik${K}`] });
+    g.state.next.PUT.push({ status: 503, body: {} });
+    await g.flow.remove("manager", `rohan${K}`);
+    expect(g.flow.view().changes).toHaveLength(1);
+    g.flow.cancel("manager", `rohan${K}`);
+    expect(g.flow.view()).toMatchObject({ changes: [], problem: null });
+    await g.flow.add("site_crew", "org", "x");
+    expect(g.state.map).toEqual({ manager: [`karthik${K}`, `rohan${K}`], site_crew: ["org"] });
+  });
+  it("with two changes, one that is taken back leaves the other with its next step", async () => {
+    const g = await open({ manager: [`rohan${K}`] });
+    g.state.next.PUT.push({ status: 503, body: {} }, { status: 503, body: {} });
+    await g.flow.remove("manager", `rohan${K}`);
+    await g.flow.add("site_crew", "org", "x");
+    g.flow.cancel("manager", `rohan${K}`);
+    expect(g.flow.view()).toMatchObject({ problem: { words: WAITS_WORDS, next: "retry" } });
+    expect(g.flow.view().changes).toEqual([{ act: "add", role: "site_crew", subject: "org" }]);
+  });
   it("a 422 marks the name in its place, and Remove takes it off with no call", async () => {
     const g = await open({ manager: [`rohan${K}`] });
     g.state.next.PUT.push(real.refused);
@@ -141,6 +173,13 @@ describe("a lost answer", () => {
     expect(puts(g)[0].body!.role_map).toEqual({ manager: [`Rohan${K}`] });
     expect(g.flow.view()).toMatchObject({ changes: [], problem: null, notice: SAVED_WORDS });
     expect(g.flow.view().answer!.map).toEqual({ manager: [`rohan${K}`] });
+  });
+  it("a save that stands, and then a change of somebody else before the second read, says Saved", async () => {
+    const g = await open();
+    g.state.afterPut = "drop";
+    g.state.next.GET.push({ status: 200, body: { ...real.empty.body, role_map: { manager: ["org"], accountant: [`priya${K}`] } } });
+    await g.flow.add("manager", "org", "x");
+    expect(g.flow.view()).toMatchObject({ changes: [], problem: null, notice: SAVED_WORDS });
   });
   it("a save that did not work says so, and keeps the choice", async () => {
     const g = await open();
@@ -215,8 +254,21 @@ describe("who reads", () => {
       return [first.phase, first.words, flow.view().phase];
     };
     expect(await said({ status: 403, body: { detail: { code: "forbidden", message: "Only a holder of studio:publish" } } })).toEqual(["stopped", REFUSED_WORDS, "ready"]);
+    expect(await said(real.signedOut)).toEqual(["stopped", SIGNED_OUT_WORDS, "ready"]);
     expect(await said(real.noinstall)).toEqual(["stopped", GONE_WORDS, "ready"]);
     expect(await said({ status: 500, body: {} })).toEqual(["error", LOAD_WORDS, "ready"]);
+  });
+  it("a session that ends in a save says so, and offers no second read", async () => {
+    const g = await open();
+    g.state.next.PUT.push(real.signedOut);
+    await g.flow.add("manager", "org", "x");
+    expect(g.flow.view()).toMatchObject({ phase: "stopped", words: SIGNED_OUT_WORDS, problem: null, busy: false });
+    // Also when the answer of the save is lost first.
+    const h = await open();
+    h.state.next.PUT.push("drop");
+    h.state.next.GET.push(real.signedOut);
+    await h.flow.add("manager", "org", "x");
+    expect(h.flow.view()).toMatchObject({ phase: "stopped", words: SIGNED_OUT_WORDS });
   });
   it("reads the audience once for each call, and a closed dialog gets no answer", async () => {
     const g = gateway();

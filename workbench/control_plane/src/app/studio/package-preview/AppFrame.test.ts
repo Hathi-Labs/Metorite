@@ -182,8 +182,8 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     pages: [{ id: "a", title: "Jobs", header: { text: "All of them", count: { object: "job" } }, cells: [{ view: "jobs" }] }, { id: "b", title: "Materials", cells: [{ view: "materials" }] },
       { id: "c", title: "Mixed", cells: [{ view: "materials" }, { view: "jobs" }, { view: "total" }] }],
   } as unknown as PackageDetail;
-  const READS = { verbs: ["list", "get"], closed: [], unread: [], noNew: [] };
-  const NOTHING = { verbs: [], closed: [], unread: ["title", "status"], noNew: [] };
+  const READS = { verbs: ["list", "get"], closed: [], unread: [], noNew: [], changed: null };
+  const NOTHING = { verbs: [], closed: [], unread: ["title", "status"], noNew: [], changed: null };
   const MIXED = { job: NOTHING, material: READS };
   const NONE = { job: NOTHING, material: NOTHING };
   const show = (query: string, can: object | undefined, owner = false, detail = TWO) => {
@@ -210,6 +210,16 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     expect(times(html, NO_RECORDS)).toBe(1);
     expect(html).not.toMatch(/data-stub-filter-bar|data-stub-node|aria-label="(Hide|Show) the pages"|data-page|yet\.<\/p><p/);
     expect(nodes).toHaveLength(0);
+  });
+  it("a member whose app needs an update reads that, once, and no word of a role", () => {
+    const UPDATE = "Ask the owner of the app to update it, then try again.";
+    const moved = { ...NOTHING, changed: "read" };
+    const all = show("pkg=p1", { job: moved, material: moved });
+    expect(times(all, UPDATE)).toBe(1);
+    expect(all).not.toContain("role");
+    const one = show("pkg=p1&page=a", { job: moved, material: READS });
+    expect(times(one, UPDATE)).toBe(1);
+    expect(one).not.toContain("for a role");
   });
   it("a hidden page by its address says so, with no filter, no count and no read", () => {
     const html = show("pkg=p1&page=a", MIXED);

@@ -1669,14 +1669,15 @@ def test_r8_the_closed_keys_and_a_sensitive_key_of_an_open_object(cworld) -> Non
     can, ben, made = _run(w, go)
     assert can["slip"] == {"verbs": ["list", "get", "create", "update", "delete"],
                            "closed": ["card", "salary"], "unread": ["card", "salary"],
-                           "no_new": []}
+                           "no_new": [], "changed": None}
     assert can["note"]["unread"] == [] == can["log"]["unread"]
     assert ben["slip"]["closed"] == ["boss", "card"]
     assert can["note"]["closed"] == [] and made[0] == 200
     assert made[1]["record"]["data"]["phone"] == "123" and "123" not in json.dumps(can)
     assert _record_data(w, made[1]["record"]["id"])["phone"] == "123"
     assert can["part"]["verbs"] == ["list", "create"]
-    assert can["ledger"] == {"verbs": ["list", "get"], "closed": [], "unread": [], "no_new": []}
+    assert can["ledger"] == {"verbs": ["list", "get"], "closed": [], "unread": [], "no_new": [],
+                             "changed": None}
 
 
 def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes_nothing(
@@ -1722,6 +1723,55 @@ def test_r8_an_edit_sends_a_sensitive_value_back_and_a_chat_of_the_member_writes
     assert _admin(w, count) == cards, "a card opened"
 
 
+@pytest.mark.parametrize("roles", [(), ("+editor",), ("clerk",), ("clerk", "+editor")],
+                         ids=lambda r: "+".join(r) or "no role")
+def test_r8_the_changed_mark_is_the_app_changed_of_the_door(cworld, roles: tuple[str, ...]) -> None:
+    """SHARE-1g-2. Version 2 closes ``note`` and ``site_total``, and the install stays at
+    version 1. ``changed`` says ``read`` when the door answers ``app_changed`` for a read,
+    ``write`` when it does so for a write only, and None when it does so for no act. A
+    member with no role gets the answer of the role. Mutation: answer None in ``can_do``,
+    or ``read`` for each object with no verb."""
+    w = cworld
+
+    async def go() -> tuple[Any, Any, Any, Any]:
+        pid = await w.new_app()
+        await _map(w, pid, {r: [ANA] for r in roles})
+        doc = _can_manifest(w.cmid)
+        names = [o["name"] for o in doc["objects"]]
+        rids = {n: await _seed(w, pid, n) for n in names}
+        before = await _can(w, pid)
+        for name in ("note", "site_total"):
+            next(o for o in doc["objects"] if o["name"] == name)["access"] = [
+                {**_all("clerk"), **({"reveal": ["phone"]} if name == "note" else {})}]
+        assert (await _call("save_draft", w.a, OWEN, pid, payload=doc))[0] == 200
+        status, got = await _call("publish", w.a, OWEN, pid, payload={})
+        assert status == 200, got
+
+        async def codes(name: str, verbs: tuple[str, ...]) -> set[str]:
+            bodies = {"list": {}, "get": {"id": rids[name]},
+                      "create": _creates(name, {"text": "x"})[0],
+                      "update": {"id": rids[name], "data": {"text": "y"}}}
+            answers = [await _write_door(w.a, ANA, pid, f"{name}_{v}", bodies[v]) for v in verbs]
+            return {got["code"] for s, got in answers if s != 200 and isinstance(got, dict)}
+
+        # `part` declares a list and a create only.
+        door = {n: (await codes(n, ("list",)), await codes(n, ("create",))) for n in names}
+        old = await _can(w, pid)
+        status, got = await _call("install_package", w.a, OWEN, pid,
+                                  payload={"scope": OPS}, grants=PUBLISHER)
+        assert status == 200, got
+        return before, old, door, await _can(w, pid)
+
+    before, old, door, new = _run(w, go)
+    said = {n: one["changed"] for n, one in old.items()}
+    real = {n: "read" if "app_changed" in reads else "write" if "app_changed" in writes else None
+            for n, (reads, writes) in door.items()}
+    assert said == real, door
+    assert said["note"] == said["site_total"] == "read" and said["slip"] is None
+    assert said["part"] == ("write" if "+editor" in roles else None)
+    assert {one["changed"] for one in (*before.values(), *new.values())} == {None}
+
+
 def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld) -> None:
     """Version 2 closes ``note`` and ``site_total``, and it adds an object, a field
     and a sensitive field. The install stays at version 1. A write of a part stops too, because the
@@ -1751,8 +1801,9 @@ def test_r8_a_changed_access_gives_no_verb_and_a_newer_part_is_not_named(cworld)
         return await _can(w, pid), door
 
     can, door = _run(w, go)
-    assert can["note"] == {"verbs": [], "closed": [], "unread": ["phone", "text"], "no_new": []}
-    assert can["site_total"] == {"verbs": [], "closed": [], "unread": ["n", "text"], "no_new": []}
+    stopped = {"verbs": [], "closed": [], "no_new": [], "changed": "read"}
+    assert can["note"] == {**stopped, "unread": ["phone", "text"]}
+    assert can["site_total"] == {**stopped, "unread": ["n", "text"]}
     assert {n: can[n]["verbs"] for n in door} == door
     assert can["part"]["verbs"] == ["list"] and len(can["slip"]["verbs"]) == 5
     assert "newer" not in can and "fresh" not in json.dumps(can)

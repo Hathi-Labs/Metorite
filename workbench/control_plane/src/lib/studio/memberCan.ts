@@ -9,7 +9,7 @@
  * - `can` is about SOME record. The server decides each record, and the screen shows its words.
  * - A PDF and a logic action stay for the owner.
  */
-import { NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE } from "./doorWords";
+import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE } from "./doorWords";
 
 export type WriteVerb = "create" | "update" | "delete";
 
@@ -22,6 +22,8 @@ export interface ObjectCan {
   unread: readonly string[] | null;
   /** The lines keys that take no new line, because the server refuses each new record of the child. */
   noNew: readonly string[];
+  /** What a newer publish stops: each act (`read`), or the writes (`write`). Null for nothing. Absent when the gateway is older than this mark. */
+  changed?: "read" | "write" | null;
 }
 
 export type MemberCan = Readonly<Record<string, ObjectCan>>;
@@ -32,7 +34,11 @@ export interface Rights {
   can?: MemberCan;
   /** For a code screen: `<object>.<lines key>` to the object of its lines ({@link linesOf}). */
   childOf?: Readonly<Record<string, string>>;
+  /** The objects of the app, so that the words can tell a member who reads nothing ({@link seesNothing}). */
+  objects?: ReadObjects;
 }
+
+type ReadObjects = readonly { name: string; fields?: readonly { key: string }[] }[];
 
 /** The words for a member with a write role, on a change that the role does not make. */
 export const ROLE_SENTENCE = "Your role in this app does not let you make this change.";
@@ -50,7 +56,8 @@ export function parseCan(raw: unknown): MemberCan | undefined {
     const closed = names(o.closed);
     // With no list of closed keys, a write could send one. So the entry gives the reads only.
     const verbs = (names(o.verbs) ?? []).filter((v) => closed !== null || v === "list" || v === "get");
-    out[name] = { verbs, closed: closed ?? [], unread: names(o.unread), noNew: names(o.no_new) ?? [] };
+    out[name] = { verbs, closed: closed ?? [], unread: names(o.unread), noNew: names(o.no_new) ?? [],
+      ...(o.changed === null || o.changed === "read" || o.changed === "write" ? { changed: o.changed } : {}) };
   }
   return out;
 }
@@ -96,8 +103,6 @@ export function mayRun(who: Rights, action: { uses: string; set?: unknown }, key
 export const writesAny = (who: Rights): boolean =>
   who.owner || Object.keys(who.can ?? {}).some((o) => (["create", "update", "delete"] as const).some((v) => mayWrite(who, o, v)));
 
-type ReadObjects = readonly { name: string; fields?: readonly { key: string }[] }[];
-
 /**
  * SHARE-1g-2. Does the member read nothing of `name`? A list of it is then empty for the member, and says nothing about
  * the records. So a screen shows `HIDDEN_RECORDS_SENTENCE` and no "yet". With no `can` (the owner, and the flag off)
@@ -110,9 +115,30 @@ export const hidesRecords = (who: Rights, name: string | null | undefined, objec
 export const seesNothing = (who: Rights, objects: ReadObjects): boolean =>
   objects.length > 0 && !writesAny(who) && objects.every((o) => hidesRecords(who, o.name, objects));
 
-/** The sentence in the place of a control that this member may not use. With `objects`, it does not say "you can read" to a member who reads nothing. */
-export const readOnlyWords = (who: Rights, objects: ReadObjects = []): string =>
-  (writesAny(who) ? ROLE_SENTENCE : !who.can ? READ_ONLY_SENTENCE : seesNothing(who, objects) ? NO_RECORDS_SENTENCE : NO_ROLE_SENTENCE);
+/** SHARE-1g-2. The sentence in the place of the records of `name`, for a member whom {@link hidesRecords} names. */
+export function hiddenWords(who: Rights, name: string | null | undefined): string {
+  const one = name ? entry(who, name) : undefined;
+  return one?.changed ? APP_UPDATE_SENTENCE : one?.changed === null ? HIDDEN_RECORDS_SENTENCE : UNKNOWN_HIDDEN_SENTENCE;
+}
+
+/** SHARE-1g-2. The one sentence for a member who reads nothing. A changed object means that the app needs an update, and not a role. */
+export function noRecordsWords(who: Rights): string {
+  const all = Object.values(who.can ?? {});
+  return all.some((o) => o.changed) ? APP_UPDATE_SENTENCE : all.length > 0 && all.every((o) => o.changed === null) ? NO_RECORDS_SENTENCE : UNKNOWN_RECORDS_SENTENCE;
+}
+
+/**
+ * The sentence in the place of a control that this member may not use. With the objects of the app, it does not say "you
+ * can read" to a member who reads nothing. `object` is the one of the control: when a newer publish stops it, the app
+ * needs an update, and no role helps.
+ */
+export function readOnlyWords(who: Rights, object?: string): string {
+  if (object && entry(who, object)?.changed) return APP_UPDATE_SENTENCE;
+  if (writesAny(who)) return ROLE_SENTENCE;
+  if (!who.can) return READ_ONLY_SENTENCE;
+  if (seesNothing(who, who.objects ?? [])) return noRecordsWords(who);
+  return Object.values(who.can).some((o) => o.changed) ? APP_UPDATE_SENTENCE : NO_ROLE_SENTENCE;
+}
 
 /** The words of a refusal for this member. The door gives the owner sentence for `read_only`, and it does not know `can`. */
 export const wordsFor = (who: Rights, message: string): string =>

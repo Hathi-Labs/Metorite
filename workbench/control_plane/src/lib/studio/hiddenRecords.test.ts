@@ -7,10 +7,15 @@
  * Mutation 2: ask it with no `can` too. "the owner and the flag off" turns red.
  * Mutation 3: answer the old sentence for each member of `can` in `readOnlyWords`. "the sentence of the bar" turns red.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE } from "./doorWords";
-import { type Rights, ROLE_SENTENCE, hidesRecords, parseCan, readOnlyWords, seesNothing } from "./memberCan";
+import real from "./__fixtures__/appAccess.json";
+import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE } from "./doorWords";
+import { type Rights, ROLE_SENTENCE, hiddenWords, hidesRecords, noRecordsWords, parseCan, readOnlyWords, seesNothing } from "./memberCan";
+import { relationTargets } from "./relationPick";
 import type { ObjectRow } from "./realDoor";
 import { type ViewMapContext, mapView } from "./viewBlocks";
 
@@ -19,10 +24,11 @@ const FIELDS = [f("title", "text"), f("status", "select", { options: ["open", "d
 const JOB = { id: "o1", name: "job", label: "Job", rules: [{ kind: "hierarchy", field: "parent" }], fields: FIELDS } as unknown as ObjectRow;
 const MAT = { id: "o2", name: "material", label: "Material", rules: [], fields: [f("title", "text")] } as unknown as ObjectRow;
 const ACTIONS = ["list", "get", "tree", "aggregate"].flatMap((v) => ["job", "material"].map((o) => ({ id: `${o}_${v}`, uses: `object:${o}.${v}` })));
-const READS = { verbs: ["list", "get"], closed: [], unread: [], no_new: [] };
-const NOTHING = { verbs: [], closed: [], unread: FIELDS.map((x) => x.key), no_new: [] };
+const READS = { verbs: ["list", "get"], closed: [], unread: [], no_new: [], changed: null };
+const NOTHING = { verbs: [], closed: [], unread: FIELDS.map((x) => x.key), no_new: [], changed: null };
 const MIXED: Rights = { owner: false, can: parseCan({ job: NOTHING, material: READS }) };
 const NONE: Rights = { owner: false, can: parseCan({ job: NOTHING, material: { ...NOTHING, unread: ["title"] } }) };
+const CHANGED: Rights = { owner: false, can: parseCan({ job: { ...NOTHING, changed: "read" }, material: READS }) };
 const READER: Rights = { owner: false, can: parseCan({ job: READS, material: READS }) };
 const ctx = (who: Rights): ViewMapContext => ({ ...who, actions: ACTIONS, objects: [JOB, MAT], email: "a@x.test" });
 const VIEWS: Record<string, object> = {
@@ -36,8 +42,13 @@ const draw = (kind: string, who: Rights) => mapView({ id: "v", object: "job", ..
 describe("each block of an object that the member does not read", () => {
   it.each(Object.keys(VIEWS))("%s says that the member cannot see the records, and makes no read", (kind) => {
     for (const who of [MIXED, NONE]) expect(draw(kind, who)).toEqual({ kind: "problem", reason: HIDDEN_RECORDS_SENTENCE });
-    // `can` does not name the object, such as an object of a newer version.
-    expect(draw(kind, { owner: false, can: {} })).toEqual({ kind: "problem", reason: HIDDEN_RECORDS_SENTENCE });
+    // `can` does not name the object, so the reason is not known.
+    expect(draw(kind, { owner: false, can: {} })).toEqual({ kind: "problem", reason: UNKNOWN_HIDDEN_SENTENCE });
+    // A newer publish changed the access. The sentence is the one of the door, and it asks for no role.
+    expect(draw(kind, CHANGED)).toEqual({ kind: "problem", reason: APP_UPDATE_SENTENCE });
+    // An older gateway gives no mark, so the words are true for both reasons.
+    const { changed: _mark, ...old } = NOTHING;
+    expect(draw(kind, { owner: false, can: parseCan({ job: old }) })).toEqual({ kind: "problem", reason: UNKNOWN_HIDDEN_SENTENCE });
   });
   it.each(Object.keys(VIEWS))("%s stays for the owner, the flag off and a reader", (kind) => {
     const off = draw(kind, { owner: false });
@@ -64,11 +75,51 @@ describe("the question and the sentence of the bar", () => {
     expect(hidesRecords(MIXED, null, [JOB])).toBe(false);
   });
   it("the sentence of the bar never says `you can read` to a member who reads nothing", () => {
-    const say = (who: Rights) => readOnlyWords(who, [JOB, MAT]);
+    const say = (who: Rights) => readOnlyWords({ ...who, objects: [JOB, MAT] });
     expect([NONE, MIXED, READER, { owner: false }].map(say)).toEqual([NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE]);
     const adds: Rights = { owner: false, can: parseCan({ job: { ...NOTHING, verbs: ["create"] }, material: NOTHING }) };
     expect(say(adds)).toBe(ROLE_SENTENCE);
     expect(seesNothing(adds, [JOB, MAT])).toBe(false);
     expect(seesNothing(NONE, [])).toBe(false);
+  });
+});
+
+describe("an app that needs an update (real answers of the gateway)", () => {
+  const of = (key: "memberChanged" | "memberChangedNoRole" | "memberAllChanged" | "memberNoRole"): Rights =>
+    ({ owner: false, can: parseCan(real[key].body.can), objects: [JOB, MAT] });
+  it("the mark goes through `parseCan`, and a wrong one is no mark", () => {
+    expect(of("memberChanged").can!.job.changed).toBe("read");
+    expect(of("memberNoRole").can!.job.changed).toBeNull();
+    for (const changed of [undefined, true, "x"]) expect("changed" in parseCan({ job: { ...READS, changed } })!.job).toBe(false);
+  });
+  it("no member with a role, and none without one, is told to ask for a role", () => {
+    for (const key of ["memberChanged", "memberChangedNoRole"] as const) {
+      expect(hiddenWords(of(key), "job")).toBe(APP_UPDATE_SENTENCE);
+      expect(readOnlyWords(of(key))).toBe(APP_UPDATE_SENTENCE);
+    }
+    expect(noRecordsWords(of("memberAllChanged"))).toBe(APP_UPDATE_SENTENCE);
+    expect(readOnlyWords(of("memberAllChanged"))).toBe(APP_UPDATE_SENTENCE);
+    expect([hiddenWords(of("memberNoRole"), "job"), readOnlyWords(of("memberNoRole"))]).toEqual([HIDDEN_RECORDS_SENTENCE, NO_ROLE_SENTENCE]);
+    expect(noRecordsWords({ owner: false, can: parseCan({ job: { verbs: [], closed: [], unread: ["title"] } }) })).toBe(UNKNOWN_RECORDS_SENTENCE);
+  });
+  it("a write that a newer publish stops says so, also for a member who writes another object", () => {
+    const who: Rights = { owner: false, can: parseCan({ job: { ...READS, changed: "write" }, material: { ...READS, verbs: ["list", "create"] } }) };
+    expect(readOnlyWords(who, "job")).toBe(APP_UPDATE_SENTENCE);
+    expect(readOnlyWords(who, "material")).toBe(ROLE_SENTENCE);
+    expect(mapView({ id: "v", block: "form", object: "job" } as never, ctx(who))).toEqual({ kind: "problem", reason: APP_UPDATE_SENTENCE });
+    expect(draw("table", who)?.kind).toBe("node");
+  });
+  it("the sentence is the one of the door", () => {
+    const door = readFileSync(resolve(__dirname, "../../../../../apps/services/gateway/gateway/routes/studio/invoke.py"), "utf8");
+    const text = /ACCESS_CHANGED_TEXT = \(\s*((?:"[^"]*"\s*)+)\)/.exec(door)![1];
+    expect([...text.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join("")).toBe(APP_UPDATE_SENTENCE);
+  });
+});
+
+describe("the picker of a relation", () => {
+  it("offers no object that the member does not read, and stays for the owner, the flag off and a reader", () => {
+    const names = (who?: Rights) => Object.keys(relationTargets([JOB, MAT], ACTIONS, who));
+    expect(names(MIXED)).toEqual(["material"]);
+    for (const who of [undefined, { owner: true }, { owner: false }, READER]) expect(names(who)).toEqual(["job", "material"]);
   });
 });

@@ -108,6 +108,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -118,6 +119,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -139,6 +141,7 @@
        "price"
       ],
       "no_new": [],
+      "changed": null,
       "where": "site_lead"
      },
      "material": {
@@ -149,6 +152,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -161,6 +165,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -171,6 +176,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -187,6 +193,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -200,6 +207,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     }
@@ -282,21 +290,8 @@
     "accountant",
     "+editor"
    ],
-   "role_map": {
-    "accountant": [
-     "group:people",
-     "org"
-    ],
-    "manager": [
-     "group:operations",
-     "rohan@kiteandco.example"
-    ],
-    "site_crew": [
-     "karthik@kiteandco.example",
-     "meera@kiteandco.example"
-    ]
-   },
-   "map_hash": "37a13c7b9b52bfc815a79c9d06f923fd32c787a50a3ae330402b53990c3099dc",
+   "role_map": {},
+   "map_hash": "580824cfdcd9e403799a0d31241c3b6037fa764117f21f861e10a9054b886140",
    "gone": [],
    "can": {
     "manager": {
@@ -311,6 +306,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -321,6 +317,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -342,6 +339,7 @@
        "price"
       ],
       "no_new": [],
+      "changed": null,
       "where": "site_lead"
      },
      "material": {
@@ -352,6 +350,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -364,6 +363,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -374,6 +374,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -390,6 +391,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -403,53 +405,14 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     }
    },
    "core": false,
    "changed": [],
-   "reach": {
-    "group:operations": {
-     "name": "Operations",
-     "opens": true,
-     "reason": null,
-     "gets": 1,
-     "people": 3
-    },
-    "group:people": {
-     "name": "People",
-     "opens": false,
-     "reason": "no_people",
-     "gets": 0,
-     "people": 0
-    },
-    "karthik@kiteandco.example": {
-     "name": "Karthik Iyer",
-     "opens": true,
-     "reason": null,
-     "studio": true
-    },
-    "meera@kiteandco.example": {
-     "name": "Meera Shah",
-     "opens": false,
-     "reason": "no_share",
-     "studio": true
-    },
-    "org": {
-     "name": null,
-     "opens": true,
-     "reason": null,
-     "gets": 3,
-     "people": 7
-    },
-    "rohan@kiteandco.example": {
-     "name": "Rohan Mehta",
-     "opens": true,
-     "reason": null,
-     "studio": true
-    }
-   }
+   "reach": {}
   }
  },
  "noinstall": {
@@ -599,6 +562,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -609,6 +573,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -624,6 +589,7 @@
        "price"
       ],
       "no_new": [],
+      "changed": null,
       "where": "site_lead"
      },
      "material": {
@@ -634,6 +600,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -646,6 +613,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -656,6 +624,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -672,6 +641,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -682,6 +652,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     }
@@ -701,7 +672,7 @@
  "teamAudience": {
   "status": 200,
   "body": {
-   "package_id": "b7d4b3e5-2da3-4a87-8a4f-79da26c3a9c3",
+   "package_id": "42e60e58-1da8-4d23-8e35-e286d4b27a5d",
    "live_version": 2,
    "paused": false,
    "words": [
@@ -743,7 +714,7 @@
    "installs_more": 0,
    "people": [
     {
-     "user_id": "ef94d617-e77b-4b45-a456-e47c7700e98e",
+     "user_id": "633488e1-5e88-43b4-b1ad-16c25888a4e2",
      "email": "karthik@kiteandco.example",
      "name": "Karthik Iyer",
      "shared_by_you": true,
@@ -754,7 +725,7 @@
      "hidden_reason": null
     },
     {
-     "user_id": "4dc4eec8-1758-4ff1-82d8-72ff43306acc",
+     "user_id": "1e53f578-0fce-494d-aa4e-a2b5e1afdda3",
      "email": "rohan@kiteandco.example",
      "name": "Rohan Mehta",
      "shared_by_you": true,
@@ -808,6 +779,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": "read",
       "where": null
      },
      "material": {
@@ -818,6 +790,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -834,6 +807,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": "read",
       "where": "site_lead"
      },
      "material": {
@@ -844,6 +818,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -860,6 +835,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": "read",
       "where": null
      },
      "material": {
@@ -870,6 +846,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -886,6 +863,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": "read",
       "where": null
      },
      "material": {
@@ -899,6 +877,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     }
@@ -970,6 +949,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -980,6 +960,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -1001,6 +982,7 @@
        "price"
       ],
       "no_new": [],
+      "changed": null,
       "where": "site_lead"
      },
      "material": {
@@ -1011,6 +993,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -1027,6 +1010,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -1040,6 +1024,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     }
@@ -1089,6 +1074,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -1099,6 +1085,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -1120,6 +1107,7 @@
        "price"
       ],
       "no_new": [],
+      "changed": null,
       "where": "site_lead"
      },
      "material": {
@@ -1130,6 +1118,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -1142,6 +1131,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -1152,6 +1142,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     },
@@ -1168,6 +1159,7 @@
        "title"
       ],
       "no_new": [],
+      "changed": null,
       "where": null
      },
      "material": {
@@ -1181,6 +1173,7 @@
       "closed": [],
       "unread": [],
       "no_new": [],
+      "changed": null,
       "where": null
      }
     }
@@ -1201,6 +1194,136 @@
      "position": 1
     }
    }
+  }
+ },
+ "memberChanged": {
+  "status": 200,
+  "body": {
+   "can": {
+    "job": {
+     "verbs": [],
+     "closed": [],
+     "unread": [
+      "margin",
+      "photo",
+      "price",
+      "site_lead",
+      "status",
+      "title"
+     ],
+     "no_new": [],
+     "changed": "read"
+    },
+    "material": {
+     "verbs": [
+      "list",
+      "get"
+     ],
+     "closed": [],
+     "unread": [],
+     "no_new": [],
+     "changed": null
+    }
+   }
+  }
+ },
+ "memberChangedNoRole": {
+  "status": 200,
+  "body": {
+   "can": {
+    "job": {
+     "verbs": [],
+     "closed": [],
+     "unread": [
+      "margin",
+      "photo",
+      "price",
+      "site_lead",
+      "status",
+      "title"
+     ],
+     "no_new": [],
+     "changed": "read"
+    },
+    "material": {
+     "verbs": [
+      "list",
+      "get"
+     ],
+     "closed": [],
+     "unread": [],
+     "no_new": [],
+     "changed": null
+    }
+   }
+  }
+ },
+ "memberAllChanged": {
+  "status": 200,
+  "body": {
+   "can": {
+    "job": {
+     "verbs": [],
+     "closed": [],
+     "unread": [
+      "margin",
+      "photo",
+      "price",
+      "site_lead",
+      "status",
+      "title"
+     ],
+     "no_new": [],
+     "changed": "read"
+    },
+    "material": {
+     "verbs": [],
+     "closed": [],
+     "unread": [
+      "supplier",
+      "title"
+     ],
+     "no_new": [],
+     "changed": "read"
+    }
+   }
+  }
+ },
+ "memberNoRole": {
+  "status": 200,
+  "body": {
+   "can": {
+    "job": {
+     "verbs": [],
+     "closed": [],
+     "unread": [
+      "margin",
+      "photo",
+      "price",
+      "site_lead",
+      "status",
+      "title"
+     ],
+     "no_new": [],
+     "changed": null
+    },
+    "material": {
+     "verbs": [
+      "list",
+      "get"
+     ],
+     "closed": [],
+     "unread": [],
+     "no_new": [],
+     "changed": null
+    }
+   }
+  }
+ },
+ "signedOut": {
+  "status": 401,
+  "body": {
+   "error": "Sign in to continue"
   }
  }
 }

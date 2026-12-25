@@ -36,8 +36,7 @@ import { fileIds, labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { titleFieldOf, titleSlot, withheldWord } from "@/lib/studio/fieldLevel";
-import { HIDDEN_RECORDS_SENTENCE } from "@/lib/studio/doorWords";
-import { type MemberCan, hidesRecords, maySet, mayWrite } from "@/lib/studio/memberCan";
+import { type MemberCan, hiddenWords, hidesRecords, maySet, mayWrite } from "@/lib/studio/memberCan";
 import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
 import { detailFields, fieldSpecs, formFields, recordName, tableFields } from "@/lib/studio/packagePreview";
 import {
@@ -124,11 +123,11 @@ function Details({ object, recordId, door, actions, owner, can, onDeleted, targe
 }
 
 /** SHARE-1g-2. A related table or a sheet of lines of an object that the member does not see. It makes no read, so it draws no 0. */
-function HiddenList({ title }: { title: string }) {
+function HiddenList({ title, words }: { title: string; words: string }) {
   return (
     <section aria-label={title} className="space-y-2" data-hidden-records>
       <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-      <p role="status" className={NOTE}>{HIDDEN_RECORDS_SENTENCE}</p>
+      <p role="status" className={NOTE}>{words}</p>
     </section>
   );
 }
@@ -227,7 +226,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
   const active = pickRecordTab(tabs, tab);
   const lists = useMemo(() => relatedLists(object.name, objects), [object.name, objects]);
   const sheets = useMemo(() => linesFields(object.name, objects), [object.name, objects]);
-  const targets = useMemo(() => relationTargets(objects, actions), [objects, actions]);
+  const targets = useMemo(() => relationTargets(objects, actions, { owner, can }), [objects, actions, owner, can]);
   // The title of the record shows on every tab, so the shell reads the record, not only Details.
   const { record, names } = useRecordRead(object, recordId, door, actions);
   const title = record ? recordName(detailFields(fieldSpecs(object)), record, names) : null;
@@ -262,7 +261,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
           <div className="space-y-5">
             {sheets.map((l) => {
               const child = objects.find((o) => o.name === l.child);
-              return child && hidesRecords({ owner, can }, child.name, objects) ? <HiddenList key={l.key} title={l.label} />
+              return child && hidesRecords({ owner, can }, child.name, objects) ? <HiddenList key={l.key} title={l.label} words={hiddenWords({ owner, can }, child.name)} />
               : child ? (
                 <StudioSheet key={l.key} parent={object} lines={l} child={child} recordId={recordId} door={door}
                   actions={actions} owner={owner} can={can} record={record} />
@@ -273,7 +272,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
         {active === "related" ? (
           lists.length ? (
             <div className="space-y-5">
-              {lists.map((l) => (hidesRecords({ owner, can }, l.object, objects) ? <HiddenList key={`${l.object}.${l.field}`} title={l.title} /> :
+              {lists.map((l) => (hidesRecords({ owner, can }, l.object, objects) ? <HiddenList key={`${l.object}.${l.field}`} title={l.title} words={hiddenWords({ owner, can }, l.object)} /> :
                 <RelatedTable key={`${l.object}.${l.field}`} list={l} recordId={recordId} door={door} actions={actions}
                   owner={owner} can={can} recordBase={recordBase} child={objects.find((o) => o.name === l.object)} targets={targets} declared={declared} />
               ))}

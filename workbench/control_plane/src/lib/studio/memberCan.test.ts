@@ -28,7 +28,7 @@ import { rowSubject } from "@/components/studio/StudioTable";
 import { displayValue, parseFields } from "./blocks";
 import { bulkActionsFor } from "./bulkAction";
 import type { StudioDataDoor } from "./dataDoor";
-import { NO_ROLE_SENTENCE } from "./doorWords";
+import { APP_UPDATE_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE } from "./doorWords";
 import { newButtons, recordButtons } from "./dialogModel";
 import { withheldWord } from "./fieldLevel";
 import { blurProblem, checkForm, initialDrafts, leaveOut } from "./formModel";
@@ -350,6 +350,17 @@ describe("a code screen of a member with no app of their own", () => {
     expect(await why(ended.d(run("object:line.delete")))).toBe(ROLE_SENTENCE);
     expect(await why(frame(READER, true).d(run("object:job.update")))).toBe(NO_ROLE_SENTENCE);
     expect(ended.ask).not.toHaveBeenCalled();
+  });
+  it("a refusal never says `you can read` to a member who reads nothing, and asks for an update when that helps (SHARE-1g-2)", async () => {
+    const shut = (changed: string | null) => ({ verbs: [], closed: [], no_new: [], changed });
+    const all = (job: string | null) => page({ job: { ...shut(job), unread: JOB.fields!.map((x) => x.key) }, line: { ...shut(null), unread: ["job", "text", "price"] } });
+    for (const [who, words] of [[all(null), NO_RECORDS_SENTENCE], [all("read"), APP_UPDATE_SENTENCE],
+      // This member writes lines, so only the object of the call tells that an update helps.
+      [page({ ...RAW, job: { ...NO_ROLE.job, changed: "write" } }), APP_UPDATE_SENTENCE]] as const) {
+      expect(isMemberReason(words)).toBe(true);
+      expect(await why(frame(who, true).d(run("object:job.update")))).toBe(words);
+      expect(await why(frame(who, true).d(pickFile))).toBe(words);
+    }
   });
   it("a second write of one press says what was saved, and a first one that failed says to press again", async () => {
     for (const [first, words] of [[{ ok: true }, SECOND_WRITE_REASON], [{ ok: false, message: "No." }, PRESS_AGAIN_REASON]] as const) {

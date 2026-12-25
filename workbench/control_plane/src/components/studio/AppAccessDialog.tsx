@@ -18,7 +18,8 @@
  * names a button for it.
  *
  * Focus: a control is off while a save runs, so the browser drops the focus. After each act the dialog
- * puts it back on the search field of the role.
+ * puts it on a control that works (`focusOf`): "Try again" or "Read again" when the act needs one, "Close" when the
+ * section stopped, and else the search field of the role. The words of a problem scroll into view with it.
  *
  * Fence: `AppAccessDialog.test.tsx`.
  */
@@ -31,10 +32,10 @@ import { CollapsibleSection } from "@/components/ui/Collapsible";
 import Modal from "@/components/ui/Modal";
 import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { SkeletonRows } from "@/components/ui/Skeleton";
-import { fetchDirectory } from "@/lib/rooms";
+import { type DirectoryEntry, fetchDirectory } from "@/lib/rooms";
 import {
   type Answer, type RolesFlow, type RolesView,
-  FIRST_VIEW, NO_DETAILS_WORDS, REFUSED_WORDS, createRolesFlow, markKey, readAudience, rolesState,
+  FIRST_VIEW, NO_DETAILS_WORDS, REFUSED_WORDS, SIGNED_OUT_WORDS, createRolesFlow, markKey, readAudience, rolesState,
 } from "@/lib/studio/appAccess";
 import {
   type Audience, type Install, type RoleEntry, type SubjectKind,
@@ -58,6 +59,9 @@ export interface RolesSectionProps {
   search: (role: string, query: string) => Promise<SearchHit[]>;
   onAdd: (role: string, hit: SearchHit) => void;
   onRemove: (role: string, subject: string) => void;
+  /** Keep a name whose removal is not saved. */
+  onKeep: (role: string, subject: string) => void;
+  onClose: () => void;
   onRetry: () => void;
   onReadAgain: () => void;
   onLoad: () => void;
@@ -65,15 +69,28 @@ export interface RolesSectionProps {
   fieldId: (role: string) => string;
 }
 
+/** The key of `fieldId` for the one next step of a section: "Try again", "Read again" or "Close". No role has this name. */
+export const NEXT_KEY = "+next";
+
+/** The control that gets the focus when an act ends, as the key of `fieldId`. It is on the screen, and it is not off. */
+export function focusOf(view: RolesView): string {
+  if (view.phase !== "ready" || view.problem?.next) return NEXT_KEY;
+  const roles = view.answer ? shownRoles(view.answer) : [];
+  // With no role to show there is no field. The dialog then keeps its own focus.
+  return view.role !== null && roles.includes(view.role) ? view.role : roles[0] ?? NEXT_KEY;
+}
+
 /** One name under a role. */
-function Entry({ entry, role, view, onRemove, off }: {
-  entry: RoleEntry; role: string; view: RolesView; onRemove: () => void; off: boolean;
+function Entry({ entry, role, view, onRemove, onKeep, off }: {
+  entry: RoleEntry; role: string; view: RolesView; onRemove: () => void; onKeep: () => void; off: boolean;
 }) {
   const { subject, change } = entry;
   const who = subjectName(subject, view.names[subject]);
   const mark = view.marks[markKey(role, subject)];
   // A name that waits has no fact of the server, and an old fact of a name can be wrong after a change.
   const reach = change ? null : reachWords(subject, view.answer?.reach?.[subject]);
+  // Two people can have one name, so the name of a button holds the address too.
+  const whole = who.detail ? `${who.name} (${who.detail})` : who.name;
   const waits = change === "add" ? "Not saved yet." : change === "remove" ? "Not removed yet." : null;
   return (
     <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2" data-subject={subject}>
@@ -89,8 +106,13 @@ function Entry({ entry, role, view, onRemove, off }: {
           ) : null}
         </span>
       </span>
-      {change === "remove" ? null : (
-        <Button type="button" variant="ghost" size="sm" className={TOUCH} aria-label={`Remove ${who.name} from ${roleName(role)}`}
+      {change === "remove" ? (view.busy ? null : (
+        <Button type="button" variant="ghost" size="sm" className={TOUCH} aria-label={`Keep ${whole} in ${roleName(role)}`}
+          disabled={off} onClick={onKeep}>
+          Keep
+        </Button>
+      )) : (
+        <Button type="button" variant="ghost" size="sm" className={TOUCH} aria-label={`Remove ${whole} from ${roleName(role)}`}
           disabled={off} onClick={onRemove}>
           Remove
         </Button>
@@ -100,15 +122,15 @@ function Entry({ entry, role, view, onRemove, off }: {
 }
 
 /** What happened to the last change: why it is not saved, with the one next step, or that it is saved. */
-function Result({ view, onRetry, onReadAgain }: Pick<RolesSectionProps, "view" | "onRetry" | "onReadAgain">) {
+function Result({ view, onRetry, onReadAgain, nextId }: Pick<RolesSectionProps, "view" | "onRetry" | "onReadAgain"> & { nextId: string }) {
   const next = view.problem ? view.problem.next : view.noDetails ? "read" : null;
   const words = view.problem?.words ?? (view.noDetails ? NO_DETAILS_WORDS : null);
   if (!words) return view.notice && !view.busy ? <p aria-hidden className="text-xs text-success">{view.notice}</p> : null;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2">
+    <div data-result className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2">
       <p role="alert" className={`min-w-0 flex-1 basis-48 break-words text-sm ${view.problem ? "text-destructive" : "text-foreground"}`}>{words}</p>
       {next ? (
-        <Button variant="secondary" size="sm" className={TOUCH} loading={view.busy} onClick={next === "read" ? onReadAgain : onRetry}>
+        <Button id={nextId} variant="secondary" size="sm" className={TOUCH} loading={view.busy} onClick={next === "read" ? onReadAgain : onRetry}>
           {next === "read" ? "Read again" : "Try again"}
         </Button>
       ) : null}
@@ -120,19 +142,26 @@ function Result({ view, onRetry, onReadAgain }: Pick<RolesSectionProps, "view" |
 export function RolesSection(p: RolesSectionProps) {
   const { view } = p;
   const { answer, labels } = view;
-  if (view.phase === "stopped") return <p role="alert" className="break-words text-sm text-foreground">{view.words}</p>;
+  if (view.phase === "stopped") {
+    return (
+      <div className="flex flex-col items-start gap-2">
+        <p role="alert" className="break-words text-sm text-foreground">{view.words}</p>
+        <Button id={p.fieldId(NEXT_KEY)} variant="secondary" size="sm" className={TOUCH} onClick={p.onClose}>Close</Button>
+      </div>
+    );
+  }
   if (view.phase === "error") {
     return (
       <div className="flex flex-col items-start gap-2">
         <p role="alert" className="text-sm text-destructive">{view.words}</p>
-        <Button variant="secondary" size="sm" className={TOUCH} onClick={p.onLoad}>Try again</Button>
+        <Button id={p.fieldId(NEXT_KEY)} variant="secondary" size="sm" className={TOUCH} onClick={p.onLoad}>Try again</Button>
       </div>
     );
   }
   if (!answer) return <SkeletonRows count={3} label="Loading the roles" />;
   const off = view.busy || view.problem?.next === "read";
   const roles = shownRoles(answer);
-  const result = <Result view={view} onRetry={p.onRetry} onReadAgain={p.onReadAgain} />;
+  const result = <Result view={view} onRetry={p.onRetry} onReadAgain={p.onReadAgain} nextId={p.fieldId(NEXT_KEY)} />;
   return (
     <div className="flex flex-col gap-3">
       {sectionWords(answer, labels).map((words) => <p key={words} className="break-words text-sm text-foreground">{words}</p>)}
@@ -156,7 +185,8 @@ export function RolesSection(p: RolesSectionProps) {
               {entries.length > 0 ? (
                 <ul aria-label={`Who is ${roleName(role)}`} className="divide-y divide-border border-t border-border">
                   {entries.map((entry) => (
-                    <Entry key={entry.subject} entry={entry} role={role} view={view} off={off} onRemove={() => p.onRemove(role, entry.subject)} />
+                    <Entry key={entry.subject} entry={entry} role={role} view={view} off={off}
+                      onRemove={() => p.onRemove(role, entry.subject)} onKeep={() => p.onKeep(role, entry.subject)} />
                   ))}
                 </ul>
               ) : null}
@@ -180,10 +210,13 @@ export function RolesSection(p: RolesSectionProps) {
               <span className="min-w-0 break-words">{roleName(role)}</span>
               <Badge tone="neutral">No longer in the app</Badge>
             </h4>
-            <p className="break-words text-xs text-muted-foreground">
-              {(answer.map[role] ?? []).map((s) => subjectName(s, view.names[s]).name).join(", ")}.
-              {" "}This role does nothing now. Your next change here takes it out of the list.
-            </p>
+            <ul aria-label={`Who had ${roleName(role)}`}>
+              {(answer.map[role] ?? []).map((s) => {
+                const who = subjectName(s, view.names[s]);
+                return <li key={s} className="break-words text-xs text-foreground">{who.name}{who.detail ? <span className="text-muted-foreground"> {who.detail}</span> : null}</li>;
+              })}
+            </ul>
+            <p className="break-words text-xs text-muted-foreground">This role does nothing now. Your next change here takes it out of the list.</p>
           </li>
         ))}
       </ul>
@@ -195,14 +228,33 @@ export function RolesSection(p: RolesSectionProps) {
   );
 }
 
+type Directory = (query: string) => Promise<DirectoryEntry[]>;
+
+/**
+ * The directory of one open of the dialog. Each role has a search field, and each one asks for the first names. So one
+ * query goes out once, and the fields share the answer. A failed query goes out again.
+ */
+export function sharedDirectory(ask: Directory = fetchDirectory): Directory {
+  const asked = new Map<string, Promise<DirectoryEntry[]>>();
+  return (query) => {
+    const key = query.trim().toLowerCase();
+    const held = asked.get(key);
+    if (held) return held;
+    const now = ask(query);
+    asked.set(key, now);
+    now.catch(() => asked.delete(key));
+    return now;
+  };
+}
+
 /** The roles of one install, with its flow. */
-function Roles({ pkg, scope }: { pkg: string; scope: string }) {
+function Roles({ pkg, scope, directory, onClose }: { pkg: string; scope: string; directory: Directory; onClose: () => void }) {
   const [view, setView] = useState<RolesView>(FIRST_VIEW);
   const flow = useRef<RolesFlow | null>(null);
   const prefix = useId();
   const fieldId = (role: string) => `${prefix}-${role}`;
-  /** The role of the last act: its field gets the focus when the act ends. */
-  const focusRole = useRef<string | null>(null);
+  /** An act of the owner runs. When it ends, a control that works gets the focus. */
+  const acted = useRef(false);
   useEffect(() => {
     const f = createRolesFlow(pkg, scope, { onChange: setView });
     flow.current = f;
@@ -210,29 +262,29 @@ function Roles({ pkg, scope }: { pkg: string; scope: string }) {
     return () => { f.dispose(); flow.current = null; };
   }, [pkg, scope]);
   useEffect(() => {
-    if (view.busy || focusRole.current === null) return;
-    document.getElementById(`${prefix}-${focusRole.current}`)?.focus();
-    focusRole.current = null;
-  }, [view.busy, prefix]);
-  const act = (role: string, run: (f: RolesFlow) => Promise<void>) => {
+    if (!acted.current || view.busy || view.phase === "loading") return;
+    acted.current = false;
+    const to = document.getElementById(`${prefix}-${focusOf(view)}`);
+    to?.focus({ preventScroll: true });
+    // A problem can sit below the end of a phone screen. The words come into view with the control.
+    (to?.closest("[data-result]") ?? to)?.scrollIntoView({ block: "nearest" });
+  }, [view, prefix]);
+  const act = (run: (f: RolesFlow) => Promise<void> | void) => {
     if (!flow.current) return;
+    acted.current = true;
     void run(flow.current);
-    // The act of a name that was never saved ends at once, and its button is gone.
-    if (flow.current.view().busy) focusRole.current = role;
-    else document.getElementById(fieldId(role))?.focus();
   };
   return (
     <RolesSection view={view} fieldId={fieldId}
       search={async (role, query) => {
         const v = flow.current?.view();
         const current = v?.answer ? entriesOf(role, v.answer, v.changes).map((e) => e.subject) : [];
-        return roleHits(await fetchDirectory(query), query, current);
+        return roleHits(await directory(query), query, current);
       }}
-      onAdd={(role, hit) => act(role, (f) => f.add(role, hit.id, hit.name))}
-      onRemove={(role, subject) => act(role, (f) => f.remove(role, subject))}
-      onRetry={() => { const role = view.changes[0]?.role; if (role) act(role, (f) => f.retry()); }}
-      onReadAgain={() => { void flow.current?.readAgain(); }}
-      onLoad={() => { void flow.current?.load(); }} />
+      onAdd={(role, hit) => act((f) => f.add(role, hit.id, hit.name))}
+      onRemove={(role, subject) => act((f) => f.remove(role, subject))}
+      onKeep={(role, subject) => act((f) => f.cancel(role, subject))}
+      onRetry={() => act((f) => f.retry())} onReadAgain={() => act((f) => f.readAgain())} onLoad={() => act((f) => f.load())} onClose={onClose} />
   );
 }
 
@@ -249,10 +301,10 @@ export function AppAccessBody({ found, onRetry, roles }: {
 }) {
   if (!found) return <div className="p-4"><SkeletonRows count={4} label="Loading who can use this app" /></div>;
   if (found.kind !== "ok") {
-    const refused = found.kind === "refused";
+    const refused = found.kind === "refused" || found.kind === "signedOut";
     return (
       <div className="flex flex-col items-start gap-2 p-4">
-        <p role="alert" className="break-words text-sm text-destructive">{refused ? REFUSED_WORDS : "We could not load who can use this app."}</p>
+        <p role="alert" className="break-words text-sm text-destructive">{found.kind === "signedOut" ? SIGNED_OUT_WORDS : refused ? REFUSED_WORDS : "We could not load who can use this app."}</p>
         {refused ? null : <Button variant="secondary" size="sm" className={TOUCH} onClick={onRetry}>Try again</Button>}
       </div>
     );
@@ -279,7 +331,7 @@ export function AppAccessBody({ found, onRetry, roles }: {
           <>
             <p className="break-words text-sm text-foreground">People get this app in more than one way: {andList(installs.map((i) => inSentence(sectionTitle(i))))}. Each way has its own roles.</p>
             {installs.map((i, n) => (
-              <CollapsibleSection key={i.scope} label={`${sectionTitle(i)}${i.hidden ? " (does not count now)" : ""}`} defaultOpen={n === 0}
+              <CollapsibleSection key={i.scope} heading="section" label={`${sectionTitle(i)}${i.hidden ? " (does not count now)" : ""}`} defaultOpen={n === 0}
                 className="border-t border-border pt-2">
                 <div className="pt-2">{about(i)}</div>
               </CollapsibleSection>
@@ -295,6 +347,7 @@ export function AppAccessBody({ found, onRetry, roles }: {
 export function AppAccessDialog({ pkg, name, onClose }: { pkg: string; name: string; onClose: () => void }) {
   const [found, setFound] = useState<Answer<Audience> | null>(null);
   const [turn, setTurn] = useState(0);
+  const [directory] = useState(sharedDirectory);
   useEffect(() => {
     let alive = true;
     void readAudience(pkg).then((got) => { if (alive) setFound(got); });
@@ -303,7 +356,7 @@ export function AppAccessDialog({ pkg, name, onClose }: { pkg: string; name: str
   return (
     <Modal open onClose={onClose} title="Who can use this app" description={shown(name)} icon="Users" size="2xl">
       <AppAccessBody found={found} onRetry={() => { setFound(null); setTurn((n) => n + 1); }}
-        roles={(scope) => <Roles key={scope} pkg={pkg} scope={scope} />} />
+        roles={(scope) => <Roles key={scope} pkg={pkg} scope={scope} directory={directory} onClose={onClose} />} />
     </Modal>
   );
 }

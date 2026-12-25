@@ -20,8 +20,7 @@ import { galleryBlock } from "./galleryModel";
 import { logicFormSpec, type LogicFormSpec } from "./formModel";
 import { computedKeys } from "./inlineEdit";
 import type { ViewDef } from "./manifest";
-import { HIDDEN_RECORDS_SENTENCE } from "./doorWords";
-import { type Rights, hidesRecords, maySet, mayWrite, readOnlyWords } from "./memberCan";
+import { type Rights, hiddenWords, hidesRecords, maySet, mayWrite, readOnlyWords } from "./memberCan";
 import {
   detailFields, fieldSpecs, formFields, noBoardReason, objectBoardBlock, tableFields,
 } from "./packagePreview";
@@ -299,7 +298,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   if (sourceAction && !ctx.actions.some((a) => a.id === sourceAction)) return problem(NOT_DECLARED_SENTENCE);
   if (view.block === "form" && view.submit && !ctx.actions.some((a) => a.id === view.submit)) {
     // SHARE-1f-2: with `can`, the page dropped each write that the member may not do, so the reason is the role.
-    return problem(ctx.can ? readOnlyWords(ctx, ctx.objects) : NOT_DECLARED_SENTENCE);
+    return problem(ctx.can ? readOnlyWords(ctx, viewObjectName(view) ?? undefined) : NOT_DECLARED_SENTENCE);
   }
 
   // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
@@ -313,7 +312,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   }
 
   // SHARE-1g-2: the read of an object that the member does not see is empty, so no block draws a 0 or a "yet" for it.
-  if (view.block !== "form" && hidesRecords(ctx, viewObjectName(view, ctx.actions), ctx.objects)) return problem(HIDDEN_RECORDS_SENTENCE);
+  const reads = viewObjectName(view, ctx.actions);
+  if (view.block !== "form" && hidesRecords(ctx, reads, ctx.objects)) return problem(hiddenWords(ctx, reads));
 
   if (view.block === "chart" || view.block === "stat") {
     const out = view.block === "chart" ? chartViewBlock(view, { actions: ctx.actions })
@@ -443,7 +443,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       };
     }
     case "form": {
-      if (!mayWrite(ctx, name, "create")) return problem(readOnlyWords(ctx, ctx.objects));
+      if (!mayWrite(ctx, name, "create")) return problem(readOnlyWords(ctx, name));
       const uses = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
       // A declared submit that is not a create needs a chosen record. It is not built yet, so the
       // member sees the "not built yet" card and no door text.

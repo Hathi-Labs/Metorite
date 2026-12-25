@@ -92,7 +92,7 @@ describe("who gets a role", () => {
   it("says nothing for a person who gets the role, and why for one who does not", () => {
     expect(reachWords(`rohan${K}`, all[`rohan${K}`])).toBeNull();
     expect(reachWords(`meera${K}`, all[`meera${K}`])).toEqual({ good: false,
-      words: "Does not have this app yet, so the role does nothing now. It starts when you share the app with this person." });
+      words: "You have not shared the app with this person, so the role does nothing now. It starts when you share it." });
     expect(reachWords("a@b.c", reach({ reason: "no_share", studio: false }))!.words).toMatch(/This person also has no AI Studio, and needs it to open the app\.$/);
     expect(reachWords("a@b.c", reach({ reason: "no_studio", studio: false }))!.words).toBe("Has no AI Studio, so this person cannot open the app.");
   });
@@ -100,8 +100,18 @@ describe("who gets a role", () => {
     expect(reachWords("group:operations", all["group:operations"])).toEqual({ words: "1 of 3 people gets this role. It does nothing for the others now.", good: true });
     expect(reachWords("org", all.org)).toEqual({ words: "3 of 7 people get this role. It does nothing for the others now.", good: true });
     expect(reachWords("group:sales", roles("teamRoles").reach!["group:sales"])).toEqual({ words: "0 of 2 people get this role. Most of them are not in the team that has the app here.", good: false });
-    expect(reachWords("group:people", all["group:people"])!.words).toBe("There is nobody in this team besides you.");
-    expect(reachWords("org", reach({ reason: "no_people", gets: 0, people: 0 }))!.words).toBe("Nobody but you is in the company yet.");
+    expect(reachWords("group:people", all["group:people"])!.words).toBe("There is nobody else in this team.");
+    expect(reachWords("org", reach({ reason: "no_people", gets: 0, people: 0 }))!.words).toBe("There is nobody else in the company yet.");
+  });
+  it("says `most` only over half, and speaks of one person in a team of one", () => {
+    // `role_reach` picks `another_install_in_front` at exactly half, and the two others only over half.
+    const say = (reason: string, people: number) => reachWords("group:x", reach({ reason, gets: 0, people }))!.words;
+    expect(say("another_install_in_front", 2)).toBe("0 of 2 people get this role. At least half of them get the app in another way that comes first, and the roles there count.");
+    expect(say("no_share", 3)).toBe("0 of 3 people get this role. You have not shared the app with most of them. The role starts for a person when you share it with that person.");
+    expect(say("no_share", 1)).toBe("0 of 1 person gets this role. You have not shared the app with that person. The role starts when you share it.");
+    for (const reason of ["no_share", "not_in_team", "another_install_in_front", "no_studio"]) expect(say(reason, 1)).not.toMatch(/them|they/);
+    // A person with a private copy has the app, so no sentence says that a person does not have it.
+    for (const subject of ["a@b.c", "group:x"]) expect(reachWords(subject, reach({ reason: "no_share", gets: 0, people: 4 }))!.words).not.toMatch(/not have (this|the) app/);
   });
   it("has words for each reason of the server, and never shows a raw one", () => {
     const reasons = ["no_share", "not_in_team", "no_people", "another_install_in_front", "no_studio", "not_active", "owner",
@@ -182,5 +192,9 @@ describe("a change of the list", () => {
     expect(entriesOf("manager", answer, changes)).toEqual([
       { subject: "group:operations", change: null }, { subject: `rohan${K}`, change: "remove" }, { subject: `priya${K}`, change: "add" }]);
     expect(openChanges(answer, changes)).toHaveLength(2);
+    // A role that the app does not have: no save takes the change, so it is no open one, and it is never sent.
+    const old = [{ act: "add", role: "accountant", subject: "org" }, { act: "remove", role: "accountant", subject: `rohan${K}` }] as const;
+    expect(openChanges(roles("goneRoles"), old)).toEqual([]);
+    expect(mapToSend(roles("goneRoles"), old)).toEqual({});
   });
 });

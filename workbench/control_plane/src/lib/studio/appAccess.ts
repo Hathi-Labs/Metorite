@@ -26,7 +26,7 @@ import { read } from "@/lib/dataCache";
 
 import {
   type Audience, type Labels, type RoleChange, type RolesAnswer,
-  mapToSend, openChanges, parseAudience, parseRoles, readLabels, sameMap,
+  andList, mapToSend, openChanges, parseAudience, parseRoles, readLabels, roleName, sameMap,
 } from "./appAccessModel";
 import { getVersionManifest } from "./publish";
 
@@ -35,7 +35,7 @@ const PACKAGE_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 /** The answer of one call. `lost` is no answer, a 5xx, or a 200 that does not read: a save can stand. */
 export type Answer<T> =
   | { kind: "ok"; data: T }
-  | { kind: "off" | "gone" | "refused" | "changed" | "lost" }
+  | { kind: "off" | "gone" | "refused" | "signedOut" | "changed" | "lost" }
   | { kind: "invalid"; code: string; place: { role: string; position: number } | null };
 
 async function ask<T>(call: () => Promise<Response>, parse: (raw: unknown) => T | null): Promise<Answer<T>> {
@@ -54,9 +54,10 @@ async function ask<T>(call: () => Promise<Response>, parse: (raw: unknown) => T 
   const about = (detail && typeof detail === "object" ? detail : {}) as { code?: unknown; place?: { role?: unknown; position?: unknown } | null };
   const code = typeof about.code === "string" ? about.code : "";
   if (res.status === 404) return { kind: code === "install_not_found" ? "gone" : "off" };
+  if (res.status === 401) return { kind: "signedOut" };
   if (res.status === 403) return { kind: "refused" };
   if (res.status === 409) return { kind: "changed" };
-  if (res.status < 500 && res.status !== 401) {
+  if (res.status < 500) {
     const { role, position } = about.place ?? {};
     return { kind: "invalid", code, place: typeof role === "string" && typeof position === "number" ? { role, position } : null };
   }
@@ -88,7 +89,7 @@ export function rolesState(pkg: string, fetchImpl: typeof fetch = fetch): Promis
   if (!PACKAGE_ID.test(pkg)) return Promise.resolve(false);
   return read(`studio:app-access:${pkg}`, async () => {
     const got = await readRoles(pkg, "private", fetchImpl);
-    if (got.kind === "lost" || got.kind === "invalid" || got.kind === "changed") throw new Error("The roles did not load.");
+    if (got.kind !== "ok" && got.kind !== "off" && got.kind !== "gone" && got.kind !== "refused") throw new Error("The roles did not load.");
     return got.kind !== "off";
   }, { ttl: Infinity });
 }
@@ -98,9 +99,16 @@ export function rolesState(pkg: string, fetchImpl: typeof fetch = fetch): Promis
 export const CHANGED_WORDS = "Somebody changed this list after you opened it. This is the list now. Your change is not saved yet, so try again.";
 export const SAME_CHANGE_WORDS = "Somebody made the same change before you. This is the list now.";
 export const NOT_SAVED_WORDS = "The save did not work. Your choice is still here, so try again.";
+/** After the owner takes one change back, the others still wait. */
+export const WAITS_WORDS = "Another change is not saved yet.";
 export const UNSURE_WORDS = "The connection dropped, so we do not know if your change is saved. Read the list again to see.";
 export const REFUSED_WORDS = "You cannot give roles in this app. Ask an admin of your company for the right to publish apps.";
+export const SIGNED_OUT_WORDS = "You are signed out. Sign in again, then open this window.";
 export const GONE_WORDS = "The app is not shared in this way any more. Close this window and open it again.";
+/** A change of a role that a newer version of the app does not have. */
+export const roleGoneWords = (roles: readonly string[]): string => (roles.length === 1
+  ? `The role ${roleName(roles[0])} is no longer in the app, so this change is not saved.`
+  : `The roles ${andList(roles.map(roleName))} are no longer in the app, so these changes are not saved.`);
 export const LOAD_WORDS = "The roles did not load.";
 export const SAVED_WORDS = "Saved.";
 export const NO_DETAILS_WORDS = "Saved. The details did not load.";
@@ -151,6 +159,8 @@ export interface RolesFlow {
   add: (role: string, subject: string, name: string) => Promise<void>;
   /** Take a name out. A name that is not saved yet only leaves the screen. */
   remove: (role: string, subject: string) => Promise<void>;
+  /** Drop a change that is not saved, so that no later save sends it. */
+  cancel: (role: string, subject: string) => void;
   /** Send the changes again, on the list of now. */
   retry: () => Promise<void>;
   /** Read the list again, after a lost answer or a save with no facts. */
@@ -190,7 +200,7 @@ export function createRolesFlow(
   }
 
   /** The words of an answer that ends the dialog of this install. */
-  const stopWords = (kind: Answer<never>["kind"]): string | null => (kind === "refused" ? REFUSED_WORDS : kind === "off" || kind === "gone" ? GONE_WORDS : null);
+  const stopWords = (kind: Answer<never>["kind"]): string | null => (kind === "signedOut" ? SIGNED_OUT_WORDS : kind === "refused" ? REFUSED_WORDS : kind === "off" || kind === "gone" ? GONE_WORDS : null);
 
   /** Read the list after a save that did not end well. `lost` is the map of a save with no answer. */
   async function settle(lost: Record<string, string[]> | null): Promise<void> {
@@ -210,8 +220,12 @@ export function createRolesFlow(
       return;
     }
     const changes = openChanges(got.data, view.changes);
-    const problem = changes.length > 0 ? { words: lost ? NOT_SAVED_WORDS : CHANGED_WORDS, next: "retry" as const } : null;
-    await show(got.data, { busy: false, changes, problem, notice: changes.length > 0 ? null : SAME_CHANGE_WORDS });
+    // A newer version can drop the role of a change. No save takes that change, so it goes, and the words say so.
+    const dropped = [...new Set(view.changes.map((c) => c.role).filter((role) => !got.data.roles.includes(role)))];
+    const words = [...(dropped.length > 0 ? [roleGoneWords(dropped)] : []), ...(changes.length > 0 ? [lost ? NOT_SAVED_WORDS : CHANGED_WORDS] : [])];
+    const problem = words.length > 0 ? { words: words.join(" "), next: changes.length > 0 ? "retry" as const : null } : null;
+    // After a lost answer, each change is in the list, so the save stands, also when somebody else changed another name.
+    await show(got.data, { busy: false, changes, problem, notice: problem ? null : lost ? SAVED_WORDS : SAME_CHANGE_WORDS });
   }
 
   async function save(changes: readonly RoleChange[]): Promise<void> {
@@ -238,6 +252,13 @@ export function createRolesFlow(
     }
   }
 
+  /** Take a change that is not saved off the screen. The other changes still wait, so their next step stays. */
+  function drop(role: string, subject: string): void {
+    const changes = view.changes.filter((c) => c.role !== role || c.subject !== subject);
+    const marks = Object.fromEntries(Object.entries(view.marks).filter(([k]) => k !== markKey(role, subject)));
+    set({ changes, marks, notice: null, role, problem: changes.length > 0 ? { words: WAITS_WORDS, next: "retry" } : null });
+  }
+
   return {
     view: () => view,
     dispose: () => { alive = false; },
@@ -259,10 +280,9 @@ export function createRolesFlow(
       const change: RoleChange = { act: "remove", role, subject };
       const changes = view.changes.filter((c) => !same(c, change));
       if ((view.answer.map[role] ?? []).includes(subject)) return save([...changes, change]);
-      const marks = Object.fromEntries(Object.entries(view.marks).filter(([k]) => k !== markKey(role, subject)));
-      // The other changes still wait, so the next step stays.
-      set({ changes, marks, notice: null, problem: changes.length > 0 ? { words: NOT_SAVED_WORDS, next: "retry" } : null });
+      drop(role, subject);
     },
+    cancel: (role, subject) => { if (!view.busy && !sent) drop(role, subject); },
     async retry() {
       if (!sent) await save(view.changes);
     },

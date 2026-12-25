@@ -22,6 +22,7 @@ import { coreKindOf } from "./coreTargets";
 import { type Row, type StudioDataDoor, type StudioSource, rowsMeta } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { idName, isSensitive, titleFieldOf } from "./fieldLevel";
+import { type Rights, hidesRecords } from "./memberCan";
 import { fieldSpecs, recordTitle } from "./packagePreview";
 import { type DeclaredAction, DoorReadError, type ObjectRow, verbMap } from "./realDoor";
 import { type RelatedPickTarget, relatedPickTarget, relatedPicker } from "./relatedPick";
@@ -46,12 +47,13 @@ export const PICK_FAILED = "The search failed. Try again.";
 /**
  * The pick targets of the objects of an app. Only an object whose list the app declares is a
  * target: the picker reads `object:<to>.list`. Another relation keeps the id box of REL-R2.
+ * SHARE-1g-2: an object that `who` does not read is no target, because its picker could only say "No match".
  */
-export function relationTargets(objects: readonly ObjectRow[], actions: readonly DeclaredAction[] | undefined): RelationTargets {
+export function relationTargets(objects: readonly ObjectRow[], actions: readonly DeclaredAction[] | undefined, who?: Rights): RelationTargets {
   const verbs = verbMap(actions);
   const out: Record<string, RelationTarget> = {};
   for (const o of objects) {
-    if (verbs[`object:${o.name}.list`] === undefined) continue;
+    if (verbs[`object:${o.name}.list`] === undefined || (who && hidesRecords(who, o.name, objects))) continue;
     out[o.name] = { label: o.label ?? o.name, fields: fieldSpecs(o) };
   }
   return out;

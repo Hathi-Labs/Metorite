@@ -80,7 +80,7 @@ describe("/studio/package-preview", () => {
   it("AppFrame hides the write controls from a viewer (J2a)", () => {
     const frame = readFileSync(new URL("./AppFrame.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     expect(frame).toContain("controls.owner ? (");
-    expect(frame).toContain("const words = readOnlyWords(controls, detail.objects);");
+    expect(frame).toContain("const words = readOnlyWords({ ...controls, objects: detail.objects });");
     expect(frame).toContain("{words}</span>");
     expect(frame).toContain("owner: controls.owner");
   });
@@ -232,7 +232,7 @@ describe("J2a: a viewer gets the reads only", () => {
   });
   it("a viewer reads one plain line, and an empty app names the owner", () => {
     expect(page).toContain("{writesAny(controls) || seesNothing(controls, detail.data.objects) ? null : <span role=\"status\"");
-    expect(page).toContain("{readOnlyWords(controls, detail.data.objects)}");
+    expect(page).toContain("{readOnlyWords({ ...controls, objects: detail.data.objects })}");
     // SHARE-1g-2: with the frame off, a member who does not read the object gets the sentence, and no read goes out.
     expect(page).toContain("{hidden ? (");
     expect(page).toContain("door && object && canList && !hidden && !APP_FRAME ?");

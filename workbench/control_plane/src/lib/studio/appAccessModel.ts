@@ -286,17 +286,25 @@ const HIDDEN: Readonly<Record<string, string>> = {
 export const HIDDEN_OTHER = "The roles here do not count now.";
 export const hiddenWords = (reason: string): string => (Object.hasOwn(HIDDEN, reason) ? HIDDEN[reason] : HIDDEN_OTHER);
 
-/** Why a role does nothing: the words for one person, and the words for the people of a team or of the company. */
-const WHY: Readonly<Record<string, readonly [person: string, crowd: string]>> = {
-  no_share: ["Does not have this app yet, so the role does nothing now. It starts when you share the app with this person.",
-    "Most of them do not have this app yet. The role starts for a person when you share the app with that person."],
-  not_in_team: ["Is not in the team that has the app here, so the role does nothing.", "Most of them are not in the team that has the app here."],
+/**
+ * Why a role does nothing: the words for one person, for a team or a company with more than one person, and for a team of
+ * one. ⚠️ `another_install_in_front` can win at exactly half (`audience.role_reach`), so it says "at least half". The
+ * other two win only over half.
+ */
+const WHY: Readonly<Record<string, readonly [person: string, crowd: string, one?: string]>> = {
+  no_share: ["You have not shared the app with this person, so the role does nothing now. It starts when you share it.",
+    "You have not shared the app with most of them. The role starts for a person when you share it with that person.",
+    "You have not shared the app with that person. The role starts when you share it."],
+  not_in_team: ["Is not in the team that has the app here, so the role does nothing.", "Most of them are not in the team that has the app here.",
+    "That person is not in the team that has the app here."],
   another_install_in_front: ["Gets the app in another way that comes first, so the roles there count and not this one.",
-    "Most of them get the app in another way that comes first, and the roles there count."],
-  no_studio: ["Has no AI Studio, so this person cannot open the app.", "The ones who have the app have no AI Studio, so they cannot open it."],
+    "At least half of them get the app in another way that comes first, and the roles there count.",
+    "That person gets the app in another way that comes first, and the roles there count."],
+  no_studio: ["Has no AI Studio, so this person cannot open the app.", "The ones who have the app here have no AI Studio, so they cannot open it.",
+    "That person has no AI Studio, so cannot open the app."],
   not_active: ["This account is not active, so the role does nothing.", "These accounts are not active."],
   owner: ["This is you. You own the app, so you can do everything in it and need no role.", ""],
-  no_people: ["", "There is nobody in this team besides you."],
+  no_people: ["", "There is nobody else in this team."],
   team_gone: ["This team does not exist any more.", "This team does not exist any more."],
   app_paused: ["The app is paused now.", "The app is paused now."],
   install_paused: ["The app is paused here now.", "The app is paused here now."],
@@ -304,12 +312,14 @@ const WHY: Readonly<Record<string, readonly [person: string, crowd: string]>> = 
   not_live: ["The app does not run here now.", "The app does not run here now."],
 };
 const WHY_OTHER = "The role does nothing now.";
+const whyOf = ([person, many, one]: readonly [string, string, string?], crowd: boolean, people: number | null): string =>
+  (!crowd ? person : people === 1 && one ? one : many);
 
 /** What the owner reads under one name. `good` is a role that counts. Null when there is nothing to say. */
 export function reachWords(subject: string, reach: Reach | undefined): { words: string; good: boolean } | null {
   if (!reach) return null;
   const crowd = kindOf(subject) !== "person";
-  const why = reach.reason !== null && Object.hasOwn(WHY, reach.reason) ? WHY[reach.reason][crowd ? 1 : 0] || WHY_OTHER : WHY_OTHER;
+  const why = reach.reason !== null && Object.hasOwn(WHY, reach.reason) ? whyOf(WHY[reach.reason], crowd, reach.people) || WHY_OTHER : WHY_OTHER;
   if (!crowd) {
     if (reach.opens) return null;
     const studio = reach.studio === false && reach.reason !== "no_studio" ? " This person also has no AI Studio, and needs it to open the app." : "";
@@ -317,7 +327,7 @@ export function reachWords(subject: string, reach: Reach | undefined): { words: 
   }
   // The reason of the team says it all: there is nobody to count.
   if (reach.reason === "team_gone" || (reach.reason === "no_people" && subject !== EVERYONE)) return { words: why, good: false };
-  if (reach.reason === "no_people") return { words: "Nobody but you is in the company yet.", good: false };
+  if (reach.reason === "no_people") return { words: "There is nobody else in the company yet.", good: false };
   const { gets, people } = reach;
   const counted = gets === null || people === null ? "" : `${gets} of ${people} ${people === 1 ? "person" : "people"} ${people === 1 || gets === 1 ? "gets" : "get"} this role.`;
   const rest = gets !== null && people !== null && gets < people ? " It does nothing for the others now." : "";
@@ -362,20 +372,21 @@ export function serverForm(map: RoleMap): Record<string, string[]> {
 
 export const sameMap = (a: RoleMap, b: RoleMap): boolean => JSON.stringify(serverForm(a)) === JSON.stringify(serverForm(b));
 
-/** The map that a save sends: the list of the server with the changes, and without the roles that are gone. */
+/** The map that a save sends: the list of the server with the changes, and without the roles that are gone. A change of a role that the app does not have stays out too. */
 export function mapToSend(answer: RolesAnswer, changes: readonly RoleChange[]): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [role, who] of Object.entries(answer.map)) if (!answer.gone.includes(role)) out[role] = [...who];
   for (const { act, role, subject } of changes) {
+    if (!answer.roles.includes(role)) continue;
     const who = (out[role] ?? []).filter((s) => s !== subject);
     out[role] = act === "add" ? [...who, subject] : who;
   }
   return Object.fromEntries(Object.entries(out).filter(([, who]) => who.length > 0));
 }
 
-/** The changes that `answer` does not hold yet. */
+/** The changes that `answer` does not hold yet. A change of a role that the app does not have any more is none, because no save takes it. */
 export const openChanges = (answer: RolesAnswer, changes: readonly RoleChange[]): RoleChange[] =>
-  changes.filter((c) => (answer.map[c.role] ?? []).includes(c.subject) === (c.act === "remove"));
+  changes.filter((c) => answer.roles.includes(c.role) && (answer.map[c.role] ?? []).includes(c.subject) === (c.act === "remove"));
 
 /** One name under a role. `change` is a change of it that is not saved. */
 export interface RoleEntry {

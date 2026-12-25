@@ -137,6 +137,19 @@ describe("the sheet of lines", () => {
   });
 });
 
+describe("the lines of an app that needs an update (SHARE-1g-2)", () => {
+  // Mutation: drop the `changed` test of StudioSheet. Red.
+  it("say so, and ask for no role", () => {
+    start();
+    const who: Rights = { owner: false, can: parseCan({ ...RAW, job: { ...READS, changed: "write" } }) };
+    const [parent, child] = objectsOf(who);
+    const said = words(render(StudioSheet, { parent, child, lines: { key: "lines", label: "Lines", child: "line", back: "job" } as never, recordId: "r1",
+      door: { scope: "t" } as never, actions: ACTIONS, ...who }));
+    expect(said).toContain("Ask the owner of the app to update it.");
+    expect(said).not.toContain("role");
+  });
+});
+
 describe("the comment box", () => {
   const canPost = (who: Rights) => {
     start();

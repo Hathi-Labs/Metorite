@@ -69,8 +69,7 @@ import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import {
   STUDIO_OFF, createDoorKeeper, getLivePackage, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
-import { hidesRecords, mayWrite, readOnlyWords, seesNothing, writesAny } from "@/lib/studio/memberCan";
-import { HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE } from "@/lib/studio/doorWords";
+import { hiddenWords, hidesRecords, mayWrite, readOnlyWords, seesNothing, writesAny } from "@/lib/studio/memberCan";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { invalidate } from "@/lib/dataCache";
 import { APP_PAGE_KEY_PREFIX } from "@/lib/studio/liveKey";
@@ -153,7 +152,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const hidden = !!d && !!object && hidesRecords(controls, object.name, d.objects);
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
-  const targets = useMemo(() => relationTargets(detail.data?.objects ?? [], controls.actions), [detail.data?.objects, controls.actions]);
+  const targets = useMemo(() => relationTargets(detail.data?.objects ?? [], controls.actions, controls), [detail.data?.objects, controls]);
   // One page holds at most 100 records, the most that the store gives. The Table and the Board read it.
   const list = useMemo(() => ({ action: `object:${object?.name ?? "none"}.list`, args: { limit: PAGE_LIMIT } }), [object?.name]);
   const canUpdate = !!object && verbMap(controls.actions)[`object:${object.name}.update`] !== undefined;
@@ -239,7 +238,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
         <SelectButton label="Object" value={object.name} widthClass="w-48" options={objectPicks}
           onChange={(v) => router.replace(previewHref(pkg, v))} />
         {note ? <span role="status" className="text-xs text-muted-foreground">{note}</span> : null}
-        {writesAny(controls) || seesNothing(controls, detail.data.objects) ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords(controls, detail.data.objects)}</span>}
+        {writesAny(controls) || seesNothing(controls, detail.data.objects) ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords({ ...controls, objects: detail.data.objects })}</span>}
       </>
     }>
       {draftLine}
@@ -248,7 +247,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
       {INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
       {hidden ? (
-        <EmptyState icon="Lock" message={seesNothing(controls, detail.data.objects) ? NO_RECORDS_SENTENCE : HIDDEN_RECORDS_SENTENCE} />
+        <EmptyState icon="Lock" message={seesNothing(controls, detail.data.objects) ? readOnlyWords({ ...controls, objects: detail.data.objects }) : hiddenWords(controls, object.name)} />
       ) : !canList ? (
         <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>
       ) : (

@@ -71,7 +71,6 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import Badge from "@/components/ui/Badge";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type Row, type StudioDataDoor, canRetryRead, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
-import { NO_RECORDS_SENTENCE } from "@/lib/studio/doorWords";
 import { homeGreeting } from "@/lib/studio/homeGreeting";
 import { emptyDoor, emptyProbeOn } from "@/lib/studio/layoutProbe";
 import { floorPages, floorSubtitle, floorView, isFloor, recordFull } from "@/lib/studio/floorView";
@@ -350,8 +349,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   }), [detail.views, detail.pages, detail.actions, detail.objects]);
   // REL-R3. A relation field of a form picks its record from these objects, through the door.
   // A code screen also names the object of each lines field, so its guard reads the keys of a line.
-  const screenRights = useMemo(() => ({ ...controls, childOf: linesOf(detail.objects) }), [controls, detail.objects]);
-  const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
+  const screenRights = useMemo(() => ({ ...controls, childOf: linesOf(detail.objects), objects: detail.objects }), [controls, detail.objects]);
+  const targets = useMemo(() => relationTargets(detail.objects, controls.actions, controls), [detail.objects, controls]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
   // STU-LAND review P0c of PR 4156: a code view takes the full row only on the code-first fact.
   const codeFirst = useStudioCodeFirstOn();
@@ -808,7 +807,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // SHARE-1f-2: a page of a member with no role says the sentence once, in the card of its form or here.
   // SHARE-1g-2: a member who reads nothing, with no page in the address and no row in the rail, gets one calm sentence.
   const nothing = pageParam === null && !opened && sections.length === 0 && seesNothing(controls, detail.objects);
-  const words = readOnlyWords(controls, detail.objects);
+  const words = readOnlyWords({ ...controls, objects: detail.objects });
   const said = nothing || !!controls.can && cells.some((c) => {
     const v = detail.views.find((x) => x.id === c.view);
     const m = v ? mapView(v, ctx) : null;
@@ -854,7 +853,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
       <div className="flex h-full flex-col" onClickCapture={onLinkClick}>
       {above ? <div className="shrink-0 px-3 pt-3 empty:hidden sm:px-4 sm:pt-4">{above}</div> : null}
       <div className="min-h-0 flex-1">
-      {nothing ? <div className="p-3 sm:p-4"><EmptyState icon="Lock" message={NO_RECORDS_SENTENCE} /></div> : <StudioPage bare codeFirst={codeFirst} title={detail.name.trim() || "App"}
+      {nothing ? <div className="p-3 sm:p-4"><EmptyState icon="Lock" message={words} /></div> : <StudioPage bare codeFirst={codeFirst} title={detail.name.trim() || "App"}
         manifest={manifest} pageId={built.page.id} state={state} onTab={setTab} foldScope={pkg}
         renderCount={(c) => {
           if (hidesRecords(controls, c.object, detail.objects)) return null;

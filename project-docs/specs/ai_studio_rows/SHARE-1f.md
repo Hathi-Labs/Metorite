@@ -40,6 +40,9 @@ A code screen of such a member opens no approval card, because the server refuse
 - A member who reads nothing gets one sentence: "You cannot see the records of this app yet. Ask its owner for a role." The bar says no other sentence.
 - Each block of such an object says: "You cannot see these records. Ask the owner of the app for a role." It makes no read. So it draws no filter, no count and no "yet". This holds for a table, a board, a chart, a stat, a detail, a calendar, a tree and a PDF block. It holds also for a related table and a sheet of lines.
 - The activity of a record leaves out the comments that the member does not read.
+- The picker of a relation offers no object that the member does not read. The field then asks for the id of the record.
+- **An app that needs an update.** `can` holds `changed` for each object. `read` means that a newer publish changed its access, so the door answers `app_changed` for each act. `write` means the same for the writes that the role has, because the access of a roll-up parent changed. Null means none. Each sentence above is then the one of the door: "The access rules of this app changed after it was installed. Ask the owner of the app to update it, then try again."
+- An older gateway sends no `changed`. The screen then says "You cannot see these records now. Ask the owner of the app." This is true for both reasons.
 - ⚠️ A limit: a row rule can show no record to a member who reads the object. The table then says "No jobs yet", as for an empty table. `can` names no row rule, and the read answers only the count of the rows that the member sees. So the screen cannot tell the two apart.
 - ⚠️ A limit: a code screen draws its own words for an empty list.
 

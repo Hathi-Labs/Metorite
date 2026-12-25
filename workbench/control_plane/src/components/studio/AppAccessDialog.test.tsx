@@ -14,9 +14,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import AppAccessButton, { AppAccessBody, RolesSection } from "@/components/studio/AppAccessDialog";
+import AppAccessButton, { AppAccessBody, NEXT_KEY, RolesSection, focusOf, sharedDirectory } from "@/components/studio/AppAccessDialog";
 import real from "@/lib/studio/__fixtures__/appAccess.json";
-import { FIRST_VIEW, MARKED_WORDS, NO_DETAILS_WORDS, REFUSED_WORDS, type RolesView, UNSURE_WORDS, markKey } from "@/lib/studio/appAccess";
+import { FIRST_VIEW, MARKED_WORDS, NO_DETAILS_WORDS, REFUSED_WORDS, type RolesView, SIGNED_OUT_WORDS, UNSURE_WORDS, markKey } from "@/lib/studio/appAccess";
 import { type Audience, CORE_LINE, PUBLISH_FIRST, parseAudience, parseRoles, readLabels } from "@/lib/studio/appAccessModel";
 
 const K = "@kiteandco.example";
@@ -27,7 +27,7 @@ const view = (body: unknown, over: Partial<RolesView> = {}): RolesView => {
     names: Object.fromEntries(Object.entries(answer.reach ?? {}).flatMap(([s, r]) => (r.name ? [[s, r.name]] : []))), ...over };
 };
 const nothing = () => {};
-const draw = (v: RolesView) => renderToStaticMarkup(createElement(RolesSection, { view: v, search: async () => [], onAdd: nothing, onRemove: nothing,
+const draw = (v: RolesView) => renderToStaticMarkup(createElement(RolesSection, { view: v, search: async () => [], onAdd: nothing, onRemove: nothing, onKeep: nothing, onClose: nothing,
   onRetry: nothing, onReadAgain: nothing, onLoad: nothing, fieldId: (r: string) => `f-${r}` }));
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 const body = (data: Audience) => renderToStaticMarkup(createElement(AppAccessBody, { found: { kind: "ok", data }, onRetry: nothing,
@@ -41,9 +41,9 @@ describe("the roles of one install", () => {
     expect(said).toContain("Rohan Mehta rohan@kiteandco.example Remove");
     expect(said).toContain("Operations Team: operations 1 of 3 people gets this role.");
     expect(said).toContain("Everyone who has this app 3 of 7 people get this role.");
-    expect(said).toContain("Meera Shah meera@kiteandco.example Does not have this app yet");
+    expect(said).toContain("Meera Shah meera@kiteandco.example You have not shared the app with this person");
     expect(said).not.toMatch(/site_|\+editor|no_share|group:|install/);
-    expect(html).toContain('aria-label="Remove Rohan Mehta from Manager"');
+    expect(html).toContain('aria-label="Remove Rohan Mehta (rohan@kiteandco.example) from Manager"');
   });
   it("a role with nobody says so, and offers the search", () => {
     const html = draw(view(real.empty.body));
@@ -58,7 +58,7 @@ describe("the roles of one install", () => {
   it("a role that is gone stands apart, with its names and no search", () => {
     const html = draw(view(real.goneRoles.body));
     const said = text(html);
-    expect(said).toContain("Accountant No longer in the app Karthik Iyer, Rohan Mehta. This role does nothing now. Your next change here takes it out of the list.");
+    expect(said).toContain("Accountant No longer in the app Karthik Iyer karthik@kiteandco.example Rohan Mehta rohan@kiteandco.example This role does nothing now. Your next change here takes it out of the list.");
     expect(html).not.toContain('id="f-accountant"');
   });
   it("a 422 marks the one name", () => {
@@ -90,6 +90,57 @@ describe("the roles of one install", () => {
   });
 });
 
+describe("the focus when an act ends", () => {
+  /** The control with the id of `focusOf`, from the markup. */
+  const target = (v: RolesView) => new RegExp(`<(input|button)[^>]*id="f-${focusOf(v).replace("+", "[+]")}"[^>]*>`).exec(draw(v));
+  const add = [{ act: "add", role: "site_crew", subject: "org" }] as const;
+  const role = "site_crew";
+  it.each<[string, RolesView, string, string]>([
+    ["a save", view(real.empty.body, { role, notice: "Saved." }), "input", role],
+    ["a lost answer with no second read", view(real.empty.body, { role, changes: add, problem: { words: UNSURE_WORDS, next: "read" } }), "button", NEXT_KEY],
+    ["a 409", view(real.empty.body, { role, changes: add, problem: { words: "x", next: "retry" } }), "button", NEXT_KEY],
+    ["a refused name", view(real.empty.body, { role, changes: add, problem: { words: MARKED_WORDS, next: null } }), "input", role],
+    ["a role that is gone", view(real.goneRoles.body, { role: "accountant", problem: { words: "x", next: null } }), "input", "manager"],
+    ["a section that stopped", { ...view(real.empty.body, { role }), phase: "stopped", words: "x" }, "button", NEXT_KEY],
+    ["a failed load", { ...FIRST_VIEW, phase: "error", words: "x" }, "button", NEXT_KEY],
+    ["a read of the details", view(real.save.body, { role }), "input", role],
+  ])("after %s it is on a control that works", (_name, v, tag, key) => {
+    expect(focusOf(v)).toBe(key);
+    const at = target(v)!;
+    expect(at[1]).toBe(tag);
+    expect(at[0]).not.toContain('disabled=""');
+  });
+});
+
+describe("the names of the buttons", () => {
+  const labels = (v: RolesView) => [...draw(v).matchAll(/aria-label="((?:Remove|Keep) [^"]*)"/g)].map((m) => m[1]);
+  it("each Remove has its own name, also for two people with one name", () => {
+    const answer = { ...parseRoles(real.empty.body)!, map: { manager: ["a@x.test", "b@x.test"], site_crew: ["a@x.test"] } };
+    const got = labels(view(real.empty.body, { answer, names: { "a@x.test": "Ana", "b@x.test": "Ana" } }));
+    expect(got).toEqual(["Remove Ana (a@x.test) from Manager", "Remove Ana (b@x.test) from Manager", "Remove Ana (a@x.test) from Site crew"]);
+  });
+  it("a removal that is not saved has a Keep button, and none while it runs", () => {
+    const changes = [{ act: "remove", role: "manager", subject: `rohan${K}` }] as const;
+    const problem = { words: "x", next: "retry" } as const;
+    expect(labels(view(real.save.body, { changes, problem }))).toContain("Keep Rohan Mehta (rohan@kiteandco.example) in Manager");
+    expect(labels(view(real.save.body, { changes, busy: true })).join()).not.toMatch(/Keep|Remove Rohan Mehta/);
+  });
+});
+
+describe("the directory of one open", () => {
+  it("asks once for each query, for all the roles, and again after a failure", async () => {
+    const asked: string[] = [];
+    let fail = true;
+    const search = sharedDirectory(async (q) => { asked.push(q); if (q === "bad" && fail) throw new Error("x"); return []; });
+    await Promise.all([search(""), search(""), search(""), search("an"), search(" AN ")]);
+    expect(asked).toEqual(["", "an"]);
+    await expect(search("bad")).rejects.toThrow();
+    fail = false;
+    await search("bad");
+    expect(asked).toEqual(["", "an", "bad", "bad"]);
+  });
+});
+
 describe("the dialog", () => {
   it("one way: who has the app, then the roles, with no word about ways", () => {
     const said = text(body(parseAudience(real.audience.body)!));
@@ -106,16 +157,19 @@ describe("the dialog", () => {
     expect(said).toContain("People you share the app with (does not count now)");
     expect(said).toContain("These people have version 1 of the app. The newest version is 2.");
     expect(said).toContain("2 more teams have the app and do not show here.");
+    expect(html).toContain('<h3 class="text-sm font-semibold">');
     // Only the section that counts is open.
     expect(html.match(/data-roles/g)).toHaveLength(1);
     expect(text(body({ ...base, installs: [{ ...mine, hidden: "another_install_in_front" }] }))).toContain("The roles here do not count now.");
   });
   it("an app with no install, a 403 and a failed read each say the next step", () => {
     expect(text(body({ liveVersion: null, words: [], installs: [], installsMore: 0 }))).toContain(PUBLISH_FIRST);
-    const other = (kind: "refused" | "lost") => text(renderToStaticMarkup(createElement(AppAccessBody, { found: { kind }, onRetry: nothing, roles: () => null })));
+    const other = (kind: "refused" | "lost" | "signedOut") => text(renderToStaticMarkup(createElement(AppAccessBody, { found: { kind }, onRetry: nothing, roles: () => null })));
     expect(other("refused")).toContain(REFUSED_WORDS);
     expect(other("refused")).not.toContain("Try again");
     expect(other("lost")).toContain("Try again");
+    expect(other("signedOut")).toContain(SIGNED_OUT_WORDS);
+    expect(other("signedOut")).not.toMatch(/Try again|Read again/);
   });
 });
 

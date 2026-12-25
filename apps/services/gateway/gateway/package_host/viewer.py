@@ -336,7 +336,7 @@ def _saves_lines(viewer: Viewer, name: str | None, rows: Sequence[StudioObject],
 
 
 def can_do(app: InstalledApp, viewer: Viewer,
-           rows: Sequence[StudioObject], core: bool) -> dict[str, dict[str, list[str]]] | None:
+           rows: Sequence[StudioObject], core: bool) -> dict[str, dict[str, Any]] | None:
     """SHARE-1f. What *viewer* may do on each object of the installed version, or
     None while ``STUDIO_APP_ROLES_ORGS`` leaves the org out. Pure.
 
@@ -363,6 +363,11 @@ def can_do(app: InstalledApp, viewer: Viewer,
       one of the two shows, and ``unread`` still names it. So the screen can say
       "Hidden" for an empty value, and it never says "empty" for a hidden one.
 
+    * ``changed`` (SHARE-1g-2): what a newer publish stops, or None. ``read``: the access
+      of the object changed, so the door answers ``app_changed`` for each act of each
+      member. ``write``: the member reads it, and each write that the role has stops for
+      the access of a roll-up parent. So a screen asks for an update, and not for a role.
+
     A changed access gives an entry with no verb, as no role does. ⚠️ ``can``
     holds names and no value, so *viewer* needs no surface (SHARE-2c). A key that
     only the surface withholds (``withheld_keys``) is not in ``closed``, because the
@@ -383,7 +388,8 @@ def can_do(app: InstalledApp, viewer: Viewer,
     * an action whose ``set`` pins a key of ``closed``."""
     if viewer.installed is None:
         return None
-    declared, out = _declared_verbs(app), {}
+    declared = _declared_verbs(app)
+    out: dict[str, dict[str, Any]] = {}
     by_name = {o.name: o for o in rows}
     shut: dict[str, frozenset[str]] = {}
     lined: set[str] = set()
@@ -398,16 +404,20 @@ def can_do(app: InstalledApp, viewer: Viewer,
         closed: frozenset[str] = frozenset()
         no_new: list[str] = []
         unread = known
+        changed: str | None = None
         try:
             scope = object_scope(viewer, obj)
             unread = unread_keys(obj, scope, rows, sources) & known
             shut[obj.name] = known & scope.closed_keys()
         except AccessChanged:
             scope = Scope(viewer.email, False)
+            changed = "read"
         if scope.reads:
             verbs += [v for v in READ_VERBS if v in mine]
-        if scope.writes and obj.writer is None and may_save(viewer, obj.name, core) \
-                and not _write_stops(viewer, obj.name, rows):
+        writer = scope.writes and obj.writer is None and may_save(viewer, obj.name, core)
+        if writer and _write_stops(viewer, obj.name, rows):
+            changed = "write" if set(WRITE_VERBS) & mine else None
+        elif writer:
             writes = [v for v in WRITE_VERBS if v in mine
                       and not (obj.append_only and v != "create")]
             if "create" in writes and create_never_saves(obj, scope, rows, sources, known):
@@ -426,7 +436,7 @@ def can_do(app: InstalledApp, viewer: Viewer,
                                       app.field_keys(child.name), link=f.lines):
                     no_new.append(f.key)
         out[obj.name] = {"verbs": verbs, "closed": sorted(closed), "unread": sorted(unread),
-                         "no_new": sorted(no_new)}
+                         "no_new": sorted(no_new), "changed": changed}
     # The door asks no declared verb for a line, so a child with no verb is written too.
     for name in lined & set(out):
         out[name]["closed"] = sorted(set(out[name]["closed"]) | shut.get(name, frozenset()))
