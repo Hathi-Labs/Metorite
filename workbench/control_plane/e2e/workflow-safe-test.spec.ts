@@ -13,7 +13,10 @@
  * - a second press starts a second run (`testLock`, `canRunAgain`);
  * - the phone menu offers "Safe test" while a test starts;
  * - a failed save leaves the buttons dead (the unlock in `finally`);
- * - a past real run reads "Nothing was sent" after a safe test.
+ * - a past real run reads "Nothing was sent" after a safe test;
+ * - a safe test saves a trigger, which goes live at once (`save("draft")`);
+ * - a late answer of the history covers a real run (`inspectSeq`);
+ * - a stream that breaks says nothing (`es.onerror`).
  *
  * `CAPTURE_DIR=<folder>` writes the captures.
  */
@@ -64,7 +67,10 @@ const REAL_NODES = NODES.map(([id]) => ({ event: "node", node_id: id, status: "o
 const frame = (e: object) => `data: ${JSON.stringify(e)}\n\n`;
 
 /** What a test makes slow or broken. Each one is off at the start. */
-interface Faults { save?: Promise<void>; saveFails?: boolean; detail?: Promise<void>; detailFails?: boolean }
+interface Faults {
+  save?: Promise<void>; saveFails?: boolean; detail?: Promise<void>; detailFails?: boolean;
+  streamBreaks?: boolean; saves?: Record<string, unknown>[];
+}
 
 async function open(page: Page, faults: Faults = {}): Promise<{ path: string; body: unknown }[]> {
   const posts: { path: string; body: unknown }[] = [];
@@ -83,6 +89,9 @@ async function open(page: Page, faults: Faults = {}): Promise<{ path: string; bo
       });
     }
     if (path === "/api/workflows/runs/run-safe/stream") {
+      if (faults.streamBreaks) {
+        return route.fulfill({ contentType: "text/event-stream", body: frame({ event: "node", node_id: "start", status: "ok" }) });
+      }
       return route.fulfill({
         contentType: "text/event-stream",
         body:
@@ -99,6 +108,7 @@ async function open(page: Page, faults: Faults = {}): Promise<{ path: string; bo
     if (path === "/api/workflows/runs/run-past") return route.fulfill({ json: PAST });
     if (path === "/api/workflows/wf1/runs") return route.fulfill({ json: [RUN, PAST] });
     if (path === "/api/workflows/wf1") {
+      if (req.method() !== "GET") faults.saves?.push(req.postDataJSON());
       if (req.method() !== "GET") await faults.save;
       if (req.method() !== "GET" && faults.saveFails) return route.fulfill({ status: 500, json: {} });
       return route.fulfill({ json: WORKFLOW });
@@ -144,7 +154,7 @@ test("a safe test calls the safe door, and says what did not run", async ({ page
   const step = page.locator('.react-flow__node[data-id="agent"]');
   await expect(step.getByText("skipped", { exact: true })).toBeVisible();
   await expect(step.getByText("done", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("no data from agent, so this result may differ in a real run")).toBeVisible();
+  await expect(page.getByText("no data from Read the request, so this result may differ in a real run")).toBeVisible();
   expect(posts).toEqual([{ path: "/api/workflows/wf1/safe-test", body: { payload: { body: "example" } } }]);
   await shoot(page, "done");
 });
@@ -204,7 +214,11 @@ test("one test at a time, and a past real run never reads as safe", async ({ pag
   faults.save = new Promise<void>((r) => (release = r));
   await page.locator('input[value="Clinic booking"]').fill("Clinic booking 2");
   await page.getByRole("button", { name: "Test", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Run again safely" })).toBeDisabled();
+  // The past run leaves the console at the press, and no row opens meanwhile.
+  await expect(page.getByRole("button", { name: "Run again safely" })).toHaveCount(0);
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await expect(page.getByTitle("Inspect this run", { exact: false }).first()).toBeDisabled();
+  await page.getByRole("button", { name: "Run console", exact: true }).click();
   expect(posts).toHaveLength(1);
   release();
   await expect(page.getByText('{"real":"agent"}')).toBeVisible();
@@ -258,4 +272,52 @@ test("after a failed save, the next test goes", async ({ page }) => {
   await safe.click();
   await expect(page.getByText("Safe test done. Nothing was sent.")).toBeVisible();
   expect(posts).toHaveLength(1);
+});
+
+test("a safe test never saves a trigger, and the change stays to save", async ({ page }) => {
+  test.setTimeout(150_000);
+  const saves: Record<string, unknown>[] = [];
+  await open(page, { saves });
+  await expect(page.locator(".react-flow__node")).toHaveCount(3, { timeout: 90_000 });
+  await page.getByTitle("Configure triggers").click();
+  await page.getByRole("button", { name: "Add event" }).click();
+  await page.getByRole("button", { name: "Safe test", exact: true }).click();
+  await expect(page.getByText("Safe test done. Nothing was sent.")).toBeVisible();
+  expect(saves).toHaveLength(1);
+  expect(Object.keys(saves[0]).sort()).toEqual(["graph", "name"]);
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(() => saves.length).toBe(2);
+  expect(saves[1].triggers).toHaveLength(1);
+});
+
+test("a late answer of the history never covers a real run", async ({ page }) => {
+  test.setTimeout(150_000);
+  let release = () => {};
+  const posts = await open(page, { detail: new Promise<void>((r) => (release = r)) });
+  await expect(page.locator(".react-flow__node")).toHaveCount(3, { timeout: 90_000 });
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.getByTitle("Inspect this run", { exact: false }).nth(0).click();
+  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await page.getByRole("button", { name: "Run console", exact: true }).click();
+  await expect(page.getByText("run succeeded")).toBeVisible();
+  const answered = page.waitForResponse("**/api/workflows/runs/run-safe");
+  release();
+  await answered;
+  await page.waitForTimeout(300);
+  await expect(page.getByText("Nothing was sent")).toHaveCount(0);
+  await expect(page.getByText('{"real":"agent"}')).toBeVisible();
+  await expect(page.locator('.react-flow__node[data-id="agent"]').getByText("skipped", { exact: true })).toHaveCount(0);
+  expect(posts.map((p) => p.path)).toEqual(["/api/workflows/wf1/run"]);
+});
+
+test("a test whose stream breaks says so, and never says that nothing was sent", async ({ page }) => {
+  test.setTimeout(150_000);
+  await open(page, { streamBreaks: true });
+  await expect(page.locator(".react-flow__node")).toHaveCount(3, { timeout: 90_000 });
+  await page.getByRole("button", { name: "Safe test", exact: true }).click();
+  await expect(page.getByText("The page lost this run before its end. Open it from History.")).toBeVisible();
+  await expect(page.getByText("Nothing was sent")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Safe test", exact: true })).toBeEnabled();
 });

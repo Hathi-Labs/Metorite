@@ -90,6 +90,9 @@ export default function RunConsole({
   safe = false,
   onRunAgain,
   canRunAgain = true,
+  starting = false,
+  note = null,
+  stepNames = {},
 }: {
   workflowId: string;
   events: RunEvent[];
@@ -103,6 +106,12 @@ export default function RunConsole({
   onRunAgain?: (runId: string) => void;
   /** False while a test starts or runs. */
   canRunAgain?: boolean;
+  /** A test was pressed, and its run has not begun. */
+  starting?: boolean;
+  /** What the page could not read of the live run. */
+  note?: string | null;
+  /** The name of each step on the canvas, by its id. */
+  stepNames?: Record<string, string>;
 }) {
   const [tab, setTab] = useState<"console" | "history">("console");
   const [history, setHistory] = useState<RunSummary[]>([]);
@@ -110,16 +119,25 @@ export default function RunConsole({
   const [inspected, setInspected] = useState<RunDetail | null>(null);
   const [inspectLoading, setInspectLoading] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  /** The number of the newest drill-in. A new test makes each older answer void. */
+  const inspectSeq = useRef(0);
+  const testing = starting || running;
+  const stepName = (stepId?: string) => (stepId && stepNames[stepId]) || stepId;
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [events]);
 
   /* eslint-disable react-hooks/set-state-in-effect */
-  // A new live run takes over the console + canvas — drop the drill-in.
+  // A new test takes over the console + canvas from its press — drop the
+  // drill-in, and a late answer of one: a past safe test must never cover a
+  // real run with "Nothing was sent".
   useEffect(() => {
-    if (running) setInspected(null);
-  }, [running]);
+    if (!testing) return;
+    inspectSeq.current += 1;
+    setInspected(null);
+    setInspectLoading(null);
+  }, [testing]);
 
   useEffect(() => {
     if (tab !== "history" || collapsed) return;
@@ -142,10 +160,12 @@ export default function RunConsole({
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const inspectRun = (run: RunSummary) => {
-    if (running || inspectLoading) return;
+    if (!canRunAgain || testing || inspectLoading) return;
+    const seq = ++inspectSeq.current;
     setInspectLoading(run.id);
     getRun(run.id)
       .then((detail) => {
+        if (inspectSeq.current !== seq) return;
         setInspected(detail);
         setTab("console");
         onPaintRun?.(detail.node_results, detail.run_mode === "safe");
@@ -153,7 +173,9 @@ export default function RunConsole({
       .catch(() => {
         /* row stays as-is; the run may have been pruned */
       })
-      .finally(() => setInspectLoading(null));
+      .finally(() => {
+        if (inspectSeq.current === seq) setInspectLoading(null);
+      });
   };
 
   const clearInspection = () => {
@@ -234,7 +256,7 @@ export default function RunConsole({
           {shownEvents.length === 0 && (
             <p className="text-muted-foreground">
               Press <span className="text-foreground">Test ▸</span> to run the
-              draft with sample trigger data — each node streams its status and
+              draft for real with sample trigger data — each node streams its status and
               output here. <span className="text-foreground">Safe test</span>{" "}
               sends nothing: it runs only the data steps. Click a run in{" "}
               <span className="text-foreground">History</span> to replay its
@@ -251,7 +273,7 @@ export default function RunConsole({
                 </span>
               ) : (
                 <span className="min-w-0">
-                  <span className="text-foreground">{ev.node_id}</span>{" "}
+                  <span className="text-foreground">{stepName(ev.node_id)}</span>{" "}
                   <span className="text-muted-foreground">
                     {shownSafe && didNotRun(ev.output) ? "did not run in this safe test" : ev.status}
                   </span>
@@ -267,7 +289,7 @@ export default function RunConsole({
                   {!!ev.no_data_from?.length && (
                     <span className="text-warning">
                       {" "}
-                      — no data from {ev.no_data_from.join(", ")}, so this result may differ in a real run
+                      — no data from {ev.no_data_from.map(stepName).join(", ")}, so this result may differ in a real run
                     </span>
                   )}
                   {ev.output !== undefined && ev.status === "ok" && !(shownSafe && didNotRun(ev.output)) && (
@@ -280,6 +302,11 @@ export default function RunConsole({
               )}
             </div>
           ))}
+          {note && !inspected && (
+            <p role="status" className="font-sans text-warning">
+              {note}
+            </p>
+          )}
           <div ref={endRef} />
         </div>
       )}
@@ -299,7 +326,7 @@ export default function RunConsole({
               <button
                 key={run.id}
                 onClick={() => inspectRun(run)}
-                disabled={running || inspectLoading !== null}
+                disabled={!canRunAgain || testing || inspectLoading !== null}
                 title="Inspect this run — paints its node results onto the canvas"
                 className="w-full flex items-center gap-2 py-1 text-[11px] border-b border-border/50 last:border-0 text-left hover:bg-secondary/50 tech-transition disabled:opacity-60 rounded-sm px-1 -mx-1"
               >

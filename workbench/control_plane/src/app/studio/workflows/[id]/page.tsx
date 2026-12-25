@@ -346,6 +346,8 @@ function EditorInner({ id }: { id: string }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [issues, setIssues] = useState<GraphIssue[]>([]);
   const [dirty, setDirty] = useState(false);
+  /** A trigger changed and is not saved. A trigger goes live with its save, so a safe test leaves it out. */
+  const [triggersDirty, setTriggersDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [showTriggers, setShowTriggers] = useState(false);
@@ -356,6 +358,8 @@ function EditorInner({ id }: { id: string }) {
   const [running, setRunning] = useState(false);
   /** The run that shows is a safe test (FO-61a). */
   const [safeRun, setSafeRun] = useState(false);
+  /** What the page could not read of the live run. The console shows it in full. */
+  const [runNote, setRunNote] = useState<string | null>(null);
   // Null until the member chooses: open on a desktop, shut on a phone (E7a).
   const [consoleCollapsed, setConsoleCollapsed] = useState<boolean | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -443,7 +447,10 @@ function EditorInner({ id }: { id: string }) {
     };
   }, [nodes, edges]);
 
-  const save = useCallback(async (): Promise<boolean> => {
+  // `parts`: "draft" saves the name and the steps, and leaves the triggers out.
+  // The gateway puts a saved trigger of a published workflow live at once.
+  const save = useCallback(async (parts: "all" | "draft" = "all"): Promise<boolean> => {
+    const withTriggers = parts === "all";
     setSaving(true);
     setNotice(null);
     setRefusal(null);
@@ -452,11 +459,12 @@ function EditorInner({ id }: { id: string }) {
       const wf = await updateWorkflow(id, {
         name: name.trim() || "Untitled workflow",
         graph: toGraph(),
-        triggers: cleanTriggers(triggers),
+        ...(withTriggers ? { triggers: cleanTriggers(triggers) } : {}),
       });
       // The save answer holds no versions or hook fields: keep what the page already has.
       setDetail((d) => (d ? { ...d, ...wf } : wf));
-      setDirty(false);
+      if (withTriggers) setTriggersDirty(false);
+      setDirty(!withTriggers && triggersDirty);
       return true;
     } catch (e) {
       setNotice(String(e instanceof Error ? e.message : e));
@@ -465,7 +473,7 @@ function EditorInner({ id }: { id: string }) {
     } finally {
       setSaving(false);
     }
-  }, [id, name, toGraph, triggers]);
+  }, [id, name, toGraph, triggers, triggersDirty]);
 
   // ── Canvas callbacks ────────────────────────────────────────────────────
   const onNodesChange = useCallback((changes: NodeChange[]) => {
@@ -897,6 +905,11 @@ function EditorInner({ id }: { id: string }) {
     [],
   );
 
+  const stepNames = useMemo(
+    () => Object.fromEntries(nodes.map((n) => [n.id, (n.data as CCNodeData).label])),
+    [nodes],
+  );
+
   // `how`: "real" runs each step, "safe" sends nothing (FO-61a), and a run id
   // is a safe test with the stored input of that past run.
   const onTest = useCallback(async (how: "real" | "safe" | { again: string } = "real") => {
@@ -909,6 +922,7 @@ function EditorInner({ id }: { id: string }) {
     setSafeRun(safe);
     setNotice(null);
     setRefusal(null);
+    setRunNote(null);
     setRunEvents([]);
     setConsoleCollapsed(false);
     setNodes((ns) =>
@@ -918,7 +932,7 @@ function EditorInner({ id }: { id: string }) {
       })),
     );
     try {
-      if (!(await save())) return;
+      if (!(await save(safe ? "draft" : "all"))) return;
       let payload: Record<string, unknown> = {};
       try {
         // A run again reads its input on the server, never from this box.
@@ -963,7 +977,7 @@ function EditorInner({ id }: { id: string }) {
                 })
                 .catch(() => {
                   if (testSeq.current !== seq) return;
-                  setNotice("The page could not read which steps had no data. Open this run from History.");
+                  setRunNote("The page could not read which steps had no data. Open this run from History.");
                 });
             }
           }
@@ -971,7 +985,11 @@ function EditorInner({ id }: { id: string }) {
           /* ignore malformed frames */
         }
       };
-      es.onerror = over;
+      es.onerror = () => {
+        over();
+        if (testSeq.current !== seq) return;
+        setRunNote("The page lost this run before its end. Open it from History.");
+      };
     } catch (e) {
       const err = e instanceof ApiError ? e : null;
       if (err && err.issues().length) {
@@ -1264,7 +1282,7 @@ function EditorInner({ id }: { id: string }) {
           )}
           {/* On a phone, Save and Validate show their icon and keep their name for a screen reader. */}
           <button
-            onClick={save}
+            onClick={() => void save()}
             disabled={saving || !dirty}
             aria-label={phone ? (dirty ? "Save" : "Saved") : undefined}
             className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground hover:bg-secondary tech-transition flex items-center gap-1 disabled:opacity-50"
@@ -1405,6 +1423,7 @@ function EditorInner({ id }: { id: string }) {
           onChange={(next) => {
             setSaveError(null);
             setTriggers(next);
+            setTriggersDirty(true);
             setDirty(true);
           }}
           onClose={() => setShowTriggers(false)}
@@ -1598,6 +1617,9 @@ function EditorInner({ id }: { id: string }) {
         onToggle={() => setConsoleCollapsed((c) => !runConsoleCollapsed(c, phone))}
         onPaintRun={paintRunResults}
         safe={safeRun}
+        note={runNote}
+        starting={busy === "test" || busy === "safe"}
+        stepNames={stepNames}
         canRunAgain={busy === null && !running}
         onRunAgain={(runId) => void onTest({ again: runId })}
       />
