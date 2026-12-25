@@ -4827,10 +4827,13 @@ async def _run_read(db: Any, member: str, package: _App, ref: UsesRef, raw: byte
 def _export_refusal(user: UserContext, ref: UsesRef | None) -> str | None:
     """BRAIN-9a. The refusal of a caller that is not a person at a screen, before
     the body read. An outside agent and an agent run read no export of another
-    app, and a run with no person present does not either. Each other source: None."""
+    app, and a run with no person present does not either. A run that an agent
+    started for the member, and a sandbox call, are agents too (the pattern of
+    ``packages._acting_agent``). Each other source: None."""
     if ref is None or ref.source != APP_EXPORT:
         return None
-    if user.agent is not None or getattr(user, "is_agent", False):
+    if (user.agent is not None or getattr(user, "is_agent", False)
+            or getattr(user, "run_agent", None) or getattr(user, "sandbox", None) is not None):
         return OUTSIDE_AGENT
     return SOURCE_NOT_OPEN if no_person_present() else None
 
