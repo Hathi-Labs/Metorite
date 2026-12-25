@@ -489,11 +489,12 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                     raise data_publish.Refused("no_version", data_restore.NO_VERSION)
                 # The same version stays live, so each install keeps its version too.
                 moves = await _restore_installs(db, user, pid, version, old) if made else []
-                await data_restore.put_files_back(db, backup, done, version.version)
+                await data_restore.put_files_back(db, backup, done)
                 # No `reads`, on purpose (SHARE-2c-2): a view of then may read a field that is
                 # restricted now. The door refuses that read, so it must not stop an undo.
                 await objects_store.sync_objects(
                     db, user.email, package_id=pid, objects=fitted.objects)
+                await data_restore.renew_renders(db, backup, done, version.version)
                 await data_restore.follow_ledgers(db, user.email, backup, done, deadline)
             except (store.PackageStoreError, objects_store.ObjectsOutOfSync):
                 if not fitted.ledgers:

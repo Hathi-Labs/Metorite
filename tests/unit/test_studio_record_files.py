@@ -857,7 +857,10 @@ def test_no_statement_updates_the_name_type_or_size() -> None:
     assert {k: v for k, v in hits.items() if v} == {}
     updates = [n for n, sql in _sql_constants().items() if re.search(r"\bUPDATE\b", sql)]
     assert sorted(updates) == ["_CLAIM_SQL", "_DROP_RELEASED_SQL", "_DROP_STALE_SQL",
-                               "_RELEASE_SQL"]
+                               "_RELEASE_SQL", "_RENEW_RENDERS_SQL"]
+    # STU-MCP S3c: a restore gives a render the number of the new version, and nothing else.
+    assert files_store._RENEW_RENDERS_SQL.startswith(
+        "UPDATE studio_record_files f SET app_version = CAST(:version AS integer) FROM ")
 
 
 @pytest.mark.parametrize("name", ["_DROP_STALE_SQL", "_DROP_RELEASED_SQL"])

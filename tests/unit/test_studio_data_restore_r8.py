@@ -24,7 +24,10 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
 from acb_common.db import tenant_session
+from acb_common.studio_access import Viewer
 from fastapi import HTTPException
+from gateway.package_host import promotion
+from gateway.package_host import store as host_store
 from gateway.routes.studio import backups as routes
 from gateway.routes.studio import packages
 from gateway.studio import data_backups, data_restore, files_store, objects_store, packages_store
@@ -53,7 +56,17 @@ from tests.unit.test_studio_data_migrate_r8 import (  # noqa: F401
     _state,
     connection,
 )
-from tests.unit.test_studio_file_upload_r8 import ANA, OWEN, ZED, _admin, _record, _run
+from tests.unit.test_studio_file_upload_r8 import (
+    ANA,
+    OWEN,
+    PDF,
+    ZED,
+    _admin,
+    _oid,
+    _record,
+    _run,
+    _serve,
+)
 from tests.unit.test_studio_file_upload_r8 import world as _upload_world  # noqa: F401
 
 pytestmark = _DB_GATE
@@ -494,6 +507,52 @@ def test_r8_a_level_that_rose_does_not_stop_a_restore(
         world, "SELECT f.spec->>'sensitivity' FROM studio_object_fields f JOIN studio_objects o "
                "ON o.id = f.object_id WHERE o.name = 'case' AND f.key = 'pay'")] == [(new,)]
     assert [r["pay"] for r in _data(world, "case").values()] == [5]
+
+
+@pytest.mark.parametrize("closed", [None, ("case", 3), ("led", 0)])
+def test_r8_an_old_pdf_opens_for_a_viewer_only_when_no_table_is_more_closed(
+        world, monkeypatch, closed) -> None:  # noqa: F811
+    """A PDF prints the values that were open at its version. A field of any table that
+    is sensitive now can be in it, so the file then stays shut for a viewer (404).
+    Mutation: let ``objects_store.same_reach`` answer True -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def serve(member: str, rid: str, fid: str) -> int:
+        return (await _serve(world.a, member, world.pid, rid, fid, "case"))[0]
+
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            _object(d, "case")["fields"].append({"key": "pdf", "type": "file"})
+            d["actions"] = [*d.get("actions", []), {"id": "case_get", "uses": "object:case.get"}]
+        was = _ok(await _publish(world, await _draft(world, first), None))["version"]["version"]
+        await _record(world.a, OWEN, world.pid, "led", {"note": "x"})
+        rid = await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "pay": 5})
+        oid = await _oid(world.a, world.pid, "case")
+        async with tenant_session(world.a) as db:
+            fid = await files_store.put_file(
+                db, OWEN, package_id=world.pid, object_id=oid, record_id=rid, field_key="pdf",
+                name="case.pdf", mime="application/pdf", content=PDF, app_version=was)
+            assert await objects_store.update_record(
+                db, OWEN, oid, rid, {"pdf": {"id": fid}}, package_id=world.pid, viewer=Viewer(OWEN))
+            mine = await host_store.install_at_scope(
+                db, app_id=world.pid, scope_kind="private", scope_subject=OWEN)
+            await promotion.share_with_people(db, install_id=mine.id, emails=[ANA], sharer=OWEN)
+        out = [await serve(ANA, rid, fid)]
+        bid = (await _export(world))["backup_id"]
+
+        def second(d: Any) -> None:
+            if closed is None:
+                d["purpose"] = "Version three."
+            else:
+                _object(d, closed[0])["fields"][closed[1]]["sensitivity"] = "personal"
+        _ok(await _publish(world, await _draft(world, second), None))
+        out.append(await serve(ANA, rid, fid))
+        got = _ok(await _restore(world, bid))
+        assert got["version"]["version"] == was + 2
+        return [*out, await serve(ANA, rid, fid), await serve(OWEN, rid, fid)]
+
+    assert _run(world, go) == [200, 404, 200 if closed is None else 404, 200]
 
 
 @pytest.mark.parametrize("records", [0, 1])
