@@ -124,7 +124,7 @@ describe("what the page shows with two tiers", () => {
   it("names the tier of each member and keeps Unassigned", () => {
     const cell = (name: string) => words([row(name).kids[2]]);
     expect(cell("ana")).toBe("Standard");
-    expect(cell("bo")).toBe("ProMoves to Standard on 2031-03-01.");
+    expect(cell("bo")).toBe("ProMoves to Standard on 2031-03-01.Cancel change");
     expect(cell("dev")).toBe("Unassigned");
   });
   it("shows a blocked change in the warning tone, and a change ahead without it", () => {

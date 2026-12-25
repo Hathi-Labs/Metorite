@@ -484,10 +484,21 @@ function MembersPanel({
                           <strong>{state.main}</strong>
                           {state.more ? ` · ${state.more}` : ""}
                           {live && change && (
-                            <WaitingLine
-                              text={waitingLine(change, tiers, live.picture.readAt)}
-                              blocked={change.blocked === true}
-                            />
+                            <>
+                              <WaitingLine
+                                text={waitingLine(change, tiers, live.picture.readAt)}
+                                blocked={change.blocked === true}
+                              />
+                              <button
+                                type="button"
+                                className="linklike"
+                                title="Drop the change that waits. The person keeps the present tier."
+                                disabled={busy !== ""}
+                                onClick={() => seatAct(m, { kind: "cancel" })}
+                              >
+                                Cancel change
+                              </button>
+                            </>
                           )}
                         </td>
                         <td>
@@ -541,17 +552,6 @@ function MembersPanel({
                                 onClick={() => askMove(m.email)}
                               >
                                 Change tier
-                              </button>
-                            )}
-                            {change && (
-                              <button
-                                type="button"
-                                className="secondary"
-                                title="Drop the change that waits. The person keeps the present tier."
-                                disabled={busy !== ""}
-                                onClick={() => seatAct(m, { kind: "cancel" })}
-                              >
-                                Cancel change
                               </button>
                             )}
                           </div>
