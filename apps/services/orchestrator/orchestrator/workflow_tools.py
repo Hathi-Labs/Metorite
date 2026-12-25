@@ -168,7 +168,7 @@ def _run_member() -> str:
 
 def _run_card(target: dict[str, Any], payload: dict[str, Any]) -> CallCard:
     """The words of the card of one run, for the web and for WhatsApp."""
-    from acb_common.card_body import unseen_escaped
+    from acb_common.card_body import unseen_escaped  # type: ignore[import-untyped]
     from acb_skills.ask_tools import clip_words
     from acb_skills.egress import egress_call_view
     from acb_skills.whatsapp_acts import CallCard
@@ -202,8 +202,11 @@ async def _ask_member(card: CallCard, arguments: dict[str, Any], member: str) ->
         verdict = whatsapp_acts.answer_egress("run_workflow", arguments, card)
         if verdict == whatsapp_acts.EGRESS_APPROVED:
             return None
-        return {whatsapp_acts.EGRESS_PARKED: whatsapp_acts.WORKFLOW_PARKED_TEXT,
-                whatsapp_acts.EGRESS_TOO_LONG: INPUT_TOO_LONG}.get(verdict or "", NO_CONFIRM)
+        texts: dict[str, str] = {
+            whatsapp_acts.EGRESS_PARKED: whatsapp_acts.WORKFLOW_PARKED_TEXT,
+            whatsapp_acts.EGRESS_TOO_LONG: INPUT_TOO_LONG,
+        }
+        return texts.get(verdict or "", NO_CONFIRM)
     context = card.view(_CARD_CHARS)
     if context is None:
         return INPUT_TOO_LONG
