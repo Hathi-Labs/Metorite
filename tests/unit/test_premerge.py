@@ -733,7 +733,7 @@ def _refused_by_the_freeze(repo: Path, res: subprocess.CompletedProcess[str]) ->
     assert res.returncode == 75, res.stdout + res.stderr  # merge_bot reads 75 as a wait, not a BACK
     assert "release freeze" in res.stderr and "21:30" in res.stderr
     last = res.stdout.strip().splitlines()[-1]
-    assert "wait for the end of the freeze" in last
+    assert "wait for the end of the freeze" in last and "git fetch origin main" in last
     assert _git(repo, "rev-parse", "--short=12", "origin/main").strip() in last, "main can move until then"
     assert "merge now" not in (res.stdout + res.stderr).lower(), "callers match these words"
 

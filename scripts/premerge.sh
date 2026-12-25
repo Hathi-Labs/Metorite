@@ -65,8 +65,8 @@
 #
 # EXIT 0: merge now. EXIT 1: merge origin/main into the branch, fix, push, and
 # wait for pr-check. EXIT 75: each check ended as for exit 0, and the release freeze is on
-# (step 00). Do not merge. After the freeze, merge when main did not move, and else run it
-# again. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
+# (step 00). Do not merge. After the freeze, fetch main: merge when it did not move, and else
+# run premerge again. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
 # ════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -176,7 +176,7 @@ frozen() {
 base_at_start="$(git rev-parse --short=12 "$BASE")"
 land() {
   if frozen; then
-    say "$1 The release freeze is on, so wait for the end of the freeze and do not merge yet. Main can move until then: when $BASE is no longer at $base_at_start, run premerge again."
+    say "$1 The release freeze is on, so wait for the end of the freeze and do not merge yet. Main can move until then. After the freeze, run 'git fetch origin ${BASE#origin/}': when $BASE is no longer at $base_at_start, run premerge again."
     exit 75
   fi
   if [ -n "${2:-}" ]; then say "$1 Merge now: $2"; else say "$1 Merge now."; fi
