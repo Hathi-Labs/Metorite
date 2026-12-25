@@ -76,11 +76,11 @@ TOKEN = "test-operator-token"
 INTERNAL = "test-internal-token"
 OP = {"Authorization": f"Bearer {TOKEN}"}
 
-#: The four tables no organization-key route may write (§9.3(4)). Named once:
+#: The five tables no organization-key route may write (§9.3(4)). Named once:
 #: the transitive fence, the create-order snapshot and the equivalence fence
 #: all read this, so widening the class is one edit and not three.
 ENTITLEMENT_TABLES = ("org_subscription", "seat_grant", "seat_assignment",
-                      "credit_ledger")
+                      "credit_ledger", "seat_tier_change")
 
 #: THE carve-out, written as a `(route function, callee)` PAIR — never a
 #: sentence like "redeem may write seats", which is a general licence. Every
@@ -394,7 +394,7 @@ def _rows(db, table: str, org_id: str) -> list[dict]:
 
 
 def _snapshot(db, org_id: str) -> dict[str, int]:
-    """Row counts for the four tables a checkout must not touch."""
+    """Row counts for the entitlement tables a checkout must not touch."""
     with db.begin() as c:
         return {
             table: int(c.execute(

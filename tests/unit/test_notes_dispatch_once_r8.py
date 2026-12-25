@@ -231,12 +231,12 @@ def _fail_result_write(monkeypatch, *, unsure_too: bool = False) -> dict[str, bo
     real_unsure = getattr(dispatch, "_mark_unsure", None)
     switch = {"down": True}
 
-    async def _mark(action_id, *, ref, task_id, error, bound=False, claim=None):
+    async def _mark(action_id, *, ref, task_id, error, claim=None):
         if error is None and switch["down"]:
             raise ConnectionError("the database went away after the send")
         kw = {"claim": claim} if claim is not None else {}
         await real_mark(action_id, ref=ref, task_id=task_id, error=error,
-                        bound=bound, **kw)
+                        **kw)
 
     async def _unsure(*a, **k):
         if switch["down"]:
@@ -456,7 +456,7 @@ async def test_j4_a_late_result_write_keeps_the_members_reject(
         async with _as_app_role(p, p.org_b):
             await actions.reject_action(ids["action"], user=user)
             await dispatch._mark(ids["action"], ref="sent:late", task_id=None,
-                                 error=None, bound=True, claim=claim)
+                                 error=None, claim=claim)
         row = _row(p.admin_engine, ids["action"])
         assert row.status == "rejected", "the late write put created over a reject"
     finally:

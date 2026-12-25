@@ -1094,6 +1094,11 @@ class _Outcome:
     #: object of its own app. REL-R4a: with ``STUDIO_CORE_NAMES_ORGS`` on, the ids
     #: of a relation to a CRM record are keys too.
     names: dict[str, str | None] | None = None
+    #: Task 6781. ``{file id: {name, mime}}`` of the files that the record or the page
+    #: shows. None when the flag is off, or when the object has no file field.
+    files: dict[str, dict[str, str]] | None = None
+    #: Task 6781. True when ``STUDIO_FILE_UPLOAD_ORGS`` holds the org and the call reads.
+    file_names: bool = False
     #: REL-R4a. True when the door collects the CRM ids of a get or a list: the
     #: flag holds the org. :func:`_run_executor` sets it before the read.
     core_names: bool = False
@@ -1837,6 +1842,79 @@ def _core_chunks(refs: list[str]) -> list[list[str]]:
             for i in range((rounds + CORE_NAMES_CHUNK - 1) // CORE_NAMES_CHUNK)]
 
 
+def _get_action(manifest: dict[str, Any], object_name: str) -> str | None:
+    """The id of the first action with ``uses`` of ``object:<object_name>.get``,
+    or None. A viewer needs it, as the door needs it for a ``get`` of the
+    object. The id feeds the I1a gate."""
+    actions = manifest.get("actions")
+    if not isinstance(actions, list):
+        return None
+    for entry in actions:
+        ref = parse_uses(entry.get("uses")) if isinstance(entry, dict) else None
+        if ref is not None and ref.source == "object" and ref.object == object_name \
+                and ref.op == "get" and isinstance(entry.get("id"), str):
+            return str(entry["id"])
+    return None
+
+
+#: Task 6781. The most files of one page that get a name. A cell past it says that a
+#: file is there, with no name.
+FILE_NAMES_CAP = 500
+
+
+async def _file_names(db: Any, package: _App, obj: Any, records: Any,
+                      viewer: Viewer) -> dict[str, dict[str, str]] | None:
+    """Task 6781. The name and the type of each file that a ``file`` cell of
+    *records* names, as ``{id: {"name", "mime"}}``. None when no field is a file.
+
+    *records* are the records of the ANSWER: the row rules ran, and for a viewer
+    ``project_record`` too. So a key that the roles hide gives no name.
+
+    The rules of the serve route (``routes/studio/files.py`` ``_read``) bind a
+    viewer here too, so no name shows of a file that the route would refuse:
+
+    * The installed version is the live version, unless the viewer carries the
+      installed access (SHARE-1f), which the store compared already.
+    * The installed version declares a ``get`` of the object, as the route asks.
+    * A render gives no name to a viewer. Its version rule (D13c-3) belongs to
+      the route, so this function does not copy it.
+
+    The read runs in a SAVEPOINT. A database error gives no names, and the page
+    answers as before."""
+    installed = isinstance(package, _viewer.InstalledApp)
+    keys = [f.key for f in (package.project(obj).fields if installed else obj.fields)
+            if f.type == "file"]
+    if not keys:
+        return None
+    if installed and _get_action(package.manifest, obj.name) is None:
+        return {}
+    wanted: dict[tuple[str, str, str], None] = {}
+    for rec in records:
+        for key in keys:
+            raw = rec.data.get(key)
+            for one in (raw if isinstance(raw, list) else [raw]):
+                fid = one.get("id") if isinstance(one, dict) else None
+                if isinstance(fid, str):
+                    wanted.setdefault((str(rec.id), key, fid), None)
+    if not wanted:
+        return {}
+    try:
+        async with db.begin_nested():
+            if installed and viewer.installed is None:
+                live = await _resolve.live_version(db, app_id=package.id)
+                if live is None or live.version != package.version:
+                    return {}
+            found = await files_store.shown_files(
+                db, package_id=package.id, object_id=obj.id, wanted=list(wanted)[:FILE_NAMES_CAP])
+    except DBAPIError as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself
+        _log.warning("studio.invoke.file_names_failed", error=type(exc).__name__)
+        return {}
+    return {f.id: {"name": f.name, "mime": f.mime} for f in found if f.upload or not installed}
+
+
 async def _run_object_get(db: Any, package: _App, ref: UsesRef,
                           raw: bytes, out: _Outcome, viewer: Viewer, *,
                           names: bool = True) -> None:
@@ -1871,6 +1949,8 @@ async def _run_object_get(db: Any, package: _App, ref: UsesRef,
         core = _CorePending() if out.core_names else None
         out.names = await _relation_names(db, package, obj, [out.record], viewer, core=core)
         out.core_pending = core
+        if out.file_names:
+            out.files = await _file_names(db, package, obj, [out.record], viewer)
 
 
 async def _run_object_list(db: Any, package: _App, ref: UsesRef,
@@ -1918,6 +1998,8 @@ async def _run_object_list(db: Any, package: _App, ref: UsesRef,
             core = _CorePending() if out.core_names else None
             out.names = await _relation_names(db, package, obj, page.records, viewer, core=core)
             out.core_pending = core
+            if out.file_names:
+                out.files = await _file_names(db, package, obj, page.records, viewer)
 
 
 def _aggregate_input(raw: bytes) -> dict[str, Any]:
@@ -4709,6 +4791,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
     out.sums = mode == "read" and record_sums_on(org)
+    out.file_names = mode == "read" and flags.file_upload_allowed(org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none. BRAIN-9a: a read of another
     # app takes one for the owner too.
@@ -5925,8 +6008,9 @@ def _record_answer(out: _Outcome) -> dict[str, Any]:
 
 def _names_of(out: _Outcome) -> dict[str, Any]:
     """REL-R1. The ``names`` key of a get, a list or (BRAIN-2b) an aggregate
-    answer, or nothing."""
-    return {} if out.names is None else {"names": out.names}
+    answer, or nothing. Task 6781: the ``files`` key too."""
+    return {**({} if out.names is None else {"names": out.names}),
+            **({} if out.files is None else {"files": out.files})}
 
 
 @router.post("/apps/{app_id}/actions/{action}", response_model=None)

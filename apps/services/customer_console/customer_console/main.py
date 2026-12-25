@@ -369,6 +369,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     task = asyncio.create_task(_feed_autosync(hours)) if hours else None
     # Always on. An abandoned hold is a customer's credits held for nothing.
     sweeper = asyncio.create_task(_hold_sweeper())
+    # Always on too. With no scheduled downgrade it reads one empty table.
+    tiers = asyncio.create_task(_tier_change_sweeper())
     watch = asyncio.create_task(_provider_watch(_provider_probe_minutes()))
     try:
         yield
@@ -376,6 +378,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         if task is not None:
             task.cancel()
         sweeper.cancel()
+        tiers.cancel()
         watch.cancel()
 
 
@@ -671,6 +674,19 @@ class SeatAdminRequest(AdminSchemeRequest):
     #: The seat's billing category. Never ``core`` — membership IS the Core seat
     #: (D19.3), so ``plan_slug='core'`` is refused outright below.
     source: str = "alacarte"
+
+
+class SeatTierCancelRequest(AdminSchemeRequest):
+    """The body of ``POST /registry/seats/tier/cancel`` (PLN-3b)."""
+
+    member_email: str
+
+
+class SeatTierRequest(SeatTierCancelRequest):
+    """The body of ``POST /registry/seats/tier`` (PLN-3)."""
+
+    #: The tier that the member must hold after the call: ``core``, ``pro``, ``max``.
+    seat_tier: str
 
 
 class MemberAdminRequest(AdminSchemeRequest):
@@ -6333,9 +6349,12 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
 #: information_schema and pins DELETES union KEEPS_TABLES equal to it, so a
 #: new table cannot land in neither list silently.
 _ORG_PURGE_DELETES: tuple[str, ...] = (
+    # The membership first, then the waiting tier change (044), then the seat.
+    # The tier sweep locks in that order, and another order could deadlock.
+    "org_membership",
+    "seat_tier_change",
     "seat_assignment",
     "member_ai_cap",
-    "org_membership",
     "llm_api_key",
     "provider_credential",
     # Migration 038 (CP-APP). Per-org operational state, like the placement:
@@ -7033,11 +7052,9 @@ def _holds_seat_tier(conn, *, org_id: str, identity_id: str) -> bool:
     A sign-in asks this before the cap. A full pool of one tier says nothing
     about a member who already holds a seat of another.
     """
-    return store.has_live_seat(
-        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
-    ) or store.holds_another_tier(
-        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
-    )
+    # One statement on purpose. Two could read "no Standard seat" before a tier
+    # change commits and "no other tier" after it.
+    return store.live_seat_tier(conn, org_id=org_id, identity_id=identity_id) is not None
 
 
 def _allocate_member_seat(conn, *, org_id: str, identity_id: str, seats_locked: bool) -> str:
@@ -7448,10 +7465,12 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=403, detail=f"organization is {state}; seats are locked"
             )
 
+        # The identity row BEFORE the tier lock, the order of a sign-in. The
+        # reverse order deadlocks with the first sign-in of the same person.
+        identity_id = store.ensure_identity(conn, email=req.email)
         # Task 6348: BEFORE the count, as every other seat writer does. Two
         # operator presses at once could otherwise both pass the cap.
         store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
-        identity_id = store.ensure_identity(conn, email=req.email)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
         )
@@ -8429,6 +8448,293 @@ def assign_seat_admin(
         )
 
     return {"assigned": True, "plan_slug": req.plan_slug}
+
+
+def _tier_refusal(reason: str, message: str) -> HTTPException:
+    """A 409 of the tier door. ``reason`` is for code and ``message`` for a person."""
+    return HTTPException(
+        status_code=409, detail={"reason": reason, "message": message, "buy_more": None}
+    )
+
+
+def _tier_door_target(
+    conn, req: SeatTierCancelRequest, caller: DeploymentCaller | None, request: Request
+) -> tuple[str, str, str]:
+    """``(org_id, actor, identity_id)`` for the two tier doors, or a refusal."""
+    if caller is not None and store.deployment_app(conn, deployment_id=caller.deployment_id):
+        raise HTTPException(status_code=400, detail="this box has no seat tiers")
+    org_id, actor = _admin_scheme_context(
+        conn, req, caller, roles=_SEAT_ADMIN_ROLES, request=request
+    )
+    return org_id, actor, _seat_admin_target(conn, org_id=org_id, member_email=req.member_email)
+
+
+def _org_state(conn, org_id: str) -> str:
+    return conn.execute(
+        text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
+    ).scalar_one()
+
+
+@app.post("/registry/seats/tier")
+def change_seat_tier_admin(
+    req: SeatTierRequest,
+    caller: SeatAdminCaller,
+    request: Request,
+) -> dict[str, Any]:
+    """Move one member to another seat tier (PLN-3, ``seat_plans.md`` §5.4).
+
+    The same two schemes and the same role gate as :func:`assign_seat_admin`.
+
+    **Up applies now. Down waits for the end of the paid period**, and
+    ``effective_at`` in the answer is that time. With no paid time left, down
+    applies now too. ``changed`` says whether the seat moved in this call.
+    ``blocked`` says that the time has come and the lower tier is full, so the
+    change waits for a free seat. **The present tier means "keep it"**: it
+    cancels a change that waits.
+
+    **One transaction** releases the old seat and takes the new one, so nobody
+    reads two live tiers or none. A refusal raises, and the old seat stays.
+
+    **It moves no money and buys no seat.** The cap limits it to seats that the
+    org already holds. PLN-12 owns the checkout and the proration.
+    """
+    with get_engine().begin() as conn:
+        ranks = store.seat_tier_ranks(conn)
+        if req.seat_tier not in ranks:
+            raise HTTPException(status_code=400, detail="unknown seat tier")
+        org_id, actor, target_id = _tier_door_target(conn, req, caller, request)
+        state = _org_state(conn, org_id)
+        if not capabilities_of(state).can_write_seats:
+            raise HTTPException(
+                status_code=403, detail=f"organization is {state}; seats are locked"
+            )
+        status = store.lock_membership(conn, org_id=org_id, identity_id=target_id)
+        if status is None or status in _SEATLESS_MEMBERSHIP_STATUSES:
+            raise _tier_refusal("member_inactive", "This person is not an active member.")
+        before = _lock_tiers_and_read(conn, org_id=org_id, identity_id=target_id, ranks=ranks)
+        if before is None:
+            raise _tier_refusal(
+                "no_seat", "This person holds no seat yet. A seat is taken at the first sign-in."
+            )
+        said: dict[str, Any] = {
+            "changed": False,
+            "from_tier": before,
+            "seat_tier": req.seat_tier,
+            "effective_at": None,
+            "blocked": False,
+        }
+        if before == req.seat_tier:
+            _cancel_waiting_change(
+                conn, org_id=org_id, identity_id=target_id, email=req.member_email, actor=actor
+            )
+            return said
+        detail = {"email": req.member_email, "from": before, "to": req.seat_tier}
+
+        later = (
+            store.future_period_end(conn, org_id=org_id)
+            if ranks[req.seat_tier] < ranks[before]
+            else None
+        )
+        if later is None:
+            _refuse_a_full_tier(conn, org_id=org_id, tier=req.seat_tier)
+            _swap_seat(
+                conn, org_id=org_id, identity_id=target_id, present=before, to_tier=req.seat_tier
+            )
+            _audit(conn, org_id, "seat.tier_change", detail, actor=actor)
+            return {**said, "changed": True}
+
+        # A change that outlived an older seat must not answer for this one.
+        if not store.tier_change_is_current(conn, org_id=org_id, identity_id=target_id):
+            store.cancel_tier_change(conn, org_id=org_id, identity_id=target_id)
+        new = store.schedule_tier_change(
+            conn,
+            org_id=org_id,
+            identity_id=target_id,
+            from_tier=before,
+            to_tier=req.seat_tier,
+            effective_at=later,
+        )
+        if new is not None:
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_schedule",
+                {**detail, "effective_at": new.isoformat()},
+                actor=actor,
+            )
+        waits = store.scheduled_tier_change(conn, org_id=org_id, identity_id=target_id)
+        assert waits is not None  # written above, and this transaction locks the row
+        return {
+            **said,
+            "effective_at": waits["effective_at"].isoformat(),
+            "blocked": waits["blocked_at"] is not None,
+        }
+
+
+@app.post("/registry/seats/tier/cancel")
+def cancel_seat_tier_change_admin(
+    req: SeatTierCancelRequest,
+    caller: SeatAdminCaller,
+    request: Request,
+) -> dict[str, Any]:
+    """Cancel the tier change that waits for one member (PLN-3b).
+
+    The member keeps the present seat. With nothing to cancel it answers
+    ``{cancelled: false}`` and writes no audit row. It works in a locked org too,
+    as a release does. Else the sweep could apply the change right after the org
+    opens again, before the admin can cancel it.
+    """
+    with get_engine().begin() as conn:
+        org_id, actor, target_id = _tier_door_target(conn, req, caller, request)
+        store.lock_membership(conn, org_id=org_id, identity_id=target_id)
+        dropped = _cancel_waiting_change(
+            conn, org_id=org_id, identity_id=target_id, email=req.member_email, actor=actor
+        )
+    return {"cancelled": dropped}
+
+
+def _cancel_waiting_change(
+    conn, *, org_id: str, identity_id: str, email: str, actor: str
+) -> bool:
+    dropped = store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
+    if dropped is not None:
+        _audit(conn, org_id, "seat.tier_cancel", {"email": email, "to": dropped}, actor=actor)
+    return dropped is not None
+
+
+def _lock_tiers_and_read(
+    conn, *, org_id: str, identity_id: str, ranks: dict[str, int]
+) -> str | None:
+    """Lock EVERY tier of the org by rising rank, and return the member's live tier.
+
+    **The lock order of a tier change:** the membership row, then a waiting
+    change (the sweep only), then the tiers, then the seat row. All tiers,
+    because the present one is only known for sure under its lock. A sign-in
+    takes the membership row before its one tier, so the two never wait on each
+    other in a circle.
+    """
+    for tier in sorted(ranks, key=ranks.__getitem__):
+        store.lock_seat_capacity(conn, org_id=org_id, plan_slug=tier)
+    return store.live_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+
+
+def _tier_capacity(conn, *, org_id: str, tier: str):
+    """The cap decision for one more seat of ``tier``. Call it under its lock."""
+    grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=tier)
+    return decide_assignment(
+        seat_counts(tier, grants, assigned),
+        price_inr=store.plan_price(conn, plan_slug=tier),
+        plan_name=store.seat_label(conn, plan_slug=tier),
+    )
+
+
+def _refuse_a_full_tier(conn, *, org_id: str, tier: str) -> None:
+    decision = _tier_capacity(conn, org_id=org_id, tier=tier)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=decision.status,
+            detail={"reason": decision.reason, "buy_more": decision.buy_more},
+        )
+
+
+def _swap_seat(conn, *, org_id: str, identity_id: str, present: str, to_tier: str) -> None:
+    """Release ``present`` and take ``to_tier``. The release drops a waiting change.
+
+    The release door takes no tier lock, so the seat can go between the read and
+    here. A False must raise: a return would keep half of the switch.
+    """
+    if not store.release_seat(
+        conn, org_id=org_id, plan_slug=present, identity_id=identity_id
+    ) or not store.try_assign_seat(
+        conn,
+        org_id=org_id,
+        plan_slug=to_tier,
+        identity_id=identity_id,
+        source="core" if to_tier == CORE_PLAN_SLUG else "plan",
+    ):
+        raise _tier_refusal(
+            "seat_changed", "The seat of this person changed at the same moment. Try again."
+        )
+    store.spend_named_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+
+
+TIER_CHANGE_SWEEP_EVERY_SECONDS = 600
+
+
+def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -> str:
+    """Apply ONE scheduled change. Returns what happened, in one word.
+
+    ``gone``: another sweep or a door took it first. ``waits``: the org is
+    locked, or the lower tier is full, and the next pass tries again. The member
+    keeps the present seat, so nobody is ever without one. ``stale``: the member
+    holds another tier or a newer seat, so the row says nothing. ``applied``: the seat moved.
+    """
+    status = store.lock_membership(conn, org_id=org_id, identity_id=identity_id)
+    change = store.scheduled_tier_change(
+        conn, org_id=org_id, identity_id=identity_id, for_update=True
+    )
+    if change is None or not change["due"]:
+        return "gone"
+    if not capabilities_of(_org_state(conn, org_id)).can_write_seats:
+        return "waits"
+    present = _lock_tiers_and_read(
+        conn, org_id=org_id, identity_id=identity_id, ranks=store.seat_tier_ranks(conn)
+    )
+    if (
+        status is None
+        or present != change["from_tier"]
+        or not store.tier_change_is_current(conn, org_id=org_id, identity_id=identity_id)
+    ):
+        store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
+        return "stale"
+    detail = {"email": email, "from": present, "to": change["to_tier"]}
+    if not _tier_capacity(conn, org_id=org_id, tier=change["to_tier"]).allowed:
+        if store.block_tier_change(conn, org_id=org_id, identity_id=identity_id):
+            _audit(conn, org_id, "seat.tier_blocked", detail, actor="system")
+        return "waits"
+    _swap_seat(
+        conn,
+        org_id=org_id,
+        identity_id=identity_id,
+        present=present,
+        to_tier=change["to_tier"],
+    )
+    _audit(conn, org_id, "seat.tier_change", detail, actor="system")
+    return "applied"
+
+
+def _sweep_tier_changes_once() -> list[tuple[str, str]]:
+    """Apply each due change in its own transaction. Returns ``(org_id, what)``.
+
+    One change that fails is logged and stays for the next pass. It never stops
+    the changes behind it.
+    """
+    with get_engine().begin() as conn:
+        due = store.due_tier_changes(conn)
+    done: list[tuple[str, str]] = []
+    for org_id, identity_id, email in due:
+        try:
+            with get_engine().begin() as conn:
+                what = _apply_due_tier_change(
+                    conn, org_id=org_id, identity_id=identity_id, email=email
+                )
+        except Exception as exc:
+            _log.warning("seats.tier_change_failed org=%s error=%s", org_id, type(exc).__name__)
+            what = "failed"
+        done.append((org_id, what))
+    return done
+
+
+async def _tier_change_sweeper() -> None:
+    """Apply the scheduled downgrades. Runs for the process life."""
+    while True:
+        try:
+            for org_id, what in await asyncio.to_thread(_sweep_tier_changes_once):
+                if what in ("applied", "stale"):
+                    _log.info("seats.tier_change_swept org=%s result=%s", org_id, what)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("seats.tier_sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(TIER_CHANGE_SWEEP_EVERY_SECONDS)
 
 
 @app.post("/registry/seats/release")
