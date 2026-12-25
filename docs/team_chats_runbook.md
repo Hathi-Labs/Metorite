@@ -129,8 +129,11 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 |---|---|---|
 | `TEAM_CHATS_CONNECT_ORGS` | empty | The flag. A comma list of org ids, or `*`. An org needs `TEAM_CHATS_ORGS` too. A reload applies a change. Only the owner flips it (`work_plan.md` §6 D4). |
 | `TEAM_CHATS_VOICE_ORGS` | empty | The flag of the voice notes (`team_chats.md` §7.11). A comma list of org ids, or `*`. An org needs the two flags above too. On, the audio goes to a speech service, and the org pays. A reload applies a change. Only the owner flips it. |
+| `TEAM_CHATS_REPLY_ORGS` | empty | The flag of the answers of Mira in a group (`whatsapp_assistant_channel.md` §19.3, FO-71b). A comma list of org ids, or `*`. An org needs the first two flags too. Off, the gateway stores no tag. A reload applies a change. Only the owner flips it. |
 | `WA_GROUP_TRIAL_SECRET` | empty | The key of the wire. The service holds the same value. Empty closes the door, and the control client calls nothing. |
 | `WA_GROUP_TRIAL_CONTROL` | `http://127.0.0.1:8096` | The control address of the service. The client refuses an address that is not loopback. |
+
+**A gateway that is rolled back alone is safe.** The service marks a tag with the field `mentions_me`. A gateway of before FO-71b refuses that field with a 422. The service then sends the same message again with no tag, so no message waits. The tags of that time are lost, and Mira does not answer them.
 
 To turn Connect WhatsApp off for one company, take its org id out of `TEAM_CHATS_CONNECT_ORGS`. The door then answers a signed 404, and the service drops the messages of that org. The history stays.
 

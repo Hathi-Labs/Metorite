@@ -165,6 +165,7 @@ export default function EmailPage() {
     notifyTaskCaptured,
     pendingChatPrompt,
     error,
+    sentDraftNotice,
     authErrors,
     fetchAccounts,
     refreshAccounts,
@@ -1083,9 +1084,9 @@ export default function EmailPage() {
       )}
 
       {/* Error banner — only for non-onboarding errors */}
-      {error && accounts.length > 0 && (
+      {(sentDraftNotice || error) && accounts.length > 0 && (
         <div className="absolute top-2 left-1/2 -translate-x-1/2 z-50 bg-destructive text-destructive-foreground text-xs px-4 py-2 rounded-lg shadow-lg flex items-center gap-2">
-          <span>{error}</span>
+          <span role="alert">{sentDraftNotice || error}</span>
           <button
             onClick={() => useEmailStore.getState().clearError()}
             className="underline hover:no-underline"

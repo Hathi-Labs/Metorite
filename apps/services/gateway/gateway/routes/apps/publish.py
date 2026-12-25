@@ -304,6 +304,8 @@ async def publish_app(
                 "app_id": str(row.id), "version": version,
                 "scopes": write_scopes, "notes": body.notes,
                 "visibility": effective_visibility,
+                # The approval refuses when the owner changed it since.
+                "visibility_before": locked.visibility,
             },
             authority=AuthorityTier.SUGGEST, destructive=True,
         )

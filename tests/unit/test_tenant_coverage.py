@@ -649,7 +649,7 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
                                    "team_channel_insight_marks",
                                    "team_channel_forgotten_senders",
                                    "team_chat_wa_devices", "team_chat_wa_links",
-                                   "team_channel_gaps"])
+                                   "team_channel_gaps", "team_channel_tags"])
 def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
     """TC-2a (task 6036, ``team_chats.md`` §3). A message of a work group, the
     people who may read it and the file that it came from hold the data of
@@ -1076,6 +1076,20 @@ def test_the_signature_settings_table_is_tenant_scoped() -> None:
         encoding="utf-8",
     )
     assert "ALTER TABLE email_signature_settings FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_embedding_bits_table_is_tenant_scoped() -> None:
+    """Task 6214 (``find_engine.md`` §3.2). Each row is a copy of the vector
+    of one mail, so a row of one organization must never reach another. The
+    table may not be exempt, and the committed policy phase must carry it."""
+    gen = _generator()
+    assert "email_embedding_bits" in gen.discover_tables()
+    assert "email_embedding_bits" not in gen.EXEMPT
+    assert "email_embedding_bits" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE email_embedding_bits FORCE  ROW LEVEL SECURITY" in policies
 
 
 @pytest.mark.parametrize("table", ["reminders", "reminder_events"])

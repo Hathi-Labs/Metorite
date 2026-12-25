@@ -10,8 +10,9 @@
  * - A sign-in changed: this loop sends nothing more, and it ends. `foreman watch`
  *   then reads both sign-ins again.
  *
- * What the read did and the sync does not: it reports no link to a session, and
- * it starts no job with Remote Control. It still closes the old sessions.
+ * After each sync it closes the old sessions, and it reports the link of each new
+ * one (FORGE-7c). The runner token cannot report, so the first token does it, beside
+ * the loop: a slow report delays no sync and no stop, and an error ends nothing.
  */
 import { boundFolders } from './bindings.mjs';
 import { whoIs } from './connect.mjs';
@@ -19,11 +20,17 @@ import { connectionInfo, loadRunner, loadToken, NOT_CONNECTED, savedOrganization
 import { agentRows, log, newForeman, runForeman } from './forge.mjs';
 import { machineKey } from './machine.mjs';
 import { createReader } from './metorite.mjs';
-import { settings, testOn } from './store.mjs';
-import { NO_REMOTE, isOff, newWatcher, tidy } from './watch.mjs';
+import { reportReach } from './reach.mjs';
+import { testOn } from './store.mjs';
+import { isOff, newWatcher, tidy } from './watch.mjs';
 
 /** A test gives a made-up number, so it needs no number of its own system. */
 const sys = () => (testOn() && process.env.FOREMAN_TEST_MACHINE ? { platform: /** @type {const} */ ('linux'), readFile: () => String(process.env.FOREMAN_TEST_MACHINE) } : {});
+
+/** The most that `--once` waits for its report. */
+const LAST_REPORT_MS = 30000;
+/** The report that runs now. One for the whole process, so two never overlap, also after a new sign-in. @type {Promise<void>|null} */
+let reporting = null;
 
 /**
  * Read the inputs, and make the loop. It throws one sentence when an input is not there.
@@ -45,6 +52,22 @@ export async function prepareSync(o) {
   /** @type {{run:string,task:string,job:string}[]} */
   const started = [];
   const say = (t) => { last = t; const line = log(t); if (!o.quiet) console.log(line); };
+  /** @type {string|null} */
+  let token = null;
+  /** The first token, and only while it is the one of `org`. The check comes after the read. */
+  const first = () => {
+    token ??= loadToken(undefined, 10000);
+    if (!same()) throw new Error('The sign-in of this machine changed.');
+    return createReader(token);
+  };
+  const report = () => {
+    if (reporting) return;
+    /** @type {any} */
+    let r = null;
+    // The reader is made at the first call, so a pass with nothing to say opens no token.
+    const write = async (name, args) => { if (!same()) throw new Error('The sign-in of this machine changed.'); r ??= first(); return r.write(name, args); };
+    reporting = reportReach({ write }, org, { list: false }).catch(() => {}).finally(() => { reporting = null; });
+  };
   const f = newForeman({
     machine: machineKey(org, sys()), folders: [], org, say,
     readAgents: () => agentRows().filter((a) => !o.limit.agent || a.agent === o.limit.agent),
@@ -54,14 +77,15 @@ export async function prepareSync(o) {
     },
     // The check comes after the read, so the token is of the organization of the folders in this report.
     token: () => { const t = loadRunner(); if (!same()) throw new Error('The sign-in of this machine changed. Foreman reads it again.'); return t; },
+    reader: first,
     mayStart: () => !isOff() && same(),
     changed: () => { if (!same()) end.abort(); return !same() || isOff() !== off; },
   });
   const w = newWatcher({ agent: '', folder: '', say });
   return {
-    run: () => {
-      if (!o.once) say(`The sync with Metorite runs here. Each order names its agent and its folder. Press Ctrl+C to end it.${settings().remoteControl ? ` ${NO_REMOTE}` : ''}`);
-      return runForeman(f, {
+    run: async () => {
+      if (!o.once) say('The sync with Metorite runs here. Each order names its agent and its folder. Press Ctrl+C to end it.');
+      const how = await runForeman(f, {
         signal: end.signal, once: o.once,
         onCycle: (r) => {
           // With --once, the first sync is the answer. A later one only tells a refusal.
@@ -70,8 +94,16 @@ export async function prepareSync(o) {
           if (o.once) started.push(...f.started);
           o.save(error || (off ? 'Watching is off. A stop still arrives.' : 'All is well.'), Math.round(r.waitMs / 1000));
           try { tidy(w, Date.now()); } catch { /* the next sync tries again */ }
+          report();
         },
       });
+      if (o.once && reporting) { // no later sync sends it
+        /** @type {any} */
+        let timer;
+        await Promise.race([reporting, new Promise((r) => { timer = setTimeout(r, LAST_REPORT_MS); })]);
+        clearTimeout(timer);
+      }
+      return how;
     },
     started: () => started,
     error: () => error,
