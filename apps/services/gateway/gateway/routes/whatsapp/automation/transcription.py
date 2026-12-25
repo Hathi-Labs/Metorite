@@ -152,14 +152,29 @@ async def _reclassify(db: Any, account_id: str) -> None:
     await apply_commitments(db, account_id)
 
 
+async def _mark_note_failed(message_id: str) -> None:
+    """Take one note out of the pending set, in its own session. Best effort: with
+    the database down, the note stays pending and the next cycle tries it."""
+    try:
+        async with _tenant_session() as db:
+            await db.execute(
+                text("UPDATE wa_media SET transcription_status = 'failed' "
+                     "WHERE message_id = :mid AND transcription_status = 'pending'"),
+                {"mid": message_id},
+            )
+    except Exception as exc:
+        _log.warning("whatsapp.transcribe.mark_failed",
+                     message_id=message_id, error_type=type(exc).__name__)
+
+
 async def transcribe_pending(account_id: str) -> int:
     """Transcribe up to ``_MAX_PER_PASS`` pending voice notes for an account,
     then re-run the classifiers once. A schedule/digest trigger, NOT the hot
     webhook path. Returns how many produced a transcript.
 
     The caller binds the org (``scheduler.run_enrichment_cycle``). Each note has
-    its own session, so a fault in one note keeps the transcripts before it
-    (task 566 S3).
+    its own session, so a fault in one note keeps the transcripts before it, and
+    the notes after it still run (task 566 S3).
     """
     refused: MediaFetchError | None = None
     async with _tenant_session() as db:
@@ -189,6 +204,12 @@ async def transcribe_pending(account_id: str) -> int:
         except MediaFetchError as exc:
             refused = exc
             break
+        except Exception as exc:
+            # The fault can come after the paid call. So the note does not stay
+            # pending, or each cycle pays again and the older notes never run.
+            _log.warning("whatsapp.transcribe.note_failed",
+                         message_id=str(r.id), error_type=type(exc).__name__)
+            await _mark_note_failed(str(r.id))
     if n:
         async with _tenant_session() as db:
             await _reclassify(db, account_id)

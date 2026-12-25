@@ -12,7 +12,7 @@ the embedder are fakes. Each fake records the bound tenant of its call.
 Fences (R7): ``wa-enrich-own-org``, ``wa-enrich-keeps-done-work``,
 ``wa-enrich-owner-pays``, ``wa-enrich-pays-once``. Mutations that turn it red: the
 unbound session back in a read, the ``bind_tenant`` of the cycle removed, one
-session around a whole pass, the owner check removed, the wait after a paid call
+session around a whole pass, a batch that stops at the first fault, the owner check removed, the wait after a paid call
 with no summary removed, and ``last_message_at`` back in the staleness rule.
 
 Without the database every test here SKIPS. A skip is not a pass.
@@ -176,44 +176,63 @@ async def test_a_second_cycle_has_nothing_left_to_do(world) -> None:
     assert world.calls == []
 
 
-async def test_a_fault_in_one_group_keeps_the_summaries_before_it(world, monkeypatch) -> None:
-    """Each group commits on its own. One session around the pass would lose both."""
+async def test_a_fault_in_one_group_stops_no_other_group(world, monkeypatch) -> None:
+    """Each group commits on its own, and the batch goes on after a fault."""
     acc = world.acc[world.p.org_a]
-    second = _seed_group_chat(world.p.admin_engine, org=world.p.org_a, account_id=acc.id)
-    _message(world.p, world.p.org_a, acc.id, second)
-    real, done = groups.summarize_group, []
+    for _ in range(2):
+        chat = _seed_group_chat(world.p.admin_engine, org=world.p.org_a, account_id=acc.id)
+        _message(world.p, world.p.org_a, acc.id, chat)
+    real, seen = groups.summarize_group, []
 
     async def _fails_on_the_second(db: Any, account: str, chat: str) -> Any:
-        if account == acc.id and done:
-            raise RuntimeError("the database went away")
-        done.append(chat) if account == acc.id else None
+        if account == acc.id:
+            seen.append(chat)
+            if len(seen) == 2:
+                raise RuntimeError("the statement failed")
         return await real(db, account, chat)
 
     monkeypatch.setattr(groups, "summarize_group", _fails_on_the_second)
     out = await _cycle(world)
-    kept = _rows(world.p, "SELECT chat_id::text AS c FROM wa_group_summaries "
-                 "WHERE account_id = CAST(:a AS uuid)", a=acc.id)
-    assert [r.c for r in kept] == done
-    # The other org and the other passes go on.
-    assert out["summarized"] == 1 and out["transcribed"] == 2
+    kept = {r.c for r in _rows(world.p, "SELECT chat_id::text AS c FROM wa_group_summaries "
+                               "WHERE account_id = CAST(:a AS uuid)", a=acc.id)}
+    assert len(seen) == 3 and kept == {seen[0], seen[2]}
+    assert out["summarized"] == 3 and out["transcribed"] == 2
 
 
-async def test_a_fault_in_one_note_keeps_the_transcripts_before_it(world, monkeypatch) -> None:
+async def test_a_note_that_fails_after_its_paid_call_is_paid_once(world, monkeypatch) -> None:
+    """The newest note always fails. The older note still runs, and no later
+    cycle pays for the bad one again."""
     acc = world.acc[world.p.org_a]
-    _message(world.p, world.p.org_a, acc.id, acc.chat, kind="voice", body="")
-    real, done = transcription.transcribe_message, []
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_messages SET sent_at = now() - interval '1 hour' "
+                       "WHERE id = CAST(:m AS uuid)"), {"m": acc.voice})
+    bad = _message(world.p, world.p.org_a, acc.id, acc.chat, kind="voice", body="")
+    real, tries = transcription.transcribe_message, []
 
-    async def _fails_on_the_second(db: Any, account: str, message: str, provider: Any) -> Any:
-        if account == acc.id and done:
-            raise RuntimeError("the database went away")
-        done.append(message) if account == acc.id else None
-        return await real(db, account, message, provider)
+    async def _bad_note(db: Any, account: str, message: str, provider: Any) -> Any:
+        out = await real(db, account, message, provider)
+        if message == bad:
+            tries.append(message)
+            raise RuntimeError("the statement failed")
+        return out
 
-    monkeypatch.setattr(transcription, "transcribe_message", _fails_on_the_second)
+    monkeypatch.setattr(transcription, "transcribe_message", _bad_note)
+    for _ in range(3):
+        await _cycle(world)
+    state = {r.m: r.s for r in _rows(
+        world.p, "SELECT md.message_id::text AS m, md.transcription_status AS s FROM wa_media "
+        "md JOIN wa_messages m ON m.id = md.message_id WHERE m.account_id = CAST(:a AS uuid)",
+        a=acc.id)}
+    assert state == {bad: "failed", acc.voice: "done"}
+    assert tries == [bad]
+
+
+async def test_a_new_inbound_text_makes_a_group_due(world) -> None:
     await _cycle(world)
-    kept = _rows(world.p, "SELECT id::text AS m FROM wa_messages WHERE transcript_text IS NOT "
-                 "NULL AND account_id = CAST(:a AS uuid)", a=acc.id)
-    assert [r.m for r in kept] == done
+    acc = world.acc[world.p.org_a]
+    _message(world.p, world.p.org_a, acc.id, acc.chat, body="Can you confirm the date?")
+    out = await _cycle(world)
+    assert out["summarized"] == 1
 
 
 @pytest.mark.parametrize("left", ["suspended", "moved"])

@@ -669,6 +669,7 @@ member account**. The limits of one cycle are per account: 20 group summaries, 2
 voice notes and 32 embeddings. No limit covers all organizations together. An
 account whose owner is not an active member of its organization gets no work
 (`my_day_loop.departed`), because the Console bills the organization of the owner.
+A person with an active membership in two organizations gets no work in either one.
 A group whose call gave no summary, also after an outage, waits 6 hours.
 **Task 6836 comes before the flip:** speech-to-text has no lifecycle gate, so a voice
 note of a deleted organization still costs money. The pure

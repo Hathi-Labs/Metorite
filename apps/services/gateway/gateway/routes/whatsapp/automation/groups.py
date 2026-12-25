@@ -232,7 +232,7 @@ async def summarize_stale_groups(account_id: str) -> int:
 
     The caller binds the org (``scheduler.run_enrichment_cycle``). Each group has
     its own session, so no transaction stays open over the whole pass, and a
-    fault in one group keeps the summaries before it (task 566 S3)."""
+    fault in one group stops no other group (task 566 S3)."""
     from acb_common import job_member_scope
 
     now = time.monotonic()
@@ -259,8 +259,13 @@ async def summarize_stale_groups(account_id: str) -> int:
             chat = str(r.id)
             # Set before the paid call, so a fault after it waits too.
             _NO_SUMMARY_UNTIL[chat] = time.monotonic() + _NO_SUMMARY_WAIT_SECS
-            async with _tenant_session() as db:
-                done = await summarize_group(db, account_id, chat) is not None
+            try:
+                async with _tenant_session() as db:
+                    done = await summarize_group(db, account_id, chat) is not None
+            except Exception as exc:
+                _log.warning("whatsapp.group_summary.failed",
+                             chat_id=chat, error_type=type(exc).__name__)
+                continue
             if done:
                 del _NO_SUMMARY_UNTIL[chat]
                 n += 1
