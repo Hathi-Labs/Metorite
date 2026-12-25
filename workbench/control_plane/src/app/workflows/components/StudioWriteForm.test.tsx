@@ -598,7 +598,9 @@ describe("a value of the record (BRAIN-5d-2)", () => {
       const edit = said(write({ ...change, data: { [key]: REF }, source }));
       expect(edit, key).toContain("so a step cannot set it. Remove the field from this step.");
       expect(edit, key).not.toContain("Leave it out");
-      expect(said(write({ ...change, data: { [key]: "A" } })), key).toContain("Remove the field from this step.");
+      const old = said(write({ ...change, data: { [key]: "A" } }));
+      expect(old, key).toContain("Remove the field from this step.");
+      expect(old, key).not.toContain("still holds a value");
     }
     // The form of 5c keeps its input, without the rules in the catalog.
     expect(said(write(stored), cat({ open_cards_max: 5, blocked: null }))).not.toContain("data-closed-field");
