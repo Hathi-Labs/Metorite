@@ -2347,8 +2347,8 @@ async def _run_consult(agent: str, question: str, user_email: str) -> str:
     For an organization on ``SPECIALISTS_RETIRED_ORGS`` the one assistant answers,
     with the read tools of one pack (``orchestrator.consult``). When that run cannot
     start, such as in a covered organization, the specialist answers as before. The
-    tenant is the bound one and the member is *user_email*, the owner of the mailbox
-    (R5). EM-G11d (UMCC): the question comes from mail text, so each path runs with
+    tenant is the bound one. The member is *user_email*: the member who drafts, or the
+    owner of the mailbox in a background job (R5). EM-G11d (UMCC): the question comes from mail text, so each path runs with
     H-236's no_egress."""
     from acb_common.db import current_tenant
     from acb_skills import tool_packs

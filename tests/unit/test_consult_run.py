@@ -117,7 +117,7 @@ def test_a_read_tool_of_the_run_answers(wa_run: Any, run: Any, monkeypatch: Any)
     assert said == f"{name} done"
 
 
-@pytest.mark.parametrize("case", ["no-org", "no-member", "email-pack", "pack-off", "admin-off"])
+@pytest.mark.parametrize("case", ["no-org", "no-member", "email-pack", "pack-off", "admin-off", "covered"])
 def test_a_consult_that_cannot_start_calls_no_model(run: Any, monkeypatch: Any, case: str) -> None:
     """Mutation: drop one gate -> the model answers from nothing -> red."""
     kw: dict[str, Any] = {}
@@ -133,9 +133,14 @@ def test_a_consult_that_cannot_start_calls_no_model(run: Any, monkeypatch: Any, 
     if case == "admin-off":
         monkeypatch.setattr(ti, "_load_disabled_skill_families",
                             lambda _n: frozenset({"projects"}))
+    if case == "covered":
+        monkeypatch.setattr(ti, "_run_covered", lambda name, _org=None: name == g2.PA)
+    rows: list[Any] = []
+    monkeypatch.setattr(ex, "record", rows.append)
     with pytest.raises(consult.ConsultUnavailable):
         run(slugs, **kw)
     assert run.seen == []
+    assert rows == [], "a refusal starts no run, so it leaves no open start row"
 
 
 def test_an_empty_finding_is_no_answer(run: Any) -> None:
@@ -154,10 +159,13 @@ def test_a_failed_consult_never_retries(run: Any, monkeypatch: Any) -> None:
         return {"answer": "from nothing"}
 
     monkeypatch.setattr(ex, "_self_anneal", anneal)
+    rows: list[Any] = []
+    monkeypatch.setattr(ex, "record", rows.append)
     run.fail.append(ValueError("boom"))
     with pytest.raises(ex.AgentRunError):
         run(("projects",))
     assert tried == [] and len(run.seen) == 1
+    assert [r.action for r in rows] == ["agent_run_start", "agent_run_error"], "the run ends"
 
 
 # ── The email drafter ───────────────────────────────────────────────────────

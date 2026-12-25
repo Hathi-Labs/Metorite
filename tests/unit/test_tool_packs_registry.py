@@ -423,13 +423,15 @@ def test_the_flag_names_are_platform_names() -> None:
 
 
 def test_one_caller_reads_the_flag() -> None:
-    """Mutation: a module outside ``tool_packs.py`` reads the flag, or a
-    second module calls ``packs_on``. OA-7a shipped the reader with no
+    """Mutation: a module outside ``tool_packs.py`` reads the flag, or an
+    unlisted module calls ``packs_on``. OA-7a shipped the reader with no
     caller. OA-7c added the one caller, ``executor._start_pack_turn``."""
     allowed = {
         "packs_on(": {
             "packages/acb_skills/acb_skills/tool_packs.py",
             "apps/services/orchestrator/orchestrator/executor.py",
+            # RSA-3 row A: a consult run, with the read tools of one pack.
+            "apps/services/orchestrator/orchestrator/consult.py",
         },
         "tool_packs_orgs": {
             "packages/acb_skills/acb_skills/tool_packs.py",
