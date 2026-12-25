@@ -73,7 +73,7 @@ def test_the_slot_count_is_a_setting(env):
 
 def _queue(e, tmp: Path, n: int, **kw) -> list[subprocess.Popen]:
     """One job holds the only slot. Then n jobs come, one after the other."""
-    jobs = [start(e, "sleep", "6", HEAVY_SLOTS="1")]
+    jobs = [start(e, "sleep", "12", HEAVY_SLOTS="1")]
     _until(lambda: any(f.stat().st_size for f in (tmp / "slots").glob("wait.*"))
            or (not list((tmp / "slots").glob("wait.*")) and (tmp / "slots/slot.1").exists()))
     for i in range(n):
@@ -115,7 +115,9 @@ def test_a_waiter_that_cannot_run_blocks_nobody(env, kind):
             other.wait()
         elif kind == "stopped":
             other.send_signal(signal.SIGSTOP)
-        assert start(e, "true", HEAVY_SLOTS="2").wait(timeout=20) == 0
+        # Ten looks of a minute each: the safety valve cannot help here.
+        assert start(e, "true", HEAVY_SLOTS="2", HEAVY_POLL_S="60").wait(timeout=20) == 0
+        assert old.exists() is (kind != "killed"), "only the file of a dead job goes"
     finally:
         other.kill()
         other.wait()
@@ -132,11 +134,13 @@ def test_an_earlier_waiter_goes_first_also_when_a_slot_is_free(env):
         old = tmp / "slots" / f"wait.{me}.{other.pid}"
         old.touch()
         os.utime(old, (1, 1))
-        job = start(e, "true", HEAVY_SLOTS="2")
-        time.sleep(2)
+        job = start(e, "true", HEAVY_SLOTS="2", HEAVY_POLL_S="1.5")
+        time.sleep(4)
         assert job.poll() is None, "it did not wait for its turn"
-        old.unlink()
-        assert job.wait(timeout=20) == 0
+        # The safety valve: this earlier job never takes the free slot, so a later one does.
+        assert job.wait(timeout=40) == 0
+        assert int(log_rows(tmp)[0][3]) >= 8, "it needs ten looks"
+        assert f"an earlier job (pid {other.pid}) waits" in job.stderr.read()
     finally:
         other.kill()
         other.wait()

@@ -12,7 +12,8 @@
 #      parent holds a slot already, and a wait for a second one can wait for itself.
 #   1. It waits for one of HEAVY_SLOTS slots (default 3). A slot is a flock on
 #      a file in HEAVY_DIR, so it is shared by every user of the box (dev, ci).
-#      The jobs of one user get the slots in the order that they came (task 6827).
+#      The jobs of one user get the slots in the order that they came (task 6827). A slot
+#      that stays free for 10 looks goes to any job, so a stuck first job stops nobody.
 #   2. Holding the slot, it waits while the free memory is under HEAVY_MEM_FLOOR_MB
 #      (default 4096). So a job never starts into swap on the hard drive.
 #      Free memory is the lower of MemAvailable and the room under the cgroup
@@ -26,7 +27,8 @@
 #      (metorite-tests.slice: CPUWeight 1000, MemoryLow 8G) with
 #      `systemd-run --user --scope`. With no user manager it runs the command
 #      as it is, still in its slot.
-#      While it waits, it says so at the start and then every 5 minutes.
+#      While it waits, it says so at the start (a job that waits for its turn: after 10 s)
+#      and then every 5 minutes.
 #   4. It appends one line to HEAVY_LOG (~/lanes/heavy.tsv):
 #      <UTC start>\t<user>\t<slot>\t<wait s>\t<run s>\t<rc>\t<cwd>\t<command>
 #
@@ -184,7 +186,7 @@ open_slot() {
   return 1
 }
 
-# my_turn: no job of this user came earlier and still waits. Only one user counts, because
+# my_turn: no job of this user came earlier and still waits. AHEAD is the pid of one that does. Only one user counts, because
 # another user can have another slot count, and then a slot that is free for this job is
 # none for that one. A wait file with text holds a slot already and waits for memory. A file
 # of a process that is gone, that is stopped (T), or that is no heavy.sh counts for nothing.
@@ -193,15 +195,24 @@ my_turn() {
   for f in "$DIR/wait.$(id -un)."*; do
     { [ "$f" -ot "$waiter" ] && [ ! -s "$f" ]; } || continue
     p="${f##*.}"
-    kill -0 "$p" 2>/dev/null || continue
+    kill -0 "$p" 2>/dev/null || { rm -f "$f" 2>/dev/null; continue; }
     if [ -r "/proc/$p/stat" ]; then
       tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | grep -q 'heavy\.sh' || continue
       stat="$(cat "/proc/$p/stat" 2>/dev/null)"
       case "${stat##*) }" in [TtZX]*|'') continue ;; esac
     fi
+    AHEAD=$p
     return 1
   done
   return 0
+}
+# take_slot: sets SLOT when a slot is free.
+take_slot() {
+  local i
+  for i in $(seq 1 "$SLOTS"); do
+    if open_slot "$i"; then SLOT=$i; return 0; fi
+  done
+  return 1
 }
 
 start=$(date +%s)
@@ -210,15 +221,22 @@ waiter="$DIR/wait.$(id -un).$$"
 trap 'rm -f "$waiter"' EXIT
 SLOT=""
 SLOT_FD=""
+unused=0
 while :; do
   if my_turn; then
-    for i in $(seq 1 "$SLOTS"); do
-      if open_slot "$i"; then SLOT=$i; break; fi
-    done
-    [ -n "$SLOT" ] && break
+    take_slot && break
     tell "all $SLOTS slots are busy. Waiting for one."
-  elif [ $(($(date +%s) - start)) -ge 10 ]; then  # jobs that start together need no message
-    tell "an earlier job waits for a slot too. Waiting for my turn."
+  else
+    if take_slot; then
+      unused=$((unused + 1))
+      [ "$unused" -ge 10 ] && break
+      exec {SLOT_FD}<&-
+      SLOT=""
+    else
+      unused=0
+    fi
+    # Jobs that start together need no message.
+    [ $(($(date +%s) - start)) -lt 10 ] || tell "an earlier job (pid $AHEAD) waits for a slot too. Waiting for my turn."
   fi
   sleep "$POLL"
 done
