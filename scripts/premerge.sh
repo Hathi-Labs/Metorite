@@ -563,8 +563,9 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   # worker never gives memory back: on 2026-12-25 five workers of one long run held 18.7 GB,
   # and no other merge test could start (task 6824). A start costs about 8 s of the cap.
   # A group must give a verdict of its own, or its name goes to $logs/no_verdict and the merge
-  # FAILs. A red test of another group must not hide it. A verdict is exit 0, exit 5 (no test
-  # collected: red only when every group says it), or exit 1 or 2 with a red test named.
+  # FAILs. A red test of another group must not hide it. A verdict is exit 0, exit 1 or 2 with
+  # a red test named, or exit 5 for a group that skips itself (red only when every group does).
+  # pytest with -n also exits 5 when all its workers died, or when a path is missing.
   # Fence: test_premerge_groups.py.
   cat > "$logs/groups.sh" <<GROUPS
 logs='$logs'; argslogs='$argslogs'; size=$GROUP_SIZE
@@ -575,18 +576,26 @@ GROUPS
   cat >> "$logs/groups.sh" <<'GROUPS'
 rc=0; ran=0
 none() { rc=1; echo "$*" >> "$logs/no_verdict"; }
+# said <byte> <pattern>: a line of affected.log after that byte matches. stdout is that file,
+# so a group writes after the size that it had before.
+said() { tail -c "+$(($1 + 1))" "$logs/affected.log" | grep -aE "$2" > /dev/null; }
+# skipped <byte> <list>: pytest says that it skipped, each file is there, and no worker died.
+skipped() {
+  said "$1" '(^|[ ,])[0-9]+ (skipped|deselected)' || return 1
+  said "$1" 'node down|Not properly terminated|crashed|INTERNALERROR|^ERROR' && return 1
+  while IFS= read -r f; do [ -z "$f" ] || [ -e "${f%%::*}" ] || return 1; done < "$2"
+}
 phase() {
   split -l "$size" -a 4 "$logs/args$1.txt" "$logs/args$1." || none "split failed in phase $1"
   for g in "$logs/args$1."????; do
-    # stdout is affected.log, so what this group writes starts after $from bytes.
     from=$(wc -c < "$logs/affected.log"); r=0
     pytest_group "@$argslogs/${g##*/}" || r=$?
     [ "$r" = 5 ] || ran=1
     case $r in
-      0|5) ;;
+      0) ;;
+      5) skipped "$from" "$g" || none "exit 5 and not a skip in ${g##*/}" ;;
       1|2) rc=1
-        tail -c "+$((from + 1))" "$logs/affected.log" | grep -aE '^(FAILED|ERROR) ' > /dev/null \
-          || none "exit $r with no test named in ${g##*/}" ;;
+        said "$from" '^(FAILED|ERROR) ' || none "exit $r with no test named in ${g##*/}" ;;
       *) none "exit $r in ${g##*/}" ;;
     esac
   done

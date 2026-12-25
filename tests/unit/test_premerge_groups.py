@@ -5,12 +5,15 @@ on the shared box, so no other merge test could start. Each group is a new pytes
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from tests.unit.test_premerge import (  # noqa: F401
     _advance_main,
+    _commit,
+    _git,
     _run,
     _stub_picker,
     pytestmark,
@@ -81,8 +84,6 @@ def test_a_red_group_is_red_and_the_groups_after_it_still_run(repo):  # noqa: F8
 def test_a_group_with_no_verdict_is_never_a_pass(repo, code, why):  # noqa: F811
     """A red test of another group must not hide it. Here that test is red on main
     too, so on its own it would not stop the merge."""
-    from tests.unit.test_premerge import _commit, _git
-
     _git(repo, "checkout", "-q", "main")
     _commit(repo, "tests/t1x.py", "def test_x():\n    assert False\n")
     _git(repo, "push", "-q", "origin", "main")
@@ -110,8 +111,47 @@ def test_a_killed_group_stays_a_fail_when_a_later_group_hits_the_cap(repo):  # n
     assert "gave no verdict on the merge result (exit 137 in args2." in res.stderr
 
 
-def test_a_group_that_collects_nothing_is_red_only_when_no_group_ran_a_test(repo):  # noqa: F811
-    res, _, _ = _go(repo, 5, {"t4x": 5})
+def test_exit_5_needs_a_skip_and_each_file(repo):  # noqa: F811
+    skip = "echo '1 skipped in 0.1s'; exit 5"
+    res, _, _ = _go(repo, 4, {"t3x": skip})
+    assert res.returncode == 1 and "exit 5 and not a skip" in res.stderr, "tests/t3x.py is not there"
+    (repo.parent / "calls").unlink()
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
+               PREMERGE_PYTEST_CMD=_fake(repo, {"t3x": "exit 5"}))
+    assert res.returncode == 1, "pytest did not say that it skipped"
+
+
+@pytest.mark.timeout(200)
+@pytest.mark.parametrize("workers", ["", "-n 2"])
+@pytest.mark.parametrize("bad", ["killed", "missing"])
+def test_real_pytest_that_loses_a_group_is_never_a_pass(repo, workers, bad):  # noqa: F811
+    """With -n, pytest exits 5 ("no tests ran") when each worker dies during the
+    collection, and when a path is missing. The failing test beside it never ran."""
+    _pick(repo, ["tests/a_ok.py", "tests/b_ok.py", "tests/c_bad.py", "tests/d_red.py"], 2)
+    for name in ("a_ok", "b_ok"):
+        (repo / f"tests/{name}.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    (repo / "tests/d_red.py").write_text("def test_d():\n    assert 0\n", encoding="utf-8")
+    if bad == "killed":
+        (repo / "tests/c_bad.py").write_text(
+            "import os\nos.kill(os.getpid(), 9)\n", encoding="utf-8")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "-m", "tests")
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
+               PREMERGE_PYTEST_CMD=f"{sys.executable} -m pytest -q -p no:cacheprovider -rfE {workers}")
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "gave no verdict on the merge result (exit " in res.stderr
+
+
+def test_a_file_that_skips_itself_beside_a_group_that_ran_is_no_red(repo):  # noqa: F811
+    """The control with a real pytest: exit 5 is fine for a file that skips itself."""
+    _pick(repo, ["tests/a_ok.py", "tests/b_skip.py"], 1)
+    (repo / "tests/a_ok.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    (repo / "tests/b_skip.py").write_text(
+        "import pytest\npytest.skip('no', allow_module_level=True)\n", encoding="utf-8")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "-m", "tests")
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="1",
+               PREMERGE_PYTEST_CMD=f"{sys.executable} -m pytest -q -p no:cacheprovider -n 2")
     assert res.returncode == 0, res.stdout + res.stderr
 
 
