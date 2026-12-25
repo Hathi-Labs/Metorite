@@ -157,9 +157,10 @@ async def answer_tag(org: str, tag: tags.Claimed, *, runner: Runner | None = Non
         gate=team_chats_reply_allowed)
     if window is None:
         return "off"
+    # A literal label: test_fold_keeps_frames_whole.py reads each one.
     message = "\n\n".join((
         window.note, window.text, "The question of the person who tagged you:",
-        window.run.frame.wrap(readback.MESSAGE_LABEL, tag.body)))
+        window.run.frame.wrap("GROUP MESSAGE", tag.body)))
     # It bills the asker, as their own chat does.
     with job_member_scope(run.asker, app=APP, agent=AGENT), run.pinned():
         # No model call for an answer that comes too late.
