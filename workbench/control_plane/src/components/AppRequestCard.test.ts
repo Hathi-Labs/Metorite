@@ -40,6 +40,8 @@ import {
   REMOVES_WORD,
   type AppRequest,
 } from "@/lib/appRequest";
+import { EXACT_LABEL } from "@/lib/appRequestChange";
+import { PROOF_NEW, SHIPMENT, changedClaim, newClaim, secondDelivery, stockChange, studioRequest } from "@/lib/appRequestCases";
 
 const NOW = Date.parse("2026-11-04T10:00:00Z");
 const LATER = "2026-11-05T10:00:00+00:00";
@@ -109,8 +111,11 @@ describe("the card draws no HTML that the agent wrote", () => {
     const src = readFileSync(`${SRC}/components/AppRequestCard.tsx`, "utf8");
     const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
     expect(code).not.toMatch(/dangerouslySetInnerHTML|innerHTML|Markdown|FencedText/);
-    const lib = readFileSync(`${SRC}/lib/appRequest.ts`, "utf8");
-    expect(lib).not.toMatch(/innerHTML|Markdown/);
+    const change = readFileSync(`${SRC}/components/AppRequestChange.tsx`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(change).not.toMatch(/dangerouslySetInnerHTML|innerHTML|Markdown|FencedText/);
+    for (const file of ["appRequest", "appRequestChange"]) {
+      expect(readFileSync(`${SRC}/lib/${file}.ts`, "utf8")).not.toMatch(/innerHTML|Markdown/);
+    }
   });
 
   it("draws an HTML tag in a value as text", () => {
@@ -452,12 +457,12 @@ describe("the card names the file (STU-FILE Q3)", () => {
   });
 });
 
-// Coordinator decision 2 (task 5777). A Studio card hides the `if_match` stamp of its record: the spend checks it, and a
-// member cannot act on it. The stored call keeps it, and an MCP card still shows its Version.
-// Mutation (2026-12-09): pass no `version` option from AppRequestCard -> red.
-describe("a Studio card hides the stamp of its record", () => {
+// Coordinator decision 2 (task 5777), changed by task 6727. The list of a Studio card leaves out the `if_match` stamp of
+// its record: the spend checks it, and a member cannot act on it. The fold "Show the exact values" shows it. An MCP card
+// shows its Version in the list. Mutation (2026-12-24): make the fold with no `if_match` row -> red.
+describe("a Studio card keeps the stamp of its record in the fold", () => {
   const STAMP = "2026-12-09T08:01:02.123456+00:00";
-  it("draws no Version row for a Studio request, and keeps it for an MCP request", () => {
+  it("draws the Version row of a Studio request in the fold only, and of an MCP request in the list", () => {
     const studio = request({
       source: "studio", app: "studio", client_via: "studio:door",
       card: { app_name: "Visits", title: "Change a record of visit.", client: "Studio", files: [{ field: "photos", change: "keep" }] },
@@ -465,10 +470,112 @@ describe("a Studio card hides the stamp of its record", () => {
         body: { id: "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", data: { photos: [{ id: "x" }] } } },
     });
     const out = html({ request: studio, asker: "app" });
-    expect(out).not.toContain(STAMP);
-    expect(out).not.toContain('data-app-request-field="if_match"');
+    const [list, fold] = out.split("data-app-request-exact");
+    expect(list).not.toContain(STAMP);
+    expect(fold).toContain('data-app-request-field="if_match"');
+    expect(fold).toContain(STAMP);
     expect(studio.call.if_match).toBe(STAMP);
     const mcp = html({ request: request() });
     expect(mcp).toContain('data-app-request-field="if_match"');
+  });
+});
+
+// Task 6727: a member reads a Studio change in words. `lib/appRequestChange.test.ts` holds the words. These cases hold
+// what the card draws. Mutations, each one red here (2026-12-24): draw the change for each source -> "keeps the card of
+// each other source" fails. Leave the fold open -> "keeps the whole call in one fold" fails. Draw the words of the card
+// with no mark of their own -> "draws the words of the card muted" fails.
+describe("a Studio change reads in words (task 6727)", () => {
+  /** The part of the markup before the fold, and the fold. */
+  const parts = (req: AppRequest, asker?: "app") => {
+    const out = html({ request: req, asker });
+    const at = out.indexOf("data-app-request-exact");
+    expect(at).toBeGreaterThan(0);
+    return { out, list: out.slice(out.indexOf("data-app-request-payload"), at), fold: out.slice(at) };
+  };
+
+  it.each([
+    ["a second delivery", secondDelivery(), "The target, the record id, the version, each id in the list and each exact time are below.", "Farah Shaikh"],
+    ["a stock change", stockChange(), "The target, the record id, each id in the list and each exact time are below.", "Pump 3, job 118"],
+    ["a new claim", newClaim(), "The target is below.", "₹1,840.00"],
+    ["a changed claim", changedClaim(), "The target, the record id, the version and each line id are below.", "₹1,480.00"],
+  ])("%s shows no id and no JSON in the list, and says what is below", (_name, req, below, text) => {
+    const { list, fold } = parts(req);
+    expect(list).toContain(text);
+    expect(list).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    expect(list).not.toMatch(/&quot;|\{|\/studio\/apps/);
+    expect(list).toContain(`>${below}</p>`);
+    expect(fold).toContain("/studio/apps/");
+  });
+
+  it("names a field that holds only an id, muted, so a member sees that it changes", () => {
+    const { list } = parts(studioRequest("Visits", "object:visit.update", "Change a record of visit.",
+      { id: SHIPMENT, data: { approved_by: PROOF_NEW, hint: "1 id" } }));
+    expect(list).toContain("Approved by</dt>");
+    expect(list).toContain('<span class="text-muted-foreground" data-app-request-words="">1 id</span>');
+    expect(list).toContain(">&quot;1 id&quot;</span>");
+  });
+
+  it("keeps the whole call in one fold, shut at first, and in the page", () => {
+    const { out, fold } = parts(secondDelivery());
+    expect(out.split(EXACT_LABEL)).toHaveLength(2);
+    expect(fold).toMatch(/<button[^>]*aria-expanded="false"/);
+    expect(fold).toMatch(/hidden="until-found"|hidden=""/);
+    expect(fold).toContain(`${SHIPMENT}:3`);
+    expect(fold).toContain("earlier_proof");
+    // `earlier_proof` holds ids of files as text, so the line speaks of the file fields only.
+    expect(fold).toContain("Each file field and its ids are left out here. The list above shows the files.");
+    expect(out).not.toContain(PROOF_NEW);
+    // The fold is before the buttons, so a member can open it before Approve.
+    expect(out.indexOf(EXACT_LABEL)).toBeLessThan(out.indexOf("data-app-request-approve"));
+  });
+
+  it("puts each value under the mark, and the file rows of the record before the lines", () => {
+    const { list } = parts(secondDelivery(), "app");
+    expect(list.indexOf(APP_TEXT_MARK)).toBeLessThan(list.indexOf("Farah Shaikh"));
+    const file = list.indexOf('data-app-request-field="file:proof"');
+    expect(file).toBeGreaterThan(list.indexOf('data-app-request-field="data:last_event_at"'));
+    expect(file).toBeLessThan(list.indexOf('data-app-request-line="data:events:1"'));
+    expect(list).toContain("gate-2.jpg");
+  });
+
+  it("draws the words of the card muted, and the same text of the app as a quoted value", () => {
+    const { list } = parts(studioRequest("Visits", "object:visit.update", "Change a record of visit.",
+      { id: SHIPMENT, data: { gone: null, note: "Cleared", html: "<b>x</b>" } }));
+    expect(list).toContain('<span class="text-muted-foreground" data-app-request-words="">Cleared</span>');
+    expect(list).toContain(">&quot;Cleared&quot;</span>");
+    expect(list.split('data-app-request-words=""')).toHaveLength(2);
+    expect(list).toContain("&lt;b&gt;x&lt;/b&gt;");
+    expect(list).not.toContain("<b>x");
+  });
+
+  it("gives a long key a line of its own, whole", () => {
+    const key = "pay_ravi_".repeat(40);
+    const { list } = parts(studioRequest("Visits", "object:visit.update", "Change.", { id: SHIPMENT, data: { [key]: "yes" } }));
+    expect(list).toContain(`Field &quot;${key}&quot;`);
+    expect(list).toMatch(/flex-col[^>]*data-app-request-field/);
+  });
+
+  it("draws no bidi control of a key or a value, in the list or in the fold", () => {
+    const { out } = parts(studioRequest("Visits", "object:visit.update", "Change.",
+      { id: SHIPMENT, data: { "a\u202eb": "x\u2066y", list: ["p\u202eq"], events: [{ data: { "c\u200fd": "z\u202a" } }] } }));
+    expect(out).not.toMatch(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/);
+  });
+
+  it("keeps the card of each other source as it was", () => {
+    const { call, card } = secondDelivery();
+    for (const source of ["mcp", null] as const) {
+      const out = html({ request: request({ source, call, card }) });
+      expect(out).not.toContain("data-app-request-change");
+      expect(out).not.toContain(EXACT_LABEL);
+      for (const key of ["target", "query:uses", "if_match", "body:id", "body:data", "file:proof"]) {
+        expect(out).toContain(`data-app-request-field="${key}"`);
+      }
+    }
+    const row = (key: string, label: string, value: string) =>
+      `<div class="flex gap-3 text-xs" data-app-request-field="${key}"><dt class="w-24 shrink-0 pt-px text-muted-foreground">${label}</dt>`
+      + `<dd class="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground"><span class="min-w-0 break-words">${value}</span></dd></div>`;
+    expect(html()).toContain('<dl class="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">'
+      + row("target", "Target", "PATCH /knowledge/pages/0b5c6c1e-1111-4222-8333-444444444444") + row("if_match", "Version", "7")
+      + row("body:title", "Title", "Shift handover") + row("body:body", "Text", "Line one.\nLine two.") + "</dl></div>");
   });
 });

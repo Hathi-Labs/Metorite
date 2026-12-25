@@ -29,6 +29,12 @@
  * 2.1 MB)" in server words only. The name of each file is a value: one row under the mark, with the label of
  * its field (`card.files`). The card never shows a file id.
  *
+ * **A Studio request reads in words** (task 6727). `AppRequestChange` draws one row for each field, and one group for
+ * each line. No field is ever missing: a value that is only an id reads "1 id". The target, the id and the version of
+ * the record are not in the list, and a line says so. Rule 1 stays: the fold "Show the exact values" under it holds the
+ * whole call, as each other card shows it. The rows of a request of another source did not change. A field key is text
+ * of the app too, so a label comes from the key and never from the manifest.
+ *
  * A new card ignores a click for `ARM_MS`, as the approval card of the chat
  * does, so the second click of a double click never decides a card that the
  * member did not see.
@@ -36,7 +42,7 @@
 
 import { useEffect, useState } from "react";
 
-import CardFieldValue from "@/components/CardFieldValue";
+import AppRequestChange, { AppRequestRow } from "@/components/AppRequestChange";
 import { ARM_MS } from "@/components/ConfirmationCard";
 import Icon from "@/components/Icon";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
@@ -112,8 +118,8 @@ export function AppRequestCardView({
   armed,
 }: AppRequestCardProps & { armed: boolean }) {
   const open = canDecide(request, now);
-  // A Studio card hides the stamp of its record (`if_match`): the spend checks it, and a member cannot act on it.
-  const rows = payloadRows(request.call, request.card.files, { version: request.source !== "studio" });
+  // A Studio request draws `AppRequestChange` and not these rows.
+  const rows = request.source === "studio" ? [] : payloadRows(request.call, request.card.files);
   // STU-FILE Q3 (verifier P2-B): a change that names a file of no upload of the member will be refused.
   const refused = refusedFiles(request);
   const hard = request.class === "C";
@@ -150,32 +156,12 @@ export function AppRequestCardView({
               <Icon name={ASKER_ICON[asker] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
               {askerMark(asker)}
             </p>
-            <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
-              {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}
-              {rows.map((row) => (
-                <div key={row.key} className="flex gap-3 text-xs" data-app-request-field={row.key}>
-                  <dt className="w-24 shrink-0 pt-px text-muted-foreground">{row.label}</dt>
-                  <dd className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground">
-                    {row.items ? (
-                      <ul className="space-y-0.5" data-app-request-files="">
-                        {row.items.map((item, i) => (
-                          <li key={i} className="flex min-w-0 gap-1.5">
-                            <span aria-hidden="true" className="text-muted-foreground">•</span>
-                            <span className="min-w-0 break-words">
-                              {item.words ? <span className="text-muted-foreground" data-app-request-words="">{item.words}</span> : null}
-                              {item.words && item.name ? " " : null}
-                              {item.name ? <CardFieldValue value={item.name} fenced={false} /> : null}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <CardFieldValue value={row.value} fenced={false} />
-                    )}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+            {request.source === "studio" ? <AppRequestChange call={request.call} files={request.card.files} /> : (
+              <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
+                {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}
+                {rows.map((row) => <AppRequestRow key={row.key} row={row} />)}
+              </dl>
+            )}
           </div>
 
           {open && refused ? (

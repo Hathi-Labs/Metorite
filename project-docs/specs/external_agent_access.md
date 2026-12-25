@@ -4289,6 +4289,20 @@ The manifest row picks one of two paths. Neither path runs a write before the me
 - For a send: each recipient with its class from `classify_addresses` (`apps/services/gateway/gateway/routes/email/automation/held_card.py:272`). A new address carries the new mark and the lookalike warning. The card also shows the subject and the text of the seal.
 - The expiry, and the buttons Approve and Decline.
 
+**The card of a Studio change reads in words** (task 6727, built 2026-12-24, no flag). It applies to a request with `source` = `studio`. A card of another source keeps its rows.
+
+- The card shows one row for each field and one group for each line. A label comes from the field key, never from the manifest of the app. So an author cannot rename what a member approves.
+- The order is the fields, then the file rows of the record, then the lines. A file of a line shows in the group of its line. With no group, it shows last, with its full label.
+- No field is ever missing. A value that is exactly an id, a list of ids, or an id with a place reads "1 id" or "2 ids". So a caller cannot point `approved_by` at another id with no sign on the card.
+- The target, the id and the version of the record, and the ids of the changed lines are not in the list. One sentence under the list says which of them the fold holds.
+- A time shows in the zone of the browser, with its seconds when they are not zero. Two instants can still read the same, so the sentence then names "each exact time".
+- The fold "Show the exact values" holds the whole call as each other card shows it, with the `if_match` stamp. It leaves out only the file fields that the list shows, and it says so. A value that the list cannot read shows as its exact text, in place.
+- **A limit: the call names no field type.** So a percent shows its stored number, in basis points, and a duration shows its seconds. The card does not guess.
+- **A limit: a blank text in an update.** The row reads "Blank text". The store changes nothing for a type that cannot hold a blank, such as an email (`drop_unsaveable_blanks`).
+- The door does not check the shape of a value before the card opens. So the card reads a call of 32 KiB in linear time, and a value of more than 20 levels shows on one line.
+
+`lib/appRequestChange.ts` holds the rules. Fences: `src/lib/appRequestChange.test.ts` and `src/components/AppRequestCard.test.ts`.
+
 MCP-Q3 asks the owner where the card shows (§19.14).
 
 **Why the agent sends the call, and not the decision route.** Then the write runs on the one path of each agent write. That path is branch 0, the route, row level security, the stamp, the nonce and the cap. A decision route that ran the write needs a second identity path inside the gateway. Also, branch 0 reads the live access of the member at the spend. So a revoked connection or a lost grant stops the write there.
