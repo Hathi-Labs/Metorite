@@ -114,7 +114,9 @@ def problem(config: Any) -> str | None:
 
 
 def _guard(when: Mapping[str, Any]) -> tuple[Atom, ...]:
-    return parse_guard(WHEN, [{"field": when["field"], "op": "eq", "value": when["value"]}])
+    guard: tuple[Atom, ...] = parse_guard(
+        WHEN, [{"field": when["field"], "op": "eq", "value": when["value"]}])
+    return guard
 
 
 def _unfit(when: Mapping[str, Any], fields: Iterable[FieldSpec]) -> str | None:
@@ -206,8 +208,6 @@ async def _read(
 ) -> _Facts:
     """The facts of the record *record_id* for the field *keys*. With
     *change_id*, the history row of that id too."""
-    from gateway.studio import objects_store
-
     source = await record_values.open_source(
         db, member=member, org=org, package_id=package_id, listing=listing, record_id=record_id)
     wanted = sorted(set(keys))
@@ -216,15 +216,7 @@ async def _read(
     if not good:
         return _Facts((), {})
     record = await source.record(db, record_id, good)
-    change = None
-    if change_id is not None:
-        page = await objects_store.list_record_changes(
-            db, source.obj.id, record_id, package_id=source.app.id, viewer=source.viewer,
-            limit=1, after=change_id - 1, only=good)
-        # The page starts at the first row that changed one of the fields. So a
-        # row with another id is a later change, and it has an event of its own.
-        if page is not None and page.changes and page.changes[0].id == change_id:
-            change = page.changes[0]
+    change = None if change_id is None else await source.change(db, record_id, good, change_id)
     return _Facts(tuple(f for f in source.obj.fields if f.key in good), record.data, change)
 
 

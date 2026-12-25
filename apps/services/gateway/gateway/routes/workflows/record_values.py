@@ -152,6 +152,22 @@ class Source:
             await again.refuse(db, keys)
         return record
 
+    async def change(
+        self, db: Any, record_id: str, keys: Collection[str], change_id: int,
+    ) -> Any | None:
+        """The history row *change_id* of the record, with *keys* only, as the owner
+        reads it, or None. ⚠️ Ask :meth:`refused` for each of *keys* first."""
+        from gateway.studio import objects_store
+
+        page = await objects_store.list_record_changes(
+            db, self.obj.id, record_id, package_id=self.app.id, viewer=self.viewer,
+            limit=1, after=change_id - 1, only=keys)
+        # The page starts at the first row that changed one of the keys. So a row
+        # with another id is a later change, and it has an event of its own.
+        if page is None or not page.changes or page.changes[0].id != change_id:
+            return None
+        return page.changes[0]
+
 
 async def open_source(
     db: Any, *, member: str, org: str, package_id: str, listing: str,
