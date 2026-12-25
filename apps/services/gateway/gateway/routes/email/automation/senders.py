@@ -1680,7 +1680,8 @@ async def _maybe_block_cold(
 
     - The model call can take seconds. So a short block looks again before the
       first act (:meth:`RuleRun.still_there`). The check ends when the member
-      whitelisted the sender, wrote to them or moved the mail meanwhile.
+      whitelisted the sender, wrote to them, moved the mail or marked its
+      thread done meanwhile.
     - The provider acts first. The new id and the label then go in short
       blocks, as for a rule.
     - The verdict and the History row go in the final block, with the stamp. So

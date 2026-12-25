@@ -271,11 +271,14 @@ class RuleRun:
     ) -> T | None:
         """Look at the mail again after a model call, and right before the first
         act: None when another run ended it, when it left the folder of the plan
-        block, or when *check* gives None. Raises :class:`RunWaits` when the
+        block, when the member marked its thread done (a held thread), or when
+        *check* gives None. Raises :class:`RunWaits` when the
         database gave no connection."""
         async def _block(db: Any) -> tuple[T, str] | None:
             mail = await _lock_mail(db, self.account_id, self.message_id)
-            if mail is None or mail.folder != self.folder:
+            if mail is None or mail.folder != self.folder \
+                    or await mark_done.thread_is_held(
+                        db, self.account_id, self.thread_id):
                 return None
             got = await check(db)
             return None if got is None else (got, mail.provider_message_id)

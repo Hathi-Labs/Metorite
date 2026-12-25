@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Any
@@ -1532,11 +1532,27 @@ async def read_moved_out(
         return []
 
 
+async def _still_moved_out(
+    db: Any, *, account_id: str, mail: MovedOut,
+) -> MovedOut | None:
+    """*mail* under the id of now, or None when it left the folder of the read:
+    the member filed or trashed it, or deleted it."""
+    row = (await db.execute(text(
+        "SELECT provider_message_id FROM email_messages "
+        "WHERE id = :id AND account_id = :aid "
+        "AND LOWER(COALESCE(folder, '')) = :was"
+    ), {"id": mail.message_id, "aid": account_id, "was": mail.folder})).fetchone()
+    return row and replace(mail, provider_message_id=row.provider_message_id)
+
+
 async def restore_moved_out(
     mailbox: Mailbox, thread_id: str, moved: list[MovedOut],
 ) -> dict[str, str | None]:
     """Bring back *moved* with no session open (EM-T4a-3 item 10). A short block
-    writes each move at once. A write that finds no database goes in the block
+    looks at each mail right before its move. A mail that the member filed since
+    the read stays where it is, also at the provider. When the look gets no
+    database, nobody knows, so the mail does not move, and the next mail of the
+    thread tries again. A second short block writes each move at once. A write that finds no database goes in the block
     of the next mail. Returns ``{message id: new provider id}`` of each mail
     that moved. It never raises.
 
@@ -1550,7 +1566,19 @@ async def restore_moved_out(
         for mail, new_id in waiting:
             await _store_restored(db, mail, new_id)
 
-    for mail in moved:
+    for planned in moved:
+        try:
+            mail = await own_block(partial(
+                _still_moved_out, account_id=account_id, mail=planned))
+        except Exception as exc:
+            _log.warning("email.conversation_restore_unread",
+                         account_id=account_id, thread_id=thread_id,
+                         error_type=type(exc).__name__)
+            continue
+        if mail is None:
+            _log.info("email.conversation_restore_overtaken",
+                      account_id=account_id, message_id=planned.message_id)
+            continue
         try:
             new_id = await mailbox.provider.move_to_folder(
                 mail.provider_message_id, "inbox")

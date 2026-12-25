@@ -3087,7 +3087,7 @@ What a member sees: a cold mail gets its label or leaves the inbox. A conversati
 
 1. The plan block reads each fact that can spare the ask (`senders.read_cold_check`). They are the setting, a known cold sender, and a sender that the member wrote to.
 2. The model answers with no session open.
-3. A short block looks again. An act of the member during the ask wins. The acts are a whitelist, a mail to the sender, and a move of the mail. A mail that another run ended gets no act.
+3. A short block looks again. An act of the member during the ask wins. The acts are a whitelist, a mail to the sender and a move of the mail. A Done by hand that holds the thread is one too. A mail that another run ended gets no act.
 4. The provider acts first, with no session open. Then a short block writes the local change and the new id.
 5. The final block writes the row of the sender, the audit row, the projection and the stamp.
 
@@ -3096,9 +3096,10 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 **The restore of a conversation** runs before the acts of the rule, and before the stamp:
 
 1. The plan block finds the mails of the thread that a cleanup rule filed (`replyzero.read_moved_out`).
-2. Each mail moves back with no session open. A short block then writes its folder and its new id. Only then does the next mail move.
-3. A mail that the member filed during the move keeps that folder, and it gets the new id.
-4. A write that gets no connection waits for the block of the next mail.
+2. Right before each move, a short block reads the folder of the mail again. A mail that the member filed, trashed or deleted since step 1 gets no move at the provider.
+3. The mail moves back with no session open. A short block then writes its folder and its new id. Only then does the next mail start.
+4. A mail that the member filed during the move keeps that folder here, and it gets the new id.
+5. A look that gets no connection moves nothing. The next new mail of the thread tries again. A write that gets no connection waits for the write of the next mail that moves.
 
 **The labels of the thread** run last, after the final block commits. The final block writes the status row and gives a `LabelStep`. `label_settle.settle_step` then sets the labels in blocks of its own, as the Fix does. The rule of "Which write wins (PR 3)" binds it.
 
@@ -3107,11 +3108,15 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 - A refused cold act shows FAILED, or SKIPPED when the mail is gone. It changes nothing here. Before PR 5, History said APPLIED, and a refused archive still left the inbox here.
 - The label of a cold mail reaches Outlook after an archive. Before PR 5, that call used the old id.
 - A restore that fails no longer costs the mail its thread status.
+- The trust card of Analytics says "failed for good (the message was moved or deleted)" for a mail that is gone. A failed row with no rule counts there only when its mail is deleted, or in trash, junk or drafts. So a refused cold act on a mail that we still hold does not count, and neither does a failed row of a deleted rule.
 
 **Known limits of PR 5.**
 
 - A restart after the final block, and before the label step ends, leaves the old label. The status stands, and no job sets the label later. The tick of a task has the same limit.
 - A look with no connection pays for the cold ask again in the next cycle.
+- A member can act between a look and the provider call that follows it. A mail that the member files in that gap still moves back at the provider, and the app keeps the folder of the member. A Done in that gap ends with "Done", but an archive of the cold mail stays.
+- A Done during the cold ask holds the thread only with `EMAIL_MARK_DONE_ORGS` on. It holds no thread that already had a status before this mail came, because D8 says that a mail with no classification ends the hold.
+- A refused cold act is in neither number of the trust card. When nothing else failed, the card says "every action reached the mail server", as it does for a run that stopped. History shows the failed row.
 - A restart between a move at Outlook and the write of its new id leaves the old id here. The next sync finds the mail by its Message-ID.
 - When the last write of a restore gets no connection, the mail is in the inbox at the provider only. The log has one error line (`email.conversation_restore_lost`), and the next sync brings the folder.
 - "Process past emails", the Apply of one mail and the other callers that give `db` keep the form in one block. EM-T4a-4 (task 599) owns them.
@@ -3120,11 +3125,12 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 1. The cold ask, each move, and each label call sees zero open sessions in the rules job. No two sessions are open at once. A planted call in a block shows that the fence can fail.
 2. The row and the audit row of a cold mail hold its new id. The label calls that id too.
-3. An act of the member during the cold ask wins. No connection after the ask starts no act.
-4. The conversation is back before the first act of the rule. Each new id is stored before the next move.
+3. An act of the member during the cold ask wins, a Done by hand too. No connection after the ask starts no act.
+4. The conversation is back before the first act of the rule. Each new id is stored before the next move. A mail that the member filed before its move gets no move. One filed during its move keeps its folder.
 5. The label step runs after the stamp commits. A step that fails costs the label only.
 6. R8, in the rules job and in the backfill: a second transaction updates each mail row during each provider call. The cold ask has the same test. The writes land in org B, and org A reads none.
 7. In `test_email_label_settle.py`, each pair of the rules job agrees at the end, with the flag on and off.
+8. R8: a refused cold act does not count as "moved or deleted" while its mail is here. It counts after the mail goes to trash or junk, or is deleted.
 
 **Fences of PR 5 (R7).** `email-job-tail-no-session-across-io`, `email-cold-check-newest-wins` and `email-restore-before-the-acts`, in `test_email_job_tail_split.py`. `test_the_final_state_of_two_writers` and `test_the_matrix_excuses_no_pair_with_a_split_writer` hold item 3.
 

@@ -38,9 +38,13 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 import structlog
+from acb_common import get_settings
+from fastapi import BackgroundTasks
+from gateway.routes.email.automation import analytics as analytics_mod
 from gateway.routes.email.automation import engine as engine_mod
-from gateway.routes.email.automation import label_settle
+from gateway.routes.email.automation import label_settle, mark_done
 from gateway.routes.email.automation import replyzero as replyzero_mod
+from gateway.routes.email.automation import rule_run as run_mod
 from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.automation import senders as senders_mod
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL
@@ -108,6 +112,10 @@ class _TailWorld(_World):
                 SimpleNamespace(id=i, provider_message_id=x[0], folder=x[1],
                                 move_labels=["Receipt"])
                 for i, x in d["filed"].items() if x[1] != "inbox"]))
+        if "LOWER(COALESCE(folder, '')) = :was" in sql and "SELECT prov" in sql:
+            row = d["filed"][q["id"]]
+            return self._one(SimpleNamespace(provider_message_id=row[0])
+                             if row[1] == q["was"] else None)
         if q.get("id") in d["filed"] and "UPDATE email_messages" in sql:
             row = d["filed"][q["id"]]
             if "SET folder = 'inbox'" in sql and row[1] == q["was"]:
@@ -241,6 +249,26 @@ async def test_a_newer_act_during_the_ask_wins(tail, what, value) -> None:
     assert tail.w.data[what] == value
     assert "Cold Email Blocker" not in [x.get("rname") for x in tail.w.log]
     assert "email.cold_check_overtaken" in [c["event"] for c in caps]
+
+
+async def test_a_thread_marked_done_during_the_ask_gets_no_act(
+        tail, monkeypatch) -> None:
+    """``email-cold-check-newest-wins``. The look asks the hold in its own
+    block, beside the lock of the mail."""
+    held: list[int] = []
+
+    async def _held(_db, _acc, thread_id) -> bool:
+        return thread_id == "t-b1" and bool(held)
+
+    async def _done() -> None:
+        held.append(1)
+
+    monkeypatch.setattr(run_mod.mark_done, "thread_is_held", _held)
+    tail.w.data["policy"], tail.ask = "ARCHIVE", _done
+    await _job()
+    assert tail.asks == [0] and tail.box.names() == []
+    assert (tail.w.folder, tail.w.labels, tail.w.verdict, tail.w.stamped) == (
+        "inbox", [], None, True)
 
 
 @_NO_CONNECTION
@@ -391,6 +419,39 @@ async def test_a_member_who_files_the_mail_during_the_move_keeps_it(tail) -> Non
     assert list(tail.w.filed.values()) == [["pm-new-0", "suppliers"]]
 
 
+@pytest.mark.parametrize("to", ["suppliers", "trash"])
+async def test_a_mail_that_left_before_its_move_stays_there(tail, to) -> None:
+    """``email-restore-before-the-acts``. The member files the second mail while
+    the first one moves. The provider gets no call for it."""
+    _conversation(tail, _LABEL, filed=2)
+
+    async def _member() -> None:
+        tail.w.data["filed"]["m-old-1"][1] = to
+
+    tail.box.on["restore"] = _member
+    await _job()
+    assert tail.box.names() == ["restore", "labels"]
+    assert list(tail.w.filed.values()) == [_BACK[0], ["pm-old-1", to]]
+
+
+@_NO_CONNECTION
+async def test_a_look_with_no_connection_moves_nothing(
+        tail, error, monkeypatch) -> None:
+    """Nobody knows where the mail is, so the provider gets no move."""
+    _conversation(tail, _LABEL)
+    planned, real = [], replyzero_mod.read_moved_out
+
+    async def _read(*a, **kw):
+        planned.append(1)
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(replyzero_mod, "read_moved_out", _read)
+    _refuse(tail, lambda: bool(planned), error, 2)
+    await _job()
+    assert tail.box.names() == ["labels"] and tail.w.stamped
+    assert list(tail.w.filed.values()) == [["pm-old-0", "receipt"]]
+
+
 async def test_a_failed_read_costs_the_restore_only(tail, monkeypatch) -> None:
     _conversation(tail, _LABEL)
     monkeypatch.setattr(replyzero_mod, "_find_moved_out",
@@ -494,6 +555,8 @@ class _Server:
     def __init__(self, check: Any) -> None:
         self.check, self.labels, self.folders = check, {}, {}
         self.calls: list[tuple[str, str]] = []
+        #: Runs inside each move, after the check.
+        self.on_move: Any = None
 
     def credentials_dirty(self) -> bool:
         return False
@@ -504,6 +567,8 @@ class _Server:
     async def move_to_folder(self, pmid: str, folder: str) -> str:
         self.check()
         self.calls.append((f"move:{folder}", pmid))
+        if self.on_move is not None:
+            self.on_move()
         new = f"new-{pmid}"
         self.labels[new] = self.labels.pop(pmid, set())
         self.folders[new] = folder
@@ -657,6 +722,84 @@ class TestTheTailOnPostgres:
         assert _scalar(s.p.admin_engine, "SELECT status FROM email_cold_senders "
                        f"{_BY_ACCOUNT}", {"a": s.acc}) == "USER_REJECTED_COLD"
 
+    @staticmethod
+    def _file(s, mid: str, folder: str) -> None:
+        with s.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET folder = :f "
+                           "WHERE id = CAST(:m AS uuid)"), {"f": folder, "m": mid})
+
+    def _cold(self, s, monkeypatch, ask=None) -> str:
+        """A cold mail with the blocker at ARCHIVE. *ask* runs inside the ask."""
+        _seed_settings(s.p.admin_engine, org=s.p.org_b, account_id=s.acc,
+                       cold_email_blocker="ARCHIVE")
+        mid = _seed_message(s.p.admin_engine, org=s.p.org_b, account_id=s.acc,
+                            sender="pitch@cold-tail.test", thread_id=s.tid)
+
+        async def _ask(*_a, **_kw):
+            if ask is not None:
+                await ask()
+            return {"cold": True, "reason": "a pitch"}, "", ""
+
+        monkeypatch.setattr(senders_mod, "_llm_json", _ask)
+        return mid
+
+    async def test_a_done_by_hand_during_the_ask_gets_no_cold_act(
+            self, seeded, monkeypatch):
+        """The real route of the member, with ``EMAIL_MARK_DONE_ORGS`` on."""
+        s = seeded
+        monkeypatch.setattr(get_settings(), "email_mark_done_orgs", "*")
+        monkeypatch.setattr(replyzero_mod, "_assert_account_owner", AsyncMock())
+        monkeypatch.setattr(mark_done, "_instantiate_provider",
+                            lambda *_a, **_kw: s.server)
+
+        async def _done() -> None:
+            await replyzero_mod.resolve_thread(
+                replyzero_mod.ThreadResolveRequest(
+                    account_id=s.acc, thread_id=s.tid, done=True),
+                BackgroundTasks(), user=SimpleNamespace(
+                    email="b@job-tail.test", organization_id=s.p.org_b))
+
+        mid = self._cold(s, monkeypatch, _done)
+        async with self._in_b(s):
+            await runner_mod._run_rules_job(s.acc, 50, False, "scheduler")
+        mail = self._mail(s, mid)
+        assert (mail.folder, mail.categories, mail.stamped) == (
+            "inbox", ["Done"], True)
+        assert [c for c in s.server.calls if c[0].startswith("move")] == []
+        assert _rows(s.p.admin_engine, "SELECT 1 FROM email_cold_senders "
+                     f"{_BY_ACCOUNT}", {"a": s.acc}) == []
+
+    async def test_a_refused_cold_act_is_no_moved_or_deleted_mail(
+            self, seeded, monkeypatch):
+        """The trust card says "failed for good (the message was moved or
+        deleted)" for ``permanent_failures``. The mail of a refused cold act is
+        still here, so it does not count. In the bin or deleted, it does."""
+        s = seeded
+        mid = self._cold(s, monkeypatch)
+        s.server.on_move = MagicMock(side_effect=RuntimeError("refused"))
+
+        async def _count() -> tuple[int, int]:
+            async with runner_mod._tenant_session() as db:
+                got = await analytics_mod._automation_trust(
+                    db, {"aid": s.acc, "days": 30}, "er.account_id = :aid")
+            return got["repairable"], got["permanent_failures"]
+
+        async with self._in_b(s):
+            await runner_mod._run_rules_job(s.acc, 50, False, "scheduler")
+            assert _rows(s.p.admin_engine, "SELECT status, rule_id FROM "
+                         f"email_executed_rules {_BY_ACCOUNT} AND rule_name = "
+                         "'Cold Email Blocker'", {"a": s.acc}) == [
+                {"status": "FAILED", "rule_id": None}]
+            seen = [await _count()]
+            for folder in ("archive", "junk", "trash"):
+                self._file(s, mid, folder)
+                seen.append(await _count())
+            with s.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM email_messages WHERE id = "
+                               "CAST(:m AS uuid)"), {"m": mid})
+            seen.append(await _count())
+        assert seen == [(0, 0), (0, 0), (0, 1), (0, 1), (0, 1)]
+
     # ── the restore and the labels, in the two jobs ──
 
     def _thread(self, s, monkeypatch) -> SimpleNamespace:
@@ -718,6 +861,43 @@ class TestTheTailOnPostgres:
                 "AND folder = 'inbox' AND provider_message_id LIKE 'new-%'")
         assert _count_as(s.p.app_url, s.p.org_b, back, {"a": s.acc}) == 1
         assert _count_as(s.p.app_url, s.p.org_a, back, {"a": s.acc}) == 0
+
+    @pytest.mark.parametrize("job", ["rules", "backfill"])
+    @pytest.mark.parametrize("when", ["before", "during"])
+    async def test_a_mail_that_the_member_files_keeps_its_folder(
+            self, seeded, monkeypatch, when, job):
+        """Before the move: the provider gets no move. During the move: the
+        folder of the member stays here, with the new id."""
+        s = seeded
+        t = self._thread(s, monkeypatch)
+        if job == "backfill":
+            _seed_settings(s.p.admin_engine, org=s.p.org_b, account_id=s.acc,
+                           auto_run=True)
+        if when == "during":
+            s.server.on_move = lambda: self._file(s, t.old, "suppliers")
+        else:
+            real = replyzero_mod.read_moved_out
+
+            async def _read(*a, **kw):
+                got = await real(*a, **kw)
+                self._file(s, t.old, "suppliers")
+                return got
+
+            monkeypatch.setattr(replyzero_mod, "read_moved_out", _read)
+        async with self._in_b(s):
+            if job == "rules":
+                await runner_mod._run_rules_job(s.acc, 50, False, "scheduler")
+            else:
+                await replyzero_mod._maybe_classify_threads(s.acc)
+        old = self._mail(s, t.old)
+        moves = [c for c in s.server.calls if c[0] == "move:inbox"]
+        if when == "during":
+            assert (old.folder, old.pmid) == ("suppliers", f"new-{t.was}")
+            assert moves == [("move:inbox", t.was)]
+        else:
+            assert (old.folder, old.pmid) == ("suppliers", t.was)
+            assert moves == []
+        assert self._mail(s, t.new).categories == ["Done"]
 
     async def test_an_id_that_a_sync_stored_first_costs_the_id_only(
             self, seeded, monkeypatch):
