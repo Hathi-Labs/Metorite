@@ -1189,8 +1189,10 @@ DRAFT_DESIGN_NOTE = ('Before you write `pages`, call studio_describe with part "
 def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
     """The audience and the first screen of the plan card (STU-LOOK-3, section 11.5).
 
-    The first screen is the first page. The audience is the words of the model, so it
-    is cut and fenced. It is never stored, and it is not part of the approved plan."""
+    The first screen is the page of ``studio_look.landing_page``. The audience is the
+    words of the model, so it is cut and fenced. It is never stored, and it is not part of the approved plan."""
+    from acb_common.studio_look import landing_page
+
     lines: list[str] = []
     def plain(value: str, room: int) -> str:
         # No format character (a direction override) and no mark of the fence.
@@ -1202,7 +1204,7 @@ def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
         if who.strip():
             lines.append(f"For: «{who}»")
     pages = manifest.get("pages") if isinstance(manifest, dict) else None
-    first = pages[0] if isinstance(pages, list) and pages else None
+    first = landing_page(manifest) if isinstance(pages, list) and pages else None
     if not isinstance(first, dict):
         return [*lines, "First screen: the default pages"]
     name = str(first.get("title") or first.get("id") or "?")

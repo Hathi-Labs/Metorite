@@ -36,7 +36,10 @@ connection inside a third-party library. §0.1 criterion 4 owns that one.
 from __future__ import annotations
 
 import ast
+from functools import cache
 from pathlib import Path
+
+from tests.unit._word_check import may_hold
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -96,6 +99,7 @@ def _dotted(func: ast.expr) -> list[str] | None:
     return parts
 
 
+@cache
 def _opens_a_psycopg_connection(path: Path) -> bool:
     """True if the file CALLS ``psycopg.connect``.
 
@@ -115,7 +119,10 @@ def _opens_a_psycopg_connection(path: Path) -> bool:
     """
     # utf-8-sig: at least one module in the tree carries a BOM, and a leading
     # ﻿ is a syntax error to ast.parse.
-    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    text = path.read_text(encoding="utf-8-sig")
+    if not may_hold(text, _PSYCOPG_ROOTS):
+        return False
+    tree = ast.parse(text, filename=str(path))
 
     # Local names bound to psycopg's own ``connect`` by a from-import.
     aliased: set[str] = set()
