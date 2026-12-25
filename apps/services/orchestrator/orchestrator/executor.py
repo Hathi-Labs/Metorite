@@ -7165,7 +7165,7 @@ async def run_agent(
                        member's own, not a shared room (WS-63 PZ-2,
                        :data:`_RUN_SOLO_ROOM`). ``None`` keeps the parent's.
         consult_packs: RSA-3 row A. The packs of a consult run. Only
-                       ``orchestrator.consult.ask`` passes it. The run then
+                       ``orchestrator.consult.run_consult`` passes it. The run then
                        holds the read tools of these packs and nothing else.
 
         The final MAF agent result dict.

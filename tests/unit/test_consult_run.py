@@ -64,7 +64,7 @@ def run(owners: dict[str, Any], wa_run: Any, monkeypatch: pytest.MonkeyPatch) ->
 
     def go(slugs: tuple[str, ...], *, org: str | None = ORG, member: str = MEMBER) -> str:
         async def _ask() -> str:
-            return await consult.ask(slugs, "Where is the Acme deal?", member=member)
+            return await consult.run_consult(slugs, "Where is the Acme deal?", member=member)
 
         if org is None:
             return asyncio.run(_ask())
@@ -91,7 +91,7 @@ def test_the_run_holds_the_read_tools_of_the_pack_and_nothing_else(run: Any, slu
 
 
 def test_the_run_acts_as_the_member_with_no_egress(run: Any) -> None:
-    """Mutation: drop the member or ``no_egress`` of ``ask`` -> red."""
+    """Mutation: drop the member or ``no_egress`` of ``run_consult`` -> red."""
     run(("projects",))
     [got] = run.seen
     assert got["member"] == MEMBER and got["no_egress"] is True
@@ -176,7 +176,7 @@ def paths(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         return "new"
 
     monkeypatch.setattr(ex, "run_agent", specialist)
-    monkeypatch.setattr(consult, "ask", ask)
+    monkeypatch.setattr(consult, "run_consult", ask)
     return seen
 
 
@@ -213,7 +213,7 @@ async def test_a_consult_that_cannot_start_keeps_the_specialist(
     async def refuse(*_a: Any, **_k: Any) -> str:
         raise consult.ConsultUnavailable("covered")
 
-    monkeypatch.setattr(consult, "ask", refuse)
+    monkeypatch.setattr(consult, "run_consult", refuse)
     monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG)
     assert await _draft_consult("projects-assistant") == "old"
     assert paths == [("specialist", "projects-assistant", True)]
