@@ -289,7 +289,8 @@ them has not run. Then skip the record.
   - **No line (exit 3).** Say so on the task, and merge it yourself, as for HIGH.
   - **HIGH: merge it yourself** (root `CLAUDE.md` §3a and §4). The bot never
     merges a HIGH slice. Wait for `pr-check` to go green. Then run
-    `bash scripts/premerge.sh > <log> 2>&1` in the worktree. On exit 1, do not merge.
+    `bash scripts/premerge.sh > <log> 2>&1` in the worktree. On exit 1, do not merge. On exit 75 the checks passed and
+    a release freeze is on: wait for its end, then look at main again.
     On exit 0, read the block "READ BEFORE gh pr merge" in the log, if there is one
     (task 5619). A `NEW` line is a process fence that the merge turns red on main:
     fix it on the branch first. Then run `gh pr merge <n> --squash`. Premerge tests

@@ -170,8 +170,9 @@ d. **The gate**, in the pull request's worktree. When the lane left none, make
    - Exit 1: the merge with today's `main` fails a fence or conflicts. Comment
      the output on the task, release it, and go on. Do not resolve
      conflicts yourself.
-   - Exit 75: the release freeze (`scripts/release_freeze.sh`). Do not merge.
-     Run the gate again after the release run of the slot starts.
+   - Exit 75: the checks passed, and the release freeze is on
+     (`scripts/release_freeze.sh`). Do not merge. After the release run of the slot
+     starts, go on to e.
 e. **Merge.** Right before the merge, run `git fetch origin main`. When `main`
    moved since step d, run `premerge.sh` again. Then run
    `gh pr merge <n> --squash`. Never pass `--admin` or `--auto`.

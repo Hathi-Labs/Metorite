@@ -726,10 +726,60 @@ def test_the_collision_fences_are_named():
 _NO_RUN = "true"  # gh answers, and lists no dispatch run
 
 
-def test_premerge_passes_the_freeze_exit_75_through(repo):
-    res = _run(repo, PREMERGE_NOW=str(_at(20, 30)), PREMERGE_RUNS_CMD=_NO_RUN)
-    assert res.returncode == 75, res.stdout  # 75: merge_bot reads it as a wait, not a BACK
+_FROZEN = {"PREMERGE_NOW": str(_at(20, 30)), "PREMERGE_RUNS_CMD": _NO_RUN}
+
+
+def _refused_by_the_freeze(repo: Path, res: subprocess.CompletedProcess[str]) -> None:
+    assert res.returncode == 75, res.stdout + res.stderr  # merge_bot reads 75 as a wait, not a BACK
     assert "release freeze" in res.stderr and "21:30" in res.stderr
+    last = res.stdout.strip().splitlines()[-1]
+    assert "wait for the end of the freeze" in last
+    assert _git(repo, "rev-parse", "--short=12", "origin/main").strip() in last, "main can move until then"
+    assert "merge now" not in (res.stdout + res.stderr).lower(), "callers match these words"
+
+
+def test_a_freeze_refuses_a_branch_that_contains_main(repo):
+    _refused_by_the_freeze(repo, _run(repo, **_FROZEN))
+
+
+@pytest.mark.parametrize("args", [(), ("--no-tests",)])
+def test_a_freeze_runs_the_checks_and_only_the_last_line_refuses(repo, args):
+    """Task 6843: a run that had waited 4.7 hours for its slot ended here with no check."""
+    _both_sides_change_shared(repo)
+    ran = repo.parent / "ran"
+    res = _run(repo, *args, PREMERGE_AFFECTED_CMD=f"touch '{ran.as_posix()}'", **_FROZEN)
+    _refused_by_the_freeze(repo, res)
+    assert ran.exists() is (args == ()), res.stdout
+    assert "PASS. The merge with origin/main is clean" in res.stdout
+    assert _git(repo, "symbolic-ref", "--short", "HEAD").strip() == "feat"
+
+
+def test_a_red_check_in_a_freeze_reads_as_red(repo):
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD=_FAILS, **_FROZEN)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "premerge: FAIL." in res.stderr and "wait for the end of the freeze and" not in res.stdout
+
+
+def test_the_last_line_reads_the_freeze_again(repo):
+    """A run can start before a window and end in it, and the other way round."""
+    _both_sides_change_shared(repo)
+    count = (repo.parent / "asked").as_posix()
+    nightly = "printf '2026-11-16T21:20:00Z\\tdeploy (nightly)\\n'"
+    asked = f'n=$(cat "{count}" 2>/dev/null || echo 0); echo $((n + 1)) > "{count}"; '
+    at = {"PREMERGE_NOW": str(_at(21, 25))}
+    res = _run(repo, PREMERGE_RUNS_CMD=f'{asked} if [ "$n" = 0 ]; then {nightly}; fi', **at)
+    _refused_by_the_freeze(repo, res)
+    (repo.parent / "asked").unlink()
+    res = _run(repo, PREMERGE_RUNS_CMD=f'{asked} if [ "$n" != 0 ]; then {nightly}; fi', **at)
+    assert res.returncode == 0 and "Merge now: gh pr merge --squash" in res.stdout, res.stdout + res.stderr
+
+
+def test_each_yes_of_premerge_goes_through_the_freeze():
+    lines = [ln for ln in SCRIPT.read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#")]
+    says = [ln.strip() for ln in lines if "Merge now" in ln]
+    assert len(says) == 1 and says[0].startswith('if [ -n "${2:-}" ]; then say "$1 Merge now'), says
+    assert sum(ln.strip().startswith("land ") for ln in lines) == 2
 
 
 def test_premerge_override_names_the_task_and_passes(repo):
