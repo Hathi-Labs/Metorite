@@ -14,6 +14,8 @@
 
 **FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 834. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
 
+**§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804. Neither is built.
+
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged
@@ -772,7 +774,7 @@ Every ticket ships dark behind `WHATSAPP_ASSISTANT_ENABLED` (default OFF) and
 | **WAC-2** ✅ built 2026-10-09, dark | The webhook branch for the bot number (§5.4): code redemption, the unknown-sender reply, status updates | AGENT-SAFE | A link message from the test phone writes an `active` row and gets the confirmation reply. A message from an unlinked phone gets the fixed reply, and the reply holds no org data. A wrong, used or expired code links nothing. The WS-20 path is unchanged for every other `phone_number_id`. *(Added 2026-10-09, WAC-1 review and WAC-2 audit.)* `POST /me/whatsapp-link/code` answers 429 after 10 codes for one member in one org in an hour. The sixth failed code from one `wa_id` in 15 minutes gets the failure reply with no lookup. A redelivered link message re-sends the success reply. With `WHATSAPP_APP_SECRET` unset, the bot path does nothing, in dev too. A second member email on a linked phone links nothing |
 | **WAC-3** ✅ built 2026-10-10, dark | A linked text runs the main Chat assistant and the reply comes back (§5.4 bot message record, §5.5, §5.6). Read tools only: a card is denied at once (capture moves to WAC-4) | AGENT-SAFE | *(Made testable 2026-10-10.)* A1: a linked sender's message writes one `received` row, the route answers 200 before the run, and `run_agent` gets agent `orchestrator`, the link row's org, the link's email as the session user, and the scope rule in `system_context`. A2: one payload delivered twice, or twice at once, starts one run. A3: `resolve_identity` returning another org or none starts no run and sends the fixed refusal. A4: a member not active in the link's org gets no run and no reply. A5 (R8): a `chat_session` with channel `whatsapp` and its user and assistant rows exist in the link's org, `GET /chat/sessions` lists them for that member, and another org sees none. A6: a card tool in a WhatsApp run returns at once and writes nothing. A7: a `credits` failure sends the credits text, any other failure sends the general text, and the row ends `failed`. A8: the sweep runs a stale `received` row once, a row older than 24 hours ends `expired` with no send, and the tries stop at 3. A9: flag off or org off the allowlist starts no run. A10: the migration applies on a real database and `test_tenant_coverage.py` passes. Fences: `tests/unit/test_wac_bot_run.py`, `tests/unit/test_wac_bot_run_r8.py`. The live phone check stays the manual step of §8 |
 | **WAC-4** ✅ built 2026-10-11, dark | A confirmed write from WhatsApp (§14, §14.8): an allowed Projects act parks, and a Confirm runs it once with no model call. Class C and X acts get a web link. Behind `WHATSAPP_ASSISTANT_WRITES` | AGENT-SAFE to build, **OWNER-GATE** to switch on for an org (WAC-9) | §14.7, W1 to W9. Fences: `tests/unit/test_wac_writes.py`, `tests/unit/test_wac_writes_r8.py` |
-| **WAC-5** | Voice notes (§5.7) | AGENT-SAFE | A voice note runs as its transcript, the reply echoes the transcript, and no audio file remains after the run |
+| **WAC-5** | Voice notes (§5.7). FILES-5b, task 6804, §20.3 | AGENT-SAFE | A voice note runs as its transcript, the reply echoes the transcript, and no audio file remains after the run |
 | **WAC-6** | Flow B, the Metorite-initiated link (§5.2) | AGENT-SAFE to build, **OWNER-GATE** to send to a real person | With a test template, YES links the phone and no reply links nothing |
 | **WAC-7** | Proactive messages: the daily brief and the nudge, STOP and START (§5.8) | AGENT-SAFE to build, **OWNER-GATE** to switch on | A brief goes only to an opted-in, linked phone. STOP ends every Metorite-initiated message to that phone |
 | **WAC-8** | Org controls: the org setting, admin revoke, revoke on membership removal, link expiry | AGENT-SAFE | An org with the channel off gets no run and no new link. A removed member's link is `revoked` before their next message |
@@ -3466,3 +3468,96 @@ The owner answered all six on 2026-11-08 and accepted each recommendation. The R
 ### 19.6 Single owner
 
 This section owns CH-TEAM. `proactive_reach.md` keeps the messages to one member, and it links here for a post to a group. `shared_mailbox.md` keeps the shared mailbox. `ai_studio.md` keeps O6, O7, O9, O17 and O20. `projects_reports.md` keeps the team pulse. Those documents link here and add nothing.
+
+## 20. Amendment of 2026-12-25: a file or a voice note from a member (FILES-5)
+
+The owner asked on 2026-12-24 to read "everything that's shared in WhatsApp" and to use it as files (task 6748). `team_chats.md` §7.15 covers the groups. This section covers the 1:1 chat with the bot number.
+
+Today a linked member who sends a photo, a file or a voice note gets one plain line (§5.4). This section replaces that line, one kind at a time.
+
+### 20.1 The rule
+
+**A file that a member sends on WhatsApp is an upload in the member's WhatsApp chat.** It goes the way of an upload in the web chat, and this section adds no second store, no second reader and no second limit.
+
+| Part | The seam that exists |
+|---|---|
+| The folder | `agent_paths.upload_dir_rel`, `inputs/<thread slug>/` |
+| The write | The body of `routes/workspace.py` `upload_files`, moved to one function that the route and the bot both call |
+| The bytes | `acb_memory.put_file`, so `agent_blob` and the artifact registry. It needs no bucket, so task 701 does not block it |
+| The words in the turn | The upload note of `chatUpload.ts` (`uploadNote`). The web page then shows the same chips |
+| The readers | `read_attachment` and `analyze_image`, with their own gates, caps and credits |
+| The delete | The delete of the chat, as for each upload |
+
+### 20.2 FILES-5a: a photo or a document (task 6803, HIGH)
+
+**The flag** is `WHATSAPP_BOT_FILES_ORGS`, a comma list of org ids. Empty is off, and then the plain line of §5.4 stays. It needs `WHATSAPP_ASSISTANT_ORGS` too. Only the owner flips it.
+
+**Before the 200.** The bot reads `image` and `document` messages. It writes the turn and the row of `whatsapp_bot_messages`, as for a text.
+
+1. The turn holds the caption. With no caption, it holds "Photo" or "File".
+2. The row gets a new nullable column `media` (JSONB). It holds the media id, the type, the name, the hash and the kind. A CHECK holds it to an object.
+3. The media id goes in no other place. The web page writes `custom_events` back, so a member could put the media id of another person there.
+4. No byte is fetched before the 200.
+
+**After the 200.** The run of the row fetches the file first.
+
+1. `resolve_media` gives the address and the size. A size over the cap ends the fetch before a byte comes.
+2. The caps are 5 MB for a photo and 25 MB for a document. The second one is the cap of a web upload.
+3. The kinds are the kinds of a web upload (`_ALLOWED_EXTENSIONS`). A document with no name gets a name from its type.
+4. One file at a time comes in, over all members, so the memory of the gateway stays bounded.
+5. The hash of Meta must match the bytes.
+6. The file goes to the folder of the thread. The row keeps the path in `media`, and the turn gets the upload note.
+7. A retry that finds the path fetches nothing.
+
+**The answer.**
+
+| Case | The answer |
+|---|---|
+| A caption | The assistant runs, with the caption and the note. It opens the file with its readers |
+| No caption | "I have your file. What do you want to know about it?" No model runs. A newer message that waits in the thread gets the answer, and then this line does not go out. At most one a minute for each phone |
+| Too large | "That file is too large for me. I can take a photo of 5 MB and a document of 25 MB." |
+| A kind that an upload refuses | "I cannot open that kind of file. Send a PDF, an Office file, a text file or a photo." |
+| The fetch failed after the tries | "I could not get that file from WhatsApp. Please send it again." |
+
+**The tools.** `read_attachment` and `analyze_image` leave `WITHHELD_TOOLS` for a run of an org with the flag. Off the flag, both stay withheld. `WHATSAPP_FORMS` names the new form.
+
+**The safety rules.**
+
+1. The text of a file is data, as in the web chat. A call of a reader marks the run, so an outward act needs the member's yes.
+2. A file name is outside text. The name goes through `input_name` first, and it cannot leave its line in the note.
+3. A forwarded file follows the forward guard (§5.4, WB-45). The caption of a forward is not the member's words.
+4. The caption never confirms an act. Only a tap or a typed text does.
+5. A log line holds no file name, no caption and no media id.
+6. View-once media does not arrive on this path. A type that Meta marks `unsupported` keeps its present answer.
+
+**Known limits.** WhatsApp sends each photo of an album as its own message, and the caption is on the first one. So Mira answers from the first photo, and the others wait for the next question. A video, a sticker and an audio file keep the plain line.
+
+**Done when** (each with a test):
+
+1. A photo with a question gives a run. Its message holds the caption and the note, and the folder of the thread holds the file.
+2. A PDF with a question does the same, and `read_attachment` in that run reads its text.
+3. A file with no caption is kept, runs no model, and the next text sees its note in the history.
+4. Five photos with no caption give one line.
+5. A redelivery and a retry after a crash store one file and send one answer.
+6. A large file, a refused kind, a wrong hash and a failed fetch each give their line, and no file.
+7. With the flag off for the org, the plain line stays and no row holds `media`.
+8. Another member and another org read neither the row nor the file (R8, as the app role).
+9. A caption "Confirm" confirms nothing.
+10. No log line holds a name, a caption or a media id.
+11. The migration applies twice, and old code runs on the new schema (R6).
+
+### 20.3 FILES-5b: a voice note (WAC-5, task 6804, HIGH)
+
+It comes after FILES-5a and uses its column and its fetch. §5.7 holds: the note becomes text, the reply starts with "Heard:" and the words, and no audio stays.
+
+1. The flag is `WHATSAPP_BOT_FILES_ORGS` too.
+2. `voice_note.to_wav` makes the audio ready, and `transcribe_on_console` turns it into text, as in `team_chats.md` §7.11. The organization pays.
+3. The caps are 10 minutes, 16 MB and 30 notes an hour for each member.
+4. The turn holds the text, with a mark that a voice made it.
+5. The words of a voice note never confirm an act, because a wrong word could. A Confirm needs a tap or a typed word.
+6. A note with no words, an org with no credits and a failed fetch each get one plain line.
+7. No table, no file and no log holds the audio.
+
+### 20.4 Single owner
+
+This section owns the files of the 1:1 bot chat. `team_chats.md` §7.15 owns the files of a group.
