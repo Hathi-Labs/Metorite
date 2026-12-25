@@ -500,6 +500,8 @@ NEVER_ON_THE_EDGE = (
     ("DELETE", "/studio/packages/{package_id}/install"),
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
     ("PUT", "/studio/packages/{package_id}/install/roles"),
+    # SHARE-1g-1: the read gives the names of people too.
+    ("GET", "/studio/packages/{package_id}/install/roles"),
     ("POST", "/studio/packages/{package_id}/share"),
     ("DELETE", "/studio/packages/{package_id}/share/{email}"),
     ("POST", "/studio/packages/{package_id}/keep"),

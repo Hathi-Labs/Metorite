@@ -188,6 +188,7 @@ from sqlalchemy.engine import make_url
 from tests.unit import test_mcp_edge_task_writes as tw
 from tests.unit import test_mcp_edge_writes as w
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._warm_gateway import warm
 
 pytestmark = w._DB_GATE
 
@@ -459,7 +460,7 @@ def live_app(monkeypatch, world, redis_fake):
     # (`test_mcp_edge_authority.py` says why).
     monkeypatch.setattr(access_module, "_tables_missing", False)
     invalidate_access()
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:
