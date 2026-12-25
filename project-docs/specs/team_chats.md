@@ -1182,7 +1182,7 @@ FILES-6 gets its "done when" here from its own audit, before its build.
    | `failed` | "This file did not arrive. Open it in WhatsApp." |
    | No `file` | The label of today, such as "Photo or file, not brought in" |
 
-5. **What a tap does (4a).** A photo opens in a dialog, with its name, its sender, its time and a Download button. A PDF opens in a new tab, through a link with `noopener noreferrer`. Each other type downloads, audio and video too. A download goes through the loader and `saveBlob`, so a refusal shows our words. A PDF that does not come shows the same words in its tab, as plain text and never as JSON. The dialog closes when another tab of the group shows.
+5. **What a tap does (4a).** A photo opens in a dialog, with its name, its sender, its time and a Download button. A PDF opens in a new tab, through a link with `noopener noreferrer`. Each other type downloads, audio and video too. A download goes through the loader and `saveBlob`, so a refusal shows our words. When the gateway gives no PDF, its tab shows the same words, as plain text and not as JSON. The dialog closes when another tab of the group shows.
 6. **The loader (4a).** One loader in `lib/files.ts` serves the thread, the tab and the dialog.
    - It uses `fetch` with `no-store`, and it makes a blob address. An `<img>` with the address of the route cannot show a refusal, and nothing can queue it.
    - One picture loads by itself at a time. The second place is for a tap, and a tap goes first. So the loader has two requests at most. The gateway gives a member two places (§7.15.6).

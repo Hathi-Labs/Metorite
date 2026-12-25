@@ -106,7 +106,9 @@ function fileAnswer(res: Response): NextResponse {
  * passes no word of the gateway, so it says nothing of a group.
  */
 function fileWordsAnswer(code: unknown, status: number): NextResponse {
-  return new NextResponse(fileWords(typeof code === "string" ? code : ""), {
+  // A person who lost the group gets the words of a file that went: no try helps.
+  const known = code === "no_chat" ? "no_file" : typeof code === "string" ? code : "";
+  return new NextResponse(fileWords(known), {
     status,
     headers: { ...NO_STORE, "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
   });

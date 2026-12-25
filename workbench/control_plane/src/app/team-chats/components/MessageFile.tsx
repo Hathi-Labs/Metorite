@@ -203,7 +203,7 @@ function Photo({ name, size, ...props }: Props & { name: string; size: string | 
       ) : state.is === "gone" ? (
         <div className="flex size-full flex-col items-center justify-center gap-2 rounded-md border border-border p-3 text-center text-xs text-muted-foreground">
           <Icon name="Image" size={20} aria-hidden />
-          <span>{state.words}</span>
+          <span role={asked ? "alert" : undefined}>{state.words}</span>
         </div>
       ) : (
         <Skeleton className="size-full" />

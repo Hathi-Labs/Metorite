@@ -185,7 +185,8 @@ describe("/api/team-chats", () => {
     for (const [status, code, words] of [
       [503, "busy", "Many files open right now."],
       [404, "no_file", "This file is not here any more."],
-      [404, "no_chat", "This file did not open."],
+      [404, "no_chat", "This file is not here any more."],
+      [500, "other", "This file did not open."],
     ] as const) {
       gateway.answer = () => new Response(JSON.stringify({ detail: { code, message: "SECRET" } }), { status });
       const res = await call("GET", path, "", inTab);
