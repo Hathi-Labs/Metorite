@@ -1220,6 +1220,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **C7, the record.** The order has the reason `restarted` at its insert. The take clears the reason, and a later wait reason replaces it. So one fixed system line on the old run keeps the record.
   - **C8, dark.** With `FORGE_ORGS` off, both routes answer 404.
 - **FORGE-10a, a known limit.** `lost` proves that the supervisor of the job is gone. It does not prove that a headless child is gone. Such a child can work on beside the new agent for a time. Its next write in Metorite gets 409, because the old run is `abandoned` (§4.5). Its files are not protected.
+- **FORGE-10a, a second known limit.** `ended_at` is the time of the report, not the time of the crash. A person can resume the session by hand before the Foreman reports. When that session does nothing in Metorite after the report, the job still counts as lost. A press then starts a second agent beside it. The next write of the first one gets 409.
 - **Verify.** `uv run pytest tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_server_prompt_fence.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_wire.py -q`
 - **Fence.** `test_forge_recover_r8.py` (new).
 - **Status (2026-12-24).** FORGE-10a is built on branch `forge-recover`, and not merged. It ships dark behind `FORGE_ORGS`, with no migration and no change of the Foreman. No real machine ran it. FORGE-10b is open.
