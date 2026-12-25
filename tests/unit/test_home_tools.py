@@ -95,6 +95,9 @@ class _User:
     def has_permission(self, permission: str) -> bool:
         return "*" in self.perms or permission in self.perms
 
+    def can_use_feature(self, slug: str) -> bool:
+        return self.has_permission(f"feature:{slug}")
+
 
 ALL_RIGHTS = frozenset({"feature:chat", "feature:approvals", "feature:tasks",
                         "admin:members:read", "admin:settings:manage"})
