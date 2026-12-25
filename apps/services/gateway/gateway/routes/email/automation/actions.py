@@ -14,6 +14,8 @@ senders, rules) and tests keep addressing the runner seam.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from email_ingestion.llm_cap import LLMBudgetExhausted, llm_slot
@@ -37,6 +39,17 @@ from gateway.routes.email.automation.identity import (
     draft_skip_in_pair,
     resolve_self,
 )
+from gateway.routes.email.automation.rule_run import (
+    NO_DATABASE,
+    NOT_REPEATED,
+    RUN_NOT_ENDED,
+    NotOpened,
+    OneBlock,
+    RuleRun,
+    RunWaits,
+    no_connection,
+    open_twice,
+)
 from gateway.routes.email.core import (
     RESERVED_INDICATORS,
     _attachment_summaries,
@@ -44,7 +57,7 @@ from gateway.routes.email.core import (
     _persist_rotated_creds,
     _provider_for_message,
     _savepoint,
-    _trash_message_id,
+    _tenant_session,
 )
 from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL, is_message_gone
 from gateway.routes.email.signature import SignatureForms
@@ -454,10 +467,9 @@ def _move_can_be_a_noop(provider: Any) -> bool:
 
 
 async def _move_folder_action(
-    db: Any, provider: Any, message_id: str, provider_msg_id: str,
-    label: str, account_id: str,
-) -> str:
-    """The MOVE_FOLDER rule action. Returns the provider id of the message
+    mail: OneBlock | RuleRun, provider: Any, label: str, account_id: str,
+) -> None:
+    """The MOVE_FOLDER rule action. *mail* keeps the provider id of the message
     after the move, which is a new one when the provider re-keys it.
 
     WS-17 EM-G3b item 7 (``email_app_master_plan.md`` §12.3.4, E-M12). The
@@ -487,23 +499,69 @@ async def _move_folder_action(
         raise ValueError(f"this mailbox cannot move a message to {dest!r}")
     # Provider first: if the move raises, the local folder is NOT
     # rewritten to a destination the message never reached.
-    new_pid = await provider.move_to_folder(provider_msg_id, dest)
-    await db.execute(text("UPDATE email_messages SET folder=:f, updated_at=now() WHERE id=:id"), {"id": message_id, "f": folder})
-    if folder != canon:
-        # The provider filed the name as no folder of that name. A Gmail
-        # user label is a label and never a folder (O-GM-1). The mirror
-        # takes the check of ``push_label``, so a reserved name such as
-        # "Uncategorized" writes no mirror (review round 1).
-        await mirror_label(db, message_id, _writable_label(message_id, dest))
-    if new_pid:
-        # Outlook /move re-keys the message — keep follow-up actions valid.
-        await db.execute(text("UPDATE email_messages SET provider_message_id=:pid WHERE id=:id"), {"id": message_id, "pid": new_pid})
-        return new_pid
-    if canon not in SYSTEM_FOLDER_KEYS and _move_can_be_a_noop(provider):
+    new_pid = await provider.move_to_folder(mail.pmid, dest)
+    # The provider filed the name as no folder of that name. A Gmail user
+    # label is a label and never a folder (O-GM-1). The mirror takes the check
+    # of ``push_label``, so a reserved name such as "Uncategorized" writes no
+    # mirror (review round 1).
+    lbl = _writable_label(mail.message_id, dest) if folder != canon else None
+    await mail.moved(folder, new_pid, (
+        lambda db: mirror_label(db, mail.message_id, lbl)) if lbl else None)
+    if (not new_pid and canon not in SYSTEM_FOLDER_KEYS
+            and _move_can_be_a_noop(provider)):
         # A user folder that produced no move id usually means the
         # provider couldn't resolve/create it — surface it.
         _log.info("email.move_folder_noop", account_id=account_id, folder=canon)
-    return provider_msg_id
+
+
+async def _set_flag(mail: OneBlock | RuleRun, provider: Any, column: str) -> None:
+    """MARK_READ and STAR: *column* is one of two fixed names."""
+    await provider.apply_flags(mail.pmid, **{column: True})
+    await mail.write(lambda db: db.execute(text(
+        f"UPDATE email_messages SET {column}=true, updated_at=now() WHERE id=:id"
+    ), {"id": mail.message_id}))
+
+
+async def _mailbox_act(
+    mail: OneBlock | RuleRun, provider: Any, a: dict[str, Any],
+    email: dict[str, str], account_id: str,
+) -> bool:
+    """The actions that change the mail itself. False when *a* is none of them.
+
+    PROVIDER FIRST, then the local row. An act that the mail server refuses
+    (Outlook re-keyed or deleted the message, a 404, a throttle) raises before
+    the local write, so it leaves NO local change. The old order wrote
+    folder='trash' first. The refused call then left a folder that no server
+    had, and a failed TRASH left itself out of its own repair.
+
+    *mail* writes the row, in the block of the caller or in a short block of
+    its own, and it keeps the id of the mail after a move (EM-T4a-3 PR 4a)."""
+    t = a.get("type")
+    if t == "ARCHIVE":
+        await mail.moved("archive", await provider.move_to_folder(mail.pmid, "archive"))
+    elif t == "TRASH":
+        # Task 4095: the IMAP trash checks the stored Message-ID.
+        await mail.moved("trash", await trash_checked(
+            provider, mail.pmid, await mail.trash_message_id(provider)))
+    elif t == "MARK_SPAM":
+        await mail.moved("junk", await provider.move_to_folder(mail.pmid, "junk"))
+    elif t == "MARK_READ":
+        await _set_flag(mail, provider, "is_read")
+    elif t == "STAR":
+        await _set_flag(mail, provider, "is_starred")
+    elif t == "MOVE_FOLDER" and a.get("label"):
+        await _move_folder_action(mail, provider, a["label"], account_id)
+    elif t == "LABEL" and a.get("label"):
+        # label_ai: the label is an AI prompt ({{...}}) resolved per-email.
+        lbl = a["label"]
+        if a.get("label_ai"):
+            lbl = (await _render_template(lbl, email)).strip()
+        put = await push_label(provider, mail.message_id, mail.pmid, lbl) if lbl else None
+        if put:
+            await mail.write(lambda db: mirror_label(db, mail.message_id, put))
+    else:
+        return False
+    return True
 
 
 async def _notify_me(
@@ -519,8 +577,10 @@ async def _notify_me(
     from gateway.reach import requests as reach_requests
     from gateway.routes.shell.needs import _email_href
 
-    org = current_tenant() or (await db.execute(text(
-        "SELECT NULLIF(current_setting('app.tenant_id', true), '')"))).scalar()
+    org = current_tenant()
+    if not org and db is not None:  # the rules job gives no block
+        org = (await db.execute(text(
+            "SELECT NULLIF(current_setting('app.tenant_id', true), '')"))).scalar()
     if not org or not user_email or not rule_id or not account_id:
         raise RuntimeError("tell me on WhatsApp needs the mailbox owner and the rule")
     # A request that Reach cannot deliver is not a silent success. History
@@ -613,12 +673,68 @@ async def _unsigned_reply_to(
     return [to]
 
 
+async def _save_forward_copy(
+    db: Any, *, account_id: str, draft_pid: str, email: dict[str, str],
+    to: str, subject: str, body: str,
+    cc: list[str] | None, bcc: list[str] | None,
+) -> None:
+    """The local copy of a FORWARD draft that the provider holds."""
+    await _upsert_local_draft(
+        db, account_id, draft_pid, kind="forward", thread_id=None,
+        owner_email=await _draft_from_address(db, account_id, email),
+        to_email=to, subject=subject, body=body, cc=cc, bcc=bcc)
+
+
+async def _draft_in_own_block(
+    provider: Any, mail: RuleRun, action: dict[str, Any],
+    email: dict[str, str], about: str, forms: SignatureForms, user_email: str,
+    account_id: str, errors_out: list[dict[str, str]] | None, rule_id: str,
+) -> list[str]:
+    """A reply draft of the rules job: ONE block of its own, with the try-lock
+    of the paired mailboxes inside, until EM-T4a-3 PR 4b splits it. The act
+    catches its own error inside the block, so the block commits. The block
+    runs again only when it did not open, so no draft is made twice. When it
+    never opens, no draft started: the mark goes, and the run waits for the
+    next cycle."""
+    errors: list[dict[str, str]] = []
+
+    async def _block(opened: Callable[[], None]) -> list[str]:
+        async with _tenant_session() as db:
+            opened()
+            return await _apply_rule_actions(
+                db, provider, mail.message_id, mail.pmid, [action], email,
+                about, forms, user_email, account_id=account_id,
+                errors_out=errors, rule_id=rule_id)
+
+    try:
+        done = await open_twice(_block)
+    except NotOpened as exc:
+        await mail.release(action)
+        raise RunWaits(str(exc)) from exc
+    if errors_out is not None:
+        errors_out.extend(errors)
+    return done
+
+
+def _action_error(kind: str | None, exc: Exception) -> str:
+    """The History text of a failed action. It never shows the text of a
+    refused connection. A draft holds a block while it runs, so a connection
+    that closed can be from before or after ``create_draft``."""
+    if isinstance(exc, outbound_guard.OutboundRefused):
+        # It names the host and the reason, and never the path or the query of
+        # the URL (EM-T13b-2).
+        return f"webhook refused: {exc}"
+    if no_connection(exc):
+        return RUN_NOT_ENDED if kind in ("REPLY", "DRAFT_EMAIL") else NO_DATABASE
+    return str(exc)
+
+
 async def _apply_rule_actions(
     db: Any, provider: Any, message_id: str, provider_msg_id: str,
     actions: list[dict[str, Any]], email: dict[str, str] | None = None,
     about: str = "", forms: SignatureForms = _NO_FORMS, user_email: str = "",
     account_id: str = "", errors_out: list[dict[str, str]] | None = None,
-    rule_id: str = "",
+    rule_id: str = "", mail: OneBlock | RuleRun | None = None,
 ) -> list[str]:
     """Apply a rule's actions. Reply/forward/draft create provider DRAFTS (never
     auto-send) so a misfiring rule can't email anyone without review.
@@ -629,10 +745,16 @@ async def _apply_rule_actions(
     the mailbox: a reply draft takes its ``reply`` form and FORWARD takes its
     ``forward`` form (SG-5b part 2, §23.3.6 decision 10).
 
+    ``mail`` takes the local writes (EM-T4a-3 PR 4a, ``rule_run.py``), and its
+    ``pmid`` is the id of the mail after the actions. With ``db`` None, the
+    rules job runs: ``mail`` is its :class:`RuleRun`, and no session is open
+    during an act. With no ``mail``, each write goes in ``db``.
+
     If ``errors_out`` is provided, each action that raises is appended as
     ``{"type", "error"}`` so the History view can show inbox-zero-style
     "Action issues" (the action is still dropped from the returned list)."""
     email = email or {}
+    mail = mail or OneBlock(db, message_id, provider_msg_id)
     done: list[str] = []
     # Draft-confidence threshold (gates AI-written REPLY/DRAFT_EMAIL drafts).
     draft_conf = "ALL_EMAILS"
@@ -640,7 +762,7 @@ async def _apply_rule_actions(
     # The tier of an AI rule draft (REPLY / DRAFT_EMAIL). Our code chooses it,
     # and no stored choice changes it (D-EM-61).
     draft_tier = EMAIL_TASK_TIERS["draft"]
-    if account_id and any(
+    if db is not None and account_id and any(
         a.get("type") in ("REPLY", "DRAFT_EMAIL") and not (a.get("content") or "").strip()
         for a in actions
     ):
@@ -658,44 +780,16 @@ async def _apply_rule_actions(
     for a in actions:
         t = a.get("type")
         try:
-            # PROVIDER FIRST, then mirror locally — the same order apply_label
-            # uses, and the opposite of what these branches used to do. A rule
-            # action that the mail server refuses (Outlook re-keyed or deleted
-            # the message, a 404, throttling) must leave NO local change: the
-            # old order stamped folder='trash'/'archive' locally, the provider
-            # call then raised into errors_out, and the fabricated folder was
-            # committed anyway — analytics read it as truth, and a failed TRASH
-            # even excluded itself from its own repair. With provider-first, a
-            # raised call skips the local UPDATE below and the row is untouched.
-            if t == "ARCHIVE":
-                await provider.move_to_folder(provider_msg_id, "archive")
-                await db.execute(text("UPDATE email_messages SET folder='archive', updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "TRASH":
-                # Task 4095: the IMAP trash checks the stored Message-ID.
-                await trash_checked(provider, provider_msg_id,
-                                    await _trash_message_id(db, provider, message_id))
-                await db.execute(text("UPDATE email_messages SET folder='trash', updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "MARK_SPAM":
-                await provider.move_to_folder(provider_msg_id, "junk")
-                await db.execute(text("UPDATE email_messages SET folder='junk', updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "MARK_READ":
-                await provider.apply_flags(provider_msg_id, is_read=True)
-                await db.execute(text("UPDATE email_messages SET is_read=true, updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "STAR":
-                await provider.apply_flags(provider_msg_id, is_starred=True)
-                await db.execute(text("UPDATE email_messages SET is_starred=true, updated_at=now() WHERE id=:id"), {"id": message_id})
-            elif t == "MOVE_FOLDER" and a.get("label"):
-                provider_msg_id = await _move_folder_action(
-                    db, provider, message_id, provider_msg_id, a["label"],
-                    account_id)
-            elif t == "LABEL" and a.get("label"):
-                # label_ai: the label is an AI prompt ({{...}}) resolved per-email.
-                lbl = a["label"]
-                if a.get("label_ai"):
-                    lbl = (await _render_template(lbl, email)).strip()
-                if lbl:
-                    await apply_label(
-                        db, provider, message_id, provider_msg_id, lbl)
+            if (t in NOT_REPEATED and isinstance(mail, RuleRun)
+                    and not await mail.start(a)):
+                continue  # another run started it
+            if await _mailbox_act(mail, provider, a, email, account_id):
+                pass
+            elif isinstance(mail, RuleRun) and t in ("REPLY", "DRAFT_EMAIL"):
+                done += await _draft_in_own_block(
+                    provider, mail, a, email, about, forms, user_email,
+                    account_id, errors_out, rule_id)
+                continue
             elif t in ("REPLY", "DRAFT_EMAIL"):
                 # Manual template wins; otherwise the AI drafts. A template with
                 # {{...}} placeholders is rendered against the email first.
@@ -871,13 +965,12 @@ async def _apply_rule_actions(
                     cc=fcc, bcc=fbcc,
                 )
                 if fwd_pid and account_id:
-                    await _upsert_local_draft(
-                        db, account_id, fwd_pid, kind="forward", thread_id=None,
-                        owner_email=await _draft_from_address(
-                            db, account_id, email),
-                        to_email=a["to_address"],
-                        subject=fwd_subject, body=fwd, cc=fcc, bcc=fbcc,
-                    )
+                    # `partial`, because the write can wait for the final
+                    # block, and this loop then holds a later action.
+                    await mail.write(partial(
+                        _save_forward_copy, account_id=account_id,
+                        draft_pid=fwd_pid, email=email, to=a["to_address"],
+                        subject=fwd_subject, body=fwd, cc=fcc, bcc=fbcc))
             elif t == "NOTIFY_ME":
                 await _notify_me(db, a, email, message_id, user_email=user_email,
                                  account_id=account_id, rule_id=rule_id)
@@ -891,6 +984,8 @@ async def _apply_rule_actions(
             else:
                 continue
             done.append(t)
+        except RunWaits:
+            raise  # not an error of the act: the next cycle does it
         except Exception as exc:
             if t not in _NO_MAILBOX_ACTIONS and is_message_gone(exc):
                 # The provider has no such message: it moved or was deleted
@@ -903,11 +998,7 @@ async def _apply_rule_actions(
                     errors_out.append({"type": t or "?",
                                        "error": MESSAGE_GONE_DETAIL})
                 continue
-            # A refusal names the host and the reason, and never the path
-            # or the query of the URL (EM-T13b-2).
-            err = (f"webhook refused: {exc}"
-                   if isinstance(exc, outbound_guard.OutboundRefused)
-                   else str(exc))
+            err = _action_error(t, exc)
             _log.warning("email.rule_action_failed", action=t, error=err[:160])
             if errors_out is not None:
                 errors_out.append({"type": t or "?", "error": err[:160]})

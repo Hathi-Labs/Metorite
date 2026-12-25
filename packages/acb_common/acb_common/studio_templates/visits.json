@@ -1,0 +1,117 @@
+{
+  "studio": 1,
+  "id": "visits",
+  "name": "Field visits",
+  "purpose": "Plan each customer visit, run it from the phone, and see which ones are late, missed or need a follow-up.",
+  "team": "service",
+  "objects": [
+    {
+      "name": "visit",
+      "label": "Visit",
+      "fields": [
+        {"key": "code", "type": "text", "label": "Visit number", "required": true, "hot": true},
+        {"key": "customer", "type": "text", "label": "Customer", "required": true},
+        {"key": "engineer", "type": "person", "label": "Engineer", "hot": true},
+        {"key": "engineer_name", "type": "text", "label": "Name of the engineer"},
+        {"key": "starts_at", "type": "datetime", "label": "Starts at", "required": true, "hot": true},
+        {"key": "minutes", "type": "number", "label": "Length in minutes", "required": true},
+        {"key": "address", "type": "longText", "label": "Site address"},
+        {"key": "contact", "type": "text", "label": "Contact at the site"},
+        {"key": "phone", "type": "text", "label": "Phone of the contact"},
+        {"key": "job", "type": "longText", "label": "What to do there"},
+        {"key": "status", "type": "select", "label": "Status", "required": true, "hot": true, "options": ["planned", "on the way", "on site", "done", "missed", "cancelled"]},
+        {"key": "why", "type": "text", "label": "Why it was missed or cancelled"},
+        {"key": "work_done", "type": "longText", "label": "What was done"},
+        {"key": "parts_used", "type": "longText", "label": "Parts used"},
+        {"key": "follow_up", "type": "longText", "label": "Follow-up work"},
+        {"key": "accepted_by", "type": "text", "label": "Accepted by"},
+        {"key": "photos", "type": "file", "label": "Photos", "many": true},
+        {"key": "notes", "type": "longText", "label": "Notes for the team"},
+        {"key": "arrived_at", "type": "datetime", "label": "On site at"},
+        {"key": "closed_at", "type": "datetime", "label": "Done or cancelled at"},
+        {"key": "follows", "type": "relation", "label": "Follow-up of", "to": "visit", "hot": true},
+        {"key": "last_line_at", "type": "datetime", "label": "Last change"},
+        {"key": "line_count", "type": "number", "label": "Lines of the history"},
+        {"key": "added_by", "type": "text", "label": "Planned by"},
+        {"key": "added_by_email", "type": "email", "label": "Email of the member who planned it"},
+        {"key": "work", "type": "text", "label": "Work left: open or closed", "hot": true},
+        {"key": "asks_follow_up", "type": "text", "label": "Done with follow-up work: yes or no", "hot": true},
+        {"key": "report_missing", "type": "number", "label": "Done with no report"},
+        {"key": "reason_missing", "type": "number", "label": "Missed or cancelled with no reason"},
+        {"key": "engineer_missing", "type": "number", "label": "Started with no engineer"},
+        {"key": "lines", "type": "relation", "label": "History", "to": "visit_line", "lines": "visit"}
+      ],
+      "rules": [
+        {"name": "one_visit_per_number", "kind": "unique", "fields": ["code"], "message": "Another visit has this visit number already."},
+        {"name": "one_follow_up_visit", "kind": "unique", "fields": ["follows"], "message": "This follow-up has a visit already."},
+        {"name": "a_visit_has_a_length", "kind": "range", "field": "minutes", "min": 5, "max": 1440, "message": "A visit takes 5 minutes or more, and at most 24 hours."},
+        {"name": "steps_in_order", "kind": "state_machine", "field": "status", "initial": "planned", "message": "The visit cannot take this step from its status.", "moves": [
+          {"from": "planned", "to": "on the way"}, {"from": "planned", "to": "on site"}, {"from": "planned", "to": "missed"}, {"from": "planned", "to": "cancelled"},
+          {"from": "on the way", "to": "planned"}, {"from": "on the way", "to": "on site"}, {"from": "on the way", "to": "missed"}, {"from": "on the way", "to": "cancelled"},
+          {"from": "on site", "to": "planned"}, {"from": "on site", "to": "done"}, {"from": "on site", "to": "missed"}, {"from": "on site", "to": "cancelled"},
+          {"from": "missed", "to": "planned"}, {"from": "missed", "to": "cancelled"}, {"from": "cancelled", "to": "planned"}
+        ]},
+        {"name": "find_missing_report", "kind": "formula", "target": "report_missing", "scale": 0, "rounding": "half_up", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "done"}]}, {"fn": "is_empty", "args": [{"ref": "work_done"}]}]},
+          {"num": "1"}, {"num": "0"}]}},
+        {"name": "done_has_a_report", "kind": "range", "field": "report_missing", "max": 0, "message": "A visit that is done needs the words of what was done."},
+        {"name": "find_missing_reason", "kind": "formula", "target": "reason_missing", "scale": 0, "rounding": "half_up", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [
+            {"fn": "or", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "missed"}]}, {"fn": "eq", "args": [{"ref": "status"}, {"text": "cancelled"}]}]},
+            {"fn": "is_empty", "args": [{"ref": "why"}]}]},
+          {"num": "1"}, {"num": "0"}]}},
+        {"name": "missed_has_a_reason", "kind": "range", "field": "reason_missing", "max": 0, "message": "A visit that is missed or cancelled needs a reason."},
+        {"name": "find_missing_engineer", "kind": "formula", "target": "engineer_missing", "scale": 0, "rounding": "half_up", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [
+            {"fn": "or", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "on the way"}]}, {"fn": "eq", "args": [{"ref": "status"}, {"text": "on site"}]}, {"fn": "eq", "args": [{"ref": "status"}, {"text": "done"}]}]},
+            {"fn": "is_empty", "args": [{"ref": "engineer"}]}]},
+          {"num": "1"}, {"num": "0"}]}},
+        {"name": "started_has_an_engineer", "kind": "range", "field": "engineer_missing", "max": 0, "message": "A visit needs an engineer before it starts."},
+        {"name": "find_work_left", "kind": "formula", "target": "work", "expr": {"fn": "if", "args": [
+          {"fn": "or", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "done"}]}, {"fn": "eq", "args": [{"ref": "status"}, {"text": "cancelled"}]}]},
+          {"text": "closed"}, {"text": "open"}]}},
+        {"name": "find_follow_up_work", "kind": "formula", "target": "asks_follow_up", "expr": {"fn": "if", "args": [
+          {"fn": "and", "args": [{"fn": "eq", "args": [{"ref": "status"}, {"text": "done"}]}, {"fn": "not", "args": [{"fn": "is_empty", "args": [{"ref": "follow_up"}]}]}]},
+          {"text": "yes"}, {"text": "no"}]}}
+      ]
+    },
+    {
+      "name": "visit_line",
+      "label": "Line of the history",
+      "fields": [
+        {"key": "visit", "type": "relation", "label": "Visit", "to": "visit", "hot": true},
+        {"key": "kind", "type": "select", "label": "Kind", "options": ["planned", "plan changed", "planned again", "on the way", "on site", "draft saved", "done", "missed", "cancelled", "report corrected"]},
+        {"key": "status", "type": "select", "label": "Status after it", "options": ["planned", "on the way", "on site", "done", "missed", "cancelled"]},
+        {"key": "starts_at", "type": "datetime", "label": "New time"},
+        {"key": "starts_before", "type": "datetime", "label": "Time before it"},
+        {"key": "engineer_name", "type": "text", "label": "New engineer"},
+        {"key": "note", "type": "text", "label": "Note"},
+        {"key": "before", "type": "longText", "label": "Report before the correction"},
+        {"key": "author", "type": "text", "label": "Written by"},
+        {"key": "author_email", "type": "email", "label": "Email of the member who wrote it"},
+        {"key": "saved_at", "type": "datetime", "label": "Written at"},
+        {"key": "position", "type": "number", "label": "Order", "hot": true},
+        {"key": "slot", "type": "text", "label": "Place in the history", "hot": true}
+      ],
+      "rules": [
+        {"name": "one_change_at_a_time", "kind": "unique", "fields": ["slot"], "message": "Somebody else changed this visit at the same time."}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_visits", "uses": "object:visit.list"},
+    {"id": "visit_get", "uses": "object:visit.get"},
+    {"id": "visit_create", "uses": "object:visit.create"},
+    {"id": "visit_update", "uses": "object:visit.update"},
+    {"id": "count_visits", "uses": "object:visit.aggregate"},
+    {"id": "find_lines", "uses": "object:visit_line.list"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "visits"}
+  ],
+  "skill": {
+    "description": "Use for field visits: find a customer visit by its number, customer, engineer or day, and see its status, its site, its contact and its report.",
+    "instructions": "Find visits only. Each time is in UTC, so say it in the time zone of the member. A visit with the status done and words in follow_up asks for more work. A visit whose field follows names it is the follow-up visit. To plan or edit a visit, to change its time or its engineer, to take a step, to mark it missed or cancelled, or to write or correct its report, tell the member to open the Field visits app. Never change a visit from the chat, because the app writes each change with its line in the history. Never say that a report was sent to a customer.",
+    "actions": ["find_visits"]
+  }
+}
