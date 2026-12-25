@@ -2768,6 +2768,10 @@ class TestTheStoredText:
                 assert any((k, a) == (kind, amount) and ref in (None, stored) and not (
                     None not in (firm, f, name, n) and firm != f)
                     for stored, k, _ref, a, f, n in rows), (kind, ref, amount, firm, name)
+            # Task 6571: a number of a known vendor has one row. Two credits can be parts.
+            known = [(stored, k, a, f) for stored, k, _ref, a, f, _n in rows
+                     if stored and k == "invoice" and f is not None]
+            assert len(known) == len(set(known))
             with w.p.admin_engine.begin() as c:
                 c.execute(text("UPDATE email_messages SET insights_at = NULL "
                                "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})

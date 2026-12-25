@@ -2240,6 +2240,18 @@ class TestSentAgainOrOrderedAgain:
             assert f.shape() == [("Acme Pvt Ltd", ""), ("Brown Steel", "")]
             assert {str(r["message_id"]) for r in f.rows()} == set(mails.values())
 
+    async def test_two_vendors_of_one_day_with_no_message_id(self, f):
+        """The key of a new group is then the day, so the second vendor names itself."""
+        mails = [(f.fwd(firm, n / 10, imid=None), f.bill(firm, None))
+                 for n, firm in enumerate("abab")]
+        for version in ("fin-1", "fin-2"):
+            for mid, fact in mails:
+                await f.write(mid, fact, version=version)
+            assert f.shape() == [("Acme Pvt Ltd", ""), ("Brown Steel", "")]
+        one, two = (r["dedupe_key"] for r in f.rows())
+        assert one.endswith("|2026-01-05") and re.fullmatch(
+            re.escape(one) + r"\|[0-9a-f]{16}", two)
+
     @pytest.mark.parametrize("number_first", [True, False], ids=["number-first", "plain-first"])
     async def test_a_number_takes_no_plain_fact_of_another_vendor(self, f, number_first):
         """One thread. The number of vendor B takes the plain fact of B only."""
@@ -2295,6 +2307,151 @@ class TestSentAgainOrOrderedAgain:
         said = capsys.readouterr()
         for seen in (repr([dict(r) for r in rows]), said.out, said.err, caplog.text):
             assert "priya@" not in seen and "ravi@gmail" not in seen
+
+    async def _read(self, f, mid: str, *steps: tuple[str | None, Fact], version="fin-1") -> None:
+        """The writes of one mail, as the job does them."""
+        numbers: set[store.Money] = set()
+        for att, fact in steps:
+            async with _as_member(f.p, f.p.org_b), tenant_session() as db:
+                res = await store.write_facts(db, f.home.aid, mid, att, version, [fact],
+                                              numbers=numbers)
+            numbers |= res.numbers
+
+    @pytest.mark.parametrize("firm", ["a", "ga"], ids=["company", "gmail"])
+    @pytest.mark.parametrize("direct_first", [True, False], ids=["vendor-first", "forward-first"])
+    @pytest.mark.parametrize("body_first", [True, False], ids=["body-first", "file-first"])
+    @pytest.mark.parametrize("name", ["same", "short", None])
+    async def test_a_forward_of_a_direct_invoice_counts_once(self, f, firm, direct_first,
+                                                             body_first, name):
+        """Task 6571. The two mails have the number in a PDF and the amount alone in the
+        text. The two threads differ, and so do the two forms of the number."""
+        company = f.firms[firm][1]
+        name = {"same": company, "short": company.split()[0]}.get(name)
+        direct = f.mail(0, sender=f.firms[firm][0], thread="t-direct")
+        mails = [(direct, f.pdf(direct), f.bill(firm)), (fw := f.fwd(firm, 1), f.pdf(fw), f.bill(
+            firm, "INV 1", counterpart=name))]
+        for version in ("fin-1", "fin-1", "fin-2"):
+            for mid, att, fact in mails if direct_first else mails[::-1]:
+                steps = [(att, fact), (None, replace(fact, ref=None))]
+                await self._read(f, mid, *(steps[::-1] if body_first else steps), version=version)
+            (row,) = f.rows()
+            assert str(row["message_id"]) == mails[0 if direct_first else 1][0]
+            assert row["counterpart_email"] == (
+                f.firms[firm][0].lower() if direct_first else f.asha)
+
+    @pytest.mark.parametrize("direct_first", [True, False], ids=["vendor-first", "forward-first"])
+    @pytest.mark.parametrize("over", [
+        {"body": "Please pay."}, {"body": _from("ar@brown.test")},
+        {"body": _from("billing@acme.test") + _from("ar@brown.test")},
+        {"body": _from("billing@acme.test") + "\nFrom: Bill Brown\nSent: x"},
+        {"counterpart": "Brown Steel"}, {"direction": "receivable"}, {"direction": None},
+        {"amount": Decimal(6000)}, {"currency": "USD"}, {"ref": "INV-2"}, {"ref": "INV-01"},
+        {"fact_type": "purchase_order"}, {"sender": "x@partner.test"}],
+        ids=lambda over: "-".join(over) + str(len(str(over))))
+    async def test_no_join_with_a_proof_missing(self, f, direct_first, over):
+        """A wrong join removes a real order with no trace, so each doubt is a double."""
+        mail = {k: v for k, v in over.items() if k in ("body", "sender")}
+        fact = {k: v for k, v in over.items() if k not in mail}
+        steps = [(f.mail(0, sender="billing@acme.test"), f.bill("a")),
+                 (f.fwd("a", 1, **mail), f.bill("a", **fact))]
+        for _read in (1, 2):
+            for mid, one in steps if direct_first else steps[::-1]:
+                await f.write(mid, one)
+            assert len(f.rows()) == 2
+
+    async def test_our_order_and_the_order_of_the_vendor(self, f):
+        """A colleague sends OUR PO-77 to a vendor, and the reply chain has both sides.
+        The headers name the vendor, for a payable and for a receivable. The answer of the
+        vendor joins our order. Its own PO-77 to us is another order."""
+        chain = _from(f.ravi) + "\n" + _from("sales@acme.test") + "\n" + _from(f.asha)
+        ours = self.order("PO-77", counterpart="Acme", direction="payable")
+        theirs = replace(ours, direction="receivable")
+        await f.write(f.fwd("a", body=chain), ours)
+        await f.write(f.mail(1, sender="sales@acme.test"), ours)
+        assert [r["direction"] for r in f.rows()] == ["payable"]
+        await f.write(f.mail(2, sender="sales@acme.test"), theirs)
+        await f.write(f.fwd("a", 3, body=chain), theirs)
+        assert [r["direction"] for r in f.rows()] == ["payable", "receivable"]
+
+    async def test_a_new_bill_above_an_old_mail(self, f):
+        """A colleague quotes an old mail of vendor A and attaches a new bill of vendor B.
+        The headers name A only. The name of the bill keeps the order."""
+        await f.write(f.mail(0, sender="billing@acme.test"), f.bill("a"))
+        mid = f.fwd("a", 1)
+        await f.write(mid, f.bill("b"), att=f.pdf(mid))
+        assert f.shape() == [*self.BOTH]
+
+    @pytest.mark.parametrize("direct_first", [True, False])
+    @pytest.mark.parametrize("kind", ["payment_confirmation", "credit_note"])
+    async def test_money_that_moved_never_joins_two_senders(self, f, kind, direct_first):
+        steps = [(f.mail(0, sender="billing@acme.test"), f.bill("a", fact_type=kind)),
+                 (f.fwd("a", 1), f.bill("a", fact_type=kind))]
+        for _read in (1, 2):
+            for mid, fact in steps if direct_first else steps[::-1]:
+                await f.write(mid, fact)
+            assert len(f.rows()) == 2
+
+    async def test_the_second_vendor_joins_its_direct_invoice(self, f):
+        """Tasks 6793 and 6571 at one time: A and B behind one colleague, and each of them
+        sends its own invoice too."""
+        for n, firm in enumerate("abab"):
+            await f.write(f.fwd(firm, n), f.bill(firm))
+            await f.write(f.mail(n, sender=f.firms[firm][0]), f.bill(firm))
+            assert f.shape() == [*self.BOTH][:n + 1]
+
+    async def test_the_known_vendor_goes_first(self, f):
+        """The text of vendor B gives the number and no name, so nothing proves that it is
+        not vendor A. The row of B still goes before the older row of A. Else the number
+        of A takes the second order of B."""
+        await f.write(f.fwd("a"), f.bill("a"))
+        mid = f.fwd("b", 1)
+        await self._read(f, mid, (f.pdf(mid), f.bill("b")))
+        await f.write(mid, f.bill("b", None), att=f.pdf(mid))
+        await f.write(mid, f.bill("b", counterpart=None))
+        assert [r["ref"] for r in f.rows() if str(r["message_id"]) == mid] == ["INV-1"]
+        joins = {"aid": f.home.aid, "mid": mid, "att": None, "sender": f.asha,
+                 "free": ["gmail.com"]}
+        async with _as_member(f.p, f.p.org_b), tenant_session() as db:
+            box = SimpleNamespace(mailbox=f.asha, org_domains=[])
+            who = store._Parties(db, joins, box)
+            await who.load()
+            row = {**store._clean(f.bill("b", counterpart=None)), "dedupe_key": f.key}
+            key = await store._stored_key(db, row, joins, who)
+        assert key == f.rows()[1]["dedupe_key"] != f.key
+
+    @pytest.mark.parametrize("sender", ["billing@acme.test", "stranger@acme.test"])
+    async def test_a_direct_invoice_proves_a_scan_of_a_forward(self, f, sender):
+        await f.write(f.mail(0, sender=sender), f.bill("a", amount=Decimal(6000)))
+        res = await f.write(f.fwd("a", 1), replace(
+            self.doubt("INV-1"), fact_type="invoice", counterpart="Acme"))
+        assert (res.written, res.kept, len(f.rows())) == (0, 1, 1)
+
+    async def test_a_mail_of_an_outside_sender_costs_no_more_statements(self, f):
+        """The same statements as before. A text is read only when a colleague has a row
+        of the same order."""
+        from sqlalchemy import event
+        mid, seen = f.mail(0, sender="billing@acme.test"), []
+
+        async def count(*facts: Fact) -> list[str]:
+            seen.clear()
+            async with _as_member(f.p, f.p.org_b), tenant_session() as db:
+                engine = db.get_bind()
+                engine = getattr(engine, "engine", engine)
+                event.listen(engine, "before_cursor_execute", hook)
+                try:
+                    await store.write_facts(db, f.home.aid, mid, None, "fin-1", list(facts))
+                finally:
+                    event.remove(engine, "before_cursor_execute", hook)
+            return list(seen)
+
+        def hook(_c, _cur, sql, *_a):
+            seen.append(sql)
+        # message, opt-in, lock, forms, upsert, held, drop, group, delete, upsert, mark
+        usual = await count(f.bill("a"), f.bill("a", None, amount=Decimal(7)))
+        assert len(usual) == 11 and not any("body_text" in q for q in usual)
+        await f.write(f.fwd("a", 1), f.bill("a", "INV-5"))
+        with_a_colleague = await count(f.bill("a", "INV-5"))
+        assert sum("body_text" in q for q in with_a_colleague) == 1
 
     async def test_the_text_of_another_mailbox_is_never_read(self, f):
         """The row is of this mailbox, but its mail moved. Its vendor is not known."""

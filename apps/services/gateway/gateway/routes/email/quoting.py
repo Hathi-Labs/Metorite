@@ -185,21 +185,26 @@ def quoted_senders(text: str) -> frozenset[str] | None:
     can stand before each one, and a second forward is only one more header.
 
     ⚠️ Any sender can write such a header. Never use the answer as an identity."""
+    # A cut address is never read: its line has no other header line under it.
     head = (text or "")[:HEADERS_IN]
-    if len(head) == HEADERS_IN:  # The last line can hold a part of an address.
-        head = head[:head.rfind("\n") + 1]
-    lines = [line.replace("*", "").strip("> \t\r\u00a0") for line in head.split("\n")]
+    raw = head.split("\n")
     found: set[str] = set()
-    for i, line in enumerate(lines):
+    for i, low in enumerate(head.lower().split("\n")):
+        if "from" not in low and "wrote" not in low:
+            continue  # Most lines, so one mail reads in much less than 1 ms.
+        first = max(i - 2, 0)
+        lines = [x.replace("*", "").strip("> \t\r\u00a0") for x in raw[first:i + 5]]
+        at = i - first
+        line = lines[at]
         if _SENDER_LINE.match(line):
-            if not any(_HEADER_LINE.match(x) for x in lines[i + 1:i + 5]):
+            if not any(_HEADER_LINE.match(x) for x in lines[at + 1:]):
                 continue
-            under = "" if _HEADER_LINE.match(lines[i + 1]) else lines[i + 1]
+            under = "" if _HEADER_LINE.match(lines[at + 1]) else lines[at + 1]
             said = line if _ADDRESS.search(line) else under
         elif _SAYS_WROTE.search(line):
-            start = next((j for j in range(i, max(i - 3, -1), -1) if _SAYS_ON.match(lines[j])), i)
-            said = " ".join(lines[start:i + 1])
-            if start == i and not _SAYS_ON.match(line) and not _ADDRESS.search(line):
+            start = next((j for j in range(at, -1, -1) if _SAYS_ON.match(lines[j])), at)
+            said = " ".join(lines[start:at + 1])
+            if start == at and not _SAYS_ON.match(line) and not _ADDRESS.search(line):
                 continue  # "As he wrote:" is prose.
         else:
             continue

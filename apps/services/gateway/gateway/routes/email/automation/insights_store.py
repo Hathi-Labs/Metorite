@@ -780,8 +780,9 @@ def _group_sql(more: str, most: int) -> Any:
                             "own.thread_id")))
 
 
-#: The most rows whose text one fact reads (MIQ-9p). A row above it has no known vendor.
-MAX_TEXTS = 50
+#: The most rows whose text one fact reads (MIQ-9p), so the lock of the mailbox stays short.
+#: When all of these rows are of other vendors, a fact with no number starts a group.
+MAX_TEXTS = 20
 _GROUP_SQL = _group_sql("", 1)
 #: The same rows for a mail of a colleague, with what :func:`_Parties.apart` compares.
 _GROUPS_SQL = _group_sql(
@@ -801,13 +802,14 @@ _TAKEN = (
     "AND p.currency IS NOT DISTINCT FROM g.currency "
     f"AND {_number_takes('p.message_id', 'p.attachment_id', 'p.counterpart_email', 'pm.thread_id')}")
 _DROP_UNNUMBERED_SQL = text(f"DELETE FROM email_insights p USING {_TAKEN}")
-# For a mail of a colleague (MIQ-9p): the rows of the statement above, and the same
-# statement with no row that is proven to be of another vendor.
+# For a mail of a colleague (MIQ-9p): the same rows, and then a delete of the ones that
+# are not proven to be of another vendor.
 _TAKEN_SQL = text(
     "SELECT p.id, p.message_id, p.counterpart, p.counterpart_email "
-    f"FROM email_insights p, {_TAKEN} ORDER BY p.created_at, p.id LIMIT {MAX_TEXTS}")
-_DROP_UNNUMBERED_BUT_SQL = text(
-    f"DELETE FROM email_insights p USING {_TAKEN} AND NOT (p.id = ANY(CAST(:apart AS uuid[])))")
+    f"FROM email_insights p, {_TAKEN} ORDER BY p.created_at, p.id")
+_DROP_ROWS_SQL = text(
+    "DELETE FROM email_insights WHERE account_id = CAST(:aid AS uuid) "
+    "AND id = ANY(CAST(:ids AS uuid[])) AND state = 'open'")
 
 #: The types that tell of money that moved. The number of such a mail can be the
 #: number of the INVOICE and not its own, so three equal parts of INV-9 are one
@@ -858,26 +860,35 @@ _NO_DIGIT = "".join(map(chr, range(1, 128))).translate(str.maketrans("", "", "12
 # one, because _DELETE_OLDER_SQL removes the row that a new version does not name. A
 # dismissed row goes last, because it is in no total.
 #
+# ``wide`` (MIQ-9p): a row of ANOTHER sender that can have the party of this mail, because
+# its sender is a colleague or is that party. Python then needs the proof of
+# :meth:`_Parties.together`. Never money that moved. With no known party, no row is wide.
+#
 # ``translate`` keeps the rows that Python reads few, also with 10,000 orders of one
 # amount. LIKE goes first only because it is much faster. A number with a character
 # outside ASCII always goes to Python.
 _FORMS_SQL = text(
     "SELECT g.dedupe_key, g.ref, g.message_id, g.counterpart, g.counterpart_email, "
-    "k.same, k.here, "
+    "g.direction, k.same, k.here, w.wide, "
     "k.here OR COALESCE((SELECT NULLIF(gm.thread_id, '') = NULLIF(own.thread_id, '') "
     "FROM email_messages gm, email_messages own WHERE gm.id = g.message_id "
     "AND own.id = CAST(:mid AS uuid) AND gm.account_id = g.account_id "
     "AND own.account_id = g.account_id), false) AS near FROM email_insights g "
     "CROSS JOIN LATERAL (SELECT "
     f"{_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} AS same, "
-    "g.message_id = CAST(:mid AS uuid) AS here) k "
+    "g.message_id = CAST(:mid AS uuid) AS here, "
+    "substring(g.counterpart_email from '@([^@]*)$') AS host) k "
+    "CROSS JOIN LATERAL (SELECT COALESCE(NOT k.same AND NOT k.here "
+    f"AND g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[])) "
+    "AND CAST(:party AS text) IS NOT NULL AND (k.host = ANY(CAST(:own AS text[])) "
+    "OR CAST(:party AS text) IN (k.host, g.counterpart_email)), false) AS wide) w "
     "WHERE g.account_id = CAST(:aid AS uuid) AND g.ref IS NOT NULL "
     "AND g.amount = CAST(:amount AS numeric) AND g.fact_type = :fact_type "
     "AND g.currency IS NOT DISTINCT FROM CAST(:currency AS char(3)) "
     f"AND {_CLEAR.format(t='g')} "
     "AND (octet_length(g.ref) <> char_length(g.ref) OR (g.ref LIKE :in_order "
     "AND translate(g.ref, CAST(:no_digit AS text), '') = CAST(:digits AS text))) "
-    "AND (g.dedupe_key = :key OR (k.same AND (k.here "
+    "AND (g.dedupe_key = :key OR w.wide OR (k.same AND (k.here "
     f"OR g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[]))))) "
     "ORDER BY k.same DESC, "
     "(k.here AND g.attachment_id IS NOT DISTINCT FROM CAST(:att AS uuid)) DESC, "
@@ -984,7 +995,9 @@ class _Parties:
         self.own = frozenset({*extra, work_domain(box.mailbox) or ""} - CONSUMER_DOMAINS - {""})
         self._quoted: dict[str, str | None] = {}
         self.forwarded = self._ours(joins["sender"])
-        self._party = None if self.forwarded else _party(joins["sender"])
+        #: The keys of the rows of another sender that :meth:`together` proved.
+        self.across: set[str] = set()
+        self.party = None if self.forwarded else _party(joins["sender"])
 
     def _ours(self, sender: str | None) -> bool:
         return _domain_of(sender or "") in self.own
@@ -993,7 +1006,7 @@ class _Parties:
         """Read the vendor of this mail."""
         if self.forwarded:
             await self._read([self._mid])
-            self._party = self._quoted[self._mid]
+            self.party = self._quoted[self._mid]
 
     async def _read(self, mids: Iterable[str]) -> None:
         """⚠️ A row above :data:`MAX_TEXTS`, or a mail that is not in this mailbox, has no
@@ -1015,18 +1028,40 @@ class _Parties:
 
         ⚠️ TWO proofs: both vendors are known and differ, and the two names differ. One
         invoice can have two headers, and it can have two names. Never of this mail."""
-        if not self.forwarded or self._party is None:
+        if not self.forwarded or self.party is None:
             return []
         named = [r for r in rows if str(r.message_id) != self._mid
                  and _names_differ(row["counterpart"], r.counterpart)]
         theirs = await self.of_rows(named)
-        return [r for r in named if theirs[r] not in (None, self._party)]
+        return [r for r in named if theirs[r] not in (None, self.party)]
 
-    def suffix(self) -> str:
-        """The end of a key whose exact form another vendor holds. ⚠️ A hash, because the
-        party can be the address of a person. It needs no id of a row, so a new version
-        and a second mailbox make the same key. It is never ``doubt``."""
-        return hashlib.sha256((self._party or "").encode()).hexdigest()[:16]
+    async def together(self, row: dict[str, Any], rows: list[Any]) -> list[Any]:
+        """*rows* with no ``wide`` row that is not proven to be the order of *row* (task
+        6571). The rows of the known vendor of a colleague go first.
+
+        ⚠️ A wrong join removes a real order with no trace, and a wrong double shows. So
+        the two vendors must be known and equal, two different names stay two, and so do
+        two directions: our PO-77 to a company is not the PO-77 of that company."""
+        maybe = [r for r in rows if not r.wide or (
+            r.direction == row["direction"] and not _names_differ(row["counterpart"], r.counterpart))]
+        if self.party is None or not (self.forwarded or any(r.wide for r in maybe)):
+            return maybe
+        theirs = await self.of_rows(maybe)
+        found = [r for r in maybe if not r.wide or theirs[r] == self.party]
+        if self.forwarded:  # The sort is stable, so a row of this source stays first.
+            found.sort(key=lambda r: theirs[r] != self.party)
+        return found
+
+    def free_key(self, key: str, apart: list[Any]) -> str:
+        """*key*, or with its vendor when a row of ANOTHER vendor holds it.
+
+        ⚠️ Only on that proven collision. A second mailbox can hold the key of before.
+        ⚠️ A hash, because the party can be the address of a person. It needs no id of a
+        row, so a new version and a second mailbox make the same key. It is never
+        ``doubt``."""
+        if all(r.dedupe_key != key for r in apart):
+            return key
+        return f"{key}|{hashlib.sha256((self.party or '').encode()).hexdigest()[:16]}"
 
 
 async def _take_unnumbered(
@@ -1040,14 +1075,17 @@ async def _take_unnumbered(
         return 0, frozenset()
     held = {r.dedupe_key for r in (await db.execute(_HELD_SQL, {
         **joins, "keys": [row["dedupe_key"] for row in paid]})).fetchall()}
+    # _HOLDS asks for one sender. A vendor and a colleague have two (MIQ-9p).
+    held |= parties.across
     gone = 0
     for row in paid:
         ids, drop = {**joins, "key": row["dedupe_key"]}, _DROP_UNNUMBERED_SQL
         if parties.forwarded:
             taken = (await db.execute(_TAKEN_SQL, ids)).fetchall()
-            if apart := await parties.apart(row, taken):
-                ids, drop = {**ids, "apart": [str(r.id) for r in apart]}, _DROP_UNNUMBERED_BUT_SQL
-        gone += (await db.execute(drop, ids)).rowcount or 0
+            apart = await parties.apart(row, taken)
+            ids["ids"], drop = [str(r.id) for r in taken if r not in apart], _DROP_ROWS_SQL
+        if drop is _DROP_UNNUMBERED_SQL or ids["ids"]:
+            gone += (await db.execute(drop, ids)).rowcount or 0
         if row["dedupe_key"] in held:
             gone += (await db.execute(_DROP_IN_MAIL_SQL, {
                 **joins, **{k: row[k] for k in ("fact_type", "amount", "currency")},
@@ -1073,8 +1111,9 @@ async def _joined_key(
         return None
     if group is not None:
         return str(group.dedupe_key)
-    return str(row["dedupe_key"]) + "|" + _group_suffix(
-        msg.internet_message_id, msg.received_at, joins["mid"])
+    # With no Message-ID, two mails of one day have one key.
+    return parties.free_key(str(row["dedupe_key"]) + "|" + _group_suffix(
+        msg.internet_message_id, msg.received_at, joins["mid"]), apart)
 
 
 async def _rows_of_number(
@@ -1087,6 +1126,7 @@ async def _rows_of_number(
     digits = re.sub(r"[^1-9]", "", form)
     found = (await db.execute(_FORMS_SQL, {
         **{k: row[k] for k in ("fact_type", "amount", "currency")}, **joins,
+        "own": sorted(parties.own), "party": parties.party,
         "key": row["dedupe_key"], "no_digit": _NO_DIGIT,
         "digits": digits, "in_order": "%" + "".join(f"{d}%" for d in digits)})).fetchall()
     far = number_form(row["fact_type"], row["ref"], zeros=True)
@@ -1094,7 +1134,7 @@ async def _rows_of_number(
         number_form(row["fact_type"], r.ref) == form if r.near
         else number_form(row["fact_type"], r.ref, zeros=True) == far)]
     apart = await parties.apart(row, found)
-    return [r for r in found if r not in apart], apart
+    return await parties.together(row, [r for r in found if r not in apart]), apart
 
 
 def _one_spelling(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1127,17 +1167,17 @@ async def _stored_key(
     """The key of the stored row that holds the order of *row*, or its own exact key.
 
     Only when a row of ANOTHER vendor holds the exact key, the key also names the vendor
-    (MIQ-9p). ⚠️ Never give that key to each new forward. A second mailbox can hold the
-    exact key of before.
+    (:meth:`_Parties.free_key`).
 
     ⚠️ A new row never gets the FORM as its key. A second mailbox can hold the exact
     key of before, and the fold of All inboxes then counts one order two times. A
     numbered row alone never adds to the fold."""
     found, apart = await _rows_of_number(db, row, joins, parties)
     if found:
+        if found[0].wide:
+            parties.across.add(str(found[0].dedupe_key))
         return str(found[0].dedupe_key)
-    key = str(row["dedupe_key"])
-    return f"{key}|{parties.suffix()}" if any(r.dedupe_key == key for r in apart) else key
+    return parties.free_key(str(row["dedupe_key"]), apart)
 
 
 async def stored_orders(db: Any, account_id: str, message_id: str) -> list[Order]:
@@ -1165,7 +1205,7 @@ async def _doubt_keys(
     number it also names the mail (:func:`_group_suffix`), so the scan of each month
     has its own row."""
     out = [row for row in doubtful if row["ref"] is None or not any(
-        r.same and not r.here for r in (await _rows_of_number(db, row, joins, parties))[0])]
+        (r.same or r.wide) and not r.here for r in (await _rows_of_number(db, row, joins, parties))[0])]
     for row in out:
         row["confidence"] = CONF_DOUBT
         row["dedupe_key"] += "|doubt"
