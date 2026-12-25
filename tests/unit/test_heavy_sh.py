@@ -71,6 +71,77 @@ def test_the_slot_count_is_a_setting(env):
     assert sorted(int(r[3]) for r in log_rows(tmp))[1] >= 1
 
 
+def _queue(e, tmp: Path, n: int, **kw) -> list[subprocess.Popen]:
+    """One job holds the only slot. Then n jobs come, one after the other."""
+    jobs = [start(e, "sleep", "6", HEAVY_SLOTS="1")]
+    _until(lambda: any(f.stat().st_size for f in (tmp / "slots").glob("wait.*"))
+           or (not list((tmp / "slots").glob("wait.*")) and (tmp / "slots/slot.1").exists()))
+    for i in range(n):
+        jobs.append(start(e, "sh", "-c", f"echo {i} >> '{tmp}/order'", HEAVY_SLOTS="1", **kw))
+        _until(lambda pid=jobs[-1].pid: list((tmp / "slots").glob(f"wait.*.{pid}")))
+    return jobs
+
+
+def _until(cond, seconds: float = 30) -> None:
+    end = time.monotonic() + seconds
+    while not cond():
+        assert time.monotonic() < end, "it did not happen in time"
+        time.sleep(0.05)
+
+
+def test_the_jobs_get_the_slot_in_the_order_that_they_came(env):
+    """On 2026-12-25 a job that came at 09:47 ran before one that came at 08:13."""
+    e, tmp, _ = env
+    for j in _queue(e, tmp, 7):
+        assert j.wait(timeout=90) == 0
+    assert (tmp / "order").read_text(encoding="utf-8").split() == list("0123456")
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux only")
+@pytest.mark.parametrize("kind", ["killed", "stopped", "another program", "holds a slot", "another user"])
+def test_a_waiter_that_cannot_run_blocks_nobody(env, kind):
+    e, tmp, _ = env
+    (tmp / "slots").mkdir()
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+    other = subprocess.Popen(["sleep", "60"] if kind == "another program" else
+                             ["bash", "-c", "sleep 60; :", "heavy.sh"])
+    try:
+        old = tmp / "slots" / f"wait.{'other' if kind == 'another user' else me}.{other.pid}"
+        old.write_text("1" if kind == "holds a slot" else "", encoding="utf-8")
+        os.utime(old, (1, 1))
+        _until(lambda: b"sleep" in Path(f"/proc/{other.pid}/cmdline").read_bytes())
+        if kind == "killed":
+            other.kill()
+            other.wait()
+        elif kind == "stopped":
+            other.send_signal(signal.SIGSTOP)
+        assert start(e, "true", HEAVY_SLOTS="2").wait(timeout=20) == 0
+    finally:
+        other.kill()
+        other.wait()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux only")
+def test_an_earlier_waiter_goes_first_also_when_a_slot_is_free(env):
+    """The control of the test above: a live earlier job is really waited for."""
+    e, tmp, _ = env
+    (tmp / "slots").mkdir()
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+    other = subprocess.Popen(["bash", "-c", "sleep 60; :", "heavy.sh"])
+    try:
+        old = tmp / "slots" / f"wait.{me}.{other.pid}"
+        old.touch()
+        os.utime(old, (1, 1))
+        job = start(e, "true", HEAVY_SLOTS="2")
+        time.sleep(2)
+        assert job.poll() is None, "it did not wait for its turn"
+        old.unlink()
+        assert job.wait(timeout=20) == 0
+    finally:
+        other.kill()
+        other.wait()
+
+
 def test_a_job_waits_while_memory_is_under_the_floor(env):
     e, tmp, mem = env
     meminfo(mem, 2 * GB)  # under the 4 GB floor

@@ -12,6 +12,7 @@
 #      parent holds a slot already, and a wait for a second one can wait for itself.
 #   1. It waits for one of HEAVY_SLOTS slots (default 3). A slot is a flock on
 #      a file in HEAVY_DIR, so it is shared by every user of the box (dev, ci).
+#      The jobs of one user get the slots in the order that they came (task 6827).
 #   2. Holding the slot, it waits while the free memory is under HEAVY_MEM_FLOOR_MB
 #      (default 4096). So a job never starts into swap on the hard drive.
 #      Free memory is the lower of MemAvailable and the room under the cgroup
@@ -183,6 +184,26 @@ open_slot() {
   return 1
 }
 
+# my_turn: no job of this user came earlier and still waits. Only one user counts, because
+# another user can have another slot count, and then a slot that is free for this job is
+# none for that one. A wait file with text holds a slot already and waits for memory. A file
+# of a process that is gone, that is stopped (T), or that is no heavy.sh counts for nothing.
+my_turn() {
+  local f p stat
+  for f in "$DIR/wait.$(id -un)."*; do
+    { [ "$f" -ot "$waiter" ] && [ ! -s "$f" ]; } || continue
+    p="${f##*.}"
+    kill -0 "$p" 2>/dev/null || continue
+    if [ -r "/proc/$p/stat" ]; then
+      tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | grep -q 'heavy\.sh' || continue
+      stat="$(cat "/proc/$p/stat" 2>/dev/null)"
+      case "${stat##*) }" in [TtZX]*|'') continue ;; esac
+    fi
+    return 1
+  done
+  return 0
+}
+
 start=$(date +%s)
 waiter="$DIR/wait.$(id -un).$$"
 : > "$waiter" 2>/dev/null
@@ -190,13 +211,18 @@ trap 'rm -f "$waiter"' EXIT
 SLOT=""
 SLOT_FD=""
 while :; do
-  for i in $(seq 1 "$SLOTS"); do
-    if open_slot "$i"; then SLOT=$i; break; fi
-  done
-  [ -n "$SLOT" ] && break
-  tell "all $SLOTS slots are busy. Waiting for one."
+  if my_turn; then
+    for i in $(seq 1 "$SLOTS"); do
+      if open_slot "$i"; then SLOT=$i; break; fi
+    done
+    [ -n "$SLOT" ] && break
+    tell "all $SLOTS slots are busy. Waiting for one."
+  elif [ $(($(date +%s) - start)) -ge 10 ]; then  # jobs that start together need no message
+    tell "an earlier job waits for a slot too. Waiting for my turn."
+  fi
   sleep "$POLL"
 done
+{ echo "$SLOT" > "$waiter"; } 2>/dev/null
 told=""
 while free_mem; [ "$FREE_MB" -lt "$FLOOR_MB" ]; do
   tell "$FREE_SRC is $FREE_MB MB, under the floor of $FLOOR_MB MB. Waiting."
