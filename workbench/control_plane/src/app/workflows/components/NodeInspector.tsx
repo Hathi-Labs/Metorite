@@ -26,7 +26,7 @@ import type {
   WorkflowGraphNode,
 } from "../lib/types";
 import { readOnlyNote } from "../lib/humanStep";
-import type { ShapeEdge, ShapeNode, WriterRole } from "../lib/studioWrite";
+import { writeApprovalNote, type ShapeEdge, type ShapeNode, type WriterRole } from "../lib/studioWrite";
 import HumanStepForm from "./HumanStepForm";
 import StepTimeoutField, { STEP_TIMEOUT_KEY } from "./StepTimeoutField";
 import StudioWriteForm from "./StudioWriteForm";
@@ -38,6 +38,8 @@ export type StudioWriteContext = {
   ownerEmail: string;
   nodes: ShapeNode[];
   edges: ShapeEdge[];
+  /** BRAIN-5c: a trigger of the workflow can start a Studio write. */
+  started?: boolean;
 };
 
 function Field({
@@ -658,8 +660,15 @@ export default function NodeInspector({
               className={inputCls}
             />
             <p className="text-[10px] text-muted-foreground mt-1">
-              The run pauses here and appears in the Approvals inbox. Approving
-              resumes it; rejecting cancels it.
+              {writeApprovalNote(
+                node.id, studioWrite?.nodes ?? [], studioWrite?.edges ?? [],
+                catalog?.record_write, studioWrite?.role === "owner",
+              ) ?? (
+                <>
+                  The run pauses here and appears in the Approvals inbox. Approving
+                  resumes it; rejecting cancels it.
+                </>
+              )}
             </p>
           </Field>
         )}
@@ -712,6 +721,8 @@ export default function NodeInspector({
             ownerEmail={studioWrite?.ownerEmail ?? ""}
             nodes={studioWrite?.nodes ?? []}
             edges={studioWrite?.edges ?? []}
+            recordWrite={catalog?.record_write}
+            started={studioWrite?.started}
           />
         )}
         {noteOnly && (
