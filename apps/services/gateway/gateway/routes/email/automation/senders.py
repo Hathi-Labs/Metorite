@@ -8,7 +8,8 @@ auto-archive, sender categorization, and cold-email blocking.
 from __future__ import annotations
 
 import asyncio
-import json
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -30,6 +31,11 @@ from gateway.routes.email.automation.label_settle import (
     Mailbox,
     once_more,
 )
+from gateway.routes.email.automation.rule_run import (
+    RuleRun,
+    execution_row,
+    log_execution,
+)
 from gateway.routes.email.core import (
     CLEANUP_CATEGORIES,
     CONVERSATION_LABELS_LOWER,
@@ -50,6 +56,7 @@ from gateway.routes.email.core import (
 )
 from email_ingestion.import_window import history_sql
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, private_predicate
+from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL, is_message_gone
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -1487,7 +1494,7 @@ def _cold_question(email: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any
 
     The state is the ``email`` and ``direction`` facts of the rule match,
     plus ``sender.prior_contact``. The only caller, ``_maybe_block_cold``,
-    asks only after it found no mail from the owner to this sender, so the
+    asks only after :func:`read_cold_check` found no mail to this sender, so the
     fact is always false.
     """
     from acb_llm import BooleanQuestion  # `shadow` and `on` only
@@ -1615,12 +1622,22 @@ async def _has_prior_contact(db: Any, account_id: str, sender: str) -> bool:
     return row is not None
 
 
-async def _maybe_block_cold(
-    db: Any, provider: Any, account_id: str, message_id: str,
-    provider_msg_id: str, email: dict[str, str], blocker: str,
-) -> None:
-    """Cold-email gate: for a first-time, non-whitelisted sender, LLM-classify
-    and (if cold) label/archive + record. Runs only when no rule matched.
+@dataclass(frozen=True)
+class ColdCheck:
+    """The cold check of one mail, from :func:`read_cold_check`."""
+
+    blocker: str
+    #: The mailbox owner, for the ``decide`` call (:func:`_llm_is_cold`).
+    member: str | None = None
+
+
+async def read_cold_check(
+    db: Any, account_id: str, message_id: str, email: dict[str, str],
+    blocker: str,
+) -> ColdCheck | None:
+    """Does this mail need the cold check? Only a first-time sender with no
+    verdict does. It reads only, and :func:`_maybe_block_cold` asks the model
+    later, with no session open (EM-T4a-3 item 9).
 
     Mail that the member sent from another of their mailboxes is never cold
     (D-EM-27, EM-T8e-1). The payload's ``sender_scope`` says ``self`` for it,
@@ -1632,66 +1649,97 @@ async def _maybe_block_cold(
     as before."""
     sender = (email.get("from") or "").lower()
     if not sender:
-        return
+        return None
     if (email.get("sender_scope") or "") == "self" and await proven_own_send(
             db, account_id, str(message_id)):
-        return
+        return None
     # Already known to the cold-sender table (flagged or whitelisted) → skip.
     seen = (await db.execute(text(
         "SELECT status FROM email_cold_senders "
         "WHERE account_id = :aid AND from_email = :e"
     ), {"aid": account_id, "e": sender})).fetchone()
     if seen:
-        return
+        return None
     # Replied-to / known sender (we've emailed them) → not cold. The address
     # compares without case (`_PRIOR_CONTACT_SQL`).
     if await _has_prior_contact(db, account_id, sender):
-        return
+        return None
     # Lazy: the runner imports this module, and the engine sits beside it.
     from gateway.routes.email.automation.engine import _decide_member
 
+    return ColdCheck(blocker, await _decide_member(
+        db, account_id, "email.cold_check"))
+
+
+async def _maybe_block_cold(
+    run: RuleRun, provider: Any, r: Any, email: dict[str, str],
+) -> None:
+    """Ask the model about the mail of ``run.cold``, and label or archive a cold
+    one. It runs in the rules job, only when no rule matched, and with no
+    session open (EM-T4a-3 item 9).
+
+    - The model call can take seconds. So a short block looks again before the
+      first act (:meth:`RuleRun.still_there`). The check ends when the member
+      whitelisted the sender, wrote to them or moved the mail meanwhile.
+    - The provider acts first. The new id and the label then go in short
+      blocks, as for a rule.
+    - The verdict and the History row go in the final block, with the stamp. So
+      after a stop the next cycle asks again, and it repeats a label or an
+      archive only."""
+    account_id, message_id, cold = run.account_id, run.message_id, run.cold
     is_cold, reason = await _llm_is_cold(
-        email, blocker=blocker, account_id=account_id,
-        message_id=str(message_id),
-        member=await _decide_member(db, account_id, "email.cold_check"))
+        email, blocker=cold.blocker, account_id=account_id,
+        message_id=message_id, member=cold.member)
     if not is_cold:
         return
-    await db.execute(text(
-        """INSERT INTO email_cold_senders (account_id, from_email, status, reason)
-           VALUES (:aid, :e, 'AI_LABELED_COLD', :reason)
-           ON CONFLICT (account_id, from_email) DO NOTHING"""
-    ), {"aid": account_id, "e": sender, "reason": reason})
+    if await run.still_there(partial(
+            read_cold_check, account_id=account_id, message_id=message_id,
+            email=email, blocker=cold.blocker)) is None:
+        _log.info("email.cold_check_overtaken", account_id=account_id,
+                  message_id=message_id)
+        return
+    # Lazy: the runner imports this module.
+    from gateway.routes.email.automation.actions import mirror_label, push_label
+    from gateway.routes.email.automation.runner import run_status
+
     actions: list[str] = []
+    errors: list[dict[str, str]] = []
+    act = "ARCHIVE" if _cold_blocker_moves(cold.blocker) else "LABEL"
     try:
-        if _cold_blocker_moves(blocker):
-            await db.execute(text(
-                "UPDATE email_messages SET folder='archive', updated_at=now() "
-                "WHERE id=:id"), {"id": message_id})
-            await provider.move_to_folder(provider_msg_id, "archive")
-            actions = ["ARCHIVE", "LABEL"]
-        else:
-            actions = ["LABEL"]
-        # Through the shared label writer, so the label lands on BOTH surfaces.
-        # This used to push to the provider only, which made an AI-blocked cold
+        if act == "ARCHIVE":
+            await run.moved("archive", await provider.move_to_folder(
+                run.pmid, "archive"))
+            actions.append(act)
+            act = "LABEL"
+        # On BOTH surfaces. A provider-only label makes an AI-blocked cold
         # email invisible to the Cold Email chip, the quick filter and this very
         # cleaner — the one place the user goes to deal with cold outreach.
-        # Lazy import: runner imports _maybe_block_cold from here.
-        from gateway.routes.email.automation.runner import (  # noqa: PLC0415
-            apply_label,
-        )
-        await apply_label(
-            db, provider, message_id, provider_msg_id, "Cold Email")
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("email.cold_action_failed", error=str(exc)[:120])
-    await db.execute(text(
-        """INSERT INTO email_executed_rules
-             (account_id, rule_id, rule_name, message_id, provider_message_id,
-              subject, from_address, status, automated, actions_taken, reason)
-           VALUES (:aid, NULL, 'Cold Email Blocker', :mid, :pmid, :subj, :frm,
-                   'APPLIED', true, :acts, :reason)"""
-    ), {"aid": account_id, "mid": message_id, "pmid": provider_msg_id,
-        "subj": email.get("subject", ""), "frm": sender,
-        "acts": json.dumps(actions), "reason": reason})
+        label = await push_label(provider, message_id, run.pmid, "Cold Email")
+        await run.write(partial(mirror_label, message_id=message_id, lbl=label))
+        actions.append(act)
+    except Exception as exc:
+        gone = is_message_gone(exc)
+        errors.append({"type": act, "error": (
+            MESSAGE_GONE_DETAIL if gone else str(exc)[:160])})
+        _log.warning("email.cold_action_failed", account_id=account_id,
+                     action=act, error=str(exc)[:120])
+    status, gone_reason = run_status(actions, errors)
+    sender = (email.get("from") or "").lower()
+    row = execution_row(
+        account_id, r, {"email": sender},
+        {"rule": {"id": None, "name": "Cold Email Blocker"}, "reason": reason},
+        pmid=run.pmid, status=status, actions=actions, errors=errors,
+        reason=gone_reason)
+
+    async def _record(db: Any) -> None:
+        await db.execute(text(
+            """INSERT INTO email_cold_senders (account_id, from_email, status, reason)
+               VALUES (:aid, :e, 'AI_LABELED_COLD', :reason)
+               ON CONFLICT (account_id, from_email) DO NOTHING"""
+        ), {"aid": account_id, "e": sender, "reason": reason})
+        await log_execution(db, row)
+
+    await run.at_end(_record)
 
 
 class ColdSenderUpdate(BaseModel):
