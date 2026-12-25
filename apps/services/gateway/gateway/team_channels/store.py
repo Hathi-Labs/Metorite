@@ -238,6 +238,16 @@ SELECT {_COLUMNS}
 """
 _LOCK_SQL = _RESOLVE_SQL + " FOR UPDATE"
 
+_PAUSE_ANSWERS_SQL = f"""
+UPDATE team_channels
+   SET answers_paused_at = CASE WHEN CAST(:paused AS boolean) THEN now() END
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = CAST(:cid AS uuid)
+   AND state = 'active'
+   AND (answers_paused_at IS NOT NULL) <> CAST(:paused AS boolean)
+RETURNING id
+"""
+
 _ADD_SQL = """
 INSERT INTO team_channel_participants
        (organization_id, channel_id, address_kind, address, source, added_by)
@@ -951,6 +961,14 @@ async def set_keep_days(db: Any, channel_id: Any, keep_days: int | None) -> Team
     than the period.
     """
     return await _change(db, _KEEP_SQL, channel_id, keep=_keep(keep_days))
+
+
+async def set_answers_paused(db: Any, channel_id: Any, *, paused: bool) -> bool:
+    """Pause the answers of Mira in one linked WhatsApp group, or end the pause
+    (FO-71b). True when that changed something."""
+    cid = _channel_uuid(channel_id)
+    return cid is not None and (await db.execute(
+        text(_PAUSE_ANSWERS_SQL), {"cid": cid, "paused": paused})).first() is not None
 
 
 async def set_readers(
