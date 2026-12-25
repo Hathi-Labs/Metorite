@@ -261,7 +261,8 @@ async def test_a_sibling_pack_loads_after_a_tool_of_the_held_pack_ran(
 async def test_a_tool_in_flight_or_an_open_card_blocks_the_move(store, monkeypatch) -> None:
     """The real ``_pack_call`` waits on its card, so the call is in flight. The
     load says to finish it. After the answer the same load moves the pack out.
-    Mutation: drop the test of ``flight`` for order 6 -> red."""
+    Two guards hold: ``spare`` and ``can_leave``. Mutation: drop the test of
+    ``flight`` in either one -> red."""
     words = SIBLINGS[0][0]
     run = _held(words, 80, BULK)
     live = await _pack_live((BULK,), 80)
@@ -279,6 +280,8 @@ async def test_a_tool_in_flight_or_an_open_card_blocks_the_move(store, monkeypat
         for _ in range(5):
             await asyncio.sleep(0)
         assert run.flight == {BULK: 1}, run.flight
+        assert run.spare(PLAN) == () and run.waiting(PLAN) == (BULK,)
+        assert not run.can_leave(BULK)
         answer = await _call_with(loader, {"packs": [PLAN]}, live)
         assert answer == tp.LOAD_PAST_CAP_WAIT.format(
             label=tp._label(PLAN), slug=PLAN), answer
