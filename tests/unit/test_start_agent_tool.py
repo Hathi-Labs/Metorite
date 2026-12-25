@@ -1217,8 +1217,34 @@ def test_a_machine_that_is_off_starts_no_stopped_agent(monkeypatch, named) -> No
     gw = Gateway(monkeypatch, places=[_conn(OFF, "old-server", "offline")],
                  stopped={OFF: [_lost(1)]})
     asked = approve(monkeypatch)
-    assert "is off, so nothing was started" in _run(skill_projects.restart_agents(place=named))
+    said = _run(skill_projects.restart_agents(place=named))
+    assert "is off, so nothing was started" in said and "Ask the member to turn it on." in said
+    assert "another machine" not in said and "/integrations" not in said
     assert asked == [] and writes(gw.calls) == []
+
+
+def test_an_off_machine_never_offers_another_one_for_its_agents(monkeypatch) -> None:
+    """The agents of one machine start again only there."""
+    gw = Gateway(monkeypatch, places=[_conn(HOME, "metorite-home"),
+                                      _conn(OFF, "old-server", "offline", order=1)],
+                 stopped={OFF: [_lost(1)]})
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.restart_agents(place="old-server"))
+    assert "is off, so nothing was started" in said and "«metorite-home»" not in said
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_a_named_machine_with_none_says_which_machine_has_them(monkeypatch) -> None:
+    gw = Gateway(monkeypatch, places=BOXES, stopped={OFF: [_lost(3, "Print")]})
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.restart_agents(place="metorite-home"))
+    assert "No agent stopped on «metorite-home»" in said and "- «aroh-vj»" in said
+    assert said != st.NONE_STOPPED and asked == [] and writes(gw.calls) == []
+
+
+def test_a_restart_on_an_unknown_machine_gives_the_question(monkeypatch) -> None:
+    Gateway(monkeypatch, places=BOXES)
+    assert "No connected machine is called" in _run(skill_projects.restart_agents(place="mars"))
 
 
 @pytest.mark.parametrize("what", ["flag", "machine", "gone"])

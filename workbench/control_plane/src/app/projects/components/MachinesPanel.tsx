@@ -264,6 +264,7 @@ function MachineRow({
   ownerName,
   account,
   mine,
+  onReread,
   onPick,
 }: {
   machine: AgentMachine;
@@ -273,6 +274,8 @@ function MachineRow({
   account: AccountRowView;
   /** The machine of the reader. Only its person may start an agent there. */
   mine: boolean;
+  /** Reads the machines again, so the notice knows if this one is on. */
+  onReread: () => void;
   onPick: () => void;
 }) {
   const quota = quotaChip(machine.quota_state);
@@ -349,7 +352,7 @@ function MachineRow({
       </Button>
       {mine ? (
         <div className="px-2 empty:hidden" data-machine-stopped="">
-          <StoppedAgents connectionId={machine.connection_id} machineOff={off} />
+          <StoppedAgents connectionId={machine.connection_id} machineOff={off} onReread={onReread} />
         </div>
       ) : null}
     </li>
@@ -418,6 +421,7 @@ export function MachinesBody({
                 ownerName={nameOf(m.member_email)}
                 account={accountRowView(m, nowMs, shared)}
                 mine={reader !== "" && m.member_email.trim().toLowerCase() === reader}
+                onReread={onRetry}
                 onPick={() => onPick(m)}
               />
             ))}

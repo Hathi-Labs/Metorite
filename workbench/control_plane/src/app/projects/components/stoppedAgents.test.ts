@@ -14,14 +14,20 @@ import {
   type StoppedAgent,
   type StoppedRead,
   STOPPED_COPY,
+  STOPPED_MAX,
+  STOPPED_REREAD_MS,
+  afterStoppedRead,
   agentTask,
+  isStopped,
   parseStartAgain,
   parseStopped,
+  pressText,
   startedText,
   stoppedTitle,
 } from "../lib/stoppedAgents";
 import { parseAgentMachines } from "../lib/agentMachines";
 import { MachinesBody } from "./MachinesPanel";
+import { MACHINES_REREAD_MS } from "../lib/useAgentMachines";
 import { StoppedAgentsView, type StoppedAgentsViewProps } from "./StoppedAgents";
 
 const agent = (n: number, over: Partial<StoppedAgent> = {}): StoppedAgent => ({
@@ -85,37 +91,80 @@ describe("the notice", () => {
     expect(draw({ busy: true })).toMatch(/<button[^>]*disabled/);
   });
 
-  it("names five tasks and counts the rest", () => {
-    const html = draw({ read: ready(8) });
-    expect(html.match(/<li[ >]/g)).toHaveLength(6);
-    expect(html).toContain("and 3 more");
-  });
-
   it("shows the agent of the open task only", () => {
     const html = draw({ runId: "run-2" });
-    expect(html).toContain(STOPPED_COPY.one);
+    // The head of the block says that it stopped, so this part is the button.
+    expect(html).toContain("Start it again");
     expect(html).not.toContain("Fix pump");
     expect(draw({ runId: "run-9" })).toBe("");
   });
 
-  // Mutation caught: the press sends each agent of the machine from a task card.
-  it("sends the ids of the agents on the screen", () => {
-    const sent: string[][] = [];
-    const press = (runId?: string) => {
-      const tree = StoppedAgentsView({
-        read: ready(3), runId, busy: false, said: null, error: null, onStart: (ids) => sent.push(ids), onReload: () => {},
-      });
-      const find = (node: unknown): (() => void) | null => {
-        if (Array.isArray(node)) return node.map(find).find(Boolean) ?? null;
-        const props = (node as { props?: Record<string, unknown> } | null)?.props;
-        if (!props) return null;
-        return "data-stopped-start" in props ? (props.onClick as () => void) : find(props.children);
-      };
-      find(tree)?.();
+  /** The ids that a press on the drawn button sends. */
+  const press = (read: StoppedRead, runId?: string): string[] => {
+    let sent: string[] = [];
+    const find = (node: unknown): (() => void) | null => {
+      if (Array.isArray(node)) return node.map(find).find(Boolean) ?? null;
+      const props = (node as { props?: Record<string, unknown> } | null)?.props;
+      if (!props) return null;
+      return "data-stopped-start" in props ? (props.onClick as () => void) : find(props.children);
     };
-    press();
-    press("run-2");
-    expect(sent).toEqual([["run-1", "run-2", "run-3"], ["run-2"]]);
+    find(
+      StoppedAgentsView({
+        read, runId, busy: false, said: null, error: null, onStart: (ids) => (sent = ids), onReload: () => {},
+      }),
+    )?.();
+    return sent;
+  };
+
+  // Mutation caught: the press sends each agent of the machine from a task card.
+  it("sends the agent of the open task only", () => {
+    expect(press(ready(3), "run-2")).toEqual(["run-2"]);
+  });
+
+  // Mutation caught: the list names the first five, and the press sends 64.
+  it.each([1, 6, STOPPED_MAX])("names each agent that the press sends, with %i stopped", (n) => {
+    const html = draw({ read: ready(n) });
+    const named = [...html.matchAll(/data-stopped-name="([^"]+)"/g)].map((m) => m[1]);
+    const sent = press(ready(n));
+    expect(sent).toHaveLength(n);
+    expect(named).toEqual(sent);
+    expect(html).toContain(stoppedTitle(sent.length));
+  });
+});
+
+describe("the read again", () => {
+  it("keeps the agents on the screen when a later read fails", () => {
+    expect(afterStoppedRead(ready(2), { kind: "error" })).toEqual(ready(2));
+    expect(afterStoppedRead({ kind: "loading" }, { kind: "error" })).toEqual({ kind: "error" });
+    expect(afterStoppedRead(ready(2), ready(1))).toEqual(ready(1));
+    expect(afterStoppedRead(ready(2), { kind: "off" })).toEqual({ kind: "off" });
+  });
+
+  it("runs as often as the read of the machines", () => {
+    expect(STOPPED_REREAD_MS).toBe(MACHINES_REREAD_MS);
+  });
+
+  it("knows if one run is on the list", () => {
+    expect(isStopped(ready(2), "run-2")).toBe(true);
+    expect(isStopped(ready(2), "run-9")).toBe(false);
+    expect(isStopped(ready(2), null)).toBe(false);
+    expect(isStopped({ kind: "error" }, "run-2")).toBe(false);
+  });
+});
+
+describe("the line after a press", () => {
+  // Mutation caught: a task card counts the other agents of the machine.
+  it("judges the run of the task card, and not its neighbours", () => {
+    const others = [agent(8), agent(9)];
+    expect(pressText(0, others, "run-1")).toBe(STOPPED_COPY.noneOne);
+    expect(pressText(0, [agent(1), ...others], "run-1")).toBe(STOPPED_COPY.noneYet);
+    expect(pressText(0, others)).toBe(STOPPED_COPY.noneYet);
+    expect(pressText(0, [])).toBe(STOPPED_COPY.none);
+    expect(pressText(1, others, "run-1")).toBe("1 agent starts again.");
+  });
+
+  it("gives no reason when the read after the press failed", () => {
+    expect(pressText(0, null, "run-1")).toBe(STOPPED_COPY.noneYet);
   });
 });
 
@@ -157,7 +206,7 @@ describe("the wire", () => {
 
 describe("the words", () => {
   const said = [
-    ...Object.values(STOPPED_COPY).map((v) => (typeof v === "string" ? v : v(2))),
+    ...Object.values(STOPPED_COPY).map((v) => (typeof v === "string" ? v : (v as (x: never) => string)(2 as never))),
     stoppedTitle(1), stoppedTitle(2), stoppedTitle(64), startedText({ started: 0, left: 0 }), startedText({ started: 1, left: 0 }),
     startedText({ started: 3, left: 0 }), agentTask(agent(1)), agentTask(agent(1, { title: " ", taskNumber: null })),
   ];
@@ -198,8 +247,19 @@ describe("where it draws", () => {
     expect(slots()).toEqual([false, false]);
   });
 
+  const panel = readFileSync(resolve(__dirname, "AgentRunPanel.tsx"), "utf-8");
+
   it("the task block asks only with the flag on, for the person of the agent", () => {
-    const panel = readFileSync(resolve(__dirname, "AgentRunPanel.tsx"), "utf-8");
-    expect(panel).toMatch(/placesState\.forgeOn && place && place\.starts !== "when_open" && isRunMember\(live, me\)/);
+    expect(panel).toMatch(/placesState\.forgeOn && seat && seat\.starts !== "when_open" && run !== null && isRunMember\(run, me\)/);
+    expect(panel).toContain("connectionId: mayStop ? seat.id : null");
+  });
+
+  // Mutation caught: the head says "works on it" with a running time above the notice.
+  it("the task block of a stopped agent says so, with no time, no Stop and no reply box", () => {
+    for (const part of [
+      "lost ? STOPPED_COPY.one(who) :", "time={lost ? null : elapsed}", "!lost && (openControl || stopControl)",
+      "canReply && !lost ?", 'blk === "starting" && !lost', '!asking && !lost && ephemeral && live.status !== "failed" ? (',
+    ]) expect(panel).toContain(part);
+    expect(STOPPED_COPY.one("Claude Code")).toBe("Claude Code stopped before it finished");
   });
 });

@@ -32,8 +32,8 @@ export type StoppedRead =
 
 /** The most agents that one read lists and that one press starts (`RECOVER_MAX`). */
 export const STOPPED_MAX = 64;
-/** The most tasks that the notice names. The rest is a count. */
-export const STOPPED_NAMED = 5;
+/** How often an open screen reads again, as the machines do (`MACHINES_REREAD_MS`). */
+export const STOPPED_REREAD_MS = 60_000;
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
@@ -67,7 +67,8 @@ export function shownAgents(agents: readonly StoppedAgent[], runId?: string): St
 }
 
 export const STOPPED_COPY = {
-  one: "This agent stopped before it finished.",
+  /** The head of the agent block of a task. */
+  one: (who: string) => `${who} stopped before it finished`,
   again: (n: number) => (n === 1 ? "Start it again" : "Start them again"),
   readFailed: "Could not check for stopped agents.",
   tryAgain: "Try again",
@@ -75,6 +76,7 @@ export const STOPPED_COPY = {
   machineOff: "This machine is off. Turn it on first.",
   noneYet: "No agent was started. Try again.",
   none: "No agent was started. They already work again, or their tasks are closed.",
+  noneOne: "No agent was started. It already works again, or its task is closed.",
 } as const;
 
 export function stoppedTitle(n: number): string {
@@ -87,8 +89,27 @@ export function agentTask(a: Pick<StoppedAgent, "title" | "taskNumber">): string
   return a.taskNumber === null ? name : `#${a.taskNumber} ${name}`;
 }
 
-/** The line after a press. The new read below it shows the agents of `left`. */
-export function startedText(r: Pick<StartAgainResult, "started" | "left">): string {
-  if (r.started === 0) return r.left > 0 ? STOPPED_COPY.noneYet : STOPPED_COPY.none;
+/** The read that stands after a new one. A failed read never drops the agents on the screen. */
+export function afterStoppedRead(prev: StoppedRead, next: StoppedRead): StoppedRead {
+  return next.kind === "error" && prev.kind === "ready" ? prev : next;
+}
+
+/** True when the read lists this run: its agent is gone, whatever the run says. */
+export function isStopped(read: StoppedRead, runId: string | null | undefined): boolean {
+  return Boolean(runId) && read.kind === "ready" && read.agents.some((a) => a.runId === runId);
+}
+
+/**
+ * The line after a press. It judges only the agents that this screen shows, so
+ * a task card never speaks of the other agents of the machine. `after` is the
+ * read that follows the press, or null when that read failed.
+ */
+export function pressText(started: number, after: readonly StoppedAgent[] | null, runId?: string): string {
+  const left = after === null ? 1 : shownAgents(after, runId).length;
+  return startedText({ started, left }, runId !== undefined);
+}
+
+export function startedText(r: Pick<StartAgainResult, "started" | "left">, one = false): string {
+  if (r.started === 0) return r.left > 0 ? STOPPED_COPY.noneYet : one ? STOPPED_COPY.noneOne : STOPPED_COPY.none;
   return r.started === 1 ? "1 agent starts again." : `${r.started} agents start again.`;
 }

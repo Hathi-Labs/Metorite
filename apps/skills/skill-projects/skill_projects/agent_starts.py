@@ -781,16 +781,23 @@ async def _restart_target(wanted: str) -> tuple[_Place, list[dict[str, Any]]] | 
     places, why = await _places()
     if why:
         return why
-    if wanted:
-        chosen = await _pick_place(wanted, places)
-        if isinstance(chosen, str):
-            return chosen
-        places = [chosen]
+    named = _matching(places, wanted) if wanted else []
+    if wanted and len(named) != 1:
+        # No machine fits, or two do. The question of a start fits here too.
+        asked = await _pick_place(wanted, places)
+        return asked if isinstance(asked, str) else NONE_STOPPED
     found = await _stopped(places)
     if found is None:
         return RESTART_OFF
     if not found:
         return NONE_STOPPED
+    if named:
+        here = [f for f in found if f[0].id == named[0].id]
+        if not here:
+            return (f"No agent stopped on {data(named[0].name)}. Agents stopped on:\n"
+                    f"{_place_list([p for p, _rows in found])}\n"
+                    "Nothing was started. Ask the member if one of these is right.")
+        found = here
     if len(found) > 1:
         return ("Agents stopped on more than one machine. Ask the member which one:\n"
                 + _place_list([p for p, _rows in found]))

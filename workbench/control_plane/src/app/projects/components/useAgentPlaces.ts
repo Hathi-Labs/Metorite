@@ -9,7 +9,7 @@
  * no wait and no jump. `null` means the read has not answered.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { MY_AGENTS_KEY, listMyAgents, type MyAgents } from "@/app/integrations/lib/agents";
 import { subscribe } from "@/lib/dataCache";
@@ -52,6 +52,8 @@ export function useAgentPlaces(active: boolean): PlacesState {
   );
   const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
+  /** True after one good read. A failed read again then keeps its rows and says nothing. */
+  const good = useRef(rows !== null);
 
   useEffect(() => {
     if (!active) return;
@@ -62,13 +64,14 @@ export function useAgentPlaces(active: boolean): PlacesState {
         if (!live) return;
         const list: Held = found ?? { connections: [] };
         kept = { at: Date.now(), rows: list };
+        good.current = true;
         setRows(list);
         setFailed(false);
       })
       .catch(() => {
         if (live) {
           setRows((held) => held ?? { connections: [] });
-          setFailed(true);
+          setFailed(!good.current);
         }
       });
     return () => {

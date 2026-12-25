@@ -129,6 +129,7 @@ import {
   tookText,
 } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { STOPPED_COPY, isStopped } from "../lib/stoppedAgents";
 import { stopNote } from "../lib/cloudHandoff";
 import { AgentAskLine } from "./AgentAskLine";
 import { AgentBlockDetails } from "./AgentBlockDetails";
@@ -137,7 +138,7 @@ import { AgentBlockHead } from "./AgentBlockHead";
 import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
 import { AgentStarting, useStartingClock } from "./AgentStarting";
-import { StoppedAgents } from "./StoppedAgents";
+import { StoppedAgentsView, useStoppedAgents } from "./StoppedAgents";
 import { useAgentPlaces } from "./useAgentPlaces";
 import { useHandoffWatch } from "./useHandoffWatch";
 import { useRunGone } from "./useRunGone";
@@ -389,6 +390,30 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
   // are hooks, so they stay above each early return.
   const placesState = useAgentPlaces(enabled === true);
+  // FORGE-10b: the member's own agent on an own machine can stop before it
+  // finished, and the run still reads open. With the flag off, the block asks
+  // nothing. A question or a stop keeps the run, so only a run at work can be one.
+  const seat = run?.connection_id ? placesState.places?.find((p) => p.id === run.connection_id) : undefined;
+  const mayStop =
+    placesState.forgeOn && seat && seat.starts !== "when_open" && run !== null && isRunMember(run, me) &&
+    (run.status === "created" || run.status === "in_progress");
+  const stoppedAgents = useStoppedAgents({
+    connectionId: mayStop ? seat.id : null,
+    runId: run?.id ?? "",
+    onReread: placesState.reload,
+    onStarted: async (result) => {
+      const from = run?.id;
+      const next = result.newRunIds[0];
+      if (!from || !next) return;
+      try {
+        const detail = await agentRunsApi.get(next);
+        // The member can be on another task now.
+        if (runRef.current?.id === from) started({ run: detail.run, created: true });
+      } catch {
+        void refresh(from).catch(() => undefined);
+      }
+    },
+  });
   const startingNow = useStartingClock(run?.status === "created", run?.created_at);
   /** The session that the member sent away with Try again, Change or Ask again. */
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -765,6 +790,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
   const blk = blockState(live, cardOpen);
   const asking = blk === "asks";
+  /** The machine said that this agent is gone, so nothing here may say that it works. */
+  const lost = isStopped(stoppedAgents.read, live.id);
   const place = placesState.places?.find((p) => p.id === live.connection_id) ?? null;
   const machine = machineNameOf(live, placesState.places);
   const elapsed = tookText(live.started_at ?? live.created_at, new Date().toISOString());
@@ -775,6 +802,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     <AgentBlockDetails>
       {/* The plan waits here while the agent asks: the question comes first. */}
       {asking ? <AgentRunPlan plan={live.plan} /> : null}
+      {lost && !asking ? <AgentRunPlan plan={live.plan} /> : null}
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
           sits at its end, so the narrow panel clips nothing (task 1045c). */}
@@ -848,27 +876,18 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       </div>
     ) : null;
 
-  // FORGE-10b: the member's own agent on an own machine stopped before it
-  // finished. With the flag off, the block asks nothing. A stop and a question
-  // of the agent keep the run, so only a run at work can show it.
-  const stoppedNode =
-    placesState.forgeOn && place && place.starts !== "when_open" && isRunMember(live, me) &&
-    (live.status === "created" || live.status === "in_progress") ? (
-      <StoppedAgents
-        key={live.id}
-        connectionId={place.id}
-        runId={live.id}
-        machineOff={place.starts === "offline"}
-        onStarted={(result) => {
-          const next = result.newRunIds[0];
-          if (!next) return;
-          void agentRunsApi
-            .get(next)
-            .then((detail) => started({ run: detail.run, created: true }))
-            .catch(() => undefined);
-        }}
-      />
-    ) : null;
+  const stoppedNode = mayStop ? (
+    <StoppedAgentsView
+      read={stoppedAgents.read}
+      runId={live.id}
+      machineOff={seat.starts === "offline"}
+      busy={stoppedAgents.busy}
+      said={stoppedAgents.said}
+      error={stoppedAgents.error}
+      onStart={(ids) => void stoppedAgents.start(ids)}
+      onReload={stoppedAgents.reload}
+    />
+  ) : null;
 
   const confirms = (
     <>
@@ -934,7 +953,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     </p>
   ) : null;
 
-  if (blk === "starting") {
+  if (blk === "starting" && !lost) {
     return (
       <>
         <AgentStarting
@@ -996,12 +1015,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   return (
     <>
       <AgentBlockFrame
-        state={blk}
+        state={lost ? "stopped" : blk}
         status={live.status}
-        tone={asking ? "warn" : "plain"}
+        tone={asking || lost ? "warn" : "plain"}
         label={`Agent session of ${client}`}
         foot={
-          canReply ? (
+          canReply && !lost ? (
             <AgentReplyBox
               value={reply}
               onChange={setReply}
@@ -1017,17 +1036,17 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         }
       >
         <AgentBlockHead
-          icon={asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
-          iconClass={asking ? "text-warning" : "text-primary"}
+          icon={lost ? "CircleAlert" : asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
+          iconClass={asking || lost ? "text-warning" : "text-primary"}
           title={
-            asking
+            lost ? STOPPED_COPY.one(who) : asking
               ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
               : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
           }
-          wrap={asking && gone !== null}
-          time={elapsed}
+          wrap={lost || (asking && gone !== null)}
+          time={lost ? null : elapsed}
           end={
-            openControl || stopControl ? (
+            !lost && (openControl || stopControl) ? (
               <>
                 {openControl}
                 {stopControl}
@@ -1037,7 +1056,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           sub={
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
               {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
-              {state && state !== "working" && state !== "answered" && !asking ? (
+              {state && state !== "working" && state !== "answered" && !asking && !lost ? (
                 <AgentPill
                   state={state}
                   size="sm"
@@ -1052,7 +1071,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         />
 
         {/* LIMIT-1c: a session that waits on the Claude limit of its machine. */}
-        {pausedLimitOf(live.paused_limit) ? (
+        {pausedLimitOf(live.paused_limit) && !lost ? (
           <div className="flex" data-agent-run-paused="">
             <PausedLimitChip limit={pausedLimitOf(live.paused_limit)} onTask resetsAt={live.paused_resets_at} />
           </div>
@@ -1062,16 +1081,16 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         {stoppedNode}
 
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
-        <SteerNotReadLine value={live.steer_unread} />
+        {lost ? null : <SteerNotReadLine value={live.steer_unread} />}
 
-        {lastSteer ? (
+        {lastSteer && !lost ? (
           <p className="text-xs text-muted-foreground" data-agent-steer={lastSteer.read ? "read" : "sent"}>
             {lastSteer.read ? BLOCK_COPY.messageRead : BLOCK_COPY.messageSent}
           </p>
         ) : null}
 
         {/* The newest thought, and the images that the agent put on it. */}
-        {!asking && ephemeral && live.status !== "failed" ? (
+        {!asking && !lost && ephemeral && live.status !== "failed" ? (
           <p
             className="min-w-0 truncate text-xs text-muted-foreground"
             title={ephemeral}
@@ -1080,13 +1099,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             <MarkdownBody content={ephemeral} inline />
           </p>
         ) : null}
-        {!asking && ephemeral && live.status !== "failed" && lineImages.length > 0 ? (
+        {!asking && !lost && ephemeral && live.status !== "failed" && lineImages.length > 0 ? (
           <div data-agent-ephemeral-images="">
             <AgentImageStrip images={lineImages} agentLabel={client} />
           </div>
         ) : null}
 
-        {asking ? null : <AgentRunPlan plan={live.plan} />}
+        {asking || lost ? null : <AgentRunPlan plan={live.plan} />}
 
         {elicitation ? (
           // EA-18b: the answer part is ONE component, shared with the Questions list.

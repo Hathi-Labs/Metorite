@@ -1226,11 +1226,13 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-10b, the interaction.** A member opens the Machines panel and sees, on the row of an own machine, how many agents stopped and on which tasks. The member presses "Start them again" and sees how many start.
 - **FORGE-10b, the screens.** `StoppedAgents.tsx` draws the notice in two places, with the rules of `lib/stoppedAgents.ts`. The row of an own machine shows all of its stopped agents. The agent block of a task shows its own agent only, and reads nothing with the flag off.
   - An empty list, a 404 and a 403 draw nothing. A failed read draws one line with "Try again" on the machine row.
-  - After a press, the notice reads again. So the agents of `left` show with a new button.
+  - The machine row names each agent that the press sends, and "Show all" opens a long list.
+  - The block of a task whose agent stopped says "Claude Code stopped before it finished". It shows no running time, no Stop and no reply box, because no agent is there to read them.
+  - The notice reads again after a press, and once a minute while the tab shows. So the agents of `left` show with a new button, and a machine that comes back opens it. The read stops on a 404 or a 403.
   - A machine that is off shows the agents, and its button is disabled.
 - **FORGE-10b, the chat (D-OP-9).** `stopped_agents` (class A) reads, and `restart_agents` (class B) presses after one card. Both are in the pack `projects-agents`, behind `AGENT_CHAT_START_ORGS`, with the six rules of §11.5.
   - The card names each task in full, at most 20. The call sends the runs of the card and no other one.
-  - Two machines with stopped agents give a question. A machine that is off starts nothing.
+  - Two machines with stopped agents give a question. A named machine with none gets the names of the machines that have some. A machine that is off starts nothing.
   - After the press, the tool reads the flag and the machine again. No late press stands (`egress.PRESS_ONLY_TOOLS`).
 - **FORGE-10a, a known limit.** `lost` proves that the supervisor of the job is gone. It does not prove that a headless child is gone. Such a child can work on beside the new agent for a time. Its next write in Metorite gets 409, because the old run is `abandoned` (§4.5). Its files are not protected.
 - **FORGE-10a, a second known limit.** `ended_at` is the time of the report, not the time of the crash. A person can resume the session by hand before the Foreman reports. When that session does nothing in Metorite after the report, the job still counts as lost. A press then starts a second agent beside it. The next write of the first one gets 409.

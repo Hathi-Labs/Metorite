@@ -298,9 +298,9 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "state": { label: "State", kind: "words" },
   "status": { label: "Status", kind: "status" },
   // WS-CRM CRM-M4a: each lead status of a new lead pipeline, in order.
+  "status N": { label: "Status", plural: "Statuses" },
   // FORGE-10b: each task on the card of `restart_agents`, as text, so none is cut.
   "stopped agent N": { label: "Goes on with", plural: "Go on with" },
-  "status N": { label: "Status", plural: "Statuses" },
   "status set": { label: "Status set", kind: "project" },
   "status_category": { label: "Status category", kind: "category" },
   "status_id": { label: "Status" },

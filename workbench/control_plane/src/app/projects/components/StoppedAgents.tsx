@@ -5,19 +5,22 @@
  * press that starts them again (FORGE-10b, `metorite_forge.md` §14.2).
  *
  * Two places draw it: the row of the machine in the Machines panel, and the
- * agent block of a task (`runId`), which names its own agent only. The rules
+ * agent block of a task (`runId`), which names its own agent only: the head of
+ * the block says that it stopped, so this part is the button. The rules
  * and the words are in `lib/stoppedAgents.ts`.
  *
  * ⚠️ The press sends the ids of the agents on the screen, so nobody starts an
- * agent that they did not see. One that stopped later shows after the press.
+ * agent that they did not see. Each one has its name in the list, and "Show all"
+ * opens a long list. One that stopped later shows after the press.
  *
  * Nothing draws while the first read runs, when no agent stopped, and when the
  * route answers 404 (the flag is off) or 403 (the machine takes no start).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import ShowMore from "@/components/ui/ShowMore";
 import { failureWords } from "@/lib/failureWords";
 
 import { agentRunsApi } from "../lib/api";
@@ -25,10 +28,11 @@ import {
   type StartAgainResult,
   type StoppedRead,
   STOPPED_COPY,
-  STOPPED_NAMED,
+  STOPPED_REREAD_MS,
+  afterStoppedRead,
   agentTask,
+  pressText,
   shownAgents,
-  startedText,
   stoppedTitle,
 } from "../lib/stoppedAgents";
 
@@ -46,6 +50,9 @@ export interface StoppedAgentsViewProps {
   onReload: () => void;
 }
 
+/** The height of the names before "Show all", in px: about eight lines. */
+const NAMES_CAP = 144;
+
 /** The look, with no read of its own, so a test draws each state. */
 export function StoppedAgentsView({
   read,
@@ -59,11 +66,10 @@ export function StoppedAgentsView({
 }: StoppedAgentsViewProps) {
   if (read.kind === "loading" || read.kind === "off") return null;
   const agents = read.kind === "ready" ? shownAgents(read.agents, runId) : [];
-  const named = runId === undefined ? agents.slice(0, STOPPED_NAMED) : [];
-  const more = agents.length - named.length;
+  const row = runId === undefined;
   // The task card stays quiet on a failed read. Its own block says how the agent does.
-  const failed = read.kind === "error" && runId === undefined;
-  if (!failed && agents.length === 0 && said === null) return null;
+  const failed = read.kind === "error" && row;
+  if (!failed && agents.length === 0 && said === null && error === null) return null;
   return (
     <div data-stopped-agents={agents.length} className="flex min-w-0 flex-col gap-2 text-xs">
       {said !== null ? (
@@ -80,22 +86,25 @@ export function StoppedAgentsView({
         </div>
       ) : null}
       {agents.length > 0 ? (
-        <div className="flex min-w-0 flex-col items-start gap-2 rounded-lg border border-warning/50 bg-card p-2">
-          <p className="flex min-w-0 items-start gap-1.5 font-medium text-foreground">
-            <Icon name="CircleAlert" size={14} className="mt-px shrink-0 text-warning" aria-hidden />
-            <span className="min-w-0 break-words">
-              {runId === undefined ? stoppedTitle(agents.length) : STOPPED_COPY.one}
-            </span>
-          </p>
-          {named.length > 0 ? (
-            <ul className="flex w-full min-w-0 flex-col gap-0.5 text-muted-foreground">
-              {named.map((a) => (
-                <li key={a.runId} className="min-w-0 break-words">
-                  {agentTask(a)}
-                </li>
-              ))}
-              {more > 0 ? <li>{`and ${more} more`}</li> : null}
-            </ul>
+        <div className={`flex min-w-0 flex-col items-start gap-2 ${row ? "rounded-lg border border-warning/50 bg-card p-2" : ""}`}>
+          {row ? (
+            <>
+              <p className="flex min-w-0 items-start gap-1.5 font-medium text-foreground">
+                <Icon name="CircleAlert" size={14} className="mt-px shrink-0 text-warning" aria-hidden />
+                <span className="min-w-0 break-words">{stoppedTitle(agents.length)}</span>
+              </p>
+              <div className="w-full min-w-0">
+                <ShowMore cap={NAMES_CAP}>
+                  <ul className="flex min-w-0 flex-col gap-0.5 text-muted-foreground">
+                    {agents.map((a) => (
+                      <li key={a.runId} data-stopped-name={a.runId} className="min-w-0 break-words">
+                        {agentTask(a)}
+                      </li>
+                    ))}
+                  </ul>
+                </ShowMore>
+              </div>
+            </>
           ) : null}
           <Button
             size="sm"
@@ -119,74 +128,132 @@ export function StoppedAgentsView({
   );
 }
 
-export function StoppedAgents({
+/** The facts of one screen: the read, and what the last press did. */
+interface Facts {
+  /** The machine and the task of these facts. Another one starts from nothing. */
+  scope: string;
+  read: StoppedRead;
+  busy: boolean;
+  said: string | null;
+  error: string | null;
+}
+const nothing = (scope: string): Facts => ({ scope, read: { kind: "loading" }, busy: false, said: null, error: null });
+
+/**
+ * The read and the press. It reads at once and each `STOPPED_REREAD_MS` while the
+ * tab shows, until the route answers "off". `connectionId` null reads nothing.
+ * `onStarted` ends before the notice changes, so a task card shows no old agent.
+ * `onReread` runs with each repeated read while an agent waits, so the host reads
+ * again if the machine is on.
+ */
+export function useStoppedAgents({
   connectionId,
   runId,
-  machineOff,
   onStarted,
+  onReread,
 }: {
-  connectionId: string;
+  connectionId: string | null;
   runId?: string;
-  machineOff?: boolean;
-  onStarted?: (result: StartAgainResult) => void;
+  onStarted?: (result: StartAgainResult) => void | Promise<void>;
+  onReread?: () => void;
 }) {
-  const [read, setRead] = useState<StoppedRead>({ kind: "loading" });
+  const scope = `${connectionId ?? ""}|${runId ?? ""}`;
+  const [held, setHeld] = useState<Facts>(() => nothing(scope));
+  const facts = held.scope === scope ? held : nothing(scope);
   const [tick, setTick] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const scopeRef = useRef(scope);
+  const rereadRef = useRef(onReread);
+  useEffect(() => {
+    scopeRef.current = scope;
+    rereadRef.current = onReread;
+  });
+  /** A late answer of another machine or task changes nothing. */
+  const change = useCallback(
+    (next: (f: Facts) => Partial<Facts>) => {
+      if (scopeRef.current !== scope) return;
+      setHeld((h) => {
+        const base = h.scope === scope ? h : nothing(scope);
+        return { ...base, ...next(base) };
+      });
+    },
+    [scope],
+  );
 
   useEffect(() => {
+    if (connectionId === null) return undefined;
     let live = true;
-    agentRunsApi
-      .stoppedAgents(connectionId)
-      .then((agents) => {
-        if (live) setRead(agents === null ? { kind: "off" } : { kind: "ready", agents });
-      })
-      .catch(() => {
-        if (live) setRead({ kind: "error" });
-      });
+    void readStopped(connectionId).then((next) => {
+      if (live) change((f) => ({ read: afterStoppedRead(f.read, next) }));
+    });
     return () => {
       live = false;
     };
-  }, [connectionId, tick]);
+  }, [connectionId, tick, change]);
 
   const reload = useCallback(() => setTick((n) => n + 1), []);
 
-  async function start(runIds: string[]) {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    setSaid(null);
-    try {
-      const result = await agentRunsApi.startAgain(connectionId, runIds);
-      setSaid(startedText(result));
-      // The started ones leave at once. The new read brings the ones that are left.
-      setRead((held) =>
-        held.kind === "ready"
-          ? { kind: "ready", agents: held.agents.filter((a) => !runIds.includes(a.runId)) }
-          : held,
-      );
-      onStarted?.(result);
-    } catch (err) {
-      setError(failureWords(err, STOPPED_COPY.startFailed));
-    } finally {
-      setBusy(false);
-      // Also after a failure: a press whose answer got lost can have worked.
+  const repeats = connectionId !== null && facts.read.kind !== "off" && !facts.busy;
+  const waits = facts.read.kind === "ready" && shownAgents(facts.read.agents, runId).length > 0;
+  useEffect(() => {
+    if (!repeats) return undefined;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      change(() => ({ said: null }));
       reload();
+      if (waits) rereadRef.current?.();
+    }, STOPPED_REREAD_MS);
+    return () => window.clearInterval(timer);
+  }, [repeats, waits, reload, change]);
+
+  async function start(runIds: string[]) {
+    if (connectionId === null || facts.busy) return;
+    change(() => ({ busy: true, error: null, said: null }));
+    let result: StartAgainResult | null = null;
+    let error: string | null = null;
+    try {
+      result = await agentRunsApi.startAgain(connectionId, runIds);
+      if (result.started > 0) await onStarted?.(result);
+    } catch (err) {
+      error = failureWords(err, STOPPED_COPY.startFailed);
     }
+    // Also after a failure: a press whose answer got lost can have worked.
+    const next = await readStopped(connectionId);
+    const said = result ? pressText(result.started, next.kind === "ready" ? next.agents : null, runId) : null;
+    change((f) => ({ busy: false, error, said, read: afterStoppedRead(f.read, next) }));
   }
 
+  return { ...facts, start, reload };
+}
+
+async function readStopped(connectionId: string): Promise<StoppedRead> {
+  try {
+    const agents = await agentRunsApi.stoppedAgents(connectionId);
+    return agents === null ? { kind: "off" } : { kind: "ready", agents };
+  } catch {
+    return { kind: "error" };
+  }
+}
+
+/** The notice of the row of an own machine. The task card holds the hook itself. */
+export function StoppedAgents({
+  connectionId,
+  machineOff,
+  onReread,
+}: {
+  connectionId: string;
+  machineOff?: boolean;
+  onReread?: () => void;
+}) {
+  const stopped = useStoppedAgents({ connectionId, onReread });
   return (
     <StoppedAgentsView
-      read={read}
-      runId={runId}
+      read={stopped.read}
       machineOff={machineOff}
-      busy={busy}
-      said={said}
-      error={error}
-      onStart={(ids) => void start(ids)}
-      onReload={reload}
+      busy={stopped.busy}
+      said={stopped.said}
+      error={stopped.error}
+      onStart={(ids) => void stopped.start(ids)}
+      onReload={stopped.reload}
     />
   );
 }
