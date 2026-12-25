@@ -8570,7 +8570,7 @@ class LoadSkillTools(FunctionMiddleware):
             # the pack only, so the rules of the web chat are not true there.
             return tools, held, batch_rules(
                 (slug,), run.acts, loader=True,
-                mail=BATCH_KEPT_OWNERS <= run.retired), [], leaving
+                mail=run.retired >= BATCH_KEPT_OWNERS), [], leaving
         try:
             rules = _rules_block(found, held, (*before, slug), run.via_loader, ctx,
                                  retired=run.retired, offered=self.offered)

@@ -6201,7 +6201,7 @@ def _turn_persona(
 
     if read_only:
         rules = tool_packs.batch_rules((b.slug for b in builds), acts, loader=bool(retired),
-                                       mail=tool_packs.BATCH_KEPT_OWNERS <= retired)
+                                       mail=retired >= tool_packs.BATCH_KEPT_OWNERS)
         try:
             # RSA-3 row E: no line may name an owner that the run retires.
             persona = tool_packs.swap_retired_text(
@@ -6462,7 +6462,7 @@ async def _apply_tool_packs(
             acts |= tool_packs.batch_mail_tools()
         else:
             retired -= tool_packs.BATCH_KEPT_OWNERS
-    if read_only and not tool_packs.BATCH_KEPT_OWNERS <= retired:
+    if read_only and not retired >= tool_packs.BATCH_KEPT_OWNERS:
         allow = tool_packs.batch_allowed(allow)
     # RSA-2a: the four CRM set-up packs take the place of the CRM assistant. A run that
     # keeps it (a covered org) holds none of them.
