@@ -1209,7 +1209,7 @@ async def my_work(
     total = int((payload or {}).get("total") or 0)
     if not rows and context:
         return "\n".join([*home, f"{title}: nothing with the context {data(context)}. "
-                          "A context matches as it is written, such as @calls."])
+                          "A context holds its @, such as @calls."])
     if not rows:
         return "\n".join([*home, f"{title}: nothing."])
     plans: dict[str, Any] = {}
