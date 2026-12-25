@@ -20,6 +20,7 @@ for its prompt — the same ranking a human sees in the palette.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -187,13 +188,22 @@ async def search_catalog(
     *,
     kinds: set[str] | None = None,
     limit: int = DEFAULT_LIMIT,
+    extra_steps: Sequence[dict[str, str]] = (),
 ) -> dict[str, Any]:
-    """Keyword search over the live capability catalog. Never raises."""
+    """Keyword search over the live capability catalog. Never raises.
+
+    *extra_steps* are steps that only the palette of the editor asks for
+    (``catalog.search_steps_for``, BRAIN-5c). The Copilot passes none."""
     try:
         entries = collect_catalog_entries()
     except Exception as exc:
         _log.warning("workflows.search_collect_failed", error=str(exc)[:120])
         entries = []
+    entries += [
+        CatalogEntry(kind="node", key=s["type"], label=s["label"],
+                     description=s["description"], category=s["category"])
+        for s in extra_steps
+    ]
     entries += await _module_entries()
 
     results = []
@@ -224,10 +234,20 @@ async def catalog_search(
     q: str = "",
     kinds: str = "",
     limit: int = DEFAULT_LIMIT,
+    record_write: bool = False,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Search the capability catalog (palette search + copilot shortlist)."""
+    """Search the capability catalog (palette search + copilot shortlist).
+
+    The editor sends ``record_write`` for the owner of the workflow (BRAIN-5c).
+    The answer then holds the two record steps, for an org on
+    ``WORKFLOW_STUDIO_WRITE_ORGS`` only. The chat tool of Mira sends nothing,
+    so its answer stays the same. This is an offer and no check: a Save of a
+    member who is not the owner still gets its refusal."""
+    from gateway.routes.workflows.catalog import search_steps_for
+
     kind_set = {k.strip() for k in kinds.split(",") if k.strip()} or None
     if not q.strip():
         return {"query": q, "results": []}
-    return await search_catalog(q.strip(), kinds=kind_set, limit=limit)
+    extra = search_steps_for(getattr(user, "organization_id", None)) if record_write else []
+    return await search_catalog(q.strip(), kinds=kind_set, limit=limit, extra_steps=extra)
