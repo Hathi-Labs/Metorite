@@ -191,16 +191,19 @@ The offer is no security boundary. The save, the publish and the run keep their 
 2. **What it holds.** The lists of the live apps that the owner owns, each with its first plain create action. A draft, a paused app, an archived app and an installed app stay out. A list that only a logic module writes stays out. The offer has no update and no delete.
 3. **The fields.** The code drops each field that a card hides, and each field that the store fills or computes. It drops each type that a step cannot copy. A list with such a field that is required is not offered.
 4. **The names are data.** Each name goes through `record_write.shown` into one `UntrustedFrame` block. The offer holds no record, no app of another member and no name of a hidden field.
-5. **The caps.** At most 10 apps, 20 lists, 30 fields of one list and 8,000 characters for the whole message. A list that does not fit is left out whole. The message then says that some are missing. Of a list with more fields, each required field stays.
+5. **The caps.** At most 10 apps, 20 lists, 30 fields of one list and 8,000 characters for the lists. The rules and the frame add about 3,500, so the whole message holds at most 11,500. A list that does not fit is left out whole, and the message says that some are missing. Of a list with more fields, each required field stays.
+   - **The order before the cut.** First come the lists and the apps that the request names. The code compares whole words, with a plural or without. Then come the lists and the apps of a stored Studio write and of its source. The newest apps come last.
+   - **No list.** An owner with no list to offer gets one line, so the helper says why it cannot build the step.
+   - **An option of a select** that the block would show in another form is left out. A copied value can still hold it.
 6. **The check.** The code checks each new or changed write against the offer:
    - The app, the action and each field are in the offer, and each required field has a value.
    - The source app, its list and its fields are in the offer. The two fields have the same type and the same `many`.
    - Each fixed value passes `check_value`. The step has no `record_id`.
    - One approval stands directly above the step, and it clears this step only.
 7. **A stored write.** A write with an equal `studio_write_prints` entry stays, for each member. Each member may take it out through the helper.
-8. **A bad write.** The model gets one repair round. A write that is still bad gives no graph, and a plain reply replaces the words of the model. The chat tool saves a graph that has issues, so an issue is not enough.
+8. **A bad write.** The model gets one repair round. A write that is still bad gives no graph, and a plain reply replaces the words of the model. It says that the workflow did not change, because a new code module can stay in the library. The chat tool saves a graph that has issues, so an issue is not enough.
 9. **The values of the record.** The check of the helper takes them for an org on the flag. So the helper can finish an edit of a workflow of 5d.
-10. **No condition on the record.** The event of a record change names the record and holds no value. So "only when the status is approved" is not built. The helper says that each change of a request asks the owner. A new condition on `{{trigger.record.…}}` in a workflow with a Studio write is a bad answer.
+10. **No condition on the record.** The event of a record change names the record and holds no value. So "only when the status is approved" is not built. The helper says that each change of a request asks the owner. In a workflow with a Studio write, no other new or changed node may name `{{trigger.record.…}}`. A condition on the stage of a CRM deal stays possible.
 11. **The shape.** The code gives the pair the labels, the approval message and the keys of `studioWritePair` in `studioWrite.ts`. A blank value goes out, and so does a `source` that no value uses.
 12. **The trigger.** The graph cannot hold it, so the code adds the words to the reply. They name the app and the kind of record.
 
@@ -211,7 +214,7 @@ The offer is no security boundary. The save, the publish, the card and the write
 - An installed app gives values in 5d, and the helper does not offer it. The owner picks it in the editor.
 - A list with no create action, or with a required person, file or linked record, is not offered as a source either.
 - The helper never changes a stored write. The owner opens the step in the editor, or asks the helper to remove it.
-- The apps with the newest change come first. With many apps, the helper cannot see the list that the owner names.
+- The order reads the last message only. With many apps, a list that the owner named in an earlier message can be missing.
 - The reply names the trigger also when the workflow has it. The helper does not read the triggers.
 - The reply does not say that another switch of 5b is off. The form of the step says it.
 

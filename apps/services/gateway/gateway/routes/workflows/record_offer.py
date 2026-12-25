@@ -31,7 +31,7 @@ from typing import Any
 
 from acb_common.studio_fields import NAME_PATTERN, FieldError, FieldSpec, check_value, is_blank
 from acb_common.studio_manifest import parse_uses
-from acb_skills.untrusted import UntrustedFrame
+from acb_skills.untrusted import UntrustedFrame, neutralise
 from gateway.routes.workflows import record_values, record_write
 from gateway.routes.workflows.core import _log, _uid, studio_write_on
 from gateway.routes.workflows.engine import record_refs
@@ -40,7 +40,8 @@ from gateway.routes.workflows.engine.graph import APPROVED_STEP_TYPES, studio_wr
 MAX_APPS = 10
 MAX_LISTS = 20
 MAX_FIELDS = 30
-#: The most characters of the whole message that the offer adds to the prompt.
+#: The most characters of the lines of the lists. The rules and the frame come on top, so the
+#: whole message holds at most about 11,500 (``BRAIN-5.md``, 5e, point 5).
 MAX_CHARS = 8_000
 #: The most characters of the reply of the model before the words of :func:`_trigger_words`.
 #: The chat tool cuts a reply at 2,000.
@@ -54,7 +55,7 @@ WRITE_LABEL = "Add a record"
 _WRITE = "studio_write"
 #: The keys of a create step. A create never holds a ``record_id``.
 _KEYS = frozenset({"package_id", "action", "data", record_refs.SOURCE_KEY})
-_VALUE_REF = re.compile(r"\{\{\s*trigger\.record\.")
+_VALUE_REF = re.compile(r"\{\{\s*trigger\.record\b")
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,12 @@ def _field_words(f: FieldSpec) -> dict[str, Any]:
         if getattr(f, flag):
             said[flag] = True
     if f.options is not None:
-        said["options"] = [record_write.shown(o) for o in f.options]
+        # The store compares the exact text, so an option that the block would show in
+        # another form is left out. A copied value can still hold it.
+        whole = [o for o in f.options if record_write.shown(o) == o and neutralise(o, "") == o]
+        said["options"] = whole
+        if len(whole) < len(f.options):
+            said["more_options"] = True
     for bound in ("min", "max"):
         if getattr(f, bound) is not None:
             said[bound] = getattr(f, bound)
@@ -134,9 +140,11 @@ whole basis points (1% is 100); duration: whole seconds; rating: a whole number 
 - This step only adds. It never changes a record and never deletes one, so never set "record_id". \
 If the maker asks for that, say that you cannot build it, and return "graph": null.
 - Keep a studio_write that the current graph holds exactly as it is, or remove it when the maker asks.
-- The workflow hears each change of a record, and not what changed. So you cannot build "only when \
-the status is approved". Never put {{trigger.record.<key>}} in a condition or in another node. Tell \
-the maker: "Each change of a request asks you", with the name of the list.
+- An event of Studio records says that a record changed, and not what changed. So in a workflow \
+that such an event starts, you cannot build "only when the status is approved". Never put \
+{{trigger.record.<key>}} in a node other than studio_write. Tell the maker: "Each change of a \
+request asks you", with the name of the list. This limit is for Studio records only. A condition \
+on another trigger, such as the stage of a CRM deal, stays possible.
 - You cannot set the trigger. In "reply", say which trigger the maker must add: an event of Studio \
 records, with the app and the kind of record. Say also that the maker approves each write on a card.
 - A field that is sensitive, computed, linked, a file or a person is not in the block. If the maker \
@@ -146,6 +154,11 @@ _MISSING = ("Some lists or fields are not in the block, because it has a size li
             "names one that you do not see, say so.\n")
 _NOTE = "The block holds the apps, the lists and the fields that people named in Studio."
 _LABEL = "STUDIO APPS"
+#: The whole message for an owner with no list to offer.
+_NONE = ("You cannot add a step that writes a record into an app, because {why}. If the maker asks "
+         "for one, say so and return \"graph\": null.")
+_NONE_THERE = "the maker owns no live app with a list that such a step can add a record to"
+_NONE_FITS = "no list of the apps of the maker fits in the size limit of this message"
 
 
 def _creates(manifest: Any) -> dict[str, str]:
@@ -188,10 +201,51 @@ def _capped(fields: tuple[FieldSpec, ...]) -> tuple[FieldSpec, ...] | None:
     return tuple(f for f in fields if f in first)
 
 
+def _stem(word: str) -> str:
+    """*word* with no plural end. Both sides of a compare go through it, so a stem need
+    not be a word."""
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 3 and word.endswith(("ses", "xes", "zes", "ches", "shes")):
+        word = word[:-2]
+    elif len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us")):
+        word = word[:-1]
+    return word[:-1] if len(word) > 3 and word.endswith("e") else word
+
+
+def _words(said: Any) -> str:
+    """The stems of *said*, with one space around each. So ``in`` finds whole words."""
+    return " " + "".join(f"{_stem(w)} " for w in re.findall(r"[^\W_]+", str(said or "").casefold()))
+
+
+def _ranked(found: list[OfferedList], request: str, stored: Any) -> list[OfferedList]:
+    """*found* with the lists that this turn needs first: a list or an app that *request*
+    names, then the lists and the apps of a stored write and of its source. The others keep
+    their order, the newest app first. The sort is stable, and no model decides."""
+    asked = _words(request)
+    configs = [_config(n) for n in _nodes(stored) if studio_write_prints({"nodes": [n]})]
+    targets = {(str(c.get("package_id")), str(c.get("action"))) for c in configs}
+    sources = {s for c in configs if (s := record_refs.source_of(c)) is not None}
+    held = {pid for pid, _part in targets | sources}
+
+    def named(name: str) -> bool:
+        return bool(name.strip()) and len(_words(name)) > 1 and _words(name) in asked
+
+    def rank(one: OfferedList) -> int:
+        listed, app = named(one.label) or named(one.object), named(one.app)
+        if listed or app:
+            return 0 if listed and app else 1 if listed else 2
+        if (one.package_id, one.action) in targets or (one.package_id, one.object) in sources:
+            return 3
+        return 4 if one.package_id in held else 5
+
+    return sorted(found, key=rank)
+
+
 def _collect(apps: Iterable[Any], objects: Mapping[str, Any]) -> tuple[list[OfferedList], bool]:
-    """The lists of *apps* inside the caps, and True when a cap left something out."""
+    """Each list of *apps* that a step can write, and True when one has too many required
+    fields. The fields cap is here, and :func:`build` holds the other caps."""
     out: list[OfferedList] = []
-    used: set[str] = set()
     cut = False
     for app in apps:
         creates = _creates(app.manifest)
@@ -202,12 +256,9 @@ def _collect(apps: Iterable[Any], objects: Mapping[str, Any]) -> tuple[list[Offe
             if not fields:
                 continue
             shown = _capped(fields)
-            if (shown is None or len(out) >= MAX_LISTS
-                    or (app.id not in used and len(used) >= MAX_APPS)):
+            if shown is None:
                 cut = True
                 continue
-            used.add(app.id)
-            cut = cut or len(shown) < len(fields)
             out.append(OfferedList(
                 app=str(app.name or ""), package_id=app.id, object=obj.name,
                 label=str(obj.label or obj.name), action=str(action), fields=shown,
@@ -215,29 +266,40 @@ def _collect(apps: Iterable[Any], objects: Mapping[str, Any]) -> tuple[list[Offe
     return out, cut
 
 
-def _message(frame: UntrustedFrame, lists: Iterable[OfferedList], cut: bool) -> str:
+def _message(lists: list[OfferedList], cut: bool) -> str:
+    if not lists:
+        return _NONE.format(why=_NONE_FITS if cut else _NONE_THERE)
+    frame = UntrustedFrame.new()
     return (_RULES + (_MISSING if cut else "") + frame.note(_NOTE) + "\n"
             + frame.wrap(_LABEL, "\n".join(one.line() for one in lists)))
 
 
-def build(apps: Iterable[Any], objects: Mapping[str, Any]) -> Offer:
-    """The offer of an owner from the live *apps* and their lists. A list that does not
-    fit in :data:`MAX_CHARS` is left out whole, so no line is cut."""
+def build(apps: Iterable[Any], objects: Mapping[str, Any], request: str = "",
+          stored: Any = None) -> Offer:
+    """The offer of an owner from the live *apps* and their lists, for the *request* of the
+    member and the *stored* graph. A list that does not fit is left out whole, so no line
+    is cut. The rank comes before each cap."""
     found, cut = _collect(apps, objects)
-    frame = UntrustedFrame.new()
     lists: list[OfferedList] = []
-    for one in found:
-        if len(_message(frame, [*lists, one], True)) <= MAX_CHARS:
-            lists.append(one)
-        else:
+    used: set[str] = set()
+    room = MAX_CHARS
+    for one in _ranked(found, request, stored):
+        size = len(one.line()) + 1
+        if (size > room or len(lists) >= MAX_LISTS
+                or (one.package_id not in used and len(used) >= MAX_APPS)):
             cut = True
-    return Offer(author=True, lists=tuple(lists),
-                 text=_message(frame, lists, cut) if lists else "")
+            continue
+        cut = cut or one.more
+        used.add(one.package_id)
+        room -= size
+        lists.append(one)
+    return Offer(author=True, lists=tuple(lists), text=_message(lists, cut))
 
 
-async def load(db: Any, row: Any, user: Any) -> Offer | None:
-    """The offer for *user* on the workflow *row*, or None with the org off the flag. The
-    org comes from the stored row and the member from the session (R5)."""
+async def load(db: Any, row: Any, user: Any, request: str = "", stored: Any = None,
+               ) -> Offer | None:
+    """The offer for *user* on the workflow *row*, or None with the org off the flag.
+    *request* and the *stored* graph give the order only (:func:`_ranked`). The org comes from the stored row and the member from the session (R5)."""
     from gateway.routes.workflows.crud import _is_author
     from gateway.studio import objects_store, packages_store
 
@@ -249,7 +311,8 @@ async def load(db: Any, row: Any, user: Any) -> Offer | None:
     # member is not in it, and neither is a draft.
     apps = [p for p in await packages_store.list_live_packages(db, _uid(user))
             if p.paused_at is None and p.status != "archived"]
-    return build(apps, await objects_store.list_objects_of(db, [p.id for p in apps]))
+    return build(apps, await objects_store.list_objects_of(db, [p.id for p in apps]),
+                 request, stored)
 
 
 def messages(offer: Offer | None) -> list[dict[str, str]]:
@@ -367,14 +430,16 @@ def _strings(value: Any) -> list[str]:
     return [value] if isinstance(value, str) else []
 
 
-def _blind_conditions(graph: Any, stored: Any) -> list[str]:
-    """Each new or changed condition that reads a value of the record, in a graph that
-    writes a record. The event of a record change holds no value, so it is never true."""
+def _blind_nodes(graph: Any, stored: Any) -> list[tuple[str, str]]:
+    """The type and the id of each new or changed node, other than a Studio write, that reads
+    a value of the record in a graph that writes a record. The event of a record change holds
+    no value, so the node would read nothing."""
     if not studio_write_prints(graph):
         return []
-    kept = [(n.get("id"), _config(n)) for n in _nodes(stored) if n.get("type") == "condition"]
-    return [str(n.get("id") or "") for n in _nodes(graph)
-            if n.get("type") == "condition" and (n.get("id"), _config(n)) not in kept
+    kept = [(n.get("id"), n.get("type"), _config(n)) for n in _nodes(stored)]
+    return [(str(n.get("type") or ""), str(n.get("id") or "")) for n in _nodes(graph)
+            if not studio_write_prints({"nodes": [n]})
+            and (n.get("id"), n.get("type"), _config(n)) not in kept
             and any(_VALUE_REF.search(s) for s in _strings(_config(n)))]
 
 
@@ -384,9 +449,10 @@ def problems(offer: Offer | None, graph: Any, stored: Any) -> list[str]:
     if offer is None or not isinstance(graph, dict):
         return []
     return [*_bad_writes(offer, graph, stored),
-            *(f"condition (node {record_write.shown(nid)[:80]}): the event of a record change "
-              "holds no value of the record, so a condition cannot read one. Remove it"
-              for nid in _blind_conditions(graph, stored))]
+            *(f"{record_write.shown(kind)[:40]} (node {record_write.shown(nid)[:80]}): the event "
+              "of a record change holds no value of the record, so only the data of a "
+              "studio_write may name one. Remove it"
+              for kind, nid in _blind_nodes(graph, stored))]
 
 
 def _bad_writes(offer: Offer, graph: Any, stored: Any) -> list[str]:
@@ -395,15 +461,15 @@ def _bad_writes(offer: Offer, graph: Any, stored: Any) -> list[str]:
             for why in _write_problems(offer, graph, node)]
 
 
-REFUSED = ("I could not build a correct step that writes a record, so I changed nothing. I can "
-           "only add a step that adds a record to a list of an app that you own. Name the app, the "
+REFUSED = ("I could not build a correct step that writes a record, so I did not "
+           "change the workflow. I can only add a step that adds a record to a list of an app that you own. Name the app, the "
            "list and a value for each field that it needs. You can also add the step yourself: "
            "search for \"Add a record\" in the list of steps.")
 REFUSED_OTHER = ("Only the owner of this workflow can add or change a step that writes a record. "
-                 "So I changed nothing.")
-REFUSED_CONDITION = ("The workflow hears each change of a record, and not what changed. So I cannot "
-                     "build a condition on a value of the record, and I changed nothing. Each "
-                     "change of the record asks the owner of the workflow, who can answer No.")
+                 "So I did not change the workflow.")
+REFUSED_CONDITION = ("The workflow hears each change of a record, and not what changed. So no "
+                     "condition and no other step can read a value of the record, and I did not "
+                     "change the workflow. Each change of the record asks the owner of the workflow, who can answer No.")
 
 
 def _like_the_editor(graph: Any, stored: Any, node: dict[str, Any]) -> None:
