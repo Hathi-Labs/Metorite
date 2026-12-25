@@ -526,16 +526,8 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: 16 → 11: task 566 S0 (2026-12-24). Task 6760 moved the broadcast handler
 #: (-1). Four reads of the tenant catalog are discovery sites (-4). The number
 #: is gone: ``H2_OPEN_SITES`` names each site, so a new one cannot take the
-#: place of an old one.
+#: place of an old one. S5 (2026-12-25) removed the four of routes/notes.
 H2_OPEN_SITES: dict[tuple[str, str], str] = {
-    ("apps/services/gateway/gateway/routes/notes/copilot_context.py", "_local_context"):
-        "S5: the branch for a call with no `db`. No production caller takes it",
-    ("apps/services/gateway/gateway/routes/notes/copilot_agenda.py", "get_agenda"):
-        "S5: the branch for a call with no `db`. No production caller takes it",
-    ("apps/services/gateway/gateway/routes/notes/dispatch.py", "_dispatch_session"):
-        "S5: the `bound=False` path. No production caller takes it",
-    ("apps/services/gateway/gateway/routes/notes/live.py", "live_wanted"):
-        "S5: the branch for a call with no `db`. No route takes it",
     ("apps/services/gateway/gateway/routes/workflows/service.py", "_resolve_workflow_organization"):
         "S4: the tenant of a run that carries no organization. Each door "
         "passes one since H-328 part (c)",
