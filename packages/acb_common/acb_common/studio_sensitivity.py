@@ -280,7 +280,7 @@ EVERY = "*"
 #: The line of a card for a new right of :func:`more_roles`. The TypeScript twin is in ``manifestDiff.ts``.
 MORE_ROLES = "A member with more than one role can read more."
 #: The words of a card for an object of :func:`closed_objects`, after its name. The twin is there too.
-NO_ROLE_LOSES = "A person with no role for it no longer sees its records"
+NO_ROLE_LOSES = "a person with no role for it no longer sees its records"
 
 
 #: What a field needs: one of the roles of EACH set. A set with :data:`EVERY` asks for no role, and an

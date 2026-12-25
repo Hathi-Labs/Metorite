@@ -62,10 +62,10 @@ describe("an open record type that closes", () => {
     fields: [{ key: "phone", type: "phone", ...(level ? { sensitivity: level } : {}) }], ...(access ? { access } : {}) }] });
   const hr = [{ role: "hr", read: "all", reveal: ["phone"] }];
   const said = (before: unknown, after: unknown, levels?: Levels) => diffLines(diffManifests(before, after, levels), 99);
-  const loss = `«Staff»: ${NO_ROLE_LOSES}`;
+  const loss = `closes «Staff»: ${NO_ROLE_LOSES}`;
 
   it("says who loses the records, only for an app with a level", () => {
-    expect(NO_ROLE_LOSES).toBe("A person with no role for it no longer sees its records");
+    expect(NO_ROLE_LOSES).toBe("a person with no role for it no longer sees its records");
     expect(said(doc(undefined, "personal"), doc(hr, "personal"))).toContain(loss);
     expect(said(doc(), doc(hr), { staff: { phone: "personal" } })).toContain(loss);
     for (const [b, a] of [[doc(), doc(hr)], [doc(hr, "personal"), doc(undefined, "personal")], [null, doc(hr, "personal")],

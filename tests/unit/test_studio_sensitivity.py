@@ -583,7 +583,7 @@ def test_a_card_says_who_loses_the_records_when_an_open_object_closes() -> None:
     from acb_skills.studio_tools import plan_card_text
 
     opened, closed = _opened_then_closed()
-    assert NO_ROLE_LOSES == "A person with no role for it no longer sees its records"
+    assert NO_ROLE_LOSES == "a person with no role for it no longer sees its records"
     assert closed_objects(opened, closed) == ["pay"]
     plain = (_doc(None, None), _doc([_hr()], None))
     for old, new in ((closed, opened), (closed, closed), (opened, opened), (None, closed), plain):

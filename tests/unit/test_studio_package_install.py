@@ -181,8 +181,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             review_status=w.review)
 
     async def install_at_scope(db: Any, *, app_id: str, scope_kind: str,
-                               scope_subject: str) -> Any:
-        w.calls.append("at_scope")
+                               scope_subject: str, lock: bool = True) -> Any:
+        if lock:  # the read before the lock (SHARE-2c-2c) writes nothing and decides nothing
+            w.calls.append("at_scope")
         if w.installed is None:
             return None
         return host_store.Install(
@@ -229,6 +230,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     _self_fakes(w, monkeypatch)
     monkeypatch.setattr(host_store, "group_exists", group_exists)
     monkeypatch.setattr(host_store, "install_at_scope", install_at_scope)
+
+    async def declared_levels(_db: Any, _member: str, _pid: str, _version: int) -> dict[str, Any]:
+        return {}  # no app of this file has a level. test_studio_package_routes_r8.py reads the real ones.
+    monkeypatch.setattr(store, "declared_levels", declared_levels)
     monkeypatch.setattr(host_store, "read_run_as", read_run_as)
     monkeypatch.setattr(studio_app, "keep_scope_install", keep)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")

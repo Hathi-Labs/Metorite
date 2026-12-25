@@ -27,7 +27,7 @@ This row has five parts. **The flag goes on only when all five are on each box.*
 
 More roles never show less, so no smaller set of roles can escape the rule. The rule is exact, and an equal app gives no sentence. The R8 test compares it with the door over each set of four roles.
 
-**What a publish closes (2c-2c).** A version can give `access` to an open object. Then the publish card, the publish dialog and the plan card say: "A person with no role for it no longer sees its records". The plan card compares with the live version.
+**What a publish closes (2c-2c).** A version can give `access` to an open object. Then the publish card, the publish dialog and the plan card say: "a person with no role for it no longer sees its records". The plan card compares with the live version.
 
 The line shows only for an app with a level, so each other card stays the same. The install consent does not have it, because a loss asks for no new consent. The restore card said it before this slice.
 

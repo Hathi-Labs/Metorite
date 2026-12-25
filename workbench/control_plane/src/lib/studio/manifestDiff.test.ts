@@ -44,7 +44,7 @@ describe("what a publish opens (SHARE-2c-2)", () => {
     expect(lines(hidden(), pay("personal", ["iban"]))).toEqual([LETS, SEES]);
     expect(lines(pay("personal"), hidden())).toEqual([SEES]);
     // Round 2 of SHARE-2c-2c: the record type closes, so the dialog also says who loses the records.
-    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([`«Pay»: ${NO_ROLE_LOSES}`, SEES]);
+    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([`closes «Pay»: ${NO_ROLE_LOSES}`, SEES]);
   });
   it("names no reveal of a normal field, and a change of access with no level gets one line", () => {
     expect(lines(pay(undefined), pay(undefined, ["iban"]))).toEqual([SEES]);

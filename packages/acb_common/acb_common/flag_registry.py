@@ -3441,8 +3441,8 @@ class FlagRegistry(BaseSettings):
     # refused. A stored level binds with the flag on or off. DO NOT open it
     # before SHARE-2c-1 and SHARE-2c-2a to 2d are on each box: older code
     # gives a value to the chat and the search, or titles a card with it.
-    # It depends on STUDIO_APP_ROLES_ORGS: with no roles, only the owner reads
-    # a revealed value, and Mira says nothing of a level (`sensitive_words_on`).
+    # It depends on STUDIO_APP_ROLES_ORGS: with no roles, no grant gives a value
+    # to a person, and Mira says nothing of a level (`sensitive_words_on`).
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.

@@ -273,7 +273,7 @@ const q = (s: string) => `«${s}»`;
 export const MORE_ROLES = "A member with more than one role can read more.";
 
 /** The words of `NO_ROLE_LOSES` of `studio_sensitivity.py`, after the name of a record type that closes. */
-export const NO_ROLE_LOSES = "A person with no role for it no longer sees its records";
+export const NO_ROLE_LOSES = "a person with no role for it no longer sees its records";
 
 /** One change as a plain line, with no capital and no full stop. */
 export function changeLine(c: Change, first = false): string {
@@ -285,7 +285,7 @@ export function changeLine(c: Change, first = false): string {
     case "reveal-add": return c.to === undefined ? `lets every member who reaches the app read the sensitive field ${n}${inn}`
       : `lets the role ${q(c.to)} read the sensitive field ${n}${inn}`;
     case "more-roles": return MORE_ROLES;
-    case "object-closes": return `${n}: ${NO_ROLE_LOSES}`;
+    case "object-closes": return `closes ${n}: ${NO_ROLE_LOSES}`;
     case "level-down": return `protects ${n}${inn} less: it goes from ${c.from} to ${c.to}`;
     case "object-add": return first ? `makes the record type ${n}` : `adds the record type ${n}`;
     case "object-remove": return `removes the record type ${n}`;
