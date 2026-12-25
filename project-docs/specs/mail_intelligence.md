@@ -1,6 +1,6 @@
 # Mail intelligence: find anything in a large mailbox, and know each customer from mail
 
-> **Product:** Metorite · **Workstream:** WS-MIQ · **Updated:** 2026-12-24 · **Owner:** vjvarada
+> **Product:** Metorite · **Workstream:** WS-MIQ · **Updated:** 2026-12-25 · **Owner:** vjvarada
 
 > **Status: ACTIVE, 2026-12-08.** Each slice builds dark. The owner asked for this spec and its tasks in chat: "yes write the spec and tasks for steps 2-4". The steps come from the agent's answer to an owner question. The owner asked for the best way to query a large inbox for insights, and whether we have it.
 
@@ -29,6 +29,8 @@
 > **Merged, MIQ-9o** (task 6790, PR 5039, 2026-12-25): two forms of one number, such as "PO 77" and "PO-77", are one order (§6.2, D-EM-79). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. A second part is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`: a scan with the number of a good scan and another amount is in doubt (§5.1). The doubles that are stored today stay.
 
 > **Built, not merged, MIQ-9p** (tasks 6793 and 6571, 2026-12-25): the sender of a forward is not the vendor (§6.2, D-EM-80). Two vendors that one colleague forwards are two orders. An invoice that the vendor sends and a colleague forwards is one. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The orders that are lost today stay lost, and the doubles that are stored today stay.
+
+> **Built, not merged, MIQ-9q** (task 6740, 2026-12-25): the answer names the mails that have more than 3 files (§6.2). An order in another file can be missing from the total. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The job still reads at most 3 files at one time. The read of every file waits for an owner decision, because it costs credits.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -373,7 +375,9 @@ When the stored part is HTML alone, the mail stays in the text fill, but the job
 | It fails 3 times | The mail leaves the batch. The facts that it has stay in each answer | `waiting`, then `gave_up` |
 | More than 3 late files at one time | The job reads 3 and moves the mark past the others. No later batch reads those | None after the read |
 
-**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`. No count of §6.2 holds them. So `query_insights` says in each answer that Insights reads at most 3 files of a mail. Task 6740 owns the read of every file.
+**At most 3 files of a mail.** The first read and the read of a late file have the same rule. The job reads each PDF first, and then the other files by name. The job never reads a picture or a sheet (D-EM-40), so they take no place. The log line `email.insights.batch` counts the files that stay out as `drop_files_left_out`.
+
+No row of the database says which files stayed out. So the answer names each mail with more than 3 files that gave a fact (MIQ-9q, §6.2). `query_insights` also says in each answer that Insights reads at most 3 files of a mail at one time. The read of every file is not built. It needs more model calls and a progress column on the files, so it waits for the owner.
 
 **Two files of one name** go by their place in the mail (`provider_part_id`), and then by id. The order can change a total, so each read has the same order. Gmail and IMAP store the place. Outlook stores its own id of the file. That gives a stable order and no place. Fence: `test_the_order_of_the_files_gives_one_total`.
 
@@ -995,7 +999,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - ⚠️ Too low (MIQ-9o): one company has two series, such as INV-7 and BILL-7, or PO-77 and Order 77. With one amount, the two orders count once.
 - Too low (MIQ-9o): two orders in one mail or one thread that differ only in their zeros, such as A00B1 and A0B1.
 - ⚠️ Too low (MIQ-9o): two vendors in ONE mail, with one amount and one form. "INV-001" of one vendor and "1" of the other count once. In two mails of one thread they count once when a proof of MIQ-9p is missing.
-- ⚠️ Too low (MIQ-9p): two vendors behind a colleague with one amount, when one of the two proofs is missing. Examples are a new mail with only the PDF, a header with no address, a header in another language, a mail stored as HTML only, and a header after 8,000 characters. A fact with no name, two facts that name our own company, and names such as "Tata" and "Tata Steel" are more. A fact with no name stays one also when only a repeat of the fact gives the name. Task 6718 holds the repair.
+- ⚠️ Too low (MIQ-9p): two vendors behind a colleague with one amount, when one of the two proofs is missing. Examples are a new mail with only the PDF, a header with no address, and a header in another language. A mail stored as HTML only and a header after 8,000 characters are two more. A fact with no name, two facts that name our own company, and names such as "Tata" and "Tata Steel" are more. A fact with no name stays one also when only a repeat of the fact gives the name. Task 6718 holds the repair.
 - ⚠️ Too low (MIQ-9p): a shared address of our own company, such as a group "accounts@", that sends the mail of a vendor on with the own domain as its sender. The text then holds no header, so two vendors behind it with one amount count once, as before.
 - ⚠️ Too low (MIQ-9p): two vendors in one mail, or in the headers of one mail. The vendor is then not known.
 - ⚠️ Too low (MIQ-9p, task 6718): a new version of the extractor reads a plain bill again and gives no name. The bill can then join the number of another vendor in its thread, and its own row goes. **Check this before the next version bump.** Only one version exists today.
@@ -1017,7 +1021,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high (MIQ-9p): the doubles that are stored today. A merge of rows is a production data write.
 - Too high (MIQ-9p): the mail of the vendor in one pooled mailbox, and the forward in another one. As before.
 - Too high (MIQ-9p): two pooled mailboxes that each read the forwards of two vendors in another order. The fold gives 3 for 2 orders. Both mailboxes must hold both forwards, so this is very rare.
-- Too high (MIQ-9p): one invoice in two mailboxes of one owner, when one mailbox read the mail of the vendor first and the other one the forward first. The two rows have two keys, so the invoice counts twice.
+- Too high (MIQ-9p): one invoice in two mailboxes of one owner. One mailbox read the mail of the vendor first, and the other one read the forward first. The two rows have two keys, so the invoice counts twice.
 - Too high (MIQ-9p): a chase of a colleague with the amount alone, in the thread of a forward that joined the row of the vendor. The forward left no trace in its thread.
 - Too high (MIQ-9p): a colleague writes the amount alone after the direct invoice of the vendor came. The fact of the colleague makes a second row.
 - Dark (MIQ-9p): two scans in doubt of two vendors, with one number and one amount. They make one key, so the answer names one of them.
@@ -1045,7 +1049,61 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - ⚠️ A total covers only mail that the job read. The job reads the mail of the last 24 hours first, with the newest first. Then it reads the backlog, with the OLDEST first. So on a large mailbox the mail of this year can wait the longest. With dates, the answer gives the number of the mail that waits (MIQ-9d, below). With no dates, the route does not count it, and `query_insights` says that mail can still wait.
 - A mailbox that somebody copied to another server can hold the date of the copy.
 
-With no dates, the route gives the answer of before, byte for byte, and it runs no other statement.
+With no dates, the route gives the rows and the totals of before, byte for byte. It runs none of the statements of a period. Since MIQ-9q it runs one more statement, for the mails with more files (below).
+
+**The mails with more files (MIQ-9q, task 6740).** A customer sends 5 orders in 5 PDFs of one mail. The job reads at most 3 files of a mail at one time (§5.1a), so the total holds 3 of the 5 orders. The route now names such a mail, with or without dates:
+
+`more_files: {count, rows: [{message_id, files}]}`
+
+- `count` is the number of all such mails. `rows` holds the 5 newest, and a mail with no date goes last. The page of the rows changes neither.
+- `files` is the number of the files that the job can read by their name: the file rule of the batch, `insights_job._READ_FILE`. A picture, a sheet, a zip and an attached mail are not in it.
+- A mail is in it when it gave a fact of this answer and has more than `insights_screen.FILE_LIMIT` files. A file that is newer than the last read of the mail does not count. A mail with a newer file is in `waiting`, and the answer names it after that read.
+- With no such mail the key is absent. With no fact the read does not run.
+- ⚠️ The read starts from the finished fold of the facts. So it has the owner scope and each filter of the request, the period too. Another member, another organization and an admin with no grant get no key.
+- ⚠️ The answer holds the id of the mail and the number. It holds no subject, no sender and no file name.
+- It runs after the totals. A mail that the job finishes between the two is then named with no fact in the total. The other order can hide a mail.
+- A fault of the read is an error, as for each other read of the facts. The member gets no total then, and the assistant says that the read failed. "No such mail" is never the answer to a fault.
+- It changes no row, no sum and no number of `unread`. It makes no model call.
+
+`query_insights` gives one line after the totals, outside the frame. It holds fixed words, the numbers and the links:
+
+> 1 mail of these facts has more files than Insights reads at one time: [mail with 5 files](/email?email=...). An order or invoice in its other files can be missing, so a total can be too low. Open the mail to check. Say so, with the link.
+
+The words say "can be missing", because no row says which files the job read. The general sentence about 3 files stays in each answer, for a mail that gave no fact.
+
+**The limits of the names:**
+
+- ⚠️ A mail whose text and first 3 files gave no fact is not named. A mail with 3 scans and 2 good PDFs is an example, because a file with no words also takes one of the 3 places.
+- A mail is not named when all its facts joined rows of other mails. The rows then belong to those mails.
+- In All inboxes, one fact in two mailboxes has one row, and only the mail of that row is named. When that copy has no file rows, no mail is named.
+- With a filter, only the mails of the facts in the answer are named. A mail with 3 invoices and an order in its fourth file is not named for `fact_type=purchase_order`.
+- A mail can be named when each of its files was read. It got 3 files, and 2 more came after the first read.
+- A mail can be named for files that hold no order.
+- A mail that failed 3 times and then got more files is not named for the new files. It is in `gave_up`.
+- A sheet or a picture gives no fact, and no name says so.
+
+**Acceptance of MIQ-9q.**
+
+1. A read mail with 5 PDFs and one fact gives `count` 1, its id and `files` 5.
+2. 3 readable files, 40 pictures, sheets, a zip and an attached mail give no key. A suffix in capitals counts.
+3. A mail with 3 files and one late file is in `waiting` and not named. After the late read it is named with 4. A mail with no mark is not named.
+4. The rows, the totals, `total_count`, `doubtful`, `undated` and `unread` are equal with and without the more files.
+5. `since`, `until`, `counterpart`, `fact_type`, `state`, `window` and `account_id` each bind the names. A mail whose only fact is dismissed is not named.
+6. Two facts of one mail name it one time. One key in two pooled mailboxes names the mail of the row that stays.
+7. Another member, a member of another organization and an admin with no grant get no key. A separate mailbox gives its key by its name only. A reader of a shared mailbox gets the key while the grant stands.
+8. 7 such mails give `count` 7 and the 5 newest.
+9. A fault raises. With no fact the read does not run.
+10. The line of the tool holds the count, the links and "and N more". It stands before the frame, also with no total. An old gateway, a bad key, a bad id or a bad number breaks nothing.
+11. One mail with 5 orders in 5 PDFs goes through the real job, the route and the tool. The total holds 3 orders, and the answer names the mail with 5 files.
+12. **Advisory: measured on 2026-12-25, with no fence.** The test data was one mailbox of 56,000 mails, with 10,000 facts on 10,000 mails.
+
+| The files of a mail | The read takes | Of that, the fold alone |
+|---|---|---|
+| About 1 on average, and more than 3 on 1 of 25 mails | 42 to 60 ms with no dates, 63 to 71 ms for a year | 14 ms, and 44 ms for a year |
+| The same, with 1,000 facts | 8 to 14 ms | 1 to 3 ms |
+| 5 on average | 100 to 120 ms | 14 to 37 ms |
+
+The time grows with the mails of the facts and with their files. It does not grow with the files of the organization. The read takes the index of one mail also when Postgres has no statistics. The first form of the SQL did not, and it ran for up to 30 seconds then.
 
 **The mail that waits (MIQ-9d, task 6517).** With `since` or `until`, the route also gives `unread: {waiting, more, gave_up, off}` for the same days in the same zone:
 
@@ -1074,7 +1132,7 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 - A Gmail mail whose large body part Google refused. It has one space for a text, and the job marks it as empty.
 - A mail whose files have no row. An Outlook mail that got its text before MIQ-9i has none until a member opens it. The same is true after the reply drafter fetched the text alone (§5.1a). Task 6724 owns the repair. When the row comes, the mail is in `waiting`.
 - The end of a long mail. The job reads the first 8,000 characters of a text, and the first 20,000 of a file.
-- ⚠️ The files of a mail above the third one. The job reads at most 3 files in one read, a PDF first and then by name (§5.1a). An order that is only in another file is not in the total, so the total is too low, and none of the three numbers shows it. The fixed text of the tool names the limit of 3 files.
+- ⚠️ The files of a mail above the third one. The job reads at most 3 files in one read, a PDF first and then by name (§5.1a). An order that is only in another file is not in the total. The total is then too low, and none of the three numbers shows it. The answer names the mail when it gave a fact (MIQ-9q, above). For the other mails, the fixed text of the tool names the limit of 3 files.
 - A mail that the job marked as read while one of its files gave no words.
 - A mail that the job marked before MIQ-9l, when the write of another part of it failed. No count shows it.
 
@@ -1216,6 +1274,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9m | 2 | No write of the facts job lands on another mail that the sync put on the row (§5.1) | HIGH (private mail and a money total) | **Merged 2026-12-24 (PR 5027).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_row_of_another_mail_r8.py` | The real sync puts another mail on the row during a model call. No fact, no mark, no try and no clock of the old mail lands. The next batch gives the order of the new mail. The same holds for a mail with no finance and for a late file. The same mail with an id that comes later keeps its facts | MIQ-9l, MIQ-9i | 6731 |
 | MIQ-9o | 2 | Two forms of one number, such as "PO 77" and "PO-77", are one order (§6.2, D-EM-79). A scan with the number of a good scan and another amount is in doubt (§5.1) | HIGH (a money total over private mail, the write path) | **Merged 2026-12-25 (PR 5039).** AGENT-SAFE, with no migration. No flip of its own. The scan part is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`. A repair of the stored doubles is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | "PO 77" in the text and "PO-77" in the PDF of one mail count once. The number in a later mail joins too, and it takes the equal text of that mail. Each row of the table of forms holds. Another amount, type, currency, company or mailbox makes a second row | MIQ-9k | 6790 |
 | MIQ-9p | 2 | The sender of a forward is not the vendor (§6.2, D-EM-80). Two vendors behind one colleague are two orders, and an invoice that the vendor sends and a colleague forwards is one | HIGH (a money total over private mail, the write path) | **Built, not merged, 2026-12-25.** AGENT-SAFE, with no migration. No flip of its own. A second read of the lost orders, and a repair of the stored doubles, are OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py`, `test_mail_text_linear.py` | A colleague forwards INV-1 of two vendors for one amount, and the total holds both. The vendor sends INV-1 and a colleague forwards it, and the total holds it once. With one proof missing, the count is the one of before. No old key changes. No log and no answer holds the vendor of a header | MIQ-9o | 6793, 6571 |
+| MIQ-9q | 2 | The answer names the mails that have more files than the job reads at one time (§6.2). The read of every file is not in this slice | HIGH (a money total over private mail) | **Built, not merged, 2026-12-25.** AGENT-SAFE, with no migration. No flip of its own. The read of more files waits for the owner | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_email_insights_job.py` | A mail with 5 orders in 5 PDFs gives a total of 3 orders, and the answer names the mail with 5 files. No row and no sum changes. The names follow the owner scope and each filter. No subject, sender or file name is in the answer. A fault gives an error, never "no such mail" | MIQ-9i, MIQ-9p | 6740 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 

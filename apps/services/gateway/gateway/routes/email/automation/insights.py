@@ -36,6 +36,12 @@ from the bound tenant, never from the request (R5, R11).
   :data:`MAX_DOUBTFUL` of them, the newest first, for the filters of the request.
   So a scan outside the page is still named. A total with a fact that needs a
   check gets the count of them as ``check``. With none, the answer has neither key.
+* A mail with more files than the job reads at one time (WS-MIQ MIQ-9q,
+  ``mail_intelligence.md`` §6.2) is named in ``more_files``: the count of such mails
+  and at most five of them, the newest first, each with its id and the number of its
+  files. An order in another file can be missing, so a total can be too low. It reads
+  the fold of the facts, so it holds the owner scope and each filter. It changes no
+  row and no sum. With no such mail the key is absent. A fault raises.
 * The window uses UTC dates. The period uses the days of the member.
 
 **The period (WS-MIQ MIQ-9c, ``mail_intelligence.md`` §6.2).** ``since`` and
@@ -54,7 +60,7 @@ due date or the time of the import. Both days count.
   ``total_count`` of each period plus ``undated`` is the ``total_count`` with
   no dates.
 * The keys ``period``, ``undated`` and ``unread`` come only with a date. With
-  no date the route runs the statements of before and no other one.
+  no date the route runs none of their statements.
 
 **The mail that waits (WS-MIQ MIQ-9d, ``mail_intelligence.md`` §6.2).**
 ``unread`` is ``{waiting, more, gave_up, off}``, for the days of the period.
@@ -66,7 +72,8 @@ due date or the time of the import. Both days count.
   It holds the mail that waits for its text (MIQ-9h) and the mail with a late
   file (MIQ-9i). ``gave_up`` is the mail that failed for good, also when it is
   in the trash or from a newsletter now, and the mail with nothing to read after
-  14 days. A file above the third one of a mail is in no number.
+  14 days. A file above the third one of a mail is in no number of ``unread``
+  (``more_files`` names the mail when it gave a fact).
   ``off`` is the number of the mailboxes with Insights off, and their mail is
   in no other number.
 * No filter of the request changes the numbers. A mail that nobody read has no
@@ -120,7 +127,7 @@ from fastapi import Depends, HTTPException, Query
 from gateway.db import current_tenant
 from gateway.kb_entities import visibility
 from gateway.routes.email.account_ref import resolve_account_filter
-from gateway.routes.email.automation.insights_job import UNREAD_CAP, count_unread
+from gateway.routes.email.automation.insights_job import UNREAD_CAP, count_unread, more_files
 from gateway.routes.email.automation.insights_store import (
     CHECK_BELOW,
     DOMAINS,
@@ -473,7 +480,8 @@ async def list_insights(
     each mailbox of the member that is not kept separate. The answer is
     ``{available, enabled, rows, total_count, truncated, totals}``. A row holds
     ``customer`` only while the org has MIQ-9b on (module docstring). ``doubtful``
-    comes only with a scan that no total holds (MIQ-9k).
+    comes only with a scan that no total holds (MIQ-9k), and ``more_files`` only
+    with a mail that has more files than the job reads at one time (MIQ-9q).
 
     ``since`` and ``until`` are days as ``YYYY-MM-DD``, and both count. One
     alone leaves the other end open. With one of them the answer also holds
@@ -585,6 +593,9 @@ async def list_insights(
             f"WHERE {_COUNTS_SQL} AND f.confidence < {DOUBT_BELOW} "
             f"ORDER BY f.created_at DESC, f.id LIMIT {MAX_DOUBTFUL}"),
             params)).fetchall()
+        # MIQ-9q: after the totals. So a mail that the job finishes between the two
+        # is named with no fact in them, and never the other way round.
+        more = await more_files(db, folded, params) if total else None
         of_facts = [] if not linked else (await db.execute(text(
             f"SELECT em.id, c.id AS company, c.name {_FACT_CUSTOMER_SQL}"
             "em.id = ANY(CAST(:facts AS uuid[]))"),
@@ -617,5 +628,6 @@ async def list_insights(
             for t in totals
         ],
         **({"doubtful": _doubtful(in_doubt, doubts)} if in_doubt else {}),
+        **({"more_files": more} if more else {}),
         **period,
     }
