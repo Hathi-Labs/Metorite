@@ -26,7 +26,6 @@ Fence: ``tests/unit/test_wa_trial_transport.py`` (R8).
 
 from __future__ import annotations
 
-import importlib
 import re
 import secrets
 from collections.abc import Iterable
@@ -130,6 +129,16 @@ SELECT count(*) FILTER (WHERE state = 'sending'
    AND created_at > clock_timestamp() - interval '1 hour'
 """
 
+_CAPPED_SQL = f"""
+SELECT channel_id::text AS id, count(*) AS in_org,
+       count(*) FILTER (WHERE created_at > clock_timestamp() - interval '60 seconds') AS in_group
+  FROM team_channel_answers
+ WHERE organization_id = {_BOUND_ORG}
+   AND state <> 'refused'
+   AND created_at > clock_timestamp() - interval '1 hour'
+ GROUP BY channel_id
+"""
+
 _INSERT_SQL = f"""
 INSERT INTO team_channel_answers
        (organization_id, channel_id, message_id, message_key, answer_key)
@@ -172,16 +181,19 @@ DELETE FROM team_channel_answers
 
 
 async def is_on(db: Any, cid: str) -> bool:
-    """True when an admin turned the answers of the group on. Part 5 of FO-71b
-    (task 6753) builds that setting. Until then no group has it on."""
-    name = "gateway.team_channels.answer_settings"
-    try:
-        settings = importlib.import_module(name)
-    except ModuleNotFoundError as exc:
-        if exc.name != name:
-            raise
-        return False
-    return bool(await settings.answers_on(db, cid))
+    """True when an admin turned the answers of the group on (task 6753)."""
+    # Inside the function: `answer_settings` imports this module.
+    from gateway.team_channels.answer_settings import answers_on
+
+    return await answers_on(db, cid)
+
+
+async def capped(db: Any) -> tuple[bool, set[str]]:
+    """If the org is at its cap now, and the groups that are at theirs. The page
+    says so, because Mira stays silent there. It counts as :func:`claim` does."""
+    rows = (await db.execute(text(_CAPPED_SQL))).all()
+    return (sum(r.in_org for r in rows) >= ORG_CAP,
+            {r.id for r in rows if r.in_group >= GROUP_CAP})
 
 
 async def _open(db: Any, cid: str, message_id: Any, *, lock: bool) -> tuple[str, str]:

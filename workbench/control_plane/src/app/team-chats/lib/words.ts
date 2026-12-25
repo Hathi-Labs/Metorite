@@ -89,6 +89,16 @@ const ERRORS: Readonly<Record<string, string>> = {
   linked_elsewhere: "Another group here gets these messages already.",
   bad_group: "That is not a WhatsApp group. Choose a group from the list.",
   not_linked: "This group is not linked.",
+  // What Mira answers in a group (FO-71b part 5).
+  changed: "Another admin changed this a moment ago. This is what is saved now, so look at it again.",
+  no_team: "Choose a team of your company.",
+  team_cannot_open: "This team cannot open all that you chose. Look at the list again.",
+  no_id: "WhatsApp does not show who this person is, so you cannot match them. Approve them as a guest, or ask them to link their own WhatsApp first.",
+  no_person: "This person is not in the group now. Check again who is in it.",
+  verified: "Someone in your company proved that this phone is theirs, so you cannot match it to another person.",
+  is_member: "This person is in your company, so they are not a guest.",
+  not_active: "Choose a person with an active account.",
+  not_member: "Only an active person of your company can do this.",
   no_channel: "That group from a file is not here any more. Close this, and try again.",
 };
 

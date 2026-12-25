@@ -9,6 +9,7 @@ actual_start
 addr_changed_at
 agent_review_requested_at
 answered_at
+answers_on_at
 answers_paused_at
 approved_at
 archived_at

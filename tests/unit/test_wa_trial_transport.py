@@ -93,7 +93,6 @@ from tests.unit.test_wa_connect_routes_r8 import (  # noqa: F401
 )
 
 TAG = uuid.uuid4().hex[:8]
-_REAL_IS_ON = answers.is_on
 _admin = kit.admin
 HELLO = "The demo is on Friday."
 
@@ -379,13 +378,6 @@ async def test_with_the_answers_off_no_run_opens(one) -> None:
     async with _as(one) as db:
         assert await open_tag_run(db, one.cid, "wa_id", ASHA) is None
         assert await open_channel_run(db, one.cid, _email("asha")) is None
-
-
-async def test_with_no_setting_of_part_5_the_answers_are_off() -> None:
-    import importlib.util
-
-    if importlib.util.find_spec("gateway.team_channels.answer_settings") is None:
-        assert await _REAL_IS_ON(None, str(uuid.uuid4())) is False
 
 
 @_DB_GATE

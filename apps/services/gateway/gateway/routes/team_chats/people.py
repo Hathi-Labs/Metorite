@@ -42,7 +42,7 @@ from gateway.routes.team_chats.core import (
 from gateway.routes.team_chats.people_refresh import refresh
 from gateway.routes.team_chats.upload import read_json
 from gateway.routes.team_chats.whatsapp import NoStoreRoute, require_connect
-from gateway.team_channels import people
+from gateway.team_channels import chat_admin, people
 from gateway.team_channels.flags import team_chats_reply_allowed
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
 
@@ -100,11 +100,14 @@ async def _asked[M: BaseModel](request: Request, model: type[M]) -> M:
 async def _groups() -> dict[str, Any]:
     async with tenant_session() as db:
         found = await people.groups(db)
+        names = await chat_admin.names_of(db, {p.member for g in found for p in g.people
+                                               if p.member})
     return {"groups": [{
         "chat_id": g.chat_id, "title": g.title, "known": g.known, "asked_at": g.asked_at,
         # The people who stop the answers of Mira in this group.
         "unmatched": sum(1 for p in g.people if not p.member and not p.guest),
         "people": [{"id": p.id, "name": p.label, "phone": p.phone, "member": p.member,
+                    "member_name": names.get(p.member or ""),
                     "how": p.how, "guest": p.guest} for p in g.people],
     } for g in found]}
 

@@ -2898,6 +2898,16 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # FO-71b part 5 (task 6753): what Mira answers in a linked group, for an
+    # admin. Dark behind TEAM_CHATS_REPLY_ORGS.
+    # `test_team_chats_reply_settings_r8.py` fails if this mount is lost.
+    from gateway.routes.team_chats.answers import router as _team_chats_answers_router
+
+    app.include_router(_team_chats_answers_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # TC-2b (task 6043): Team chats, the history of a company's groups
     # (team_chats.md §7.2). Dark behind TEAM_CHATS_ORGS: off gives 404 on each
     # route. `test_team_chats_routes_r8.py` fails if this mount is lost,
