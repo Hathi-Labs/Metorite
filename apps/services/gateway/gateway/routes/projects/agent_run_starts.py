@@ -86,6 +86,16 @@ when the live answer of the member is unread (:func:`_answer_after_end`).
 Each path locks the run first, then the order. Fences:
 ``tests/unit/test_forge_answer_start_r8.py`` and, for the kind ``fix``,
 ``tests/unit/test_forge_fix_r8.py``.
+
+**The recover step (FORGE-10a, task 5963, §14.2).** After a restart of a
+machine, the Foreman reports a dead job as ``ended`` with the result ``lost``.
+
+    GET  /projects/agent-seats/{connection_id}/lost-jobs   the jobs to start again
+    POST /projects/agent-seats/{connection_id}/lost-jobs   one press starts them
+
+The press makes each new run through :func:`start_answer_run` too, with the
+seat, the CLI and the kind of the old order and the reason ``restarted``.
+Fence: ``tests/unit/test_forge_recover_r8.py``.
 """
 
 from __future__ import annotations
@@ -120,11 +130,13 @@ from gateway.routes.projects.core import (
     resolve_visibility_for,
     router,
 )
-from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
+from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES, task_closed_sql
 from gateway.routes.projects.forge_checks import (
     CLI_KEY_PATTERN,
     FIX_NEEDS_PINNED_CONNECTION,
     FIX_NEEDS_PINNED_CONNECTION_TEXT,
+    NOT_YOUR_MACHINE,
+    NOT_YOUR_MACHINE_TEXT,
     check_person,
     check_project,
     fix_connection_ok,
@@ -228,9 +240,10 @@ _COLUMNS_SQL = (
 
 _INSERT_SQL = (
     "INSERT INTO pm_agent_run_starts AS s"
-    " (run_id, task_id, member_email, ordered_by, seat_connection_id, agent, kind, state)"
+    " (run_id, task_id, member_email, ordered_by, seat_connection_id, agent, kind, state,"
+    "  reason)"
     " VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), :me, :by, CAST(:seat AS uuid),"
-    "         :agent, :kind, 'waiting')"
+    "         :agent, :kind, 'waiting', CAST(:reason AS text))"
     f" RETURNING {_COLUMNS_SQL}"
 )
 
@@ -386,15 +399,16 @@ async def skips_prompt(db: Any, run: Any, payload: StartIn, *, on: bool) -> bool
 
 async def write_order(db: Any, *, on: bool, run_id: str, task_id: str, me: str,
                       seat: str, agent: str | None,
-                      kind: str = "work") -> dict[str, Any] | None:
+                      kind: str = "work", reason: str | None = None) -> dict[str, Any] | None:
     """Write the order of a new run in *db*, the transaction of the run. An
     error rolls back both. ``None`` and no write when *on* is false. *kind*
-    is a word of §4.4. A member start writes ``work``."""
+    is a word of §4.4. A member start writes ``work``. *reason* is a closed
+    word: only the recover step writes one here (:data:`RESTARTED`)."""
     if not on:
         return None
     row = (await db.execute(text(_INSERT_SQL), {
         "rid": run_id, "tid": task_id, "me": me, "by": ORDERED_BY_MEMBER,
-        "seat": seat, "agent": agent, "kind": kind,
+        "seat": seat, "agent": agent, "kind": kind, "reason": reason,
     })).fetchone()
     return start_out(row)
 
@@ -749,7 +763,8 @@ class _NoNewRun(Exception):
     """Rolls the savepoint of :func:`start_answer_run` back."""
 
 
-async def start_answer_run(db: Any, run_id: str, *, member: str) -> str | None:
+async def start_answer_run(db: Any, run_id: str, *, member: str,
+                           lost_at: str | None = None) -> str | None:
     """FORGE-6b (§4.9 item 2, §14.2 FORGE-6b). The ONE maker of the new run
     of an answer. The id of the new run, or ``None`` when it makes nothing.
 
@@ -770,13 +785,24 @@ async def start_answer_run(db: Any, run_id: str, *, member: str) -> str | None:
     and the new order through :func:`write_order`. The new order has the
     kind ``fix`` when the newest order is a fix, else ``answer``. When the
     insert of the run finds another open run of the task, the savepoint
-    rolls back, so the old run stays open."""
+    rolls back, so the old run stays open.
+
+    FORGE-10a. The recover press is the third caller. *lost_at* is then the
+    seat of the press. After the lock, :data:`_LOST_ONE_SQL` tests again that
+    the job is still a lost one of that seat and *member*. The new order
+    keeps the kind of the old one and has the reason :data:`RESTARTED`, and
+    the line on the old run is :data:`RESTARTED_TEXT`."""
+    what = "answer" if lost_at is None else "restart"
     await db.execute(text(agent_runs._LOCK_TASK_RUN_SQL), {"rid": run_id})
     run = (await db.execute(text(agent_runs._LOAD_TASK_RUN_SQL), {
         "rid": run_id, **agent_runs._bound_needs_agent_binds()})).fetchone()
     blocked = _answer_run_blocked(run, member)
     if blocked is not None:
-        _log.info("forge.answer_run_skipped", run_id=run_id, reason=blocked)
+        _log.info(f"forge.{what}_run_skipped", run_id=run_id, reason=blocked)
+        return None
+    if lost_at is not None and (await db.execute(text(_LOST_ONE_SQL), {
+            "rid": run_id, "seat": lost_at, "me": member})).fetchone() is None:
+        _log.info("forge.restart_run_skipped", run_id=run_id, reason="not_lost")
         return None
     last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": run_id})).fetchone()
     if last is None or last.state != ORDER_ENDED or last.seat_connection_id is None:
@@ -786,28 +812,36 @@ async def start_answer_run(db: Any, run_id: str, *, member: str) -> str | None:
     # it. A revoked or an expired seat gives no row.
     conn, via = await agent_runs.member_connection_stamp(db, seat, run.member_email)
     if conn is None or not ACTOR_VIA_PATTERN.fullmatch(via):
-        _log.info("forge.answer_run_skipped", run_id=run_id, reason="seat_gone")
+        _log.info(f"forge.{what}_run_skipped", run_id=run_id, reason="seat_gone")
         return None
-    kind = KIND_FIX if last.kind == KIND_FIX else KIND_ANSWER
+    if lost_at is not None:
+        kind, reason, line = last.kind, RESTARTED, RESTARTED_TEXT
+    else:
+        kind = KIND_FIX if last.kind == KIND_FIX else KIND_ANSWER
+        reason, line = None, ANSWER_MOVED_TEXT
     try:
         async with agent_runs._savepoint(db):
-            made = await _hand_over(db, run, seat=seat, via=via, agent=last.agent, kind=kind)
+            made = await _hand_over(db, run, seat=seat, via=via, agent=last.agent, kind=kind,
+                                    reason=reason, line=line)
     except _NoNewRun:
-        _log.info("forge.answer_run_skipped", run_id=run_id, reason="task_held")
+        _log.info(f"forge.{what}_run_skipped", run_id=run_id, reason="task_held")
         return None
-    _log.info("forge.answer_run_made", run_id=run_id, new_run_id=made, kind=kind)
+    _log.info(f"forge.{what}_run_made", run_id=run_id, new_run_id=made, kind=kind)
     return made
 
 
 async def _hand_over(db: Any, run: Any, *, seat: str, via: str, agent: str | None,
-                     kind: str) -> str:
+                     kind: str, reason: str | None = None,
+                     line: str = ANSWER_MOVED_TEXT) -> str:
     """The writes of :func:`start_answer_run`, on the locked open *run*,
     inside its savepoint. ``agent_runs.hand_run_to_seat`` writes the runs:
     the abandon, then the new run. This module writes no run. Then the server
-    prompt and the new order. :class:`_NoNewRun` rolls all of it back."""
+    prompt and the new order. :class:`_NoNewRun` rolls all of it back.
+    *line* is the fixed system line on the old run, and *reason* the closed
+    word of the new order."""
     rid, tid = str(run.id), str(run.task_id)
     made = await agent_runs.hand_run_to_seat(db, run, seat=seat, via=via,
-                                             body=ANSWER_MOVED_TEXT)
+                                             body=line)
     if made is None:
         raise _NoNewRun
     new = made
@@ -816,7 +850,7 @@ async def _hand_over(db: Any, run: Any, *, seat: str, via: str, agent: str | Non
         "content": json.dumps({"body": f"{HANDOFF_MARKER} {rid}", "system": True}),
     })
     await write_order(db, on=True, run_id=new, task_id=tid, me=run.member_email,
-                      seat=seat, agent=agent, kind=kind)
+                      seat=seat, agent=agent, kind=kind, reason=reason)
     return new
 
 
@@ -1262,3 +1296,124 @@ async def sync_orders(
             db, keys, instance=instance, room=cap - min(len(stops), cap // 2),
             live=sorted(alive), agents=agents, folders=folders)
     return {"start": start, "stop": [{"start_id": sid} for sid in stops[:cap - len(start)]]}
+
+
+# ── The recover step of a restarted machine (FORGE-10a, task 5963) ──────────
+
+#: ``reason`` of an order that the recover press made. The take clears it, and
+#: a later wait reason replaces it, so :data:`RESTARTED_TEXT` is the record.
+RESTARTED = "restarted"
+#: The fixed system line on the old run of a recover press (§14.2 C7).
+RESTARTED_TEXT = branded(
+    "The agent stopped when its machine restarted. A new run goes on with this work."
+    " Metorite closed this run.")
+#: The result of a job whose process is gone after a restart (§4.10). Only the
+#: Foreman reports it. Silence of a machine is never this word.
+RESULT_LOST = "lost"
+#: The statuses of a run that a press starts again: open, not waiting on a
+#: person, and not stopping (§14.2 C4).
+RECOVER_RUN_STATUSES: tuple[str, ...] = tuple(
+    s for s in ANSWER_RUN_STATUSES if s != "awaiting")
+#: The most jobs of one read or one press: the most jobs of one report (§4.2).
+RECOVER_MAX = 64
+
+_RECOVER_STATUSES_SQL = ", ".join(f"'{s}'" for s in RECOVER_RUN_STATUSES)
+
+#: The ONE rule of a lost job (§14.2 C3 and C4), for the read and for the test
+#: under the lock. The order *s* is the newest of its run (the order of
+#: :data:`_LAST_ORDER_SQL`), of this seat and member, and stored ``ended`` with
+#: the result ``lost``. The run is of the member, and its status is in
+#: :data:`RECOVER_RUN_STATUSES`. No agent acted on it after the end, and its
+#: task is not closed (the rule of Resume).
+_LOST_SQL = (
+    "SELECT s.id, s.run_id, s.task_id, s.agent, s.kind, s.ended_at"
+    "  FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    f" WHERE {_MINE_SQL} AND s.state = '{ORDER_ENDED}' AND s.result = '{RESULT_LOST}'"
+    "   AND r.task_id IS NOT NULL AND lower(r.member_email) = s.member_email"
+    f"  AND r.status IN ({_RECOVER_STATUSES_SQL})"
+    "   AND (r.last_agent_activity_at IS NULL OR r.last_agent_activity_at <= s.ended_at)"
+    f"  AND NOT {task_closed_sql('r')}"
+    "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_starts n WHERE n.run_id = s.run_id"
+    "        AND (n.made_at > s.made_at OR (n.made_at = s.made_at AND n.id < s.id)))"
+)
+_LOST_JOBS_SQL = f"{_LOST_SQL} ORDER BY s.run_id LIMIT {TAKE_READ_MAX}"
+_LOST_ONE_SQL = f"{_LOST_SQL} AND s.run_id = CAST(:rid AS uuid)"
+
+
+async def _recover_seat(db: Any, user: UserContext, seat: str) -> str:
+    """The member of the session, when *seat* is a machine record of that
+    member with a live connection. Else 403 ``not_your_machine`` (C5)."""
+    me = _member(user)
+    await check_person(db, me, seat)
+    conn, _ = await agent_runs.member_connection_stamp(db, seat, me)
+    if conn is None:
+        raise _refusal(403, NOT_YOUR_MACHINE, NOT_YOUR_MACHINE_TEXT)
+    return me
+
+
+async def _lost_jobs(db: Any, vis: Any, *, seat: str, me: str) -> list[Any]:
+    """At most :data:`RECOVER_MAX` lost jobs of *seat*, in the order of the run
+    ids. Each task passes the visibility of the person, and its project is not
+    archived (``forge_checks.member_sees_project``)."""
+    out: list[Any] = []
+    for row in (await db.execute(text(_LOST_JOBS_SQL), {"seat": seat, "me": me})).fetchall():
+        if len(out) >= RECOVER_MAX:
+            break
+        if await member_sees_project(db, vis, str(row.task_id)) is not None:
+            out.append(row)
+    return out
+
+
+@router.get("/agent-seats/{connection_id}/lost-jobs", dependencies=_GATES)
+async def list_lost_jobs(
+    connection_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The jobs that ended when the machine of an own seat restarted, and that
+    one press starts again (FORGE-10a). It writes nothing.
+
+    404 with the flag off. 403 ``member_only`` for a signed agent, and
+    ``not_your_machine`` for a seat that is not a live seat of the caller.
+    """
+    _require_forge(user)
+    if getattr(user, "agent", None) is not None:
+        raise _refusal(403, MEMBER_ONLY, MEMBER_ONLY_TEXT)
+    seat = _parse_uuid(connection_id, "Connection")
+    async with _tenant_session() as db:
+        me = await _recover_seat(db, user, seat)
+        rows = await _lost_jobs(db, await resolve_visibility(db, user), seat=seat, me=me)
+    return {"jobs": [{
+        "start_id": str(r.id), "run_id": str(r.run_id), "task_id": str(r.task_id),
+        "agent": r.agent, "kind": r.kind, "ended_at": _iso(r.ended_at),
+    } for r in rows]}
+
+
+@router.post("/agent-seats/{connection_id}/lost-jobs", dependencies=_GATES)
+async def restart_lost_jobs(
+    connection_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """One press starts each lost job of an own seat again (FORGE-10a).
+
+    :func:`start_answer_run` makes each new run and its order. It locks the
+    run first and tests the job again, so a second press at the same moment
+    makes nothing. Each run has its own savepoint, so one conflict keeps the
+    others. The press locks the runs in the order of their ids, so two
+    presses wait in one direction.
+
+    ``starts`` holds the new orders. ``left`` counts the lost jobs that still
+    wait for a press. The refusals are those of :func:`list_lost_jobs`.
+    """
+    _require_forge(user)
+    if getattr(user, "agent", None) is not None:
+        raise _refusal(403, MEMBER_ONLY, MEMBER_ONLY_TEXT)
+    seat = _parse_uuid(connection_id, "Connection")
+    made: list[dict[str, Any]] = []
+    async with _tenant_session() as db:
+        me = await _recover_seat(db, user, seat)
+        vis = await resolve_visibility(db, user)
+        for row in await _lost_jobs(db, vis, seat=seat, me=me):
+            new = await start_answer_run(db, str(row.run_id), member=me, lost_at=seat)
+            order = await order_of_run(db, new, on=True) if new is not None else None
+            if order is not None:
+                made.append(order)
+        left = len(await _lost_jobs(db, vis, seat=seat, me=me))
+    return {"starts": made, "left": left}
