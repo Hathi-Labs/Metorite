@@ -95,7 +95,7 @@ WHEN = {
         "Load to check the look of the first page of a Studio app against the look rubric."),
     # WS-STU STU-LOGO (task 5588): the one-tool pack of the app logo, of the studio owner.
     "studio-logo": "Load to make or replace the logo of a Studio app.",
-    "studio-art": "Load to make an icon, a banner or a picture of a Studio app.",
+    "studio-art": "Load to make or remove an icon, a banner or a picture of a Studio app.",
     # WS-STU BRAIN-4a (task 6662): the one-tool pack of the saved versions, of the studio owner.
     "studio-history": (
         "Load to list the saved versions of the draft of a Studio app, or to restore one."),
