@@ -11,9 +11,11 @@ workflow reads it with a role, so a field and a record of it stay hidden.
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -132,6 +134,24 @@ def test_with_the_flag_off_the_publish_refuses_as_before() -> None:
         compile_graph(_graph(_cfg()))
     fixed = {"package_id": PKG, "action": "add", "data": {"title": "Fixed"}}
     assert compile_graph(_graph(fixed)) == compile_graph(_graph(fixed), record_values=True)
+
+
+def test_each_route_that_checks_a_workflow_asks_the_flag_for_the_values() -> None:
+    """A route that forgets the flag refuses a good step, or checks it in another way than the
+    publish. The helper of Mira is the one that does not ask: BRAIN-5e owns it.
+
+    Mutation: drop ``record_values=`` from one of the four calls -> red."""
+    asks: dict[str, list[str | None]] = {}
+    for path in sorted(Path(record_values.__file__).parent.glob("*.py")):
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id in ("compile_graph", "validate_graph")):
+                given = next((ast.unparse(k.value) for k in call.keywords
+                              if k.arg == "record_values"), None)
+                asks.setdefault(path.name, []).append(given)
+    flag = "studio_write_on(getattr(row, 'organization_id', None))"
+    assert asks == {"copilot.py": [None], "crud.py": [flag], "publish.py": [flag, flag],
+                    "runs.py": [flag]}
 
 
 def test_each_code_of_a_value_has_one_plain_sentence() -> None:

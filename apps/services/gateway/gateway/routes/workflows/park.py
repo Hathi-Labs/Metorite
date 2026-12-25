@@ -421,8 +421,8 @@ async def park_with_decision(
     *record_write* (BRAIN-5b) is True for the write of a record change. The
     description then shows each value, and the payload binds
     :data:`APP_VERSION`. BRAIN-5d: the step may take values of that record.
-    ``record_values`` reads them here, and only the description holds one. A gate with no write below it, or an app with no
-    version, then refuses the park.
+    ``record_values`` reads them here, and only the description holds one. A gate
+    with no write below it, or an app with no version, then refuses the park.
     """
     from gateway.routes.projects.core import load_default_status
     from gateway.routes.projects.decisions import ask_decision
