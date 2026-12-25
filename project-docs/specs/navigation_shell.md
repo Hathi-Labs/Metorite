@@ -2142,10 +2142,15 @@ deploys and at busy moments. Each one became a 500, and the shell ignores a
    code `db_busy` (`acb_common/db_busy.py`). Every other error keeps its 500.
    A connection that closed before the call counts too, for a read (task 6737).
    A write in that case keeps its 500, because a mail can be gone before the
-   connection closed. Then "try again" would send it twice. Task 6754 owns the
-   drop during a call, which still answers 503 on a write. asyncpg uses the same class for
-   a mistake in our code, and that one keeps its 500.
+   connection closed. Then "try again" would send it twice. asyncpg uses the
+   same class for a mistake in our code, and that one keeps its 500.
    Fence: `tests/unit/test_db_busy_closed_r8.py`.
+   A drop during a call still answers 503 on a write. **The four send routes of a
+   member are the exception (task 6754):** new mail, draft, forward and WhatsApp.
+   Once the provider has the message, the answer is "sent", also when the
+   database is gone (`gateway/sent_anyway.py`). The lost row of a draft
+   and of WhatsApp runs once more. When that fails too, the answer holds `recorded: false`, and the screen says "do not
+   send it again". Fence: `tests/unit/test_sent_anyway_r8.py`.
 3. **The words.** The gateway's `/health` says `db: "busy"` for 15 s, from
    memory. The shell shows "Metorite is busy" and then "Metorite has caught
    up". A panel shows "Metorite is busy or updating. Wait a moment and try
@@ -2304,7 +2309,8 @@ blocked until one is.
 **Amended by D150 (2026-11-02).** The first visit skips "Choose the apps for
 your sidebar", and the founder's dialog has no invite step.
 `specs/onboarding.md` §4 owns the first-run path. "Change my layout" keeps
-both steps.
+both steps. OB-4 built this on 2026-12-24, behind the flag of the Get started
+card. With that flag off, the steps below hold.
 
 `WelcomeDialog` already mounts in `AppShell`. It asks one question, "What will
 you do most here?", with six answers. The answer picks a preset. The member may
