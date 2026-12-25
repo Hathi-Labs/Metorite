@@ -251,6 +251,7 @@ const ACT_WORDS: Record<string, string> = {
   studio_publish: "publish the app",
   studio_delete_package: "delete the app",
   studio_record_delete: "delete the record",
+  studio_image_delete: "remove a graphic of the app",
   studio_workflow_publish: "publish the workflow",
 };
 
@@ -590,6 +591,11 @@ function describeOne(
         return { kind: "edit", label: "Could not make a graphic of the app", status: "failed" };
       }
       return { kind: "edit", label: running ? "Making a graphic of the app" : "Made a graphic of the app", status };
+    case "studio_image_delete":
+      if (!running && callFailed(result, status)) {
+        return { kind: "edit", label: "Could not remove a graphic of the app", status: "failed" };
+      }
+      return { kind: "edit", label: running ? "Removing a graphic of the app" : "Removed a graphic of the app", status };
     case "studio_view_manage": {
       // `op: list` only reads. Any other op changes a view.
       if (str(args.op)?.toLowerCase() === "list") {

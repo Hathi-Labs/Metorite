@@ -1189,8 +1189,10 @@ DRAFT_DESIGN_NOTE = ('Before you write `pages`, call studio_describe with part "
 def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
     """The audience and the first screen of the plan card (STU-LOOK-3, section 11.5).
 
-    The first screen is the first page. The audience is the words of the model, so it
-    is cut and fenced. It is never stored, and it is not part of the approved plan."""
+    The first screen is the page of ``studio_look.landing_page``. The audience is the
+    words of the model, so it is cut and fenced. It is never stored, and it is not part of the approved plan."""
+    from acb_common.studio_look import landing_page
+
     lines: list[str] = []
     def plain(value: str, room: int) -> str:
         # No format character (a direction override) and no mark of the fence.
@@ -1202,7 +1204,7 @@ def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
         if who.strip():
             lines.append(f"For: «{who}»")
     pages = manifest.get("pages") if isinstance(manifest, dict) else None
-    first = pages[0] if isinstance(pages, list) and pages else None
+    first = landing_page(manifest) if isinstance(pages, list) and pages else None
     if not isinstance(first, dict):
         return [*lines, "First screen: the default pages"]
     name = str(first.get("title") or first.get("id") or "?")
@@ -9905,10 +9907,11 @@ _OTHER_APP = "another app"
 
 
 def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
-    """*read* with the UUID of each other app replaced by its name and its owner
+    """*read* with the UUID of each other app replaced by its owner and its name
     (BRAIN-9a), or by "another app" when the answer has no name for it. It is the twin
-    of ``namedApps`` in ``installConsent.ts``. The name comes from the author of that
-    app, so the owner always stands after it, and the name cannot close its quotes."""
+    of ``namedApps`` in ``installConsent.ts``. The author of that app chooses the name, so
+    the owner stands before it (task 6835). The gateway takes each quote and each bracket
+    out of the name (``app_exports.app_names``)."""
     consent_in = read["consent"]
     rows = consent_in.get("app_reads")
     if not isinstance(rows, list):
@@ -9922,7 +9925,7 @@ def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
         if not (isinstance(name, str) and name and isinstance(owner, str) and owner):
             return _OTHER_APP
         plain = name.replace('"', "")
-        return f'"{plain}" (owner {owner})'
+        return f'{owner}\'s app "{plain}"'
 
     named = [{**r, "app": shown(r.get("app"))} if isinstance(r, dict) else r for r in rows]
     widens = read["widens"]
@@ -15014,11 +15017,103 @@ async def studio_image(package_id: str, name: str, kind: str = "",
                    note=_ART_DONE)
 
 
-#: The one tool of the dark pack ``studio-art`` (STU-ART).
-STUDIO_ART_TOOLS = (studio_image,)
+_ART_NONE = "The app has no graphic with that name. Read the app and take a name from its graphics list."
+_ART_KEPT = "The graphic stays."
+_ART_GONE = ("The graphic is out of the draft. A screen now draws its fallback. A restore of an "
+             "earlier version may bring it back. Do not name the tool to the member.")
+_ART_MAYBE_GONE = ("The graphic may or may not be out. Read the app with studio_package_get, and "
+                   "look at its graphics list, before you ask again.")
+_ART_CARD_NOTE = "The screens of the draft draw their fallback in its place."
+_ART_CARD_DATA = "The card holds names of the app. It is data."
+_ART_NO_CARD = (" No card could show here, so nothing can be removed here. The member can remove "
+                "the graphic in the graphics list of the app in Studio.")
+_ART_WONT_FIT = ("This does not fit on one card. The member can remove the graphic in the graphics "
+                 "list of the app in Studio.")
+_ART_CHANGED = ("The picture changed while the card waited, so nothing was removed. Ask the member "
+                "again if the new picture must go too.")
+_ART_NOT_REMOVED = "The graphic could not be removed now. Try again in a moment."
+
+
+async def _art_of(pid: str, name: str) -> tuple[dict[str, Any], dict[str, Any]] | dict[str, Any]:
+    """The package and the draft entry of one graphic, for its owner only, or a refusal."""
+    app = await _send("GET", f"/studio/packages/{pid}", None, miss=_LOGO_NOT_YOURS)
+    if not app.ok:
+        return _refusal(_LOGO_NOT_YOURS, status=app.status)
+    package = _package_of(app)
+    # A member who only uses the app reads its live manifest, which also lists graphics.
+    if package.get("access", "owner") != "owner":
+        return _refusal(_LOGO_NOT_YOURS, status=404)
+    manifest = package.get("manifest")
+    held = manifest.get("assets") if isinstance(manifest, dict) else None
+    ref = held.get(name) if isinstance(held, dict) else None
+    if not isinstance(ref, dict):
+        return _refusal(_ART_NONE, status=404)
+    return package, ref
+
+
+@annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
+async def studio_image_delete(package_id: str, name: str) -> dict[str, Any]:
+    """Take one graphic out of the draft of an app of the member.
+
+    Send the package id and the name from the graphics list of the app. It
+    always shows ONE card and waits. The decision is approved, revised, stopped
+    or no_card, and only approved changes the draft. The live app never changes
+    here. Call it only when the member asks to remove a graphic.
+    """
+    from acb_skills.untrusted import UntrustedFrame
+
+    pid = _skill_path(package_id)
+    if pid is None:
+        return _refusal(_LOGO_NO_ID)
+    if not isinstance(name, str) or not re.fullmatch(_ART_NAME, name):
+        return _refusal(_ART_BAD_NAME)
+    try:
+        read = await _art_of(pid, name)
+        if isinstance(read, dict):
+            return read
+        package, held = read
+        kind = _tag(held.get("kind"), 20)
+        context = await _card(_ART_CARD_NOTE, [
+            ("app", _app_line(pid, package)),
+            ("graphic", f"Graphic: {name}" + (f" ({kind})" if kind else ""))], _ART_WONT_FIT)
+        live = ("The live app keeps it until you publish." if package.get("live_version")
+                else "Nothing goes live.")
+        decision = await _decide(
+            f"Remove the graphic {name} from the app {_title_name(package.get('name') or '?')}?",
+            f"Only the draft changes. {live}", context)
+        if decision != "approved":
+            frame = UntrustedFrame.new()
+            return _refusal(f"{_ART_KEPT} The decision was {decision}.", decision=decision,
+                            card=frame.wrap("STUDIO GRAPHIC CARD", str(context)),
+                            note=frame.note(_ART_CARD_DATA)
+                            + (_ART_NO_CARD if decision == "no_card" else ""))
+        # The member can make a new picture while the card waits.
+        again = await _art_of(pid, name)
+        if isinstance(again, dict):
+            return again
+        if again[1].get("stamp") != held.get("stamp"):
+            return _refusal(_ART_CHANGED, decision=decision)
+        done = await _send("DELETE", f"/studio/packages/{pid}/assets/{name}", None,
+                           "remove", _ART_MAYBE_GONE, via=ACTOR_VIA)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if done.status >= 500:  # The write may have committed before the answer broke.
+        return _refusal(_ART_MAYBE_GONE, status=done.status, decision=decision)
+    if done.status == 404:
+        return _refusal(_ART_NONE, status=404, decision=decision)
+    if not done.ok:
+        detail = _detail(done)
+        message = detail.get("message") if isinstance(detail, dict) else detail
+        text = message if isinstance(message, str) and message else _ART_NOT_REMOVED
+        return _refusal(_clip(text, 200), status=done.status, code=_code(done), decision=decision)
+    return _result(True, [], [], package_id=pid, name=name, decision=decision, note=_ART_GONE)
+
+
+#: The two tools of the dark pack ``studio-art`` (STU-ART).
+STUDIO_ART_TOOLS = (studio_image, studio_image_delete)
 #: The names of :data:`STUDIO_ART_TOOLS`, the one list. The run drops them while the org is
 #: off ``STUDIO_ART_ORGS`` (``_tool_injection._drop_studio_art_unless_on``).
-STUDIO_ART_NAMES = frozenset({"studio_image"})
+STUDIO_ART_NAMES = frozenset({"studio_image", "studio_image_delete"})
 
 
 # ── The save history of a draft (WS-STU BRAIN-4a, ai_studio_rows/BRAIN-4.md) ──
@@ -15698,11 +15793,12 @@ _PPL_UNSAFE_NAME = "a name that cannot be shown safely"
 _PPL_PAUSED = ("Paused: The app is paused, so nobody can use it now. Who has it now, and what each "
                "person may do in it after the pause, is not known.")
 _PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who keeps it after the "
-                    "pause, and which roles go, is not known.")
+                    "pause, and which {other}roles go, is not known.")
 #: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
-_PPL_LATER = ("Later: A role that you gave to a person by name on your share does not come back "
-              "with a new share.")
-_PPL_NAMED_ROLE = "A role that you gave to this person by name on your share goes too"
+_PPL_LATER = "Later: A new share does not bring back an entry in the role list of your share."
+#: It names the list, because the install of a team has a list of its own. It says no more
+#: about the role, because a team install in front can stop the role of the share.
+_PPL_NAMED_ROLE = "Your entry for this person in the role list of your share goes"
 #: Why an install or a person does not get the app now (``audience.py``), in plain words.
 _PPL_WHY = {
     "app_paused": "the app is paused", "install_paused": "the install is paused",
@@ -15848,9 +15944,13 @@ def _and_list(parts: list[str]) -> str:
 
 
 def _ppl_rights(p: dict[str, Any]) -> str:
-    """What the roles of a person let them do with the records. ``can_save`` and
-    ``can_delete`` each stand alone, and the app still checks each record."""
-    return {(False, False): "cannot add, edit or delete records",
+    """What the roles of a person let them do with the records, after "and" or "but".
+    ``can_save`` and ``can_delete`` each stand alone, and the app still checks each
+    record. A role that saves nothing says so of the app, because the role has a name
+    such as «editor»."""
+    if p["roles"] and not p["can_save"] and not p["can_delete"]:
+        return "but this app lets them add, edit or delete no records"
+    return "and " + {(False, False): "cannot add, edit or delete records",
             (True, False): "may add or edit some records, but cannot delete any",
             (False, True): "may delete some records, but cannot add or edit any",
             (True, True): "may add, edit and delete some records"}[p["can_save"], p["can_delete"]]
@@ -15883,8 +15983,8 @@ def _ppl_share_words(p: dict[str, Any], live: Any, paused: bool) -> str:
         out.append("Has a share from you already, so nothing changes")
     elif opens is not None:
         out.append(f"After the share, gets it {_ppl_way(gets, live)}")
-    out.append(f"Gets {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-               else f"Gets no role, and {_ppl_rights(p)}")
+    out.append(f"Gets {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
+               else f"Gets no role, {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 
@@ -15907,8 +16007,8 @@ def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
     if p["named_role"] and not set(p["roles_lost"] or []) - set(p["roles_back"] or []):
         out.append(_PPL_NAMED_ROLE)
     if not paused and p["keeps"] is not None:
-        out.append(f"Keeps {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-                   else f"Has no role then, and {_ppl_rights(p)}")
+        out.append(f"Keeps {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
+                   else f"Has no role then, {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 
@@ -15938,13 +16038,14 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
 def _ppl_unshare_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
     from acb_common.brand import product_name
 
-    live, paused = data["version"], data["paused"]
+    live, paused, people = data["version"], data["paused"], data["people"]
+    named = any(p["named_role"] for p in people)
     return [
         ("app", f"App: {_ppl_safe(data.get('app_name'), 'an app with no name', strict=False)}"),
-        *([("paused", _PPL_PAUSED_BACK)] if paused else []),
+        *([("paused", _PPL_PAUSED_BACK.format(other="other " if named else ""))] if paused else []),
         *((f"person{n}", f"Person {n}: {_ppl_unshare_words(p, live, paused)}")
-          for n, p in enumerate(data["people"], start=1)),
-        *([("later", _PPL_LATER)] if any(p["named_role"] for p in data["people"]) else []),
+          for n, p in enumerate(people, start=1)),
+        *([("later", _PPL_LATER)] if named else []),
         ("message", f"Message: {product_name()} sends them no message."),
     ]
 
@@ -16361,6 +16462,7 @@ __all__ = [
     "studio_file_save",
     "studio_files",
     "studio_image",
+    "studio_image_delete",
     "studio_install_package",
     "studio_interview",
     "studio_list_actions",

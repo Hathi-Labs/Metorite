@@ -2205,9 +2205,9 @@ _STUDIO_LOGO_WORDS = (
     "new logo for my studio app", "new logo for the app", "make a logo for the app", "app logo", "regenerate the logo",
 )
 
-#: The rules of the ``studio-art`` pack (WS-STU STU-ART, task 6546). The one tool that it names
-#: is the tool of this pack.
-_STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that makes a graphic of a Studio app. Use it yourself.
+#: The rules of the ``studio-art`` pack (WS-STU STU-ART, task 6546). The two tools that it names
+#: are the tools of this pack.
+_STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that makes a graphic of a Studio app, and studio_image_delete. Use them yourself.
 - Call it with the package id and a name such as hero or orders. For a new name also give the
   kind: icon, illustration, banner or cover. Put what it shows in the subject.
 - Make each graphic ONCE, after the member approved the plan and the app is saved. Make a few, and
@@ -2220,6 +2220,7 @@ _STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that
 - Read the app first. Its graphics list shows the names it has. A call with one of them replaces
   that picture, so use a new name unless the member asks for a change.
 - When the result says that nothing was made, tell the member the reason in plain words.
+- To remove a graphic, call studio_image_delete, and only when the member asks. It shows one card.
 - Never name a tool to the member. Say what it does in product words.
 """
 
@@ -2228,6 +2229,8 @@ _STUDIO_ART_WORDS = (
     "icon for my app", "icons for my app", "icons for my studio app", "graphics for my app",
     "graphics for my studio app", "banner for my app", "illustration for my app",
     "cover image for my app", "picture for my app",
+    "remove the banner from my app", "delete the hero image of my app", "remove the icon from my app",
+    "delete the graphic from my app", "remove the graphics from my app",
 )
 
 #: The rules of the ``studio-history`` pack (WS-STU BRAIN-4a, task 6662). The one tool that it
@@ -3535,11 +3538,11 @@ PACKS: dict[str, Pack] = {
         words=_STUDIO_LOGO_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
-    # WS-STU STU-ART (task 6546): the one tool of a graphic of an app. As ``studio-logo``: no
+    # WS-STU STU-ART (task 6546): the two tools of a graphic of an app. As ``studio-logo``: no
     # surface and NOT in FOLLOWS.
     "studio-art": Pack(
         slug="studio-art",
-        when="Load to make an icon, a banner or a picture of a Studio app.",
+        when="Load to make or remove an icon, a banner or a picture of a Studio app.",
         rules=_STUDIO_ART_RULES,
         words=_STUDIO_ART_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
@@ -3783,8 +3786,8 @@ PACKS: dict[str, Pack] = {
     ),
     "crm-more": Pack(
         slug="crm-more",
-        when=("Load for a CRM delete, contacts of a deal, a module record, a rename of "
-              "a record type, saved CRM views, digests or record counts."),
+        when=("Load for a CRM record delete, contacts of a deal, a module record, a "
+              "rename of a record type, CRM views, digests or record counts."),
         rules=_CRM_MORE_RULES,
         references=(_CRM_RECORD_ACT,),
         words=("crm view", "crm views", "view of the leads", "view of the deals", "crm digest",
@@ -4493,9 +4496,10 @@ def packs_on(org: object) -> frozenset[str]:
 
     The caller passes the bound tenant of the run, never a value from request
     input (R5, ``user_management_contract.md`` R11). Any value other than
-    empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). OA-7c added the
-    one caller, ``orchestrator.executor._start_pack_turn``, and the fence in
-    ``tests/unit/test_tool_packs_registry.py`` names it.
+    empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Its two callers are
+    ``orchestrator.executor._start_pack_turn`` (OA-7c) and
+    ``orchestrator.consult._open_packs`` (RSA-3 row A). The fence in
+    ``tests/unit/test_tool_packs_registry.py`` names both.
     """
     org_id = str(org or "").strip().lower()
     if not org_id:
@@ -4611,16 +4615,23 @@ def seamless_any() -> bool:
 # run and keeps it in :attr:`PackRun.retired`. :func:`packs_on` reads the flag too,
 # for :data:`CRM_SETUP_PACKS`. A run with no record (a shared room, a delegated
 # run, a run with no card, a batch run, an exit of the apply with None) keeps
-# each specialist, until RSA-3 moves those callers. Row H is built: the routes
-# ``/agent/run`` and ``/agent/run/async`` refuse a run of a retired owner. Fence: ``tests/unit/test_specialists_retired.py``.
+# each specialist, until RSA-3 moves those callers. Fence:
+# ``tests/unit/test_specialists_retired.py``.
+#
+# RSA-3 built two rows. Row H: ``/agent/run`` and ``/agent/run/async`` refuse a run
+# of a retired owner. Row M: ``GET /agent`` marks it, so no picker offers it. Fence:
+# ``tests/unit/test_specialists_retired_callers.py``.
 
 #: The owners whose specialist the chat path retires (RSA-2). CRM joined with
 #: RSA-2a (task 4564): :data:`CRM_SETUP_PACKS` hold the 56 tools that no pack held,
 #: and the same flag turns them on. WhatsApp joined on 2026-12-24 (RSA-2c, task 6749). It owns
 #: no pack: the ``team-chats`` pack holds the real groups, and §10.7 (RSA-2c)
-#: says where each other act of that agent goes.
+#: says where each other act of that agent goes. ``task-manager`` and ``apis-config``
+#: joined with RSA-2d (task 6759). They own no pack either, and §10.7 (RSA-2d) names a home
+#: for each of their tools.
 RETIRED_OWNERS: frozenset[str] = frozenset(
-    {"crm-assistant", "email-assistant", "projects-assistant", "whatsapp-assistant"})
+    {"apis-config", "crm-assistant", "email-assistant", "projects-assistant",
+     "task-manager", "whatsapp-assistant"})
 
 #: B3. The one answer of a failed or refused load, and of a refused hand-off,
 #: for a retired owner. It names no agent and no ``call_agent``.
@@ -4642,7 +4653,8 @@ _CRM_SETUP_LINES: dict[str, str] = {
     "crm-setup": "crm-setup (stages, lost reasons, form fields, business rules)",
     "crm-mapping": "crm-mapping (the Zoho field map and the set-up questions)",
     "crm-sync": "crm-sync (the Zoho sync)",
-    "crm-more": "crm-more (a delete, the contacts of a deal, module records, saved views, counts)",
+    "crm-more": "crm-more (a record delete, the contacts of a deal, module records, a rename of a "
+                "record type, saved views, digests, counts)",
 }
 
 #: The lines of the rules of a pack that send work to the owner by
@@ -4679,11 +4691,13 @@ def specialists_retired_on(org: object) -> bool:
     empty list, an empty *org*, an org that the list does not name and a
     fault in the settings read each give False.
 
-    The caller passes the bound tenant of the run (``current_tenant()``),
-    never a value from request input (R5). The callers are :func:`packs_on` and
-    :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
+    The caller passes the bound tenant (``current_tenant()``, or the
+    ``organization_id`` that auth put on the user of the request), never a value
+    from request input (R5). The callers are :func:`packs_on` and :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
     ``orchestrator._tool_injection._apply_tool_packs`` and
-    ``gateway.routes.agent._refuse_retired_agent`` (RSA-3 row H). Any value other than
+    ``gateway.routes.agent._refuse_retired_agent`` and ``_stamp_retired`` there
+    (RSA-3 rows H and M), and ``agent_dispatch.run_check`` and
+    ``assignees._agent_rows`` of the Projects routes (row I). Any value other than
     empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
     ``tests/unit/test_specialists_retired.py``.
     """
@@ -6896,10 +6910,11 @@ def _hold_note(owner: str, ctx: Mapping[str, Any] | None = None) -> str:
 #: raises: a forgotten entry would keep a persona line that sends work to a
 #: tool that has left. Fence: ``tests/unit/test_tool_packs_choice.py``.
 #: PAR-2a: the owner of ``org-admin`` has no persona text either.
-#: RSA-2c: neither has the WhatsApp assistant, which owns no pack.
+#: RSA-2c and RSA-2d: neither have the three retired owners of no pack.
 NO_PERSONA_BULLETS: frozenset[str] = frozenset({"crm-assistant", "studio-builder",
                                                  "settings-keeper", "org-admin",
-                                                 "whatsapp-assistant"})
+                                                 "whatsapp-assistant", "task-manager",
+                                                 "apis-config"})
 
 #: OA-8b fix round 1 (P2-2). The owners whose specialist tool STAYS beside a
 #: loaded pack, unless the loader reaches the owner (``via_loader``) or the run

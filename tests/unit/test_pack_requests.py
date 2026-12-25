@@ -91,7 +91,6 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
-    # -- crm-records --
     # -- crm-setup (RSA-2a, task 4564) --
     "crm_apply_setup": ("set up our crm with a sales and a service pipeline",),
     "crm_conversion_mapping": ("show the conversion map of our leads",),
@@ -452,6 +451,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # STU-ART (task 6546): a graphic of an app, in the dark pack studio-art.
     "studio_image": ("make icons for my studio app",
                      "make a banner for my app"),
+    "studio_image_delete": ("remove the banner from my app",
+                            "delete the hero image of my app"),
     # BRAIN-4a (task 6662): the saved versions of a draft, in the dark pack studio-history.
     "studio_revisions": ("which versions of my claims app do I have?",
                          "undo my last change to the app",

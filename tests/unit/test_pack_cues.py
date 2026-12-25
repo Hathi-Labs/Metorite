@@ -95,7 +95,7 @@ WHEN = {
         "Load to check the look of the first page of a Studio app against the look rubric."),
     # WS-STU STU-LOGO (task 5588): the one-tool pack of the app logo, of the studio owner.
     "studio-logo": "Load to make or replace the logo of a Studio app.",
-    "studio-art": "Load to make an icon, a banner or a picture of a Studio app.",
+    "studio-art": "Load to make or remove an icon, a banner or a picture of a Studio app.",
     # WS-STU BRAIN-4a (task 6662): the one-tool pack of the saved versions, of the studio owner.
     "studio-history": (
         "Load to list the saved versions of the draft of a Studio app, or to restore one."),
@@ -171,8 +171,8 @@ WHEN = {
         "set-up questions."),
     "crm-sync": "Load for the Zoho sync of the CRM: its state, a sync now, or the move away from Zoho.",
     "crm-more": (
-        "Load for a CRM delete, contacts of a deal, a module record, a rename of "
-        "a record type, saved CRM views, digests or record counts."),
+        "Load for a CRM record delete, contacts of a deal, a module record, a "
+        "rename of a record type, CRM views, digests or record counts."),
     # STU-MAPS MAPS-1b-i (task 6256): dark, off MAPS_ORGS. No route words (task 6297).
     # Task 6440: a map of India loads the pack, and no file draws a border by hand.
     "maps": "Load for a map: places, figures by region, or India, its states and districts. Never draw a border in a file.",
