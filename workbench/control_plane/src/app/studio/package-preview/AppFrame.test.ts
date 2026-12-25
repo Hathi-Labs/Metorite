@@ -218,6 +218,12 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     expect(nodes).toHaveLength(0);
     expect(show("pkg=p1&page=a", NONE)).toContain(NO_RECORDS);
   });
+  it("the header of a hidden page draws no count, also with an old answer in the cache", () => {
+    putCache(sourceKey(DOOR, { action: "object:job.list", args: { limit: 1 } }), withMeta([], { total: 0 }));
+    expect(show("pkg=p1&page=a", { job: READS, material: READS })).toContain("data-header-count");
+    expect(show("pkg=p1&page=a", MIXED)).not.toContain("data-header-count");
+    clearCache();
+  });
   it("a mixed page draws the block that the member reads, and says it of the others", () => {
     const html = show("pkg=p1&page=c", MIXED);
     expect(times(html, HIDDEN)).toBe(2);

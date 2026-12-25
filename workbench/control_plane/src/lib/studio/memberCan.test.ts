@@ -114,7 +114,7 @@ describe("package.can", () => {
     expect(mayRun(OWNER, { uses: "logic:poster" })).toBe(true);
   });
   it("the words: the owner sentence with the flag off, and the role sentences with `can`", () => {
-    expect([OFF, READER, WRITER].map(readOnlyWords)).toEqual([READ_ONLY_SENTENCE, NO_ROLE_SENTENCE, ROLE_SENTENCE]);
+    expect([OFF, READER, WRITER].map((who) => readOnlyWords(who))).toEqual([READ_ONLY_SENTENCE, NO_ROLE_SENTENCE, ROLE_SENTENCE]);
     expect([OWNER, OFF, READER, WRITER].map(writesAny)).toEqual([true, false, false, true]);
   });
 });

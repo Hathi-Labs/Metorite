@@ -68,6 +68,7 @@ describe("the question and the sentence of the bar", () => {
     expect([NONE, MIXED, READER, { owner: false }].map(say)).toEqual([NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE]);
     const adds: Rights = { owner: false, can: parseCan({ job: { ...NOTHING, verbs: ["create"] }, material: NOTHING }) };
     expect(say(adds)).toBe(ROLE_SENTENCE);
+    expect(seesNothing(adds, [JOB, MAT])).toBe(false);
     expect(seesNothing(NONE, [])).toBe(false);
   });
 });
