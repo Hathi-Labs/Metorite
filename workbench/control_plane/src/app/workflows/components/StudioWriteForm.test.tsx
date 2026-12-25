@@ -472,6 +472,7 @@ describe("a record change can start the step (BRAIN-5c)", () => {
  * M7. Give `useValueContext` empty rules when the gateway sends none: "changes nothing without the flag".
  * M8. Drop `record?.problems` from the errors of either form: "says at the field why".
  * M9. Drop the refresh of the "Try again" button: "reads the package again".
+ * M11. Draw the button in each case, or in none: "has one way back to a fixed value".
  * M10. Drop the owner test of `useValueContext`: "reads the source app for the owner only".
  */
 describe("a value of the record (BRAIN-5d-2)", () => {
@@ -517,7 +518,9 @@ describe("a value of the record (BRAIN-5d-2)", () => {
     seedSource();
     const html = draw(taken({ title: REF }), started(), on);
     expect(html).toContain("From the Request in Purchases that starts the workflow");
-    expect(html).toContain("Use a fixed value for Title");
+    // The list beside the label holds "Fixed value", so no button says it twice.
+    expect(html).toContain("Where Title comes from");
+    expect(html).not.toContain("Use a fixed value for Title");
     expect(html).toContain("People who can read Tickets can then read these values");
     expect(html).toContain("a record with no value here stops the run");
     expect(html).not.toContain("trigger.record");
@@ -540,6 +543,28 @@ describe("a value of the record (BRAIN-5d-2)", () => {
     expect(said(taken({ title: REF }, { source: { package_id: SRC, object: "visit" } }))).toContain("another kind of record");
     const edit = write({ ...change, data: { title: "{{trigger.record.salary}}" }, source });
     expect(said(edit)).toContain("Salary is a sensitive field.");
+  });
+
+  it("has one way back to a fixed value: the list, or a button where there is no list", () => {
+    seed();
+    seedSource();
+    const ways = (n: WorkflowGraphNode, triggers = [trigger()]) => {
+      const html = draw(n, started("owner", triggers), on);
+      expect(html).toContain("data-taken-value");
+      return [html.includes("Where Title comes from"), html.includes("Use a fixed value for Title")];
+    };
+    const [LIST, BUTTON] = [[true, false], [false, true]];
+    // "Pick again": the stored field is refused, and the list still offers others.
+    expect(ways(taken({ title: "{{trigger.record.gone}}" }))).toEqual(LIST);
+    expect(draw(taken({ title: "{{trigger.record.gone}}" }), started(), on)).toContain("Pick again");
+    expect(ways(taken({ title: REF }, { source: undefined }))).toEqual(LIST);
+    expect(ways(taken({ title: REF }), [{ kind: "schedule", enabled: true, config: {} }])).toEqual(BUTTON);
+    const gone = trigger();
+    expect(ways(taken({ title: REF }), [{ ...gone, config: { ...gone.config, event_type: "studio.record.deleted" } }])).toEqual(BUTTON);
+    // The app of the source is not read yet.
+    clearAll();
+    seed();
+    expect(ways(taken({ title: REF }))).toEqual(BUTTON);
   });
 
   it("offers no picker without one app and one kind of record, and says why", () => {

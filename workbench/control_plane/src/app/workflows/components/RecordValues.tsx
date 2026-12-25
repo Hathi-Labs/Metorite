@@ -214,13 +214,16 @@ export function useTakenValues(
           {words.from && <span className="block text-[10px] text-muted-foreground">{words.from}</span>}
         </div>
         {empty && <p className={NOTE}>{empty}</p>}
-        <Button type="button" variant="secondary" size="sm" aria-label={`Use a fixed value for ${labelOf(f)}`} 
-          onClick={() => {
-            clear(f.key);
-            setBack((b) => ({ id, presses: b.presses + 1 }));
-          }}>
-          Use a fixed value
-        </Button>
+        {/* The list beside the label holds "Fixed value". The button stands only where there is no list. */}
+        {offers(f).length === 0 && (
+          <Button type="button" variant="secondary" size="sm" aria-label={`Use a fixed value for ${labelOf(f)}`} 
+            onClick={() => {
+              clear(f.key);
+              setBack((b) => ({ id, presses: b.presses + 1 }));
+            }}>
+            Use a fixed value
+          </Button>
+        )}
       </div>
     );
   };

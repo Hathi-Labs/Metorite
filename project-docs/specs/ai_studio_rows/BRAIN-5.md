@@ -185,7 +185,7 @@ The offer is no security boundary. The save, the publish and the run keep their 
 
 `lib/recordValues.ts` holds the rules, and `RecordValues.tsx` draws them in the form of the step. The gateway still decides at the publish, at the card and at the write.
 
-**What a person does.** The owner opens the step, and picks a field of the record beside a value. The form shows the field, the kind of record and the app in words. The owner can go back to a fixed value at any time.
+**What a person does.** The owner opens the step, and picks a field of the record beside a value. The form shows the field, the kind of record and the app in words. The first row of the list is "Fixed value". Where a stored value has no list, a button gives the fixed value back.
 
 1. **One source of the rules.** `GET /workflows/catalog` sends them as `record_write.values`. They are the types that copy, the events with values, and the kinds of rule that compute a field. `record_values.offer` owns them. The secret names come from 5c. The tests of the gateway and of the editor read one file, `recordValues.json`.
 2. **The list.** It holds only a field of the same type and the same `many`. It leaves out a computed field, a sensitive field and a secret name. A field that the member may not read is out too. A target field that a card hides gets no list.
