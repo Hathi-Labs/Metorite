@@ -1035,40 +1035,51 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           ) : null
         }
       >
-        <AgentBlockHead
-          icon={lost ? "CircleAlert" : asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
-          iconClass={asking || lost ? "text-warning" : "text-primary"}
-          title={
-            lost ? STOPPED_COPY.one(who) : asking
-              ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
-              : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
-          }
-          wrap={lost || (asking && gone !== null)}
-          time={lost ? null : elapsed}
-          end={
-            !lost && (openControl || stopControl) ? (
-              <>
-                {openControl}
-                {stopControl}
-              </>
-            ) : undefined
-          }
-          sub={
-            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-              {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
-              {state && state !== "working" && state !== "answered" && !asking && !lost ? (
-                <AgentPill
-                  state={state}
-                  size="sm"
-                  clientVia={live.client_via}
-                  memberEmail={live.member_email}
-                  thought={ephemeral}
-                  labels={personLabels}
-                />
-              ) : null}
-            </span>
-          }
-        />
+        {lost ? (
+          // No time, no Stop and no Open: no agent is there.
+          <AgentBlockHead
+            icon="CircleAlert"
+            iconClass="text-warning"
+            title={STOPPED_COPY.one(who)}
+            wrap
+            sub={machine ? BLOCK_COPY.onMachine(machine) : undefined}
+          />
+        ) : (
+          <AgentBlockHead
+            icon={asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
+            iconClass={asking ? "text-warning" : "text-primary"}
+            title={
+              asking
+                ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
+                : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
+            }
+            wrap={asking && gone !== null}
+            time={elapsed}
+            end={
+              openControl || stopControl ? (
+                <>
+                  {openControl}
+                  {stopControl}
+                </>
+              ) : undefined
+            }
+            sub={
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
+                {state && state !== "working" && state !== "answered" && !asking ? (
+                  <AgentPill
+                    state={state}
+                    size="sm"
+                    clientVia={live.client_via}
+                    memberEmail={live.member_email}
+                    thought={ephemeral}
+                    labels={personLabels}
+                  />
+                ) : null}
+              </span>
+            }
+          />
+        )}
 
         {/* LIMIT-1c: a session that waits on the Claude limit of its machine. */}
         {pausedLimitOf(live.paused_limit) && !lost ? (

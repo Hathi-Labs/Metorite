@@ -256,8 +256,10 @@ describe("where it draws", () => {
 
   // Mutation caught: the head says "works on it" with a running time above the notice.
   it("the task block of a stopped agent says so, with no time, no Stop and no reply box", () => {
+    const head = /\{lost \? \(\s+\/\/[^\n]*\n\s+<AgentBlockHead([\s\S]*?)\/>\s+\) : \(\s+<AgentBlockHead/.exec(panel)?.[1] ?? "";
+    expect(head).toContain("title={STOPPED_COPY.one(who)}");
+    expect(head).not.toMatch(/time=|end=|elapsed|Control/);
     for (const part of [
-      "lost ? STOPPED_COPY.one(who) :", "time={lost ? null : elapsed}", "!lost && (openControl || stopControl)",
       "canReply && !lost ?", 'blk === "starting" && !lost', '!asking && !lost && ephemeral && live.status !== "failed" ? (',
     ]) expect(panel).toContain(part);
     expect(STOPPED_COPY.one("Claude Code")).toBe("Claude Code stopped before it finished");
