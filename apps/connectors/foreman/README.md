@@ -45,6 +45,7 @@ Each command accepts `--json`.
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
+| `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
 
 `signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
 
@@ -106,6 +107,19 @@ With this setting, `foreman watch` starts each job as `claude --bg` with Remote 
 - Run `claude` in the folder one time and accept the trust question. Else the job starts without Remote Control, and `foreman read <id>` says so.
 - Claude Code does not document the file that holds the link. When a later version removes it or names a new state, the job fails after 90 seconds and says so.
 - A session that waits for a person for 10 minutes gives its slot back and stays open. A working session with no change for 3 hours is stopped.
+
+### Keep Claude Code current each day
+
+Run `foreman config dailyCliUpdate on`. The default is `off`.
+
+With this setting, `foreman watch` runs `foreman agents update claude` one time in 24 hours. It runs with and without a runner token.
+
+- A failed update uses the try of that day. The next try comes 24 hours later.
+- While an update runs, a new Claude Code job waits. Jobs that run go on, and a stop from Metorite still arrives.
+- When you press Ctrl+C, the watcher ends at once. The update finishes its checks by itself.
+- `foreman watch --off` does not stop the daily update. To stop it, run `foreman config dailyCliUpdate off`.
+- Foreman updates only the native install of Claude Code. On Windows, with an npm copy, or as an administrator, it starts no update and says why in one line.
+- `foreman watch --status` shows the setting, the last time and the result. `watch/watch.log` has the same facts, with no output of Claude Code.
 
 ### When no agent could take a task
 

@@ -4,6 +4,7 @@ style + learned-edit capture, and the draft/save endpoints."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterator
@@ -104,6 +105,7 @@ from gateway.routes.email.transport.send import (
     load_artifact_attachments,
     reply_row_match,
 )
+from gateway.sent_anyway import keeps_the_send, took
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -581,7 +583,9 @@ def _live_draft_text(msg: Any) -> str:
     return body or html_to_text(getattr(msg, "body_html", "") or "")
 
 
-async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
+async def _cleanup_thread_drafts(
+    account_id: str, thread_id: str, sent_id: str | None = None,
+) -> None:
     """Trash the draft that Metorite left in a thread, after a reply is sent
     — e.g. a DRAFT_EMAIL draft a rule created, which the user never sent
     because they composed their own reply. Best-effort background task.
@@ -608,6 +612,10 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
 
     ⚠️ Both send routes add this task BEFORE ``_learn_from_sent``, because
     that task deletes the AI record. Starlette runs the tasks in order.
+
+    ⚠️ *sent_id* is the draft that just went out. Its row can still be here when
+    the database dropped after the send (task 6754). It is a sent mail now, and
+    this task never trashes it.
 
     🔴 No provider call runs inside a database block (round 2). Block R reads
     and closes. Then each provider call (authenticate, the live read, the
@@ -656,6 +664,7 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
                 "WHERE account_id = :aid AND thread_id = :tid "
                 "AND LOWER(COALESCE(folder, '')) IN ('drafts', 'draft')"
             ), {"aid": account_id, "tid": thread_id})).fetchall()
+            rows = [r for r in rows if str(r.id) != str(sent_id)]
             candidates = [r for r in rows if _fold(r.body_text) in wrote]
             # Round 2: no draft of the thread holds the template text any
             # more, so the member sent the template draft (or removed it).
@@ -4882,7 +4891,21 @@ async def _note_draft_send(user: UserContext, drow: Any) -> None:
     await sent_mark.note_send(org, user.email or "", subject=drow.subject or "", **people)
 
 
+#: The delete of the local row of a draft that went out.
+DROP_DRAFT_SQL = "DELETE FROM email_messages WHERE id = :id"
+
+
+async def _drop_sent_draft(req: DraftSendRequest) -> None:
+    """The same delete in its own session, after the first one was lost. The
+    route proved the owner of the mailbox before the send."""
+    async with _tenant_session() as db:
+        await db.execute(
+            text(DROP_DRAFT_SQL + " AND account_id = :aid"),
+            {"id": req.draft_id, "aid": req.account_id})
+
+
 @router.post("/drafts/send")
+@keeps_the_send
 async def send_draft_endpoint(
     req: DraftSendRequest,
     background: BackgroundTasks,
@@ -5048,11 +5071,28 @@ async def send_draft_endpoint(
                         await provider.send_draft(drow.provider_message_id)
                 except NotImplementedError:
                     await _send_new_and_trash()
+            # Task 6754: from here the mail has gone. The delete of the row can
+            # run again, because a draft that stays invites a second send.
+            took({"sent": True}, functools.partial(_drop_sent_draft, req))
+            # Reply complete: learn from the sent body and move the thread out of
+            # "Reply" → Awaiting Reply (same hooks as the full /send path).
+            if drow.thread_id:
+                from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
+                    _mark_thread_replied,
+                )
+                # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
+                # `_learn_from_sent` deletes the `email_ai_drafts` row.
+                background.add_task(
+                    _cleanup_thread_drafts, req.account_id, drow.thread_id,
+                    req.draft_id)
+                background.add_task(
+                    _learn_from_sent, req.account_id, drow.thread_id,
+                    drow.body_text or "")
+                background.add_task(
+                    _mark_thread_replied, req.account_id, drow.thread_id,
+                    drow.body_text or "", drow.subject or "")
             # The draft has left the mailbox — remove the local row.
-            await db.execute(
-                text("DELETE FROM email_messages WHERE id = :id"),
-                {"id": req.draft_id},
-            )
+            await db.execute(text(DROP_DRAFT_SQL), {"id": req.draft_id})
         # WS-PZ MM-1: the member's own send of a draft, after the provider took
         # it. The composer, the inline reply and a yes on a chat card send here.
         # The send-later sweep sends inside ``member_actions.job_acts``, so it
@@ -5067,22 +5107,6 @@ async def send_draft_endpoint(
                       "new_thread": not drow.thread_id},
             targets=member_actions.sent_to(
                 to, getattr(provider, "last_refused", None) or ()))
-        # Reply complete: learn from the sent body and move the thread out of
-        # "Reply" → Awaiting Reply (same hooks as the full /send path).
-        if drow.thread_id:
-            from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
-                _mark_thread_replied,
-            )
-            # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
-            # `_learn_from_sent` deletes the `email_ai_drafts` row.
-            background.add_task(
-                _cleanup_thread_drafts, req.account_id, drow.thread_id)
-            background.add_task(
-                _learn_from_sent, req.account_id, drow.thread_id,
-                drow.body_text or "")
-            background.add_task(
-                _mark_thread_replied, req.account_id, drow.thread_id,
-                drow.body_text or "", drow.subject or "")
         return {"sent": True}
 
 
