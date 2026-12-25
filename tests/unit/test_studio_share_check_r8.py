@@ -163,7 +163,8 @@ def test_r8_the_owner_checks_shares_and_the_person_opens(world) -> None:  # noqa
         "installed_version": 1, "kept": True, "ends_at": None, "paused": False,
         "people": [
             {"email": e, "name": n, "has_studio": s, "guest": False, "roles": [],
-             "can_save": False, "shared": False, "opens": None}
+             "can_save": False, "can_delete": False, "shared": False, "opens": None,
+             "gets": {"through": "share", "team": None, "version": 1}}
             for e, n, s in ((ANA_LOW, "Ana Diaz", True), (CAT, "Cat Moss", True),
                             (GUS, "Gus Guest", False))
         ]}
@@ -505,9 +506,11 @@ def test_r8_case_12_an_unshare_says_who_keeps_the_app(world) -> None:  # noqa: F
     by_name = _ok(_run(world, lambda: _check(world, "Sue Spender", act="unshare")))
     assert by_name["asked"][0]["result"] == "none"
     by_mail = _ok(_run(world, lambda: _check(world, SUE, act="unshare")))
+    [sue] = _rows(world, "SELECT CAST(id AS text) FROM app_user WHERE CAST(:p AS text) <> '' "
+                         f"AND email = '{SUE}'")
     assert by_mail["people"] == [
-        {"email": SUE, "name": None, "has_studio": False, "guest": False,
-         "roles": [], "can_save": False, "keeps": None, "roles_lost": []}]
+        {"email": SUE, "user_id": sue, "name": None, "has_studio": False, "guest": False,
+         "roles": [], "can_save": False, "can_delete": False, "keeps": None, "roles_lost": []}]
     # The words are true: after the unshare, each person has what the card said.
     for person in (ANA, BEN, CAT, SUE):
         assert _run(world, lambda p=person: _unshare(world, p)) == (200, {"removed": True})
@@ -567,6 +570,30 @@ def test_r8_cases_13_and_14_an_unshare_ends_the_role(world) -> None:  # noqa: F8
     assert got[3] == (200, {"people": [ANA_LOW]})
     [roles] = _rows(world, "SELECT role_map FROM package_install WHERE app_id = CAST(:p AS uuid)")
     assert ANA_LOW not in json.dumps(roles)
+
+
+def test_r8_an_unshare_by_the_id_puts_no_address_in_the_path(world) -> None:  # noqa: F811
+    """The id of the check works, also for a suspended person. Each other id of a member of
+    the org, of org B or of nobody gives one answer, and the id of the owner is refused."""
+    def ident(email: str) -> str:
+        return _rows(world, "SELECT CAST(id AS text) FROM app_user WHERE CAST(:p AS text) <> '' "
+                            f"AND email = '{email}'")[0]
+
+    async def go() -> list[Any]:
+        _ok(await _call(world, "share_package", {"people": [ANA, SUE]}))
+        _status(world, SUE, "suspended")
+        card = _ok(await _check(world, ANA, SUE, act="unshare"))
+        assert [p["user_id"] for p in card["people"]] == [ident(ANA), ident(SUE)]
+        nobody = [await _unshare(world, i) for i in (ident(CAT), ident(ZED), str(uuid.uuid4()))]
+        assert _grants(world) == [ANA_LOW, SUE]
+        own = await _unshare(world, ident(OWEN))
+        other = await _unshare(world, ident(ANA), email=ZED, org=world.b)
+        return [nobody, own, other, [await _unshare(world, p["user_id"]) for p in card["people"]]]
+
+    nobody, own, other, gone = _run(world, go)
+    assert nobody == [(200, {"removed": False})] * 3
+    assert own[0] == 422 and own[1]["code"] == "own_address" and other == (404, "Not found")
+    assert gone == [(200, {"removed": True})] * 2 and _grants(world) == []
 
 
 # ── An archived install, and each mix of installs ──────────────────────────
@@ -753,6 +780,8 @@ def test_r8_a_share_can_win_over_the_copy_of_the_person(
                       "AND scope_subject = :s", d=days, s=OWEN)
         [got] = _ok(_run(world, lambda: _check(world, CAT)))["people"]
         assert got["opens"] == {"through": "other", "team": None, "version": None}
+        assert got["gets"]["through"] == ("share" if roles else "other")
+        assert got["gets"]["version"] == (2 if roles else None), "no version of another copy"
         assert got["roles"] == roles
         assert got["can_save"] is bool(roles)
 
@@ -768,9 +797,9 @@ def test_r8_a_paused_app_says_no_role_and_the_end_of_the_pause_moves_the_hash(
     pause = "UPDATE apps SET paused_at = {} WHERE id = CAST(:p AS uuid)"
     _admin(world, pause.format("now()"))
     card = _ok(_run(world, lambda: _check(world, ANA)))
-    unknown = {"roles": None, "can_save": None}
+    unknown = {"roles": None, "can_save": None, "can_delete": None}
     assert card["paused"] is True and card["people"][0].items() >= {
-        **unknown, "shared": False, "opens": None}.items()
+        **unknown, "shared": False, "opens": None, "gets": None}.items()
     _run(world, lambda: _call(world, "share_package", {"people": [ANA]}))
     back = _ok(_run(world, lambda: _check(world, ANA, act="unshare")))
     assert back["people"][0].items() >= {**unknown, "roles_lost": None, "keeps": None}.items()
@@ -909,6 +938,9 @@ def test_r8_a_share_says_who_has_the_app_already(world) -> None:  # noqa: F811
     assert has(first) == [(False, None, None)] * 2
     assert has(second) == [(True, "share", None), (False, "group", "Sales")]
     assert has(third) == [(True, "org", None), (False, "org", None)]
+    # What each person gets after the share: with the org install in front, nothing changes.
+    assert [[p["gets"]["through"] for p in got["people"]] for got in (first, third)] == [
+        ["share", "share"], ["org", "org"]]
     assert late[0] == 409 and late[1]["code"] == "consent_changed"
 
 

@@ -321,11 +321,12 @@ _ED = "+editor"
 
 @pytest.mark.parametrize("on, role, core, verbs, want", [
     (False, _ED, False, ["create"], {}),
-    (True, "ghost", False, ["create"], ([], False)),
-    (True, _ED, False, ["create"], ([_ED], True)),
-    (True, _ED, False, ["list", "update"], ([_ED], True)),
-    (True, _ED, True, ["create"], ([_ED], False)),
-    (True, _ED, False, ["list", "get", "delete"], ([_ED], False))])
+    (True, "ghost", False, ["create"], ([], False, False)),
+    (True, _ED, False, ["create"], ([_ED], True, False)),
+    (True, _ED, False, ["list", "update"], ([_ED], True, False)),
+    (True, _ED, True, ["create", "delete"], ([_ED], False, False)),
+    (True, _ED, False, ["list", "get", "delete"], ([_ED], False, True)),
+    (True, _ED, False, ["update", "delete"], ([_ED], True, True))])
 def test_the_role_follows_the_flag_and_the_answer_of_the_app_read(
     monkeypatch: pytest.MonkeyPatch, on: bool, role: str, core: bool, verbs: list[str], want: Any,
 ) -> None:
@@ -364,7 +365,7 @@ def test_the_role_follows_the_flag_and_the_answer_of_the_app_read(
 def test_each_statement_names_the_org_and_takes_no_lock_and_no_pattern() -> None:
     bound = f"organization_id = {host_store._BOUND_ORG}"
     assert share_check._MEMBERS_SQL.count(bound) == 1
-    assert share_check._SHARED_SQL.count(bound) == 2
+    assert share_check._SHARED_SQL.count(bound) == 3
     assert share_check._GUESTS_SQL.count(bound) == 2
     assert share_check._INSTALLED_SQL.count(bound) == 1
     # The audience route runs its own text, and the card names its people in each part.
@@ -374,6 +375,7 @@ def test_each_statement_names_the_org_and_takes_no_lock_and_no_pattern() -> None
     groups = inspect.getsource(host_store.read_groups_of)
     assert "u.organization_id = {_BOUND_ORG}" in groups and "n.organization_id = {_BOUND_ORG}" in groups
     assert promotion.MET_ROWS_READ_SQL.count(bound) == 1
+    assert host_store._MEMBER_ADDRESS_SQL.count(bound) == 1
     for sql in (share_check._MEMBERS_SQL, share_check._SHARED_SQL, share_check._GUESTS_SQL,
                 share_check._INSTALLED_SQL, promotion.MET_ROWS_READ_SQL):
         assert not re.search(r"FOR (UPDATE|SHARE|KEY|NO)|LIKE|~|pg_advisory|INSERT|UPDATE", sql)
