@@ -190,6 +190,8 @@ export interface CreatingDraft {
   name?: string;
   /** The chat or a filled link opened the row, with a name or with none (OB-5). */
   suggested?: boolean;
+  /** The name that the server refused. The row starts with it when the phone sheet opens again. */
+  refused?: string;
   /** The create of this row runs. The name is fixed until it answers. */
   busy?: boolean;
 }
@@ -221,7 +223,7 @@ function DraftRow({
   onCommit: (name: string) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState(draft.name ?? "");
+  const [name, setName] = useState(draft.refused ?? draft.name ?? "");
   // One commit path for Enter and for blur, so the two cannot diverge.
   const commit = () => {
     const trimmed = name.trim();

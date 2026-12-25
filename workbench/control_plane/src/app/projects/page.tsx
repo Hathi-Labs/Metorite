@@ -1451,19 +1451,17 @@ function ProjectsWorkspace() {
         name?: string;
         /** The chat or a filled link opened the row (OB-5). */
         suggested?: boolean;
+        /** The name of the last create that was refused. */
+        refused?: string;
       }
     | undefined
   >(undefined);
   /** True while the create of a node runs (`submitProject`). */
   const nodeSaving = useRef(false);
   const [nodeBusy, setNodeBusy] = useState(false);
-  /** The last create was refused. Its row holds the typed name, so a job link waits. */
-  const [nodeFailed, setNodeFailed] = useState(false);
   /** Open or close the draft row. While a create runs, its row stays, so no typed name is lost. */
   const changeDraft = (next: typeof creating) => {
-    if (nodeSaving.current) return;
-    setNodeFailed(false);
-    setCreating(next);
+    if (!nodeSaving.current) setCreating(next);
   };
   const [newTask, setNewTask] = useState("");
   const [treeKey, setTreeKey] = useState(0);
@@ -4228,7 +4226,6 @@ function ProjectsWorkspace() {
     if (!creating || nodeSaving.current) return;
     nodeSaving.current = true;
     setNodeBusy(true);
-    setNodeFailed(false);
     setError(null);
     try {
       const created = await projectsApi.createProject({
@@ -4265,7 +4262,7 @@ function ProjectsWorkspace() {
       // The draft row is KEPT on failure, so the typing is not lost and the
       // refusal is visible beside the thing it refused.
       setError(String((err as Error).message));
-      setNodeFailed(true);
+      setCreating((draft) => draft && { ...draft, refused: name });
     } finally {
       nodeSaving.current = false;
       setNodeBusy(false);
@@ -5215,6 +5212,7 @@ function ProjectsWorkspace() {
         level: creating.level,
         name: creating.name,
         suggested: creating.suggested,
+        refused: creating.refused,
         busy: nodeBusy,
       }
     : null;
@@ -6442,13 +6440,16 @@ function ProjectsWorkspace() {
       />
       <ShellJob
         id="new-project"
-        ready={!loading && mountSettled && !nodeBusy && !(nodeFailed && creating)}
+        ready={!loading && mountSettled && !nodeBusy}
         onOpen={(f) => {
           // OB-5: the chat may fill the name. The member saves the row.
           // The chat's link says `fill.by=chat`, so a link with no name counts too.
           const name = visibleName(f.name) || undefined;
           const suggested = f.by !== undefined || f.name !== undefined;
-          changeDraft({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
+          // A refused row keeps its name, so the link shows that row and does not replace it.
+          if (creating?.refused === undefined) {
+            changeDraft({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
+          }
           if (isMobile) setSheet("tree");
           else setRailOpen(true);
         }}
