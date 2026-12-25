@@ -33,10 +33,19 @@ and then fails at run time after the owner approved it.
   cases turn red.
 * M5. Drop the ``record_id`` check of ``graph._validate_studio_write_config``:
   the null and empty record id cases turn red.
+
+BRAIN-5c (``ai_studio_rows/BRAIN-5.md``) adds section 7: what the catalog and the
+search say to the editor of an org on ``WORKFLOW_STUDIO_WRITE_ORGS``.
+
+* M6. Drop the ``studio_write_on`` test of ``catalog.record_write_for`` or of
+  ``catalog.search_steps_for``: the case with the flag off turns red.
+* M7. Give ``search_steps_for`` to each search, with no ``record_write``: the
+  case of the chat tool turns red.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -383,3 +392,125 @@ def test_a_ref_in_the_data_of_an_update_fails() -> None:
 def test_an_update_with_no_approval_above_it_fails() -> None:
     issues = validate_graph(_pair_graph(_UPDATE, gate=False))
     assert any(i.code == "studio_write_without_approval" for i in issues), issues
+
+
+# -- 7. What the editor hears about a record change (BRAIN-5c) ----------------------
+
+_ORG = "0d4b8f5e-0000-4000-8000-0000000000b2"
+_OTHER_ORG = "0d4b8f5e-0000-4000-8000-0000000000b3"
+_ANSWER_KEYS = ["node_types", "condition_ops", "step_timeouts", "event_topics", "agents", "integrations",
+                "tools", "modules"]
+_RECORD_STEPS = ["studio_write.create", "studio_write.update"]
+
+
+@pytest.fixture
+def switches(monkeypatch: pytest.MonkeyPatch, bare_catalog):
+    """Set the flag and the four other switches of the write for one org."""
+    from acb_common import get_settings
+
+    @asynccontextmanager
+    async def _tenant_session():
+        yield _NoModulesDb()
+
+    monkeypatch.setattr(catalog_mod, "_tenant_session", _tenant_session)
+
+    def _set(flag: str = _ORG, **off: str) -> None:
+        on = {"workflow_studio_write_orgs": flag, "workflow_unattended_orgs": _ORG,
+              "auto_park_orgs": _ORG, "decisions_orgs": _ORG, "studio_orgs": _ORG, **off}
+        for name, value in on.items():
+            monkeypatch.setattr(get_settings(), name, value, raising=False)
+
+    return _set
+
+
+def _user(org: str | None = _ORG) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(email=_PERSON, organization_id=org)
+
+
+def _catalog(org: str | None = _ORG) -> dict[str, Any]:
+    return asyncio.run(catalog_mod.get_catalog(user=_user(org)))
+
+
+def _search(org: str | None = _ORG, **params: Any) -> dict[str, Any]:
+    return asyncio.run(search_mod.catalog_search(q="record", user=_user(org), **params))
+
+
+@pytest.mark.parametrize("flag", ["", _OTHER_ORG])
+def test_with_the_flag_off_the_two_answers_are_the_old_ones(switches, flag: str) -> None:
+    """The catalog holds the eight keys of before, in their order. The search
+    ignores ``record_write``, so its bytes are the same with it and without it."""
+    switches(flag)
+    assert list(_catalog()) == _ANSWER_KEYS
+    assert _search(record_write=True) == _search() == {"query": "record", "results": []}
+    assert list(_catalog(None)) == _ANSWER_KEYS
+
+
+def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches) -> None:
+    from gateway.routes.workflows import record_write
+
+    switches("")
+    before = _catalog()
+    switches()
+    after = _catalog()
+    assert after.pop("record_write") == {
+        "open_cards_max": record_write.OPEN_CARDS_MAX, "blocked": None,
+        "secret_names": _hidden_fields()["names"]}
+    assert after == before
+    # `*` is each org, and a session with no org gets nothing.
+    switches("*")
+    assert "record_write" in _catalog()
+    assert "record_write" not in _catalog(None)
+
+
+def _hidden_fields() -> dict[str, Any]:
+    """The cases that ``studioWrite.test.ts`` runs over ``cardHides``."""
+    return json.loads((_FORM_RULES.parent / "hiddenFields.json").read_text(encoding="utf-8"))
+
+
+def test_the_editor_warns_at_the_fields_that_a_card_hides() -> None:
+    """One file of cases for the rule of the card and the rule of the editor."""
+    from types import SimpleNamespace
+
+    from gateway.routes.workflows import record_write
+
+    for case in _hidden_fields()["cases"]:
+        field = SimpleNamespace(level=case.get("sensitivity", "normal"))
+        assert record_write._must_hide(field, case["key"]) is case["hidden"], case
+
+
+@pytest.mark.parametrize("name", ["auto_park_orgs", "decisions_orgs", "workflow_unattended_orgs",
+                                  "studio_orgs"])
+def test_the_catalog_says_why_the_step_cannot_run_yet(switches, name: str) -> None:
+    """A plain sentence for each switch that is off, with no name of a flag."""
+    switches(**{name: ""})
+    words = _catalog()["record_write"]["blocked"]
+    assert words.endswith(".") and "for this organization" in words
+    assert "_" not in words and "ORGS" not in words
+
+
+def test_the_editor_of_the_owner_finds_the_two_record_steps(switches) -> None:
+    switches()
+    found = _search(record_write=True)["results"]
+    assert sorted(r["key"] for r in found) == _RECORD_STEPS
+    assert {r["label"] for r in found} == {"Add a record", "Change a record"}
+
+
+def test_the_chat_tool_and_the_copilot_get_no_record_step(switches) -> None:
+    """Slice 5e owns the offer of the workflow helper. The chat tool of Mira
+    reads the two routes with no ``record_write``, and the Copilot calls
+    ``search_catalog``."""
+    switches()
+    assert _search()["results"] == []
+    assert not {n["type"] for n in _catalog()["node_types"]} & {"studio_write", *_RECORD_STEPS}
+    context = asyncio.run(copilot_mod._capability_context("add a record", _NoModulesDb()))
+    assert not {r["key"] for r in context["shortlist"]} & {"studio_write", *_RECORD_STEPS}
+
+
+def test_the_editor_knows_the_keys_of_the_record_steps() -> None:
+    palette = _FORM_RULES.parents[1] / "components" / "NodePalette.tsx"
+    text = palette.read_text(encoding="utf-8")
+    assert [s["type"] for s in catalog_mod.RECORD_WRITE_STEPS] == _RECORD_STEPS
+    for key in _RECORD_STEPS:
+        assert f'"{key}"' in text, key

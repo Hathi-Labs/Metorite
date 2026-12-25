@@ -35,6 +35,7 @@ import ast
 import importlib.util
 import re
 from collections import Counter
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,7 @@ def _clause(s: str, start: int, end: int) -> str:
     return " ".join(s[head:end].split())
 
 
+@cache
 def _hits(columns: frozenset[str]) -> Counter[str]:
     """Each ``path<TAB>clause`` hit of the gateway, counted."""
     found: Counter[str] = Counter()

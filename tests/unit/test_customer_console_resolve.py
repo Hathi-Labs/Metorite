@@ -1195,10 +1195,11 @@ class TestSeatSemantics:
         detail = r.json()["detail"]
         assert detail["reason"] == "seat_cap_exceeded"
         assert set(detail["buy_more"]) == {
-            "plan_slug", "purchased", "assigned",
+            "plan_slug", "plan_name", "purchased", "assigned",
             "additional_seats_required", "price_inr",
         }
         assert detail["buy_more"]["additional_seats_required"] == 1
+        assert detail["buy_more"]["plan_name"] == "Standard"
         # The Core seat's catalog price, so the upsell quotes what the next seat
         # actually costs. ₹500 since D49 / migration 008 — it was ₹600 under
         # D23's package ladder, and this literal is the anchor that made the

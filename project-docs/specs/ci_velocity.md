@@ -25,6 +25,8 @@ CIV-33e are BUILT.
 The daily timing refresh can land again. The section CIV-4e holds the plan.
 **CIV-4e-2 is BUILT on 2026-11-30** (task 4499, branch `civ4e2`). Each pr-check
 unit shard runs 4 pytest-xdist workers, and each worker has its own R8 databases.
+**The faster SAFETY floor is BUILT on 2026-12-24** (CIV-17, task 1988, branch
+`mt-741d9bab-faster-safety`). The section CIV-17 holds the finding.
 **CIV-9e is BUILT on 2026-12-23** (task 6590, branch `civ-r8-workers`). Each R8 shard
 of a release runs 4 pytest-xdist workers too.
 **CIV-4e-1c is BUILT on 2026-12-01** (task 4671, branch `refreshsrc-mt-092a981e`).
@@ -1635,6 +1637,32 @@ breaks one test turns `Unit tests` red. Compare jobs per PR before and after
 on 10 PRs.
 AGENT-SAFE. STANDARD tier, with an Opus diff review.
 
+**The SAFETY floor (built 2026-12-24, task 1988).** Each of the 87 finished
+pr-check runs of 2026-12-24, 04:21 to 11:18 UTC, started 8 shards. The cause is a floor and not the
+diff. The files of `python.safety` run on each pull request, and they alone
+held 1,986 s of `.test_durations`. That is 7 shards of 300 s before one test of
+the diff. The list keeps each file, and each check stays as strict. The same
+checks got faster:
+
+- The nine cases of `scripts/premerge.sh` that wait for a time limit now run at
+  the same time (`tests/unit/test_premerge_caps.py`). They took about 368 s one
+  after the other. The file now takes about 88 s, the time of its longest case.
+- The source scans of twelve test files parsed each Python file of the tree. A
+  scan that looks for a name now parses only a file that can hold the name
+  (`may_hold` in `tests/unit/_word_check.py`). `may_hold` sees each spelling
+  that Python reads as the name: a split string, an escape and a full-width letter.
+- A scan that two tests of one file made twice now runs once.
+
+`may_hold` skips a file with no name in it, also when that file does not parse.
+`test_no_copilot_sdk.py::test_every_scanned_file_parses` still parses `apps/`
+and `packages/` and names such a file, and the blocking `ruff` step of pr-check
+reports it in each folder except `workbench/` and `infra/`, which ruff does not
+read. No changed scan reads a Python file there today. The new floor comes from the next timing refresh
+(CIV-33b).
+
+**Fence:** `test_the_word_check_sees_each_string_that_python_sees` in
+`tests/unit/test_service_identity_and_webhook_auth.py`.
+
 
 | Slice | Task | Slice | Task |
 |---|---|---|---|
@@ -1778,6 +1806,11 @@ The demo tasks: rung 0 is task 3064, rung 1 is task 3065, and rung 2 is task
 **Links to other work.**
 - CIV-25 (task 2329) keeps the causes of red PRs. CIV-29 takes its item 2b,
   and CIV-34 takes its item 3.
+  `affected_tests.py --quick --run` is its check before a push. It runs the
+  changed files of `tests/unit` and `tests/red_fences.txt`, the cheap files
+  that turned pr-check red lately. `scripts/red_fences.py` writes that list,
+  and the nightly durations PR refreshes it. Fence:
+  `tests/unit/test_affected_tests_quick.py`.
 - SC-5 (task 2572) keeps the reserved numbers. Its serialised premerge becomes
   the trial merge of CIV-28.
 - SC-9 (task 2576) takes the numbers of CIV-38.

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,13 +17,14 @@ import (
 )
 
 // allowed is each method of the whatsmeow client that this source may name.
-// None of them sends a message, a read receipt or a presence, or joins a
-// group. The pairing and the logout are the two exceptions: GetQRChannel and
-// Connect pair a device, and Logout ends one at WhatsApp (D272). Download gets
+// None of them sends a read receipt or a presence, or joins a group. The
+// pairing, the logout and the one answer are the exceptions: GetQRChannel and
+// Connect pair a device, Logout ends one at WhatsApp (D272), and SendMessage
+// posts the answer of Mira to a message that tagged her (FO-71b part 3). Download gets
 // a voice note that the gateway asked for, and no other file (section 7.11).
 var allowed = []string{
 	"AddEventHandlerWithSuccessStatus", "Connect", "DecryptSecretEncryptedMessage",
-	"Disconnect", "Download", "GetJoinedGroups", "GetQRChannel", "Logout", "SetMediaHTTPClient",
+	"Disconnect", "Download", "GetJoinedGroups", "GetQRChannel", "Logout", "SendMessage", "SetMediaHTTPClient",
 }
 
 func sources(t *testing.T) map[string]*ast.File {
@@ -50,7 +52,7 @@ func sources(t *testing.T) map[string]*ast.File {
 
 // The ban is every method of the client that is not on the list above. So a
 // new method of a later whatsmeow is banned on the day that it comes.
-func TestTheSourceSendsNothing(t *testing.T) {
+func TestTheSourceSendsOneAnswerAndNothingElse(t *testing.T) {
 	banned := map[string]bool{}
 	for _, v := range []any{&whatsmeow.Client{}, &whatsmeow.DangerousInternalClient{}} {
 		for i := range reflect.TypeOf(v).NumMethod() {
@@ -66,8 +68,21 @@ func TestTheSourceSendsNothing(t *testing.T) {
 		delete(banned, name)
 	}
 	seen := map[string]bool{}
+	posts := map[string]int{}
 	for file, f := range sources(t) {
 		ast.Inspect(f, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				switch fun := call.Fun.(type) {
+				case *ast.SelectorExpr:
+					if fun.Sel.Name == "SendMessage" {
+						posts[file+" SendMessage"]++
+					}
+				case *ast.Ident:
+					if fun.Name == "postAnswer" {
+						posts[file+" postAnswer"]++
+					}
+				}
+			}
 			if use, ok := n.(*ast.SelectorExpr); ok {
 				seen[use.Sel.Name] = true
 				if banned[use.Sel.Name] {
@@ -76,6 +91,11 @@ func TestTheSourceSendsNothing(t *testing.T) {
 			}
 			return true
 		})
+	}
+	// One call posts, one function makes it, and only the rules of send.go call
+	// that function.
+	if want := map[string]int{"whatsapp.go SendMessage": 1, "send.go postAnswer": 1}; !maps.Equal(posts, want) {
+		t.Errorf("the calls that post are %v, not %v", posts, want)
 	}
 	for _, name := range allowed {
 		if !seen[name] {

@@ -34,6 +34,8 @@ from gateway.kb_entities import graph, registry, resolver, visibility
 from gateway.retrieval import sources
 from gateway.retrieval.sources import Hit
 
+from tests.unit._word_check import may_hold
+
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
 _SCANNED = (_ROOT / "apps", _ROOT / "packages")
@@ -108,6 +110,8 @@ def reads(source: str) -> set[str]:
     names ``kb_entities`` in a literal, or imports ``gateway.kb_entities``,
     and a literal names ``aliases``.
     """
+    if not may_hold(source, ("kb_links", "kb_entities")):
+        return set()
     tree = ast.parse(source)
     docs = _docstrings(tree)
     literals = [n.value for n in ast.walk(tree)

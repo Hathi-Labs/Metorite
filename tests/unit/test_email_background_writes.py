@@ -59,6 +59,7 @@ from gateway.routes.email.automation import (
     cleanup,
     drafting,
     engine,
+    label_settle,
     replyzero,
     rules,
     runner,
@@ -385,6 +386,7 @@ async def _run_backfill(monkeypatch, provider: str, stored: bool | None,
     plan = SimpleNamespace(first=None, match=None, resolve=True)
     match = [{"rule": {"name": "Reply", "automated": True}, "reason": "r"}]
     monkeypatch.setattr(replyzero, "_tenant_session", bind_db(db))
+    monkeypatch.setattr(label_settle, "_tenant_session", bind_db(db))
     monkeypatch.setattr(replyzero, "_load_assistant_about",
                         AsyncMock(return_value=("", "")))
     monkeypatch.setattr(replyzero, "resolve_self", AsyncMock(
@@ -598,7 +600,8 @@ async def test_a_manual_rule_is_pending(monkeypatch, automated) -> None:
 
 def test_a_manual_conversation_rule_writes_no_label() -> None:
     """The projection of a manual conversation rule keeps its label for the
-    approval too (each caller asks ``conversation_match_proposes``)."""
+    approval too (each caller asks ``conversation_match_proposes``, and the two
+    jobs of EM-T4a-3 ask it through ``project_for_labels``)."""
     reply = {"rule": {"name": "Reply", "system_type": "TO_REPLY", "automated": False}}
     auto = {"rule": {"name": "Reply", "system_type": "TO_REPLY", "automated": True}}
     receipt = {"rule": {"name": "Receipt", "automated": False}}
@@ -606,10 +609,15 @@ def test_a_manual_conversation_rule_writes_no_label() -> None:
     assert replyzero.conversation_match_proposes([auto, receipt]) is False
     assert replyzero.conversation_match_proposes([]) is False
     # Task 3995: the tail of Block W of the rules job is `_project_and_stamp`.
-    for fn in (runner._project_and_stamp, runner._project_thread_status_for_backfill,
-               replyzero._maybe_classify_threads):
+    for fn in (replyzero.project_for_labels,
+               runner._project_thread_status_for_backfill):
         assert "conversation_match_proposes(" in inspect.getsource(fn), fn.__name__
-    assert "_project_and_stamp(" in inspect.getsource(runner._run_rules_job)
+    assert "project_for_labels(" in inspect.getsource(runner._project_and_stamp)
+    assert "project_for_labels," in inspect.getsource(
+        replyzero._maybe_classify_threads)
+    assert "_apply_split(" in inspect.getsource(runner._run_rules_job)
+    for fn in (runner._write_in_block, runner._apply_split):
+        assert "_project_and_stamp(" in inspect.getsource(fn), fn.__name__
 
 
 # ── G7: the draft cleanup after a send ──────────────────────────────────────
