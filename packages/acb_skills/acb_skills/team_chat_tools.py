@@ -152,8 +152,9 @@ REFUSALS: dict[str, str] = {
                 "it is from before the group kept its files. It can be in WhatsApp."),
     "no_bytes": ("The file of that message is not kept here: it is too large, or it could not "
                  "be fetched, or the space for group files is full. It can be in WhatsApp."),
-    "store_failed": ("The place that keeps the files did not answer. Do not call the tool again "
-                     "now. Say that the file did not open, and that a later try can work."),
+    # A code of each tool, and not of a file alone.
+    "store_failed": ("The store of the team chats did not answer. Do not call the tool again "
+                     "now. Say that it did not work, and that a later try can work."),
     "no_reader": ("No tool reads this kind of file. A video, a sound file and a file of an "
                   "unknown type cannot be read. Say so, and give the link of the message."),
     # The arguments.
