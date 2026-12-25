@@ -92,6 +92,61 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
     # -- crm-records --
+    # -- crm-setup (RSA-2a, task 4564) --
+    "crm_apply_setup": ("set up our crm with a sales and a service pipeline",),
+    "crm_conversion_mapping": ("show the conversion map of our leads",),
+    "crm_delete_field_section": ("delete the Billing section of the crm fields",),
+    "crm_delete_lost_reason": ("take Too expensive off the lost reasons",),
+    "crm_delete_rule": ("remove the business rule about GST",),
+    "crm_delete_status": ("remove Demo from the crm stages",),
+    "crm_edit_field": ("add a GST number to the crm fields of a deal",),
+    "crm_edit_field_section": ("add a Billing section to the crm fields",),
+    "crm_edit_lost_reason": ("add No budget to the lost reasons",),
+    "crm_edit_rule": ("add a business rule: all amounts are net of GST",),
+    "crm_edit_status": ("add Site visit to the crm stages",),
+    "crm_field_layout": ("which crm fields does the deal form have?",),
+    "crm_list_rules": ("what are our business rules?",),
+    "crm_map_conversion_field": ("change the conversion map so Source fills the deal",),
+    "crm_order_fields": ("change the order of the crm fields on the deal form",),
+    "crm_order_statuses": ("change the stage order: Demo before Quote",),
+    "crm_retire_field": ("retire the Fax number from the crm fields",),
+    "crm_settings": ("show me the crm settings",),
+    # -- crm-mapping (RSA-2a, task 4564) --
+    "crm_accept_best_guesses": ("accept the best guess for the open setup questions",),
+    "crm_analysis_status": ("how far is the crm analysis?",),
+    "crm_answer_setup_question": ("answer the setup question about the Sites module",),
+    "crm_approve_mapping_plan": ("approve the draft mapping plan",),
+    "crm_change_setup_answer": ("change my answer to the setup question about Sites",),
+    "crm_check_question_sum": ("check the sum for the setup question about the deal amount",),
+    "crm_clear_my_question_pick": ("clear my pick on that setup question",),
+    "crm_decide_suggestion": ("use the suggestion of the field map for Deals",),
+    "crm_dismiss_question": ("mark that setup question as not relevant",),
+    "crm_draft_mapping_plan": ("draft a mapping plan with these changes",),
+    "crm_edit_field_rule": ("make a rule in the field map for Region",),
+    "crm_field_map": ("show the field map of deals",),
+    "crm_list_mapping_plans": ("list the versions of the mapping plan",),
+    "crm_list_questions": ("what crm questions are open?",),
+    "crm_mapping_suggestions": ("what does the field map suggest for the empty lists?",),
+    "crm_my_question_picks": ("which setup questions did I pick an answer for?",),
+    "crm_preview_suggestion": ("preview that field map suggestion on real records",),
+    "crm_rerun_analysis": ("run the crm analysis again",),
+    "crm_restore_mapping_plan": ("go back to the older mapping plan",),
+    "crm_undo_dismissal": ("bring back the setup question I dismissed",),
+    # -- crm-sync (RSA-2a, task 4564) --
+    "crm_cutover_preview": ("what moves when we leave Zoho?",),
+    "crm_cutover_status": ("how far are we with the move off Zoho?",),
+    "crm_set_module_sync": ("turn off the Zoho sync of the Invoices module",),
+    "crm_sync_health": ("how many Zoho credits did we use today?",),
+    "crm_sync_now": ("sync with Zoho now",),
+    "crm_sync_status": ("when did the last Zoho sync run?",),
+    "crm_zoho_connection": ("who set up the Zoho connection?",),
+    # -- crm-more (RSA-2a, task 4564) --
+    "crm_delete_record": ("delete the Acme deal from the crm",),
+    "crm_delete_view": ("delete my crm view of cold leads",),
+    "crm_edit_view": ("save this list as a crm view",),
+    "crm_list_digests": ("show the last weekly crm digest",),
+    "crm_list_views": ("list my crm views",),
+    # -- crm-records --
     "convert_lead": ("convert the lead Acme to a deal",),
     # WS-CRM CRM-M2b: the edit of any field, and the task change.
     "crm_update_record": ("change the amount of the Acme deal in the crm to 50000",),
@@ -688,6 +743,25 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                                    "add this email to my tasks"),
 }
 
+#: RSA-2a (task 4564). Requests that read as daily CRM work, so no word of ``crm-more``
+#: holds them: each such word loaded the pack on turns that did not need it. They load
+#: ``crm-records``, and the model then loads ``crm-more`` by its catalog line. Each row
+#: holds the request and the words of that line that name the act.
+TWO_STEP: dict[str, tuple[str, str]] = {
+    "crm_add_deal_contact": (
+        "add Asha as a contact on the Acme deal in the crm", "contacts of a deal"),
+    "crm_module_timeline": (
+        "what happened to the Mumbai record of the Sites module in the crm?", "module record"),
+    "crm_record_counts": (
+        "how many deals and contacts are in the crm?", "record counts"),
+    "crm_remove_deal_contact": (
+        "take Asha off the Acme deal in the crm", "contacts of a deal"),
+    "crm_rename_records": (
+        "call contacts Existing Sites across the crm", "rename of a record type"),
+    "crm_update_module_record": (
+        "change the address of the Mumbai record of the Sites module in the crm", "module record"),
+}
+
 #: Known gaps, kept out of the table on purpose. A bare "calendar" or "project"
 #: stays out of every word list (OA-8b audit: a Google, Notion or CRM turn uses
 #: them, and ``test_the_bare_words_load_no_projects_pack`` holds that). So these
@@ -782,9 +856,11 @@ def holders(tool: str) -> set[str]:
 def test_every_pack_tool_has_a_request() -> None:
     """The ratchet. A new pack tool fails here until a row says how a member
     asks for it. Mutation: add a tool to a pack family with no row -> red."""
-    missing = [name for _slug, name in _all_tools() if not REQUESTS.get(name)]
+    missing = [name for _slug, name in _all_tools()
+               if not REQUESTS.get(name) and name not in TWO_STEP]
     assert not missing, f"no plain request for: {sorted(missing)}"
-    stale = sorted(set(REQUESTS) - {name for _s, name in _all_tools()})
+    assert not set(TWO_STEP) & set(REQUESTS)
+    stale = sorted((set(REQUESTS) | set(TWO_STEP)) - {name for _s, name in _all_tools()})
     assert not stale, f"rows for tools that no pack holds: {stale}"
 
 
@@ -795,6 +871,17 @@ def test_a_plain_request_loads_a_pack_that_holds_the_tool(tool: str, words: str)
     a pack that its request does not load -> that row is red."""
     slugs = _chosen(words)
     assert set(slugs) & holders(tool), (tool, words, slugs)
+
+
+@pytest.mark.parametrize("tool", sorted(TWO_STEP))
+def test_a_two_step_request_loads_crm_records_and_the_catalog_names_the_act(tool: str) -> None:
+    """Mutation: drop the act from the catalog line of ``crm-more``, or add a word that
+    loads it in one step (move the row to ``REQUESTS``) -> red."""
+    words, act = TWO_STEP[tool]
+    assert holders(tool) == {"crm-more"}, "only this pack may use the table"
+    chosen = _chosen(words)
+    assert "crm-records" in chosen and "crm-more" not in chosen, (words, chosen)
+    assert act in tp.PACKS["crm-more"].when
 
 
 def test_the_known_gaps_stay_listed_with_a_reason() -> None:

@@ -1132,7 +1132,7 @@ check of §10.4.2 passed. To change it is gate `enforcement-flip`.
 | **EM-T3b** | 🟢 AGENT-SAFE · promotion by owner decision (2026-10-01, H-21) | ✅ **MERGED #564 (2026-10-02).** **The connect UI, and Email in the sidebar.** The empty state, the guided page for admin approval (mail and copy link), first-sync progress, reconnect, disconnect inside Email, and the promotion from `preview` to `live`. See §10.4.3. | See §10.4.3. |
 | **EM-T3c** | 🟢 AGENT-SAFE · security review | ✅ **MERGED #566 (2026-10-02).** **The return leg of admin consent.** A public landing page for an IT admin with no Metorite session, and a BFF branch for `admin_consent` and `tenant`. It writes nothing. | A return from the admin-consent endpoint lands on a page that says "Approved". It writes no row. |
 | **EM-T3d** | 🟢 AGENT-SAFE · after EM-T2c | ✅ **MERGED #571 (2026-10-02).** **Pre-approval in Settings, and the connected-member count.** An Email tab in Organisation, with a pre-approve link and seven counts from an admin-only route. See §10.4.3. | See §10.4.3. |
-| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** ✅ **EM-T4a-3 PR 3 MERGED (#4808, task 6488, 2026-12-23).** ✅ **The tick of a task from an email MERGED (#4857, task 6520, 2026-12-23).** 🔨 **The late label of a busy Fix BUILT in PR #4903 (task 6488, 2026-12-23).** ✅ **EM-T4a-3 item 8, the sender pin, MERGED (#4950, task 6488, 2026-12-24).** ✅ **EM-T4a-3 PR 2, the digest, the bulk apply and the subscription, MERGED (#4982, task 6488, 2026-12-24).** 🔨 **EM-T4a-3 PR 4a, the rule run in short blocks, BUILT (task 6488, 2026-12-24).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
+| **EM-T4** | 🟢 AGENT-SAFE · 🔴 two flips (`enforcement-flip`) | ✅ **EM-T4a-1 MERGED #570 and EM-T4a-0 MERGED #572 (2026-10-02).** ✅ **EM-T4c MERGED #575 (2026-10-02).** ✅ **EM-T4e MERGED #586 (2026-10-03, migration 226).** ✅ **EM-T4b MERGED (#617, 2026-10-04), dark** (cap 0, budget `log`). ✅ **EM-T4a-3 PR 1 MERGED (#4800, 2026-12-23).** ✅ **EM-T4a-3 PR 3 MERGED (#4808, task 6488, 2026-12-23).** ✅ **The tick of a task from an email MERGED (#4857, task 6520, 2026-12-23).** 🔨 **The late label of a busy Fix BUILT in PR #4903 (task 6488, 2026-12-23).** ✅ **EM-T4a-3 item 8, the sender pin, MERGED (#4950, task 6488, 2026-12-24).** ✅ **EM-T4a-3 PR 2, the digest, the bulk apply and the subscription, MERGED (#4982, task 6488, 2026-12-24).** ✅ **EM-T4a-3 PR 4a, the rule run in short blocks, MERGED (#5013, task 6488).** 🔨 **EM-T4a-3 PR 4b, the reply draft in short blocks, BUILT (task 6488, 2026-12-24).** **§7 Tier 1 items 2 to 5, and Graph delta.** Nine parts, each one PR: EM-T4a-0 (request jobs bind a tenant, first), EM-T4a-1 to EM-T4a-4 (sessions across I/O), EM-T4b (cap and budget), EM-T4c (401 retry), EM-T4d (delta in shadow) and EM-T4e (§7 item 4). See §10.4.6. | See §10.4.6. |
 | **EM-T5** | 🟢 build · 🔴 real mail | ✅ **MERGED #569, dark (2026-10-02).** **Triage on Jev.** This is CP-13e (`customer_console.md` §6A.14, and §2.1 here). It is built to shadow mode. Real mail waits for the H-166 owner acts. | See §10.4.4. |
 | **EM-T5b** | AGENT-SAFE build · OWNER "go" for `on` on a box and for the merge of EM-T5b-3 | ✅ **EM-T5b-1 and EM-T5b-2 (narrowed to the rule match) MERGED #576 (2026-10-02).** The owner gave the "go" for `email.rule_match=on` for all organizations (§10.2, decisions (a) to (d)). ✅ PR-B3 of EM-T4a-2, which `email.thread_status=on` waited for, is MERGED (#783, 2026-10-09, §10.4.6). 🔨 **EM-T5b-2 in full (the thread status, the cold check and the sender pin in `on`) BUILT, NOT MERGED (`email-t5b2`, 2026-10-03).** **The rules engine and every triage decision on Jev, with no LLM path** (D-EM-7 to D-EM-9). Four parts: EM-T5b-1 (the questions rebuilt, multi-rule in shadow), EM-T5b-2 (`on`, undecided on failure, no rules-model choice), EM-T5b-3 (hardcode, and delete the old path) and EM-T5b-4 (the "not sorted yet" notice). See §10.4.8. | See §10.4.8. |
 | **EM-T6** | 🟢 AGENT-SAFE | **SPECIFIED (2026-10-02). EM-T6a MERGED #577. EM-T6b MERGED #580. EM-T6d parts 1 and 2 MERGED #579 and #581. EM-T6c MERGED #615 (2026-10-04).** ✅ **EM-T6e MERGED #619 (2026-10-04).** **Guided mailbox onboarding.** A range of 0 to 6 months at the first connect, an import newest first in batches with real progress, and a resume after a pause. A limit of 500 MB for each mailbox, with removal from Metorite only. A guided setup that ends at AI rules. Five parts, each one PR: EM-T6a to EM-T6e. See §10.4.7. | See §10.4.7. |
@@ -2079,7 +2079,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). 🔨 EM-T4a-3 PR 4a (the rule run in short blocks) BUILT (task 6488). PR 4b and PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). 🔨 EM-T4a-3 PR 4b (the reply draft in short blocks) BUILT (task 6488). PR 5 of EM-T4a-3 and EM-T4a-4 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -2664,7 +2664,7 @@ This is the same class of race as the known limit of PR-B1, over the same window
 
 ##### EM-T4a-3 — the action tail on the sync path
 
-**Status (2026-12-24).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). ✅ Item 8 (the sender pin) MERGED (#4950, `bf4fe044e6`), as a slice of PR 5. ✅ PR 2 (items 5, 6 and 7) MERGED (#4982, `55c5d37808`, task 6488). PR 4 splits into PR 4a and PR 4b (audit of 2026-12-24). 🔨 PR 4a (the rule run in short blocks) BUILT (task 6488). PR 4b and the rest of PR 5 are not built. No part that is built adds a setting, a flag or a migration.
+**Status (2026-12-24).** ✅ PR 1 MERGED (#4800, `1197cee230`). ✅ PR 3 MERGED (#4808, `880e935bcd`, task 6488). ✅ The tick of a task from an email MERGED (#4857, `ee325eb1d6`, task 6520). 🔨 The late label of a busy Fix BUILT in PR #4903 (task 6488). ✅ Item 8 (the sender pin) MERGED (#4950, `bf4fe044e6`), as a slice of PR 5. ✅ PR 2 (items 5, 6 and 7) MERGED (#4982, `55c5d37808`, task 6488). PR 4 splits into PR 4a and PR 4b (audit of 2026-12-24). ✅ PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`). 🔨 PR 4b (the reply draft in short blocks) BUILT (task 6488). The rest of PR 5 is not built. No part that is built adds a setting, a flag or a migration.
 
 **Five PRs.** The audit of 2026-12-23 split this part. Each PR is one rung, and each rung ends in a demo on production.
 
@@ -2673,8 +2673,8 @@ This is the same class of race as the known limit of PR-B1, over the same window
 | 1 | PR 1, the follow-up scan. ✅ MERGED (#4800) | 4 | A member clicks "Find follow-ups". Each late thread gets one label and one draft, and `pg_stat_activity` shows no session `idle in transaction` during the model call. |
 | 2 | PR 2, the digest, the bulk apply and the subscription. ✅ MERGED (#4982) | 5, 6, 7 | A scheduled digest arrives once. A bulk archive of many mails runs, and the other pages of the member stay fast. |
 | 3 | PR 3, the label reconcile of the status writers. ✅ MERGED (#4808) | 3, for `_mark_thread_replied` and `apply_thread_status_correction` | A member replies to a thread, then fixes its status. The label changes here and at the provider. |
-| 4a | PR 4a, the rule run in short blocks. 🔨 BUILT | 1 and 2, without the reply draft | A new Outlook mail matches a rule. Its label and its archive land, History names each act, and Undo brings the mail back to the inbox. |
-| 4b | PR 4b, the reply draft of a rule. After PR 4a | 1, the reply draft | A new mail that sits in two mailboxes of the member gets one draft. `pg_stat_activity` shows no session `idle in transaction` during the model call. |
+| 4a | PR 4a, the rule run in short blocks. ✅ MERGED (#5013) | 1 and 2, without the reply draft | A new Outlook mail matches a rule. Its label and its archive land, History names each act, and Undo brings the mail back to the inbox. |
+| 4b | PR 4b, the reply draft of a rule. 🔨 BUILT | 1, the reply draft | A new mail that sits in two mailboxes of the member gets one draft. `pg_stat_activity` shows no session `idle in transaction` during the model call. |
 | 5 | PR 5, the sender checks, the restore and the reconcile in the jobs | 8, 9, 10, and 3 inside `_run_rules_job` and `_maybe_classify_threads` | A cold mail goes to the blocked list, and a conversation that a rule filed comes back. |
 
 **PR 1 as built (item 4).**
@@ -2963,9 +2963,9 @@ The rules job splits a mail only when it applies a rule. A preview, a proposal, 
    - A new FOLDER always waits for the final block. The rules job reads the inbox only. With an early folder write, a restart would leave the mail out of the inbox with no stamp, and no later run would take it.
 8. The short block returns the provider id that the row holds now. The next act and the next rule use that id. One exception: when the row still holds an id that this run moved away from, they use the id of the move. A rule after the first one reads the id again before its first act, and so does the block of a mark.
 9. FORWARD saves its local draft in a short block, with the rule of step 7. NOTIFY_ME and CALL_WEBHOOK open no block of the run. `_notify_me` takes the tenant from `current_tenant()`.
-10. In PR 4a, REPLY and DRAFT_EMAIL run in ONE block of their own, with the try-lock inside. An error is caught inside the block, so the block commits, as today. The block also reads the draft settings, and it fills the template of the draft. PR 4b splits it.
-11. **No connection.** This means a full gate, a full pool or a connect that the server refused (`acb_common.db_busy`). Each block of the run goes through `rule_run.open_twice`. It tries once more only when the block did not OPEN. A block whose body started never runs again, so no draft is made twice. When the connection closes during a draft, History gets `RUN_NOT_ENDED`. History never shows the text of a refused connection.
-    - The block of a mark, or the block of a draft, can fail to open twice. Then the action did not start, and the run WAITS. It takes the mark of that action back. It writes no stamp, no folder and no projection, and it logs `email.rule_run_waits`. The next cycle takes the mail and runs the action, while the mail is still in the inbox. When a move ran before that action, a sync can take the mail out of the inbox first. "Known limits of PR 4" holds that case.
+10. REPLY and DRAFT_EMAIL ran in ONE block of their own in PR 4a. PR 4b split it, see below.
+11. **No connection.** This means a full gate, a full pool or a connect that the server refused (`acb_common.db_busy`). Each block of the run goes through `rule_run.open_twice`. It tries once more only when the block did not OPEN. A block whose body started never runs again, so no draft is made twice. History never shows the text of a database error.
+    - The block of a mark can fail to open twice. Each block of a draft before `create_draft` can fail in the same way (PR 4b). Then the action did not start, and the run WAITS. It takes the mark of that action back. It writes no stamp, no folder and no projection, and it logs `email.rule_run_waits`. The next cycle takes the mail and runs the action, while the mail is still in the inbox. When a move ran before that action, a sync can take the mail out of the inbox first. "Known limits of PR 4" holds that case.
 12. `mark_done.recheck_in_own_block` asks the hold again after the last act. When it gets no database, the final block sets the local labels. The run then asks once more after that block, so the mail server gets "Done" too.
 13. **The final block.** It writes the folder and each waiting change, the audit rows, the projection and the stamp. The folder write runs only while the row holds the folder that the plan block read. So a move by the member during the run wins. A marked row gets an UPDATE by its id. Each other row gets an INSERT. The stamp and the audit rows commit together, as today.
 14. The final block gets one more try when it gets no connection. When it fails again, the job ends and the mail has no stamp. The next cycle takes it, and step 5 holds the four actions off.
@@ -2985,21 +2985,25 @@ The rules job splits a mail only when it applies a rule. A preview, a proposal, 
 
 **PR 4b, the reply draft.** One draft takes these steps:
 
-1. The template and the subject fill run with no session open, as before the thread check today. The sensitive-data test comes first.
+1. A short block reads the draft settings, for an AI draft only. Then the sensitive-data test runs. The template and the subject fill run with no session open.
 2. **The claim block.** It takes the try-lock of `_DRAFT_LOCK_SQL`, and it does not wait. A held lock means `busy`. A mail with no pair takes no lock and no claim.
-3. Under the lock, it writes the claim row in `email_ai_drafts`. The key is `claim:` and the SHA-256 of the lock parts. The mailbox is the lowest id among this mailbox and its pairs. A claim of another run that is younger than 15 minutes means `busy`.
+3. Under the lock, it writes the claim row in `email_ai_drafts`. The key is `claim:` and the SHA-256 of the lock parts. The mailbox is the lowest id among this mailbox and its pairs. The text is a random token. A claim of another run that is younger than 15 minutes means `busy`.
 4. It asks `_ANSWERED_IN_PAIR_SQL` in a statement after the claim. Then it looks at the draft of the thread, and it trashes nothing. `answered`, `keep` and `busy` end the draft.
-5. The context comes from `_PhasedReply`, with no session open for the fetch and the embedding. The body fetch keeps `BODY_FETCH_TIMEOUT_S`. A refused mail fails the act with the same words as today. The files come from `load_draft_files` with no `db`.
+5. The context comes from `_PhasedReply`, with no session open for the fetch and the embedding. The body fetch keeps `BODY_FETCH_TIMEOUT_S`. The embedding ends at 5 s, as for an interactive draft. A refused mail fails the act with the same words as before. The files come from `load_draft_files` with no `db`.
 6. The model runs with no session open.
-7. **The confirm block.** It renews the claim, only while the row holds the token of this run. It asks the pair and the draft of the thread again. A lost claim, `answered` or `keep` ends the draft.
+7. **The confirm block.** It renews the claim while the row holds the token of this run and is younger than 15 minutes. A claim that ended is taken again with step 2 and step 3, when it is free. The block asks the pair and the draft of the thread again. A claim of another run, `answered` or `keep` ends the draft.
 8. An old draft that nobody changed goes to trash with no session open. A short block then deletes its local row.
 9. `create_draft` runs with no session open. The read of the recipients in `none` mode follows it.
-10. **The draft block.** It writes the local draft and the draft record, and it deletes the claim, in one commit. It gets one more try when it gets no connection. When it fails again, the claim stays and ends after 15 minutes.
+10. **The draft block.** It writes the local draft and the draft record, and it deletes the claim, in one commit. It gets one more try when it does not open. When it fails, the log has one line, `email.rule_draft_copy_lost`. The claim stays and ends after 15 minutes. The act counts as done, because the provider holds the draft. The next sync brings the local copy.
 11. A run that ends with no draft deletes its claim in a short block. The row must still hold its token.
 
-A caller that gives `db` takes the try-lock and holds it to its commit, as today. It also reads the claim under that lock, and a live claim means `busy`. It writes no claim. So the two forms never save two drafts for one mail of a pair.
+**No connection before `create_draft`.** No draft exists then. One block takes the mark and the claim back, or it takes back neither. The run waits, and the next cycle drafts. This is also true for a connection that closes inside a block of step 1 to step 8.
 
-When the claim block fails for another reason than a missing connection, the draft goes on, as today (`email.draft_dedupe_failed`).
+A caller that gives `db` takes the try-lock and holds it to its commit, as before. It reads the claim under that lock, in the one statement that also asks the pair. A live claim means `busy`. It writes no claim. So the two forms never save two drafts for one mail of a pair.
+
+A database error that is no missing connection can stop step 3, 4 or 7. The draft then goes on, as before (`email.draft_dedupe_failed`).
+
+**PR 4b as built.** `actions._reply_draft` is the one flow of both forms. `actions._OneBlockDraft` does its database steps in the block of the caller. `rule_draft.SplitDraft` does them in short blocks. `identity.DraftClaim` owns the claim.
 
 **The precondition from PR-B1.** The resolver stays in the plan block, and that block commits before the first act. No act and no step of the final block raises `LLMUnavailable`. The fence `email-decision-core-apply-raises-no-unavailable` does not change.
 
@@ -3011,7 +3015,10 @@ When the claim block fails for another reason than a missing connection, the dra
 - After a restart, or when a run waits, a sync can see the move before the next rules job. The mail then leaves the inbox here with no stamp, and the rest of the rule does not run. A draft, a forward or a webhook after a move in the same rule can then never run. A move in an earlier rule of the mail has the same effect. When the run waited before its first mark, History shows no row for that rule.
 - A restart can fall between an Outlook move and the write of its new id. The next run then calls the old id, and each action gets "message gone". The mail gets its stamp, so the other labels of that rule are lost.
 - A mark can commit, and then four connects in a row can fail. No block can take the mark back, so no later run does that action (`email.rule_act_lost`, an error line). History shows `RUN_NOT_ENDED`.
-- The connection of a draft block can close before `create_draft`. The run cannot tell this from a close after it. So it makes no second draft, and History says that the result is not known.
+- A stop, or a draft block that failed, leaves the claim for 15 minutes. In that time no rule drafts a reply to that mail in a paired mailbox, and an Apply by the member makes none.
+- A stop leaves the claim row in `email_ai_drafts`. It holds a hash and a token, and no word of the mail. The next draft for that mail takes it, and the mailbox takes it at its delete.
+- A run that waits after the model call pays for that call again in the next cycle.
+- During a deploy, the old process holds the try-lock but does not read a claim. So a pair can get two drafts in that minute.
 - A run can wait after an earlier rule of the mail sent a webhook. That earlier rule then keeps its mark, so History says "not known" for a webhook that went.
 - History shows a rule as failed while its draft is in work. It changes when the run ends.
 - The restore of a conversation, the cold check and the label reconcile of the projection still run inside a block. PR 5 owns them.
@@ -3055,7 +3062,8 @@ R8, in the same file, as the role that RLS binds. Items 20, 21 and 23 are hermet
 2. A NO_DRAFT answer, an empty To, a refused mail and a failed `create_draft` delete the claim. The first three keep the old draft.
 3. A draft that the member edits during the model call stays, and no second draft comes.
 4. A claim that another run took over before the confirm block saves no draft. That run does not delete the claim of the other one.
-5. A draft block with no connection twice keeps the claim and logs one line.
+5. A draft block with no connection twice keeps the claim and logs one line. The act shows as done.
+   Each block of a draft in turn gets no connection, at its start or at its end. After the next cycle there is one draft, and never two.
 6. The prompt of the drafter holds the same context as before the split.
 7. A planted ask inside a block shows that the fence can fail.
 
@@ -3067,6 +3075,7 @@ R8, in the same file:
 11. A separate mailbox, and a mail with no Message-ID, take no claim.
 12. The claim and the draft land in org B. Org A reads neither. A mailbox of org A never holds org B off.
 13. The tests of `TestTheDraftDedupe` and `TestTheDraftDedupeRace` pass with no changed expected value.
+14. `pg_stat_activity` shows no session `idle in transaction` in the model call and in `create_draft`.
 
 **Fences of PR 4 (R7).** `email-rule-run-no-session-across-io`, `email-rule-run-no-second-act` and `email-rule-run-keeps-the-new-id`, in `test_email_rule_run_split.py`. `email-rule-draft-no-session-across-io` and `email-rule-draft-one-per-pair`, in `test_email_rule_draft_split.py`.
 
@@ -18244,6 +18253,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-46** | **Each member sees only their own Insights** (owner, 2026-10-07, the answer to Q-IN-4). D-EM-4 stands. No view for the company is planned. |
 | **D-EM-76** | **Insights is ON by default, and it reads the imported history** (owner, 2026-12-08, in the Claude Code chat: "facts on history and on by default". Task 5644, `work_plan.md` D261). A mailbox with no settings row reads ON. Only a member who chose OFF keeps it off: a row with a stamp in `insights_chosen_at` (migration 682) and `insights_enabled = false`. A false with no stamp reads ON, because each save of another field wrote false. `insights_store.opt_in_sql` is the one text of the rule. The job reads history mail too. Rules, cleanup, auto-archive and follow-ups still skip history (HIST-2b). It amends D-EM-39, D-EM-44 and D-EM-74. |
 | **D-EM-77** | **Equal facts with no number: sent again within 21 days, ordered again after that** (task 6500, MIQ-9e). Two facts with an amount, no `ref`, and one type, amount, currency and sender are ONE fact when they are in one mail or in one thread. They are also one when their mails are at most 21 days apart. Else they are two. A fact with a `ref` and an equal fact with none are also one, from two sources of one mail or from two mails of one thread. The sender is then the domain, and the address at a free-mail host. The one with the `ref` always stays, whole, at each confidence and with the date of its own mail. The gap is the one to the mail of the stored row, and the window never slides. `mail_intelligence.md` §6.2 holds the rule, its cases and its wrong counts. It amends §13.5 item 6. **Amended (task 6631, MIQ-9j).** The number can keep its row in ANOTHER mail, when somebody sends the order again in a new thread. The equal text of the second mail then gets no row. At a free-mail host the two mails must come from one address. So a new order with no number in that mail, or a standing PO with one number and one amount, counts once. The standing PO counts in the period of the mail that the job read first, so each other month or year shows zero. The number of a `payment_confirmation` or a `credit_note` can name the invoice, so in another mail it takes no text: equal payments and credits of one invoice stay apart. *Agent decision (orchestrator, 2026-12-23). The owner can reverse it.* |
+| **D-EM-78** | **A scan that reads another figure than the text of its own mail stays outside the total, and the answer names it** (task 6595, MIQ-9k). The text is the body and each file with real words. The scan is in doubt when only its amount or only its number differs. An amount differs by one digit, or by any size when the two numbers are equal. A number differs by one character. When both values differ, they are two orders. When another source of the mail repeats the fact of the text, a scan with no number or another number is another order. A scan with the same number and another amount is always in doubt, but not for a payment or a credit. The mark is a confidence of 0.1, with no column. Such a row joins nothing, takes nothing and holds no key of a clear order. `mail_intelligence.md` §5.1 holds the table, the acceptance and the wrong counts. It amends §13.5 item 7. *Agent decision (orchestrator, 2026-12-24). The owner can reverse it.* |
 
 ### 13.3 The fact table
 
@@ -18390,6 +18400,7 @@ eval set before the build.
    - 0.3: the reader cut the source text (`stopped`, or past the cut of item 4).
    - Two caps at 0.6: an amount with no currency, and a quote that the source holds twice.
    - The view marks 0.3 as "Check this". The model gives no confidence.
+   - **Amended (D-EM-78, task 6595).** 0.1 is a scan in doubt, and no total holds it.
 8. **A failure.** `LLMBudgetExhausted` ends the batch, and each row waits for the next cycle. Any
    other error adds 1 to `insights_tries`. After 3 tries, the job marks the message read with no
    facts, and the log says so. *Amended by MIQ-9l (task 6717):* when one write fails on the last
@@ -19626,9 +19637,11 @@ job stops the growth, and the size falls only after a rewrite.
 - **The owned fetch of a file** (`transport/attachments.py:170-285`) is the pattern to copy. It
   proves ownership first, then reads tenant Redis, then calls the provider, then writes the cache
   for 1 hour (`ATTACHMENT_CACHE_TTL_SECS`, `core.py:86`).
-- **Search reads text only.** `idx_email_messages_fts_body` indexes `subject`, `body_text` and the
-  sender (`infra/postgres/72_email_search_fts.sql:28-37`). `idx_email_messages_fts` indexes the
-  `snippet` (`infra/postgres/17_email_accounts.sql:80-89`). No index reads `body_html`.
+- **Search reads text only.** It matches the stored column `em.fts`, which holds `subject`,
+  `body_text` and the sender (migration 314). No search match reads `body_html`. Migration 667
+  dropped `idx_email_messages_fts_body` and `idx_email_messages_fts` (`docs/rls_and_indexes.md`,
+  "Drop an index that no read can use"). Behind `MAIL_SEARCH_INDEX_ORGS`, the word search uses
+  the function `email_search_ids` and its own index (migration 671).
 - **The meter** counts `body_html` in the stored bytes of a mailbox (`storage.py:98`).
 
 **The reply and the forward.**
@@ -21929,9 +21942,9 @@ selector takes the fallback and the draft goes on.
 - **One read, then no session.** It reads the rows of the thread in ONE short session
   block, with no body column that it does not need. It then closes the block. Each provider
   fetch and the `decide` call run with no session open, as EM-T4a requires of the jobs.
-- **On the rule path the selector runs inside the caller's block until EM-T4a-3 merges.**
-  The rule draft holds Block W (`runner.py:1838`), so there the selector uses the session
-  that it gets.
+- **On the rule path the selector uses the session that it gets.** Since EM-T4a-3 PR 4b the
+  rules job gives it one short block of its own (`rule_draft.py`), and no provider call or
+  model call runs in that block. A caller that still gives one block keeps that block.
 - **The parallel fetches use the creds idiom of E2** (§17.3.7). The selector loads each
   provider in its read block. It calls `authenticate()` and `get_message_body` with no
   session, and it calls `core._persist_rotated_creds` in its write block.
@@ -22125,7 +22138,7 @@ with the bound and the step, and no tenant text.
   draft. The member gets the draft, and only the learning from a later edit is lost.
 - **The rule path gets two of the bounds.** The rule draft also calls `_orchestrate_draft`.
   So the `SIDE_STEP_BOUND_S` bounds of the Mem0 recall and the consult plan apply there too.
-- **The rule draft keeps its place in Block W.** EM-T4a-3 item 1 owns that move.
+- **The rule draft left Block W in EM-T4a-3 PR 4b** (§10.4.6). This slice did not move it.
 
 - **The log line that measures it.** `email.draft_timing` holds the stage durations in ms
   (`context_ms`, `decide_ms`, `fetch_ms`, `first_chunk_ms`, `total_ms`), the counts and the

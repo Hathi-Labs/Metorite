@@ -6827,7 +6827,7 @@ Owner directive, 2026-11-30, in chat. Board: **WS-67**, epic task 4547, audit ta
 The owner wrote: "specialist assistants like CRM projects email should be removed, right? Again, we overrode that shape, and that is not needed anymore. We just load tools on the fly." Then the owner wrote: "go ahead, start building in your suggested order".
 
 1. **The three specialists retire.** `crm-assistant`, `email-assistant` and `projects-assistant` leave the chat path. Their tools stay as the tool packs of the one assistant. This amends D99 item 2 ("Specialists are tools") for these three apps only.
-2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands.
+2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands. (Done on 2026-12-24, task 4564: the count was 56, in four packs.)
 3. **D117 item 7 changes.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each caller to the orchestrator with packs, or keeps it with a written reason.
 4. **D117 item 8 changes.** The eval rule of §10.6 takes the place of the OA-8e gate (RSA-Q4).
 5. **D99 item 3 changes (RSA-Q2).** An old chat with a retired specialist opens on the one assistant, with the pack of its app pinned.
@@ -6838,13 +6838,15 @@ The owner wrote: "specialist assistants like CRM projects email should be remove
 
 | # | Question | Answer |
 |---|---|---|
-| RSA-Q1 | Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? | Not in RSA. A later epic can retire them. |
+| RSA-Q1 | Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? | Not in RSA. A later epic can retire them. **Changed on 2026-12-24:** item 6b. |
 | RSA-Q2 | What does an old chat with a retired specialist do? | Its next turn runs on the one assistant, with the pack of its app pinned. The session keeps its `agent_name` (R6). |
 | RSA-Q3 | May a WhatsApp turn write through the packs? | Yes, for the acts that park today, and only those (row E of §10.4). |
 | RSA-Q4 | Does the eval rule of §10.6 take the place of the OA-8e gate? | Yes. |
 | RSA-Q5 | Does a covered org keep the Projects specialist? | Yes, until the owner decides the sandbox scope (gate `ws43-sandbox-flip`). |
 
 6a. **Workflows (owner, 2026-11-30, chat).** The owner asked to remove the specialists from the AI Studio workflows too. D223 already offers one AI step, Ask Mira. WFC-5 (task 4591) removes the retired names from the back end: validate, publish and the run refuse them. Production held no such step on 2026-11-30, so this ends the keep of row J of §10.4.
+
+6b. **WhatsApp (owner, 2026-12-24, chat).** The owner wrote: "I think we should remove and cut all of that system out so that there's no confusion whatsoever, and we use the tools-on-the-fly system unless it's still critical in some places." So `whatsapp-assistant` retires under the same flag (RSA-2c, task 6749). Epic 4547 also decides each other agent in `apps/agents`. This replaces the answer to RSA-Q1.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D242 entries exist. Each slice of §10.7 names its own test. Until a slice lands, its rule is advisory (R7). **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D241, and the branch `ppl-spec-mt-8fb5c672` held D240.
 
@@ -7696,17 +7698,18 @@ and one thing that cannot be written until a second person exists.
 > cover it. `specs/project_management_app.md` §6.4 and §9.12.10 are the
 > authority, and H-240 is the open gap behind it.
 >
-> **WS-67 — `SPECIALISTS_RETIRED_ORGS`, the retirement of the CRM, Email and Projects specialists.**
+> **WS-67 — `SPECIALISTS_RETIRED_ORGS`, the retirement of the CRM, Email, Projects and WhatsApp specialists.**
 > *(Registered 2026-11-30 with D242. Gate id `enforcement-flip`.)* The flag removes
-> the three specialist tools from the chat of each org that it names. It changes
+> the specialist tools of `tool_packs.RETIRED_OWNERS` from the chat of each org that it names. It changes
 > what each member of those orgs can do in chat, and it moves work that a
 > specialist did to the packs. To build RSA-2, RSA-2a and RSA-3 is AGENT-SAFE, and
 > each slice ships dark. **To set the flag on a box is an owner flip.** The grant
 > `enforcement-flip` does not cover it. The flip waits on the owner answers
 > RSA-Q1 to RSA-Q5 of D242. It also waits on the eval of
-> `specs/one_assistant_context.md` §10.6. The same applies to a `TOOL_PACKS` line that adds `crm-setup` or
-> `crm-mapping` (RSA-2a). RSA-4 deletes the agents. It starts only after 7 days
-> with the flag at `*` and zero runs of the three. `specs/one_assistant_context.md`
+> `specs/one_assistant_context.md` §10.6. The flag also turns on the four CRM packs of
+> RSA-2a, so those four need no `TOOL_PACKS` line. `TOOL_PACKS` must first name
+> each pack that §10.8 lists, or be `*`. RSA-4 deletes the agents. It starts only after 7 days
+> with the flag at `*` and zero runs of them. `specs/one_assistant_context.md`
 > §10.8 is the authority. No plan-guard rule names this flag, so this text is the
 > only fence.
 >

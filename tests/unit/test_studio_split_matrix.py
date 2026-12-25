@@ -309,7 +309,8 @@ def _allowed(workflows: bool) -> frozenset[str]:
                                           "studio-approvals", "studio-views", "studio-code",
                                           "studio-look", "studio-logo", "studio-art", "studio-history",
                                           "agent-registry",
-                                          "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices"}
+                                          "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+                                          *tp.CRM_SETUP_PACKS}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}
