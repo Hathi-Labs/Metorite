@@ -37,7 +37,7 @@ from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_common.no_person import no_person_scope
-from fastapi import Request
+from fastapi import HTTPException, Request
 from gateway.routes.studio import core_write, door_op, invoke
 from gateway.studio import packages_store
 from sqlalchemy import create_engine, text
@@ -516,6 +516,38 @@ async def test_a_task_that_was_made_stays_spent_when_the_project_moves(live):
     r = await _spend(live, OWNER, "todo", rid)
     assert r.json()["detail"]["code"] == "request_spent"
     assert _tasks(live, title) == 1
+
+
+async def test_the_second_read_of_the_place_holds_no_writer_slot(live, monkeypatch):
+    """Review P2: a slow Projects must not stop the saves of other apps."""
+    held: list[int] = []
+    real = core_write.place_moved
+
+    async def spy(*args):
+        held.append(sum(invoke._IN_FLIGHT.values()))
+        return await real(*args)
+
+    monkeypatch.setattr(core_write, "place_moved", spy)
+    title = f"Slot {uuid.uuid4().hex}"
+    rid = await _approved(live, OWNER, "todo", {"project_id": live.board, "title": title})
+    assert (await _spend(live, OWNER, "todo", rid)).status_code == 200
+    assert held == [0]
+
+
+async def test_a_rate_limit_at_the_second_read_spends_nothing(live, monkeypatch):
+    """Verifier note: a 429 of the read says nothing about the write."""
+    title = f"Limit {uuid.uuid4().hex}"
+    rid = await _approved(live, OWNER, "todo", {"project_id": live.board, "title": title})
+
+    async def limited(*_):
+        raise HTTPException(status_code=429, detail="Slow down.")
+
+    with monkeypatch.context() as m:
+        m.setattr(core_write, "prepare", limited)
+        r = await _spend(live, OWNER, "todo", rid)
+        assert (r.status_code, r.json()["detail"]["code"]) == (503, "app_unavailable")
+    assert _tasks(live, title) == 0
+    assert (await _request(live, OWNER, rid))["state"] == "approved"
 
 
 async def test_no_answer_to_the_second_read_of_the_place_spends_nothing(live, monkeypatch):

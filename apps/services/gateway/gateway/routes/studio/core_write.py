@@ -510,6 +510,10 @@ async def prepare(request: Request, door: DoorOp, args: dict[str, Any]) -> Card:
     return replace(card, change=app_requests.clean_change(card.change))
 
 
+#: The 4xx answers that a second try can lose: a time limit, an early call, a rate limit.
+_PASSING = frozenset({408, 425, 429})
+
+
 async def place_moved(request: Request, door: DoorOp, args: Any, stamp: Any) -> bool:
     """True when the place on the card of a new task is not the place of the
     project now: the project moved, or it has another name or lead. The member
@@ -518,12 +522,17 @@ async def place_moved(request: Request, door: DoorOp, args: Any, stamp: Any) -> 
 
     A stamp of a deal is False with no read, because the CRM checks it at the
     write. A refusal of the read is False too: Projects gives the same refusal
-    at the write. No answer raises :class:`Unavailable`."""
+    at the write. A refusal that passes (:data:`_PASSING`) says nothing about the
+    write, so it raises :class:`Unavailable`, as no answer does."""
     if not isinstance(stamp, str) or not stamp.startswith(PLACE_STAMP):
         return False
     try:
         return (await prepare(request, door, _checked(door, args))).stamp != stamp
-    except (HTTPException, door_op.BadArgs):
+    except HTTPException as exc:
+        if exc.status_code in _PASSING:
+            raise Unavailable from None
+        return False
+    except door_op.BadArgs:
         return False
 
 
