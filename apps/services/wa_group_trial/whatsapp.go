@@ -17,9 +17,12 @@ import (
 
 // linkedDevice is every call that this service makes on the whatsmeow client,
 // and no other file imports that client. The service listens, so no method
-// here sends a message, a read receipt or a presence, or joins a group. The
-// pairing (GetQRChannel and Connect) and the logout are its only acts that
+// here sends a read receipt or a presence, or joins a group. The pairing
+// (GetQRChannel and Connect), the logout and SendMessage are its only acts that
 // change a state at WhatsApp. listen_test.go pins this list.
+//
+// SendMessage has ONE caller, postAnswer below. It posts the answer of Mira to a
+// message that tagged her, and send.go holds the rules before it.
 //
 // Download gets one voice note or file that the gateway asked for (voice.go).
 // It asks WhatsApp for a file, and no other person sees that.
@@ -37,6 +40,26 @@ type linkedDevice interface {
 	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
 	DecryptSecretEncryptedMessage(ctx context.Context, e *events.Message) (*waE2E.Message, error)
 	Download(ctx context.Context, file whatsmeow.DownloadableMessage) ([]byte, error)
+	SendMessage(ctx context.Context, to types.JID, m *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+}
+
+// postAnswer posts plain text that quotes one message of the group. It names
+// nobody: the list of the mentions is empty, and "@all" in the text is only text.
+// LIVE: only a real group shows how a phone draws a quote with no copy of the
+// message.
+func postAnswer(ctx context.Context, device linkedDevice, a answerAsk, sender types.JID) (time.Time, types.JID, error) {
+	wait := answerWait
+	if end, ok := ctx.Deadline(); ok {
+		wait = max(time.Until(end), time.Millisecond)
+	}
+	res, err := device.SendMessage(ctx, a.group, &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String(a.Text),
+		ContextInfo: &waE2E.ContextInfo{
+			StanzaID:    proto.String(a.To),
+			Participant: proto.String(sender.ToNonAD().String()),
+		},
+	}}, whatsmeow.SendRequestExtra{ID: a.ID, Timeout: wait})
+	return res.Timestamp, res.Sender, err
 }
 
 // newClient makes the client of one device. A test gives a fake one.

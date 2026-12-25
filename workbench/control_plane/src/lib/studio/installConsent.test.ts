@@ -10,6 +10,9 @@
  * 409 version_changed" turns red.
  * Mutation 3: map the keys through a fixed list in `sectionsOf`. "draws a key that it does not know" turns red.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -31,6 +34,23 @@ const answer = (over: Record<string, unknown> = {}): Record<string, unknown> => 
 });
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 const typed = (over: Record<string, unknown> = {}) => parseConsent(answer(over)) as ConsentAnswer;
+
+/** BRAIN-9a. The one case of the Python fence too (`test_studio_install_tool.py`). */
+const SHARED = (JSON.parse(readFileSync(
+  fileURLToPath(new URL("../../../../../tests/fixtures/install_words_cases.json", import.meta.url)), "utf8",
+)) as { exports: { wire: Record<string, unknown>; widens: string[]; raw: [string, string, string][] } }).exports;
+
+describe("an export of another app (BRAIN-9a)", () => {
+  it("names the other app with its owner, and says another app when the member cannot open it", () => {
+    const a = typed(SHARED.wire);
+    expect(a.widens).toEqual(SHARED.widens);
+    expect(sectionsOf(a.consent).flatMap((s) => s.lines.map((l) => [s.label, l.lead, l.text]))).toEqual(SHARED.raw);
+    expect(JSON.stringify(a)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    // An older gateway sends no names.
+    expect(JSON.stringify(typed({ ...SHARED.wire, apps: undefined }).consent)).toContain("another app");
+    expect(JSON.stringify(typed({ ...SHARED.wire, apps: undefined }).consent)).not.toContain("ann@x.test");
+  });
+});
 
 describe("parseConsent", () => {
   it("reads an answer", () => {

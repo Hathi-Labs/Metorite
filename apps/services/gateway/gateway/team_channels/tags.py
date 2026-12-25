@@ -8,7 +8,8 @@ A tag is data, and never a guess from the text. It is one of two things:
 * ``mention``: the link service says that WhatsApp named the linked device
   (``mentions_me`` of the wire).
 * ``reply``: the message answers a stored message of the same group that Mira
-  wrote (``from_bot``). A person can type on the company phone. Such a message
+  wrote (``from_bot``), or an answer of ``team_channel_answers`` that may be in
+  the group (part 3). A person can type on the company phone. Such a message
   is not from Mira, so a reply to it is no tag.
 
 Rules that must stay true:
@@ -69,7 +70,14 @@ WITH added AS (
                AND q.channel_id = m.channel_id
                AND q.source = m.source
                AND q.source_key = m.reply_to_key
-               AND q.from_bot))
+               AND q.from_bot)
+            -- An answer that is not stored yet, or whose end nobody knows.
+            OR EXISTS (
+            SELECT 1 FROM team_channel_answers a
+             WHERE a.organization_id = m.organization_id
+               AND a.channel_id = m.channel_id
+               AND a.answer_key = m.reply_to_key
+               AND a.state <> 'refused'))
      GROUP BY m.organization_id, m.channel_id, m.id
     ON CONFLICT (organization_id, channel_id, message_id) DO NOTHING
     RETURNING 1

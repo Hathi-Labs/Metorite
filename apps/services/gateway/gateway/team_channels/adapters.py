@@ -21,8 +21,11 @@ Rules that must stay true:
   gives ``SendResult(False, code)``. Any other raise goes up as it is.
 * A paused channel, a channel of another org and a text that is empty after
   the check send nothing.
-* The path is dark: while ``TEAM_CHANNELS_ORGS`` does not hold the org,
-  nothing goes out. No slice of §19 sends a live message (D-CHT-6).
+* The path is dark: while ``flags.channel_open`` does not open the channel for
+  the org, nothing goes out. No slice of §19 sends a live message (D-CHT-6).
+* **A linked WhatsApp group never reaches a registered adapter** (FO-71b part 3,
+  TR3). It goes to ``wa_answer.deliver_checked``, and only as the answer to a tag
+  (``run.answer``). A group whose link ended gets ``not_linked``.
 
 Fences: ``tests/unit/test_team_channel_read_scope_r8.py`` (done-when 6) and
 ``tests/unit/test_team_channel_email_adapter_r8.py`` (CH-TEAM-2a).
@@ -33,7 +36,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from gateway.team_channels.flags import team_channels_allowed
+from gateway.team_channels import wa_link
+from gateway.team_channels.flags import channel_open
 from gateway.team_channels.send_check import (
     CheckedMessage,
     SendRefused,
@@ -50,7 +54,8 @@ class ChannelSendRefused(Exception):
     Most codes mean a refusal before the send started, and no message went.
     A code that starts ``partial_refused:`` means that the mail server
     refused some addresses after the send, and the message went to the
-    others. No code tries the send again (B8). ``code`` is a short code, and
+    others. ``unsure`` of a linked WhatsApp group means that the message may be
+    in the group. No code tries the send again (B8). ``code`` is a short code, and
     :func:`send_to_channel` gives it as the reason of its :class:`SendResult`."""
 
     def __init__(self, code: str) -> None:
@@ -104,6 +109,9 @@ class SendResult:
     sent: bool
     reason: str | None
     verdict: SendVerdict | None = None
+    #: What the link service said of an answer in a linked WhatsApp group
+    #: (``wa_answer.Posted``). None for each other channel.
+    posted: Any = None
 
 
 async def send_to_channel(db: Any, run: Any, text: str) -> SendResult:
@@ -115,18 +123,28 @@ async def send_to_channel(db: Any, run: Any, text: str) -> SendResult:
     channel = await resolve_channel(db, run.channel_id)
     if channel is None:
         return SendResult(False, "no_channel")
-    if not team_channels_allowed(channel.organization_id):
+    linked = await wa_link.is_linked(db, channel)
+    if linked is None:
+        return SendResult(False, "not_linked")
+    if not channel_open(channel.organization_id, linked):
         return SendResult(False, "flag_off")
     adapter = _ADAPTERS.get(channel.kind)
-    if adapter is None:
+    if adapter is None and not linked:
         return SendResult(False, "no_adapter")
     verdict = await send_check(db, run, text)
     if verdict.message is None:
         return SendResult(False, verdict.reason, verdict)
     if not is_checked(verdict.message):
         raise SendRefused("A send needs the message of the send check.")
+    posted = None
     try:
-        await adapter.deliver_checked(channel, verdict.message, run.reader, db=db)
+        if linked:
+            # Inside the function: `wa_answer` imports this module.
+            from gateway.team_channels import wa_answer
+
+            posted = await wa_answer.deliver_checked(channel, verdict.message, run.answer, db=db)
+        elif adapter is not None:
+            await adapter.deliver_checked(channel, verdict.message, run.reader, db=db)
     except ChannelSendRefused as refused:
         return SendResult(False, refused.code, verdict)
-    return SendResult(True, None, verdict)
+    return SendResult(True, None, verdict, posted)

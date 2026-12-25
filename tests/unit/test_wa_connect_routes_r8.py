@@ -156,6 +156,10 @@ class _Service:
         self.store_down = False
         self.no_people = False  # a service from before FO-71b
         self.group = ""  # of the last ask for the people
+        self.posts: list[tuple[str, dict[str, str]]] = []  # each ask for an answer
+        #: What `/v2/answer` says, or a call that gives it (FO-71b part 3).
+        self.said: Any = (200, {"sent_at": "2026-12-24T10:00:00Z",
+                                "sender_id": "100000000000009@lid"})
         me = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -172,8 +176,10 @@ class _Service:
                 if ok:
                     try:
                         asked = json.loads(kit.unseal(raw, aad))
-                        people = self.path == "/v2/people"
-                        ok = set(asked) == ({"group"} if people else set())
+                        ok = set(asked) == {"/v2/people": {"group"}, "/v2/answer": {
+                            "group", "to", "id", "text"}}.get(self.path, set())
+                        if self.path == "/v2/answer":
+                            me.posts.append((org, asked))
                         me.group = asked.get("group", me.group)
                     except Exception:
                         ok = False
@@ -182,7 +188,10 @@ class _Service:
                     self.end_headers()
                     return
                 me.seen.append((self.path, org))
-                status, body = me.answer(self.path, org)
+                if self.path == "/v2/answer":
+                    status, body = me.said() if callable(me.said) else me.said
+                else:
+                    status, body = me.answer(self.path, org)
                 text = f"answer.{status}.{sig}".encode()
                 out = kit.seal(json.dumps(body).encode(), text)
                 self.send_response(status)

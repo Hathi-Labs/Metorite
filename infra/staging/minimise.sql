@@ -182,6 +182,7 @@ BEGIN
   DELETE FROM public.team_channel_file_drops;
   -- Who tagged Mira in a group (FO-71b).
   DELETE FROM public.team_channel_tags;
+  DELETE FROM public.team_channel_answers;
   DELETE FROM public.team_channel_participants;
   DELETE FROM public.team_chat_member_matches;
   DELETE FROM public.team_channel_messages;

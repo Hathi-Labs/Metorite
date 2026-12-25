@@ -347,7 +347,7 @@ class Gateway:
             store._expect(p["manifest"], expected)
             self._files_expect(p, sent.get("files_based_on"))
             if not p["trust"]:
-                store._check_publishable(p["manifest"], CLASSES)
+                store._check_publishable(p["manifest"], CLASSES, str(p["id"]))
             if self.problems is not None:
                 raise objects_store.ObjectsOutOfSync(
                     [objects_store.SyncProblem(**q) for q in self.problems])

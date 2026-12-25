@@ -3106,6 +3106,17 @@ function ProjectsWorkspace() {
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   refreshRef.current = refreshSurface;
 
+  /**
+   * After the Undo or Redo of a drag. The member can be on the calendar or the
+   * timeline by then, and going back to the board reads nothing. So the board
+   * is always read, and the month too while it is on screen (task 6789).
+   */
+  const afterDropRef = useRef<() => Promise<void>>(async () => {});
+  afterDropRef.current = async () => {
+    const month = mode === "calendar" || mode === "timeline";
+    await Promise.all([reloadBoard(), month ? loadMonth() : undefined]);
+  };
+
   // WS-27af — the assignee filter's options, accumulated from whatever has
   // been loaded. `mergeAssignees` returns the same array when nothing is new,
   // so this settles after the first load instead of re-rendering the bar.
@@ -5042,12 +5053,14 @@ function ProjectsWorkspace() {
             const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
             if (board) await projectsApi.setPositions(board.id, writes);
           }
-          await reloadBoard();
+          // The Undo of the hook runs this reload too.
+          await afterDropRef.current();
         });
         if (asked) return;
       } catch (err) {
-        setError(String((err as Error).message));
+        // The reload clears the error line first, so the reason comes after it.
         await reloadBoard();
+        setError(String((err as Error).message));
         return;
       }
     }
@@ -5066,18 +5079,15 @@ function ProjectsWorkspace() {
           receipt: status
             ? `Moved to ${statuses.find((s) => s.id === status)?.name ?? "a new lane"}`
             : "Task moved",
-          after: async () => {
-            if (selected) await reloadBoard();
-            else await refreshRef.current();
-          },
+          after: () => afterDropRef.current(),
         });
       }
       const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
       if (board) await projectsApi.setPositions(board.id, writes);
       await reloadBoard();
     } catch (err) {
-      setError(String((err as Error).message));
       await reloadBoard();
+      setError(String((err as Error).message));
     }
   }
 

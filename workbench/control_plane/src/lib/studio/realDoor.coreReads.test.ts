@@ -59,6 +59,18 @@ describe("the core reads of the real door", () => {
     }
   });
 
+  // BRAIN-9a: a code screen reads no export of another app yet. BRAIN-9b opens it.
+  it("sends nothing for an export of another app, and refuses it with the sentence of today", async () => {
+    const uses = [`app:${PKG}.items.list`, `app:${PKG}.items.get`];
+    const { door, calls } = doorOver(() => list([]), uses.map((u, i) => ({ id: `e${i}`, uses: u })));
+    for (const action of uses) {
+      expect(isReadSource(action), action).toBe(false);
+      expect(unknownActionMessage(action), action).toContain("Unknown action");
+      await expect(door.read({ action }), action).rejects.toThrow(NOT_OPEN_SENTENCE);
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("sends nothing for any other action of the CRM, of Projects or of another source", async () => {
     const others = ["crm.list_owners", "crm.update_deal", "projects.create_task", "knowledge.get_page", "crm.list_deals ", "integration:x.y", "mcp:a.b"];
     const { door, calls } = doorOver(() => list([]), others.map((uses, i) => ({ id: `o${i}`, uses })));

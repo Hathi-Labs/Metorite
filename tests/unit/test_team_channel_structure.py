@@ -68,8 +68,9 @@ def test_dw10_the_run_module_reads_no_thread_memory_or_mail() -> None:
 
 
 def test_dw6_no_code_calls_deliver_but_send_to_channel() -> None:
-    """Done-when 6 (structure): the one call of ``deliver_checked`` in the gateway
-    is in ``send_to_channel``, after its call of ``send_check``. Only
+    """Done-when 6 (structure): the two calls of ``deliver_checked`` in the gateway
+    are in ``send_to_channel``, after its call of ``send_check``. One is of the
+    registered adapter, and one is of a linked WhatsApp group (FO-71b). Only
     ``send_check.py`` names the seal."""
     calls: list[tuple[str, str]] = []
     for path in sorted(_GATEWAY.rglob("*.py")):
@@ -83,7 +84,7 @@ def test_dw6_no_code_calls_deliver_but_send_to_channel() -> None:
                     calls.append((path.relative_to(_GATEWAY).as_posix(), fn.name))
         if path.name != "send_check.py":
             assert "_SEAL" not in _names(path), path
-    assert calls == [("team_channels/adapters.py", "send_to_channel")]
+    assert calls == [("team_channels/adapters.py", "send_to_channel")] * 2
     tree = ast.parse((_PACKAGE / "adapters.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree)
               if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_to_channel")

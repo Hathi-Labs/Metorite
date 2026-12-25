@@ -5,9 +5,10 @@ page of TC-WA-3 calls it through its routes.
 
 The gateway calls the service at ``WA_GROUP_TRIAL_CONTROL``:
 ``/v2/pair``, ``/v2/status``, ``/v2/groups``, ``/v2/cancel``,
-``/v2/logout`` and ``/v2/people``. Each call is a POST, sealed and signed for the BOUND org of the session (``acb_common.db.current_tenant``).
+``/v2/logout``, ``/v2/people`` and ``/v2/answer``. Each call is a POST, sealed and signed for the BOUND org of the session (``acb_common.db.current_tenant``).
 The org never comes from the browser (R5). The body is the empty JSON object,
-and for ``/v2/people`` it names one group.
+for ``/v2/people`` it names one group,
+and for ``/v2/answer`` it holds the one answer of Mira to a tag.
 
 Rules that must stay true:
 
@@ -19,7 +20,7 @@ Rules that must stay true:
   a body that fits the schema of that path and status. Each other answer
   raises ``bad_answer``.
 * The client waits :data:`TIMEOUT_S` seconds, and :data:`GROUPS_TIMEOUT_S` for
-  ``/v2/groups`` and ``/v2/people`` (rule 13).
+  ``/v2/groups``, ``/v2/people`` and ``/v2/answer`` (rule 13).
 * **No log line holds a QR code, a title, a name, a phone or a JID.** A line holds
   the path, the status and a fixed code. The QR goes only to the caller.
 
@@ -46,7 +47,7 @@ TIMEOUT_S = 5.0
 GROUPS_TIMEOUT_S = 15.0
 
 PATHS: tuple[str, ...] = ("/v2/pair", "/v2/status", "/v2/groups", "/v2/cancel", "/v2/logout",
-                          "/v2/people")
+                          "/v2/people", "/v2/answer")
 
 #: The schema of each answer that the client takes, by path and status
 #: (rule 12). Each other pair is a bad answer.
@@ -60,7 +61,13 @@ _ANSWERS: dict[tuple[str, int], str] = {
     ("/v2/logout", 200): "status",
     # A service from before FO-71b answers a bare 404, and that is a bad answer.
     ("/v2/people", 200): "people", ("/v2/people", 409): "error",
+    # A 409 posted nothing. A 502 may have posted (FO-71b part 3).
+    ("/v2/answer", 200): "answer", ("/v2/answer", 409): "error", ("/v2/answer", 502): "error",
 }
+
+
+#: The paths whose service waits for WhatsApp.
+_SLOW = ("/v2/groups", "/v2/people", "/v2/answer")
 
 
 class ControlError(RuntimeError):
@@ -129,7 +136,7 @@ async def call(path: str, body: dict[str, str] | None = None) -> ControlAnswer:
     envelope = wa_wire.seal(k, json.dumps(body or {}, separators=(",", ":")).encode(),
                             wa_wire.request_aad(t, path, org))
     signature = wa_wire.sign_request(k, t, path, org, envelope)
-    timeout = GROUPS_TIMEOUT_S if path in ("/v2/groups", "/v2/people") else TIMEOUT_S
+    timeout = GROUPS_TIMEOUT_S if path in _SLOW else TIMEOUT_S
     try:
         async with httpx.AsyncClient(timeout=timeout, trust_env=False,
                                      follow_redirects=False) as client:
@@ -201,3 +208,11 @@ async def people(group: str) -> ControlAnswer:
     409 ``not_connected`` or ``not_in_group``. *group* comes from the row of the
     link in the bound org, never from a request."""
     return await call("/v2/people", {"group": group})
+
+
+async def answer(*, group: str, to: str, answer_id: str, text: str) -> ControlAnswer:
+    """Post *text* as the answer to the message *to* of *group*: 200, 409 when the
+    service posted nothing, or 502 when nobody knows. ``wa_answer`` is the ONE
+    caller. Each value but the text comes from the rows of the bound org. Never
+    call it a second time for one answer."""
+    return await call("/v2/answer", {"group": group, "to": to, "id": answer_id, "text": text})

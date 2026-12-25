@@ -173,6 +173,32 @@
       "title": "ConnectionNeed",
       "type": "object"
     },
+    "ExportDef": {
+      "additionalProperties": false,
+      "description": "BRAIN-9a. One object that other apps may read, and the fields that they get.\nNo entry means that no other app reads the object. `_check_exports` holds the rules.",
+      "properties": {
+        "fields": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]{0,47}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "object": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Object",
+          "type": "string"
+        }
+      },
+      "required": [
+        "object",
+        "fields"
+      ],
+      "title": "ExportDef",
+      "type": "object"
+    },
     "FieldDef": {
       "additionalProperties": false,
       "properties": {
@@ -1935,6 +1961,13 @@
       },
       "title": "Contributes",
       "type": "object"
+    },
+    "exports": {
+      "items": {
+        "$ref": "#/$defs/ExportDef"
+      },
+      "title": "Exports",
+      "type": "array"
     },
     "extends": {
       "anyOf": [

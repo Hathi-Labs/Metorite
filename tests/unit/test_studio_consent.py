@@ -271,11 +271,40 @@ def test_each_uses_source_has_a_case_that_is_not_unknown() -> None:
         "workflow": f"workflow:{WF}",
         "logic": "logic:stock_check",
         "mcp": "mcp:acme.find",
+        "app_export": f"app:{WF}.order.list",
     }
     assert set(cases) == USES_SOURCES == set(get_args(get_type_hints(UsesRef)["source"]))
     for source, uses in cases.items():
         assert parse_uses(uses).source == source
         assert consent({"actions": [{"id": "a", "uses": uses}]})["sends"]["unknown"] == [], uses
+
+
+def test_an_export_and_a_read_of_another_app_widen() -> None:
+    """BRAIN-9a. A new export, one more field and a new read of another app each widen, and
+    fewer fields do not. A malformed export shows too (fail closed)."""
+    def give(*fields: str) -> dict:
+        return {"exports": [{"object": "order", "fields": list(fields)}]}
+
+    assert consent(give("total", "ref"))["exports"] == [{"object": "order", "fields": ["ref", "total"]}]
+    assert widens({}, give("ref")) == ["Lets other apps read `order`: ref."]
+    assert widens(give("ref"), give("ref", "total")) == ["Lets other apps read `order`: total."]
+    assert widens(give("ref", "total"), give("ref")) == widens(give("ref"), {}) == []
+    assert widens({}, {"exports": [{"object": "order"}, 7]}) == [
+        "Lets other apps read `7`: ?.", 'Lets other apps read `{"object":"order"}`: ?.']
+    one = {"actions": [{"id": "a", "uses": f"app:{WF.upper()}.order.list"}]}
+    two = {"actions": [*one["actions"], {"id": "b", "uses": f"app:{WF}.order.get"}]}
+    assert consent(two)["app_reads"] == [{"app": WF, "object": "order", "ops": ["get", "list"]}]
+    assert widens({}, one) == [f"Reads `order` of the app `{WF}`: list."]
+    assert widens(one, two) == [f"Reads `order` of the app `{WF}`: get."]
+    # A skill or a view that names such a read by its text counts too.
+    assert consent({"skill": {"actions": [f"app:{WF}.order.get"]}})["app_reads"]
+
+
+def test_an_app_with_no_export_keeps_its_consent() -> None:
+    """BRAIN-9a. The two keys show only when they hold something, so no stored hash moves."""
+    assert not {"exports", "app_reads"} & set(consent({}))
+    assert consent_hash({}) == consent_hash({"exports": []})
+    assert consent_hash({}) != consent_hash({"exports": [{"object": "a", "fields": ["b"]}]})
 
 
 def test_a_skill_a_view_a_shell_and_a_trigger_that_name_an_object_count() -> None:
@@ -387,7 +416,8 @@ def test_every_field_of_the_manifest_schema_has_a_consent_part() -> None:
     assert set(seen) == set(FIELD_PARTS)
     parts = {"none", "reads", "writes", "sends", "connections", "viewers", "links",
              "sensitive_fields", "knowledge", "hooks", "runtime", "app", "rules",
-             "action_sets", "fields", "records", "view_sources", "shell_needs"}
+             "action_sets", "fields", "records", "view_sources", "shell_needs",
+             "exports", "app_reads"}
     for name, model in seen.items():
         assert set(model.model_fields) == set(FIELD_PARTS[name]), name
         for field, part in FIELD_PARTS[name].items():

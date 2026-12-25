@@ -308,7 +308,8 @@ def test_the_team_chats_are_emptied(clone) -> None:
               "team_channel_insights", "team_channel_insight_marks",
               "team_channel_forgotten_senders", "team_channel_gaps", "team_chat_wa_links",
               "team_chat_wa_devices", "team_channel_files", "team_channel_file_drops",
-              "team_channel_tags", "team_channel_participants", "team_chat_member_matches")
+              "team_channel_tags", "team_channel_answers",
+              "team_channel_participants", "team_chat_member_matches")
     with clone.begin() as c:
         cid = c.execute(text(
             "INSERT INTO team_channels (organization_id, kind, provider_id, title, created_by) "
@@ -340,6 +341,12 @@ def test_the_team_chats_are_emptied(clone) -> None:
             "INSERT INTO team_channel_tags (organization_id, channel_id, message_id, how) "
             "SELECT organization_id, channel_id, id, 'mention' FROM team_channel_messages "
             "WHERE channel_id = :c"), seed)
+        # FO-71b part 3 (task 6751): Mira answered it.
+        c.execute(text(
+            "INSERT INTO team_channel_answers (organization_id, channel_id, message_id, "
+            "message_key, answer_key) SELECT organization_id, channel_id, id, source_key, "
+            "'3EB00123456789ABCDEF01' FROM team_channel_messages "
+            "WHERE channel_id = :c LIMIT 1"), seed)
         # FO-77 (task 5110): a person of the group, and one that an admin matched.
         c.execute(text(
             "INSERT INTO team_channel_participants (organization_id, channel_id, address_kind, "

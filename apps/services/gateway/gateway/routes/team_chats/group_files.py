@@ -103,11 +103,14 @@ async def asked(db: Any, org: str, channel_id: str,
 async def _link(db: Any, org: str, body: dict[str, Any], *, lock: bool = False
                 ) -> tuple[str, str] | None:
     """The channel and the open link of the file, while the flag and the device
-    hold."""
-    if not team_chats_files_allowed(org) or not await wa_link.device_is(
-            db, body["device"], lock=lock):
+    hold. The link comes before the device, as in each writer of the two
+    (``wa_link.forget_member``)."""
+    if not team_chats_files_allowed(org):
         return None
-    return await wa_link.open_link(db, body["group_id"], lock=lock)
+    link = await wa_link.open_link(db, body["group_id"], lock=lock)
+    if link is None or not await wa_link.device_is(db, body["device"], lock=lock):
+        return None
+    return link
 
 
 async def _record(org: str, body: dict[str, Any], link: tuple[str, str], want: files.Wanted,

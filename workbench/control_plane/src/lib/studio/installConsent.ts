@@ -60,6 +60,35 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 
+/** BRAIN-9a. The words of an app that the member cannot open. */
+export const OTHER_APP = "another app";
+
+/**
+ * BRAIN-9a. The consent and the `widens` lines with the UUID of each other app replaced by its name
+ * and its owner, or by "another app" when the answer has no name for it. The name comes from the
+ * author of that app, so the owner always stands after it, and the name cannot close its quotes. The
+ * Python twin is `_named_apps` in `acb_skills/studio_tools.py`.
+ */
+export function namedApps(
+  consent: Record<string, unknown>, widens: string[] | null, apps: unknown,
+): { consent: Record<string, unknown>; widens: string[] | null } {
+  if (!Array.isArray(consent.app_reads)) return { consent, widens };
+  const names = isObject(apps) ? apps : {};
+  const shown = (app: unknown): string => {
+    const found = typeof app === "string" && Object.hasOwn(names, app) ? names[app] : null;
+    const name = isObject(found) ? text(found.name) : null;
+    const owner = isObject(found) ? text(found.owner) : null;
+    return name && owner ? `"${name.replaceAll('"', "")}" (owner ${owner})` : OTHER_APP;
+  };
+  let lines = widens;
+  for (const r of consent.app_reads) {
+    const app = isObject(r) ? text(r.app) : null;
+    if (app && lines) lines = lines.map((l) => l.split(`the app \`${app}\``).join(shown(app)));
+  }
+  const app_reads = consent.app_reads.map((r) => (isObject(r) ? { ...r, app: shown(r.app) } : r));
+  return { consent: { ...consent, app_reads }, widens: lines };
+}
+
 /** The consent answer of the wire, or null when the body is not one. */
 export function parseConsent(body: unknown): ConsentAnswer | null {
   if (!isObject(body) || !isObject(body.consent)) return null;
@@ -68,14 +97,15 @@ export function parseConsent(body: unknown): ConsentAnswer | null {
   const widens = Array.isArray(body.widens) ? body.widens.filter((l): l is string => typeof l === "string")
     : body.widens === null || body.widens === undefined ? null : undefined;
   if (widens === undefined) return null;
+  const named = namedApps(body.consent, widens, body.apps);
   return {
     scope_kind: text(body.scope_kind) ?? "",
     scope: text(body.scope) ?? "",
     version: body.version,
     installed_version: typeof body.installed_version === "number" ? body.installed_version : null,
-    consent: body.consent,
+    consent: named.consent,
     consent_hash: hash,
-    widens,
+    widens: named.widens,
     files_sha256: typeof body.files_sha256 === "string" && /^[0-9a-f]{64}$/.test(body.files_sha256)
       ? body.files_sha256 : null,
   };
@@ -180,6 +210,8 @@ const LABELS: Record<string, string> = {
   reads: "Reads",
   writes: "Writes",
   links: "Reads from other apps",
+  app_reads: "Reads from",
+  exports: "Other apps can read",
   sends: "Sends",
   connections: "Connections",
   viewers: "Who sees it",
