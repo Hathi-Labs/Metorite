@@ -48,7 +48,7 @@ describe("the read", () => {
     const app_reads = [a, b].map((app) => ({ app, object: "customers", ops: ["list"] }));
     const read = parsed({ installs: [{ scope: "org", version: 3, widens }], app_reads, apps: { [a]: { name: 'Sto"ck', owner: "owen@example.com" } } });
     expect(read.installs[0].widens).toEqual([
-      'Reads “customers” of "Stock" (owner owen@example.com): list.', "Reads “customers” of another app: list."]);
+      `Reads “customers” of owen@example.com's app "Stock": list.`, "Reads “customers” of another app: list."]);
   });
   it("counts the people with a share, who get the version at the press", () => {
     expect(sharedLine(parsed().sharedPeople)).toBeNull();

@@ -3414,8 +3414,8 @@ class FlagRegistry(BaseSettings):
     # to a backup with `studio_restore_data`. `*` opens every org. Empty opens none:
     # the edge hides both tools, and the import and the restore routes answer 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
     # STUDIO_DATA_HANDOVER_ORGS. A SIGHUP reload applies a change. A flip in
-    # production is the gate `enforcement-flip` and OWNER-ONLY, and it waits for
-    # the restore (S3c). Spec: ai_studio.md section 6.9.
+    # production is the gate `enforcement-flip` and OWNER-ONLY.
+    # Spec: ai_studio.md section 6.9.
     studio_data_migrate_orgs: str = ""
 
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
