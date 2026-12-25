@@ -10,7 +10,8 @@ Gate: AGENT-SAFE. After SHARE-1g-1. UI gate, D145 preview on task 6530
 
 A pick saves at once, and so does Remove. After a save that did not work, the choice stays on the screen with "Try again".
 
-- A change of a role that a newer version dropped goes, and the dialog says so. So it blocks no later save.
+- A change of a role that a newer version dropped goes, and the dialog says so. So it blocks no later save. The same holds for "App editor" when it writes nothing any more.
+- After a lost answer, a change that is not in the list says only that. The save can have failed, or another session can have taken the change out again.
 - A removal that is not saved has "Keep", so the next save does not send it.
 - A 401 says "You are signed out. Sign in again, then open this window."
 - When an act ends, the focus is on a control that works, and the words of a problem scroll into view.

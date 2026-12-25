@@ -284,7 +284,7 @@ const HIDDEN: Readonly<Record<string, string>> = {
   not_published: "The app is not published yet, so nobody else can use it.",
 };
 export const HIDDEN_OTHER = "The roles here do not count now.";
-export const hiddenWords = (reason: string): string => (Object.hasOwn(HIDDEN, reason) ? HIDDEN[reason] : HIDDEN_OTHER);
+export const installHiddenWords = (reason: string): string => (Object.hasOwn(HIDDEN, reason) ? HIDDEN[reason] : HIDDEN_OTHER);
 
 /**
  * Why a role does nothing: the words for one person, for a team or a company with more than one person, and for a team of
@@ -304,7 +304,7 @@ const WHY: Readonly<Record<string, readonly [person: string, crowd: string, one?
     "That person has no AI Studio, so cannot open the app."],
   not_active: ["This account is not active, so the role does nothing.", "These accounts are not active."],
   owner: ["This is you. You own the app, so you can do everything in it and need no role.", ""],
-  no_people: ["", "There is nobody else in this team."],
+  no_people: ["", "Nobody else in this team has an active account."],
   team_gone: ["This team does not exist any more.", "This team does not exist any more."],
   app_paused: ["The app is paused now.", "The app is paused now."],
   install_paused: ["The app is paused here now.", "The app is paused here now."],
@@ -327,7 +327,7 @@ export function reachWords(subject: string, reach: Reach | undefined): { words: 
   }
   // The reason of the team says it all: there is nobody to count.
   if (reach.reason === "team_gone" || (reach.reason === "no_people" && subject !== EVERYONE)) return { words: why, good: false };
-  if (reach.reason === "no_people") return { words: "There is nobody else in the company yet.", good: false };
+  if (reach.reason === "no_people") return { words: "Nobody else in the company has an active account.", good: false };
   const { gets, people } = reach;
   const counted = gets === null || people === null ? "" : `${gets} of ${people} ${people === 1 ? "person" : "people"} ${people === 1 || gets === 1 ? "gets" : "get"} this role.`;
   const rest = gets !== null && people !== null && gets < people ? " It does nothing for the others now." : "";
@@ -372,12 +372,15 @@ export function serverForm(map: RoleMap): Record<string, string[]> {
 
 export const sameMap = (a: RoleMap, b: RoleMap): boolean => JSON.stringify(serverForm(a)) === JSON.stringify(serverForm(b));
 
+/** Can the owner give or take `role` here? The app has it, and its card shows. The reserved role loses its card when it writes nothing. */
+export const offersRole = (answer: RolesAnswer, role: string): boolean => shownRoles(answer).includes(role);
+
 /** The map that a save sends: the list of the server with the changes, and without the roles that are gone. A change of a role that the app does not have stays out too. */
 export function mapToSend(answer: RolesAnswer, changes: readonly RoleChange[]): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [role, who] of Object.entries(answer.map)) if (!answer.gone.includes(role)) out[role] = [...who];
   for (const { act, role, subject } of changes) {
-    if (!answer.roles.includes(role)) continue;
+    if (!offersRole(answer, role)) continue;
     const who = (out[role] ?? []).filter((s) => s !== subject);
     out[role] = act === "add" ? [...who, subject] : who;
   }
@@ -386,7 +389,7 @@ export function mapToSend(answer: RolesAnswer, changes: readonly RoleChange[]): 
 
 /** The changes that `answer` does not hold yet. A change of a role that the app does not have any more is none, because no save takes it. */
 export const openChanges = (answer: RolesAnswer, changes: readonly RoleChange[]): RoleChange[] =>
-  changes.filter((c) => answer.roles.includes(c.role) && (answer.map[c.role] ?? []).includes(c.subject) === (c.act === "remove"));
+  changes.filter((c) => offersRole(answer, c.role) && (answer.map[c.role] ?? []).includes(c.subject) === (c.act === "remove"));
 
 /** One name under a role. `change` is a change of it that is not saved. */
 export interface RoleEntry {

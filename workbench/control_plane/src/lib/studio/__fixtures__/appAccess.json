@@ -1325,5 +1325,31 @@
   "body": {
    "error": "Sign in to continue"
   }
+ },
+ "memberBooksChanged": {
+  "status": 200,
+  "body": {
+   "can": {
+    "books": {
+     "verbs": [],
+     "closed": [],
+     "unread": [
+      "title"
+     ],
+     "no_new": [],
+     "changed": "read"
+    },
+    "note": {
+     "verbs": [
+      "list",
+      "get"
+     ],
+     "closed": [],
+     "unread": [],
+     "no_new": [],
+     "changed": null
+    }
+   }
+  }
  }
 }

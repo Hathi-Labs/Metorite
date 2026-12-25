@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import real from "./__fixtures__/appAccess.json";
 import {
   CORE_LINE, EDITOR, EVERYONE_LABEL, HIDDEN_OTHER, NOT_SHARED, PUBLISH_FIRST, type Reach, type RolesAnswer,
-  entriesOf, hiddenWords, mapToSend, openChanges, parseAudience, parseRoles, reachWords, readLabels, roleHits, roleName,
+  entriesOf, installHiddenWords, mapToSend, openChanges, parseAudience, parseRoles, reachWords, readLabels, roleHits, roleName,
   roleWords, sameMap, sectionWords, serverForm, shownRoles, subjectName,
 } from "./appAccessModel";
 
@@ -100,8 +100,8 @@ describe("who gets a role", () => {
     expect(reachWords("group:operations", all["group:operations"])).toEqual({ words: "1 of 3 people gets this role. It does nothing for the others now.", good: true });
     expect(reachWords("org", all.org)).toEqual({ words: "3 of 7 people get this role. It does nothing for the others now.", good: true });
     expect(reachWords("group:sales", roles("teamRoles").reach!["group:sales"])).toEqual({ words: "0 of 2 people get this role. Most of them are not in the team that has the app here.", good: false });
-    expect(reachWords("group:people", all["group:people"])!.words).toBe("There is nobody else in this team.");
-    expect(reachWords("org", reach({ reason: "no_people", gets: 0, people: 0 }))!.words).toBe("There is nobody else in the company yet.");
+    expect(reachWords("group:people", all["group:people"])!.words).toBe("Nobody else in this team has an active account.");
+    expect(reachWords("org", reach({ reason: "no_people", gets: 0, people: 0 }))!.words).toBe("Nobody else in the company has an active account.");
   });
   it("says `most` only over half, and speaks of one person in a team of one", () => {
     // `role_reach` picks `another_install_in_front` at exactly half, and the two others only over half.
@@ -122,8 +122,8 @@ describe("who gets a role", () => {
       expect(said.words, reason).not.toMatch(/_|install|null/);
       expect(said.words.length).toBeGreaterThan(15);
     }
-    for (const reason of [...reasons, "constructor"]) expect(hiddenWords(reason)).not.toMatch(/_|install|function/);
-    expect(hiddenWords("constructor")).toBe(HIDDEN_OTHER);
+    for (const reason of [...reasons, "constructor"]) expect(installHiddenWords(reason)).not.toMatch(/_|install|function/);
+    expect(installHiddenWords("constructor")).toBe(HIDDEN_OTHER);
   });
   it("no sentence promises a button that this dialog does not have", () => {
     for (const reason of ["no_share", "not_in_team", "another_install_in_front"]) {

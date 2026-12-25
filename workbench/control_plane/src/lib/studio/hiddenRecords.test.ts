@@ -13,9 +13,9 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import real from "./__fixtures__/appAccess.json";
-import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE } from "./doorWords";
+import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, ROLE_AND_UPDATE_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE } from "./doorWords";
 import { type Rights, ROLE_SENTENCE, hiddenWords, hidesRecords, noRecordsWords, parseCan, readOnlyWords, seesNothing } from "./memberCan";
-import { relationTargets } from "./relationPick";
+import { NO_PICK_SENTENCE, noPickWords, pickTarget, relationTargets } from "./relationPick";
 import type { ObjectRow } from "./realDoor";
 import { type ViewMapContext, mapView } from "./viewBlocks";
 
@@ -95,12 +95,32 @@ describe("an app that needs an update (real answers of the gateway)", () => {
   it("no member with a role, and none without one, is told to ask for a role", () => {
     for (const key of ["memberChanged", "memberChangedNoRole"] as const) {
       expect(hiddenWords(of(key), "job")).toBe(APP_UPDATE_SENTENCE);
-      expect(readOnlyWords(of(key))).toBe(APP_UPDATE_SENTENCE);
+      expect(readOnlyWords(of(key), "job")).toBe(APP_UPDATE_SENTENCE);
+      // `material` did not change, so an update does not help there, and a role helps in the app.
+      expect([readOnlyWords(of(key), "material"), readOnlyWords(of(key))]).toEqual([NO_ROLE_SENTENCE, NO_ROLE_SENTENCE]);
     }
     expect(noRecordsWords(of("memberAllChanged"))).toBe(APP_UPDATE_SENTENCE);
     expect(readOnlyWords(of("memberAllChanged"))).toBe(APP_UPDATE_SENTENCE);
     expect([hiddenWords(of("memberNoRole"), "job"), readOnlyWords(of("memberNoRole"))]).toEqual([HIDDEN_RECORDS_SENTENCE, NO_ROLE_SENTENCE]);
     expect(noRecordsWords({ owner: false, can: parseCan({ job: { verbs: [], closed: [], unread: ["title"] } }) })).toBe(UNKNOWN_RECORDS_SENTENCE);
+  });
+  it("only `books` changed: the form of `note` asks for a role, and not for an update", () => {
+    const raw = real.memberBooksChanged.body.can;
+    expect([raw.books.changed, raw.note.changed]).toEqual(["read", null]);
+    const objects = [{ ...JOB, name: "note" }, { ...JOB, name: "books" }] as ObjectRow[];
+    const who = { owner: false, can: parseCan(raw), actions: [{ id: "note_create", uses: "object:note.create" }], objects, email: null };
+    const form = (object: string) => mapView({ id: "v", block: "form", object } as never, who);
+    expect(form("note")).toEqual({ kind: "problem", reason: NO_ROLE_SENTENCE });
+    expect(form("books")).toEqual({ kind: "problem", reason: APP_UPDATE_SENTENCE });
+    expect(readOnlyWords(who)).toBe(NO_ROLE_SENTENCE);
+  });
+  it("an app where some objects need a role and some an update names both, and never an update for one that did not change", () => {
+    const who: Rights = { owner: false, can: parseCan({ job: { ...NOTHING, changed: "read" }, material: { ...NOTHING, unread: ["title"] } }), objects: [JOB, MAT] };
+    expect(noRecordsWords(who)).toBe(ROLE_AND_UPDATE_SENTENCE);
+    expect([readOnlyWords(who), readOnlyWords(who, "job"), readOnlyWords(who, "material")]).toEqual([ROLE_AND_UPDATE_SENTENCE, APP_UPDATE_SENTENCE, NO_RECORDS_SENTENCE]);
+    // Each object changed, and the member reads them: a role helps for none.
+    const reads: Rights = { owner: false, can: parseCan({ job: { ...READS, changed: "write" } }), objects: [JOB] };
+    expect(readOnlyWords(reads)).toBe(APP_UPDATE_SENTENCE);
   });
   it("a write that a newer publish stops says so, also for a member who writes another object", () => {
     const who: Rights = { owner: false, can: parseCan({ job: { ...READS, changed: "write" }, material: { ...READS, verbs: ["list", "create"] } }) };
@@ -117,9 +137,25 @@ describe("an app that needs an update (real answers of the gateway)", () => {
 });
 
 describe("the picker of a relation", () => {
-  it("offers no object that the member does not read, and stays for the owner, the flag off and a reader", () => {
-    const names = (who?: Rights) => Object.keys(relationTargets([JOB, MAT], ACTIONS, who));
-    expect(names(MIXED)).toEqual(["material"]);
-    for (const who of [undefined, { owner: true }, { owner: false }, READER]) expect(names(who)).toEqual(["job", "material"]);
+  const link = (to: string) => ({ key: "x", type: "relation", to } as never);
+  const say = (who: Rights | undefined, to: string, objects = [JOB, MAT]) => noPickWords(pickTarget(link(to), relationTargets(objects, ACTIONS, who), ["job", "material"]));
+  it("offers no object that the member does not read, and says why", () => {
+    expect(say(MIXED, "job")).toBe("You cannot see Jobs, so you cannot pick one here. Ask the owner of the app for a role.");
+    expect(say(CHANGED, "job")).toBe("You cannot see Jobs, so you cannot pick one here. Ask the owner of the app to update it.");
+    const { changed: _mark, ...old } = NOTHING;
+    expect(say({ owner: false, can: parseCan({ job: old }) }, "job")).toBe("You cannot see Jobs, so you cannot pick one here. Ask the owner of the app.");
+    const named = (label: string) => say(MIXED, "job", [{ ...JOB, label } as ObjectRow, MAT]);
+    expect([named("Company"), named("NDA")].map((x) => x!.slice(0, 26))).toEqual(["You cannot see Companies, s", "You cannot see NDAs, so yo"].map((x) => x.slice(0, 26)));
+  });
+  it("gives a member words for each relation with no picker, and a picker for each object that they read", () => {
+    for (const to of ["gone", "crm.product"]) expect(say(READER, to)).toBe(NO_PICK_SENTENCE);
+    expect([say(READER, "job"), say(MIXED, "material")]).toEqual([null, null]);
+  });
+  it("stays for the owner, the flag off and a caller with no rights", () => {
+    for (const who of [undefined, { owner: true }, { owner: false }]) {
+      expect(Object.keys(relationTargets([JOB, MAT], ACTIONS, who))).toEqual(["job", "material"]);
+      expect(pickTarget(link("gone"), relationTargets([JOB, MAT], ACTIONS, who), [])).toBeNull();
+      expect(pickTarget(link("crm.product"), relationTargets([JOB, MAT], ACTIONS, who), [])).toBeNull();
+    }
   });
 });

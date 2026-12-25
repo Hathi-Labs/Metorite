@@ -39,7 +39,7 @@ import {
 } from "@/lib/studio/appAccess";
 import {
   type Audience, type Install, type RoleEntry, type SubjectKind,
-  NOT_SHARED, PUBLISH_FIRST, andList, entriesOf, hiddenWords, kindOf, reachWords, roleHits, roleName, roleWords,
+  NOT_SHARED, PUBLISH_FIRST, andList, entriesOf, installHiddenWords, kindOf, reachWords, roleHits, roleName, roleWords,
   sectionWords, shown, shownRoles, subjectName,
 } from "@/lib/studio/appAccessModel";
 
@@ -312,7 +312,7 @@ export function AppAccessBody({ found, onRetry, roles }: {
   const { words, installs, installsMore, liveVersion } = found.data;
   const about = (i: Install) => (
     <div className="flex flex-col gap-3">
-      {i.hidden ? <p className="break-words text-sm text-foreground" data-hidden>{hiddenWords(i.hidden)}</p> : null}
+      {i.hidden ? <p className="break-words text-sm text-foreground" data-hidden>{installHiddenWords(i.hidden)}</p> : null}
       {versionWords(i, liveVersion) ? <p className="text-xs text-muted-foreground">{versionWords(i, liveVersion)}</p> : null}
       {roles(i.scope)}
     </div>

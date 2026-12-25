@@ -22,7 +22,8 @@ import { coreKindOf } from "./coreTargets";
 import { type Row, type StudioDataDoor, type StudioSource, rowsMeta } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { idName, isSensitive, titleFieldOf } from "./fieldLevel";
-import { type Rights, hidesRecords } from "./memberCan";
+import { pluralOf } from "./blockState";
+import { type Rights, askWords, hidesRecords } from "./memberCan";
 import { fieldSpecs, recordTitle } from "./packagePreview";
 import { type DeclaredAction, DoorReadError, type ObjectRow, verbMap } from "./realDoor";
 import { type RelatedPickTarget, relatedPickTarget, relatedPicker } from "./relatedPick";
@@ -31,6 +32,20 @@ import { type RelatedPickTarget, relatedPickTarget, relatedPicker } from "./rela
 export interface RelationTarget {
   label: string;
   fields: readonly FieldSpec[];
+  /** SHARE-1i. The member cannot pick from this object. The sentence that the form shows in the place of the picker. */
+  hidden?: string;
+}
+
+/** SHARE-1i. The target of each relation of a member that no other entry names. No object has this name. */
+const ANY = "*";
+/** SHARE-1i. No form asks a member for the id of a record. */
+export const NO_PICK_SENTENCE = "You cannot pick a linked record here. Ask the owner of the app.";
+
+/** The label of more than one record, in the case of the author: "Customer" gives "Customers", "NDA" gives "NDAs". */
+function manyOf(label: string): string {
+  const one = label.trim();
+  const many = pluralOf(one);
+  return many.startsWith(one.toLowerCase()) ? `${one}${many.slice(one.length)}` : `${one.slice(0, -1)}ies`;
 }
 
 /** The objects of an app, by name, that a relation field can pick from. */
@@ -47,13 +62,21 @@ export const PICK_FAILED = "The search failed. Try again.";
 /**
  * The pick targets of the objects of an app. Only an object whose list the app declares is a
  * target: the picker reads `object:<to>.list`. Another relation keeps the id box of REL-R2.
- * SHARE-1g-2: an object that `who` does not read is no target, because its picker could only say "No match".
+ * SHARE-1i: with `can`, `who` is a member. An object that the member does not read, or whose list the app does not
+ * declare, gives a target with `hidden`, and so does each other relation. The owner and the flag off have none.
  */
 export function relationTargets(objects: readonly ObjectRow[], actions: readonly DeclaredAction[] | undefined, who?: Rights): RelationTargets {
   const verbs = verbMap(actions);
   const out: Record<string, RelationTarget> = {};
+  const member = !!who?.can;
+  if (member) out[ANY] = { label: "Linked record", fields: [], hidden: NO_PICK_SENTENCE };
   for (const o of objects) {
-    if (verbs[`object:${o.name}.list`] === undefined || (who && hidesRecords(who, o.name, objects))) continue;
+    if (who && hidesRecords(who, o.name, objects)) {
+      const label = o.label ?? o.name;
+      out[o.name] = { label, fields: [], hidden: `You cannot see ${manyOf(label)}, so you cannot pick one here. ${askWords(who, o.name)}` };
+      continue;
+    }
+    if (verbs[`object:${o.name}.list`] === undefined) continue;
     out[o.name] = { label: o.label ?? o.name, fields: fieldSpecs(o) };
   }
   return out;
@@ -75,11 +98,15 @@ export function pickTarget(f: FieldSpec, targets?: RelationTargets, declared?: r
   if (f.type !== "relation" || !f.to || !targets) return null;
   const core = corePickTarget(f.to);
   if (core) return core;
-  if (f.to.includes(".")) return null;
+  const none = Object.hasOwn(targets, ANY) ? targets[ANY] : null;
+  if (f.to.includes(".")) return none;
   const related = declared ? relatedPickTarget(coreKindOf(f.to, declared)) : null;
   if (related) return related;
-  return Object.hasOwn(targets, f.to) ? targets[f.to] : null;
+  return Object.hasOwn(targets, f.to) ? targets[f.to] : none;
 }
+
+/** SHARE-1i. The sentence in the place of the picker, for a member who cannot pick. Null for a target with a picker, and for none. */
+export const noPickWords = (t: PickTarget | null): string | null => (t && "hidden" in t ? t.hidden ?? null : null);
 
 /** True when a pick target is a CRM core target. */
 export const isCorePick = (t: PickTarget): t is CorePickTarget => "core" in t;

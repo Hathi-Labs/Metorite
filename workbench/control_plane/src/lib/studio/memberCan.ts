@@ -9,7 +9,7 @@
  * - `can` is about SOME record. The server decides each record, and the screen shows its words.
  * - A PDF and a logic action stay for the owner.
  */
-import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE } from "./doorWords";
+import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, ROLE_AND_UPDATE_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE } from "./doorWords";
 
 export type WriteVerb = "create" | "update" | "delete";
 
@@ -121,23 +121,39 @@ export function hiddenWords(who: Rights, name: string | null | undefined): strin
   return one?.changed ? APP_UPDATE_SENTENCE : one?.changed === null ? HIDDEN_RECORDS_SENTENCE : UNKNOWN_HIDDEN_SENTENCE;
 }
 
-/** SHARE-1g-2. The one sentence for a member who reads nothing. A changed object means that the app needs an update, and not a role. */
+/** SHARE-1i. What a member can ask for when a form links a record of `name` that the member does not see. The same reasons as {@link hiddenWords}. */
+export function askWords(who: Rights, name: string): string {
+  const one = entry(who, name);
+  return one?.changed ? "Ask the owner of the app to update it." : one?.changed === null ? "Ask the owner of the app for a role." : "Ask the owner of the app.";
+}
+
+/**
+ * SHARE-1g-2. The one sentence for a member who reads nothing. An update alone helps only when each object changed. When
+ * some changed and some need a role, the sentence names both.
+ */
 export function noRecordsWords(who: Rights): string {
   const all = Object.values(who.can ?? {});
-  return all.some((o) => o.changed) ? APP_UPDATE_SENTENCE : all.length > 0 && all.every((o) => o.changed === null) ? NO_RECORDS_SENTENCE : UNKNOWN_RECORDS_SENTENCE;
+  if (all.length === 0 || all.some((o) => o.changed === undefined)) return UNKNOWN_RECORDS_SENTENCE;
+  const changed = all.filter((o) => o.changed).length;
+  return changed === 0 ? NO_RECORDS_SENTENCE : changed === all.length ? APP_UPDATE_SENTENCE : ROLE_AND_UPDATE_SENTENCE;
 }
 
 /**
  * The sentence in the place of a control that this member may not use. With the objects of the app, it does not say "you
  * can read" to a member who reads nothing. `object` is the one of the control: when a newer publish stops it, the app
- * needs an update, and no role helps.
+ * needs an update, and no role helps. ⚠️ Another object that changed says nothing about this one. With no `object`, the
+ * words ask for an update only when each object changed, because a role helps for each other one.
  */
 export function readOnlyWords(who: Rights, object?: string): string {
   if (object && entry(who, object)?.changed) return APP_UPDATE_SENTENCE;
   if (writesAny(who)) return ROLE_SENTENCE;
   if (!who.can) return READ_ONLY_SENTENCE;
-  if (seesNothing(who, who.objects ?? [])) return noRecordsWords(who);
-  return Object.values(who.can).some((o) => o.changed) ? APP_UPDATE_SENTENCE : NO_ROLE_SENTENCE;
+  if (seesNothing(who, who.objects ?? [])) {
+    if (!object) return noRecordsWords(who);
+    return entry(who, object)?.changed === null ? NO_RECORDS_SENTENCE : UNKNOWN_RECORDS_SENTENCE;
+  }
+  const all = Object.values(who.can);
+  return !object && all.length > 0 && all.every((o) => o.changed) ? APP_UPDATE_SENTENCE : NO_ROLE_SENTENCE;
 }
 
 /** The words of a refusal for this member. The door gives the owner sentence for `read_only`, and it does not know `can`. */

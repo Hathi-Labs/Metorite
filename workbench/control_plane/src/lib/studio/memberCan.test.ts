@@ -213,7 +213,7 @@ describe("a closed field leaves each write", () => {
     // Each check of the block passes the list.
     const src = readFileSync(resolve(__dirname, "../../components/studio/StudioForm.tsx"), "utf-8");
     const calls = src.slice(src.indexOf("export function StudioForm("), src.indexOf("export interface LogicFormViewProps")).match(/(checkForm|blurProblem)\(.*/g) ?? [];
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     for (const c of calls) expect(c).toMatch(/\(all, .*locked \}\)/);
   });
   it("an empty sensitive field reads as empty for a member who reads it, and as hidden for one who does not", () => {
@@ -356,7 +356,9 @@ describe("a code screen of a member with no app of their own", () => {
     const all = (job: string | null) => page({ job: { ...shut(job), unread: JOB.fields!.map((x) => x.key) }, line: { ...shut(null), unread: ["job", "text", "price"] } });
     for (const [who, words] of [[all(null), NO_RECORDS_SENTENCE], [all("read"), APP_UPDATE_SENTENCE],
       // This member writes lines, so only the object of the call tells that an update helps.
-      [page({ ...RAW, job: { ...NO_ROLE.job, changed: "write" } }), APP_UPDATE_SENTENCE]] as const) {
+      [page({ ...RAW, job: { ...NO_ROLE.job, changed: "write" } }), APP_UPDATE_SENTENCE],
+      // Another object changed, and this one did not.
+      [page({ job: { ...NO_ROLE.job, changed: null }, line: { ...NO_ROLE.line, changed: "read" } }), NO_ROLE_SENTENCE]] as const) {
       expect(isMemberReason(words)).toBe(true);
       expect(await why(frame(who, true).d(run("object:job.update")))).toBe(words);
       expect(await why(frame(who, true).d(pickFile))).toBe(words);

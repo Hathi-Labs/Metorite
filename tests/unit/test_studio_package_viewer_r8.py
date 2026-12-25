@@ -1608,6 +1608,63 @@ def test_r8_can_says_which_lines_take_a_new_line_and_which_keys_they_close(lworl
     assert got["chief"][1] == {"no_new": [], "refused": {"part": [], "kid": []}}
 
 
+def test_r8_the_changed_mark_of_a_line_is_the_answer_of_the_door(lworld) -> None:
+    """SHARE-1g-2, round 2. ``part`` declares a list only, and a save of its job writes it.
+    Version 2 closes ``tally``, which adds up the parts, so each such save stops. ``write``
+    is the mark for each role that saves a job, also for the ``mate``, whose ``parts`` are
+    closed: the door says ``app_changed`` first. The ``eye`` saves no job, so its part has
+    no mark. Mutation: ask only the declared verbs, or answer ``write`` for each one."""
+    w = lworld
+
+    async def go() -> dict[str, Any]:
+        doc = _lines_manifest(_mid())
+        part = next(o for o in doc["objects"] if o["name"] == "part")
+        part["fields"].append({"key": "tally", "type": "relation", "to": "tally", "hot": True})
+        doc["objects"].append({
+            "name": "tally", "fields": [{"key": "text", "type": "text"}, {"key": "n", "type": "number"}],
+            "rules": [{"name": "n", "kind": "rollup", "target": "n", "source": "part",
+                       "via": "tally", "agg": "count"}]})
+        doc["actions"].append({"id": "tally_list", "uses": "object:tally.list"})
+        status, got = await _call("create_package", w.a, OWEN, payload=doc)
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        assert (await _call("publish", w.a, OWEN, pid, payload={}))[0] == 200
+        status, got = await _call("install_package", w.a, OWEN, pid,
+                                  payload={"scope": OPS}, grants=PUBLISHER)
+        assert status == 201, got
+        job = await _own(w, pid, "job", {"title": "Roof", "memo": "m"})
+        line = {"data": {"text": "x", "code": "c3"}}
+
+        async def door() -> set[Any]:
+            tries = (("job_update", {"id": job, "data": {"parts": [line]}}),
+                     ("job_create", {"data": {"title": "t", "parts": [line]}}))
+            return {b.get("code") if s != 200 else 200
+                    for s, b in [await _write_door(w.a, ANA, pid, *t) for t in tries]}
+
+        out: dict[str, Any] = {}
+        roles = ("clerk", "chief", "mate", "eye")
+        for when in ("before", "after"):
+            for role in roles:
+                await _map(w, pid, {role: [ANA]})
+                out[when, role] = (await _can(w, pid), await door())
+            if when == "before":
+                doc["objects"][-1]["access"] = [_all("chief")]
+                assert (await _call("save_draft", w.a, OWEN, pid, payload=doc))[0] == 200
+                status, got = await _call("publish", w.a, OWEN, pid, payload={})
+                assert status == 200, got
+        return out
+
+    got = _run(w, go)
+    for (when, role), (can, door) in got.items():
+        real = "write" if "app_changed" in door else None
+        assert can["part"]["changed"] == real, (when, role, door)
+        assert can["job"]["changed"] is None and can["part"]["verbs"] in (["list"], [])
+        assert can["tally"]["changed"] == ("read" if when == "after" else None)
+    assert {r: got["after", r][0]["part"]["changed"] for r in ("clerk", "chief", "mate", "eye")} == {
+        "clerk": "write", "chief": "write", "mate": "write", "eye": None}
+    assert got["before", "chief"][1] == {200}
+
+
 def test_r8_the_door_refuses_a_lines_key_that_the_role_hides(lworld) -> None:
     """SHARE-1f-2 round 2. The mate hides ``memo`` and ``parts``. The door refuses each
     of the two with one answer, on a create, on an update, with a line and with no

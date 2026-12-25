@@ -115,6 +115,30 @@ describe("a save", () => {
     expect(puts(g)[1].body!.role_map).toEqual({ manager: [`priya${K}`] });
     expect(g.flow.view()).toMatchObject({ changes: [], problem: null, notice: SAVED_WORDS });
   });
+  it("a role that writes nothing any more goes in the same way: the reserved role has no card then", async () => {
+    const g = await open();
+    g.state.next.PUT.push(real.stale);
+    g.state.next.GET.push({ status: 200, body: { ...real.crm.body, role_map: {}, map_hash: hashOf(g.state.map) } });
+    await g.flow.add("+editor", `priya${K}`, "Priya Nair");
+    expect(g.flow.view()).toMatchObject({ changes: [], notice: null,
+      problem: { words: "The role App editor does nothing in the app now, so this change is not saved.", next: null } });
+    await g.flow.add("manager", `priya${K}`, "Priya Nair");
+    expect(puts(g)[1].body!.role_map).toEqual({ manager: [`priya${K}`] });
+  });
+  it("after a lost answer, the words are true for a failed save and for a name that somebody took out again", async () => {
+    const say = async (act: "add" | "remove") => {
+      const g = await open({ manager: [`rohan${K}`] });
+      g.state.next.PUT.push("drop");
+      if (act === "add") await g.flow.add("manager", "org", "x"); else await g.flow.remove("manager", `rohan${K}`);
+      return g;
+    };
+    const g = await say("add");
+    expect(g.flow.view().problem!.words).toBe("This name is not in the list now. Try again to add it.");
+    expect((await say("remove")).flow.view().problem!.words).toBe("This name is still in the list. Try again to remove it.");
+    g.state.next.PUT.push("drop");
+    await g.flow.add("accountant", "org", "x");
+    expect(g.flow.view().problem!.words).toBe("Your changes are not in the list now. Try again to save them.");
+  });
   it("a remove that failed can be taken back, so the next save does not send it", async () => {
     const g = await open({ manager: [`rohan${K}`, `karthik${K}`] });
     g.state.next.PUT.push({ status: 503, body: {} });
@@ -185,7 +209,7 @@ describe("a lost answer", () => {
     const g = await open();
     g.state.next.PUT.push({ status: 503, body: {} });
     await g.flow.add("manager", "org", "x");
-    expect(g.flow.view()).toMatchObject({ busy: false, problem: { words: NOT_SAVED_WORDS, next: "retry" }, notice: null });
+    expect(g.flow.view()).toMatchObject({ busy: false, problem: { words: "This name is not in the list now. Try again to add it.", next: "retry" }, notice: null });
     await g.flow.retry();
     expect(g.state.map).toEqual({ manager: ["org"] });
   });

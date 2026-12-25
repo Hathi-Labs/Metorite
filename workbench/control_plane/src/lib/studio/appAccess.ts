@@ -26,7 +26,7 @@ import { read } from "@/lib/dataCache";
 
 import {
   type Audience, type Labels, type RoleChange, type RolesAnswer,
-  andList, mapToSend, openChanges, parseAudience, parseRoles, readLabels, roleName, sameMap,
+  EDITOR, andList, mapToSend, offersRole, openChanges, parseAudience, parseRoles, readLabels, roleName, sameMap,
 } from "./appAccessModel";
 import { getVersionManifest } from "./publish";
 
@@ -105,10 +105,14 @@ export const UNSURE_WORDS = "The connection dropped, so we do not know if your c
 export const REFUSED_WORDS = "You cannot give roles in this app. Ask an admin of your company for the right to publish apps.";
 export const SIGNED_OUT_WORDS = "You are signed out. Sign in again, then open this window.";
 export const GONE_WORDS = "The app is not shared in this way any more. Close this window and open it again.";
-/** A change of a role that a newer version of the app does not have. */
+/** A change of a role that the app does not offer any more: a newer version dropped it, or the reserved role writes nothing now. */
 export const roleGoneWords = (roles: readonly string[]): string => (roles.length === 1
-  ? `The role ${roleName(roles[0])} is no longer in the app, so this change is not saved.`
-  : `The roles ${andList(roles.map(roleName))} are no longer in the app, so these changes are not saved.`);
+  ? roles[0] === EDITOR ? `The role ${roleName(EDITOR)} does nothing in the app now, so this change is not saved.` : `The role ${roleName(roles[0])} is no longer in the app, so this change is not saved.`
+  : `The app does not offer the roles ${andList(roles.map(roleName))} any more, so these changes are not saved.`);
+/** After a lost answer the change is not in the list. The save failed, or somebody took the change out again. The words are true for both. */
+export const notThereWords = (changes: readonly RoleChange[]): string => (changes.length > 1
+  ? "Your changes are not in the list now. Try again to save them."
+  : changes[0]?.act === "remove" ? "This name is still in the list. Try again to remove it." : "This name is not in the list now. Try again to add it.");
 export const LOAD_WORDS = "The roles did not load.";
 export const SAVED_WORDS = "Saved.";
 export const NO_DETAILS_WORDS = "Saved. The details did not load.";
@@ -221,8 +225,8 @@ export function createRolesFlow(
     }
     const changes = openChanges(got.data, view.changes);
     // A newer version can drop the role of a change. No save takes that change, so it goes, and the words say so.
-    const dropped = [...new Set(view.changes.map((c) => c.role).filter((role) => !got.data.roles.includes(role)))];
-    const words = [...(dropped.length > 0 ? [roleGoneWords(dropped)] : []), ...(changes.length > 0 ? [lost ? NOT_SAVED_WORDS : CHANGED_WORDS] : [])];
+    const dropped = [...new Set(view.changes.map((c) => c.role).filter((role) => !offersRole(got.data, role)))];
+    const words = [...(dropped.length > 0 ? [roleGoneWords(dropped)] : []), ...(changes.length > 0 ? [lost ? notThereWords(changes) : CHANGED_WORDS] : [])];
     const problem = words.length > 0 ? { words: words.join(" "), next: changes.length > 0 ? "retry" as const : null } : null;
     // After a lost answer, each change is in the list, so the save stands, also when somebody else changed another name.
     await show(got.data, { busy: false, changes, problem, notice: problem ? null : lost ? SAVED_WORDS : SAME_CHANGE_WORDS });

@@ -366,7 +366,7 @@ def can_do(app: InstalledApp, viewer: Viewer,
     * ``changed`` (SHARE-1g-2): what a newer publish stops, or None. ``read``: the access
       of the object changed, so the door answers ``app_changed`` for each act of each
       member. ``write``: the member reads it, and each write that the role has stops for
-      the access of a roll-up parent. So a screen asks for an update, and not for a role.
+      the access of a roll-up parent. A write can be a line of a parent too. So a screen asks for an update, and not for a role.
 
     A changed access gives an entry with no verb, as no role does. ⚠️ ``can``
     holds names and no value, so *viewer* needs no surface (SHARE-2c). A key that
@@ -393,6 +393,8 @@ def can_do(app: InstalledApp, viewer: Viewer,
     by_name = {o.name: o for o in rows}
     shut: dict[str, frozenset[str]] = {}
     lined: set[str] = set()
+    # The objects whose writes stop, although the role has them.
+    stopped: list[str] = []
     # Read once, so the cost grows with the objects and not with their square.
     sources, names = source_scopes(viewer, rows), app.object_names
     for obj in rows:
@@ -416,7 +418,7 @@ def can_do(app: InstalledApp, viewer: Viewer,
             verbs += [v for v in READ_VERBS if v in mine]
         writer = scope.writes and obj.writer is None and may_save(viewer, obj.name, core)
         if writer and _write_stops(viewer, obj.name, rows):
-            changed = "write" if set(WRITE_VERBS) & mine else None
+            stopped.append(obj.name)
         elif writer:
             writes = [v for v in WRITE_VERBS if v in mine
                       and not (obj.append_only and v != "create")]
@@ -437,6 +439,16 @@ def can_do(app: InstalledApp, viewer: Viewer,
                     no_new.append(f.key)
         out[obj.name] = {"verbs": verbs, "closed": sorted(closed), "unread": sorted(unread),
                          "no_new": sorted(no_new), "changed": changed}
+    for name in stopped:
+        # A write reaches the object by its own action, or as a line of a parent that the member saves.
+        # The door looks at the access before the closed keys, so a closed lines key changes nothing.
+        if set(WRITE_VERBS) & declared.get(name, set()) or any(
+                p.name in out and f.lines is not None and f.to == name
+                and f.key in app.field_keys(p.name)
+                and {"create", "update"} & (set(out[p.name]["verbs"]) or (
+                    declared.get(p.name, set()) if p.name in stopped else set()))
+                for p in rows for f in p.fields):
+            out[name]["changed"] = "write"
     # The door asks no declared verb for a line, so a child with no verb is written too.
     for name in lined & set(out):
         out[name]["closed"] = sorted(set(out[name]["closed"]) | shut.get(name, frozenset()))
