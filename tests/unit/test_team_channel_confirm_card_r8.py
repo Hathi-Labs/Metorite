@@ -22,6 +22,9 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | C9 | ``_with_waiting`` skips ``read_act`` | ``test_a_card_that_a_rollback_took_gets_no_line`` |
 | C10 | the place is taken after the await | ``test_calls_at_one_time_share_the_limit`` |
 | C11 | ``_shown_name`` gives the name as it is | ``test_the_line_takes_one_clean_name`` |
+| C12 | the run of a tag holds no task tool | ``test_a_tag_that_asks_for_a_task_makes_a_card`` |
+| C13 | a run with a card and no words is ``empty`` | ``test_a_tag_that_asks_for_a_task_makes_a_card`` |
+| C14 | the run holds the tool with no choice of the admin | ``test_a_group_with_no_task_choice_gives_the_run_no_task_tool`` |
 | C7 | the subject task is no private task | ``test_the_link_shows_another_member_nothing`` |
 
 Run (real Postgres)::
@@ -35,10 +38,12 @@ Without the database each R8 test SKIPS. A skip is not a pass.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("sqlalchemy")
@@ -47,11 +52,14 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
 from acb_common.brand import branded
+from gateway.routes.team_chats import answer, tag_run
 from gateway.team_channel_settle_pass import settle_pass
 from gateway.team_channels import acts, answers, run_tools, settle, store
 from gateway.team_channels.run_tools import MAX_PARKED, NOT_PARKED_TEXT, PARKED_TEXT
+from gateway.team_channels.send_check import NOT_HERE
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -157,17 +165,78 @@ async def test_the_group_hears_that_it_waits(card) -> None:
     # Words of the model with that link lose it: only the server adds one.
     other = await _run(card)
     assert await _post(card, _tag(card), f"Done.\nLook: {link}", other) == ("sent", None)
-    assert card.svc.posts[-1][1]["text"] == "Done."
+    assert card.svc.posts[-1][1]["text"] == f"Done.\n\n{NOT_HERE}"
 
 
 @_DB_GATE
 async def test_a_long_answer_keeps_its_link(card) -> None:
     run = await _run(card)
     await _ask(card, run)
-    assert await _post(card, _tag(card), "x" * answers.MAX_TEXT, run) == ("sent", None)
+    assert await _post(card, _tag(card), "x" * answer.MAX_BODY, run) == ("sent", None)
     sent = card.svc.posts[-1][1]["text"]
     assert len(sent) <= answers.MAX_TEXT
     assert sent.endswith(f"{run.parked[0].subject_task_id}&org={card.a}")
+
+
+def _cards(w: Any) -> set[str]:
+    """The subject tasks of the cards of Asha. Another test can have made one."""
+    return {str(r[0]) for r in _admin(
+        w.p, w.a, "SELECT subject_id FROM pm_decisions WHERE decider = :e", e=_email("asha"))}
+
+
+async def _work(w: Any, monkeypatch, tmp_path, text: str) -> list[dict[str, Any]]:
+    """The REAL loop and worker on one tag. The model asks for a task, then writes *text*."""
+    from tests.unit import _subagent_harness as h
+
+    bodies: list[dict[str, Any]] = []
+
+    class Wire(h.HeaderWire):
+        async def __call__(self, request: Any) -> Any:
+            await super().__call__(request)
+            bodies.append(json.loads(request.content))
+            first = len(bodies) == 1
+            return httpx.Response(200, json=h.completion(
+                calls=[(ASK, '{"title": "Call the hauler"}')]) if first else h.completion(text=text))
+
+    async def yes(asker: str, org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(tag_run, "_may_run", yes)
+    h.route_worker_runs(monkeypatch, tmp_path, Wire())
+    _tag(w)
+    async with tenant_engine_scope(w.dsn):
+        assert await tag_run.work_org(w.a) == 1
+    return bodies
+
+
+@_DB_GATE
+@pytest.mark.parametrize("text", ["It waits for your Yes.", ""])
+async def test_a_tag_that_asks_for_a_task_makes_a_card(card, monkeypatch, tmp_path, text) -> None:
+    """From the tag to the group. A run with no words still posts the line of its card."""
+    before = _cards(card)
+    asked, told = await _work(card, monkeypatch, tmp_path, text)
+    assert ASK in {f["function"]["name"] for f in asked["tools"]}
+    assert tag_run.TASK_RULES.strip() in json.dumps(asked["messages"], ensure_ascii=False).replace(
+        "\\n", "\n")
+    assert PARKED_TEXT in next(str(m["content"]) for m in told["messages"] if m["role"] == "tool")
+    [subject] = _cards(card) - before
+    [(_org, sent)] = card.svc.posts
+    assert sent["text"].startswith(text) and sent["text"].count("\n") == (2 if text else 0)
+    assert sent["text"].endswith(f"task={subject}&org={card.a}")
+    assert _made(card) == 0
+
+
+@_DB_GATE
+async def test_a_group_with_no_task_choice_gives_the_run_no_task_tool(
+        card, monkeypatch, tmp_path) -> None:
+    _admin(card.p, card.a, "UPDATE team_channel_policies SET actions = '{}' WHERE channel_id = "
+                           "CAST(:c AS uuid) RETURNING channel_id", c=card.cid)
+    before = _cards(card)
+    asked, _told = await _work(card, monkeypatch, tmp_path, "Ask me in the app.")
+    assert ASK not in {f["function"]["name"] for f in asked["tools"]}
+    assert "One thing more" not in json.dumps(asked["messages"])
+    assert _cards(card) == before
+    assert card.svc.posts[-1][1]["text"] == "Ask me in the app."
 
 
 @_DB_GATE

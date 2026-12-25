@@ -157,6 +157,28 @@ async def test_a_mention_makes_one_tag(ns) -> None:
 
 
 @_DB_GATE
+async def test_a_tag_wakes_the_worker_and_a_plain_message_does_not(ns, monkeypatch) -> None:
+    """The door runs no model. It wakes the loop after its commit."""
+    from gateway.routes.team_chats import tag_run, wa_door
+
+    held: list[list[str]] = []
+    monkeypatch.setattr(tag_run, "wake", lambda: held.append(_keys(ns)))
+    await _send(ns, _msg("W1"))
+    assert held == []
+    await _send(ns, _msg("W2", mentions=True))
+    assert [keys[-1] for keys in held] == ["W2"]  # the message stands already
+
+    codes = iter(("voice_failed", "voice_done"))
+
+    async def take(_org: str, _body: dict[str, Any]) -> tuple[str, dict[str, int]]:
+        return next(codes), {}
+    monkeypatch.setattr(wa_door.voice, "take", take)
+    for wakes in (1, 2):
+        await wa_door._voice(ns.a, {})
+        assert len(held) == wakes
+
+
+@_DB_GATE
 async def test_a_name_in_the_text_is_no_tag(ns) -> None:
     await _send(ns, _msg("M1", body="@Mira @Metorite what is late?"))
     assert _keys(ns) == ["M1"] and _tags(ns) == []

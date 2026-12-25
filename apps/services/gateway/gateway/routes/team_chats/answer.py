@@ -34,9 +34,13 @@ from gateway.routes.team_chats import people_refresh
 from gateway.team_channels import answers, ingest, wa_answer, wa_link
 from gateway.team_channels.adapters import SendResult, send_to_channel
 from gateway.team_channels.run_tools import ChannelRun
+from gateway.team_channels.send_check import NOT_HERE
 from gateway.team_channels.store import clean_text
 
 _log = get_logger("gateway.routes.team_chats.answer")
+
+#: The send check can add one sentence, and the claim is used by then.
+MAX_BODY = answers.MAX_TEXT - len(NOT_HERE) - 2
 
 #: The name of the sender of a stored answer.
 LABEL = "Mira"
@@ -58,9 +62,10 @@ async def post(run: ChannelRun, message_id: Any, body: str) -> Outcome:
     if not run.asker or not org or run.organization_id.lower() != org:
         return _refused(run, "no_asker" if org and not run.asker else "wrong_org")
     body = clean_text(body, len(body))  # the service refuses a NUL
-    if not body.strip():
+    # A card with no words still posts: the check writes its line (FO-76).
+    if not body.strip() and not run.parked:
         return _refused(run, "empty")
-    if len(body) > answers.MAX_TEXT:
+    if len(body) > MAX_BODY:
         return _refused(run, "too_long")
     if not await people_refresh.refresh(run.channel_id):
         return _refused(run, "people_unknown")

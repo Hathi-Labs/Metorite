@@ -65,7 +65,7 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from fastapi import APIRouter, HTTPException, Request, Response
 from gateway.db import tenant_session
-from gateway.routes.team_chats import voice
+from gateway.routes.team_chats import tag_run, voice
 from gateway.routes.team_chats.upload import read_capped
 from gateway.team_channels import answers, ingest, tags, wa_link, wa_wire
 from gateway.team_channels.flags import (
@@ -362,9 +362,13 @@ async def _door(request: Request, path: str, schema: str, run: Run,
 @door_router.post("/ingest", include_in_schema=False)
 async def wa_ingest(request: Request) -> Response:
     """The messages and the holes of a linked device (§7.12.2)."""
-    return await _door(request, INGEST_PATH, "ingest",
-                       lambda org, body: _in_tenant(org, _ingest, body),
-                       team_chats_connect_allowed)
+    async def run(org: str, body: dict[str, Any]) -> tuple[int, dict[str, Any], str, dict[str, int]]:
+        done = await _in_tenant(org, _ingest, body)
+        if done[3].get("tags"):
+            tag_run.wake()  # after the commit. No model runs inside this request.
+        return done
+
+    return await _door(request, INGEST_PATH, "ingest", run, team_chats_connect_allowed)
 
 
 @door_router.post("/wa-event", include_in_schema=False)
@@ -386,6 +390,8 @@ async def _voice(org: str, body: dict[str, Any]
     except Exception as exc:  # the type only, never the text
         _log.warning("team_chats.wa_door_db_fault", error=type(exc).__name__)
         return 503, {}, "db_fault", {}
+    if code == "voice_done":
+        tag_run.wake()  # a voice note that tags Mira waits for its words
     return 200, {}, code, counts
 
 
