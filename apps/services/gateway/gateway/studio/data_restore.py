@@ -5,7 +5,7 @@ Spec: ``project-docs/specs/ai_studio.md`` §6.9, "The restore (S3c)". Fence, R8:
 
 **The job is a backup.** A restore first copies the data of now, so a member can
 undo it. The row of that new backup, with the reason ``before_restore``, is also the
-row of the job (migration 828): :func:`claim` writes it, and :func:`finish` puts the
+row of the job (migration 843): :func:`claim` writes it, and :func:`finish` puts the
 answer on it. One app runs one copy or one restore at a time.
 
 **One transaction.** The route holds the ``apps`` row and the org lock. It copies the

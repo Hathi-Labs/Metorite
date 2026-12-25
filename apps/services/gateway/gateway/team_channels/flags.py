@@ -37,6 +37,12 @@ only.
 same form. :func:`team_chats_day_push_allowed` is its one reader, and it also
 needs ``TEAM_CHATS_ORGS``. It gates the morning push of the groups, which
 reaches the phone of a person. The flip is the owner's only.
+
+``TEAM_CHATS_REPLY_ORGS`` (FO-71b, task 6168, ``whatsapp_assistant_channel.md``
+§19.3) lets Mira answer in a linked WhatsApp group when a person of the company
+tags her. :func:`team_chats_reply_allowed` is its one reader, and it also needs
+the lists of Connect WhatsApp. It needs no ``TEAM_CHANNELS_ORGS``. The flip is
+the owner's only, because an answer reaches real people.
 """
 
 from __future__ import annotations
@@ -85,6 +91,13 @@ def team_chats_voice_allowed(organization_id: str | None) -> bool:
     """True when ``TEAM_CHATS_VOICE_ORGS`` opens the org, and Connect WhatsApp
     is open for it too (``team_chats.md`` §7.11 item 10)."""
     return _listed("team_chats_voice_orgs", organization_id) and team_chats_connect_allowed(
+        organization_id)
+
+
+def team_chats_reply_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_REPLY_ORGS`` opens the org, and Connect WhatsApp
+    is open for it too. Off, no tag of a group is stored (FO-71b)."""
+    return _listed("team_chats_reply_orgs", organization_id) and team_chats_connect_allowed(
         organization_id)
 
 

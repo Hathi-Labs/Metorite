@@ -1,4 +1,4 @@
--- 828_studio_data_restore.sql: the job of a restore of the data of a Studio app
+-- 843_studio_data_restore.sql: the job of a restore of the data of a Studio app
 -- (STU-MCP S3c, task 6509, ai_studio.md §6.9).
 --
 -- A restore first copies the data of now into a new backup, with the reason

@@ -169,6 +169,10 @@ PENDING_TOOL: dict[str, str] = {
     # FORGE-9 (task 5962) adds its chat twin. FORGE-9 deletes these lines.
     "POST /projects/tasks/{task_id}/starts": "FORGE-9",
     "GET /projects/tasks/{task_id}/starts": "FORGE-9",
+    # FORGE-10a (task 5963) ships the restart of the lost jobs of a machine
+    # dark. FORGE-10b adds the screens and the chat twin, and it deletes these lines.
+    "GET /projects/agent-seats/{connection_id}/lost-jobs": "FORGE-10b",
+    "POST /projects/agent-seats/{connection_id}/lost-jobs": "FORGE-10b",
     # SW-121c (task 5039) built the chat tools of the stand-in record of
     # SW-121a, so its four routes are class A and C, and their lines left here.
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
@@ -179,7 +183,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9", "FORGE-10b"})
 
 
 def _class_x() -> dict[str, str]:
@@ -250,11 +254,13 @@ def test_the_counts_the_spec_states() -> None:
     act on the board card: 43 stay, and 50 in all. FORGE-STEER (task 6526) added
     the session reach door of an agent: 44 stay, and 51 in all. PJM-3 (task
     6513) added the sidebar switch: 45 stay, and 52 in all. WS-64 PF-2 (task
-    6577) added the guess of the capture box: 46 stay, and 53 in all."""
+    6577) added the guess of the capture box: 46 stay, and 53 in all.
+    FORGE-10a (task 5963) added the read and the press of the lost jobs, which
+    wait for the chat twin of FORGE-10b: 46 stay, and 55 in all."""
     assert len(STAYS_X) == 46
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 7
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 53
+    assert len(PENDING_TOOL) == 9
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 55
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:
