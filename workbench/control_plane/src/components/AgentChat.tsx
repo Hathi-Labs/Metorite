@@ -49,6 +49,7 @@ import { chatFirstOn } from "@/lib/shell/chatFlag";
 import { type FeedAnswer, feedAppIcon, feedKey, fetchFeed } from "@/lib/shell/feed";
 import { holdsOnlyBrief } from "@/lib/shell/briefTurn";
 import { announceHelloOnce, isHelloRow } from "@/lib/shell/buddyHello";
+import { useFirstAsks } from "@/lib/shell/useFirstAsks";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { requestFollowUps } from "@/lib/chatFollowUps";
 import { ghostDescription, ghostKey, ghostShown, ghostSuggestion } from "@/lib/chatGhost";
@@ -899,14 +900,18 @@ export default function AgentChat({
     revalidateOnFocus: false,
   });
   const starterFeedCards = starterFeed.data?.cards;
+  // OB-10: a new member's fixed list is the three asks of their welcome answer.
+  // Undefined while their layout loads, and then no fixed pill shows.
+  const firstAsks = useFirstAsks(starterFeedWanted);
   const starters = useMemo<SuggestionItem[]>(
     () =>
       starterPills({
         chatFirst: starterFeedWanted,
         cards: starterFeedCards,
-        fallback: AGENT_SUGGESTIONS[currentAgentName] ?? DEFAULT_SUGGESTIONS,
+        fallback:
+          firstAsks === undefined ? [] : (firstAsks ?? AGENT_SUGGESTIONS[currentAgentName] ?? DEFAULT_SUGGESTIONS),
       }).map((p) => ({ label: p.label, message: p.message, icon: p.app ? feedAppIcon(p.app) : undefined })),
-    [starterFeedWanted, starterFeedCards, currentAgentName],
+    [starterFeedWanted, starterFeedCards, currentAgentName, firstAsks],
   );
 
   // On mount, fetch the authoritative FULL message history from Postgres and

@@ -2214,6 +2214,8 @@ _STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that
   make one again only when the member asks, because each picture is charged.
 - A screen draws it with AppImage of @cc/ui/blocks: AppImage({door,name,alt,fallback,className}).
   Give a fallback of the same size. The app must look right and work with no picture at all.
+- To give each record a picture, add NO field for it. In the screen, map each option of a select
+  field, such as the category, to a graphic name. Draw AppImage with that name and a fallback.
 - Never put a name of a person, a number or a word to draw in the subject.
 - Read the app first. Its graphics list shows the names it has. A call with one of them replaces
   that picture, so use a new name unless the member asks for a change.

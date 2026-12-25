@@ -846,6 +846,7 @@
       "tests/unit/test_team_channel_private_part_r8.py",
       "tests/unit/test_team_channel_read_scope_r8.py",
       "tests/unit/test_team_channel_readback_r8.py",
+      "tests/unit/test_team_channel_unmatched_r8.py",
       "tests/unit/test_team_channel_write_as_asker_r8.py",
       "tests/unit/test_team_chats_day_push_r8.py",
       "tests/unit/test_team_chats_day_r8.py",

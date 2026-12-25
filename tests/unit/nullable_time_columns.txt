@@ -73,6 +73,7 @@ fix_live_at
 fix_merged_at
 follow_up_reminded_at
 foreman_seen_at
+guest_at
 health_since
 heartbeat_at
 hidden_at
@@ -141,6 +142,7 @@ parked_at
 parsed_at
 paused_at
 pending_at
+people_asked_at
 pinned_at
 planned_end
 pr_updated_at
