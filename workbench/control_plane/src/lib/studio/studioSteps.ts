@@ -243,7 +243,7 @@ const BASE_VERB: Record<string, string> = {
   Read: "read", Checked: "check", Updated: "update", Made: "make", Planned: "plan", Showed: "show",
   Looked: "look", Drafted: "draft", Saved: "save", Wrote: "write", Edited: "edit", Changed: "change",
   Deleted: "delete", Created: "create", Added: "add", Ran: "run", Listed: "list", Asked: "ask",
-  Restored: "restore", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
+  Restored: "restore", Shared: "share", Took: "take", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
 };
 
 /** The words that a step reads with after "Could not" and "Did not", for a tool whose done label reads wrong. */
@@ -563,6 +563,17 @@ function describeOne(
         return { kind: "edit", label: `${running ? "Restoring" : "Restored"} ${what}` };
       }
       return { kind: "read", label: `${running ? "Listing" : "Listed"} the versions of the app` };
+    }
+    case "studio_app_people": {
+      // SHARE-3a-3b: one tool lists, shares and unshares. A share waits on its card while it runs.
+      const act = str(args.act)?.trim().toLowerCase();
+      if (act === "share") {
+        return { kind: "edit", label: running ? "Sharing the app with people" : "Shared the app with people" };
+      }
+      if (act === "unshare") {
+        return { kind: "edit", label: running ? "Taking back a share of the app" : "Took back a share of the app" };
+      }
+      return { kind: "read", label: `${running ? "Listing" : "Listed"} who can use the app` };
     }
     case "studio_install_package": {
       // BRAIN-4c: the answer of a member that an install names. Each other act installs the app.

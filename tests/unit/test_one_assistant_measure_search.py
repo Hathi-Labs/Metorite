@@ -335,7 +335,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_revisions" in names
     # STU-ART (task 6705): the delete of a graphic in studio-art (56 to 57).
     assert "studio_image_delete" in names
-    assert len(names) == 57
+    # SHARE-3a-3b (task 6701): the people of an app in studio-people (57 to 58).
+    assert "studio_app_people" in names
+    assert len(names) == 58
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA
@@ -367,6 +369,8 @@ def test_the_studio_names_come_from_the_skill_families() -> None:
         | frozenset(SKILL_FAMILIES["studio-art"]["tools"])
         # BRAIN-4a: the dark history pack of the same owner.
         | frozenset(SKILL_FAMILIES["studio-history"]["tools"])
+        # SHARE-3a-3b: the dark people pack of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-people"]["tools"])
     )
     assert pack.STUDIO not in pack.OWNERS  # no specialist, no config.json
 

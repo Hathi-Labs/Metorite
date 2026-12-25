@@ -34,6 +34,7 @@
     "custom_app_read",
     "custom_app_save",
     "custom_app_share",
+    "studio_app_people",
     "studio_app_read",
     "studio_approve",
     "studio_check_look",

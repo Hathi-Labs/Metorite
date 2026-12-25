@@ -69,6 +69,7 @@ from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.automation import senders as snd
 from sqlalchemy import text
 
+from tests.unit._cold_gate import cold_gate
 from tests.unit._sql_match import hits
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_automation_tenancy import (
@@ -1339,7 +1340,7 @@ async def test_the_cold_gate_names_the_owner_and_writes_only_above_the_bar(
     fake = _fake(monkeypatch, by_key={"cold": 0.95})
     provider = MagicMock(move_to_folder=AsyncMock(), set_labels=AsyncMock())
     db = _site_db()
-    await snd._maybe_block_cold(db, provider, ACC, MID, "pm-1", EMAIL, "ARCHIVE")
+    await cold_gate(db, provider, ACC, MID, "pm-1", EMAIL, "ARCHIVE")
     assert fake.calls[0]["member"] == OWNER and fake.calls[0]["member_proven"] is True
     assert any(s.startswith("INSERT INTO email_cold_senders") for s in db.sql)
     provider.move_to_folder.assert_awaited_once()
@@ -1356,7 +1357,7 @@ async def test_the_cold_gate_blocks_nothing_below_the_bar_or_with_no_answer(
         _fake(monkeypatch, raises=decide_mod.DecideUnavailable("HTTP 503"))
     provider = MagicMock(move_to_folder=AsyncMock(), set_labels=AsyncMock())
     db = _site_db()
-    await snd._maybe_block_cold(db, provider, ACC, MID, "pm-1", EMAIL, "ARCHIVE")
+    await cold_gate(db, provider, ACC, MID, "pm-1", EMAIL, "ARCHIVE")
     assert not any(s.startswith(("INSERT", "UPDATE")) for s in db.sql), db.sql
     provider.move_to_folder.assert_not_awaited()
     provider.set_labels.assert_not_awaited()
@@ -1395,7 +1396,7 @@ async def test_an_archiving_cold_blocker_needs_the_move_bar(
     provider = MagicMock(move_to_folder=AsyncMock(), set_labels=AsyncMock())
     db = _site_db()
     with structlog.testing.capture_logs() as caps:
-        await snd._maybe_block_cold(db, provider, ACC, MID, "pm-1", EMAIL, blocker)
+        await cold_gate(db, provider, ACC, MID, "pm-1", EMAIL, blocker)
     wrote = any(s.startswith("INSERT INTO email_cold_senders") for s in db.sql)
     assert wrote is cold
     assert provider.move_to_folder.await_count == (1 if cold and blocker == "ARCHIVE" else 0)
