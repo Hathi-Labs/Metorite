@@ -107,8 +107,7 @@ RUN_ERROR_CODES: tuple[str, ...] = (
     # already took THIS member's answer, so the words stay out of the composer.
     "answered_by_you",
     # STU-J3b-2b: a 403 whose reason is `build_cap_exceeded` (the Studio build
-    # used its credits). `run_ceiling_exceeded` is `answer_cap`, the last code.
-    # Each other 403 stays `permission`.
+    # used its credits). `run_ceiling_exceeded` is `answer_cap`.
     "credit_cap",
     # Task 4731 (WB-45), the browser's own: a 409 whose body names
     # `forwarded_thread`. The thread holds a message that was forwarded on
@@ -224,12 +223,11 @@ _REFUSAL_TEXTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"no organization for this member(?![a-z0-9_-])"), "no_org"),
 )
 
-#: Three more fixed 403 texts of the Console, for the log only. The box key is at
+#: Two more fixed 403 texts of the Console, for the log only. The box key is at
 #: fault, so the card keeps ``permission``.
 _LOG_ONLY_TEXTS = (
     "deployment key lacks",
     "a deployment key must send a PROVEN member",
-    "a deployment key must send X-CC-Member",
 )
 
 #: The form of a ``reason`` word. Any other value never reaches a log line.

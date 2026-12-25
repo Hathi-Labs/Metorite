@@ -57,8 +57,6 @@ CAUSES = [
      "permission", "key_capability"),
     (403, {"detail": "a deployment key must send a PROVEN member; an unsigned X-CC-Member"},
      "permission", "member_unproven"),
-    (403, {"detail": "a deployment key must send X-CC-Member; the organization is"},
-     "permission", "member_missing"),
     # Text that we do not know never reaches a line.
     (400, {"error": {"reason": "salary"}}, "model_refused", "other"),
     (403, {"detail": f"{MEMBER} of {ORG} is blocked"}, "permission", "other"),
@@ -234,6 +232,24 @@ def test_the_console_texts_the_codes_and_the_slugs_agree() -> None:
         "organization is suspended": ("org_suspended", "org_suspended"),
         "this member holds no aroh seat; take one first": ("no_seat", "app_unseated"),
     }
+
+
+def test_each_log_only_text_starts_a_real_403_of_the_console() -> None:
+    """Mutation: reword the PROVEN text in ``customer_console.auth``, or add a
+    text that the Console sends with another status, and this fails."""
+    starts = []
+    for call in ast.walk(ast.parse(CONSOLE_AUTH.read_text(encoding="utf-8"))):
+        if not (isinstance(call, ast.Call) and getattr(call.func, "id", "") == "HTTPException"):
+            continue
+        args = {k.arg: k.value for k in call.keywords}
+        if getattr(args.get("status_code"), "value", None) != 403:
+            continue
+        detail = args.get("detail")
+        first = detail.values[0] if isinstance(detail, ast.JoinedStr) else detail
+        starts.append(str(getattr(first, "value", "")))
+    for text in run_errors._LOG_ONLY_TEXTS:
+        assert any(s.startswith(text) for s in starts), text
+        assert ops_logs.refusal_slug(text) != "other"
 
 
 def test_the_console_logs_the_no_organization_refusal_with_no_name() -> None:
