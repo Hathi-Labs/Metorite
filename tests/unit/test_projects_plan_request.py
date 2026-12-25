@@ -17,6 +17,7 @@ Run: ``uv run pytest tests/unit/test_projects_plan_request.py -q``.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,6 +27,8 @@ pytest.importorskip("agent_framework", reason="MAF not installed")
 from acb_common import get_settings
 from acb_skills import skill_families as sf
 from acb_skills import tool_packs as tp
+from acb_skills import unknown_tool as ut
+from agent_framework import Content, Message
 from orchestrator import _tool_injection as ti
 
 from tests.unit._egress_mark_store import install_memory_mark_store
@@ -306,10 +309,133 @@ async def test_a_pack_that_the_same_step_loaded_never_leaves(store) -> None:
             _call_with(loader, {"packs": [PLAN]}, live),
             _call_with(loader, {"packs": [BULK]}, live))
         assert one.startswith("Loaded the Projects planning tools"), one
-        assert not two.startswith("Loaded") and run.holds() == (PLAN,), two
+        assert two == tp.LOAD_PAST_CAP_STEP.format(label=tp._label(BULK), slug=BULK), two
+        assert run.holds() == (PLAN,)
         assert run.arrived == []
         later = await _call_with(loader, {"packs": [BULK]}, live)
     assert later.startswith("Loaded the Projects bulk") and run.holds() == (BULK,), later
+
+
+def _step(live: list[Any], results: list[tuple[str, str]]) -> Any:
+    """One model request over the live list, with the MAF text of each unknown
+    call of the step before. *results* is ``(call id, tool)``."""
+    return SimpleNamespace(options={"tools": live}, messages=[
+        Message("tool", [Content.from_function_result(
+            call_id=key, result=f'Error: Requested function "{name}" not found.')])
+        for key, name in results])
+
+
+async def _request(answer: ut.UnknownToolAnswer, step: Any) -> list[str]:
+    async def call_next() -> None:
+        return None
+
+    await answer.process(step, call_next)
+    return [str(m.contents[0].result) for m in step.messages]
+
+
+@pytest.mark.parametrize(("base", "want"), [(80, (CORE, BULK)), (90, (BULK,))])
+async def test_two_unknown_tools_of_one_step_keep_the_first_pack(
+    base: int, want: tuple[str, ...], store,
+) -> None:
+    """P1 of the diff review. Each answer is true after the step. Mutation: read
+    the number of the last load at each autoload -> the planning pack moves the
+    bulk pack out, and the answer still says that it is loaded -> red."""
+    run = _held("show my tasks in the Website project", base, CORE)
+    _ran(run, CORE)
+    live = await _pack_live((CORE,), base)
+    loader = _set_loader(run, (PLAN, BULK))
+    answer = ut.UnknownToolAnswer(loader)
+    with _in_run(loader):
+        await _request(answer, _step(live, []))
+        made, repeat = await _request(
+            answer, _step(live, [("c1", "create_project"), ("c2", "set_recurrence")]))
+        assert run.holds() == want, run.holds()
+        assert "«projects-bulk» pack is loaded now" in made, made
+        assert repeat.endswith(tp.LOAD_PAST_CAP_STEP.format(
+            label=tp._label(PLAN), slug=PLAN)), repeat
+        names = {t.name for t in live if hasattr(t, "name")}
+        assert "create_project" in names and "set_recurrence" not in names
+        # The next step may load it: the answer tells the model so.
+        _ran(run, BULK)
+        later = await _call_with(loader, {"packs": [PLAN]}, live)
+    assert later.startswith("Loaded the Projects planning tools"), later
+
+
+@pytest.mark.parametrize("base", [80, 90])
+async def test_an_autoload_keeps_the_pack_that_a_call_of_the_step_loaded(
+    base: int, store,
+) -> None:
+    """The mixed step: a real ``load_skill_tools`` call and an unknown pack tool.
+    The autoload runs after the calls, so only it can move the other pack out.
+    Mutation: drop the number that the request before kept -> red."""
+    run = _held("show my tasks in the Website project", base, CORE)
+    _ran(run, CORE)
+    live = await _pack_live((CORE,), base)
+    loader = _set_loader(run, (PLAN, BULK))
+    answer = ut.UnknownToolAnswer(loader)
+    with _in_run(loader):
+        await _request(answer, _step(live, []))
+        loaded = await _call_with(loader, {"packs": [PLAN]}, live)
+        assert loaded.startswith("Loaded the Projects planning tools"), loaded
+        [made] = await _request(answer, _step(live, [("c1", "create_project")]))
+        assert PLAN in run.holds() and BULK not in run.holds(), run.holds()
+        assert made.endswith(tp.LOAD_PAST_CAP_STEP.format(
+            label=tp._label(BULK), slug=BULK)), made
+
+
+async def test_a_set_that_does_not_fit_says_to_load_the_rest_later(store) -> None:
+    """One call with two packs at 90: the second does not fit beside the first.
+    Mutation: take the packs of the set out of ``mates`` -> the plain end -> red."""
+    run = _held("show my tasks in the Website project", 90, CORE)
+    _ran(run, CORE)
+    live = await _pack_live((CORE,), 90)
+    loader = _set_loader(run, (PLAN, BULK))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": [BULK, PLAN]}, live)
+    assert run.holds() == (BULK,)
+    assert tp.LOAD_PAST_CAP_STEP.format(label=tp._label(PLAN), slug=PLAN) in answer, answer
+
+
+async def test_a_load_call_after_an_autoload_leaves_the_new_pack(store) -> None:
+    """The reverse. A call of the next step comes after the answer that says that
+    the bulk pack is loaded. At 78 the core pack ran and makes the room alone, so
+    the new pack stays. Mutation: drop the sort of an unused load -> red."""
+    run = _held("show my tasks in the Website project", 90, CORE)
+    _ran(run, CORE)
+    live = await _pack_live((CORE,), 78)
+    loader = _set_loader(run, (PLAN, BULK))
+    answer = ut.UnknownToolAnswer(loader)
+    with _in_run(loader):
+        await _request(answer, _step(live, []))
+        await _request(answer, _step(live, [("c1", "create_project")]))
+        assert run.holds() == (CORE, BULK)
+        await _call_with(loader, {"packs": [PLAN]}, live)
+    assert set(run.holds()) == {BULK, PLAN}
+
+
+async def test_a_loaded_pack_with_no_call_yet_leaves_last(store) -> None:
+    """P2 of the diff review: base 78, the core pack ran, the bulk pack came in by
+    a load and has no call. The core pack leaves (127 tools). Mutation: sort a
+    pack with no call first -> the bulk pack leaves -> red."""
+    turn = _turn(FIRST)
+    run = _run(turn, tp.Choice((CORE,), {CORE: "words"}, {CORE: (1, 0)}))
+    _ran(run, CORE)
+    live = await _pack_live((CORE,), 78)
+    loader = _set_loader(run, (PLAN, BULK))
+    with _in_run(loader):
+        await _call_with(loader, {"packs": [BULK]}, live)
+        assert run.holds() == (CORE, BULK)
+        await _call_with(loader, {"packs": [PLAN]}, live)
+    assert set(run.holds()) == {BULK, PLAN} and len(live) == 127
+
+
+def test_the_bulk_rules_hold_the_safety_lines() -> None:
+    """P2 of the diff review. The bulk pack can be alone at a high base.
+    Mutation: drop one line -> red."""
+    rules = _flat(tp.rules_for(BULK))
+    assert "Never invent a task, a person, a number or a date." in rules
+    assert "Say that a change happened only after the receipt says so." in rules
+    assert "with the owner and due date that the member gave." in rules
 
 
 async def test_two_siblings_do_not_swap_without_end(store) -> None:
@@ -409,7 +535,7 @@ def test_the_bulk_rules_say_how_to_make_a_plan_with_many_parts() -> None:
             "Its card names the parent.") in rules
     assert ("For a plan with many parts, make the project first and wait for its receipt. "
             "Then make all subprojects in one step. Then make one create_tasks call for "
-            "each subproject, with owner and due date.") in rules
+            "each subproject, with the owner and due date that the member gave.") in rules
 
 
 def test_the_plan_rules_hold_the_repository_and_no_new_project() -> None:
