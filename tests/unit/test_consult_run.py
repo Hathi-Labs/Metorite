@@ -168,6 +168,44 @@ def test_a_failed_consult_never_retries(run: Any, monkeypatch: Any) -> None:
     assert [r.action for r in rows] == ["agent_run_start", "agent_run_error"], "the run ends"
 
 
+def test_a_refusal_inside_the_run_ends_its_row(run: Any, monkeypatch: Any) -> None:
+    """The pack is on, but its owner does not load. The run started by then.
+    Mutation: write no end row for a refusal -> red."""
+    async def no_build(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ti, "_pack_tools", no_build)
+    rows: list[Any] = []
+    monkeypatch.setattr(ex, "record", rows.append)
+    with pytest.raises(consult.ConsultUnavailable):
+        run(("projects",))
+    assert run.seen == []
+    assert [r.action for r in rows] == ["agent_run_start", "agent_run_error"]
+    assert rows[1].payload["error_class"] == "consult_refused"
+    assert rows[1].payload["run_id"] == rows[0].payload["run_id"]
+
+
+def test_a_consult_that_runs_out_of_time_ends_its_row(run: Any, monkeypatch: Any) -> None:
+    """The drafter bounds a consult with ``asyncio.timeout``. Mutation: write no end
+    row for a cancel, or hide the cancel -> red."""
+    async def slow(*_a: Any, **_k: Any) -> dict[str, Any]:
+        await asyncio.sleep(30)
+        return {"answer": "too late"}
+
+    monkeypatch.setattr(ex, "_run_with_maf_agent", slow)
+    rows: list[Any] = []
+    monkeypatch.setattr(ex, "record", rows.append)
+
+    async def ask() -> str:
+        async with asyncio.timeout(1):
+            return await consult.run_consult(("projects",), "Which stage?", member=MEMBER)
+
+    with g2._tenant(ORG), pytest.raises(TimeoutError):
+        asyncio.run(ask())
+    assert [r.action for r in rows] == ["agent_run_start", "agent_run_error"]
+    assert rows[1].payload["error_class"] == "consult_cancelled"
+
+
 # ── The email drafter ───────────────────────────────────────────────────────
 
 
