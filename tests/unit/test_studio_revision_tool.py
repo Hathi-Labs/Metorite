@@ -247,7 +247,7 @@ def test_the_tool_is_the_one_tool_of_a_dark_pack() -> None:
     assert tp.PACKS["studio-history"].surface_slugs == ()
     order = list(tp.PACKS)
     at = order.index("studio-history")
-    assert order[at - 1:at + 2] == ["studio-art", "studio-history", "studio-share"]
+    assert order[at - 1:at + 2] == ["studio-art", "studio-history", "studio-people"]
 
 
 def test_the_tool_takes_no_identity_and_is_a_closed_world_write() -> None:
@@ -270,7 +270,7 @@ def test_the_two_rows_are_covered_and_the_debt_went_down() -> None:
     for row in rows:
         assert cp.COVERED[row] == "studio_revisions" and row not in cp.DEBT
     # BRAIN-4a paid both (13 to 11). STU-ART-4 (task 6547) then added the delete of a graphic (11 to 12, task 6705).
-    assert cp.DEBT_CEILING["studio"] <= 12
+    assert cp.DEBT_CEILING["studio"] <= 9
 
 
 @pytest.mark.parametrize("words", [

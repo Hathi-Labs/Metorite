@@ -11,7 +11,15 @@
       "enum": [
         "exists",
         "full",
-        "not_connected"
+        "not_connected",
+        "not_in_group",
+        "no_message",
+        "too_old",
+        "stopped",
+        "busy",
+        "store",
+        "answered",
+        "unsure"
       ]
     }
   }

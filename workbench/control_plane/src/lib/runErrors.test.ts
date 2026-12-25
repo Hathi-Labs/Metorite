@@ -68,6 +68,26 @@ describe("the code maps to the product's words", () => {
     expect(RUN_ERROR_WORDS.permission.title).toBe("Not allowed");
   });
 
+  // Task 6818. Mutation: point a cause at the `permission` words, and this fails.
+  it("each refusal cause has its own words, says who can fix it, and offers no retry", () => {
+    const causes: RunErrorCode[] = ["no_seat", "org_suspended", "no_org"];
+    expect(new Set([...causes, "permission" as const].map((c) => RUN_ERROR_WORDS[c].body)).size).toBe(4);
+    for (const c of causes) {
+      expect(RUN_ERROR_WORDS[c].body).toMatch(/Ask an (admin|owner or an admin) of your organization/);
+      expect(RUN_ERROR_WORDS[c].retry).toBe(false);
+    }
+    // "a Aroh seat" reads wrong, so no article stands before the product name.
+    expect(RUN_ERROR_WORDS.no_seat.body).toContain("a seat in ");
+    expect(RUN_ERROR_WORDS.org_suspended.body).toContain("suspended or closed");
+    expect(RUN_ERROR_WORDS.permission.body).not.toContain("spending limit");
+  });
+
+  // The Router never says if a member exists in another organization.
+  it("no_org hints at no other organization", () => {
+    const text = `${RUN_ERROR_WORDS.no_org.title} ${RUN_ERROR_WORDS.no_org.body}`;
+    expect(text).not.toMatch(/another|other|different|elsewhere|switch|here|not a member|invite/i);
+  });
+
   it.each(Object.keys(RUN_ERROR_WORDS) as RunErrorCode[])("%s draws its own words", (code) => {
     const html = render(view(code));
     expect(html).toContain(RUN_ERROR_WORDS[code].title);
@@ -83,12 +103,15 @@ describe("the code maps to the product's words", () => {
   });
 
   // Mutation: return the frame's text as the code, and the off-list case fails.
-  // Mutation: move the reference line out of the fold, and this fails.
-  it("the reference line sits in the fold, and only when the server named a ref", () => {
+  // Mutation: move the reference line into the fold, and this fails (task 6818).
+  it("the reference line sits on the face, once, and only when the server named a ref", () => {
     expect(render(view("unknown", null), { open: true })).not.toContain("Reference");
+    expect(render(view("no_seat"))).toContain("Reference: <span class=\"font-mono\">3f9c2a1b</span>");
     const open = render(view("unknown"), { open: true });
-    expect(open).toContain("Reference: <span class=\"font-mono\">3f9c2a1b</span>");
-    expect(outsideFold(open)).not.toContain("Reference");
+    expect(outsideFold(open)).toContain("Reference: <span class=\"font-mono\">3f9c2a1b</span>");
+    expect(open.split("Reference").length).toBe(2);
+    // The spending-limit notice has no fold, and it shows the reference too.
+    expect(render(view("answer_cap"))).toContain("3f9c2a1b");
     expect(RUN_ERROR_WORDS.unknown.body).not.toContain("below");
   });
 

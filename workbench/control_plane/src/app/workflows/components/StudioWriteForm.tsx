@@ -20,14 +20,15 @@
 
 import { useId, useMemo, useState } from "react";
 
-import { FormView } from "@/components/studio/StudioForm";
+import { FormView, type RelationPick } from "@/components/studio/StudioForm";
 import { SelectButton } from "@/components/ui/SelectButton";
 import Button from "@/components/ui/Button";
-import { labelOf } from "@/lib/studio/blocks";
+import { labelOf, type RelationNames } from "@/lib/studio/blocks";
 import { joinPages, moreLine, rowsMeta, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { blurProblem, type Drafts } from "@/lib/studio/formModel";
 import { fieldSpecs, recordName } from "@/lib/studio/packagePreview";
+import { relationTargets } from "@/lib/studio/relationPick";
 import {
   createDoorKeeper,
   getLivePackage,
@@ -41,51 +42,67 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
   GONE_RECORD_MESSAGE,
+  FIXED_VALUES_NOTE,
   LOADING_ROLE_NOTE,
   NOT_OWNER_NOTE,
   NO_FIELD_LINE,
+  NO_START_NOTE,
+  NO_START_OTHER_NOTE,
   NO_RECORDS_LINE,
   RECORD_PAGE,
   SAVED_FAILED_MESSAGE,
-  STUDIO_WRITE_NOTES,
-  actionPatch,
   addField,
   addableFields,
+  blockedNote,
+  createSets,
   canGetRecord,
   dataDrafts,
   dataEdit,
   fieldsFor,
   initialAdded,
+  hiddenErrors,
   isRecordId,
   nextOffset,
   offerLabel,
-  packagePatch,
+  pickPatch,
   packageView,
+  readLinkNames,
   recordGetSource,
   recordListSource,
   recordOptions,
   recordPatch,
   recordReadKey,
   recordsFailedText,
+  refErrors,
+  refProblem,
   removeField,
   savedRecordState,
   stepNote,
+  storedValueLinks,
   storedSummary,
   studioWriteShape,
   uneditableReason,
   unlistedLine,
   updateEdit,
+  writeNotes,
   type PackageView,
   type ShapeEdge,
   type ShapeNode,
   type WriterRole,
 } from "../lib/studioWrite";
+import type { RecordWrite } from "../lib/types";
 
 const LABEL = "text-[10px] font-medium text-muted-foreground uppercase tracking-wide";
 const PACKAGES_KEY = "/api/studio/packages";
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
 const SET_NOTE = "Values set on this step. Save the workflow to keep them.";
 const KEPT_NOTE = "The step keeps its old values until each field is right.";
+
+/** What a field that links a record needs (BRAIN-5c). Empty: the plain id box of before. */
+interface Relations {
+  pick?: RelationPick;
+  names?: RelationNames;
+}
 
 const textOf = (config: Record<string, unknown>, key: string): string =>
   typeof config[key] === "string" ? (config[key] as string) : "";
@@ -98,6 +115,8 @@ export default function StudioWriteForm({
   ownerEmail,
   nodes,
   edges,
+  recordWrite,
+  started = true,
 }: {
   nodeId: string;
   config: Record<string, unknown>;
@@ -106,6 +125,10 @@ export default function StudioWriteForm({
   ownerEmail: string;
   nodes: ShapeNode[];
   edges: ShapeEdge[];
+  /** BRAIN-5c: a record change can start the step. Absent: each text is the old one. */
+  recordWrite?: RecordWrite | null;
+  /** BRAIN-5c: a trigger of the workflow can start the step. */
+  started?: boolean;
 }) {
   const isOwner = role === "owner";
   const packageId = textOf(config, "package_id");
@@ -136,11 +159,41 @@ export default function StudioWriteForm({
   const reason = isOwner ? uneditableReason(config, packageId ? known : undefined, view, fields) : null;
   const shape = studioWriteShape(nodeId, nodes, edges);
   const note = offer ? stepNote(offer.verb, config) : null;
+
+  // BRAIN-5c: a field that links a record picks it by name, as in the app, and
+  // stores `{ id }` only. The names of the stored links come from the read door.
+  const pick = useMemo<RelationPick | undefined>(
+    () => (recordWrite && owned && door
+      ? { door, targets: relationTargets(owned.objects, owned.actions), declared: owned.objectNames } : undefined),
+    [recordWrite, owned, door],
+  );
+  const links = pick && fields ? storedValueLinks(fields, config.data, owned?.actions) : [];
+  const linkNames = useCachedResource<RelationNames>(
+    links.length > 0 ? `studio-write-links:${packageId}:${links.map((l) => `${l.to}/${l.id}`).join(",")}` : null,
+    () => (door && owned ? readLinkNames(door, owned.objects, links) : Promise.resolve({})),
+  ).data;
+  const relations = { pick, names: linkNames };
   const apply = (patch: Record<string, unknown>) => onConfig(patch);
+  const pickValue = (key: "package_id" | "action", value: string) => {
+    const patch = pickPatch(config, key, value);
+    if (patch) onConfig(patch);
+  };
+
+  const blocked = blockedNote(recordWrite, isOwner);
+  // Each line says why the step does not run today, so it stands above the form.
+  const alerts = recordWrite && (blocked || !started) && (
+    <div className="space-y-1">
+      {[blocked, started ? null : isOwner ? NO_START_NOTE : NO_START_OTHER_NOTE].map((line) => line && (
+        <p key={line} role="note" className="text-[10px] text-warning">
+          {line}
+        </p>
+      ))}
+    </div>
+  );
 
   const notes = (
     <div className="space-y-1">
-      {STUDIO_WRITE_NOTES.map((line) => (
+      {writeNotes(recordWrite, isOwner).map((line) => (
         <p key={line} className="text-[10px] text-muted-foreground">
           {line}
         </p>
@@ -159,17 +212,18 @@ export default function StudioWriteForm({
       </div>
     ) : (
       <p className="text-[10px] text-muted-foreground">
-        This step follows its own Human approval step, so the owner approves each record.
+        This step follows its own Human approval step, so {recordWrite && isOwner ? "you approve" : "the owner approves"} each record.
       </p>
     );
 
   if (!isOwner || reason) {
-    const lines = storedSummary(config, packageName);
+    const lines = storedSummary(config, packageName, !!recordWrite);
     return (
       <div className="space-y-3">
         <p role="note" className="text-[10px] text-muted-foreground">
           {role === "loading" ? LOADING_ROLE_NOTE : role === "other" ? ownerNote(ownerEmail) : reason}
         </p>
+        {alerts}
         <dl className="space-y-1" aria-label="Values of this step">
           {lines.map((line) => (
             <div key={line.label}>
@@ -195,6 +249,7 @@ export default function StudioWriteForm({
 
   return (
     <div className="space-y-3">
+      {alerts}
       <div>
         <span className={LABEL}>Package</span>
         <div className="mt-1">
@@ -220,7 +275,7 @@ export default function StudioWriteForm({
               label="Package that gets the record"
               value={packageId}
               options={packageOptions}
-              onChange={(value) => onConfig(packagePatch(value))}
+              onChange={(value) => pickValue("package_id", value)}
               prompt="Pick a package"
               filterAbove={6}
               widthClass="w-full"
@@ -258,7 +313,7 @@ export default function StudioWriteForm({
                 hint: o.actionId,
                 keywords: `${o.object.name} ${o.actionId}`,
               }))}
-              onChange={(value) => onConfig(actionPatch(value))}
+              onChange={(value) => pickValue("action", value)}
               prompt="Pick an action"
               widthClass="w-full"
             />
@@ -284,8 +339,15 @@ export default function StudioWriteForm({
         </p>
       )}
 
+      {recordWrite && offer && fields && (
+        <p role="note" className="text-[10px] text-muted-foreground">
+          {FIXED_VALUES_NOTE}
+        </p>
+      )}
       {offer && fields && offer.verb === "update" && (
         <UpdateForm
+          recordWrite={recordWrite}
+          relations={relations}
           key={`change:${packageId}:${action}`}
           fields={fields}
           data={config.data}
@@ -295,6 +357,8 @@ export default function StudioWriteForm({
       )}
       {offer && fields && offer.verb === "create" && (
         <DataForm
+          recordWrite={recordWrite}
+          relations={relations}
           key={`create:${packageId}:${action}`}
           fields={fields}
           data={config.data}
@@ -448,16 +512,23 @@ function UpdateForm({
   data,
   title,
   onApply,
+  recordWrite,
+  relations,
 }: {
+  relations: Relations;
+  /** BRAIN-5c: a `{{`, and a value that a card hides, show at the field at once. */
+  recordWrite?: RecordWrite | null;
   fields: readonly FieldSpec[];
   data: unknown;
   title: string;
   onApply: (patch: Record<string, unknown>) => void;
 }) {
   const formId = useId().replace(/:/g, "");
+  const checkRefs = !!recordWrite;
   const [added, setAdded] = useState<string[]>(() => initialAdded(fields, data));
   const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, data));
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>(() => (checkRefs ? refErrors(fields, drafts) : {}));
+  const problem = (now: Drafts, key: string) => (checkRefs ? refProblem(now, key) : null) ?? blurProblem(fields, now, key);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const keep = new Set(added);
@@ -509,7 +580,8 @@ function UpdateForm({
       <FormView
         fields={shown}
         drafts={drafts}
-        errors={errors}
+        errors={{ ...hiddenErrors(shown, recordWrite, () => "Remove the field from this step."), ...errors }}
+        {...relations}
         formId={formId}
         title={title}
         submitLabel="Use these values"
@@ -533,9 +605,10 @@ function UpdateForm({
         onDraft={(key, d) => {
           setDrafts((prev) => ({ ...prev, [key]: d }));
           setStatus(null);
-          if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
+          const now = { ...drafts, [key]: d };
+          if (errors[key] || (checkRefs && refProblem(now, key))) setError(key, problem(now, key));
         }}
-        onBlur={(key) => setError(key, blurProblem(fields, drafts, key))}
+        onBlur={(key) => setError(key, problem(drafts, key))}
         onSubmit={submit}
       />
     </div>
@@ -548,15 +621,22 @@ function DataForm({
   data,
   title,
   onApply,
+  recordWrite,
+  relations,
 }: {
+  relations: Relations;
+  /** BRAIN-5c: as in `UpdateForm`. */
+  recordWrite?: RecordWrite | null;
   fields: readonly FieldSpec[];
   data: unknown;
   title: string;
   onApply: (patch: Record<string, unknown>) => void;
 }) {
   const formId = useId().replace(/:/g, "");
+  const checkRefs = !!recordWrite;
   const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, data));
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>(() => (checkRefs ? refErrors(fields, drafts) : {}));
+  const problem = (now: Drafts, key: string) => (checkRefs ? refProblem(now, key) : null) ?? blurProblem(fields, now, key);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const setError = (key: string, message: string | null) =>
@@ -583,7 +663,8 @@ function DataForm({
     <FormView
       fields={fields}
       drafts={drafts}
-      errors={errors}
+      errors={{ ...hiddenErrors(fields, recordWrite, createSets(drafts)), ...errors }}
+      {...relations}
       formId={formId}
       title={title}
       submitLabel="Use these values"
@@ -591,9 +672,10 @@ function DataForm({
       onDraft={(key, d) => {
         setDrafts((prev) => ({ ...prev, [key]: d }));
         setStatus(null);
-        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
+        const now = { ...drafts, [key]: d };
+        if (errors[key] || (checkRefs && refProblem(now, key))) setError(key, problem(now, key));
       }}
-      onBlur={(key) => setError(key, blurProblem(fields, drafts, key))}
+      onBlur={(key) => setError(key, problem(drafts, key))}
       onSubmit={submit}
     />
   );

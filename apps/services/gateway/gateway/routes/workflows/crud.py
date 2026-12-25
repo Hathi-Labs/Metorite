@@ -42,6 +42,7 @@ from gateway.routes.workflows.core import (
     new_hook_token,
     parse_jsonb,
     router,
+    studio_write_on,
 )
 from gateway.routes.workflows.engine.graph import (
     retired_agent_nodes,
@@ -440,6 +441,7 @@ async def validate_workflow(
         destructive_actions=destructive_action_names(),
         tool_schemas=tool_arg_schemas(),
         retired_agents=retired_agent_names(),
+        record_values=studio_write_on(getattr(row, "organization_id", None)),
     )
     return {"ok": not issues, "issues": [i.as_dict() for i in issues]}
 

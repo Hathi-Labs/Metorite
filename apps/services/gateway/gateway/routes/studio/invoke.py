@@ -164,6 +164,12 @@ parent_id}``. Unlike the aggregate, a viewer of an install (J2a) reads a tree,
 with the values of the installed fields only, because the reader applies the
 row rules and the hidden keys.
 
+**An export of another app (BRAIN-9a, ``ai_studio_rows/BRAIN-9.md``).** One more
+class A read: ``app:<package id>.<object>.list`` or ``.get``. After each check of
+this app, ``studio/app_exports.py`` finds the other app for the same member. Each
+miss there is the one 404. The audit row names both apps and holds no record data.
+An agent, a run with no person present and a run with no viewer get no export.
+
 **The write of a viewer (SHARE-1a).** The door resolves the roles of the member
 from the install that the member sees, at each of the two checks. The write
 runs through the same path as a write of the owner, with three more rules. A
@@ -536,6 +542,7 @@ from acb_common.studio_flags import (
     record_sums_on,
 )
 from acb_common.studio_manifest import (
+    EXPORT_OPS,
     OBJECT_OP_CLASSES,
     RENDER_OP,
     UsesRef,
@@ -561,7 +568,7 @@ from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
 from gateway.routes.studio import actions, click_write, door_op, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
-from gateway.studio import files_store, objects_store, packages_store, record_document
+from gateway.studio import app_exports, files_store, objects_store, packages_store, record_document
 from gateway.studio import logic as _logic
 from gateway.studio.form_view import press_refused
 from gateway.studio.logic import apply as logic_apply
@@ -619,13 +626,19 @@ _log = get_logger("gateway.studio.invoke")
 #: the org (``flags.door_ops_allowed``), and the executor is ``door_op.py``.
 DOOR_OP: tuple[str, str | None] = ("manifest", None)
 
+#: The source of a read of an export of another app (BRAIN-9a). It runs only
+#: while ``STUDIO_APP_EXPORTS_ORGS`` holds the org, in :func:`_run_export`.
+APP_EXPORT = "app_export"
+
 #: The executors that the door opens, as (source, op): the object ``get`` of
 #: B2a, the object ``list`` of B2b-1, the object ``aggregate`` of D4b, the
 #: object ``tree`` of D18-2a, the object ``history`` of C4a-2, the object
-#: ``runs`` of D22c-1, and the door op of B2b-2b.
+#: ``runs`` of D22c-1, the door op of B2b-2b, and the ``list`` and the ``get`` of
+#: an export of another app (BRAIN-9a).
 OPEN_EXECUTORS: frozenset[tuple[str, str | None]] = frozenset(
     {("object", "get"), ("object", "list"), ("object", "aggregate"), ("object", "tree"),
      ("object", "history"), ("object", "runs"),
+     *((APP_EXPORT, op) for op in EXPORT_OPS),
      DOOR_OP})
 
 #: The mode of :func:`_run_executor` for a door op (B2b-2b).
@@ -1081,6 +1094,11 @@ class _Outcome:
     #: object of its own app. REL-R4a: with ``STUDIO_CORE_NAMES_ORGS`` on, the ids
     #: of a relation to a CRM record are keys too.
     names: dict[str, str | None] | None = None
+    #: Task 6781. ``{file id: {name, mime}}`` of the files that the record or the page
+    #: shows. None when the flag is off, or when the object has no file field.
+    files: dict[str, dict[str, str]] | None = None
+    #: Task 6781. True when ``STUDIO_FILE_UPLOAD_ORGS`` holds the org and the call reads.
+    file_names: bool = False
     #: REL-R4a. True when the door collects the CRM ids of a get or a list: the
     #: flag holds the org. :func:`_run_executor` sets it before the read.
     core_names: bool = False
@@ -1169,6 +1187,12 @@ class _Outcome:
     door_result: dict[str, Any] | None = None
     #: B2b-2b. A 4xx of the app: that app's own refusal, unchanged.
     door_reply: Response | None = None
+    #: BRAIN-9a. The app that the action reads, for the audit row: its UUID, and the
+    #: version that the member reads. The version is None when the read found nothing.
+    from_app: str | None = None
+    from_version: int | None = None
+    #: BRAIN-9a. The answer of a read of an export: a page, or one record.
+    export_result: dict[str, Any] | None = None
     #: I11a. The answer of a live read of a class A MCP tool in a preview.
     live_result: dict[str, Any] | None = None
     #: I11a. What the live read did, for the audit row: ``called``,
@@ -1818,6 +1842,79 @@ def _core_chunks(refs: list[str]) -> list[list[str]]:
             for i in range((rounds + CORE_NAMES_CHUNK - 1) // CORE_NAMES_CHUNK)]
 
 
+def _get_action(manifest: dict[str, Any], object_name: str) -> str | None:
+    """The id of the first action with ``uses`` of ``object:<object_name>.get``,
+    or None. A viewer needs it, as the door needs it for a ``get`` of the
+    object. The id feeds the I1a gate."""
+    actions = manifest.get("actions")
+    if not isinstance(actions, list):
+        return None
+    for entry in actions:
+        ref = parse_uses(entry.get("uses")) if isinstance(entry, dict) else None
+        if ref is not None and ref.source == "object" and ref.object == object_name \
+                and ref.op == "get" and isinstance(entry.get("id"), str):
+            return str(entry["id"])
+    return None
+
+
+#: Task 6781. The most files of one page that get a name. A cell past it says that a
+#: file is there, with no name.
+FILE_NAMES_CAP = 500
+
+
+async def _file_names(db: Any, package: _App, obj: Any, records: Any,
+                      viewer: Viewer) -> dict[str, dict[str, str]] | None:
+    """Task 6781. The name and the type of each file that a ``file`` cell of
+    *records* names, as ``{id: {"name", "mime"}}``. None when no field is a file.
+
+    *records* are the records of the ANSWER: the row rules ran, and for a viewer
+    ``project_record`` too. So a key that the roles hide gives no name.
+
+    The rules of the serve route (``routes/studio/files.py`` ``_read``) bind a
+    viewer here too, so no name shows of a file that the route would refuse:
+
+    * The installed version is the live version, unless the viewer carries the
+      installed access (SHARE-1f), which the store compared already.
+    * The installed version declares a ``get`` of the object, as the route asks.
+    * A render gives no name to a viewer. Its version rule (D13c-3) belongs to
+      the route, so this function does not copy it.
+
+    The read runs in a SAVEPOINT. A database error gives no names, and the page
+    answers as before."""
+    installed = isinstance(package, _viewer.InstalledApp)
+    keys = [f.key for f in (package.project(obj).fields if installed else obj.fields)
+            if f.type == "file"]
+    if not keys:
+        return None
+    if installed and _get_action(package.manifest, obj.name) is None:
+        return {}
+    wanted: dict[tuple[str, str, str], None] = {}
+    for rec in records:
+        for key in keys:
+            raw = rec.data.get(key)
+            for one in (raw if isinstance(raw, list) else [raw]):
+                fid = one.get("id") if isinstance(one, dict) else None
+                if isinstance(fid, str):
+                    wanted.setdefault((str(rec.id), key, fid), None)
+    if not wanted:
+        return {}
+    try:
+        async with db.begin_nested():
+            if installed and viewer.installed is None:
+                live = await _resolve.live_version(db, app_id=package.id)
+                if live is None or live.version != package.version:
+                    return {}
+            found = await files_store.shown_files(
+                db, package_id=package.id, object_id=obj.id, wanted=list(wanted)[:FILE_NAMES_CAP])
+    except DBAPIError as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself
+        _log.warning("studio.invoke.file_names_failed", error=type(exc).__name__)
+        return {}
+    return {f.id: {"name": f.name, "mime": f.mime} for f in found if f.upload or not installed}
+
+
 async def _run_object_get(db: Any, package: _App, ref: UsesRef,
                           raw: bytes, out: _Outcome, viewer: Viewer, *,
                           names: bool = True) -> None:
@@ -1852,6 +1949,8 @@ async def _run_object_get(db: Any, package: _App, ref: UsesRef,
         core = _CorePending() if out.core_names else None
         out.names = await _relation_names(db, package, obj, [out.record], viewer, core=core)
         out.core_pending = core
+        if out.file_names:
+            out.files = await _file_names(db, package, obj, [out.record], viewer)
 
 
 async def _run_object_list(db: Any, package: _App, ref: UsesRef,
@@ -1899,6 +1998,8 @@ async def _run_object_list(db: Any, package: _App, ref: UsesRef,
             core = _CorePending() if out.core_names else None
             out.names = await _relation_names(db, package, obj, page.records, viewer, core=core)
             out.core_pending = core
+            if out.file_names:
+                out.files = await _file_names(db, package, obj, page.records, viewer)
 
 
 def _aggregate_input(raw: bytes) -> dict[str, Any]:
@@ -2378,6 +2479,7 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     out.uses, out.cls, out.refusal, out.unmet = None, None, None, None
     out.viewer, out.version, out.set_values = False, None, None
     out.draft_only = False
+    out.from_app = None
     owned = await packages_store.get_package(db, member, pid)
     if owned is not None and owned.paused_at is not None:
         out.refusal = PACKAGE_PAUSED
@@ -2444,10 +2546,17 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                                   logic=opened)
         if out.refusal is None and module is None:
             out.refusal = NOT_IN_CATALOG
+    elif ref.source == APP_EXPORT:
+        # BRAIN-9a: each export is a read. A dark org gets not_in_catalog. The
+        # other app decides later, in _run_export, as the member.
+        out.from_app = ref.package
+        out.cls = "A" if flags.app_exports_allowed(org) else None
+        out.refusal = refusal_for(ref, out.cls, viewer=out.viewer)
     if (out.viewer and out.refusal is None and out.cls in ("B", "C")
             and not writes and await _viewer.core_app(db, package)):
         # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
-        # CRM records or tasks as the viewer never saves for that viewer. A
+        # CRM records or tasks as the viewer never saves for that viewer, and an
+        # app that reads another app does not either (BRAIN-9a). A
         # saved copy would reach the owner of the app. BRAIN-8b: each version
         # counts, because an old tab can hold what an old version read.
         out.refusal = READ_ONLY
@@ -2817,7 +2926,8 @@ async def _do_object_write(db: Any, member: str, package: _App,
     if line_writes is None:
         out.object_missing = True
         return
-    write = objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data)
+    write = objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data,
+                                lines=tuple(sorted(set(body.get("data") or {}) - set(data or {}))))
     # C8a: the viewer comes from the session, in this session, so a spend
     # resolves it again at its own time.
     viewer = _row_viewer(member, package, org, out.surface)
@@ -2980,11 +3090,17 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
 
 
 async def _other_source(db: Any, member: str, package: _App, ref: UsesRef, raw: bytes,
-                        out: _Outcome, mode: str, admitted: bool) -> None:
+                        out: _Outcome, mode: str, admitted: bool, export_of: str | None) -> None:
     """The second check found a source that is no object and no door op. A logic
     module (B4a) runs for a direct call or a preview, and never for a viewer.
     Each other source, and a logic module that the manifest named during the
-    body read, gets ``source_not_open``."""
+    body read, gets ``source_not_open``.
+
+    BRAIN-9a: an export of another app runs for a read. *export_of* is the org of
+    the session when the first check named the same export, else None."""
+    if ref.source == APP_EXPORT and mode == "read" and export_of is not None:
+        await _run_export(db, member, ref, raw, out, export_of)
+        return
     if ref.source != "logic" or mode not in ("direct", "preview") or not admitted:
         out.refusal = SOURCE_NOT_OPEN
         return
@@ -3660,6 +3776,13 @@ WORKFLOW_NO_FEATURE = "no_feature"
 #: Fix round 1. The write is not the write that the owner approved: the node
 #: config or the ``uses`` of the action changed after the park.
 WORKFLOW_MISMATCH = "write_mismatch"
+#: BRAIN-5d. The same compare, for a write that takes values of the record: one
+#: of them is not the value of the card now.
+WORKFLOW_VALUES_CHANGED = "record_values_changed"
+#: BRAIN-5d. A fault in a write that takes values of the record. No text of it.
+WORKFLOW_WRITE_FAILED = "write_failed"
+#: BRAIN-5d. An update whose values are all empty in the record changes nothing.
+NOTHING_TO_WRITE = "nothing_to_write"
 #: BRAIN-5b. The app has another published version than the card named.
 WORKFLOW_NEW_VERSION = "new_app_version"
 #: The verb of each object write, as the parked question names it.
@@ -3812,8 +3935,14 @@ async def workflow_files(db: Any, *, member: str, package_id: str, obj: Any, dat
     return asked.entries, None, None
 
 
+#: BRAIN-5d. ``(db, object name)`` gives the data of a write with the values of the
+#: record in it, or raises ``park.ParkRefused`` (``workflows/record_values.py``).
+_ResolveValues = Callable[[Any, str], Awaitable[Any]]
+
+
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
-                              data: Any, record_id: Any) -> WorkflowWritePlan | None:
+                              data: Any, record_id: Any, resolve: _ResolveValues | None = None,
+                              ) -> WorkflowWritePlan | None:
     """The plan of a write of a workflow node, read at the park, or None.
     Raises :class:`WorkflowPlanRefused` when the verb and the record id
     disagree.
@@ -3827,7 +3956,10 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
     id, and each delete raise :class:`WorkflowPlanRefused` with the reason of
     :func:`_verb_refusal`. An update reads the title of its record as
     *member* (:func:`_plan_title`). A record that the member cannot read sets
-    ``record_gone``, and the park then refuses."""
+    ``record_gone``, and the park then refuses.
+
+    BRAIN-5d: *resolve* gives the data with the values of the record, one time.
+    The declared set merges after it, so no text of a manifest is a reference."""
     pid = _uuid_or_none(str(package_id or ""))
     if pid is None or not _ACTION_ID.fullmatch(str(action or "")):
         return None
@@ -3843,7 +3975,7 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         raise WorkflowPlanRefused(verb_refusal)
     # F10b-2a: the park merges the declared set as the write merges it, so the
     # two digests agree. A key in both refuses the park.
-    data, clash = _merge_set(data, out.set_values)
+    data, clash = await _resolve_and_set(db, data, ref, out, resolve)
     if clash:
         return None
     title, hidden, gone = None, False, False
@@ -3899,9 +4031,25 @@ def _workflow_result(out: _Outcome) -> dict[str, Any]:
             "record_id": out.record_id, "deleted": out.deleted is not None}
 
 
+async def _resolve_and_set(db: Any, data: Any, ref: UsesRef, out: _Outcome,
+                           resolve: _ResolveValues | None) -> tuple[Any, list[str]]:
+    """:func:`_merge_set`, with the values of the record read first (BRAIN-5d). A
+    key that the action sets too is a clash before any read, also when its value
+    in the record is empty."""
+    merged, clash = _merge_set(data, out.set_values)
+    if resolve is None or clash:
+        return merged, clash
+    merged, clash = _merge_set(await resolve(db, str(ref.object)), out.set_values)
+    if ref.op == "update" and not merged:
+        from gateway.routes.workflows.park import ParkRefused
+
+        raise ParkRefused(NOTHING_TO_WRITE)
+    return merged, clash
+
+
 async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out: _Outcome, *,
                                pid: str, action: str, data: Any, record_id: Any, expected_digest: str,
-                               expected_version: int | None,
+                               expected_version: int | None, resolve: _ResolveValues | None,
                                still_allowed: Callable[[Any], Awaitable[str | None]] | None,
                                ) -> Any:
     """The checks of :func:`run_workflow_write` between :func:`_check` and the
@@ -3915,14 +4063,20 @@ async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out:
         out.refusal = WORKFLOW_NEW_VERSION
     # F10b-2a: merge the declared set of THIS manifest, as the park merged it,
     # before the digest and the write.
-    if out.refusal is None:
-        data, clash = _merge_set(data, out.set_values)
-        if clash:
-            out.fail = _set_conflict(clash)
+    if out.refusal is None and ref is not None:
+        from gateway.routes.workflows.park import ParkRefused
+
+        try:
+            data, clash = await _resolve_and_set(db, data, ref, out, resolve)
+        except ParkRefused as exc:
+            out.fail = _refused(exc.reason, STORE_REFUSED, field=exc.field)
+        else:
+            if clash:
+                out.fail = _set_conflict(clash)
     if out.refusal is None and out.fail is None and workflow_write_digest(
             package_id=pid, action=action, uses=str(out.uses),
             record_id=record_id, data=data) != str(expected_digest or ""):
-        out.refusal = WORKFLOW_MISMATCH
+        out.refusal = WORKFLOW_MISMATCH if resolve is None else WORKFLOW_VALUES_CHANGED
     # WFC-4a-2b-2: the engine never deletes, even for a park that an older
     # build approved. After the digest, so a changed manifest still reads as
     # write_mismatch.
@@ -3946,6 +4100,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                              node_id: str, expected_digest: str,
                              decision_id: str, expected_version: int | None = None,
                              still_allowed: Callable[[Any], Awaitable[str | None]] | None = None,
+                             resolve: _ResolveValues | None = None,
                              ) -> dict[str, Any]:
     """Run ONE object write of a workflow node, with no second card (B2c-2d).
 
@@ -3976,6 +4131,9 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
     transaction, and its code refuses the write. The answer then names the
     field of a refusal in ``field``, never a value. A schedule run passes
     neither, so nothing changes for it.
+
+    BRAIN-5d: *resolve* reads the values of the record again, in this same
+    transaction. A digest that differs is then ``record_values_changed``.
     """
     org = str(organization_id or "").strip()
     out = _Outcome(action=action)
@@ -4001,7 +4159,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                 data = await _bind_workflow_write(
                     db, package, ref, out, pid=pid, action=action, data=data, record_id=record_id,
                     expected_digest=expected_digest, expected_version=expected_version,
-                    still_allowed=still_allowed)
+                    resolve=resolve, still_allowed=still_allowed)
                 if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
@@ -4017,6 +4175,13 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
         except objects_store.StoreBusy:
             # BRAIN-5b: the lock of the package waited too long. Nothing was written.
             return {"ok": False, "outcome": "failed", "code": STORE_BUSY}
+        except Exception as exc:
+            if resolve is None:
+                raise
+            # BRAIN-5d: the text of a database error can hold the values of the
+            # record, and the runner stores it. So only the type goes on.
+            _log.warning("studio.invoke.workflow_write_failed", error=type(exc).__name__)
+            return {"ok": False, "outcome": "failed", "code": WORKFLOW_WRITE_FAILED}
     # C3: after the commit of the write, so no event names a rolled back change.
     await _emit_record_event(out, org)
     result = _workflow_result(out)
@@ -4535,6 +4700,57 @@ async def _run_read(db: Any, member: str, package: _App, ref: UsesRef, raw: byte
         out.fail = _access_changed()
 
 
+def _export_refusal(user: UserContext, ref: UsesRef | None) -> str | None:
+    """BRAIN-9a. The refusal of a caller that is not a person at a screen, before
+    the body read. An outside agent and an agent run read no export of another
+    app, and a run with no person present does not either. Each other source: None."""
+    if ref is None or ref.source != APP_EXPORT:
+        return None
+    if user.agent is not None or getattr(user, "is_agent", False):
+        return OUTSIDE_AGENT
+    return SOURCE_NOT_OPEN if no_person_present() else None
+
+
+async def _run_export(db: Any, member: str, ref: UsesRef, raw: bytes, out: _Outcome,
+                      org: str) -> None:
+    """BRAIN-9a. Read the export *ref* of another app as *member* (``app_exports.py``).
+
+    The checks of the body come first, so they say nothing about the other app.
+    Then each miss is the one 404 of the door. An app that waits for a
+    connection of the member runs none of its own actions, so it gives no
+    export too (:func:`_needs_connection`)."""
+    listing = ref.op == "list"
+    rid, body = None, {}
+    if listing:
+        try:
+            body = _list_input(raw)
+            app_exports.check_list(body)
+        except studio_query.QueryError as exc:
+            out.query_error = exc
+            return
+    else:
+        rid = _record_id(raw)
+        if rid is None or _uuid_or_none(rid) is None:
+            out.invalid = True
+            return
+    out.missing = True
+    export = await app_exports.reach(db, member=member, org=org, package_id=str(ref.package),
+                                     object_name=str(ref.object))
+    if export is None or await _needs_connection(
+            db, member, dict(export.manifest), "", org=org, install=export.install) is not None:
+        return
+    out.from_version = export.version
+    try:
+        found = (await app_exports.list_page(db, export, body) if rid is None
+                 else await app_exports.get(db, export, rid))
+    except studio_query.QueryError as exc:
+        out.missing, out.query_error = False, exc
+        return
+    if found is not None:
+        out.missing = False
+        out.export_result = found if listing else {"record": found}
+
+
 async def _run_executor(request: Request, user: UserContext, pid: str, action: str,
                         out: _Outcome, direct: bool, delegated: bool, mode: str,
                         request_id: str | None, preview: bool = False,
@@ -4558,6 +4774,9 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     # B2b-2b: the door op of the first check. The catalog gave its class
     # outside the session, and the second check clears it.
     first_uses, first_cls = out.uses, out.cls
+    # BRAIN-9a: the app that the first check named. Only invoke_action refuses an
+    # agent, so an export that appears at the second check never runs.
+    first_export = out.from_app
     if mode == "spend":
         # The door runs the STORED call, so the body of a resend is not read.
         raw: bytes | None = b""
@@ -4572,9 +4791,11 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
     out.sums = mode == "read" and record_sums_on(org)
+    out.file_names = mode == "read" and flags.file_upload_allowed(org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
-    # viewer (B2b-2b). A read of the owner takes none.
-    reads = mode in ("read", DOOR_OP_MODE) and out.viewer
+    # viewer (B2b-2b). A read of the owner takes none. BRAIN-9a: a read of another
+    # app takes one for the owner too.
+    reads = mode in ("read", DOOR_OP_MODE) and (out.viewer or first_export is not None)
     with _writer_slot(org, wants) as admitted, _reader_slot(org, reads) as read_admitted:
         if _not_admitted(out, wants and not admitted, reads and not read_admitted):
             return
@@ -4590,8 +4811,10 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                 door = _held_door_op(ref, out, first_uses, first_cls, door)
             elif ref.source != "object":
                 # The action named an object at the first check. The catalog gives
-                # no class in this session. Only a logic module (B4a) has an executor.
-                await _other_source(db, member, package, ref, raw, out, mode, admitted)
+                # no class in this session. Only a logic module (B4a) and an export of
+                # another app (BRAIN-9a) have an executor.
+                export_of = org if first_export is not None and out.uses == first_uses else None
+                await _other_source(db, member, package, ref, raw, out, mode, admitted, export_of)
                 return
             elif (ref.source, ref.op) in DIRECT_EXECUTORS:
                 if not isinstance(package, packages_store.Package):
@@ -5618,13 +5841,20 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
 def _who_marks(out: _Outcome) -> dict[str, Any]:
     """The marks of the audit row that say who sent the call. J2a: the row of a
     viewer names the installed version that it read. STU-L1e: the row of a
-    click write of a custom screen holds ``click: true``, and never the key."""
+    click write of a custom screen holds ``click: true``, and never the key.
+    BRAIN-9a: the row of a read of another app names that app and its version."""
     marks: dict[str, Any] = {}
     if out.viewer:
         marks["viewer"] = True
         marks["version"] = out.version
     if out.click:
         marks["click"] = True
+    if out.from_app is not None:
+        # BRAIN-9a: the app that the action reads, beside the app of the row. A
+        # miss holds no reason, because the owner of this app can read the row.
+        marks["from_app"] = out.from_app
+        if out.from_version is not None:
+            marks["from_version"] = out.from_version
     return marks
 
 
@@ -5695,7 +5925,8 @@ def _answer(out: _Outcome) -> dict[str, Any] | Response:
         return dict(out.rendered)
     if out.door_reply is not None:
         return out.door_reply
-    if out.door_result is not None or out.live_result is not None:
+    if (out.door_result is not None or out.live_result is not None
+            or out.export_result is not None):
         # B2b-2b: the answer of a door op. I11a: the cut, cleaned answer of a
         # live read, with live_from.
         return _ran(out)
@@ -5737,7 +5968,10 @@ def _read_answer(out: _Outcome) -> dict[str, Any]:
 
 
 def _ran(out: _Outcome) -> dict[str, Any]:
-    """The answer of a door op, else the answer of a live read."""
+    """The answer of a door op, or of a read of an export (BRAIN-9a), else the
+    answer of a live read."""
+    if out.export_result is not None:
+        return out.export_result
     return out.door_result if out.door_result is not None else dict(out.live_result or {})
 
 
@@ -5774,8 +6008,9 @@ def _record_answer(out: _Outcome) -> dict[str, Any]:
 
 def _names_of(out: _Outcome) -> dict[str, Any]:
     """REL-R1. The ``names`` key of a get, a list or (BRAIN-2b) an aggregate
-    answer, or nothing."""
-    return {} if out.names is None else {"names": out.names}
+    answer, or nothing. Task 6781: the ``files`` key too."""
+    return {**({} if out.names is None else {"names": out.names}),
+            **({} if out.files is None else {"files": out.files})}
 
 
 @router.post("/apps/{app_id}/actions/{action}", response_model=None)
@@ -5829,13 +6064,15 @@ async def invoke_action(
         # STU-L1e: after the first check, so another org got the one 404 and a
         # viewer got read_only first.
         _mark_click(out, ref, click, direct, preview, user.organization_id)
+        # BRAIN-9a: an agent reads no export of another app.
+        out.refusal = out.refusal or _export_refusal(user, ref)
         # E3-2a: a bound view that this action cannot submit stops the call here.
         fits = ref is None or out.refusal is not None or not _view_refused(
             package, action, None, out)
         # STU-L1e: a click call of another source keeps the refusal above, so it
         # never reaches the catalog class or a door op.
         if ref is not None and fits and out.uses is not None and not out.click \
-                and ref.source not in ("object", "logic"):
+                and ref.source not in ("object", "logic", APP_EXPORT):
             try:
                 out.cls = await _catalog_class(out.uses, user)
             except Exception as exc:

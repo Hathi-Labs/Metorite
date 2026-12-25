@@ -51,6 +51,8 @@ from acb_skills.skill_dry_run import (
 from acb_skills.subagent_contract import DISPLAY_TOOLS, EXTRA_CALL_TOOLS, MEMBER_TOOLS
 from agent_framework import Agent, FunctionMiddleware, FunctionTool
 
+from tests.unit._word_check import may_hold
+
 _ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -644,13 +646,15 @@ def _names_in(tree: ast.AST) -> set[str]:
 
 
 def _trees() -> dict[str, ast.AST]:
+    """The tree of each file that may name the setter."""
     out: dict[str, ast.AST] = {}
     for root in ("apps", "packages"):
         for p in (_ROOT / root).rglob("*.py"):
             if {".venv", "node_modules", "__pycache__"} & set(p.parts):
                 continue
-            out[p.relative_to(_ROOT).as_posix()] = ast.parse(
-                p.read_text(encoding="utf-8-sig"), filename=str(p))
+            text = p.read_text(encoding="utf-8-sig")
+            if may_hold(text, _SETTER_NAMES):
+                out[p.relative_to(_ROOT).as_posix()] = ast.parse(text, filename=str(p))
     return out
 
 

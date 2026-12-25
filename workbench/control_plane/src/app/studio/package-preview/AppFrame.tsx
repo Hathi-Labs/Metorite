@@ -10,6 +10,7 @@
  * which owns the app bar and the left rail of pages (`lib/studio/railModel.ts`). An app with one
  * page has no rail. `StudioPage` draws `bare` there, with no bar of its own. The dialogs of AF-6 are
  * `StudioNewButton` and `StudioFormDialog`. A viewer (J2a) reads only: the door holds the reads, and the form view says so.
+ * SHARE-1f-2: with `can` of the package answer, a viewer also gets each write of its roles (`lib/studio/memberCan.ts`).
  * This is the one file of the route that holds the page model. `page.tsx` imports none.
  *
  * With `?floor=1` the frame draws the floor view (STU-D23a). `lib/studio/floorView.ts` decides
@@ -94,10 +95,11 @@ import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, 
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, readableDetail, recordName } from "@/lib/studio/packagePreview";
 import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
-import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
+import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
-import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
+import { linesOf, mayRead, readOnlyWords, writesAny } from "@/lib/studio/memberCan";
+import { type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
 import { liveScreenVersion } from "@/lib/studio/screenFiles";
@@ -345,11 +347,30 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     views: detail.views, pages: detail.pages, actions: detail.actions, objects: detail.objects,
   }), [detail.views, detail.pages, detail.actions, detail.objects]);
   // REL-R3. A relation field of a form picks its record from these objects, through the door.
+  // A code screen also names the object of each lines field, so its guard reads the keys of a line.
+  const screenRights = useMemo(() => ({ ...controls, childOf: linesOf(detail.objects) }), [controls, detail.objects]);
   const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
   // STU-LAND review P0c of PR 4156: a code view takes the full row only on the code-first fact.
   const codeFirst = useStudioCodeFirstOn();
-  const built = useMemo(() => buildPage(manifest, pageParam, null, codeFirst), [manifest, pageParam, codeFirst]);
+  const asked = useMemo(() => buildPage(manifest, pageParam, null, codeFirst), [manifest, pageParam, codeFirst]);
+  // The rail hides a page whose object the viewer cannot read (rule 5), then counts the rows that remain (rule 6).
+  const sections = useMemo(() => {
+    const objectOf = (page: string) => {
+      const p = asked.pages.find((x) => x.id === page);
+      return p ? pageObject(p, detail.views, controls.actions) : null;
+    };
+    const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
+    const reads = controls.can ? (name: string) =>
+      mayRead(controls, name, (detail.objects.find((o) => o.name === name)?.fields ?? []).map((f) => f.key)) : undefined;
+    return visibleRail(railFor(asked.pages, detail.nav), { owner: controls.owner, objects, objectOf, ...(reads ? { reads } : {}) });
+  }, [asked.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls]);
+  // Task 6781: with no page in the address, the app opens on the first row of its menu (`landingPage`).
+  const [first, setFirst] = useState<{ pkg: string; page: string | null }>({ pkg, page: null });
+  const landing = landingPage(asked.pages, detail.nav, sections, pageParam, first.pkg === pkg ? first.page : null);
+  if (pageParam === null && (first.pkg !== pkg || first.page !== landing)) setFirst({ pkg, page: landing });
+  const built = useMemo(() => (landing === null || landing === asked.page.id ? asked : buildPage(manifest, landing, null, codeFirst)),
+    [asked, manifest, landing, codeFirst]);
   // SHARE-2c-2: a typed value of a sensitive field never goes into the page address.
   const secrets = useMemo(() => secretsOf(detail.objects), [detail.objects]);
   const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page, secrets);
@@ -361,15 +382,6 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // The rail replaces the page picker. An app with one page draws neither (nothing to pick).
   // The floor view draws no rail, and only there the picker comes back (`floorPages`, STU-D23a-2).
   const railed = hasRail(built.pages);
-  // The rail hides a page whose object the viewer cannot read (rule 5), then counts the rows that remain (rule 6).
-  const sections = useMemo(() => {
-    const objectOf = (page: string) => {
-      const p = built.pages.find((x) => x.id === page);
-      return p ? pageObject(p, detail.views, controls.actions) : null;
-    };
-    const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
-    return visibleRail(railFor(built.pages, detail.nav), { owner: controls.owner, objects, objectOf });
-  }, [built.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls.actions, controls.owner]);
 
   // The period of a dashboard (STU-LY-7b), by the strict rules of `periodModel.ts`: one date field must fit
   // every tile and the worklist, or no control shows and a `period` key in the URL filters nothing.
@@ -378,8 +390,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // The mapper context with no list bar. The source of a stat, a chart and the action of a list do not depend on
   // the bar, so the period and the tile link read it, and the bar can depend on them.
   const baseCtx: ViewMapContext = useMemo(
-    () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, lens: null, email }),
-    [controls.actions, controls.owner, detail.objects, email]);
+    () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, can: controls.can, lens: null, email }),
+    [controls.actions, controls.owner, controls.can, detail.objects, email]);
   // The object that each view READS: the object of the source that `mapView` builds, the same mapper that draws
   // the view or its problem card. A view that maps to no block, or that declares another object, reads none here.
   const readObjects = useMemo(() => new Map(detail.views.map((v) => {
@@ -549,8 +561,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     return view && built.page.bulk.length > 0 ? { view, ids: built.page.bulk, page: built.page.id } : null;
   }, [built.page.layout, built.page.regions, built.page.bulk, built.page.id]);
   const ctx: ViewMapContext = useMemo(
-    () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, lens: bar?.lens ?? null, bulk, recordBase, email }),
-    [controls.actions, controls.owner, detail.objects, bar?.lens, bulk, recordBase, email]);
+    () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, can: controls.can, lens: bar?.lens ?? null, bulk, recordBase, email }),
+    [controls.actions, controls.owner, controls.can, detail.objects, bar?.lens, bulk, recordBase, email]);
 
   const opened = openedRecord(state);
   const recordObject = opened ? detail.objects.find((o) => o.name === opened.object) : undefined;
@@ -700,7 +712,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         }
         return (
           <div className={PANEL}>
-            <StudioForm fields={model.fields} door={door} action={model.action} view={model.view} title={model.title}
+            <StudioForm fields={model.fields} door={door} action={model.action} object={model.object} view={model.view} title={model.title}
               targets={targets} declared={detail.objectNames} submitLabel="Add record" savedMessage="Record added" />
           </div>
         );
@@ -713,7 +725,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         return (
           <div className={PANEL} data-code-view={view!.id}>
             <CodeScreenCell pkg={pkg} access={detail.access} from={draft || detail.draft ? "draft" : "live"} screen={model.screen} door={door} version={draft ? filesKey : liveScreenVersion(detail.liveVersion)}
-              stay={inside} pickWords={pickWordsOf(detail.name, detail.objects)} />
+              stay={inside} rights={screenRights} pickWords={pickWordsOf(detail.name, detail.objects)} />
           </div>
         );
       case "recordPdf":
@@ -776,8 +788,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     cells.flatMap((c) => {
       const v = detail.views.find((x) => x.id === c.view);
       return v && (v.block === "table" || v.block === "board") ? [viewObjectName(v, controls.actions)] : [];
-    }), detail.objects, controls.actions, controls.owner),
-  [cells, detail.views, detail.objects, controls.actions, controls.owner]);
+    }), detail.objects, controls.actions, controls.owner, controls.can),
+  [cells, detail.views, detail.objects, controls.actions, controls.owner, controls.can]);
   const countRows = useMemo(() => sections.flatMap((s) => s.rows).filter((r) => r.count).map((r) => {
     const p = built.pages.find((x) => x.id === r.page);
     const source = p ? countSourceFor(p, detail.views, detail.objects, controls.actions) : null;
@@ -790,13 +802,19 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // toolbar above the page there, and the title keeps its room. The floor view draws neither.
   // STU-UX-1 (dark by STU-LAND): with the plain-words dialog on, the install and the end date sit in
   // the owner bar. Off, the toolbar holds the install panel and the end-date bar, as before.
+  // SHARE-1f-2: a page of a member with no role says the sentence once, in the card of its form or here.
+  const said = !!controls.can && cells.some((c) => {
+    const v = detail.views.find((x) => x.id === c.view);
+    const m = v ? mapView(v, ctx) : null;
+    return m?.kind === "problem" && m.reason === readOnlyWords(controls);
+  });
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
       {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />}
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
-  ) : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>;
+  ) : writesAny(controls) || said ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords(controls)}</span>;
   // The floor view has no rail, so its page picker comes first in the toolbar (STU-D23a-2). It
   // offers the rows of the rail and picks through `setPage`, as a row of the rail does.
   const floorPick = floorPages(parts, sections);
@@ -846,7 +864,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
           backLabel: built.page.title || "the page",
           body: (
             <StudioRecord object={recordObject} objects={detail.objects} declared={detail.objectNames} recordId={opened.id} door={door}
-              actions={controls.actions} owner={controls.owner} tab={opened.tab}
+              actions={controls.actions} owner={controls.owner} can={controls.can} tab={opened.tab}
               onTab={(t) => go((s) => withRecordTab(s, t))} recordBase={recordBase} onTitle={onTitle}
               onDeleted={() => go(closeRecord)} />
           ),
