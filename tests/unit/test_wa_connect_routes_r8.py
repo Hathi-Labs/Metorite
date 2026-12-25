@@ -154,6 +154,8 @@ class _Service:
         self.seen: list[tuple[str, str]] = []
         self.full = False
         self.store_down = False
+        self.no_people = False  # a service from before FO-71b
+        self.group = ""  # of the last ask for the people
         me = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -169,7 +171,10 @@ class _Service:
                 ok = sig == kit.mac(aad + b"." + raw) and abs(int(t or 0) - time.time()) <= 300
                 if ok:
                     try:
-                        ok = kit.unseal(raw, aad) == b"{}"
+                        asked = json.loads(kit.unseal(raw, aad))
+                        people = self.path == "/v2/people"
+                        ok = set(asked) == ({"group"} if people else set())
+                        me.group = asked.get("group", me.group)
                     except Exception:
                         ok = False
                 if not ok:
@@ -220,6 +225,11 @@ class _Service:
             if d["state"] != "connected":
                 return 409, {"error": "not_connected"}
             return 200, {"groups": d["groups"]}
+        if path == "/v2/people" and not self.no_people:
+            if d["state"] != "connected":
+                return 409, {"error": "not_connected"}
+            found = d.get("people", {}).get(self.group)
+            return (200, found) if found else (409, {"error": "not_in_group"})
         if path == "/v2/cancel":
             if d["state"] == "pairing":
                 d.update(state="none", qr=None)

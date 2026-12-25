@@ -128,6 +128,8 @@ const PURGE_LABELS: Record<string, string> = {
   group_memberships: "team membership",
   // TC-2a: a team chat that an admin named the member for. The chat stays.
   team_chat_readers: "team chat read right",
+  // FO-77: the phone in a WhatsApp group that an admin matched to the member.
+  team_chat_matches: "WhatsApp group match",
   room_participations: "room membership",
   app_grants: "app grant",
   app_tool_grants: "remembered tool approval",

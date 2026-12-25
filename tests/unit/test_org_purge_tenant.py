@@ -574,7 +574,7 @@ _CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers"
                 "team_channel_imports", "team_channel_insights",
                 "team_channel_insight_marks", "team_channel_forgotten_senders",
                 "team_chat_wa_devices", "team_chat_wa_links", "team_channel_gaps",
-                "team_channel_tags")
+                "team_channel_tags", "team_channel_participants", "team_chat_member_matches")
 
 
 def _seed_team_chat(conn, org: str) -> None:
@@ -614,6 +614,17 @@ def _seed_team_chat(conn, org: str) -> None:
         "INSERT INTO team_channel_tags (organization_id, channel_id, message_id, how) "
         "SELECT organization_id, channel_id, id, 'mention' FROM team_channel_messages "
         "WHERE channel_id = CAST(:c AS uuid)"), {"c": cid})
+    # FO-77 (task 5110): a person of the group, a guest that the owner approved,
+    # and a person that the owner matched.
+    conn.execute(text(
+        "INSERT INTO team_channel_participants (organization_id, channel_id, address_kind, "
+        "address, source, guest_at, guest_by) SELECT CAST(:o AS uuid), CAST(:c AS uuid), "
+        "'wa_id', '919800000001', 'list', now(), id FROM app_user "
+        "WHERE organization_id = CAST(:o AS uuid) LIMIT 1"), {"o": org, "c": cid})
+    conn.execute(text(
+        "INSERT INTO team_chat_member_matches (organization_id, lid, user_id, "
+        "set_by) SELECT CAST(:o AS uuid), '300000000000002@lid', id, id FROM app_user "
+        "WHERE organization_id = CAST(:o AS uuid) LIMIT 1"), {"o": org})
     # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
     conn.execute(text(
         "INSERT INTO team_channel_forgotten_senders (organization_id, channel_id, sender_hash) "
