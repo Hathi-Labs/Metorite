@@ -55,10 +55,26 @@ export function tierOf(row: SeatRow, tiers: readonly SeatTier[]): SeatTier | nul
   return tiers.find((t) => row.seats.includes(t.plan_slug)) ?? null;
 }
 
-/** The words of the badge on a row. */
+/**
+ * The row with the TIER seat only, for each question of this tab: seated or not,
+ * Release or Assign, and the tally. Else "Release" could free the Aroh seat of a
+ * member, because the plans of a member come in slug order. With one tier the row
+ * stays as it is.
+ */
+export function tierRow(row: SeatRow, tiers: readonly SeatTier[]): SeatRow {
+  if (!isTiered(tiers)) return row;
+  const tier = tierOf(row, tiers);
+  return { ...row, seats: tier ? [tier.plan_slug] : [] };
+}
+
+/** The words of the badge on a row. With tiers, an app seat follows: "Unassigned · Aroh". */
 export function seatBadge(row: SeatRow, tiers: readonly SeatTier[]): string {
-  if (!isSeated(row)) return "Unassigned";
-  return (isTiered(tiers) && tierOf(row, tiers)?.display_name) || "Seated";
+  if (!isTiered(tiers)) return isSeated(row) ? "Seated" : "Unassigned";
+  const tier = tierOf(row, tiers);
+  const more = row.seats
+    .filter((s) => s !== tier?.plan_slug)
+    .map((s) => (s === "aroh" ? "Aroh" : s));
+  return [tier?.display_name ?? "Unassigned", ...more].join(" · ");
 }
 
 /** The change that waits for this member. Emails match with no regard to case. */
@@ -283,6 +299,11 @@ export function releaseWriteWords(
   const problem = refusal(status, body, who);
   if (problem) return { kind: "problem", text: problem };
   const isTier = tiers.some((t) => t.plan_slug === slug);
+  if ((body as { released?: unknown } | null)?.released === false) {
+    // They can hold another tier now, so the words promise nothing.
+    const name = isTier ? `${planName(slug, tiers)} ` : "";
+    return { kind: "done", text: `${who} held no ${name}seat any more, so nothing changed.` };
+  }
   const free = `${who} holds no ${isTier ? `${planName(slug, tiers)} ` : ""}seat now.`;
   let next = "They stay on the roster.";
   if (!isCorePlan(offered)) next = "They stay on the roster and can be reassigned.";

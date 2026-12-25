@@ -39,6 +39,7 @@ import {
   brandTiers,
   changeFor,
   controlAfterWrite,
+  emailReleaseWords,
   countPlans,
   isTiered,
   planText,
@@ -46,6 +47,7 @@ import {
   seatRequest,
   seatText,
   seatWords,
+  tierMember,
   STALE,
   tierOptions,
   waitingLine,
@@ -191,6 +193,7 @@ export function PeopleActions({
   async function refresh() {
     const read = await readSeats(slug);
     setLive((now) => (now ? afterRead(now, read) : now));
+    return read;
   }
 
   return (
@@ -222,6 +225,8 @@ export function PeopleActions({
           plans={plans}
           seats={grid}
           tiers={tiers}
+          members={live?.picture.members ?? members}
+          refresh={live ? refresh : null}
           writing={busy}
           setWriting={setBusy}
         />
@@ -319,21 +324,26 @@ function MembersPanel({
   busy: string;
   setBusy: (who: string) => void;
   /** Read the seats again. It never throws, and a failed read keeps the rows. */
-  refresh: () => Promise<void>;
+  refresh: () => Promise<unknown>;
 }) {
   const [result, setResult] = useState<Result>(null);
   // What the last seat write said, and the row whose tier step is open.
   const [said, setSaid] = useState<SeatAnswer | null>(null);
   const [moving, setMoving] = useState<{ email: string; tier: string } | null>(null);
-  // The row whose seat write just ended, for the focus.
-  const [ended, setEnded] = useState<{ email: string } | null>(null);
+  // Where the focus goes next: a row whose write or step just ended, or the tier
+  // step that just opened. A new object asks once.
+  const [aim, setAim] = useState<{ email: string } | "step" | null>(null);
   const list = useRef<HTMLTableSectionElement | null>(null);
   // Each control is off while the write runs, so the browser drops the focus to
   // the page. Give it back to the row, unless the operator moved it.
   useEffect(() => {
-    if (!ended || (document.activeElement && document.activeElement !== document.body)) return;
+    if (aim === "step") {
+      list.current?.querySelectorAll<HTMLElement>("[data-seat-step]")[0]?.focus();
+      return;
+    }
+    if (!aim || (document.activeElement && document.activeElement !== document.body)) return;
     const row = [...(list.current?.querySelectorAll<HTMLElement>("[data-seat-row]") ?? [])].find(
-      (el) => el.dataset.seatRow === ended.email,
+      (el) => el.dataset.seatRow === aim.email,
     );
     if (!row) return;
     const controls = [...row.querySelectorAll<HTMLButtonElement>("[data-seat-act]")];
@@ -341,11 +351,11 @@ function MembersPanel({
       controls.map((el) => ({ act: el.dataset.seatAct, disabled: el.disabled })),
     );
     (controls[at] ?? row).focus({ preventScroll: true });
-  }, [ended]);
+  }, [aim]);
   // The one sellable plan under D49; read from the catalog rather than
   // hardcoded, so this follows the catalog if a second plan ever returns.
   const plan = plans[0]?.slug ?? "core";
-  const counts = memberTally(members);
+  const counts = memberTally(members.map((m) => tierMember(m, tiers)));
   // The one row whose remove or delete waits for a confirmation.
   const [confirming, setConfirming] = useState<{
     email: string;
@@ -383,7 +393,7 @@ function MembersPanel({
     // Also after a refusal: a write that failed is when an old row misleads.
     await refresh();
     setBusy("");
-    setEnded({ email: m.email });
+    setAim({ email: m.email });
   }
 
   function clearLines() {
@@ -397,6 +407,7 @@ function MembersPanel({
     setConfirming(null);
     setOwning(null);
     setMoving({ email, tier: "" });
+    setAim("step");
   }
 
   async function removeMember(email: string, mode: MemberRemoveMode) {
@@ -481,8 +492,9 @@ function MembersPanel({
             <table>
               <tbody ref={list}>
                 {members.map((m) => {
-                  const seated = isSeated(m);
-                  const seat = seatControl(m);
+                  const holds = tierMember(m, tiers);
+                  const seated = isSeated(holds);
+                  const seat = seatControl(holds);
                   const label = removeLabel(m.status);
                   const open = confirming?.email === m.email ? confirming : null;
                   const role = madeOwner.includes(m.email) ? "owner" : m.role;
@@ -641,7 +653,10 @@ function MembersPanel({
                               busy={busy !== ""}
                               onPick={(tier) => setMoving({ email: m.email, tier })}
                               onConfirm={(tier) => seatAct(m, { kind: "move", tier })}
-                              onCancel={() => setMoving(null)}
+                              onCancel={() => {
+                                setMoving(null);
+                                setAim({ email: m.email });
+                              }}
                             />
                           </td>
                         </tr>
@@ -1184,6 +1199,8 @@ function SeatsPanel({
   plans,
   seats,
   tiers,
+  members,
+  refresh,
   writing,
   setWriting,
 }: {
@@ -1192,6 +1209,10 @@ function SeatsPanel({
   seats: SeatRow[];
   /** The seat tiers of the org. They name the plans when there is more than one. */
   tiers: SeatTier[];
+  /** The roster, to say which seat a person holds. */
+  members: MemberRow[];
+  /** Read the seats of a tiered org again. Null with one tier: the page reloads. */
+  refresh: (() => Promise<SeatPicture | null>) | null;
   /** The one write that runs on this tab, or "". */
   writing: string;
   setWriting: (who: string) => void;
@@ -1208,18 +1229,25 @@ function SeatsPanel({
     setAnswer(null);
     const typed = email.trim();
     const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
+    // Also after a refusal, as a row does. The rows and the counts above follow.
+    const now = refresh ? await refresh() : null;
     setWriting("");
     if (r === null) return;
+    if (path.endsWith("/release")) {
+      const picked = offered.find((p) => p.slug === plan);
+      const name = picked ? planText(picked, tiers, product) : plan;
+      const person = (now?.members ?? members).find(
+        (m) => m.email.toLowerCase() === typed.toLowerCase(),
+      );
+      setAnswer(emailReleaseWords(typed, { slug: plan, name }, r, person ?? null, tiers));
+      return;
+    }
     if (r.status === undefined) {
       // `post` answered for a dropped network, with its own sentence.
       setAnswer({ ok: false, text: r.text });
       return;
     }
-    if (path.endsWith("/release")) {
-      setAnswer(r.ok ? { ok: true, text: `${typed}'s seat is free again.` } : seatAnswer(typed, r.status, r.text));
-    } else {
-      setAnswer(seatAnswer(typed, r.status, r.text));
-    }
+    setAnswer(seatAnswer(typed, r.status, r.text));
   }
 
   return (
@@ -1283,7 +1311,7 @@ function SeatsPanel({
         <div className={answer.ok ? "result ok" : "result err"} role={answer.ok ? "status" : "alert"}>
           {answer.ok ? "✓ " : ""}
           {answer.text}
-          {answer.ok && (
+          {answer.ok && !refresh && (
             <>
               {" "}
               {/* No reload on its own: the sentence may carry a warning, and

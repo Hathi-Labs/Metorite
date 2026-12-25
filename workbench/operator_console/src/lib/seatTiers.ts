@@ -153,14 +153,39 @@ export function tierOf(m: MemberRow, tiers: readonly SeatTier[]): SeatTier | nul
   return tiers.find((t) => m.seats.includes(t.plan_slug)) ?? null;
 }
 
+/**
+ * The member with the TIER seat only, for each question of this roster: seated
+ * or not, Release or Assign, and the tally. An app seat (Aroh) is no seat here:
+ * the "Aroh" tab frees it. With no tiers the row stays as it is.
+ */
+export function tierMember(m: MemberRow, tiers: readonly SeatTier[]): MemberRow {
+  if (tiers.length === 0) return m;
+  const tier = tierOf(m, tiers);
+  return { ...m, seats: tier ? [tier.plan_slug] : [] };
+}
+
+/** The plans that hold a seat and are no tier. Any other slug shows as it is. */
+const APP_NAMES: Record<string, string> = { aroh: "Aroh" };
+
+function seatName(slug: string, tiers: readonly SeatTier[]): string {
+  return Object.hasOwn(APP_NAMES, slug) ? APP_NAMES[slug] : tierName(slug, tiers);
+}
+
 /** The state of a row. The seats beside the tier, for example an app seat, follow it. */
 export function seatText(m: MemberRow, tiers: readonly SeatTier[]): { main: string; more: string } {
-  if (m.seats.length === 0) return { main: "Unassigned", more: "" };
-  const tier = isTiered(tiers) ? tierOf(m, tiers) : null;
-  if (!tier) return { main: "Seated", more: m.seats.length > 1 ? m.seats.join(", ") : "" };
+  if (tiers.length === 0) {
+    return {
+      main: m.seats.length > 0 ? "Seated" : "Unassigned",
+      more: m.seats.length > 1 ? m.seats.join(", ") : "",
+    };
+  }
+  const tier = tierOf(m, tiers);
   return {
-    main: tier.display_name,
-    more: m.seats.filter((s) => s !== tier.plan_slug).join(", "),
+    main: tier?.display_name ?? "Unassigned",
+    more: m.seats
+      .filter((s) => s !== tier?.plan_slug)
+      .map((s) => seatName(s, tiers))
+      .join(", "),
   };
 }
 
@@ -269,7 +294,8 @@ export type SeatAct =
  * The route and the body of one act. `slug` is the organization of the page.
  *
  * A release names the plan that the member HOLDS. The first plan of the catalog
- * is Standard, and a release of Standard frees nothing for a member on Pro.
+ * is Standard, and a release of Standard frees nothing for a member on Pro. It
+ * never names an app plan.
  */
 export function seatRequest(
   act: SeatAct,
@@ -303,7 +329,7 @@ export function seatRequest(
 }
 
 function releaseSlug(m: MemberRow, tiers: readonly SeatTier[]): string {
-  return tierOf(m, tiers)?.plan_slug ?? m.seats[0] ?? CORE_PLAN;
+  return tierOf(m, tiers)?.plan_slug ?? CORE_PLAN;
 }
 
 function parse(text: string): Record<string, unknown> {
@@ -367,7 +393,7 @@ export function seatWords(
     ).replace(/[\s.]+$/, "");
     return {
       ok: false,
-      text: `Not done (${status}): ${reason}. The seat of ${who} did not change.`,
+      text: `Not done (${status}): ${reason}. This request changed nothing for ${who}.`,
     };
   }
   const said = parse(answer.text);
@@ -404,6 +430,37 @@ function releaseWords(
   return said.released === false
     ? { ok: true, text: `${m.email} held no ${name} seat any more.` }
     : { ok: false, text: notConfirmed(m.email, status) };
+}
+
+/**
+ * The words after "Release seat" of the by-email form. `released: false` means
+ * that the person held no seat of that plan, so nothing is free again. `m` is
+ * the person on the roster, or null when the roster does not hold them.
+ */
+export function emailReleaseWords(
+  who: string,
+  plan: { slug: string; name: string },
+  answer: { status?: number; text: string } | null,
+  m: MemberRow | null,
+  tiers: readonly SeatTier[],
+): SeatAnswer {
+  const status = answer?.status;
+  if (!answer || status === undefined || status >= 500) {
+    return { ok: false, text: notConfirmed(who, status) };
+  }
+  if (status < 200 || status >= 300) return seatAnswer(who, status, answer.text);
+  const said = parse(answer.text);
+  if (said.released === true) return { ok: true, text: `${who}'s ${plan.name} seat is free again.` };
+  if (said.released !== false) return { ok: false, text: notConfirmed(who, status) };
+  // The roster can be older than the answer, so it never names this plan again.
+  const others = (m?.seats ?? []).filter((s) => s !== plan.slug).map((s) => seatName(s, tiers));
+  const holds =
+    others.length > 0
+      ? ` They hold: ${others.join(", ")}.`
+      : m?.seats.length === 0
+        ? " They hold no seat."
+        : "";
+  return { ok: false, text: `${who} held no ${plan.name} seat, so nothing changed.${holds}` };
 }
 
 function moveWords(

@@ -8,6 +8,7 @@ import {
   APPLIES_NOW,
   brandTiers,
   changeFor,
+  emailReleaseWords,
   FULL_LATER,
   FULL_NOW,
   isTiered,
@@ -16,6 +17,7 @@ import {
   seatRequest,
   seatText,
   seatWords,
+  tierMember,
   tierOptions,
   waitingLine,
   type SeatTier,
@@ -93,10 +95,17 @@ describe("one row", () => {
   it("reads Unassigned, the tier, and the seats beside it", () => {
     expect(seatText(member([]), ALL)).toEqual({ main: "Unassigned", more: "" });
     expect(seatText(member(["pro"]), ALL)).toEqual({ main: "Pro", more: "" });
-    expect(seatText(member(["aroh", "pro"]), ALL)).toEqual({ main: "Pro", more: "aroh" });
+    expect(seatText(member(["aroh", "pro"]), ALL)).toEqual({ main: "Pro", more: "Aroh" });
   });
-  it("reads as before with one tier", () => {
-    expect(seatText(member(["core"]), [STD])).toEqual({ main: "Seated", more: "" });
+  it("reads an app seat alone as Unassigned, and never as a seat to release", () => {
+    expect(seatText(member(["aroh"]), ALL)).toEqual({ main: "Unassigned", more: "Aroh" });
+    expect(tierMember(member(["aroh"]), ALL).seats).toEqual([]);
+    expect(tierMember(member(["aroh", "pro"]), ALL).seats).toEqual(["pro"]);
+    // No tiers: the page of one tier, which stays as it is.
+    expect(tierMember(member(["aroh"]), []).seats).toEqual(["aroh"]);
+  });
+  it("reads as before with no tiers, which is what the page passes for one tier", () => {
+    expect(seatText(member(["core"]), [])).toEqual({ main: "Seated", more: "" });
     expect(seatText(member(["core", "aroh"]), [])).toEqual({ main: "Seated", more: "core, aroh" });
   });
   it("finds the change of a member with no regard to case", () => {
@@ -170,7 +179,8 @@ describe("the four requests", () => {
   it("release the tier that the member HOLDS, not the first plan", () => {
     expect(req({ kind: "release" }).body.plan_slug).toBe("pro");
     expect(req({ kind: "release" }, member(["aroh", "max"])).body.plan_slug).toBe("max");
-    expect(req({ kind: "release" }, member(["aroh"])).body.plan_slug).toBe("aroh");
+    // The Aroh tab frees an app seat. This button never names one.
+    expect(req({ kind: "release" }, member(["aroh"])).body.plan_slug).toBe("core");
   });
 });
 
@@ -218,8 +228,31 @@ describe("the words after a write", () => {
       const said = say(kind === "move" ? { kind, tier: "max" } : { kind }, 409, full);
       expect(said).toEqual({ ok: false, text:
         "Not done (409): every Max seat is in use (2 of 2). Raise the seat count first. " +
-        `The seat of ${ANA} did not change.` });
+        `This request changed nothing for ${ANA}.` });
     }
+  });
+  it("does not contradict the Console when the seat changed at the same moment", () => {
+    const text = "The seat of this person changed at the same moment. Try again.";
+    const said = say(move, 409, { detail: { reason: "seat_changed", message: text } }).text;
+    expect(said).toContain("changed at the same moment");
+    expect(said).toContain("This request changed nothing");
+    expect(said).not.toContain("did not change");
+  });
+  it("says after a release by email what the Console released", () => {
+    const pro = { slug: "pro", name: "Pro" };
+    const by = (status: number | undefined, body: unknown, m: MemberRow | null) =>
+      emailReleaseWords(ANA, pro, { status, text: JSON.stringify(body) }, m, ALL);
+    expect(by(200, { released: true }, null)).toEqual({ ok: true, text: `${ANA}'s Pro seat is free again.` });
+    const none = `${ANA} held no Pro seat, so nothing changed.`;
+    expect(by(200, { released: false }, null)).toEqual({ ok: false, text: none });
+    expect(by(200, { released: false }, member([])).text).toBe(`${none} They hold no seat.`);
+    expect(by(200, { released: false }, member(["aroh", "core"])).text).toBe(`${none} They hold: Aroh, Standard.`);
+    // An old roster can still name the plan. The answer is newer.
+    expect(by(200, { released: false }, member(["pro"])).text).toBe(none);
+    for (const [status, body] of [[200, {}], [502, {}], [undefined, "x"]] as const) {
+      expect(by(status, body, null).text).toContain("did not confirm");
+    }
+    expect(by(404, { detail: "no such member" }, null)).toMatchObject({ ok: false });
   });
   it("relays each other refusal word for word", () => {
     const said = [
@@ -230,7 +263,7 @@ describe("the words after a write", () => {
     ] as const;
     for (const [status, body, words] of said) {
       expect(say(move, status, body)).toEqual({
-        ok: false, text: `Not done (${status}): ${words}. The seat of ${ANA} did not change.`,
+        ok: false, text: `Not done (${status}): ${words}. This request changed nothing for ${ANA}.`,
       });
     }
   });
@@ -247,7 +280,7 @@ describe("the words after a write", () => {
       for (const said of unknown) {
         expect(said.ok, JSON.stringify([act, said])).toBe(false);
         expect(said.text).toContain(`did not confirm the change for ${ANA}`);
-        expect(said.text).not.toMatch(/did not change|Not done|Nothing/);
+        expect(said.text).not.toMatch(/changed nothing|Not done|Nothing/);
       }
     }
   });

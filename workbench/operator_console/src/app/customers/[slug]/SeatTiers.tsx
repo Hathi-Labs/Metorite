@@ -88,6 +88,7 @@ export function ChangeTier({
           <label key={o.value}>
             <input
               type="radio"
+              data-seat-step=""
               name="seat-tier"
               value={o.value}
               checked={o.value === picked}

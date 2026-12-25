@@ -17,6 +17,7 @@ import { staffSession } from "@/lib/session";
 import {
   formatPaise,
   formatDate,
+  seatsOnOnePlan,
   seatsTotals,
   trialHint,
   statusHelp,
@@ -414,7 +415,7 @@ export default async function CustomerDetailPage({
         row: usageRow,
         price,
         seatsMonthlyInr: Number.isFinite(org.mrr_paise) ? org.mrr_paise / 100 : null,
-        seatsBought: totals?.purchased ?? null,
+        seatsBought: seatsOnOnePlan(org.seats),
         windowDays: range.days,
         drawsSince,
         now,

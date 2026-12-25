@@ -84,7 +84,7 @@ function dom(node: Node): object {
       flat(node.kids).filter((n) => n.props[q.slice(1, -1)] !== undefined).map((n) => ({
         dataset: { seatRow: n.props["data-seat-row"], seatAct: n.props["data-seat-act"] },
         disabled: n.props.disabled === true,
-        focus: () => void (focus = `${own(n)} ${row || String(n.props["data-seat-row"])}`),
+        focus: () => void (focus = n.props["data-seat-step"] !== undefined ? `step ${n.props.value}` : `${own(n)} ${row || String(n.props["data-seat-row"])}`),
         ...("data-seat-row" in n.props ? dom(n) : {}),
       })),
   };
@@ -206,6 +206,52 @@ describe("what the page shows with two tiers", () => {
   });
 });
 
+describe("a member with an app seat only", () => {
+  beforeEach(() => {
+    const members = [...PICTURE.members, person("eve", ["aroh"])];
+    props = { ...props, members, picture: { ...PICTURE, members } };
+  });
+  it("is Unassigned with the app named, and is not counted as seated", () => {
+    expect(words([row("eve").kids[2]])).toBe("Unassigned · Aroh");
+    expect(words(show())).toContain("3 of 5 people seated · 2 unassigned");
+  });
+  it("offers Assign and no Release, and never posts the app plan", async () => {
+    const labels = buttons([row("eve")]).map((b) => words(b.kids));
+    expect(labels).toContain("Assign seat");
+    expect(labels).not.toContain("Release");
+    answers["/api/operator/seats"] = () => ({ status: 200, body: { assigned: true, seat: "allocated" } });
+    await press(button([row("eve")], "Assign seat"));
+    expect(sent[0]).toEqual({ path: "/api/operator/seats",
+      body: { org_slug: "kite", plan_slug: "core", email: at("eve") } });
+  });
+});
+
+describe("Seat a person by email", () => {
+  const form = () => flat(show()).find((n) => n.type === "form" && words(n.kids).startsWith("Seat a person"))!;
+  const type = (value: string) =>
+    (flat([form()]).find((n) => n.type === "input")!.props.onChange as (e: object) => void)({ target: { value } });
+  const summaryPath = "/api/operator/seats/summary?org_slug=kite";
+
+  it("reads the rows again after a write, with no reload", async () => {
+    type(at("dev"));
+    answers["/api/operator/seats"] = () => ({ status: 200, body: { assigned: true, seat: "allocated" } });
+    answers[summaryPath] = () => ({ status: 200, body: { ...summary(PICTURE),
+      members: PICTURE.members.map((m) => (m.email === at("dev") ? { ...m, seats: ["core"] } : m)) } });
+    await press(button([form()], "Assign seat"));
+    expect(sent.map((s) => s.path)).toEqual(["/api/operator/seats", summaryPath]);
+    expect(words([row("dev").kids[2]])).toBe("Standard");
+    expect(words([form()])).not.toContain("Reload");
+    expect(reload).not.toHaveBeenCalled();
+  });
+  it("does not say that a seat is free when nothing was released", async () => {
+    type("BO@kite.example");
+    answers["/api/operator/seats/release"] = () => ({ status: 200, body: { released: false } });
+    await press(button([form()], "Release seat"));
+    expect(words([form()])).toContain("BO@kite.example held no Standard seat, so nothing changed. They hold: Pro.");
+    expect(words([form()])).not.toContain("free again");
+  });
+});
+
 describe("with one tier, or with an older Console", () => {
   const plain = (tiers: SeatPicture["tiers"]) => {
     const members = [person("ana", ["core"]), person("dev", [])];
@@ -321,6 +367,17 @@ describe("the focus after a write", () => {
     settle();
     expect(focus).toBe(`row ${at("ana")}`);
   });
+  it("goes to the first choice when the step opens, and back to the row on Keep", async () => {
+    settle();
+    await press(button([row("ana")], "Change tier"));
+    settle();
+    expect(focus).toBe("step pro");
+    // The browser drops the focus when the pressed control goes away.
+    focus = "body";
+    await press(button(show(), "Keep Standard"));
+    settle();
+    expect(focus).toBe(`move ${at("ana")}`);
+  });
   it("stays where the operator moved it", async () => {
     await cancel("cara");
     focus = "elsewhere";
@@ -396,7 +453,7 @@ describe("a move", () => {
     await press(go);
     expect(said()).toEqual({ status: "", alert:
       "Not done (409): every Pro seat is in use (7 of 7). Raise the seat count first. " +
-      `The seat of ${at("ana")} did not change.` });
+      `This request changed nothing for ${at("ana")}.` });
     expect(sent).toHaveLength(2);
   });
   it("does not claim that nothing changed when no answer came", async () => {
