@@ -2826,8 +2826,10 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
 - "What happened on WhatsApp today?", "What happened in my groups today?", "daily brief of
   my groups", "WhatsApp summary for yesterday": ONE call of team_chats_day with the day.
   For each group, write what it decided, what a person promised and who, what waits for
-  an answer, and what went wrong, each with the link of its message. Say which groups had no message. Do not call
-  read_team_chat for each group, unless the answer says that it left messages out.
+  an answer, and what went wrong, each with the link of its message. Say which
+  groups had no message. The answer covers the groups only: say that the member's own
+  WhatsApp chats are not in it. Do not call read_team_chat for each group, unless the
+  answer says that it left messages out.
 - Only the people whom an admin named read a group. When a tool says that the member
   reads no such group, say just that, and that an admin can add the member. Never say
   or hint that the group exists or that it holds messages. An owner or an admin gets
@@ -2877,9 +2879,11 @@ _TEAM_CHATS_WORDS = (
     # stays with My Day.
     "my groups", "daily brief", "whatsapp summary", "group summary",
     # FO-75 (task 5108, D251): the owner's own question, "What happened on WhatsApp today?".
-    # The time word is part of it: "what happened on WhatsApp with Ravi" is a chat of the member.
-    *(f"happened {where} whatsapp {when}" for where in ("on", "in")
-      for when in ("today", "yesterday", "this morning", "this week", "last week")),
+    # A time word is part of it: "what happened on WhatsApp with Ravi" is a chat of the
+    # member. The tool gives one day, so "this week" is no word here.
+    *(phrase for when in ("today", "yesterday", "this morning") for phrase in (
+        f"happened on whatsapp {when}", f"happened in whatsapp {when}",
+        f"happened on our whatsapp {when}", f"happened {when} on whatsapp")),
 )
 
 #: A link of the page Team chats, of a group or of one message.

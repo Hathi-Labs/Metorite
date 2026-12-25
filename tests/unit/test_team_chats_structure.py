@@ -121,6 +121,7 @@ def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> Non
 _GROUP_DATA = re.compile(
     r"team_channel_(?:messages|insights?)\b"
     r"|team_channels(?:\.|\s+import\s+\(?[\w\s,]*?\b)(?:chat_messages|insights|my_day)\b"
+    r"|routes\.team_chats(?:\.|\s+import\s+\(?[\w\s,]*?\b)(?:reads|my_day)\b"
     r"|team_chats_day\b|team_chat_(?:tools|rows)\b|/team-chats\b")
 
 #: Every module that may name them, beside the package and the routes of Team
@@ -170,7 +171,9 @@ def test_no_writer_of_memory_knowledge_or_a_profile_reads_a_group() -> None:
 @pytest.mark.parametrize("line", [
     "SELECT body FROM team_channel_messages", "from gateway.team_channels import insights",
     "from gateway.team_channels import (\n    flags,\n    chat_messages,\n)",
-    "import gateway.team_channels.my_day", 'client.get("/team-chats/day")',
+    "import gateway.team_channels.my_day",
+    "from gateway.routes.team_chats.reads import read_team_chat",
+    "from gateway.routes.team_chats import reads", 'client.get("/team-chats/day")',
     "from acb_skills.team_chat_tools import team_chats_day"])
 def test_the_pattern_finds_each_way_to_a_group(line: str) -> None:
     assert _GROUP_DATA.search(line)

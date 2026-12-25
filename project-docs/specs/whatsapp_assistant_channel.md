@@ -3282,8 +3282,8 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
   - Done-when 7 now reads: a structural test fails when a writer of memory, Knowledge or a profile reads the events or a summary. The summary tool of FO-75 may read the events.
   - **Built as TC-9b (checked 2026-12-25, task 5108).** The chat tool `team_chats_day` (task 6321, `team_chats.md` §7.13.2) gives this summary, so FO-75 adds no second tool. Two lines above are narrower as built:
     - D271 changed who reads a group. The reader list of the group decides it, and not the bound `group:<slug>`.
-    - The tool runs in the member's own web chat only. The 1:1 chat with the bot gets the refusal `own_chat_only`. My Day shows three open items of the groups at most (TC-6), and not this summary.
-  - FO-75 added the words that load the tool for "What happened on WhatsApp today?". Before that, the question loaded nothing. The time word is part of the match, because "What happened on WhatsApp with Ravi?" is about a chat of the member. Fence: `test_the_words_load_the_pack` and `test_other_words_load_no_pack` in `test_team_chats_pack.py`.
+    - The tool runs in the member's own web chat only. The 1:1 chat with the bot never holds the pack, and the tool refuses it too (`own_chat_only`). My Day shows three open items of the groups at most (TC-6), and not this summary.
+  - FO-75 added the words that load the tool for "What happened on WhatsApp today?". Before that, the question loaded nothing. A time word is part of the match, because "What happened on WhatsApp with Ravi?" is about a chat of the member. The tool gives one day, so "this week" is no match. Fence: `test_the_words_load_the_pack` and `test_other_words_load_no_pack` in `test_team_chats_pack.py`.
   - The tests of the four done-whens of FO-75:
     1. Two of three groups: `test_the_tool_gives_the_two_groups_of_three_that_the_member_reads` in `test_team_chats_day_r8.py`.
     2. The link of each message: the same test. The link of each item: `test_the_day_gives_each_group_its_items_then_its_messages` in `test_team_chats_pack.py`.
