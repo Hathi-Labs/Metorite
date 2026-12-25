@@ -234,14 +234,16 @@ AUTO-7 enforces rule 4 for a run with no person present. D131 gives the levels, 
 
 ## 6. The blocker: H-328
 
-**H-328 (task 856) was the named blocker for any second org. It is done, and task 566 S4 closed its last part. This paragraph tells the state before it.** The workflow run lifecycle outside the agent tools names no tenant. A schedule, event or webhook run reads `workflows` unbound. In production FORCE RLS gives that read zero rows, and a write fails. The same gap means an agent cannot start a workflow with a long wait.
+**H-328 (task 856) was the named blocker for any second org. It is done, and task 566 S4 closed its last part. This paragraph tells the state before it.** The workflow run lifecycle outside the agent tools names no tenant. A schedule, event or webhook run reads `workflows` unbound. In production FORCE RLS gives that read zero rows, and a write fails.
+
+One limit stays: an agent cannot start a workflow with a long wait. `run_published_workflow` refuses it.
 
 **What it means for this spec.**
 
 1. No slice that makes a schedule, event or webhook run ships to a second org before H-328 lands. That is AUTO-1 and AUTO-5.
 2. Slices may build dark in the meantime, and customer zero is one org.
 3. H-328 binds the tenant from a stored fact. A trigger uses the workflow row. A sweep uses the run row. The ambient context is never the source.
-4. Its check is `git grep -n "await _get_db()" -- apps/services/gateway/gateway/routes/workflows/`. The entry stays open until the only hits are tenant-discovery reads.
+4. Its check is `git grep -n "await _get_db()" -- apps/services/gateway/gateway/routes/workflows/`. Since task 566 S4, the only hits are the two tenant-discovery reads.
 
 AUTO-7, AUTO-8 and AUTO-6 do not need H-328. They run on the job queue, which binds the tenant.
 
@@ -321,7 +323,7 @@ The source is the research comment of 2026-11-02 on epic 807. The owner asked: c
 
 | Id | What | Done when | Tier | Gate |
 |---|---|---|---|---|
-| **H-328** (856) | ✅ Bind the tenant in the workflow run lifecycle (§6). Done: task 856 and task 566 S4 | The `git grep` of §6 shows only tenant-discovery reads | HIGH | AGENT-SAFE. Blocks any second org |
+| **H-328** (856) | ✅ Bind the tenant in the workflow run lifecycle (§6). Done: task 856 and task 566 S4 | The `git grep` of §6 shows only tenant-discovery reads | HIGH | AGENT-SAFE. Done |
 | **AUTO-7a** (1391) | The mark `no person present` and its refusals (§4.2). Needs AUTO-2 | A fence (R7): an unattended turn that tries to approve gets a refusal, and no write happens. The fence verifies the `carry_run_context` claim on the SDK thread. A mutation that drops the mark turns the fence red | HIGH | AGENT-SAFE |
 | **AUTO-7b** (1391, task 1411) | Park and ask (§4.2). Needs AUTO-7a, ALN-2a and H-328 part (b). **Built, dark, in review** | A fixture run parks and writes one decision. A yes resumes it once, a no ends it, and an expiry ends it. A fence proves that the run cannot answer its own decision. Advisory, with no fence of its own (R7): the D131 five acts always ask. This holds by construction, because a parked gate resumes only on the owner's yes (F3, F8), and a write node still files its broker proposal. Non-goals: an agent turn (AUTO-8), `schedule_run` (AUTO-1), an act classifier, Reach and `tell_me` (AUTO-6), a new subject kind or a migration, the decision card (ALN-2b) and the flag flip | HIGH | AGENT-SAFE. The flip of `AUTO_PARK_ORGS` waits for ALN-2b. Owner question before merge: one task for each parked gate lands in the owner's inbox |
 | **AUTO-8a** (1392) | A headless turn with a credit cap, dark (§4.4). Needs AUTO-2, AUTO-7a. **Built, dark, no production caller, proven by tests** | A turn stops at its cap with `cap_reached` on the goal row and reports once. A run with no candidate makes no model call. R8: the run reads only what its member can read, and org B sees nothing. A kill switch stops all headless turns for an org. With no cost reader, no model call runs | HIGH | AGENT-SAFE. The flip of `HEADLESS_TURN_ORGS` is the owner's, because a turn spends credits |

@@ -345,7 +345,10 @@ def test_a_run_with_no_org_neither_starts_nor_resumes(monkeypatch, org) -> None:
 
     opened: list[Any] = []
     monkeypatch.setattr(service, "_tenant_session", opened.append)
-    hubs, active = dict(service._HUBS), service._ACTIVE_TOTAL
+    def _state() -> tuple:
+        return (dict(service._HUBS), service._ACTIVE_TOTAL, dict(service._ACTIVE_BY_WORKFLOW))
+
+    before = _state()
     token = bind_tenant("00000000-0000-4000-8000-000000000001")
     try:
         with pytest.raises(TenantUnbound):
@@ -357,4 +360,5 @@ def test_a_run_with_no_org_neither_starts_nor_resumes(monkeypatch, org) -> None:
     finally:
         release_tenant(token)
     assert opened == []
-    assert (service._HUBS, service._ACTIVE_TOTAL) == (hubs, active)
+    after = _state()
+    assert after == before
