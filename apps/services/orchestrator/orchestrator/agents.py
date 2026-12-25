@@ -1104,13 +1104,15 @@ async def delegate_to_agent(agent_name: str, message: str) -> str:
         return _handoff
     try:
         from acb_skills.handoff import head_task
-        from orchestrator.executor import run_agent  # noqa: PLC0415
+        from orchestrator.executor import _resolve_sub_agent_org, run_agent  # noqa: PLC0415
         result = await run_agent(
             agent_name,
             # WS-67 OA-1: the batch path heads the task as the stream does.
             {"message": head_task(message), "mode": "chat"},
             run_id=run_id,
             model=_parent_model,
+            # R5: the sub-run acts in its parent's organization (task 4542).
+            organization_id=_resolve_sub_agent_org(),
         )
         text = result.get("result") or result.get("answer") or ""
         if isinstance(text, dict):
