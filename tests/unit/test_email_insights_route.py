@@ -389,6 +389,20 @@ class TestTheTool:
                 n for n, line in enumerate(lines) if line.startswith("<<<INSIGHTS "))
             assert agents._INSIGHT_COVER[1] in lines
 
+    NOT_CHECKED = (
+        "Insights could not check in time which mails of these facts have more files than it "
+        "reads at one time. An order or invoice in such a mail can be missing, so a total can "
+        "be too low. Say so.")
+
+    async def test_a_check_that_ran_out_of_time_says_so(self, gw):
+        """MIQ-9q. It stands where the names stand. It is not the answer for no such mail."""
+        gw.answer = _answer(more_files={"count": None, "rows": []})
+        lines = (await agents.query_insights("finance")).splitlines()
+        at = lines.index(self.NOT_CHECKED)
+        assert lines[at - 1].startswith("• USD payable") and at < next(
+            n for n, line in enumerate(lines) if line.startswith("<<<INSIGHTS "))
+        assert agents._INSIGHT_COVER[1] in lines
+
     async def test_a_strange_answer_about_the_files_breaks_nothing(self, gw):
         """MIQ-9q. An old gateway gives no key."""
         plain = (await agents.query_insights("finance")).splitlines()
@@ -1423,8 +1437,8 @@ class TestThePeriod:
             made[4, 1, 7, 30], made[8, 1, 6, 30]}
 
     async def test_no_dates_is_the_answer_of_before(self, m, monkeypatch):
-        """No zone read, no new bind and no new key. One statement more: the mails with
-        more files (MIQ-9q). It changes no row and no sum."""
+        """No zone read, no new bind and no new key. Four statements more: the mails
+        with more files, in the time limit of a side read (MIQ-9q). No sum changes."""
         m.fact(datetime(2026, 5, 1, tzinfo=UTC), "k", "7.00")
         m.fact(None, "n", "1.00")
         ran: list[tuple[str, set[str]]] = []
@@ -1448,10 +1462,12 @@ class TestThePeriod:
         plain = list(ran)
         assert list(body) == ["available", "enabled", "rows", "total_count",
                               "truncated", "totals"]
-        assert len(plain) == 5
-        sql, binds = plain.pop()
-        assert "FROM email_attachments ea" in sql and "received_at >" not in sql
-        assert binds == {"uid", "suffixes", "file_limit"}
+        limit = "set_config('statement_timeout', :ms, true)"
+        side = ("set_config('jit', 'off', true)", limit, "FROM email_attachments ea", limit)
+        assert len(plain) == 8 and all(w in q for w, (q, _b) in zip(side, plain[4:], strict=True))
+        assert "received_at >" not in plain[6][0]
+        assert plain[6][1] == {"uid", "suffixes", "file_limit"}
+        del plain[4:]
         for sql, binds in plain:
             assert not [w for w in ("email_messages", "received_at", "user_settings",
                                     "mail_start", "mail_end", "f0") if w in sql]
@@ -1462,13 +1478,14 @@ class TestThePeriod:
         assert list(dated) == [*body, "period", "undated", "unread"]
         # MIQ-9d: no JIT, then the mailboxes and one count, each with a time
         # limit, and the old limit back. All of it before the facts.
-        assert len(ran) == 13 and "user_settings" in ran[0][0]
-        limit = "set_config('statement_timeout', :ms, true)"
+        assert len(ran) == 16 and "user_settings" in ran[0][0]
         assert all(w in ran[i][0] for i, w in enumerate(
             ("set_config('jit', 'off', true)", limit, "AS is_on", limit, "AS waiting", limit), 2))
         assert ran[6][1] == {"aid", "max_tries", "cap", "skip_labels", "suffixes",
                              "start", "end"}
         del ran[2:8]
+        assert all(w in q for w, (q, _b) in zip(side, ran[5:9], strict=True))
+        del ran[8], ran[5:7]
         fold = plain[1][0].removeprefix("WITH folded AS (").removesuffix(
             ") SELECT count(*) FROM folded")
         assert [f"FROM ({fold}) f0 JOIN" in sql for sql, _b in ran[1:]] == [
@@ -2202,6 +2219,56 @@ class TestAMailWithMoreFiles:
         for days in ({"since": None, "until": None}, Y25):
             with pytest.raises(DBAPIError, match="no_such_column"):
                 await f.read(**days)
+
+
+    limits = TestTheMailThatWaits.limits
+
+    async def test_a_slow_read_keeps_the_totals_and_says_so(self, f, monkeypatch, limits):
+        """The time limit of ``unread``. A check with no end is not "no such mail"."""
+        import time
+
+        mid = f.fact(FIVE, amount="7.00")
+        f.fact(at=None, amount="2.00")
+        quick = await f.read()
+        assert quick["more_files"]["rows"] == [{"message_id": mid, "files": 5}]
+        said: list[Any] = []
+        monkeypatch.setattr(route, "_log", SimpleNamespace(
+            warning=lambda name, **kw: said.append((name, kw))))
+        # One pg_sleep for each statement that holds the rule of the files.
+        monkeypatch.setattr(job, "_READ_FILE",
+                            f"(SELECT true FROM pg_sleep(6)) AND {job._READ_FILE}")
+        monkeypatch.setattr(route, "UNREAD_BUDGET_MS", 300)
+        limits.clear()
+        start = time.monotonic()
+        body = await f.read(since=None, until=None)
+        assert time.monotonic() - start < 3
+        assert body["more_files"] == {"count": None, "rows": []}
+        assert _inr(body) == "9.00" and body["total_count"] == 2
+        # The session goes on: the old limit is back, and it was LOCAL.
+        assert limits[0] == "17s" and limits[1] != "17s"
+        assert said == [("email.insights.more_files_timeout", {"budget_ms": 300})]
+        # With dates, a statement of the facts comes after it, and it gives its number.
+        body = await f.read()
+        assert body["more_files"] == {"count": None, "rows": []}
+        assert (_inr(body), body["undated"], limits[2]) == ("7.00", 1, "17s")
+        out = await f.tool(monkeypatch)
+        assert TestTheTool.NOT_CHECKED in out and "• INR payable: 7.00 (1 facts)" in out
+        assert not [x for x in out if "of these facts ha" in x and "Insights could" not in x]
+
+    async def test_the_two_side_reads_have_one_limit_each(self, f, monkeypatch, limits):
+        """Both are slow. The answer still has its totals, after two budgets."""
+        import time
+
+        f.fact(FIVE, amount="7.00")
+        TestTheMailThatWaits._slow(monkeypatch, 6)
+        monkeypatch.setattr(job, "_READ_FILE",
+                            f"(SELECT true FROM pg_sleep(6)) AND {job._READ_FILE}")
+        monkeypatch.setattr(route, "UNREAD_BUDGET_MS", 300)
+        start = time.monotonic()
+        body = await f.read()
+        assert 0.6 <= time.monotonic() - start < 4
+        assert body["unread"] is None and body["more_files"]["count"] is None
+        assert _inr(body) == "7.00" and limits[0] == "17s"
 
 
 def test_the_answer_names_five_mails_at_most():

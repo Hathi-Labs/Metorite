@@ -1214,9 +1214,9 @@ MAX_MORE_FILES = 5
 _BY_THE_MAIL = "ea.message_id = ANY(ARRAY[m.message_id])"
 
 
-async def more_files(db: Any, folded: str, params: dict[str, Any]) -> dict[str, Any] | None:
+async def more_files(db: Any, folded: str, params: dict[str, Any]) -> dict[str, Any]:
     """The mails of the facts of *folded* with more files than one read takes
-    (WS-MIQ MIQ-9q), as ``{count, rows}``, or None with no such mail. ``count``
+    (WS-MIQ MIQ-9q), as ``{count, rows}``, with 0 for no such mail. ``count``
     holds each mail, and ``rows`` the newest :data:`MAX_MORE_FILES` of them, each
     with its id and the number of its files.
 
@@ -1245,9 +1245,7 @@ async def more_files(db: Any, folded: str, params: dict[str, Any]) -> dict[str, 
         f"ORDER BY em.received_at DESC NULLS LAST, em.id LIMIT {MAX_MORE_FILES}"),
         {**params, "suffixes": sorted(FILE_SUFFIXES),
          "file_limit": insights_screen.FILE_LIMIT})).fetchall()
-    if not rows:
-        return None
-    return {"count": int(rows[0].mails), "rows": [
+    return {"count": int(rows[0].mails) if rows else 0, "rows": [
         {"message_id": str(r.id), "files": int(r.files)} for r in rows]}
 
 

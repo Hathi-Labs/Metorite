@@ -1049,7 +1049,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - ⚠️ A total covers only mail that the job read. The job reads the mail of the last 24 hours first, with the newest first. Then it reads the backlog, with the OLDEST first. So on a large mailbox the mail of this year can wait the longest. With dates, the answer gives the number of the mail that waits (MIQ-9d, below). With no dates, the route does not count it, and `query_insights` says that mail can still wait.
 - A mailbox that somebody copied to another server can hold the date of the copy.
 
-With no dates, the route gives the rows and the totals of before, byte for byte. It runs none of the statements of a period. Since MIQ-9q it runs one more statement, for the mails with more files (below).
+With no dates, the route gives the rows and the totals of before, byte for byte. It runs none of the statements of a period. Since MIQ-9q it also reads the mails with more files, in its own time limit (below).
 
 **The mails with more files (MIQ-9q, task 6740).** A customer sends 5 orders in 5 PDFs of one mail. The job reads at most 3 files of a mail at one time (§5.1a), so the total holds 3 of the 5 orders. The route now names such a mail, with or without dates:
 
@@ -1062,7 +1062,8 @@ With no dates, the route gives the rows and the totals of before, byte for byte.
 - ⚠️ The read starts from the finished fold of the facts. So it has the owner scope and each filter of the request, the period too. Another member, another organization and an admin with no grant get no key.
 - ⚠️ The answer holds the id of the mail and the number. It holds no subject, no sender and no file name.
 - It runs after the totals. A mail that the job finishes between the two is then named with no fact in the total. The other order can hide a mail.
-- A fault of the read is an error, as for each other read of the facts. The member gets no total then, and the assistant says that the read failed. "No such mail" is never the answer to a fault.
+- ⚠️ The read has the time limit of `unread`: 2 seconds, in one shared function (`insights._in_budget`). After that time `count` is null, and the facts and the totals still come. The tool then says that Insights could not check in time. Null never reads as "no such mail". The two side reads together take 4 seconds at most.
+- Each other fault of the read is an error, as for `unread`. The member gets no total then, and the assistant says that the read failed. "No such mail" is never the answer to a fault.
 - It changes no row, no sum and no number of `unread`. It makes no model call.
 
 `query_insights` gives one line after the totals, outside the frame. It holds fixed words, the numbers and the links:
@@ -1092,7 +1093,7 @@ The words say "can be missing", because no row says which files the job read. Th
 6. Two facts of one mail name it one time. One key in two pooled mailboxes names the mail of the row that stays.
 7. Another member, a member of another organization and an admin with no grant get no key. A separate mailbox gives its key by its name only. A reader of a shared mailbox gets the key while the grant stands.
 8. 7 such mails give `count` 7 and the 5 newest.
-9. A fault raises. With no fact the read does not run.
+9. A fault raises. With no fact the read does not run. A read of more than 2 seconds gives `count` null, and the tool says that it could not check. The totals still come, and the next statement of the session runs with its old time limit.
 10. The line of the tool holds the count, the links and "and N more". It stands before the frame, also with no total. An old gateway, a bad key, a bad id or a bad number breaks nothing.
 11. One mail with 5 orders in 5 PDFs goes through the real job, the route and the tool. The total holds 3 orders, and the answer names the mail with 5 files.
 12. **Advisory: measured on 2026-12-25, with no fence.** The test data was one mailbox of 56,000 mails, with 10,000 facts on 10,000 mails.
@@ -1149,7 +1150,7 @@ The time grows with the mails of the facts and with their files. It does not gro
 9. **Advisory: measured on 2026-12-23, with no fence.** The test data was one mailbox of 56,000 mails in a table of three, with JIT off. The count took 34 to 51 ms when each mail waits. It took 95 to 169 ms when a filter skips each mail. It took 26 to 60 ms when the job had read each mail. A count on rows with no statistics took 0.4 seconds.
 
    The plan had no sequential scan of `email_messages`. It can use another index than `idx_email_messages_insights_pending`. When one mailbox is the whole table, Postgres can read the table in sequence.
-10. With no dates, the statements, the binds and the keys are the ones of before. MIQ-9q adds one statement and its key.
+10. With no dates, the statements, the binds and the keys are the ones of before. MIQ-9q adds one read, the three statements of its time limit, and its key.
 11. A count of more than 2 seconds gives `unread: null` and the fixed warning. The facts and the totals still come. The old time limit of the session is back after it, also when the statement that puts it back runs out of time. Each other fault of the count raises.
 12. MIQ-9d did not change the SQL text of the batch or of the estimate. MIQ-9h did (§5.1a), and `_NOT_READ` stayed. The count got the rule of the 14 days. The two sender filters have a new form with the same answer.
 

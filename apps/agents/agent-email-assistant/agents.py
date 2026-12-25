@@ -3627,11 +3627,17 @@ def _insight_more_files(data: dict[str, Any]) -> list[str]:
     ⚠️ The line is outside the frame. So it holds fixed words, a number and the link of
     a mail, and never a subject, a sender or the name of a file. The route names at most
     five, with the count of all. It cannot say which files were read, so the text says
-    "can be missing"."""
+    "can be missing". A count of None is a check that ran out of time, and the line then
+    says so. It is not "no such mail"."""
     found = data.get("more_files")
     if not isinstance(found, dict):
         return []
-    count, rows = found.get("count"), found.get("rows")
+    count, rows = found.get("count", 0), found.get("rows")
+    if count is None:
+        return [
+            "Insights could not check in time which mails of these facts have more files than "
+            "it reads at one time. An order or invoice in such a mail can be missing, so a "
+            "total can be too low. Say so."]
     if type(count) is not int or count < 1:
         return []
     named = []
