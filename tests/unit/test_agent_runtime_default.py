@@ -481,3 +481,18 @@ def test_a_refused_runtime_never_self_mutates(monkeypatch) -> None:
     assert isinstance(exc.value.original, loader.AgentRuntimeUnsupported)
     assert loader.COPILOT_MIGRATION_TEXT in str(exc.value)
     assert mutations == [], "a refused runtime started a self-mutation"
+
+
+def test_no_agent_description_names_a_tool() -> None:
+    """Task 6810. The Agents page shows these texts to the member, so none
+    holds an internal name such as ``studio_plan``. Mutation: name a tool in a
+    description -> red."""
+    import re
+
+    from gateway.routes.agent import _AGENT_REGISTRY
+
+    texts = {row["name"]: row["description"] for row in _AGENT_REGISTRY}
+    assert "app-builder" in texts, "non-vacuity"
+    named = {name: found for name, text in texts.items()
+             if (found := re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", text))}
+    assert not named
