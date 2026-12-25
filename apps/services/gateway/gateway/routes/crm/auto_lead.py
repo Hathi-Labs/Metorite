@@ -57,7 +57,7 @@ real damage rather than merely be wrong:
    Zoho tenant within one 600s cycle.
 
 3. **"Unknown" is three questions, and "external" is only necessary.**
-   :func:`_is_unknown_sender` mirrors ``senders._maybe_block_cold``'s two steps
+   :func:`_is_unknown_sender` mirrors ``senders.read_cold_check``'s two steps
    (the cold-sender memo, then "have we ever emailed them") and adds a third
    (no ``crm_contacts`` / ``crm_leads`` row already carries the address).
    Separately, :func:`_is_external_sender` runs TWO gates, because
@@ -230,7 +230,7 @@ _CANDIDATE_SQL = (
 
 _CANDIDATE_COUNT_SQL = f"SELECT COUNT(*) FROM email_messages WHERE {_CANDIDATE_WHERE}"
 
-#: "Have we ever emailed them" — ``_maybe_block_cold``'s second step, with the
+#: "Have we ever emailed them" — ``read_cold_check``'s second step, with the
 #: one difference this module needs.
 #:
 #: ⚠️ That helper asks it with jsonb containment (``to_addresses @> :json``),
@@ -238,7 +238,7 @@ _CANDIDATE_COUNT_SQL = f"SELECT COUNT(*) FROM email_messages WHERE {_CANDIDATE_W
 #: ``Asha@AcmeRobotics.com`` has not, as far as ``@>`` is concerned, emailed
 #: ``asha@acmerobotics.com`` — and she replies in lower case, so the reply
 #: minted a lead for somebody already in the middle of a conversation. Here the
-#: probe folds case explicitly. ``_maybe_block_cold`` is left alone: it is the
+#: probe folds case explicitly. ``read_cold_check`` is left alone: it is the
 #: email package's predicate and its blast radius is the cold-email blocker,
 #: not this.
 _EVER_EMAILED_SQL = (
@@ -718,7 +718,7 @@ def _is_external_sender(
 
 
 async def _is_unknown_sender(db: Any, account_id: str, address: str) -> bool:
-    """Three steps — the two ``_maybe_block_cold`` already answers, plus ours.
+    """Three steps — the two ``read_cold_check`` already answers, plus ours.
 
     1. the cold-sender memo: this account has already decided something about
        this address (flagged cold, or whitelisted). Either way it is not a
