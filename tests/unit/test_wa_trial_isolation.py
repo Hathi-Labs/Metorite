@@ -427,6 +427,9 @@ def test_the_example_matches_the_schema() -> None:
         {"sent_at": "2026-12-10T18:30:00+05:30"},
         {"body": "x" * 65537},
         {"organization_id": "7d0c"},
+        {"mentions_me": "yes"},
+        {"op": "edit", "target_id": "3EB0X", "mentions_me": True},
+        {"mentioned": ["919800000002@s.whatsapp.net"]},
     ],
 )
 def test_the_schema_refuses_a_wrong_message(change: dict) -> None:

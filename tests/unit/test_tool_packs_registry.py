@@ -114,6 +114,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "calendar-connections", "notes",
         "team-chats",  # TC-3b
         "chat-threads", "chat-files", "agent-registry", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+        "crm-setup", "crm-mapping", "crm-sync", "crm-more",  # RSA-2a
         "maps",  # STU-MAPS MAPS-1b-i
         "whatsapp-groups",  # TC-WA-3b
     )
@@ -269,7 +270,7 @@ def test_packs_on_needs_the_org_on_the_list(_flag) -> None:
     # TC-3b: and the pack of the team chats, for an org on TEAM_CHATS_ORGS.
     # MAPS-1b-i: and the pack of the map card, for MAPS_ORGS is empty.
     every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK, "crm-modules", tp.TEAM_CHATS_PACK, "crm-funnel", "crm-form-drafts", "crm-prices",
-                                          tp.MAPS_PACK, tp.WA_GROUPS_PACK}
+                                          tp.MAPS_PACK, tp.WA_GROUPS_PACK, *tp.CRM_SETUP_PACKS}
     assert tp.packs_on(ORG_A) == every
     assert tp.packs_on(ORG_A.upper()) == every
     assert tp.packs_on(ORG_B) == frozenset()
@@ -331,6 +332,7 @@ def test_a_following_pack_is_off_without_its_parent(_flag) -> None:
     assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs()) - {
         tp.AGENTS_PACK, "crm-modules", tp.TEAM_CHATS_PACK, "crm-funnel", "crm-form-drafts", "crm-prices",
         tp.MAPS_PACK,  # MAPS-1b-i: MAPS_ORGS is empty
+        *tp.CRM_SETUP_PACKS,  # RSA-2a: SPECIALISTS_RETIRED_ORGS is empty
         tp.WA_GROUPS_PACK}  # TC-WA-3b: TEAM_CHATS_CONNECT_ORGS is empty
 
 
@@ -350,12 +352,13 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
                           "crm-modules": "crm-records",  # CRX-1b (task 2734)
                           "crm-form-drafts": "crm-records",  # WF-3c (task 6092)
                           "crm-prices": "crm-records",  # CRX 10f-1 (task 6199)
+                          **dict.fromkeys(tp.CRM_SETUP_PACKS, "crm-records"),  # RSA-2a
                           "crm-funnel": "crm-records"}  # CRX 4f (task 6059)
     # STU-J2b-3a: studio-approvals is NOT here. It ships dark (tool_packs.FOLLOWS).
     # STU-LAND (task 5554): studio-code follows studio only for an org on STUDIO_CODE_FIRST_ORGS
     # (tool_packs.CODE_FIRST_FOLLOWS), never for every org.
     # CRX-1b: crm-modules follows crm-records but is on only for an org on CRM_MODULES_ORGS.
-    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices"}
+    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", *tp.CRM_SETUP_PACKS}
     assert tp.CODE_FIRST_FOLLOWS == {"studio-code": "studio"}
     for follower, parent in tp.FOLLOWS.items():
         assert tp.pack(follower) is not None and tp.pack(parent) is not None
@@ -598,10 +601,12 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
     assert tp.FORM_DRAFTS_PACK not in by_slug, "WF-3c: hidden while the flag is off"
     assert tp.PRICES_PACK not in by_slug, "CRX 10f-1: hidden while the flag is off"
     assert tp.MAPS_PACK not in by_slug, "MAPS-1b-i: hidden while the flag is off"
+    assert not set(tp.CRM_SETUP_PACKS) & set(by_slug), "RSA-2a: hidden while the flag is off"
     assert tp.WA_GROUPS_PACK not in by_slug, "TC-WA-3b: hidden while the flag is off"
     for slug in (s for s in sf.pack_slugs()
                  if s not in (tp.AGENTS_PACK, tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK,
-                              tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.MAPS_PACK, tp.WA_GROUPS_PACK)):
+                              tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.MAPS_PACK, tp.WA_GROUPS_PACK,
+                              *tp.CRM_SETUP_PACKS)):
         # WS-STU J2d: studio-share holds one tool of about 360 characters, so it
         # has its own floor. The mutation (the rules block alone) prices 0 more.
         # TOF-3a F12c: studio-repair holds two short tools, so it has that floor too.
@@ -1077,8 +1082,8 @@ def test_the_approval_tools_are_a_dark_pack_of_the_studio_owner(_flag) -> None:
 def test_the_approval_rules_name_only_tools_of_the_pack() -> None:
     """Mutation: name a tool of the studio pack in these rules -> red."""
     found = tp.PACKS["studio-approvals"]
-    # "manifest_cut" is a key of a row of studio_list_approvals. It is no tool.
-    named = set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) - {"manifest_cut"}
+    # "manifest_cut" and "run_as" (BRAIN-4c) are keys of studio_list_approvals. They are no tools.
+    named = set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) - {"manifest_cut", "run_as"}
     assert named == set(APPROVAL_TOOLS), named ^ set(APPROVAL_TOOLS)
     rules = " ".join(found.rules.split())
     for line in ("Call studio_approve only when the member asks, in this chat, to approve that "
@@ -1135,10 +1140,11 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # CRX 10f-1 (task 6199): the dark crm-prices pack comes after crm-form-drafts.
     # STU-MAPS MAPS-1b-i (task 6256): the hidden maps pack of org-admin comes next.
     # TC-WA-3b (task 6231): the hidden whatsapp-groups pack of org-admin is last, so the cap drops it first.
-    assert list(tp.PACKS)[-27:-14] == list(STUDIO_PACKS)
-    assert list(tp.PACKS)[-14:] == ["org-admin", "people", "calendar-connections", "notes",
+    assert list(tp.PACKS)[-31:-18] == list(STUDIO_PACKS)
+    assert list(tp.PACKS)[-18:] == ["org-admin", "people", "calendar-connections", "notes",
                                     "team-chats", "chat-threads", "chat-files", "agent-registry",
-                                    "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices", "maps",
+                                    "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+                                    "crm-setup", "crm-mapping", "crm-sync", "crm-more", "maps",
                                     "whatsapp-groups"]
     assert "studio-share" not in tp.FOLLOWS
     assert "studio-repair" not in tp.FOLLOWS

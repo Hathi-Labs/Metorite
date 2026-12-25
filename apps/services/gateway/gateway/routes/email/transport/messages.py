@@ -56,8 +56,8 @@ from gateway.routes.email.core import (
     _log,
     _persist_rotated_creds,
     _provider_for_message,
+    _rekey,
     _row_to_message,
-    _savepoint,
     _stored_mail,
     _stored_message_id_before_trash,
     _tenant_session,
@@ -976,34 +976,6 @@ async def _insert_attachments(db: Any, message_id: str, attachments: Any) -> Non
             text(ATTACHMENT_UPSERT_BY_ID),
             {"message_id": message_id, **attachment_params(att)},
         )
-
-
-async def _rekey(db: Any, message_id: str, old: str, new: str) -> None:
-    """Store the new provider id of a re-keyed mail (Outlook /move).
-
-    The push runs after the local write committed (2026-10-28), so another
-    writer can change the row first. The write runs only while the row still
-    holds ``old``. It runs in a savepoint: a sweep that stored ``new`` first
-    makes the unique key refuse it, and the rest of the block, a rotated
-    token too, still commits.
-    """
-    try:
-        async with _savepoint(db):
-            res = await db.execute(
-                text(
-                    """UPDATE email_messages
-                       SET provider_message_id = :pid, updated_at = now()
-                       WHERE id = :id AND provider_message_id = :old"""
-                ),
-                {"pid": new, "id": message_id, "old": old},
-            )
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("email.rekey_skipped", message_id=message_id,
-                     reason=type(exc).__name__)
-        return
-    if getattr(res, "rowcount", 1) == 0:
-        _log.warning("email.rekey_skipped", message_id=message_id,
-                     reason="row_changed")
 
 
 async def _hydrate_attachments(

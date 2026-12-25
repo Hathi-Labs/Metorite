@@ -6,7 +6,9 @@ It covers ``tests/_route_cache.py`` (task 5747).
 from __future__ import annotations
 
 import inspect
+import subprocess
 import sys
+from pathlib import Path
 from typing import Annotated
 
 import pytest
@@ -188,3 +190,26 @@ def test_the_cache_of_a_route_stays_small(router) -> None:
         assert client.get(f"/v{number}/outer/inner/7").status_code == 200
     (route,) = router.routes[0].original_router.routes
     assert len(vars(route)[_route_cache._BUILT]) == _route_cache._KEEP
+
+
+def test_the_shared_conftest_loads_without_fastapi() -> None:
+    """The Windows connector jobs run with the connector's own dependencies.
+
+    FastAPI is not one of them. On 2026-12-24 each of those jobs stopped at the
+    load of ``tests/conftest.py`` for this reason.
+    """
+    code = (
+        "import sys\n"
+        "sys.modules['fastapi'] = None\n"
+        "import tests.conftest\n"
+        "from tests import _route_cache\n"
+        "assert _route_cache.install() is False\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert ran.returncode == 0, ran.stderr

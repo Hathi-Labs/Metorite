@@ -4,7 +4,7 @@ Locks ``execute_app_action`` in ``gateway.routes.apps.actions`` — the single
 in-process dispatch function both the HTTP route (``call_app_action``) and a
 parallel orchestrator-side tool wrapper call. Mirrors ``test_app_tools.py``'s
 conventions: called directly as a plain async function, DB-touching seams
-(``_get_db``/``get_app_or_404``/``_load_live_manifest``) and the Action
+(``_tenant_session``/``get_app_or_404``/``_load_live_manifest``) and the Action
 Broker (``propose``/``submit``) monkeypatched with fakes — no live Postgres.
 
 Covers:
@@ -27,6 +27,8 @@ Covers:
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -42,6 +44,7 @@ from gateway.routes.apps.actions import (
 )
 from gateway.routes.apps.tools import ToolSpec
 
+ORG = "11111111-1111-4111-8111-111111111111"
 OWNER = UserContext(email="owner@fracktal.in", role=UserRole.EMPLOYEE)
 VIEWER = UserContext(email="viewer@fracktal.in", role=UserRole.EMPLOYEE)
 AGENT = UserContext(email="delivery-agent", role=UserRole.AGENT)
@@ -136,8 +139,11 @@ def _patch_common(
     row = row or _row()
     fake_db = db if db is not None else _FakeDB()
 
-    async def _get_db() -> _FakeDB:
-        return fake_db
+    @asynccontextmanager
+    async def _tenant_session(org: str) -> AsyncIterator[_FakeDB]:
+        assert org == ORG
+        yield fake_db
+        await fake_db.commit()
 
     async def _get_app_or_404(_db: Any, _slug: str, _user: UserContext) -> Any:
         return row, []
@@ -145,13 +151,10 @@ def _patch_common(
     async def _load_live_manifest(_db: Any, _row: Any) -> dict[str, Any]:
         return manifest
 
-    async def _common_get_db() -> _FakeDB:
-        return _FakeDB()  # keeps record_app_audit best-effort + DB-free
-
-    monkeypatch.setattr(actions, "_get_db", _get_db)
+    monkeypatch.setattr(actions, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(actions, "_tenant_session", _tenant_session)
     monkeypatch.setattr(actions, "get_app_or_404", _get_app_or_404)
     monkeypatch.setattr(actions, "_load_live_manifest", _load_live_manifest)
-    monkeypatch.setattr(_common, "_get_db", _common_get_db)
     if tool_registry is not None:
         monkeypatch.setattr(actions, "_TOOL_REGISTRY", tool_registry)
     return row, fake_db
@@ -445,13 +448,15 @@ async def test_action_only_in_draft_manifest_is_not_callable(
         async def close(self) -> None:
             pass
 
-    async def _get_db() -> _VersionDB:
-        return _VersionDB()
+    @asynccontextmanager
+    async def _tenant_session(_org: str) -> AsyncIterator[_VersionDB]:
+        yield _VersionDB()
 
     async def _get_app_or_404(_db: Any, _slug: str, _user: UserContext) -> Any:
         return row, []
 
-    monkeypatch.setattr(actions, "_get_db", _get_db)
+    monkeypatch.setattr(actions, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(actions, "_tenant_session", _tenant_session)
     monkeypatch.setattr(actions, "get_app_or_404", _get_app_or_404)
     # `_load_live_manifest` is deliberately left as the REAL tools.py function.
 
@@ -476,3 +481,59 @@ async def test_route_delegates_to_execute_app_action(
         "myapp", "get_low_stock", ActionCallRequest(), user=VIEWER,
     )
     assert resp == {"result": [{"key": "s1", "value": {"remaining_g": 10}}]}
+
+
+# ── The org-level off switch and the limits of the data route ───────────
+
+
+@pytest.mark.parametrize("path", ["/apps/myapp/actions/get_note", "/apps/myapp/tools/demo.read"])
+def test_a_member_denied_apps_use_is_refused(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    """``apps:use:*`` turns off every custom app, so it guards these doors too."""
+    from acb_auth import build_access, get_current_user
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes.apps import tools
+
+    async def _reached(*_a: Any, **_k: Any) -> Any:
+        raise HTTPException(status_code=418)
+
+    @asynccontextmanager
+    async def _session(*_a: Any) -> AsyncIterator[None]:
+        yield None
+
+    monkeypatch.setattr(actions, "execute_app_action", _reached)
+    monkeypatch.setattr(tools, "_tenant_session", _session)
+    monkeypatch.setattr(tools, "get_app_or_404", _reached)
+    app = FastAPI()
+    app.include_router(_common.router)
+    seen = {}
+    for name, rules in (("allowed", []), ("denied", [("apps:use:*", "deny")])):
+        user = UserContext(email="member@example.test", role=UserRole.EMPLOYEE,
+                           access=build_access(["apps:use:*"], rules))
+        app.dependency_overrides[get_current_user] = lambda u=user: u
+        seen[name] = TestClient(app).post(path, json={"args": {}}).status_code
+    assert seen == {"allowed": 418, "denied": 403}
+
+
+async def test_a_key_over_the_cap_of_the_data_route_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = {"actions": [{"name": "log_usage", "kind": "storage.set", "table": "spools"}]}
+    _, db = _patch_common(monkeypatch, manifest=manifest, db=_FakeDB())
+    with pytest.raises(HTTPException) as exc:
+        await execute_app_action(
+            "myapp", "log_usage", {"key": "k" * 257, "value": 1}, VIEWER)
+    assert exc.value.status_code == 422
+    assert db.data == {}
+
+
+async def test_a_database_error_does_not_reach_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = {"actions": [{"name": "get_low_stock", "kind": "storage.list", "table": "spools"}]}
+    _patch_common(monkeypatch, manifest=manifest)
+
+    async def _boom(*_a: Any) -> Any:
+        raise RuntimeError("SELECT secret FROM app_data")
+
+    monkeypatch.setattr(actions, "_run_storage_list", _boom)
+    with pytest.raises(HTTPException) as exc:
+        await execute_app_action("myapp", "get_low_stock", {}, VIEWER)
+    assert exc.value.status_code == 502
+    assert "SELECT" not in str(exc.value.detail)
