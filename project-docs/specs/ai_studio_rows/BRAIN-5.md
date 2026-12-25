@@ -2,7 +2,7 @@
 
 **5a to 5e and 5d-2 are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686 to 6690 and 6774).** The default is empty, and the six slices have no migration. 5d is the server part, and 5d-2 is the editor.
 
-**5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. 5f-2 and 5f-3 are 📋 SPEC'D.
+**5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. 5f-2, 5f-3a, 5f-3b and 5f-3c are 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -38,7 +38,11 @@ Task: 6538
 | **5e** | 6690 | HIGH | 🔨 BUILT, dark. The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 | **5f-1** | 6821 | HIGH | 🔨 BUILT, dark. A workflow starts only when one field of the record gets one value. Server only |
 | **5f-2** | 6847 | STANDARD, UI | 📋 SPEC'D. The editor sets the condition, and the helper names it. It needs 5f-1 and 5d-2 |
-| **5f-3** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place starts later. The flag flip waits for it |
+| **5f-3a** | 6855 | HIGH | 📋 SPEC'D, first of the three. The owner is told of each match that ends with no card |
+| **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
+| **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
+
+The flag flip waits for 5f-3a and 5f-3b. It also waits for task 6850, the race of two first cards that make the personal project of one person.
 
 ## 5a, the stop limit
 
@@ -261,7 +265,7 @@ Verified against code on 2026-12-25. This section is slice 5f-1, task 6821. `rou
 7. **Two triggers.** One true condition starts one run. A matching trigger with no condition starts the run at each change.
 8. **The cost.** The reads of one event have their own sessions and one deadline of 1 second. The workflows of one owner share one read. A lost connection stops one workflow only.
 9. **The history.** A change that does not match writes no row. A condition that cannot be read writes one plain row in 60 seconds. A paused workflow writes no such row, because the door asks for the pause first.
-10. **A match with no free place** writes one row for each change. The row holds the ids of the app, the record and the history row. The limit of 5a, the cap of 5b and a rush of runs give such a row. 5f-3 builds the later start from it. A match that meets the cap at the gate has a run row with the same three ids.
+10. **A match with no free place** writes one row for each change. The row holds the ids of the app, the record and the history row. The limit of 5a, the cap of 5b and a rush of runs give such a row. 5f-3a tells the owner, and 5f-3b builds the later start from it. A match that meets the cap at the gate has a run row with the same three ids.
 11. **The write asks again**, in its own transaction and before the claim. The card does not ask. One enabled trigger must answer for the run:
    - Its condition became true in the change that started the run (`workflow_runs.change_id`).
    - Its field holds the value now, or the last change of the field is an earlier write of this same run. The history row names the run (`via_id`).
@@ -308,7 +312,8 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 - The write check passes when no enabled trigger with a condition hears the event any more, or when one with no condition does. The run then has the rules of 5b.
 - An owner with a row rule reads the history from the last change of a field of that rule. When such a field changes while a card waits, the run ends as `condition_gone`.
 - More than one page of later history rows (`PAGE_MAX`) reads as "a later change". The door then starts nothing, and an earlier write of the run does not count.
-- A match that finds no free place does not start later before 5f-3.
+- A trigger on `studio.record.created` only can lose a match. The record is created as approved, goes to pending, and comes back before the door reads the first event. The later change is an update, and this trigger does not hear it.
+- A match that finds no free place at the door does not start later before 5f-3b. One that meets the cap at the gate waits for 5f-3c.
 - A match of a paused workflow is lost and writes no row, as each event of a paused workflow.
 - A fault or a timeout can lose a match. The plain row does not name the record.
 - The change that brings a record into the rows of an owner with a row rule shows no old value. So it starts nothing.
@@ -316,7 +321,7 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 - The code reads the record with no lock. A change in the instant of the write comes too late, as in 5d.
 - Each member who reads the workflow reads the value in its trigger, as each other setting.
 
-**Out of scope:** the editor and the helper (5f-2), and the later start (5f-3). "Or", "is not", a second condition, money, a relation and a deleted record are out too. So is a scan of old records.
+**Out of scope:** the editor and the helper (5f-2), the message to the owner (5f-3a), the later start (5f-3b) and the repeat (5f-3c). "Or", "is not", a second condition, money, a relation and a deleted record are out too. So is a scan of old records.
 
 **Flag and migration.** The flag is `WORKFLOW_STUDIO_WRITE_ORGS`, read by `core.studio_write_on` only. No migration.
 

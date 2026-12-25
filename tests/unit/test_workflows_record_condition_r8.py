@@ -249,6 +249,24 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             _emit(v, app, "request", late)
         assert _statuses(v, wid) == ["paused"]
 
+    def test_more_later_rows_than_one_page_start_nothing(self, v):  # noqa: F811
+        """The value went and came back after a full page of edits of another tested field.
+        The page does not show it, so the late event may not say that nothing came later."""
+        from acb_common.paging import PAGE_MAX
+
+        app = v.intake[v.org_a]
+        wid = _hear(v, _config(app), _config(app, -1, "count"))
+        rec = _write(v, app, "request", {"state": "Open"})[1]
+        first = _write(v, app, "request", {"state": "Shut"}, rec)
+        for n in range(PAGE_MAX):
+            _write(v, app, "request", {"count": n}, rec)
+        _write(v, app, "request", {"state": "Open"}, rec)
+        last = _write(v, app, "request", {"state": "Shut"}, rec)
+        _emit(v, app, "request", first)
+        assert _runs_of(v, wid) == []
+        _emit(v, app, "request", last)
+        assert _statuses(v, wid) == ["paused"]
+
     def test_a_late_event_of_another_edit_never_takes_the_next_change(self, v):  # noqa: F811
         """The history page of the first edit starts at the row of the second one, because
         the first edit did not touch the field. That row has an event of its own."""
