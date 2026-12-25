@@ -38,7 +38,9 @@ def _sources() -> Iterator[tuple[Path, str]]:
     ("team_chat_wa_devices", "wa_link.py"), ("team_chat_wa_links", "wa_link.py"),
     ("team_channel_gaps", "ingest.py"),
     # FO-71b (task 6168): who tagged Mira.
-    ("team_channel_tags", "tags.py")])
+    ("team_channel_tags", "tags.py"), ("team_channel_answers", "answers.py"),
+    # FO-77 (task 5110): the people of a linked group.
+    ("team_channel_participants", "store.py"), ("team_chat_member_matches", "people.py")])
 def test_each_table_has_one_writer(table: str, writer: str) -> None:
     """One module adds a row. A second one is a second seam."""
     pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)

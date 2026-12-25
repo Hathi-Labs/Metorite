@@ -2277,9 +2277,17 @@ _AN_APP = (
 #: BRAIN-4c. The run-as consent, in the pack ``studio-approvals``: "consent to run the claims app as
 #: me", "withdraw my consent for the leave app", "which apps run as me?". A bare "consent" is out: a
 #: mail, a form and a contract use it too. "decline the claims app" counts only when the app ends the
-#: request, so "decline the claims app invoice" is out.
+#: request, so "decline the claims app invoice" is out. BRAIN-4d: a text or a part of
+#: the app after a consent is out, such as "I consent to the app terms". Each other word stays in,
+#: because a member must always find the way to take a consent back.
+_NO_APP_TEXT = (
+    r"(?!(?:['\u2019]s)?\s+(?:(?:new|updated|privacy|legal|marketing|user|usage|service|data)\s+){0,2}"
+    r"(?:terms|t&cs?|conditions|agreement|privacy|cookies?|newsletters?|marketing|updates?|design|layout|name"
+    r"|logo|survey|pricing|price|release|rollout|video|screenshots?)\b)"
+)
 _RUN_AS_ME = re.compile(
     r"(?i)\b(?:consents?|consented)\s+(?:to|for|on)\s+(?:(?:run|let|letting|running)\s+)?" + _AN_APP
+    + _NO_APP_TEXT
     + r"|\bmy\s+consent\s+(?:back\s+)?from\s+" + _AN_APP
     + r"|\bdecline\s+" + _AN_APP + r"(?=\s*(?:[.,!?;]|$)|\s+(?:please|now)\b)"
     r"|\b(?:let|allow|stop|run|want|does|do)\s+" + _AN_APP
@@ -4557,10 +4565,10 @@ def seamless_any() -> bool:
 # holds a :class:`PackRun` that is not read-only, in an org that is not
 # covered. ``_tool_injection._apply_tool_packs`` decides the set ONCE for each
 # run and keeps it in :attr:`PackRun.retired`. :func:`packs_on` reads the flag too,
-# for :data:`CRM_SETUP_PACKS`. A
-# run with no record (a shared room, a delegated run, a run with no card, a
-# batch run, an exit of the apply with None) keeps each specialist, until
-# RSA-3 moves those callers. Fence: ``tests/unit/test_specialists_retired.py``.
+# for :data:`CRM_SETUP_PACKS`. A run with no record (a shared room, a delegated
+# run, a run with no card, a batch run, an exit of the apply with None) keeps
+# each specialist, until RSA-3 moves those callers. Row H is built: the routes
+# ``/agent/run`` and ``/agent/run/async`` refuse a run of a retired owner. Fence: ``tests/unit/test_specialists_retired.py``.
 
 #: The owners whose specialist the chat path retires (RSA-2). CRM joined with
 #: RSA-2a (task 4564): :data:`CRM_SETUP_PACKS` hold the 56 tools that no pack held,
@@ -4629,8 +4637,9 @@ def specialists_retired_on(org: object) -> bool:
 
     The caller passes the bound tenant of the run (``current_tenant()``),
     never a value from request input (R5). The callers are :func:`packs_on` and
-    :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`, and
-    ``orchestrator._tool_injection._apply_tool_packs``. Any value other than
+    :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
+    ``orchestrator._tool_injection._apply_tool_packs`` and
+    ``gateway.routes.agent._refuse_retired_agent`` (RSA-3 row H). Any value other than
     empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
     ``tests/unit/test_specialists_retired.py``.
     """

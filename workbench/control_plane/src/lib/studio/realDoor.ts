@@ -62,7 +62,8 @@ import { fetchPlace, fetchRoute } from "@/lib/maps/host";
 import type { PlaceDoor } from "@/lib/maps/place";
 import type { RouteDoor } from "@/lib/maps/route";
 import type { PlaceAnswer, PlaceRequest, RouteRequest, RouteResult } from "@/lib/maps/types";
-import { WAITING_SENTENCE } from "./doorWords";
+import { READ_ONLY_SENTENCE, WAITING_SENTENCE } from "./doorWords";
+import { type MemberCan, parseCan } from "./memberCan";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
   isClickAction,
@@ -119,7 +120,7 @@ export const NEEDS_CONNECTION_SENTENCE =
 export const NOT_OPEN_SENTENCE = "This action is not open on this page.";
 export const APPROVAL_SENTENCE =
   "Direct edits are not on for your workspace yet, so this change was not saved.";
-export { WAITING_SENTENCE };
+export { READ_ONLY_SENTENCE, WAITING_SENTENCE };
 export const GONE_SENTENCE = "That record is gone. Reload the list.";
 /**
  * STU-FILE-12 (task 6454). The 404 of `door.file` and `door.download`. The serve route gives ONE 404 body for a file
@@ -129,11 +130,6 @@ export const GONE_SENTENCE = "That record is gone. Reload the list.";
 export const FILE_GONE_SENTENCE = "You cannot open this file. It is gone, or you do not have access to it. Reload the page.";
 export const UNPUBLISHED_SENTENCE = "This package has no such object yet. Publish the package first.";
 export const SIGN_IN_SENTENCE = "Your session ended. Sign in again.";
-/**
- * J2a. A viewer reads an app that another member owns, through an install. The door
- * refuses each write of a viewer with 403 `read_only`.
- */
-export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can change it.";
 /** BRAIN-8b. The 403 of a core read: the CRM or Projects does not open its records to this member. */
 export const CORE_DENIED_SENTENCE = "You do not have access to these records. Ask an admin of your workspace for access.";
 /** BRAIN-8b. The arguments of a core read hold a key of a write. */
@@ -1012,6 +1008,8 @@ export interface ObjectRow {
     lines?: string | null;
     /** SHARE-2b. The stored level of a sensitive field. A normal field has none. */
     sensitivity?: string | null;
+    /** SHARE-1f-2. No write of this member sets the field (`withClosed`). The gateway never sends it. */
+    closed?: boolean;
   }>;
   rules: Array<Record<string, unknown>>;
   /** STU-AF5c. The record page of the manifest object (`RecordDef`). The store row has none, so `getPackage` copies it. */
@@ -1031,6 +1029,8 @@ export interface PackageDetail {
   id: string;
   name: string;
   access: PackageAccess;
+  /** SHARE-1f-2. What a viewer may do on each object. Absent for the owner, and while the flag is off. */
+  can?: MemberCan;
   actions: DeclaredAction[];
   objects: ObjectRow[];
   /** The views and the pages of the manifest (AF-1). Empty when the manifest has none. */
@@ -1128,6 +1128,20 @@ export async function listPackages(fetchImpl: typeof fetch = fetch): Promise<Pac
   }));
 }
 
+/**
+ * BRAIN-1. The apps that the member can open: their own, then the ones that an install gives them. The gateway
+ * leaves the installed ones out while `STUDIO_APP_INDEX_ORGS` leaves the org out.
+ */
+export async function listSeenApps(fetchImpl: typeof fetch = fetch): Promise<{ id: string; name: string; mine: boolean }[]> {
+  const body = await getJson("/api/studio/packages?scope=seen", fetchImpl);
+  const rows = (key: "packages" | "installed", mine: boolean) => {
+    const raw = isObject(body) && Array.isArray(body[key]) ? (body[key] as unknown[]) : [];
+    return raw.filter(isObject).map((p) => ({ id: String(p.id), name: String(p.name ?? ""), mine }));
+  };
+  const own = rows("packages", true);
+  return [...own, ...rows("installed", false).filter((p) => !own.some((o) => o.id === p.id))];
+}
+
 /** One package in the admin view (J4). The gateway names the owner, and holds no manifest and no reason text. */
 export interface OrgPackage extends PackageSummary {
   owner_email: string;
@@ -1193,7 +1207,8 @@ function packageDetail(id: string, body: unknown): PackageDetail {
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
   const access = packageAccess(pkg);
-  const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  const can = access === "viewer" ? parseCan(pkg.can) : undefined;
+  const detail = { ...manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects), ...(can ? { can } : {}) };
   // STU-RUN-2: the published version of the owner's app. It holds no draft hash and no draft manifest.
   if (access === "owner" && pkg.live === true && typeof pkg.version === "number" && pkg.version > 0) {
     return { ...detail, live: true, liveVersion: pkg.version };

@@ -100,6 +100,8 @@ export type RunSummary = {
   id: string;
   version: number;
   trigger_kind: string;
+  /** "safe" for a safe test, which sent nothing (FO-61a). */
+  run_mode?: "safe" | null;
   status: RunStatus;
   error: string | null;
   started_by: string;
@@ -112,6 +114,8 @@ export type NodeResult = {
   output?: unknown;
   error?: string;
   duration_ms?: number;
+  /** In a safe test: the steps that gave this step no data to read. */
+  no_data_from?: string[];
 };
 
 export type RunDetail = RunSummary & {
@@ -129,6 +133,7 @@ export type RunEvent = {
   output?: unknown;
   error?: string;
   duration_ms?: number;
+  no_data_from?: string[];
   ts?: number;
 };
 
@@ -231,6 +236,20 @@ export type Catalog = {
   integrations: CatalogIntegration[];
   tools: CatalogTool[];
   modules: ModuleSummary[];
+  /**
+   * BRAIN-5c. Absent: only a schedule starts a Studio write in this org.
+   * Present: a record change can start it too. `blocked` is the plain sentence
+   * of the gateway when the step cannot run yet, and `null` when it can.
+   */
+  record_write?: RecordWrite | null;
+};
+
+/** What the gateway says about a Studio write that a record change starts. */
+export type RecordWrite = {
+  open_cards_max: number;
+  blocked: string | null;
+  /** The words that make a field key a secret: a whole part, or a pair anywhere. The gateway owns them. */
+  secret_names?: { parts: string[]; pairs: string[] };
 };
 
 export type GeneratedModule = {
