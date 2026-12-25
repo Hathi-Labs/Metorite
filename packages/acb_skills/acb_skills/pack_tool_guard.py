@@ -885,6 +885,6 @@ def strict_tool(fn: Any) -> Any:
 
     name, about = fn.__name__, fn.__doc__ or ""
     base: Any = FunctionTool(name=name, description=about, func=fn).input_model
-    model: Any = type(base.__name__, (base,), {"model_config": ConfigDict(extra="forbid"),
-                                         "__module__": base.__module__})
-                                              return _Strict(name=name, description=about, func=fn, input_model=model)
+    model: Any = type(base.__name__, (base,), {
+        "model_config": ConfigDict(extra="forbid"), "__module__": base.__module__})
+    return _Strict(name=name, description=about, func=fn, input_model=model)
