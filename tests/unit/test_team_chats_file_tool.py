@@ -8,6 +8,7 @@ the door of ``test_team_chats_pack.py``, and the readers are the real ones.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 import struct
@@ -317,6 +318,27 @@ async def test_bytes_that_do_not_come_are_no_file(share, monkeypatch, answer, co
     monkeypatch.setattr(tc, "MAX_FILE_BYTES", 64)
     share(b"half", "text/plain", answer=answer)
     assert await _open() == tc.refusal(code)
+
+
+def test_the_tool_and_the_gateway_have_one_cap() -> None:
+    from gateway.team_channels import files
+
+    assert tc.MAX_FILE_BYTES == files.MAX_BYTES == 16 * 1024 * 1024
+
+
+class _Slow(httpx.AsyncByteStream):
+    """A body that sends a byte, and then waits."""
+
+    async def __aiter__(self) -> Any:
+        yield b"h"
+        await asyncio.sleep(30)
+
+
+async def test_a_slow_body_ends_at_the_time_limit(share, monkeypatch) -> None:
+    assert pin.BYTES_TOTAL_S == 130.0
+    monkeypatch.setattr(pin, "BYTES_TOTAL_S", 0.2)
+    share(b"half", "text/plain", answer=lambda _r: httpx.Response(200, stream=_Slow()))
+    assert await asyncio.wait_for(_open(), 10) == tc.refusal("no_answer")
 
 
 async def test_the_request_names_the_member_and_nothing_else(share) -> None:

@@ -14,7 +14,7 @@ bytes go to the object store.
 2. The cap of the day, :data:`FILES_A_DAY` for each org.
 3. The type of the bytes, in a thread.
 4. The object, when the object store is on.
-5. A session: the lock of the group. Then the flag, the device and the link
+5. A session: the lock of the group. Then the flag, the link and the device
    once more, under a shared lock. Then the row.
 
 When a person deleted the message, unlinked the group or removed the number
