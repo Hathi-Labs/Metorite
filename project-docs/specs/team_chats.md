@@ -1160,7 +1160,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 
 Fences of 3b: `test_team_chats_pack.py`, `test_team_chats_file_tool.py`, `test_attachment_analyze_image.py` and `test_tool_result_spill.py`. Fences of 3c: `test_email_save_attachment.py`, `test_package_artifacts.py`, `test_held_card_writes.py` and `test_team_chats_files.py`.
 
-FILES-6 gets its "done when" here from its own audit, before its build.
+FILES-6 is in §7.15.9.
 
 #### 7.15.8 The page shows the files (FILES-4a and FILES-4b)
 
@@ -1230,6 +1230,43 @@ FILES-6 gets its "done when" here from its own audit, before its build.
 3. "Go to the message" opens the message. Back returns to the tab, with its filter and its place (e2e).
 4. A link with `?message=` still opens the messages.
 5. The owner approved the captures, as in 4a.
+
+#### 7.15.9 An export brings its files (FILES-6)
+
+**Not built. The design waits for its audit.** The slice is HIGH, dark behind `TEAM_CHATS_FILES_ORGS`, and it needs FILES-1a and FILES-4 on `main`.
+
+**The demo.** An admin exports a group from the phone with "Include media" and picks the zip. The messages come in, and then a line counts the files. A named reader opens a photo of last month in its message, and asks Mira about it.
+
+**Why.** The live number brings only the files from after the switch-on. The old photos and offers of a group are in the export only.
+
+1. **The page opens the zip.** An import holds about 380 MB in the gateway and takes 30 MB at most. A zip with media can be larger. So the page reads the zip on the phone or the computer, with the one zip reader `src/lib/zipRead.ts`. It sends the text of the chat first, through the import route of today. Then it sends the files, one request for each file. The gateway never opens a zip with media.
+2. **The limits of the page.** A zip of 256 MB and 20,000 entries at most. The page reads the zip in parts and holds one file at a time. A zip with no media goes the way of today. Off the flag, the page sends the chat text only. One line then says that the files do not come in.
+3. **The gateway says which files it wants.** The answer of an import gains `files`, a list of `{message_id, name}`. It holds each media message of this export that has a name and no file yet. It holds 1,000 entries at most, the newest first. It is empty off the flag. It names only names that the admin just sent.
+4. **An older import with no names.** An export without media gives a message no name, and a later export with media has the same key. So an import fills `media_name` of its own rows of `source = 'export'` where the name is null. It changes no other column and no other source.
+5. **The door.** `POST /team-chats/{id}/files/{message_id}` takes one file in the form of `read_form`, with a cap of 16 MB. It asks for the right of an import (`MANAGE`), and the flag. The name of the file must equal the `media_name` of the message. The message must be of the source `export` and must have no file. Each other case gives one 404 with `no_file`. The caller gets no byte and no text back, so an admin who is no reader reads nothing.
+6. **The store.** The steps after the check are the ones of `group_files.take`. They are the bytes of the org, the type in a thread, and the object with no session open. The lock of the group and the row come last. The two paths share one function. The link and the device play no part, because the file comes from a person.
+7. **Two files of one name.** A name that two messages of the import hold, or two entries of the zip, brings no file. The page counts them in "could not be placed".
+8. **What does not come.** A sticker, a contact card and a file over 16 MB. The zip holds no view-once message. A name with a path counts by its last part, and nothing is written to a disk.
+9. **The caps.** 1,000 files a day for each org through this door, apart from the 300 of the live number. The bytes count in the one cap of the org (§7.15.1 item 5). At a full org, the page stops and says so.
+10. **The places.** The door takes 1 file at a time for each org and 2 in total. The next one gets 503 `busy`, and the page waits and tries again, three times. An upload that stops halfway loses nothing: the same zip a second time sends only what is missing.
+11. **The page.** The dialog shows "Files: 12 of 80", and a button "Stop". At the end one line says how many came in and how many did not, with the cause. The dialog closes at any time after the messages are in, and the files that came in stay.
+12. **How it goes away.** Each rule of §7.15.4 holds with no new code, because the row is the same row.
+13. **No log line** holds a name, a person, a group or a key.
+
+**Known limit.** The export and the live number each hold a copy of one photo, and both show (§7.15.6 item 7). The two rows have the same `sha256` when the bytes are equal. Nobody measured how often WhatsApp gives equal bytes. So this slice hides no copy.
+
+**Done when** (a real database, `tests/unit/test_team_chats_files_export_r8.py`, and `lib/exportFiles.test.ts`):
+
+1. An export with a photo and a PDF comes in through the real parser and both routes. A reader opens both. A second run of the same zip adds nothing.
+2. An import without media comes first, and then one with media. The message gets its name and its file. A message of the live number does not change.
+3. No row comes from a wrong name, or from a member with no right. The same holds for a message of the live number, of another group or of another org, and for one that has a file. Each such message gives one equal refusal.
+4. Off the flag, `files` is empty and the door refuses. The import of today gives the same answer as before.
+5. Four cases get their own code, and the page says each one: a file over 16 MB, a full org, the cap of the day, and a second file at one time.
+6. A name that comes two times brings no file. A name with `../` finds its last part only.
+7. A forget, `keep_days` and the removal of the group take the file, with its object.
+8. The page holds one file in memory at a time. A zip that lies about a size is refused with the words of today.
+
+**Open point for the audit.** An Android share (§7.14) keeps the zip in the browser until the admin presses the button. Its limit is 30 MB today, and this slice raises it only for a zip with media.
 
 ## 8. The page and the Shell manifest (R9)
 
