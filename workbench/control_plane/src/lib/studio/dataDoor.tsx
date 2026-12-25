@@ -35,12 +35,16 @@ export interface RowsMeta {
    * it is not there, and a block then shows "Restricted". A core target has no entry.
    */
   names?: RelationNames;
+  /** Task 6781. The files of the answer that the member may open, by id. Their names are in `names` too. */
+  files?: ShownFiles;
 }
+/** Task 6781. The name and the type of each stored file of an answer, by its id. */
+export type ShownFiles = Readonly<Record<string, { name: string; mime: string }>>;
 const META = Symbol.for("studio.rowsMeta");
 
 /** Attach the paging facts of an answer to its rows. Returns the same array. */
 export function withMeta(rows: Row[], meta: RowsMeta): Row[] {
-  if (meta.total === undefined && meta.atLeast === undefined && meta.names === undefined && meta.truncated !== true) return rows;
+  if (meta.total === undefined && meta.atLeast === undefined && meta.names === undefined && meta.files === undefined && meta.truncated !== true) return rows;
   Object.defineProperty(rows, META, { value: meta, enumerable: false, configurable: true });
   return rows;
 }
