@@ -1149,16 +1149,21 @@ class AudienceCursorUnknown(ValueError):
 AUDIENCE_PAGE = 50
 
 
-def _group_members_sql() -> str:
+def _group_members_sql(ids: str = "") -> str:
     """Each ACTIVE member of each group of the bound org, as ``subject`` and
     ``user_id``. It is ``core._MY_GROUPS_SQL`` with the member in the answer
-    and not in the filter, so the store keeps no copy of its rule."""
+    and not in the filter, so the store keeps no copy of its rule.
+
+    *ids* is an SQL query of member ids of the bound org, for the groups of these
+    members alone. An array of them takes the index on the member of a team, also
+    with ``enable_nestloop`` off, so 500,000 memberships cost no scan."""
     one, subject = "lower(au.email) = :email AND ", "AS subject"
     if _MY_GROUPS_SQL.count(one) != 1 or _MY_GROUPS_SQL.count(subject) != 1:
         raise RuntimeError("routes/projects/core._MY_GROUPS_SQL changed shape. It must hold "
                            f"{one!r} and {subject!r} once.")
     body = _MY_GROUPS_SQL.replace(one, "").replace(subject, f"{subject}, au.id AS user_id")
-    return f"{body.strip()} AND g.organization_id = {_BOUND_ORG}"
+    mine = f" AND m.user_id = ANY(ARRAY({ids}))" if ids else ""
+    return f"{body.strip()} AND g.organization_id = {_BOUND_ORG}{mine}"
 
 
 #: The plan of :func:`_audience_sql`, for this transaction only. A new org has
@@ -1170,6 +1175,11 @@ def _group_members_sql() -> str:
 #: a new type, and it restores only a value that was on. After a local ``off``
 #: the pooled connection keeps ``off`` for each later request.
 _AUDIENCE_PLAN_SQL = "SELECT set_config('enable_nestloop', 'off', true)"
+
+#: The end of :data:`_AUDIENCE_PLAN_SQL`, for a caller that runs more statements
+#: in the transaction. A later statement that needs a nested loop has the price
+#: 1e10 without it, and Postgres then compiles it for 0.1 s (SHARE-3a-3a).
+AUDIENCE_PLAN_END_SQL = "SET LOCAL enable_nestloop TO DEFAULT"
 
 
 def _groups_of_org_sql() -> str:
@@ -1183,8 +1193,12 @@ def _groups_of_org_sql() -> str:
 
 
 @cache
-def _audience_sql() -> str:
+def _audience_sql(named: bool = False) -> str:
     """The ONE statement of :func:`read_audience`.
+
+    With *named*, each part reads the addresses ``:only`` alone, and each active
+    one of them is on the page (SHARE-3a-3a). The card of a share runs it under
+    the org lock, so it never sorts out each person of the app. Without *named*, the text holds no part of this.
 
     It gives five sorts of rows, by ``part``: the ``app``, each ``install``,
     each ``reach`` (one private install and one address), each ``person`` of
@@ -1215,6 +1229,16 @@ def _audience_sql() -> str:
             " AND package_install.state <> 'archived'")
     private = f"{mine} AND package_install.scope_kind = 'private'"
     owned = "EXISTS (SELECT 1 FROM app)"
+    asked = "= ANY(CAST(:only AS text[]))"
+    pins = f" AND package_install.scope_subject {asked}" if named else ""
+    shares = f" AND lower(g.subject) {asked}" if named else ""
+    # A row for each named person, with a share or with none.
+    more = (" UNION SELECT CAST(NULL AS uuid), named.email, false"
+            " FROM unnest(CAST(:only AS text[])) AS named(email)" if named else "")
+    who = f"lower(u.email) {asked}" if named else (
+        "(lower(u.email) IN (SELECT r.email FROM reached AS r)) IS TRUE")
+    on_page = "true" if named else "p.shared"
+    teams = _group_members_sql("SELECT person.id FROM person" if named else "")
     cursor = ("(SELECT lower(c.email) FROM app_user AS c"
               f" WHERE c.organization_id = {_BOUND_ORG} AND c.id = CAST(:after AS uuid))")
     return (
@@ -1230,17 +1254,17 @@ def _audience_sql() -> str:
         f" FROM package_install WHERE {mine}),"
         " reached AS MATERIALIZED (SELECT package_install.id AS install_id,"
         " package_install.scope_subject AS email, false AS shared"
-        f" FROM package_install WHERE {private}"
+        f" FROM package_install WHERE {private}{pins}"
         " UNION SELECT package_install.id, lower(g.subject), true"
         f" FROM package_install JOIN app_grants AS g ON g.organization_id = {_BOUND_ORG}"
-        f" AND {SHARE_ROW} WHERE {private}),"
+        f" AND {SHARE_ROW} WHERE {private}{shares}{more}),"
         " person AS MATERIALIZED (SELECT u.id, lower(u.email) AS email, u.display_name, u.status,"
         " (lower(u.email) IN (SELECT r.email FROM reached AS r WHERE r.shared)) IS TRUE AS shared"
         f" FROM app_user AS u WHERE u.organization_id = {_BOUND_ORG}"
         " AND u.status <> 'removed'"
-        " AND (lower(u.email) IN (SELECT r.email FROM reached AS r)) IS TRUE),"
-        " page AS MATERIALIZED (SELECT p.id FROM person AS p WHERE p.shared"
-        " AND p.status = 'active' AND p.email <> :owner"
+        f" AND {who}),"
+        " page AS MATERIALIZED (SELECT p.id FROM person AS p"
+        f" WHERE {on_page} AND p.status = 'active' AND p.email <> :owner"
         f" AND p.email COLLATE \"C\" > COALESCE({cursor}, '')"
         " ORDER BY p.email COLLATE \"C\" LIMIT :page)"
         # The columns: part, id, kind, subject, version, state, ends_at,
@@ -1267,7 +1291,7 @@ def _audience_sql() -> str:
         " UNION ALL SELECT 'member', CAST(gm.user_id AS text), NULL, NULL, NULL, NULL, NULL,"
         " NULL, NULL, NULL, NULL, NULL, NULL, min(inst.n), array_agg(CAST(inst.n AS text))"
         " FILTER (WHERE (gm.user_id IN (SELECT page.id FROM page)) IS TRUE)"
-        f" FROM inst JOIN ({_group_members_sql()}) AS gm"
+        f" FROM inst JOIN ({teams}) AS gm"
         " ON lower(gm.subject) = inst.scope_subject"
         " WHERE inst.live AND inst.scope_kind = 'group'"
         " AND (gm.user_id IN (SELECT person.id FROM person)) IS TRUE"
@@ -1275,8 +1299,8 @@ def _audience_sql() -> str:
     )
 
 
-async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None = None
-                        ) -> AudienceRows | None:
+async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None = None,
+                        only: Sequence[str] | None = None) -> AudienceRows | None:
     """Who the installs of *app_id* reach, for its owner (WS-STU SHARE-3a-1).
 
     *db* is a session that the caller opened with ``tenant_session(org)``, and
@@ -1289,12 +1313,20 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
     *after* is the ``user_id`` of the last person of the page before, as a
     UUID. A page holds :data:`AUDIENCE_PAGE` people by address. The person may
     have lost the share since, but an id with no member in the bound org raises
-    :class:`AudienceCursorUnknown`."""
+    :class:`AudienceCursorUnknown`.
+
+    *only* holds folded addresses. The page then holds these people alone, and
+    each of them comes back, with a share or with none. ``install_id`` is then
+    empty in one row of the person. An archived install drops its shares here, so
+    without that row a person of the org install would be lost. Only the card of
+    a share sends it (SHARE-3a-3a)."""
     app = _app_id(app_id)
     await db.execute(text(_AUDIENCE_PLAN_SQL))
-    rows = (await db.execute(text(_audience_sql()), {
-        "app": app, "owner": (owner or "").strip().lower(), "after": after,
-        "page": AUDIENCE_PAGE})).all()
+    bind = {"app": app, "owner": (owner or "").strip().lower(), "after": after,
+            "page": AUDIENCE_PAGE}
+    if only is not None:
+        bind["only"] = list(only)
+    rows = (await db.execute(text(_audience_sql(only is not None)), bind)).all()
     mine = next((r for r in rows if r.part == "app"), None)
     if mine is None:
         return None
@@ -1314,11 +1346,32 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
             team=None if r.name is None else str(r.name))
             for r in rows if r.part == "install"),
         people=tuple(AudiencePerson(
-            install_id=str(r.id), user_id=str(who.id), email=str(who.email),
+            install_id="" if r.id is None else str(r.id), user_id=str(who.id), email=str(who.email),
             name=None if who.name is None else str(who.name), status=str(who.state),
             shared=bool(r.flag), on_page=bool(who.flag), teams=teams.get(str(who.id), ()))
             for r in rows if r.part == "reach"
             and (who := members.get(str(r.email))) is not None))
+
+
+async def read_groups_of(db: Any, emails: Sequence[str]) -> dict[str, frozenset[str]]:
+    """The ``group:<slug>`` subjects of each active member of *emails* in the
+    bound org, folded as ``crm/access.my_groups`` folds them (SHARE-3a-3a). One
+    plain read. *emails* are folded. A person with no group is not in it.
+
+    Run it after :data:`_AUDIENCE_PLAN_SQL`, so before
+    :data:`AUDIENCE_PLAN_END_SQL`. With nested loops and no table statistics it
+    reads the members once for each membership."""
+    ids = (f"SELECT n.id FROM app_user AS n WHERE n.organization_id = {_BOUND_ORG}"
+           " AND lower(n.email) = ANY(CAST(:emails AS text[]))")
+    rows = (await db.execute(text(
+        "SELECT lower(u.email) AS email, gm.subject FROM app_user AS u"
+        f" JOIN ({_group_members_sql(ids)}) AS gm ON gm.user_id = u.id"
+        f" WHERE u.organization_id = {_BOUND_ORG}"
+        " AND lower(u.email) = ANY(CAST(:emails AS text[]))"), {"emails": list(emails)})).all()
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(str(r.email), set()).add(str(r.subject).lower())
+    return {email: frozenset(found) for email, found in out.items()}
 
 
 async def install_at_scope(
@@ -1427,6 +1480,16 @@ async def locked_install(db: Any, install: str, act: str) -> tuple[Any, ...]:
     """
     await _lock_org(db, act)
     row = (await db.execute(text(_INSTALL_FOR_UPDATE_SQL), {"install": install})).first()
+    if row is None:
+        raise InstallNotFound("install_not_found", "No install has this id.")
+    return tuple(row)
+
+
+async def read_install_row(db: Any, install: str) -> tuple[Any, ...]:
+    """The row of :func:`locked_install`, with no lock and no write. The check
+    of a share reads it (SHARE-3a-3a)."""
+    row = (await db.execute(
+        text(_INSTALL_FOR_UPDATE_SQL.removesuffix(" FOR UPDATE")), {"install": install})).first()
     if row is None:
         raise InstallNotFound("install_not_found", "No install has this id.")
     return tuple(row)

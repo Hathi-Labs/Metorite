@@ -58,6 +58,7 @@ from gateway.routes.team_chats.core import (
     require_team_chats,
     write_session,
 )
+from gateway.routes.team_chats.people_refresh import refresh as refresh_people
 from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import chat_admin, store, wa_control, wa_link
 from gateway.team_channels.flags import team_chats_connect_allowed
@@ -361,6 +362,13 @@ async def _link(request: Request, user: UserContext) -> dict[str, Any]:
     # A joined group keeps the period of its channel, so the audit row holds
     # the period of the channel and not the asked one.
     wa_link.record_link(by, linked, chat.get("keep_days") if isinstance(chat, dict) else None)
+    # FO-77: who is in the group. The link stands without it, and Mira then
+    # posts nothing there. Off its flag it asks for nothing.
+    try:
+        await refresh_people(linked.channel_id)
+    except Exception as exc:  # the link is committed
+        _log.warning("team_chats.people_at_link", channel_id=linked.channel_id,
+                     error=type(exc).__name__)
     return {"chat": chat, "joined": linked.joined}
 
 

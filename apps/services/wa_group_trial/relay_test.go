@@ -41,6 +41,7 @@ type fakeDevice struct {
 	logoutErr    error
 	logoutGate   chan struct{} // a logout waits for it when it is set
 	download     func(ctx context.Context, file whatsmeow.DownloadableMessage) ([]byte, error)
+	send         func(ctx context.Context, to types.JID, m *waE2E.Message, extra []whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 }
 
 func (f *fakeDevice) note(call string) {
@@ -93,6 +94,17 @@ func (f *fakeDevice) Download(ctx context.Context, file whatsmeow.DownloadableMe
 		return nil, errors.New("no file")
 	}
 	return f.download(ctx, file)
+}
+
+func (f *fakeDevice) SendMessage(ctx context.Context, to types.JID, m *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	f.note("send")
+	f.mu.Lock()
+	send := f.send
+	f.mu.Unlock()
+	if send == nil {
+		return whatsmeow.SendResponse{}, errors.New("no send")
+	}
+	return send(ctx, to, m, extra)
 }
 
 func (f *fakeDevice) DecryptSecretEncryptedMessage(context.Context, *events.Message) (*waE2E.Message, error) {

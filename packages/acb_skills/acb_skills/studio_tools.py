@@ -7470,8 +7470,9 @@ WRITE_REFUSALS: dict[str, str] = {
                           "password, credential or api_key in it. Nothing was saved. Tell the "
                           "member to change that field in the app."),
     "bad_args": ("The change holds a value that the approval cannot show exactly: a whole "
-                 "number past 2^53 - 1, a number that is not finite, or a hidden character. "
-                 "Nothing was saved. Change the value and ask again."),
+                 "number past 2^53 - 1, a number that is not finite, a hidden character, or "
+                 "more than 20 levels of lists and objects. Nothing was saved. Change the "
+                 "value and ask again."),
     "payload_too_large": ("The change is too large for one approval, so nothing was saved. "
                           "Send a smaller change."),
     "body_too_large": ("The change is too large for one approval, so nothing was saved. "
@@ -8151,7 +8152,7 @@ async def studio_app_read(
 # route's, with the route's message. The approve and the reject ALWAYS show
 # one card, in a clear chat too, because neither move can be undone and the
 # list puts text of another member in the chat. The approve refuses a version
-# whose manifest the chat cannot show whole. The share twin is J2b-3b.
+# whose manifest the chat cannot show whole. The share twin is SHARE-3a-3b.
 
 #: Copies of route and store values. A package cannot import the gateway, so
 #: ``test_studio_package_approval_tools.py`` reads each copy against the real value.

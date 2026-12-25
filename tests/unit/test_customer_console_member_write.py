@@ -733,7 +733,7 @@ class TestTheCapRollsThePromotionBack:
         """A colleague refused a seat stays ``invited`` and no seat is burned.
 
         Measured in review round 1 (finding 3): ``activate_invited_member`` and
-        ``_allocate_core_seat`` share one transaction, so the seat-cap
+        ``_allocate_member_seat`` share one transaction, so the seat-cap
         ``HTTPException`` unwinds the promotion with it. The comment above the
         promotion used to claim the OPPOSITE order of events; this pins the
         real one so neither the comment nor the behaviour can drift silently.

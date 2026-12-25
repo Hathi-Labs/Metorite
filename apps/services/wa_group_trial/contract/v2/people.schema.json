@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plain answer of /v2/people. The number of the device is not in it",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "people",
+    "whole"
+  ],
+  "properties": {
+    "people": {
+      "type": "array",
+      "maxItems": 2000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "phone": {
+            "description": "Digits only. Left out when WhatsApp hides the phone.",
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "lid": {
+            "description": "The id of the person at WhatsApp. It is never a phone.",
+            "type": "string",
+            "maxLength": 255,
+            "pattern": "^[^@\\s]+@lid$"
+          }
+        }
+      }
+    },
+    "whole": {
+      "description": "False when a person can be missing. The gateway then counts the people as unknown.",
+      "type": "boolean"
+    }
+  }
+}
