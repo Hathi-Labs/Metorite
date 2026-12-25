@@ -217,8 +217,9 @@ def test_r8_what_moves_between_the_read_and_the_save_gives_409(aworld, move: str
                     db, app_id=w.pid, scope_kind="group", scope_subject=SALES)
                 await db.execute(text("UPDATE package_install SET version = 2 WHERE id = "
                                       "CAST(:i AS uuid)"), {"i": found.id})
-        else:
+        else:  # The same map at the same version, on the install of the team.
             scope = SALES
+            assert (await _put(w, w.pid, read["role_map"], scope))[0] == 200
         before = _stored(w, w.pid)
         return before, await _put(w, w.pid, {EDITOR: [ANA]}, scope, based_on=read["map_hash"])
 
@@ -525,6 +526,19 @@ def test_r8_200_subjects_in_an_org_of_5000_people(aworld, monkeypatch) -> None:
     assert {private[p]["reason"] for p in people} == {"another_install_in_front"}
     assert first[people[7]]["name"] == "Person 8" and first[teams[3]]["name"] == "Team 4"
     assert times["get"] < 3 and len(held) == 3 and max(held) < 1, (times, held)
+
+
+def test_r8_a_map_with_no_person_reads_its_teams(aworld) -> None:
+    w = aworld
+
+    async def go() -> list[Any]:
+        assert (await _put(w, w.pid, {EDITOR: ["org", SALES]}))[0] == 200
+        await aud._install(w, "org")
+        return [(await _get(w, w.pid))["reach"], (await _put(w, w.pid, {EDITOR: ["org"]}, "org"))[1]["reach"]]
+
+    private, org = _run(w, go)
+    assert _why(private) == {"org": "another_install_in_front", "sales": "another_install_in_front"}
+    assert org == {"org": {"name": None, "opens": True, "reason": None}}
 
 
 def test_r8_an_id_of_nobody_and_a_scope_with_no_install(aworld) -> None:
