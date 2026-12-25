@@ -89,6 +89,7 @@ from gateway.routes.projects.core import (
     row_to_dict,
     run_reach,
     run_visibility,
+    seed_order_board,
     status_order_sql,
     status_owner_id,
     task_row,
@@ -553,6 +554,7 @@ async def ensure_personal_project(db: Any, email: str) -> Any:
     })
     project_id = str(project.id)
     await grant_personal_owner(db, project_id, email)
+    await seed_order_board(db, project_id, email)
     # Ordered, and the order is the whole answer: a capture lands in the FIRST
     # lane. There is no `is_default` on a status any more (2026-09-06) — see
     # `core.load_default_status` — and "Inbox" leads because it is first.
@@ -626,6 +628,7 @@ async def mint_personal_child(db: Any, email: str, root: Any, name: str) -> Any:
         "owns_statuses": False,
     })
     await grant_personal_owner(db, str(child.id), email)
+    await seed_order_board(db, str(child.id), email)
     return child
 
 

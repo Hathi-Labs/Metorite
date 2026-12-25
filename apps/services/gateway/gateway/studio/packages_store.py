@@ -5298,6 +5298,13 @@ class InstallTarget:
         return self.live_holds_code and self.live_review != "approved"
 
 
+async def read_install_target(db: Any, member: str, package_id: str) -> InstallTarget | None:
+    """The answer of :func:`lock_for_install` with no lock (SHARE-3a-3a). A
+    publish can move the package after it, so no write may trust it."""
+    return await _install_target(
+        db, member, package_id, _INSTALL_LOCK_SQL.removesuffix(" FOR KEY SHARE"))
+
+
 async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarget | None:
     """Lock the package *package_id* of *member* ``FOR KEY SHARE``, and read
     its live version (``package_host.md`` §5.5, PKG-8b).
@@ -5317,8 +5324,13 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     of another member or org, an App Workshop app and an archived package.
     The read writes nothing.
     """
+    return await _install_target(db, member, package_id, _INSTALL_LOCK_SQL)
+
+
+async def _install_target(db: Any, member: str, package_id: str,
+                          sql: str) -> InstallTarget | None:
     pid = _package_id(package_id)
-    row = (await db.execute(text(_INSTALL_LOCK_SQL), {"m": _member(member), "id": pid})).first()
+    row = (await db.execute(text(sql), {"m": _member(member), "id": pid})).first()
     if row is None:
         return None
     live = None if row[0] is None else int(row[0])

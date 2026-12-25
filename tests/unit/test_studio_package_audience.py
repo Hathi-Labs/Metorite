@@ -561,7 +561,8 @@ def test_the_route_writes_no_log_and_no_audit_row() -> None:
         }
 
 
-def test_the_read_is_one_statement_with_the_org_in_each_table_and_no_lock() -> None:
+@pytest.mark.parametrize("named", [False, True], ids=["the page", "the named people of a card"])
+def test_the_read_is_one_statement_with_the_org_in_each_table_and_no_lock(named: bool) -> None:
     calls = [
         ast.unparse(c)
         for c in ast.walk(_function(store, "read_audience"))
@@ -569,12 +570,12 @@ def test_the_read_is_one_statement_with_the_org_in_each_table_and_no_lock() -> N
     ]
     # The first call sets the plan and reads no row. ONE statement reads the data.
     assert calls[0] == "db.execute(text(_AUDIENCE_PLAN_SQL))" and len(calls) == 2
-    assert calls[1].startswith("db.execute(text(_audience_sql()), ")
+    assert calls[1].startswith("db.execute(text(_audience_sql(only is not None)), ")
     assert store._AUDIENCE_PLAN_SQL == ("SELECT set_config('enable_nestloop', 'off', true)")
     # A type with no asyncpg codec starts a lookup that writes ``jit``.
     assert "jit" not in store._AUDIENCE_PLAN_SQL
-    assert not re.search(r"(int|integer|bigint|uuid)\[\]", store._audience_sql())
-    sql = store._audience_sql()
+    sql = store._audience_sql(named)
+    assert not re.search(r"(int|integer|bigint|uuid)\[\]", sql)
     bound = f"organization_id = {store._BOUND_ORG}"
     # The installs, the holders, the shares, and the live rule of the resolve.
     assert sql.count(f"package_install.{bound}") == 4

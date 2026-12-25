@@ -56,8 +56,11 @@ export interface StarterPillsInput {
    * feed loads, or after it failed with nothing cached.
    */
   cards: readonly StarterCard[] | null | undefined;
-  /** The agent's fixed list, shown when the feed gives no pill. */
-  fallback: readonly string[];
+  /**
+   * The fixed list, shown when the feed gives no pill. Words, or a pill with
+   * its own message (the first asks of a new member, `lib/shell/firstAsks.ts`).
+   */
+  fallback: ReadonlyArray<string | StarterPill>;
 }
 
 interface Template {
@@ -310,7 +313,7 @@ export function pillOfCard(card: StarterCard): StarterPill | null {
  *     fewer pills. None left gives the fixed list.
  */
 export function starterPills({ chatFirst, cards, fallback }: StarterPillsInput): StarterPill[] {
-  const fixed = (): StarterPill[] => fallback.map((s) => ({ label: s, message: s, app: null }));
+  const fixed = (): StarterPill[] => fallback.map((s) => (typeof s === "string" ? { label: s, message: s, app: null } : s));
   if (!chatFirst || !cards || cards.length === 0) return fixed();
   // The qualifying cards in the feed's order, a repeated label dropped.
   const seen = new Set<string>();

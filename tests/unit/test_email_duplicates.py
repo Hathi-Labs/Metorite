@@ -77,7 +77,7 @@ from acb_common.db import bind_tenant, release_tenant
 from email_ingestion.providers.gmail import GmailProvider
 from email_ingestion.providers.outlook import OutlookProvider
 from gateway.routes.email import core
-from gateway.routes.email.automation import actions, drafting, identity
+from gateway.routes.email.automation import actions, drafting, identity, rule_draft
 from gateway.routes.email.transport import messages as messages_mod
 from gateway.routes.email.transport import search as search_mod
 from sqlalchemy import event, text
@@ -264,12 +264,16 @@ class TestTheDraftGuard:
     def test_the_rule_path_asks_before_the_thread_check_and_the_model(self):
         """Review round 1, F1: before the thread check, so a skip trashes no
         draft of that check."""
-        src = inspect.getsource(actions._apply_rule_actions)
-        thread = src.index("_resolve_existing_thread_draft(")
-        pair = src.index("_skip_for_paired_mailbox(")
-        assert pair < thread < src.index("_build_reply_context(")
-        assert pair < src.index("_agent_draft_reply(")
-        assert pair < src.index("provider.create_draft(")
+        begin = inspect.getsource(actions._OneBlockDraft.begin)
+        assert (begin.index("_skip_for_paired_mailbox(")
+                < begin.index("_resolve_existing_thread_draft("))
+        # The rules job asks in the same order (EM-T4a-3 PR 4b).
+        ask = inspect.getsource(rule_draft.SplitDraft._ask)
+        assert ask.index("claim(db)") < ask.index("look_at_thread_draft(")
+        src = inspect.getsource(actions._reply_draft)
+        assert (src.index("at.begin(") < src.index("at.context(")
+                < src.index("_agent_draft_reply(") < src.index("at.confirm(")
+                < src.index("provider.create_draft("))
         helper = inspect.getsource(actions._skip_for_paired_mailbox)
         assert "draft_skip_in_pair(" in helper
         assert '"email.draft_skipped_other_mailbox"' in helper
