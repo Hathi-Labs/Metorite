@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plain body of /v2/answer: one plain text that quotes one message. The org is in the signed header only",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "group",
+    "to",
+    "id",
+    "text"
+  ],
+  "properties": {
+    "group": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^[^@\\s]+@g\\.us$"
+    },
+    "to": {
+      "description": "The id of the message that Mira answers.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "id": {
+      "description": "The id of the answer. The gateway chose it and stored it before this call.",
+      "type": "string",
+      "pattern": "^3EB0[0-9A-F]{18}$"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    }
+  }
+}

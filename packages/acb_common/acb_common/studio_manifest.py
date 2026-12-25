@@ -54,6 +54,7 @@ from acb_common.studio_fields import (
     MAX_LABEL_CHARS,
     MAX_OBJECTS_PER_PACKAGE,
     NAME_PATTERN,
+    NORMAL,
     RESTRICTED,
     SENSITIVITIES,
     FieldError,
@@ -74,9 +75,11 @@ from acb_common.studio_rules import (
 )
 from acb_common.studio_sensitivity import (
     LevelObject,
+    export_problems,
     field_reads,
     level_problems,
     package_levels,
+    raw_levels,
     read_problems,
 )
 
@@ -227,6 +230,8 @@ _DASHED = r"[a-z][a-z0-9_-]{0,47}"
 #: letters ignored, or the old folder `screens/<name>/` (L1b-2 D9).
 SCREEN_NAME = _DASHED
 _OPS = "|".join(OBJECT_OPS)
+#: BRAIN-9a. The reads of ``app:<package uuid>.<object>.<op>``, an export of another app.
+EXPORT_OPS: tuple[str, ...] = ("list", "get")
 
 #: STU-I1a. The name of one MCP server of the registry. It equals ``NAME_RE``
 #: of ``gateway/connections/mcp.py``. This package cannot import the gateway,
@@ -246,6 +251,7 @@ _USES_RE = re.compile(
     rf"|workflow:(?P<wf>{UUID_PATTERN})"
     rf"|logic:(?P<logic>{LOGIC_NAME})"
     rf"|mcp:(?P<mcp_server>{MCP_SERVER_NAME})\.(?P<mcp_tool>{MCP_TOOL_NAME})"
+    rf"|app:(?P<xpkg>{UUID_PATTERN})\.(?P<xobj>{_NAME})\.(?P<xop>{'|'.join(EXPORT_OPS)})"
     rf"|(?P<app>{APP_ID_PATTERN})\.(?P<appop>{OP_PATTERN}))"
 )
 
@@ -305,15 +311,19 @@ class UsesRef:
     ``object`` and ``op`` are set for an ``object:`` value. ``app`` and
     ``op`` are set for a door op (STU-B2b-2b): ``op`` then holds the door op
     name of that app. An integration and a workflow set none of them.
+    ``app_export`` (BRAIN-9a) is a read of another Studio app: ``package``
+    holds its UUID in lower case, and ``object`` and ``op`` name the export.
+    That ``object`` is never an object of the app that declares the action.
     """
 
-    source: Literal["object", "manifest", "integration", "workflow", "logic", "mcp"]
+    source: Literal["object", "manifest", "integration", "workflow", "logic", "mcp", "app_export"]
     object: str | None = None
     op: str | None = None
     app: str | None = None
     logic: str | None = None
     server: str | None = None
     tool: str | None = None
+    package: str | None = None
 
 
 def parse_uses(uses: object) -> UsesRef | None:
@@ -333,20 +343,68 @@ def parse_uses(uses: object) -> UsesRef | None:
         return UsesRef(source="logic", logic=m.group("logic"))
     if m.group("mcp_server"):
         return UsesRef(source="mcp", server=m.group("mcp_server"), tool=m.group("mcp_tool"))
+    if m.group("xpkg"):
+        return UsesRef(source="app_export", package=m.group("xpkg").lower(),
+                       object=m.group("xobj"), op=m.group("xop"))
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
 def reads_core(manifest: object) -> bool:
     """True when an action of *manifest* reads a CRM record or a project task
-    (BRAIN-8a, ``app_manifests.STUDIO_APPS``). Such an app saves no record for
-    a member who is not its owner (owner answer of 2026-12-23, task 6541). Each
-    route that saves a record for a viewer asks this first."""
+    (BRAIN-8a, ``app_manifests.STUDIO_APPS``), or a record of another Studio app
+    (BRAIN-9a, :func:`_reads_export`). Such an app saves no record for a member
+    who is not its owner (owner answer of 2026-12-23, task 6541). Each route that
+    saves a record for a viewer asks this first."""
     from acb_common.app_manifests import studio_read_op
 
     actions = manifest.get("actions") if isinstance(manifest, Mapping) else None
     refs = (parse_uses(a.get("uses")) for a in (actions or ()) if isinstance(a, Mapping))
-    return any(r is not None and r.source == "manifest"
-               and studio_read_op(r.app, r.op) is not None for r in refs)
+    return any(r is not None and (_reads_export(r) or (
+        r.source == "manifest" and studio_read_op(r.app, r.op) is not None)) for r in refs)
+
+
+def _reads_export(ref: UsesRef) -> bool:
+    """The export part of the no-save rule (BRAIN-9a). The owner did not answer
+    yet if an app may save what it reads from another app (task 6542). An answer
+    that opens it changes this function only."""
+    return ref.source == "app_export"
+
+
+#: BRAIN-9a. The field types that no export gives. A relation leaks an id or a title
+#: of a record, and the lines of a record are a relation. A file needs its own read.
+EXPORT_REFUSED_TYPES: frozenset[str] = frozenset({"relation", "file"})
+
+
+def exported_fields(manifest: object, object_name: str,
+                    levels: Mapping[str, Mapping[str, str]] | None = None,
+                    ) -> frozenset[str] | None:
+    """BRAIN-9a. The field keys that *manifest* lets other apps read of the object
+    *object_name*, or None when it exports nothing of that object.
+
+    Pure, and it fails closed: a key that the object does not declare, or whose
+    type no export gives, leaves the answer. So does a field that is ``personal`` or
+    ``restricted`` in *manifest*, computed fields included (SHARE-2a). ⚠️ The stored
+    level can be higher, so a reader asks ``studio/app_exports.py`` and not this alone.
+
+    *levels* is ``raw_levels`` of *manifest*, for a caller that asks
+    for more than one object. None computes it here."""
+    if not isinstance(manifest, Mapping):
+        return None
+    entries, objects = manifest.get("exports"), manifest.get("objects")
+    entry = next((e for e in (entries if isinstance(entries, list) else ())
+                  if isinstance(e, Mapping) and e.get("object") == object_name), None)
+    declared = next((o for o in (objects if isinstance(objects, list) else ())
+                     if isinstance(o, Mapping) and o.get("name") == object_name), None)
+    if entry is None or declared is None:
+        return None
+    fields, asked = declared.get("fields"), entry.get("fields")
+    if not isinstance(fields, list) or not isinstance(asked, list):
+        return None
+    open_keys = {f["key"] for f in fields if isinstance(f, Mapping) and isinstance(f.get("key"), str)
+                 and f.get("type") not in EXPORT_REFUSED_TYPES and not f.get("lines")}
+    own = (raw_levels(manifest) if levels is None else levels).get(object_name, {})
+    return frozenset(k for k in asked if isinstance(k, str) and k in open_keys
+                     and own.get(k) == NORMAL) or None
 
 
 def action_class(uses: object, catalog: Mapping[str, str]) -> str | None:
@@ -476,6 +534,14 @@ class ActionDef(_Strict):
     uses: str
     title: str | None = None
     set: dict[str, Any] | None = None
+
+
+class ExportDef(_Strict):
+    """BRAIN-9a. One object that other apps may read, and the fields that they get.
+    No entry means that no other app reads the object. `_check_exports` holds the rules."""
+
+    object: str = Field(pattern=rf"^{_NAME}$")
+    fields: list[Annotated[str, Field(pattern=rf"^{_NAME}$")]] = Field(min_length=1)
 
 
 class Source(_Strict):
@@ -936,6 +1002,8 @@ class Manifest(_Strict):
     roles: list[str] = Field(default_factory=list)
     objects: list[ObjectDef] = Field(default_factory=list)
     actions: list[ActionDef] = Field(default_factory=list)
+    #: BRAIN-9a. What other apps may read, with the access of the member who runs them.
+    exports: list[ExportDef] = Field(default_factory=list)
     views: list[ViewDef] = Field(default_factory=list)
     #: How the views sit on a page (STU-D11a). A view stays one block.
     pages: list[PageDef] = Field(default_factory=list, max_length=MAX_PAGES)
@@ -1234,6 +1302,49 @@ def _dupes(items: list[str], base: str, what: str, out: list[ManifestError]) -> 
         seen.add(ident)
 
 
+def _check_own_exports(m: Manifest, package_id: str | None, out: list[ManifestError]) -> None:
+    """BRAIN-9a. An ``app:`` action reads ANOTHER app. *package_id* is the UUID of the
+    package of *m*, which the manifest does not hold, so the store gives it."""
+    own = str(package_id or "").lower()
+    for i, a in enumerate(m.actions):
+        ref = parse_uses(a.uses)
+        if own and ref is not None and ref.source == "app_export" and ref.package == own:
+            out.append(_err(f"$.actions[{i}].uses", "An app reads its own records with "
+                            "object:<name>.<op>, not through an export." + _got(a.uses)))
+
+
+def _export_problem(f: FieldDef) -> str | None:
+    """BRAIN-9a. Why no export gives a field of the type of *f*, or None. The refusal
+    of a sensitive field is ``studio_sensitivity.export_problems``, because the level
+    needs the rules of the package (:func:`_check_levels`)."""
+    if f.type in EXPORT_REFUSED_TYPES or f.lines is not None:
+        return (f"An export cannot give the field `{_short(f.key)}`, because it is a relation, "
+                "lines or a file.")
+    return None
+
+
+def _check_exports(m: Manifest, out: list[ManifestError]) -> None:
+    """BRAIN-9a. Each entry of ``exports`` names a declared object once, and declared
+    fields of it once each (:func:`_export_problem` says which fields no export gives).
+    An object comes once, so a manifest holds at most as many entries as objects."""
+    objects = {o.name: o for o in m.objects}
+    _dupes([e.object for e in m.exports], "$.exports", "exported object", out)
+    for i, e in enumerate(m.exports):
+        path = f"$.exports[{i}]"
+        o = objects.get(e.object)
+        if o is None:
+            _undeclared(f"{path}.object", "Object", e.object, "this manifest", out)
+            continue
+        _dupes(e.fields, f"{path}.fields", "exported field", out)
+        fields = {f.key: f for f in o.fields}
+        for fi, key in enumerate(e.fields):
+            f = fields.get(key)
+            problem = (f"Field `{_short(key)}` is not a field of object `{_short(e.object)}`."
+                       if f is None else _export_problem(f))
+            if problem is not None:
+                out.append(_err(f"{path}.fields[{fi}]", problem))
+
+
 def _undeclared(path: str, kind: str, name: str, where: str, out: list[ManifestError]) -> None:
     out.append(_err(path, f"{kind} `{_short(name)}` is not declared in {where}."))
 
@@ -1246,8 +1357,8 @@ def _check_uses(
         return _err(
             path,
             "Not an action id. Use object:<name>.<op>, <app>.<op>, "
-            "integration:<action>, workflow:<uuid>, logic:<name> "
-            f"or mcp:<server>.<tool>.{_got(a.uses)}",
+            "integration:<action>, workflow:<uuid>, logic:<name>, "
+            f"mcp:<server>.<tool> or app:<uuid>.<object>.<op>.{_got(a.uses)}",
         )
     if m.group("obj"):
         if m.group("obj") not in objects:
@@ -2159,6 +2270,11 @@ def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
     at = {(o.name, f.key): f"$.objects[{oi}].fields[{fi}].sensitivity"
           for oi, o in enumerate(m.objects) for fi, f in enumerate(o.fields)}
     out.extend(_err(at[p.object, p.field], p.message) for p in level_problems(objects))
+    # BRAIN-9a: the store checks the exports again, with the stored levels.
+    exports = [e.model_dump() for e in m.exports]
+    gives = {(e.object, key): f"$.exports[{i}].fields[{fi}]"
+             for i, e in enumerate(m.exports) for fi, key in enumerate(e.fields)}
+    out.extend(_err(gives[p.object, p.field], p.message) for p in export_problems(objects, exports))
     # SHARE-2c-2. The store checks the views too, for a stored level that this manifest leaves out.
     if any(s.sensitivity == RESTRICTED for o in objects for s in o.fields):
         views = [v.model_dump(include={"id", "block", "object", "source", "sort", "group_by", "start"}) for v in m.views]
@@ -2461,7 +2577,8 @@ def _check_connections(m: Manifest, out: list[ManifestError]) -> None:
 
 
 def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
-                     held: Collection[tuple[str, str, str]] = ()) -> list[ManifestError]:
+                     held: Collection[tuple[str, str, str]] = (),
+                     package_id: str | None = None) -> list[ManifestError]:
     out: list[ManifestError] = []
     objects = {o.name: {f.key for f in o.fields} for o in m.objects}
     action_ids = {a.id for a in m.actions}
@@ -2472,6 +2589,8 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
     _dupes([v.id for v in m.views], "$.views", "view id", out)
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
     _check_objects(m, objects, out, held)
+    _check_exports(m, out)
+    _check_own_exports(m, package_id, out)
     _check_writers(m, out)
     _check_notes_actions(m, out)
     for ai, a in enumerate(m.actions):
@@ -2503,7 +2622,8 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
 
 
 def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None,
-                      held: Collection[tuple[str, str, str]] = ()) -> list[ManifestError]:
+                      held: Collection[tuple[str, str, str]] = (),
+                      package_id: str | None = None) -> list[ManifestError]:
     """Return every refusal for ``doc``. An empty list means the manifest is valid.
 
     ``catalog`` maps an action id to its class letter. With ``None``, the
@@ -2515,6 +2635,9 @@ def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None,
     (:func:`held_targets`). A field with the same triple passes the target
     check. A new field or a changed ``to`` gets the refusal. With no
     ``held``, each such target is refused. The caller reads the stored app.
+
+    ``package_id`` (BRAIN-9a) is the UUID of the stored package of ``doc``. With
+    it, an ``app:`` action that names this same package is refused.
     """
     if not isinstance(doc, dict):
         return [_err("$", "A manifest is a JSON object.")]
@@ -2529,7 +2652,7 @@ def validate_manifest(doc: Any, *, catalog: Mapping[str, str] | None = None,
     except ValidationError as exc:
         errors = scanned + _structure_errors(exc, skip)
     else:
-        errors = scanned + _semantic_errors(model, catalog, held)
+        errors = scanned + _semantic_errors(model, catalog, held, package_id)
     seen: set[tuple[str, str]] = set()
     unique: list[ManifestError] = []
     for e in errors:

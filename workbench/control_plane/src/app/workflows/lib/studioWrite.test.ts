@@ -19,6 +19,7 @@
  * M7. Drop the role test of `recordReadKey`: "another member starts no read".
  * M8. Put the title in `recordPatch`: "a pick stores the id only".
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { createRealDoor, GONE_SENTENCE, NOT_DECLARED_SENTENCE, readActions, type PackageDetail } from "@/lib/studio/realDoor";
@@ -35,10 +36,12 @@ import {
   RECORD_PAGE,
   STRAY_RECORD_NOTE,
   STUDIO_WRITE_KEYS,
+  STUDIO_WRITE_NOTES,
   UPDATE_VERB,
   actionPatch,
   addField,
   addableFields,
+  blockedNote,
   canGetRecord,
   chainOf,
   createOffers,
@@ -51,6 +54,8 @@ import {
   nextOffset,
   offerLabel,
   packagePatch,
+  pickPatch,
+  offersStudioPicker,
   packageView,
   presentKeys,
   recordGetSource,
@@ -59,10 +64,17 @@ import {
   recordPatch,
   recordReadKey,
   recordsFailedText,
+  refErrors,
+  refProblem,
+  cardHides,
+  createSets,
+  readLinkNames,
   removeField,
+  startsRecordWrite,
   savedRecordState,
   stepNote,
   storedSummary,
+  storedValueLinks,
   studioWriteChangePair,
   studioWritePair,
   studioWriteShape,
@@ -73,6 +85,8 @@ import {
   updateEdit,
   updateFields,
   updateOffers,
+  writeApprovalNote,
+  writeNotes,
   writeOffers,
   writerRole,
 } from "./studioWrite";
@@ -167,6 +181,15 @@ describe("the keys of the step", () => {
   it("a new package drops the action, the record and the values", () => {
     const config = merge(actionPatch("edit_ticket"), recordPatch(RID), { data: { title: "x" } }, packagePatch(PID));
     expect(saved(config)).toEqual({ package_id: PID, action: "", data: {} });
+  });
+
+  // Task 6741. Mutation: drop the test of the same value.
+  it("a pick of the same package or action keeps the typed values", () => {
+    const config = { package_id: PID, action: "edit_ticket", record_id: RID, data: { title: "x" } };
+    expect(pickPatch(config, "package_id", PID)).toBeNull();
+    expect(pickPatch(config, "action", "edit_ticket")).toBeNull();
+    expect(pickPatch(config, "package_id", RID)).toEqual(packagePatch(RID));
+    expect(pickPatch(config, "action", "add_ticket")).toEqual(actionPatch("add_ticket"));
   });
 
   it("a create values patch drops a stray record id", () => {
@@ -556,5 +579,112 @@ describe("the shape check", () => {
 
   it("says nothing for a node that is not a write", () => {
     expect(names("a", [n("a", "approval")], [])).toEqual([]);
+  });
+});
+
+/**
+ * BRAIN-5c. Mutations (each was run, and each turned this block red):
+ * M9. Take each event source in `startsRecordWrite`: "a webhook, a form and a breach start no write".
+ * M10. Drop the `{{` test of `refProblem`: "finds a reference while the owner types".
+ */
+describe("a record change starts the step (BRAIN-5c)", () => {
+  const ready = { open_cards_max: 5, blocked: null };
+  const event = (config: Record<string, unknown>, enabled = true) => ({ kind: "event" as const, enabled, config });
+
+  it("keeps the old notes without the answer of the gateway", () => {
+    expect(writeNotes(undefined, true)).toEqual([...STUDIO_WRITE_NOTES]);
+    expect(writeNotes(null, false)).toEqual([...STUDIO_WRITE_NOTES]);
+    expect(blockedNote(undefined, true)).toBeNull();
+    expect(blockedNote(ready, true)).toBeNull();
+  });
+
+  it("takes the number of cards from the gateway", () => {
+    expect(writeNotes({ ...ready, open_cards_max: 7 }, true).join(" ")).toContain("For record changes, at most 7 cards");
+  });
+
+  it("knows which trigger starts a write", () => {
+    expect(startsRecordWrite([])).toBe(false);
+    expect(startsRecordWrite([{ kind: "schedule", enabled: true, config: { cron: "0 9 * * *" } }])).toBe(true);
+    expect(startsRecordWrite([event({ source: "studio" })])).toBe(true);
+    expect(startsRecordWrite([event({ source: "studio", event_type: "studio.record.updated" })])).toBe(true);
+    expect(startsRecordWrite([event({ source: "studio" }, false)])).toBe(false);
+  });
+
+  it("a webhook, a form and a breach start no write", () => {
+    expect(startsRecordWrite([{ kind: "webhook", enabled: true, config: {} }])).toBe(false);
+    expect(startsRecordWrite([event({ source: "crm", event_type: "crm.lead.created" })])).toBe(false);
+    expect(startsRecordWrite([event({ source: "studio.form" })])).toBe(false);
+    expect(startsRecordWrite([event({ source: "studio", filter: { op: "breach", timer: "late" } })])).toBe(false);
+    expect(startsRecordWrite([event({ source: "studio", event_type: "studio.record.breached" })])).toBe(false);
+  });
+
+  it("finds a reference while the owner types, and in a stored value", () => {
+    const fields = dataFields(ticket);
+    const drafts = dataDrafts(fields, { title: "Fix {{trigger.door}}" });
+    expect(refProblem(drafts, "title")).toBe(LITERAL_ONLY_MESSAGE);
+    expect(refProblem(drafts, "done")).toBeNull();
+    expect(refErrors(fields, drafts)).toEqual({ title: LITERAL_ONLY_MESSAGE });
+    expect(refErrors(fields, dataDrafts(fields, { title: "Fix the door" }))).toEqual({});
+  });
+
+  it("stores a linked record as { id }, and reads its name", async () => {
+    const at = field("at", "relation", { to: "visit" });
+    const far = field("deal", "relation", { to: "crm.deal" });
+    const fields = dataFields({ ...ticket, fields: [...ticket.fields, at, far] });
+    // The draft of a pick is the id. The store accepts `{ id: "<uuid>" }`.
+    const edit = dataEdit(fields, { ...dataDrafts(fields, { title: "Fix" }), at: RID });
+    expect(edit.ok && edit.patch.data.at).toEqual({ id: RID });
+    const change = updateEdit(fields, ["at"], { ...dataDrafts(fields, {}), at: RID });
+    expect(change.ok && change.patch.data).toEqual({ at: { id: RID } });
+
+    const withGet = [...actions, { id: "visit", uses: "object:visit.get" }];
+    const data = { at: { id: RID }, deal: { id: RID } };
+    expect(storedValueLinks(fields, data, withGet)).toEqual([{ to: "visit", id: RID }]);
+    expect(storedValueLinks(fields, data, actions)).toEqual([]);
+    const links = [{ to: "visit", id: RID }, { to: "visit", id: PID }];
+    const door = {
+      read: async (s: { args?: Record<string, unknown> }) => {
+        if (s.args?.id === PID) throw new Error("gone");
+        return [{ id: RID, place: "Plant 4" }];
+      },
+    } as unknown as Parameters<typeof readLinkNames>[0];
+    expect(await readLinkNames(door, [visit], links)).toEqual({ [RID]: "Plant 4" });
+  });
+
+  it("gives a stored link words in the read-only view, and only with the flag", () => {
+    const config = { package_id: PID, action: "add_ticket", data: { title: "Fix", at: { id: RID } } };
+    const value = (on: boolean) => storedSummary(config, "Tickets", on).find((l) => l.label === "at")?.value;
+    expect(value(true)).toBe("Linked item");
+    expect(value(false)).toBe(JSON.stringify({ id: RID }));
+  });
+
+  // Mutations: drop the owner, or drop the flag. The page has no choice of its own.
+  it("offers the pickers of a Studio event to the owner only, and only with the flag", () => {
+    const on = { open_cards_max: 5, blocked: null };
+    expect(offersStudioPicker("owner", on)).toBe(true);
+    for (const role of ["other", "loading"] as const) expect(offersStudioPicker(role, on)).toBe(false);
+    for (const off of [null, undefined]) expect(offersStudioPicker("owner", off)).toBe(false);
+    const page = readFileSync(new URL("../../studio/workflows/[id]/page.tsx", import.meta.url), "utf8");
+    expect(page).toContain("studioPicker={offersStudioPicker(studioRole, catalog?.record_write)}");
+  });
+
+  it("hides the fields that the card of the gateway hides", () => {
+    const { names, cases } = JSON.parse(readFileSync(new URL("./hiddenFields.json", import.meta.url), "utf8"));
+    for (const c of cases) expect(cardHides(c, names), JSON.stringify(c)).toBe(c.hidden);
+    // A required field, and a box that is always sent, cannot be left out.
+    const f = (more: object) => ({ key: "pin", type: "text", ...more }) as Parameters<ReturnType<typeof createSets>>[0];
+    expect(createSets({ pin: "1" })(f({}))).toBe("Leave the field empty.");
+    expect(createSets({ pin: "" })(f({}))).toBeNull();
+    expect(createSets({ pin: "1" })(f({ required: true }))).toContain("cannot add this kind of record");
+    expect(createSets({ pin: false })(f({ type: "checkbox" }))).toContain("cannot add this kind of record");
+  });
+
+  it("gives the approval its own words only above a write", () => {
+    const nodes = [{ id: "a", type: "approval" }, { id: "w", type: "studio_write" }, { id: "o", type: "output" }];
+    const above = [{ source: "a", target: "w" }];
+    expect(writeApprovalNote("a", nodes, above, ready, true)).toContain("you get a card in My Tasks");
+    expect(writeApprovalNote("a", nodes, above, ready, false)).toContain("the owner of the workflow gets a card");
+    expect(writeApprovalNote("a", nodes, [{ source: "a", target: "o" }], ready, true)).toBeNull();
+    expect(writeApprovalNote("a", nodes, above, undefined, true)).toBeNull();
   });
 });
