@@ -18,7 +18,7 @@ This row has five parts. **The flag goes on only when all five are on each box.*
 
 **One rule of who sees a field (2c-2c).** `studio_sensitivity._seen` holds it. The publish cards, the sync, the install consent and the restore card (`reach`, BRAIN-4b) read it. So the restore card counts the hidden inputs of a computed field too.
 
-**A member with two roles (2c-2c).** One role can show a part of the inputs of a computed field, and another role the rest. Then no line names the new right. So each card adds one sentence: "A member with more than one role can read more." These rules decide when it shows:
+**A member with two roles (2c-2c).** One role can show a part of the inputs of a computed field, and another role the rest. Then no line names the new right. So the publish dialog, each publish card, the plan card and the install consent add one sentence: "A member with more than one role can read more." These rules decide when it shows:
 
 - The app has two roles or more, and a sensitive computed field that no single role shows.
 - A member with all the roles reads that field on some record. A field that only the owner reads gives no sentence.

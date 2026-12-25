@@ -914,6 +914,37 @@ def test_r8_share_2c2c_a_level_of_a_dropped_formula_asks_no_consent_again(world,
     assert not any("total" in x or "price" in x for x in (*first, *second)), (first, second)
 
 
+def test_r8_share_2c2c_an_install_of_the_live_version_hears_nothing(world, monkeypatch) -> None:
+    """v2 drops the formula and raises its input in one step, and no record holds a value. So the store keeps
+    ``total`` normal, and the versions alone say ``personal``. Mutations: read ``declared_levels`` for equal
+    versions too, start the versions at the first level, or read no rules of them -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(level: str | None, *rules: Any) -> dict[str, Any]:
+        fields = [f if f["key"] != "price" or level is None else {**f, "sensitivity": level} for f in _FIELDS]
+        return _manifest(mid, [_visit(fields, rules=list(rules))])
+    lines = _consent_lines(world, monkeypatch)
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app(None, _TOTAL))
+        assert (await _save(world.a, ANA, pid, app("personal")))[0] == 200
+        assert (await _publish(world.a, ANA, pid))[0] == 200
+        live = await _call("get_version", world.a, ANA, pid, version="2")
+        token = bind_tenant(world.a)
+        try:
+            async with packages._tenant_session() as db:
+                told = await packages.store.declared_levels(db, ANA, pid, 2)
+                none = await packages.store.declared_levels(db, BEN, pid, 2)
+        finally:
+            release_tenant(token)
+        return [live[1]["levels"], told, none, await lines(pid, 2, 2, app("personal"))]
+
+    stored, told, none, same = _run(world, go)
+    assert stored == {"visit": {"price": "personal"}} and same == []
+    assert told["visit"]["total"] == "personal" and none == {}  # the member who owns no such app
+
+
 def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_known(
         world, monkeypatch) -> None:
     """v1 ``restricted``, v2 names no level, v3 opens the object as ``personal``. The live read gives the

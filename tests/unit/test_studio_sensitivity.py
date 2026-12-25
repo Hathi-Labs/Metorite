@@ -600,6 +600,13 @@ def test_the_levels_of_the_versions_go_one_on_top_of_the_other() -> None:
     assert levels_over([]) == {}
     assert levels_over([one("restricted", "iban"), one(None, "iban")]) == {"pay": {"iban": "restricted"}}
     assert levels_over([one("restricted", "iban"), one("personal", "iban")]) == {"pay": {"iban": "personal"}}
+    # A version that drops a rule and raises an input: the target still holds the values of the rule.
+    rule = {"name": "t", "kind": "formula", "target": "total", "expr": ADD, "rounding": "half_up"}
+    raised, before = one("personal", "a"), one(None, "a", "b", "total")
+    raised["objects"][0]["fields"] += one(None, "b", "total")["objects"][0]["fields"]
+    before["objects"][0]["rules"] = [rule]
+    assert levels_over([before, raised]) == {"pay": {"a": "personal", "b": "normal", "total": "personal"}}
+    assert levels_over([raised]) == {"pay": {"a": "personal", "b": "normal", "total": "normal"}}
     # A field that leaves keeps its level, and a version of another shape changes nothing.
     assert levels_over([one("personal", "iban"), one(None, "note"), 3, None, one(None, "iban")]) == {
         "pay": {"iban": "personal", "note": "normal"}}
