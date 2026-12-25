@@ -41,6 +41,8 @@ import tomllib
 from functools import cache
 from pathlib import Path
 
+from tests.unit._word_check import may_hold
+
 _REPO = Path(__file__).resolve().parents[2]
 
 #: The distribution name a tenant-side manifest must never require, and the
@@ -116,6 +118,11 @@ def _tree(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
 
 
+def _may_name(path: Path, word: str) -> bool:
+    """False when *path* cannot hold *word*, so a scan need not parse it."""
+    return may_hold(path.read_text(encoding="utf-8-sig"), (word,))
+
+
 def _imported_roots(path: Path) -> set[str]:
     """Top-level module names this file IMPORTS.
 
@@ -180,7 +187,7 @@ def test_no_tenant_module_imports_customer_console() -> None:
     offenders = sorted(
         str(p.relative_to(_REPO)).replace("\\", "/")
         for p in files
-        if _CONSOLE_MODULE in _imported_roots(p)
+        if _may_name(p, _CONSOLE_MODULE) and _CONSOLE_MODULE in _imported_roots(p)
     )
     assert offenders == [], (
         f"tenant-side module(s) importing {_CONSOLE_MODULE!r}:\n  "
@@ -910,7 +917,7 @@ def test_resolve_is_reachable_only_from_the_signin_path() -> None:
     callers = sorted(
         str(p.relative_to(_REPO)).replace("\\", "/")
         for p in _python_files()
-        if _imports_console_resolve(p)
+        if _may_name(p, "console_resolve") and _imports_console_resolve(p)
     )
     assert callers == sorted(_ALLOWED_CALLERS), (
         f"console_resolve callers drifted: {callers}\n\n"

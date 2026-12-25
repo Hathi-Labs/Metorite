@@ -14,6 +14,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from tests.unit._word_check import may_hold
+
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
 _PACKAGE = _GATEWAY / "team_channels"
@@ -74,7 +76,10 @@ def test_dw6_no_code_calls_deliver_but_send_to_channel() -> None:
     ``send_check.py`` names the seal."""
     calls: list[tuple[str, str]] = []
     for path in sorted(_GATEWAY.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        if not may_hold(text, ("deliver_checked", "_SEAL")):
+            continue
+        tree = ast.parse(text)
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -259,7 +264,8 @@ def test_ch_team_2a_nothing_registers_the_email_adapter_yet() -> None:
     tree = ast.parse(adapter.read_text(encoding="utf-8"))
     assert not [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)]
     for path in sorted(_GATEWAY.rglob("*.py")):
-        if path == adapter:
+        if path == adapter or not may_hold(
+                path.read_text(encoding="utf-8"), ("register_email_adapter",)):
             continue
         assert "register_email_adapter" not in _names(path), path
 
@@ -270,6 +276,8 @@ def test_ch_team_2a_only_the_email_adapter_names_the_plain_sibling_send() -> Non
     ``adapters.py`` imports no email module (done-when 10)."""
     send = _GATEWAY / "routes" / "email" / "transport" / "send.py"
     callers = {path.relative_to(_GATEWAY).as_posix() for path in sorted(_GATEWAY.rglob("*.py"))
-               if path != send and "send_plain_to_many_as_owner" in _names(path)}
+               if path != send
+               and may_hold(path.read_text(encoding="utf-8"), ("send_plain_to_many_as_owner",))
+               and "send_plain_to_many_as_owner" in _names(path)}
     assert callers == {"team_channels/email_adapter.py"}
     assert not any(n.startswith("gateway.routes.email") for n in _names(_PACKAGE / "adapters.py"))
