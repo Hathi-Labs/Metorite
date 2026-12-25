@@ -126,19 +126,27 @@ def _pages(manifest: dict[str, Any]) -> list[list[dict[str, Any]]]:
     return [[views[i] for i in _page_view_ids(p) if i in views] for p in pages]
 
 
-def _first_page(manifest: dict[str, Any]) -> list[dict[str, Any]] | None:
-    """The page that the app opens on: the first row of the rail, else the first page."""
+def landing_page(manifest: dict[str, Any]) -> dict[str, Any] | None:
+    """The page that the app opens on (task 6781): the page of the first menu row that
+    names a page, else the first page. None with no page. The frame uses the same rule
+    (``lib/studio/railModel.ts`` ``landingPage``), and it also skips a page that the member
+    cannot read."""
     pages = _dicts(manifest.get("pages"))
+    by_id = {p["id"]: p for p in reversed(pages) if isinstance(p.get("id"), str)}
+    for section in _dicts(manifest.get("nav")):
+        for row in _dicts(section.get("rows")):
+            page = row.get("page")
+            if isinstance(page, str) and page in by_id:
+                return by_id[page]
+    return pages[0] if pages else None
+
+
+def _first_page(manifest: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The views of the page that the app opens on. With no page, each view."""
     views = _views_by_id(manifest)
-    if not pages:
+    target = landing_page(manifest)
+    if target is None:
         return list(views.values()) if views else None
-    target = pages[0]
-    for sec in _dicts(manifest.get("nav")):
-        rows = _dicts(sec.get("rows"))
-        if rows:
-            hit = [p for p in pages if p.get("id") == rows[0].get("page")]
-            target = hit[0] if hit else target
-            break
     return [views[i] for i in _page_view_ids(target) if i in views]
 
 

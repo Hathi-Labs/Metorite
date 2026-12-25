@@ -171,8 +171,8 @@ WHEN = {
         "set-up questions."),
     "crm-sync": "Load for the Zoho sync of the CRM: its state, a sync now, or the move away from Zoho.",
     "crm-more": (
-        "Load for a CRM delete, contacts of a deal, a module record, a rename of "
-        "a record type, saved CRM views, digests or record counts."),
+        "Load for a CRM record delete, contacts of a deal, a module record, a "
+        "rename of a record type, CRM views, digests or record counts."),
     # STU-MAPS MAPS-1b-i (task 6256): dark, off MAPS_ORGS. No route words (task 6297).
     # Task 6440: a map of India loads the pack, and no file draws a border by hand.
     "maps": "Load for a map: places, figures by region, or India, its states and districts. Never draw a border in a file.",

@@ -37,7 +37,9 @@ import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import {
   NATIVE_SUBMIT, RELATIONS_READ_ONLY, SAVE_WAITS_FOR_APPROVAL, pickTarget, pickerOf,
 } from "@/components/studio/formPicker";
+import StudioFileControl, { FormFiles, useFormFiles } from "@/components/studio/StudioFileControl";
 import { WAITING_SENTENCE } from "@/lib/studio/doorWords";
+import { STILL_UPLOADING, objectOfAction } from "@/lib/studio/formFile";
 import { draftIds, idsDraft } from "@/lib/studio/relationDraft";
 // Types only: the build erases them, so the frame bundle holds no part of the app picker.
 import type { PickTarget, RelationTargets } from "@/lib/studio/relationPick";
@@ -343,6 +345,8 @@ function ReadOnlyRelation({ field, draft, id, errorId, onBlur, names, withheld }
 
 function Control(props: ControlProps) {
   const { field, draft, id, errorId, onChange, onBlur, links, pick } = props;
+  const files = useFormFiles();
+  if (field.type === "file" && files) return <StudioFileControl field={field} draft={draft} id={id} errorId={errorId} files={files} stored={props.names} onChange={onChange} />;
   if (RELATIONS_READ_ONLY && field.type === "relation") return <ReadOnlyRelation {...props} />;
   const target = pick ? pickTarget(field, pick.targets, pick.declared) : null;
   if (pick && target) return <PickedControl {...props} door={pick.door} target={target} />;
@@ -539,6 +543,8 @@ interface FieldRowProps {
 /** One field of a form: its label, its control, its hint and its error. Both forms draw it. */
 function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, names, pick, withheld, onDraft, onBlur }: FieldRowProps) {
   const errorId = message ? errId : undefined;
+  // The control of a file states its own line.
+  const takesFile = useFormFiles() !== null && f.type === "file";
   // A picked relation names its records and needs no hint (REL-R3, REL-R4b-2, REL-R4c-3). A named
   // link has no id to type. A field of many links that no picker serves says how to add one.
   // A read-only relation (STU-L4b-2) has no box, so it takes no hint about an id.
@@ -561,7 +567,7 @@ function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, na
       ) : label}
       <Control field={withheld ? { ...f, required: false } : f} draft={draft} id={id} errorId={errorId} links={linked} names={names} pick={pick} withheld={withheld}
         onChange={onDraft} onBlur={onBlur} />
-      {hint && !message && <p className="text-xs text-muted-foreground">{hint}</p>}
+      {hint && !message && !takesFile && <p className="text-xs text-muted-foreground">{hint}</p>}
       <QuantityFlagLine field={f} draft={draft} />
       {message && (
         <p id={errorId} role="alert" className="text-xs text-destructive">{message}</p>
@@ -651,6 +657,8 @@ export interface StudioFormProps {
   door: StudioDataDoor;
   /** The typed action that saves: `object:<name>.create` or `.update`. */
   action: string;
+  /** Task 6781. The object that the form writes, for an `action` that is a declared id. A typed action names its own. */
+  object?: string;
   /** The stored record of an edit. Omit it for a new record. */
   initial?: Record<string, unknown>;
   /** Sent with the record, as `{ id }` for an update. */
@@ -682,7 +690,7 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields: now, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  fields: now, door, action, object: written, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
   onSaved,
 }: StudioFormProps) {
   const toast = useToast();
@@ -707,6 +715,10 @@ export function StudioForm({
   const busy = useRef(false);
   // The key to focus once the errors are on screen.
   const [focusKey, setFocusKey] = useState<string | null>(null);
+  // Task 6781: a file field sends its file through the door, for the object that this form writes.
+  const [pending] = useState(() => new Set<string>());
+  const object = written ?? objectOfAction(action);
+  const files = useMemo(() => (object ? { door, object, pending, saving: submitting } : null), [door, object, pending, submitting]);
 
   useEffect(() => {
     if (!focusKey) return;
@@ -727,6 +739,10 @@ export function StudioForm({
     // click in that time sends nothing, and it keeps the errors, the waiting line and the busy
     // button. `sendRecord` would only answer `busy`, after this code had cleared them.
     if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
+    if (pending.size > 0) {
+      setStatus({ ok: false, text: STILL_UPLOADING });
+      return;
+    }
     const check = checkForm(all, drafts, initial, { opened: base, create, locked });
     if (!check.ok) {
       setErrors(check.errors);
@@ -753,6 +769,7 @@ export function StudioForm({
   };
 
   return (
+    <FormFiles.Provider value={files}>
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
       note={locked.size ? `Your role cannot change these fields: ${all.filter((f) => f.closed).map(labelOf).join(", ")}.` : undefined}
       submitLabel={submitLabel} submitting={submitting} status={status}
@@ -768,6 +785,7 @@ export function StudioForm({
       }}
       onBlur={(key) => setError(key, blurProblem(all, drafts, key, initial, { opened: base, create, locked }))}
       onSubmit={() => { void submit(); }} />
+    </FormFiles.Provider>
   );
 }
 

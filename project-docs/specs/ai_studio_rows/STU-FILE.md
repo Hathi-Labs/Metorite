@@ -8,6 +8,8 @@ Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5
 
 **Status (2026-12-22).** Slices 1 to 4 are built and dark: tasks 5769 to 5772. Their migrations are 673 and 674. Slices 1, 3 and 4 merged in PR 4219, and slice 2 in PR 4249. Slices 6 to 9 are built and dark: tasks 5774 to 5777. Slice 5, the sweep, merged in PR 4465 (task 5773). Slice 10 is built (task 5778): `dev_up.sh --files` and the live browser test pass on a local stack. The follow-ups are tasks 6451 and 6454. The owner answered the questions Q1 to Q3 on 2026-12-09, and each answer is the recommendation.
 
+**The ready screens (task 6781, 2026-12-25).** The ready form has a file picker for a `file` field, one or many. It uses the upload route of this row, behind `STUDIO_FILE_UPLOAD_ORGS`. A get or a list answers `files`, which is `{id: {name, mime}}`, for each file that the member may open. A table shows the name. The record page shows the name, a small picture and a download. A viewer gets no name of a render, and no name while the live version differs from the installed one. Fence: `test_studio_file_upload_r8.py`.
+
 ## What
 
 **A member puts a real file into a `file` field of a Studio record, and sees it again later.** Examples are a receipt photo, a proof-of-delivery PDF and a site photo. The owner said on 2026-12-09 that the storage, the tenancy, the access and the limits of Studio files must be sound before anyone builds them.
