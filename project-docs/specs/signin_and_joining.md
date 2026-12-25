@@ -346,7 +346,7 @@ waits for the person who decides (§7).
 **No flip before the report is clean.** SGN-1 ships one read-only report,
 `scripts/signin_landing_report.py`. It lists these things:
 
-- Each member who would get the waiting card. When more members have no seat than there are free seats, the sign-in order decides. The report then lists each of them, with both counts.
+- Each member who would get the waiting card. When more members have no seat than there are free seats, the sign-in order decides. The report then lists each of them, with both counts. It counts each seat tier apart.
 - Each member whom the Console does not list.
 - Each member whom the Console lists in another company, or in more than one.
 - Each member whose Console membership is removed or suspended, with no seat.

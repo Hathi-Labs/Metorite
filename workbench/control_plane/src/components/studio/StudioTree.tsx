@@ -24,7 +24,7 @@ import Button from "@/components/ui/Button";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import { displayValue } from "@/lib/studio/blocks";
 import { rowsMeta, sourceKey, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
-import { idName } from "@/lib/studio/fieldLevel";
+import { idName, isWithheld } from "@/lib/studio/fieldLevel";
 import { TREE_PARENT } from "@/lib/studio/realDoor";
 import {
   buildTree, canMove, initialExpanded, MAX_TREE_NODES, menuReason, treeRows, type TreeNodeIn,
@@ -91,7 +91,7 @@ export function StudioTreeView({ model, rows, door, mover: given }: StudioTreeVi
   // A tree read answers no names today, so a relation reads "Linked record" (REL-R2).
   const names = rowsMeta(rows)?.names;
   const nodes = useMemo(
-    () => buildTree(rows, TREE_PARENT, (r) => (labelField ? String(r[labelField] ?? "") : labelWithheld ? idName(labelWithheld, r.id) : "")),
+    () => buildTree(rows, TREE_PARENT, (r) => (labelWithheld && (!labelField || isWithheld(labelWithheld, r[labelField])) ? idName(labelWithheld, r.id) : labelField ? String(r[labelField] ?? "") : "")),
     [rows, labelField, labelWithheld],
   );
   const own = useMemo(
