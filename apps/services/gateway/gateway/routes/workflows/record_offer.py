@@ -41,7 +41,7 @@ MAX_APPS = 10
 MAX_LISTS = 20
 MAX_FIELDS = 30
 #: The most characters of the lines of the lists. The rules and the frame come on top, so the
-#: whole message holds at most about 11,500 (``BRAIN-5.md``, 5e, point 5).
+#: whole message holds at most about 11,600 (``BRAIN-5.md``, 5e, point 5).
 MAX_CHARS = 8_000
 #: The most characters of the reply of the model before the words of :func:`_trigger_words`.
 #: The chat tool cuts a reply at 2,000.
@@ -96,6 +96,12 @@ class Offer:
     text: str = field(default="", repr=False)
 
 
+def _whole_options(f: FieldSpec) -> list[str]:
+    """The options that the block shows letter for letter. The store compares the exact
+    text, so an option that the block would change is left out. A copied value can hold it."""
+    return [o for o in f.options or () if record_write.shown(o) == o and neutralise(o, "") == o]
+
+
 def _field_words(f: FieldSpec) -> dict[str, Any]:
     said: dict[str, Any] = {"key": f.key, "type": f.type}
     if f.label:
@@ -104,9 +110,7 @@ def _field_words(f: FieldSpec) -> dict[str, Any]:
         if getattr(f, flag):
             said[flag] = True
     if f.options is not None:
-        # The store compares the exact text, so an option that the block would show in
-        # another form is left out. A copied value can still hold it.
-        whole = [o for o in f.options if record_write.shown(o) == o and neutralise(o, "") == o]
+        whole = _whole_options(f)
         said["options"] = whole
         if len(whole) < len(f.options):
             said["more_options"] = True
@@ -137,6 +141,8 @@ have the same "type" and the same "many". Nothing converts.
 offset, "2026-01-31T09:00:00+05:30"; money: {"minor": <whole number>, "currency": "INR"}; percent: \
 whole basis points (1% is 100); duration: whole seconds; rating: a whole number from "min" to \
 "max"; multiSelect: a list of "options"; "many": a list of values.
+- "more_options" means that the field has options that you do not see. Leave it out, or use a value \
+of the record.
 - This step only adds. It never changes a record and never deletes one, so never set "record_id". \
 If the maker asks for that, say that you cannot build it, and return "graph": null.
 - Keep a studio_write that the current graph holds exactly as it is, or remove it when the maker asks.
@@ -179,7 +185,7 @@ def _creates(manifest: Any) -> dict[str, str]:
 
 def _open_fields(obj: Any) -> tuple[FieldSpec, ...] | None:
     """The fields of *obj* that a step may set or copy, or None when a required one is
-    not among them. A create could then never pass."""
+    not among them, or shows no option. A create could then never pass."""
     kept: list[FieldSpec] = []
     for f in obj.fields:
         if (record_write._must_hide(f, f.key) or f.key in obj.computed or f.fill is not None
@@ -187,6 +193,8 @@ def _open_fields(obj: Any) -> tuple[FieldSpec, ...] | None:
             if f.required:
                 return None
             continue
+        if f.required and f.options is not None and not _whole_options(f):
+            return None
         kept.append(f)
     return tuple(kept)
 
@@ -287,7 +295,7 @@ def build(apps: Iterable[Any], objects: Mapping[str, Any], request: str = "",
     found, cut = _collect(apps, objects)
     lists: list[OfferedList] = []
     used: set[str] = set()
-    room = MAX_CHARS
+    room = MAX_CHARS + 1  # the last line has no line break after it
     for one in _ranked(found, request, stored, earlier):
         size = len(one.line()) + 1
         if (size > room or len(lists) >= MAX_LISTS
@@ -347,16 +355,21 @@ def _new_writes(graph: Any, stored: Any) -> list[dict[str, Any]]:
     return [n for n in _nodes(graph) if studio_write_prints({"nodes": [n]}) - kept]
 
 
+def _id(value: Any) -> str:
+    """An id of the model as text. No id is ``""``, and that names no node."""
+    return str(value) if value else ""
+
+
 def _gate(graph: Any, node_id: str) -> str | None:
     """The approval directly above *node_id* that clears this one step, or None. An id
-    that two nodes hold names no step."""
-    ids = [str(n.get("id") or "") for n in _nodes(graph)]
-    types = {str(n.get("id") or ""): str(n.get("type")) for n in _nodes(graph)}
+    that two nodes hold names no step, and neither does an id that is not there."""
+    ids = [_id(n.get("id")) for n in _nodes(graph)]
+    types = {_id(n.get("id")): str(n.get("type")) for n in _nodes(graph)}
     edges = graph.get("edges")
-    pairs = {(str(e.get("source")), str(e.get("target")))
+    pairs = {(_id(e.get("source")), _id(e.get("target")))
              for e in (edges if isinstance(edges, list) else []) if isinstance(e, dict)}
     above = [a for a, b in pairs if b == node_id]
-    if (len(above) != 1 or types.get(above[0]) != "approval"
+    if (not node_id or len(above) != 1 or not above[0] or types.get(above[0]) != "approval"
             or ids.count(node_id) != 1 or ids.count(above[0]) != 1):
         return None
     cleared = [b for a, b in pairs if a == above[0] and types.get(b) in APPROVED_STEP_TYPES]
@@ -423,7 +436,7 @@ def _write_problems(offer: Offer, graph: Any, node: dict[str, Any]) -> list[str]
     if record_refs.SOURCE_KEY in config and source is None:
         out.append("source names no list of the block")
     out.extend(_value_problems(target, source, config))
-    if _gate(graph, str(node.get("id") or "")) is None:
+    if _gate(graph, _id(node.get("id"))) is None:
         out.append("it needs one approval node directly above it that clears this step only")
     return out
 
@@ -488,11 +501,11 @@ def _like_the_editor(graph: Any, stored: Any, node: dict[str, Any]) -> None:
     if record_refs.references(config):
         kept[record_refs.SOURCE_KEY] = config[record_refs.SOURCE_KEY]
     node["data"] = {"label": WRITE_LABEL, "config": kept}
-    gate = _gate(graph, str(node["id"]))
-    if gate in {str(n.get("id")) for n in _nodes(stored)}:
+    gate = _gate(graph, _id(node.get("id")))
+    if gate is None or gate in {_id(n.get("id")) for n in _nodes(stored)}:
         return
     for above in _nodes(graph):
-        if str(above.get("id")) == gate:
+        if _id(above.get("id")) == gate:
             above["data"] = {"label": GATE_LABEL, "config": {"message": GATE_MESSAGE}}
 
 

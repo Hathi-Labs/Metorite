@@ -127,7 +127,7 @@ class TestTheOfferOfTheHelperOnARealDatabase:
         # Another member's app that the organization installed, and an app of org B.
         for app in (v.slips[0], v.intake[v.org_b][0], v.shop[v.org_b][0]):
             assert app not in mine and app not in offer.text
-        assert "Slips" not in offer.text and len(offer.text) <= 11_500
+        assert "Slips" not in offer.text and len(offer.text) <= 11_600
 
     def test_no_hidden_name_and_no_value_of_a_record_reaches_the_offer(self, v):  # noqa: F811
         _record(v, v.intake[v.org_a], "request", {"need": "Quasar bolts", "count": 77})

@@ -191,10 +191,10 @@ The offer is no security boundary. The save, the publish and the run keep their 
 2. **What it holds.** The lists of the live apps that the owner owns, each with its first plain create action. A draft, a paused app, an archived app and an installed app stay out. A list that only a logic module writes stays out. The offer has no update and no delete.
 3. **The fields.** The code drops each field that a card hides, and each field that the store fills or computes. It drops each type that a step cannot copy. A list with such a field that is required is not offered.
 4. **The names are data.** Each name goes through `record_write.shown` into one `UntrustedFrame` block. The offer holds no record, no app of another member and no name of a hidden field.
-5. **The caps.** At most 10 apps, 20 lists, 30 fields of one list and 8,000 characters for the lists. The rules and the frame add about 3,500, so the whole message holds at most 11,500. A list that does not fit is left out whole, and the message says that some are missing. Of a list with more fields, each required field stays.
+5. **The caps.** At most 10 apps, 20 lists, 30 fields of one list and 8,000 characters for the lists. The rules and the frame add about 3,600, so the whole message holds at most 11,600. A list that does not fit is left out whole, and the message says that some are missing. Of a list with more fields, each required field stays.
    - **The order before the cut.** First come the lists and the apps that the last message names, then those of the messages before it. The code compares whole words, with a plural or without. Then come the lists and the apps of a stored Studio write and of its source. The newest apps come last.
    - **No list.** An owner with no list to offer gets one line, so the helper says why it cannot build the step.
-   - **An option of a select** that the block would show in another form is left out. A copied value can still hold it.
+   - **An option of a select** that the block would show in another form is left out. A copied value can still hold it. A list is not offered when a required select has no option left.
 6. **The check.** The code checks each new or changed write against the offer:
    - The app, the action and each field are in the offer, and each required field has a value.
    - The source app, its list and its fields are in the offer. The two fields have the same type and the same `many`.
