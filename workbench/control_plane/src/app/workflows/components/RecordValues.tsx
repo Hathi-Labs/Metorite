@@ -11,7 +11,7 @@
  * catalog the context is null, and the form stays as before.
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import Button from "@/components/ui/Button";
 import { SelectButton } from "@/components/ui/SelectButton";
@@ -110,6 +110,9 @@ export function useTakenValues(
     return storedTaken(fields, config, drafts);
   });
   const [chosen, setChosen] = useState<ValueSource | null>(null);
+  // "Use a fixed value" takes itself off the screen, so the focus goes to the control that comes back.
+  const [back, setBack] = useState({ id: "", presses: 0 });
+  useEffect(() => { if (back.id) document.getElementById(back.id)?.focus(); }, [back]);
   if (!ctx) return null;
 
   const active = activeSource(taken, ctx.triggers, chosen);
@@ -144,7 +147,7 @@ export function useTakenValues(
       ? `Records of more than one kind start this workflow, and a step takes values from one of them: ${sourceName(view)}. To take them from another one, use fixed values first.`
       : "Records of more than one kind start this workflow. A step takes values from one of them.") : null,
   ].filter((l) => l !== null);
-  const warnings = any ? [whoReads(ctx.target), otherStarts(ctx.triggers, active)].filter((l) => l !== null) : [];
+  const warnings = any ? [whoReads(ctx.target, view && !view.problem ? view.app : undefined), otherStarts(ctx.triggers, active)].filter((l) => l !== null) : [];
 
   const header = (
     <div className="space-y-1.5" data-record-values="">
@@ -211,7 +214,11 @@ export function useTakenValues(
           {words.from && <span className="block text-[10px] text-muted-foreground">{words.from}</span>}
         </div>
         {empty && <p className={NOTE}>{empty}</p>}
-        <Button type="button" variant="secondary" size="sm" aria-label={`Use a fixed value for ${labelOf(f)}`} onClick={() => clear(f.key)}>
+        <Button type="button" variant="secondary" size="sm" aria-label={`Use a fixed value for ${labelOf(f)}`} 
+          onClick={() => {
+            clear(f.key);
+            setBack((b) => ({ id, presses: b.presses + 1 }));
+          }}>
           Use a fixed value
         </Button>
       </div>

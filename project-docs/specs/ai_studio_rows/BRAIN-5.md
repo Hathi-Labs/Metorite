@@ -1,6 +1,6 @@
 # BRAIN-5
 
-**5a, 5b, 5c and 5d are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, tasks 6686, 6687, 6688 and 6689).** The default is empty, and the four slices have no migration. 5d is the server part. 5d-2 and 5e are open.
+**5a, 5b, 5c, 5d and 5d-2 are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686, 6687, 6688, 6689 and 6774).** The default is empty, and the five slices have no migration. 5d is the server part, and 5d-2 is the editor. 5e is open.
 
 Tier: HIGH
 
@@ -32,7 +32,7 @@ Task: 6538
 | **5b** | 6687 | HIGH | 🔨 BUILT, dark. A run that a record change started may write, after the yes of the owner. The values are fixed. One workflow has at most 5 open cards |
 | **5c** | 6688 | STANDARD, UI | 🔨 BUILT, dark. The editor offers the step to the owner of the workflow for a record change |
 | **5d** | 6689 | HIGH | 🔨 BUILT, dark. The step takes values of the record. The card shows the final values, and the approval binds them. Server only |
-| **5d-2** | 6774 | STANDARD, UI | The editor lets the owner pick a value of the record |
+| **5d-2** | 6774 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a value of the record |
 | **5e** | 6690 | HIGH | The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 
 ## 5a, the stop limit
@@ -126,7 +126,7 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 3. **The workflow helper of Mira.** Its offer does not change. The chat tool and the Copilot send no `record_write`, and `node_types` holds no Studio write. 5e owns that offer.
 4. **The step.** The form says that a record change or a schedule starts it. It says that the owner approves each write, and that at most 5 cards of record changes wait. With another flag off, it says that the step cannot run yet, and why. It names no flag.
 5. **No start.** With no schedule and no Studio record event, the form says that nothing starts the step.
-6. **A value of the record.** A `{{` shows its message at the field at once. A stored one shows when the form opens. The server takes the one form of 5d, and 5d-2 changes the editor.
+6. **A value of the record.** A `{{` shows its message at the field at once. A stored one shows when the form opens. The owner takes a value of the record from a list, as 5d-2 says.
 7. **A linked record.** The owner picks it by name, as in the app. The step stores `{"id": "<uuid>"}`. The form shows the name, and never the id. Another member reads "Linked item".
 8. **A field that a card hides.** The card never shows a sensitive field or a secret name, so the run stops. The form says it at the field. The level comes with the app, and the secret names come in `record_write`.
 9. **The approval.** Above a Studio write, its text says that the card is in My Tasks. The approvals inbox does not get this card.
@@ -178,8 +178,34 @@ The offer is no security boundary. The save, the publish and the run keep their 
 - The card shows no old value of an update.
 - The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it.
 - An installed app follows its installed version. When a newer version computes a field from a sensitive one, the store withholds the value. The card then says "(empty, not set)", and no value leaks.
-- The editor shows a message at a value until 5d-2. The workflow helper calls such a step wrong until 5e, so it cannot finish an edit of that workflow.
+- The workflow helper calls such a step wrong until 5e, so it cannot finish an edit of that workflow.
 - A value of another record, a value of a deleted record and a value of an AI step are not built.
+
+## 5d-2, the value picker
+
+`lib/recordValues.ts` holds the rules, and `RecordValues.tsx` draws them in the form of the step. The gateway still decides at the publish, at the card and at the write.
+
+**What a person does.** The owner opens the step, and picks a field of the record beside a value. The form shows the field, the kind of record and the app in words. The owner can go back to a fixed value at any time.
+
+1. **One source of the rules.** `GET /workflows/catalog` sends them as `record_write.values`. They are the types that copy, the events with values, and the kinds of rule that compute a field. `record_values.offer` owns them. The secret names come from 5c. The tests of the gateway and of the editor read one file, `recordValues.json`.
+2. **The list.** It holds only a field of the same type and the same `many`. It leaves out a computed field, a sensitive field and a secret name. A field that the member may not read is out too. A target field that a card hides gets no list.
+3. **What the step stores.** `data` holds the whole value `{{trigger.record.<key>}}`, and `source` holds the app and the list. The step drops `source` with its last value. A new pick of the app or of the action drops both.
+4. **One source for one step.** The trigger must name one app and one kind of record. With more than one such trigger, the owner chooses one of them. The first value then holds the source. The form names each other start that stops at the step.
+5. **No list, and why.** A schedule, a deleted record, or a trigger with no app or no kind of record gives no list. The form says it.
+6. **A stored value that the gateway refuses** shows its reason at its field. The form saves nothing until the owner repairs it.
+7. **Who can read the values.** The form names the reader of a copied value: each person who can read the target app.
+8. **The record of a change stays fixed.** No list is there, and the form says it for a stored `{{`.
+9. **Another member** reads the choice as text. With the flag on, this view shows no id of an app or a record.
+10. **"Try again".** When the read of an app fails, the form reads it again. A pick of the same app starts no read. With the flag off, the old text stays with no button.
+11. **The flag off.** Each screen is as before.
+
+**The limits that stay.**
+
+- The editor compares the types and not the options of a select. So a value that the target does not take stops at the card.
+- The gateway names the unread fields of an installed app only for an org with `can` in the app answer. For each other org, the list can hold a field that the run then refuses.
+- The editor does not say that a source app is paused or needs a connection. The run says it.
+- A trigger with no kind of record can still give a stored value. The form shows that value and offers no new one.
+- A value is one whole field. No text around it, and no value of a linked record.
 
 ## Done when
 
@@ -190,5 +216,7 @@ A record change in app A writes one record in app B through a published workflow
 **5b.** Fences: `test_studio_workflow_write_r8.py` (R8) and `test_auto_park.py`.
 
 **5d.** Fence: `test_studio_workflow_write_values_r8.py` (R8 and hermetic).
+
+**5d-2.** Fences: `recordValues.test.ts`, `StudioWriteForm.test.tsx` and `test_workflows_node_offer.py`.
 
 **5c.** Fences: `test_workflows_node_offer.py`, `NodePalette.test.tsx`, `StudioWriteForm.test.tsx`, `studioWrite.test.ts` and `eventTriggers.test.ts`.

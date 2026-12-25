@@ -288,8 +288,8 @@ export const pickNote = (view: SourceView): string =>
   `Type a fixed value, or take it from the ${sourceName(view)} that starts the workflow. The list beside a value holds only the fields that can give it.`;
 
 /** BRAIN-5d-2 point 4. What the owner must know before the values leave the app. */
-export const whoReads = (target: string): string =>
-  `This step copies values from the record. People who can read ${target || "the app that gets them"} can then read these values, also when they cannot open the first app.`;
+export const whoReads = (target: string, from = "the app that they come from"): string =>
+  `This step copies values from the record. People who can read ${target || "the app that gets them"} can then read these values, also when they cannot open ${from}.`;
 
 /** The starts that cannot give the values of a step, or null. The run then stops. */
 export function otherStarts(t: ValueTriggers, active: ValueSource | null): string | null {
