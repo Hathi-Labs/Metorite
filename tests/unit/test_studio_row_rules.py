@@ -970,6 +970,12 @@ def test_a_fresh_roll_up_counts_at_its_largest_outside_the_half(real_cap) -> Non
                       {**_sized("note", size), "twice": now, **_sized("a", 20_000)}, ("twice",))
                 for was in (1, 10**14) for now in (2, 10**15 - 1)}
         assert said == {answer}, size
+    # The STORED size of the target is hidden too. It never moves the edge of the half.
+    for kept, answer in ((half, "ok"), (half + 1, store._SIZE_TEXT)):
+        rest = _sized("a", kept)
+        said = {_says(held, {"note": "x", "twice": was, **rest}, {"note": "x", "twice": 5, **rest},
+                      ("twice",)) for was in (1, 10**14)}
+        assert said == {answer}, kept
     assert real_cap == []
 
 
