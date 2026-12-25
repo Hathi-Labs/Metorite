@@ -14,11 +14,11 @@
 
 **FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 834. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
 
-**FO-71b part 2 is built (2026-12-24, task 5110, FO-77)**: the people of a linked WhatsApp group, the match of an admin and the guest of one group, with migration 835. It has no screen, and it is dark behind the same flag.
+**FO-71b part 2 is built (2026-12-24, task 5110, FO-77)**: the people of a linked WhatsApp group, the match of an admin and the guest of one group, with migration 840. It has no screen, and it is dark behind the same flag.
 
-**FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 836. Nothing calls it before Part 4, and it is dark behind the same flag.
+**FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 841. Nothing calls it before Part 4, and it is dark behind the same flag.
 
-**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 838. It is dark behind the same flag.
+**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 845. It is dark behind the same flag.
 
 **The FO-76 half of FO-71b part 6 is built (2026-12-24, task 5109)**: a request for a task waits on a card of the asker. It has no migration, and it is dark behind the same flag.
 
@@ -3405,7 +3405,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **How part 5 stores it** (task 6753).
 
-- `team_channel_policies.answers_on_at` (migration 838) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
+- `team_channel_policies.answers_on_at` (migration 845) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
 - `team_channels/answer_settings.answers_on` is the one reader. It is true only while the group has an open link that is not newer than the turn-on. For a linked group, the run open, the second read before the send and the claim of the send all ask it.
 - Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
 - Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.

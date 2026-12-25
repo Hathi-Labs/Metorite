@@ -28,6 +28,7 @@ from gateway.routes.workflows.engine.handlers import (
     node_timeout,
     resolve_wait_seconds,
 )
+from gateway.routes.workflows.engine.safe import mark_no_data, stand_in
 
 #: Overall wall-clock budget for one run.
 RUN_TIMEOUT_SECS = 15 * 60.0
@@ -187,9 +188,13 @@ async def execute_workflow(
                 emit(node_id, "skipped", {"stopped": True})
                 raise _RunStopped(node_id)
 
+            # A safe test (FO-61a) runs only the data steps. This comes before
+            # the pause check, so a safe test never pauses.
+            stub = stand_in(block) if services.safe else None
+
             # Gate nodes halt their branch: an approval waits for a human, a
             # long wait waits for its deadline. Nothing downstream runs.
-            gate = _gate_pause(
+            gate = None if stub is not None else _gate_pause(
                 ntype, node_id, block, state, resolved_approvals, elapsed_waits,
                 set(done_human_steps),
                 waits_for_message=services.conversation and node_id not in received_messages,
@@ -205,7 +210,7 @@ async def execute_workflow(
             emit(node_id, "running", {"type": ntype})
             started = time.monotonic()
             try:
-                output = await asyncio.wait_for(
+                output = stub if stub is not None else await asyncio.wait_for(
                     execute_node(block, state, services),
                     timeout=timeout,
                 )
@@ -255,6 +260,7 @@ async def execute_workflow(
     # Nodes that never ran: "pending" while paused (they run on resume),
     # "skipped" on a finished run (untaken branch / after a failure / a stop).
     _mark_unrun(by_id, node_results, emit, "pending" if status == "paused" else "skipped")
+    mark_no_data(services, blocks, state, node_results)
     return RunOutcome(
         status=status,
         state=state,
