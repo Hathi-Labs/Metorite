@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -114,6 +115,8 @@ def test_a_value_that_does_not_fit_is_refused_and_not_named(field: str, value: A
 
 # ── Becomes ─────────────────────────────────────────────────────────────────
 
+_GOOD = {"old": "Pending", "new": "Approved"}
+
 
 def _facts(now: Any, change: Any, *, op: str = "update") -> record_condition._Facts:
     return record_condition._Facts(
@@ -151,6 +154,20 @@ def test_an_update_becomes_the_value(now: Any, change: Any, yes: bool) -> None:
 ])
 def test_a_created_record_has_the_value_from_its_create(now: Any, change: Any, yes: bool) -> None:
     assert record_condition._became(_cfg(event=CREATED), _facts(now, change, op="create")) is yes
+
+
+def _later(key: str, *, via: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(changes={key: {}}, via_kind="workflow_run" if via else None, via_id=via)
+
+
+@pytest.mark.parametrize(("later", "yes"), [
+    ((), True), ((_later("note"),), True), ((_later("status"),), False),
+    ((_later("note"), _later("status"), _later("note")), False),
+    # More rows than one page: nobody knows what came later.
+    (None, False)])
+def test_a_later_change_of_the_field_has_its_own_event(later: Any, yes: bool) -> None:
+    facts = replace(_facts("Approved", _GOOD), later=later)
+    assert record_condition._became(_cfg(), facts) is yes
 
 
 def test_the_event_and_the_history_row_name_one_act() -> None:
@@ -216,7 +233,6 @@ def test_every_condition_of_a_workflow_counts_and_a_plain_trigger_ends_the_quest
 # ── The reads of one event ──────────────────────────────────────────────────
 
 LINK = (PKG, REC, 7)
-_GOOD = {"old": "Pending", "new": "Approved"}
 
 
 @pytest.fixture
@@ -325,7 +341,7 @@ def _at_write(monkeypatch, heard: list[dict] | None, facts: Any) -> tuple[str | 
     reads: list[int] = []
 
     async def read(*_a: Any, **k: Any) -> Any:
-        assert k["member"] == "a@b.test" and k.get("change_id") is None
+        assert k["member"] == "a@b.test" and k["change_id"] == 7
         reads.append(1)
         if isinstance(facts, Exception):
             raise facts
@@ -333,18 +349,35 @@ def _at_write(monkeypatch, heard: list[dict] | None, facts: Any) -> tuple[str | 
 
     monkeypatch.setattr(record_condition, "_read", read)
     run = SimpleNamespace(trigger_payload=_payload(), heard=heard, event_type=UPDATED,
-                          package_id=PKG, record_id=REC)
+                          package_id=PKG, record_id=REC, change_id=7)
     got = asyncio.run(record_condition.refusal_at_write(
-        _Db(), org=ORG, owner="a@b.test", run=run))
+        _Db(), org=ORG, owner="a@b.test", run=run, run_id="r1"))
     return got, len(reads)
 
 
-def test_the_write_asks_for_the_value_now(monkeypatch) -> None:
-    at = lambda now: record_condition._Facts(_FIELDS, {"status": now})  # noqa: E731
-    gone = record_condition.GONE
+def test_the_write_asks_for_the_condition_that_started_the_run(monkeypatch) -> None:
+    def at(now: Any, *later: Any) -> Any:
+        return replace(_facts(now, _GOOD), later=later)
+
+    gone, pending = record_condition.GONE, _cfg("Pending")
     assert _at_write(monkeypatch, [_cfg()], at("Approved")) == (None, 1)
     assert _at_write(monkeypatch, [_cfg()], at("Pending")) == (gone, 1)
-    assert _at_write(monkeypatch, [_cfg("Paid"), _cfg()], at("Approved")) == (None, 1)
+    assert _at_write(monkeypatch, [pending, _cfg()], at("Approved")) == (None, 1)
+    # The value of ANOTHER trigger holds now. It did not start this run.
+    assert _at_write(monkeypatch, [pending, _cfg()], at("Pending")) == (gone, 1)
+    # The condition is new or changed since the start, or the change is not readable.
+    assert _at_write(monkeypatch, [pending], at("Pending")) == (gone, 1)
+    assert _at_write(monkeypatch, [_cfg()], _facts("Approved", None)) == (gone, 1)
+    # It went away and came back: the value holds.
+    twice = (_later("status"), _later("status"))
+    assert _at_write(monkeypatch, [_cfg()], at("Approved", *twice)) == (None, 1)
+    # The last change of the field is a write of this run, or not.
+    mine, other = _later("status", via="r1"), _later("status", via="r2")
+    assert _at_write(monkeypatch, [_cfg()], at("Pending", mine, _later("note"))) == (None, 1)
+    for later in ([other], [mine, _later("status")], [_later("note", via="r1")]):
+        assert _at_write(monkeypatch, [_cfg()], at("Pending", *later)) == (gone, 1)
+    many = replace(at("Pending"), later=None)
+    assert _at_write(monkeypatch, [_cfg()], many) == (gone, 1)
     assert _at_write(monkeypatch, [_cfg()], park.ParkRefused(record_values.SOURCE_GONE)) == (gone, 1)
     assert _at_write(monkeypatch, [_cfg()], RuntimeError("x")) == ("write_failed", 1)
 

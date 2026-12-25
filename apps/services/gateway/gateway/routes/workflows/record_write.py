@@ -230,7 +230,7 @@ def flag_refusal(org: str) -> str | None:
 #: 5f (``record_condition.refusal_at_write``). It rides here, so a run with no
 #: condition costs no statement more.
 _RUN_SQL = (
-    "SELECT trigger_kind, started_by, package_id, record_id, trigger_payload, "
+    "SELECT trigger_kind, started_by, package_id, record_id, change_id, trigger_payload, "
     "       trigger_payload ->> 'event_type' AS event_type, "
     "       (SELECT jsonb_agg(t.config) FROM workflow_triggers t "
     "         WHERE t.workflow_id = workflow_runs.workflow_id "
@@ -731,7 +731,8 @@ async def refusal_at_write(
     if refused is None:
         # BRAIN-5f: the field still has the value that started the run. Before
         # the claim, so a refused write takes no mark.
-        refused = await record_condition.refusal_at_write(db, org=org, owner=owner, run=run)
+        refused = await record_condition.refusal_at_write(
+            db, org=org, owner=owner, run=run, run_id=run_id)
     if refused is not None:
         return refused
     return None if await _claim(db, pause_id=pause_id, run_id=run_id) else SPENT

@@ -13,6 +13,7 @@ and ``Slips`` is the installed app of another member. The hermetic part is in
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import time
 import uuid
@@ -22,6 +23,7 @@ import pytest
 from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.workflows import crud, record_condition, record_write, triggers
+from gateway.routes.workflows.engine.graph import compile_graph
 from sqlalchemy import event, text
 
 from tests.unit import _r8_lists as r8_lists
@@ -34,6 +36,8 @@ from tests.unit.test_studio_workflow_write_r8 import (  # noqa: F401
     _answer,
     _decisions_of,
     _drain_runs,
+    _edges,
+    _node,
     _on_app_role,
     _open,
     _run,
@@ -233,6 +237,18 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             _emit(v, app, "request", late)
         assert _statuses(v, wid) == ["paused"]
 
+    def test_a_late_event_starts_no_second_run_when_the_value_came_back(self, v):  # noqa: F811
+        """The value came, went and came back before the first event was read."""
+        app = v.intake[v.org_a]
+        wid = _hear(v, _config(app))
+        rec = _write(v, app, "request", {"state": "Open"})[1]
+        first, back, last = [
+            _write(v, app, "request", {"state": x}, rec) for x in ("Shut", "Open", "Shut")]
+        _write(v, app, "request", {"need": "Later"}, rec)
+        for late in (last, back, first):
+            _emit(v, app, "request", late)
+        assert _statuses(v, wid) == ["paused"]
+
     def test_a_late_event_of_another_edit_never_takes_the_next_change(self, v):  # noqa: F811
         """The history page of the first edit starts at the row of the second one, because
         the first edit did not touch the field. That row has an event of its own."""
@@ -323,6 +339,12 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         code, said = _put(v, wid, _config(app, value, key))
         assert code == 422 and said.startswith(f"A condition may not test the field '{key}'")
 
+    @pytest.mark.parametrize("wrong", ["not-an-id", "7a1c0e55"])
+    def test_the_save_refuses_a_bad_app_id_with_a_422(self, v, wrong):  # noqa: F811
+        app = (wrong, v.intake[v.org_a][1])
+        code, said = _put(v, _hear(v), _config(app))
+        assert code == 422 and said.startswith("The owner of the workflow cannot read")
+
     @pytest.mark.parametrize(("key", "value"), [
         ("state", "Marker"), ("count", "Marker"), ("cost", 5), ("who", OWNER_A), ("days", "2026-12-25")])
     def test_the_save_refuses_a_value_that_does_not_fit(self, v, key, value):  # noqa: F811
@@ -353,6 +375,25 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         _save(v, app, "slip", {"need": "y"}, rec, who=PUBLISHER)
         _save(v, app, "slip", {"need": "Bolts"}, rec, who=PUBLISHER)
         assert _statuses(v, mine) == ["paused"]
+
+    def test_a_paused_workflow_writes_no_row_for_an_unread_condition(self, v, monkeypatch):  # noqa: F811
+        from gateway.routes.workflows import publish
+
+        app, wids, asked = v.intake[v.org_a], [], []
+        rec = _write(v, app, "request", {"state": "Open"})[1]
+
+        async def paused(org: str, _facts: Any) -> str | None:
+            asked.append(org)
+            return "A connection is missing."
+
+        for stop in (True, False):
+            wids.append(_hear(v, _config(app, "x", "door_pin")))
+            with monkeypatch.context() as m:
+                if stop:
+                    m.setattr(publish, "trigger_pause", paused)
+                _save(v, app, "request", {"state": "Shut" if stop else "Open"}, rec)
+            assert len(_skips(v, wids[-1])) == (0 if stop else 1)
+        assert asked == [v.org_a]
 
     def test_a_list_of_an_app_that_the_owner_cannot_read_is_refused(self, v):  # noqa: F811
         _on_app_role(v, lambda: _roles(v, {"clerk": [OWNER_A]}))
@@ -562,6 +603,63 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         spent = base._one(v, "SELECT snapshot ->> :k AS mark FROM workflow_run_pauses WHERE "
                              "run_id = CAST(:r AS uuid)", k=record_write.WRITTEN, r=run)
         assert spent.mark is None, "the check comes before the claim"
+
+    def test_the_condition_of_another_trigger_never_lets_the_old_card_write(self, v):  # noqa: F811
+        """Approved, a card, Rejected, yes: the trigger "Rejected" did not start this run."""
+        app = v.intake[v.org_a]
+        rec, run, made = self._carded(v, _hear(v, _config(app, "Lost"), _config(app)))
+        values._edit(v, app, "request", rec, {"state": "Lost"})
+        got = self._yes(v, run, made)
+        assert got.status == "cancelled" and f"({record_condition.GONE})" in got.error
+        assert _written(v) == []
+
+    @pytest.mark.parametrize("now", ["edited", "added"])
+    def test_a_condition_that_changes_while_a_card_waits_ends_the_run(self, v, now):  # noqa: F811
+        """A limit that the spec states, and the safe side."""
+        app = v.intake[v.org_a]
+        config = _config(app)
+        wid = _hear(v, config if now == "edited" else _plain(config))
+        _rec, run, made = self._carded(v, wid)
+        other = _config(app, "Open") if now == "edited" else _config(app, "Bolts", "need")
+        _sql(v, "UPDATE workflow_triggers SET config = CAST(:c AS jsonb) WHERE "
+                "workflow_id = CAST(:wid AS uuid)", c=json.dumps(other), wid=wid)
+        got = self._yes(v, run, made)
+        assert got.status == "cancelled" and f"({record_condition.GONE})" in got.error
+        assert _written(v) == []
+
+    @pytest.mark.parametrize("person", [False, True])
+    def test_a_run_does_not_refuse_its_second_write_for_its_first_one(self, v, person):  # noqa: F811
+        """The first write moves the field of the condition on its own record. A person
+        who changes the field after that still stops the second write."""
+        app = v.desk
+        rec = _write(v, app, "order", {"title": "One", "state": "Open"})[1]
+        wid = _hear(v, _config(app, obj="order"))
+        both = compile_graph({"nodes": [
+            _node("start", "trigger", config={"kind": "event"}),
+            _node("gate", "approval", "Approve the first"),
+            _node("write", "studio_write", config={
+                "package_id": app[0], "action": "edit", "record_id": rec,
+                "data": {"state": "Open"}}),
+            _node("gate2", "approval", "Approve the second"),
+            _node("write2", "studio_write", config={
+                "package_id": app[0], "action": "add", "data": {"title": "Two"}}),
+        ], "edges": _edges(*itertools.pairwise(["start", "gate", "write", "gate2", "write2"]))})
+        _sql(v, "UPDATE workflow_versions SET serialized = CAST(:s AS jsonb) WHERE "
+                "workflow_id = CAST(:wid AS uuid)", s=json.dumps(both), wid=wid)
+        _save(v, app, "order", {"state": "Shut"}, rec)
+        [run] = _runs_of(v, wid)
+        [first] = _decisions_of(v, run.id)
+        assert self._yes(v, run.id, first).status == "paused"
+        if person:
+            values._edit(v, app, "order", rec, {"state": None})
+        got = self._yes(v, run.id, _decisions_of(v, run.id)[1])
+        titles = [r["title"] for r in _written(v)]
+        if person:
+            assert got.status == "cancelled" and f"({record_condition.GONE})" in got.error
+            assert titles == ["One"]
+        else:
+            assert got.status == "succeeded", got.error
+            assert sorted(titles) == ["One", "Two"]
 
     def test_a_record_that_leaves_the_rows_of_the_owner_writes_nothing(self, v):  # noqa: F811
         """The field still holds the value, but the owner may not open the record now."""

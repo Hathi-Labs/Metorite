@@ -12,9 +12,12 @@ reader of the flag. With an org off the flag, a stored ``when`` starts nothing, 
 
 **"Becomes".** The history row of the write (``change_id``) names the field, its new value
 matches, its old value does not, and the record holds the value now. For a created record,
-the row of the create must hold the value too. So a late event of an earlier change starts
-nothing, and the event of the later change starts one run. A fact that is missing starts
-nothing.
+the row of the create must hold the value too. No later row may change the field. So a late
+event of an earlier change starts nothing, and the event of the later change starts one run.
+A fact that is missing starts nothing.
+
+**At the write** the same history row must show that the condition of one trigger started
+this run, so the condition of another trigger never answers for it.
 
 **Whose rights.** The workflow owner reads, through ``record_values.open_source``, the
 reader of 5d. A key that is unknown, sensitive, secret-named, computed or hidden is refused
@@ -138,6 +141,7 @@ async def save_problem(db: Any, *, member: str, org: str, config: dict[str, Any]
     too. The caller asked :func:`problem` first."""
     from acb_common.studio_access import AccessChanged
     from gateway.studio.objects_store import ObjectStoreError
+    from gateway.studio.packages_store import PackageStoreError
 
     flt, when = config["filter"], config["filter"][WHEN]
     try:
@@ -146,7 +150,7 @@ async def save_problem(db: Any, *, member: str, org: str, config: dict[str, Any]
         if await source.refused(db, [when["field"]]):
             return (f"A condition may not test the field '{when['field']}'. The app does not have "
                     "it, computes it, or keeps it from the owner of the workflow")
-    except (park.ParkRefused, AccessChanged, ObjectStoreError):
+    except (park.ParkRefused, AccessChanged, ObjectStoreError, PackageStoreError):
         return ("The owner of the workflow cannot read this list of the app now. The app must "
                 "be published and not paused")
     return _unfit(when, source.obj.fields)
@@ -198,8 +202,10 @@ class _Facts:
     #: The fields that the owner may test. A refused key is not here.
     fields: tuple[FieldSpec, ...]
     now: Mapping[str, Any]
-    #: The history row of the write, or None.
+    #: The history row of the write that made the event, or None.
     change: Any = None
+    #: The later rows, or None when there are too many to read.
+    later: tuple[Any, ...] | None = ()
 
 
 async def _read(
@@ -207,7 +213,7 @@ async def _read(
     keys: Iterable[str], change_id: int | None = None,
 ) -> _Facts:
     """The facts of the record *record_id* for the field *keys*. With
-    *change_id*, the history row of that id too."""
+    *change_id*, the history row of that id and the later ones too."""
     source = await record_values.open_source(
         db, member=member, org=org, package_id=package_id, listing=listing, record_id=record_id)
     wanted = sorted(set(keys))
@@ -216,8 +222,10 @@ async def _read(
     if not good:
         return _Facts((), {})
     record = await source.record(db, record_id, good)
-    change = None if change_id is None else await source.change(db, record_id, good, change_id)
-    return _Facts(tuple(f for f in source.obj.fields if f.key in good), record.data, change)
+    change, later = ((None, ()) if change_id is None
+                     else await source.changes(db, record_id, good, change_id))
+    return _Facts(
+        tuple(f for f in source.obj.fields if f.key in good), record.data, change, later)
 
 
 def _keys(configs: Iterable[dict[str, Any]]) -> set[str]:
@@ -232,10 +240,9 @@ def _holds_now(config: dict[str, Any], facts: _Facts) -> bool:
     return _testable(config, facts) and guard_holds(_guard(of(config)), facts.now)
 
 
-def _became(config: dict[str, Any], facts: _Facts) -> bool:
-    """True when the write of ``facts.change`` gave the field its value, and the
-    record holds the value now. Pure."""
-    if facts.change is None or not _holds_now(config, facts):
+def _turned(config: dict[str, Any], facts: _Facts) -> bool:
+    """True when the write of ``facts.change`` gave the field its value. Pure."""
+    if facts.change is None or not _testable(config, facts):
         return False
     guard, key = _guard(of(config)), str(of(config)["field"])
     made = facts.change.op == "create"
@@ -247,6 +254,25 @@ def _became(config: dict[str, Any], facts: _Facts) -> bool:
     # A viewer with a row rule reads no old value of the change that brought the
     # record into the rows of that viewer. So nobody can say "became".
     return made or ("old" in entry and not guard_holds(guard, {key: entry["old"]}))
+
+
+def _became(config: dict[str, Any], facts: _Facts) -> bool:
+    """True when the write of ``facts.change`` starts a run: it gave the field its
+    value, and no later write changed that field. A later write has an event of its
+    own, so a late event never starts a second run. Pure."""
+    key = _turned(config, facts) and _holds_now(config, facts) and str(of(config)["field"])
+    return bool(key) and facts.later is not None and not any(
+        key in row.changes for row in facts.later)
+
+
+def _by_run(config: dict[str, Any], facts: _Facts, run_id: str) -> bool:
+    """True when the run *run_id* itself made the last change of the field, in an
+    earlier write that its owner approved. Pure."""
+    from gateway.routes.studio.invoke import WORKFLOW_RUN_VIA
+
+    key = str(of(config)["field"])
+    rows = [row for row in facts.later or () if key in row.changes]
+    return bool(rows) and (rows[-1].via_kind, rows[-1].via_id) == (WORKFLOW_RUN_VIA, run_id)
 
 
 # ── The event door ──────────────────────────────────────────────────────────
@@ -325,9 +351,16 @@ async def _of_owner(
 # ── The write ───────────────────────────────────────────────────────────────
 
 
-async def refusal_at_write(db: Any, *, org: str, owner: str, run: Any) -> str | None:
-    """:data:`GONE` when the field does not hold the value now, or None. It runs
-    in the transaction of the write, before the claim.
+async def refusal_at_write(
+    db: Any, *, org: str, owner: str, run: Any, run_id: str,
+) -> str | None:
+    """:data:`GONE` when the condition that started the run is not true now, or
+    None. It runs in the transaction of the write, before the claim.
+
+    One trigger answers for the run: the change of the run gave its field the value,
+    and the field holds that value now. So the condition of another trigger never
+    lets an old card write. A field that this run changed last passes, because an
+    earlier write of the run may move its own record on.
 
     *run* is the stored run row with its ``trigger_payload`` and ``heard``, the
     configs of the enabled event triggers of the workflow now. When none of them
@@ -347,7 +380,7 @@ async def refusal_at_write(db: Any, *, org: str, owner: str, run: Any) -> str | 
             facts = await _read(
                 db, member=owner, org=org, package_id=str(run.package_id),
                 listing=str(payload.get("object") or ""), record_id=str(run.record_id),
-                keys=_keys(asking))
+                keys=_keys(asking), change_id=run.change_id)
     except park.ParkRefused:
         return GONE
     except Exception as exc:
@@ -356,4 +389,6 @@ async def refusal_at_write(db: Any, *, org: str, owner: str, run: Any) -> str | 
         from gateway.routes.workflows.record_write import WRITE_FAILED
 
         return WRITE_FAILED
-    return None if any(_holds_now(c, facts) for c in asking) else GONE
+    return None if any(
+        _turned(c, facts) and (_holds_now(c, facts) or _by_run(c, facts, str(run_id)))
+        for c in asking) else GONE

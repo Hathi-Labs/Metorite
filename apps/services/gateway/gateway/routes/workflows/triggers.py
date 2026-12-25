@@ -402,7 +402,7 @@ async def _conditions_met(
     """The *matches* that start a run (BRAIN-5f): each workflow outside *asked*,
     and each one of *asked* whose condition the change met. A condition that was
     not met writes no row. One that could not be read starts nothing, and one
-    plain row in a window says so."""
+    plain row in a window says so. A paused workflow writes no row at all."""
     if not asked:
         return matches
     met = await record_condition.starts(
@@ -415,7 +415,8 @@ async def _conditions_met(
         answer = met.get(str(match[0].workflow_id), record_condition.YES)
         if answer == record_condition.YES:
             out.append(match)
-        elif answer == record_condition.UNREAD:
+        elif answer == record_condition.UNREAD and not await _event_paused(
+                org, str(match[0].workflow_id), match[2]):
             await _record_skip(org, match[0], source, event_type, record_condition.UNREAD_REASON)
     return out
 
