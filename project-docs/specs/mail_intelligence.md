@@ -1149,7 +1149,7 @@ The time grows with the mails of the facts and with their files. It does not gro
 9. **Advisory: measured on 2026-12-23, with no fence.** The test data was one mailbox of 56,000 mails in a table of three, with JIT off. The count took 34 to 51 ms when each mail waits. It took 95 to 169 ms when a filter skips each mail. It took 26 to 60 ms when the job had read each mail. A count on rows with no statistics took 0.4 seconds.
 
    The plan had no sequential scan of `email_messages`. It can use another index than `idx_email_messages_insights_pending`. When one mailbox is the whole table, Postgres can read the table in sequence.
-10. With no dates, the statements, the binds and the keys are the ones of before.
+10. With no dates, the statements, the binds and the keys are the ones of before. MIQ-9q adds one statement and its key.
 11. A count of more than 2 seconds gives `unread: null` and the fixed warning. The facts and the totals still come. The old time limit of the session is back after it, also when the statement that puts it back runs out of time. Each other fault of the count raises.
 12. MIQ-9d did not change the SQL text of the batch or of the estimate. MIQ-9h did (§5.1a), and `_NOT_READ` stayed. The count got the rule of the 14 days. The two sender filters have a new form with the same answer.
 
