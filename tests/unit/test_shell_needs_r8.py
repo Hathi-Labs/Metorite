@@ -1452,9 +1452,9 @@ class TestTheTimerBell:
     ])
     def test_a_stopped_app_gives_no_row_and_a_running_app_gives_it_back(
             self, tw, stop: str, run: str):
-        """Task 6798: the door refuses a paused and an archived app, so the
-        bell names no record of it, to its owner and to an install viewer. The
-        rows come back when the app runs again."""
+        """Task 6798: the bell names no record of a paused or an archived app,
+        to its owner and to an install viewer. The rows come back when the app
+        runs again."""
         due = _tb_db_iso(tw, "30 minutes")
         want = {who: [f"studio-timer:{tw.pkg['A']}:claim:sla:"
                       f"{_tb_record(tw, 'A', 'claim', due=due, agent=who)}"]

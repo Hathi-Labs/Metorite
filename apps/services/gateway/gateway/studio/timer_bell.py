@@ -42,9 +42,10 @@ def reach(app: Any) -> Any:
     owner's draft is :data:`~objects_store.OWNER_READ`, an install is its
     ``InstalledApp``, and any other answer is None (fail closed).
 
-    A paused and an archived package give None to their owner too (task 6798):
-    the action door refuses such a package, so the row would lead to an app
-    that does not run. ``access.member_package`` still answers the package,
+    A paused and an archived package give None to their owner too (task 6798).
+    The action door refuses a paused package, so the row would lead to an app
+    that does not run. The owner put an archived package away. The door itself
+    does not read ``status``, so it still runs one for its owner. ``access.member_package`` still answers the package,
     because the page that ends a pause needs it. An install of a paused or an
     archived package is None already, in ``viewer.installed_app``."""
     if isinstance(app, packages_store.Package):

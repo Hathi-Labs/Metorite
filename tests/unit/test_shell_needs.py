@@ -1971,9 +1971,9 @@ class TestTheTimerBell:
             return pkg
 
         assert timer_bell.reach(owned("draft")) is objects_store.OWNER_READ
-        assert timer_bell.reach(owned("published")) is objects_store.OWNER_READ
+        assert timer_bell.reach(owned("live")) is objects_store.OWNER_READ
         # Task 6798: a paused and an archived app give their owner no row.
-        assert timer_bell.reach(owned("published", datetime.now(UTC))) is None
+        assert timer_bell.reach(owned("live", datetime.now(UTC))) is None
         assert timer_bell.reach(owned("archived")) is None
         assert timer_bell.reach(app) is app
         for other in (None, True, "a", object()):
