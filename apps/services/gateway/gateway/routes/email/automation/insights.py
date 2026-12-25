@@ -31,6 +31,11 @@ from the bound tenant, never from the request (R5, R11).
   two currencies (§13.0 rule 3). A dismissed fact adds to no total, also when
   ``state=all`` lists it (review round 1).
 * Each amount is a decimal string, so no float rounds it on the way out.
+* A scan in doubt (WS-MIQ MIQ-9k, ``mail_intelligence.md`` §5.1) adds to no
+  total. ``doubtful`` then holds the count of them and at most
+  :data:`MAX_DOUBTFUL` of them, the newest first, for the filters of the request.
+  So a scan outside the page is still named. A total with a fact that needs a
+  check gets the count of them as ``check``. With none, the answer has neither key.
 * The window uses UTC dates. The period uses the days of the member.
 
 **The period (WS-MIQ MIQ-9c, ``mail_intelligence.md`` §6.2).** ``since`` and
@@ -117,7 +122,9 @@ from gateway.kb_entities import visibility
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.automation.insights_job import UNREAD_CAP, count_unread
 from gateway.routes.email.automation.insights_store import (
+    CHECK_BELOW,
     DOMAINS,
+    DOUBT_BELOW,
     FACT_FIELDS,
     insights_enabled,
     opt_in_sql,
@@ -134,6 +141,8 @@ WINDOWS: tuple[str, ...] = ("overdue", "next_7_days", "next_30_days", "open", "a
 STATES: tuple[str, ...] = ("open", "done", "dismissed", "all")
 #: The most rows of one page (§13.8). CAPS-3 (task 5430) raised it from 50.
 MAX_LIMIT = 500
+#: The most scans in doubt that one answer names (MIQ-9k).
+MAX_DOUBTFUL = 5
 #: The cap of the ``counterpart`` filter, the cap of the column.
 _COUNTERPART_CAP = 120
 
@@ -425,6 +434,20 @@ def _row(r: Any) -> dict[str, Any]:
     }
 
 
+#: What the totals leave out, before the test of the confidence: a fact with no
+#: amount or no currency, and a fact that the member dismissed.
+_COUNTS_SQL = ("f.currency IS NOT NULL AND f.amount IS NOT NULL "
+               "AND f.state <> 'dismissed'")
+
+
+def _doubtful(count: int, rows: Iterable[Any]) -> dict[str, Any]:
+    """The key ``doubtful``: the scans that no total holds."""
+    return {"count": count, "rows": [
+        {"id": str(r.id), "message_id": str(r.message_id),
+         "attachment_id": str(r.attachment_id) if r.attachment_id else None,
+         "ref": r.ref, "currency": r.currency.strip(), "amount": _money(r.amount)} for r in rows]}
+
+
 def _dark(*, available: bool, enabled: bool) -> dict[str, Any]:
     return {"available": available, "enabled": enabled, "rows": [],
             "total_count": 0, "truncated": False, "totals": []}
@@ -449,7 +472,8 @@ async def list_insights(
     ``account_id`` names one mailbox. With none, the read covers All inboxes:
     each mailbox of the member that is not kept separate. The answer is
     ``{available, enabled, rows, total_count, truncated, totals}``. A row holds
-    ``customer`` only while the org has MIQ-9b on (module docstring).
+    ``customer`` only while the org has MIQ-9b on (module docstring). ``doubtful``
+    comes only with a scan that no total holds (MIQ-9k).
 
     ``since`` and ``until`` are days as ``YYYY-MM-DD``, and both count. One
     alone leaves the other end open. With one of them the answer also holds
@@ -548,11 +572,19 @@ async def list_insights(
         totals = (await db.execute(text(
             f"WITH folded AS ({folded}) "
             "SELECT f.currency, f.direction, sum(f.amount) AS amount, "
-            "count(*) AS count FROM folded f "
-            "WHERE f.currency IS NOT NULL AND f.amount IS NOT NULL "
-            "AND f.state <> 'dismissed' "
-            "GROUP BY f.currency, f.direction "
+            f"count(*) AS count, f.confidence < {DOUBT_BELOW} AS doubt, "
+            f"count(*) FILTER (WHERE f.confidence < {CHECK_BELOW}) AS to_check "
+            f"FROM folded f WHERE {_COUNTS_SQL} "
+            f"GROUP BY f.currency, f.direction, f.confidence < {DOUBT_BELOW} "
             "ORDER BY f.currency, f.direction NULLS LAST"), params)).fetchall()
+        # MIQ-9k: a scan in doubt is in its own groups, never in a total.
+        in_doubt = sum(int(t.count) for t in totals if t.doubt)
+        totals = [t for t in totals if not t.doubt]
+        doubts = [] if not in_doubt else (await db.execute(text(
+            f"WITH folded AS ({folded}) SELECT * FROM folded f "
+            f"WHERE {_COUNTS_SQL} AND f.confidence < {DOUBT_BELOW} "
+            f"ORDER BY f.created_at DESC, f.id LIMIT {MAX_DOUBTFUL}"),
+            params)).fetchall()
         of_facts = [] if not linked else (await db.execute(text(
             f"SELECT em.id, c.id AS company, c.name {_FACT_CUSTOMER_SQL}"
             "em.id = ANY(CAST(:facts AS uuid[]))"),
@@ -580,8 +612,10 @@ async def list_insights(
         "totals": [
             {"currency": t.currency.strip() if t.currency else None,
              "direction": t.direction,
-             "amount": _money(t.amount), "count": int(t.count)}
+             "amount": _money(t.amount), "count": int(t.count),
+             **({"check": int(t.to_check)} if t.to_check else {})}
             for t in totals
         ],
+        **({"doubtful": _doubtful(in_doubt, doubts)} if in_doubt else {}),
         **period,
     }

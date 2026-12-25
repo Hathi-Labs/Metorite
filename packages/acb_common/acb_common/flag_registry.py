@@ -3177,8 +3177,9 @@ class FlagRegistry(BaseSettings):
     #
     # `specialists_retired_orgs` lists the organization ids, or `*` for each
     # one, whose chat runs with no specialist of `tool_packs.RETIRED_OWNERS`
-    # (Email and Projects) in a pack-turn run. Empty means off, the default,
-    # and each tool list and persona is then byte for byte as before. The one
+    # (CRM, Email, Projects and WhatsApp) in a pack-turn run. It also turns
+    # on the four CRM set-up packs for an org that has `crm-records` (RSA-2a).
+    # Empty means off, the default, and each tool list and persona is then byte for byte as before. The one
     # reader is `acb_skills.tool_packs.specialists_retired_on`, and it fails
     # closed. It reads the setting on each call, so a SIGHUP reload applies a
     # change (docs/flag_reload.md).
@@ -3769,6 +3770,19 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_team_chats_r8.py, tests/unit/test_flag_reload.py.
     team_chats_orgs: str = ""
 
+    # ── Mira answers in a linked group (FO-71b, task 6168) ──────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, the gateway notes who tagged Mira in a linked WhatsApp group, and
+    # Mira may answer there. Off, no tag is stored. It needs no
+    # TEAM_CHANNELS_ORGS. The one reader is
+    # `gateway.team_channels.flags.team_chats_reply_allowed`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4), because an answer reaches real people. Fences:
+    # tests/unit/test_wac_group_tag.py, tests/unit/test_flag_reload.py.
+    team_chats_reply_orgs: str = ""
+
     # ── The voice notes of a linked group (TC-8b, task 6464) ────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -4173,6 +4187,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     team_chats_day_push_orgs
     team_chats_off_orgs
     team_chats_orgs
+    team_chats_reply_orgs
     team_chats_voice_orgs
     teams_orgs
     today_rule_orgs

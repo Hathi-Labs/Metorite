@@ -55,6 +55,19 @@ mark of a mail is the START of the batch read. A file row that is newer than it
 late file, and never for the body. :data:`LATE_PLACES` places of a batch are for
 such mail. The filters, the tries and the budget are the ones of new mail.
 
+**Another mail on the row** (WS-MIQ MIQ-9m, ``mail_intelligence.md`` §5.1). An
+IMAP server that builds a folder again gives a UID to another mail. The sync
+then puts that mail on the row of the old one, with no mark. So a write after a
+model call asks if the row holds the mail that the batch read
+(:data:`_SAME_READ`). When it does not, the job writes nothing, and a later
+batch reads the new mail.
+
+**A scan in doubt** (WS-MIQ MIQ-9k, ``mail_intelligence.md`` §5.1). OCR can read a
+wrong digit. A scan that reads another amount or another number than the text of
+its mail stays outside the totals, and the answer names it. :func:`_write_mail`
+writes the text first, and then it asks ``insights_store.doubt_scans`` one time
+for all the scans.
+
 **The stored text of a file** (WS-MIQ MIQ-9f, ``mail_intelligence.md`` §5.1).
 For an org on ``EMAIL_ATTACHMENT_TEXT_ORGS``, a file with a ``done`` row in
 ``email_attachment_texts`` costs no fetch and no parse. This is the only way
@@ -88,6 +101,7 @@ from typing import Any, NamedTuple
 from acb_common import get_settings
 from acb_common.email_attachment_text_flag import email_attachment_text_on
 from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.persist import OTHER_MAIL_SQL
 from gateway import decide_features
 from gateway.db import current_tenant
 from gateway.routes.email.automation import insights_screen
@@ -103,10 +117,14 @@ from gateway.routes.email.automation.insights_extract import (
 )
 from gateway.routes.email.automation.insights_store import (
     Money,
+    Order,
     WriteResult,
+    doubt_scans,
     insights_enabled,
     lock_mailbox,
     opt_in_sql,
+    order_of,
+    stored_orders,
     write_facts,
 )
 from gateway.routes.email.core import _log, _savepoint, _tenant_session
@@ -507,7 +525,7 @@ _LATE = (
 _COLUMNS = (
     "SELECT em.id, em.subject, em.from_address->>'email' AS sender, "
     f"em.received_at, em.body_text, em.insights_tries, {_HAS_TEXT} AS has_text, "
-    f"{_RECENT} AS recent, em.insights_at, now() AS read_at "
+    f"{_RECENT} AS recent, em.insights_at, now() AS read_at, em.internet_message_id "
     "FROM email_messages em WHERE ")
 
 # The filters and the order of the two kinds of mail, in one text.
@@ -567,10 +585,14 @@ _READ_AT = "GREATEST(insights_at, COALESCE(CAST(:read_at AS timestamptz), now())
 # The mail has the mark that its own batch read: NULL for new mail, and the first
 # mark for a late file. Else another runner finished it.
 _SAME_MARK = "insights_at IS NOT DISTINCT FROM CAST(:mark AS timestamptz)"
+# The row also holds the mail that the batch read (MIQ-9m). ⚠️ The mark alone does
+# not say it: the sync gives the new mail an empty mark, and the old one had an
+# empty mark too. An id that comes later (NULL, then a value) is the same mail.
+_SAME_READ = f"{_SAME_MARK} AND {OTHER_MAIL_SQL} IS NOT TRUE"
 _MARK_READ_SQL = text(
     f"UPDATE email_messages SET insights_at = {_READ_AT}, insights_busy_since = NULL "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
-    f"AND {_SAME_MARK}")
+    f"AND {_SAME_READ}")
 
 _ADD_TRY = (
     "UPDATE email_messages SET insights_tries = insights_tries + 1, "
@@ -581,7 +603,7 @@ _ADD_TRY = (
     "{same}RETURNING insights_tries")
 # A mail that another runner finished gets no try from this one (MIQ-9l). Else
 # a complete mail can count in ``gave_up``.
-_ADD_TRY_SQL = text(_ADD_TRY.format(same=f"AND {_SAME_MARK} "))
+_ADD_TRY_SQL = text(_ADD_TRY.format(same=f"AND {_SAME_READ} "))
 # For :func:`_write_mail`, whose good sources marked the mail just before.
 _ADD_LAST_TRY_SQL = text(_ADD_TRY.format(same=""))
 
@@ -596,7 +618,7 @@ _BUSY_SQL = text(
     "UPDATE email_messages SET "
     "insights_busy_since = COALESCE(insights_busy_since, now()) "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
-    f"AND {_SAME_MARK} "
+    f"AND {_SAME_READ} "
     "RETURNING insights_busy_since < now() - make_interval(hours => :hours) AS over")
 
 
@@ -619,7 +641,8 @@ _LOCK_ACCOUNT_SQL = text(
 # The mail of the write. Its tries and its mark do not change, and a delete
 # waits. It is the lock that an UPDATE of the row takes.
 _LOCK_MAIL_SQL = text(
-    "SELECT insights_tries, insights_at FROM email_messages "
+    f"SELECT insights_tries, insights_at, {OTHER_MAIL_SQL} IS TRUE AS other_mail "
+    "FROM email_messages "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
     "FOR NO KEY UPDATE")
 
@@ -673,6 +696,8 @@ class _Mail(NamedTuple):
     mark: datetime | None = None
     #: The start of the batch read. It is the next mark.
     read_at: datetime | None = None
+    #: The Message-ID as the batch read it. It names the mail (:data:`_SAME_READ`).
+    message_key: str | None = None
 
 
 async def _mark_read(account_id: str, mails: list[_Mail]) -> None:
@@ -682,7 +707,7 @@ async def _mark_read(account_id: str, mails: list[_Mail]) -> None:
         for mail in mails:
             await db.execute(_MARK_READ_SQL, {
                 "aid": account_id, "mid": str(mail.id), "mark": mail.mark,
-                "read_at": mail.read_at})
+                "read_at": mail.read_at, "imid": mail.message_key})
 
 
 async def _note_busy(account_id: str, mail: _Mail) -> bool:
@@ -691,7 +716,7 @@ async def _note_busy(account_id: str, mail: _Mail) -> bool:
     async with _tenant_session() as db:
         row = (await db.execute(_BUSY_SQL, {
             "aid": account_id, "mid": str(mail.id), "mark": mail.mark,
-            "hours": BUSY_LIMIT_HOURS})).fetchone()
+            "hours": BUSY_LIMIT_HOURS, "imid": mail.message_key})).fetchone()
     return bool(row is not None and row.over)
 
 
@@ -699,7 +724,7 @@ async def _add_try(account_id: str, mail: _Mail) -> int:
     async with _tenant_session() as db:
         row = (await db.execute(_ADD_TRY_SQL, {
             "aid": account_id, "mid": str(mail.id), "max_tries": MAX_TRIES,
-            "mark": mail.mark, "read_at": mail.read_at,
+            "mark": mail.mark, "read_at": mail.read_at, "imid": mail.message_key,
         })).fetchone()
     return int(row.insights_tries) if row is not None else 0
 
@@ -822,8 +847,31 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
     return checked.facts
 
 
+async def _stored_orders(db: Any, account_id: str, message_id: str, *,
+                         last_try: bool, failed: list[str]) -> list[Order]:
+    """The stored facts of the mail, for a late scan (MIQ-9k). A fact of a scan
+    is marked as one, because it proves no figure.
+
+    On the last try, an error goes into *failed*, as the one of a source does. The
+    files keep their facts, and a scan counts as it does with no text beside it."""
+    from gateway.routes.email.transport.attachment_texts import read_by_ocr
+
+    try:
+        async with _savepoint(db):
+            orders = await stored_orders(db, account_id, message_id)
+            files = {o.source for o in orders if o.source}
+            scans = await read_by_ocr(db, files) if files else set()
+    except Exception as exc:
+        if not last_try:
+            raise
+        failed.append(type(exc).__name__)
+        return []
+    return [o._replace(scan=o.scan or o.source in scans) for o in orders]
+
+
 async def _write_mail(account_id: str, row: _Mail,
                       sources: list[tuple[str | None, list[Any]]],
+                      scans: list[tuple[str | None, list[Any]]],
                       stats: BatchStats) -> None:
     """Write the facts of each source of one mail, in ONE transaction, through
     the one writer (WS-MIQ MIQ-9l, ``mail_intelligence.md`` §5.1).
@@ -841,12 +889,21 @@ async def _write_mail(account_id: str, row: _Mail,
     runner that is still on the first read, while a second one finished it and a
     third one gave up a late file, stores its facts too (§5.1a, the limits).
 
+    **Another mail can be on the row now** (MIQ-9m, :data:`_SAME_READ`). Then this
+    write stores nothing and adds no try, and a later batch reads that mail.
+
     * An error with tries left raises, and rolls back each source. The caller
       adds the try, and a later batch reads the whole mail again.
     * An error on the LAST try costs its own source only, because no later
       batch reads the mail. The try goes into the same transaction. It marks
       the mail, and ``gave_up`` counts it.
     * An opt-out during the writes stores nothing, on each try.
+
+    **The scans go last** (MIQ-9k). *sources* are the files with real words and
+    the body. ``doubt_scans`` then compares *scans* with each of them that has its
+    rows. ⚠️ A text whose write failed is no partner. Else the scan stays out of the
+    total for a figure that is not in it. A late scan (MIQ-9i) has no body here, so
+    the rows of the mail stand in for it.
 
     ⚠️ A lost connection or a failed commit is no error of one source. It raises
     on the last try too, and the mail then keeps no fact. When only the answer of
@@ -863,9 +920,13 @@ async def _write_mail(account_id: str, row: _Mail,
         await db.execute(_LOCK_ORG_SQL, {"org": current_tenant()})
         box = (await db.execute(_LOCK_ACCOUNT_SQL, {"aid": account_id})).fetchone()
         mail = None if box is None else (await db.execute(_LOCK_MAIL_SQL, {
-            "aid": account_id, "mid": message_id})).fetchone()
+            "aid": account_id, "mid": message_id, "imid": row.message_key})).fetchone()
         if mail is None:
             _log.info("email.insights.mail_gone", account_id=account_id,
+                      message_id=message_id)
+            return
+        if mail.other_mail:
+            _log.info("email.insights.other_mail", account_id=account_id,
                       message_id=message_id)
             return
         if mail.insights_at != row.mark and (
@@ -874,7 +935,9 @@ async def _write_mail(account_id: str, row: _Mail,
                       message_id=message_id)
             return
         last_try = mail.insights_tries + 1 >= MAX_TRIES
-        for att_id, facts in sources:
+
+        async def write(att_id: str | None, facts: list[Any]) -> bool:
+            """One source in its savepoint. True when its facts are in."""
             try:
                 async with _savepoint(db):
                     result = await write_facts(db, account_id, message_id, att_id,
@@ -884,13 +947,25 @@ async def _write_mail(account_id: str, row: _Mail,
                 if not last_try:
                     raise
                 failed.append(type(exc).__name__)
-                continue
+                return False
             if result.refused == "not_opted_in":
                 raise _OptedOut
             # ⚠️ After the savepoint. A number whose write failed must never
             # drop the equal fact of the text.
             numbers.update(result.numbers)
             done.append((att_id, result))
+            return result.refused is None
+
+        # ⚠️ Before the writes. A late file with a number takes the equal row of the
+        # body, and that row shows that the order has its document.
+        texts = (await _stored_orders(db, account_id, message_id,
+                                      last_try=last_try, failed=failed)
+                 if scans and row.mark is not None else [])
+        for att_id, facts in sources:
+            if await write(att_id, facts):
+                texts += [o for f in facts if (o := order_of(att_id, f)) is not None]
+        for att_id, facts in doubt_scans(texts, scans):
+            await write(att_id, facts)
         ids = {"aid": account_id, "mid": message_id}
         if failed:
             await db.execute(_ADD_LAST_TRY_SQL, {
@@ -1010,8 +1085,8 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
     # fact of a later source is only counted in ``kept``. So a guess of OCR
     # never takes the key from the words of the body. ⚠️ This holds for one
     # key only. A scan with a number takes the equal body fact that has none
-    # (MIQ-9e, ``insights_store``).
-    await _write_mail(account_id, row, [*found, *scans], stats)
+    # (MIQ-9e, ``insights_store``). A scan that reads another figure is in doubt.
+    await _write_mail(account_id, row, found, scans, stats)
 
 
 @dataclass
@@ -1170,7 +1245,7 @@ async def _plan(
         words = await _words_of(r, html.get(str(r.id)))
         mail = _Mail(
             r.id, r.subject, r.sender, r.received_at, words, r.has_text,
-            mark=r.insights_at, read_at=r.read_at)
+            mark=r.insights_at, read_at=r.read_at, message_key=r.internet_message_id)
         if words.strip() or mine:
             todo.append((mail, mine[: insights_screen.FILE_LIMIT]))
         elif r.has_text:

@@ -1393,9 +1393,11 @@ async def test_a_click_during_the_follow_up_scan_never_waits_and_stays_done(
     assert _row(db, box, u).status == "AWAITING"
 
 
-def _runner_thread(db, box: str) -> tuple[str, str, str]:
+def _runner_thread(
+    db, box: str, labels: tuple[str, ...] = ("Needs Reply", "Customer"),
+) -> tuple[str, str, str]:
     """A thread whose new inbound mail waits for the rules job. A static rule
-    of Needs Reply matches its sender, with two label actions. Returns
+    of Needs Reply matches its sender, with an action for each label. Returns
     ``(thread, sent, inbound)``."""
     thread = f"r-{uuid.uuid4().hex[:6]}"
     sent = _mail(db, box, thread, days_ago=3, folder="sent",
@@ -1415,7 +1417,7 @@ def _runner_thread(db, box: str) -> tuple[str, str, str]:
             "from_pattern, enabled, organization_id) VALUES (CAST(:a AS uuid), "
             "'Needs Reply', 'REPLY', :f, true, CAST(:o AS uuid)) RETURNING id"),
             {"a": box, "f": THEM, "o": db.org_b}).scalar_one())
-        for label in ("Needs Reply", "Customer"):
+        for label in labels:
             c.execute(text(
                 "INSERT INTO email_actions (rule_id, type, label, "
                 "organization_id) VALUES (CAST(:r AS uuid), 'LABEL', :l, "
@@ -1477,6 +1479,40 @@ async def test_a_click_during_the_rules_job_never_waits_and_stays_done(
     await _no_deadlock(db, before, caps)
     _assert_done(db, provider, box, thread, sent, inbound)
     assert _message(db, inbound).rules_processed_at is not None
+
+
+async def test_a_click_during_a_later_mail_of_the_thread_stays_done(
+    db, monkeypatch, provider,
+):
+    """EM-T4a-3 PR 4a, item 19. The job takes the newest mail first, and only
+    that one projects the thread. The click lands while the job labels the
+    OLDER mail, and "Needs Reply" lands after it. The hold recheck after the
+    acts is then the only guard of the run. The label job of the click does
+    not run here, so it cannot hide a missing recheck."""
+    from gateway.routes.email.automation import replyzero, runner
+
+    async def _says_reply(*_a, **_kw):
+        return "REPLY", True
+
+    monkeypatch.setattr(replyzero, "_llm_determine_thread_status", _says_reply)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    thread, sent, inbound = _runner_thread(db, box, ("Customer", "Needs Reply"))
+    older = _mail(db, box, thread, days_ago=0.01)
+    _seed_remote(db, provider, sent, inbound, older)
+    entered, release = asyncio.Event(), asyncio.Event()
+    pmid_older = _pmid(db, older)
+    provider.pause = (lambda p, add, _r: p == pmid_older and "Customer" in add,
+                      entered, release)
+    _flag(monkeypatch, db.org_b)
+    _quick_jobs(monkeypatch)
+
+    async with _as_member(db, db.org_b):
+        job = asyncio.create_task(runner._run_rules_job(box, 50, False, ME))
+        await _click_during(db, box, thread, entered, release, job, jobs=False)
+
+    assert (pmid_older, ("Needs Reply",), ()) in provider.calls
+    _assert_done(db, provider, box, thread, sent, inbound, older)
+    assert _message(db, older).rules_processed_at is not None
 
 
 @pytest.mark.parametrize("body", [{"done": False}, {"dismiss": True}],

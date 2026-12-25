@@ -100,7 +100,7 @@ async def _call(route: str, org: str, email: str, payload: Any = None,
     kwargs: dict[str, Any] = {"user": _user(org, email)}
     if pid is not None:
         kwargs["package_id"] = pid
-    if route == "create_from_template":
+    if route in ("create_from_template", "create_package", "publish"):
         kwargs["request"] = _Request(payload)
     token = bind_tenant(org)
     try:
@@ -629,7 +629,7 @@ def test_r8_a_reference_app_is_a_private_draft_of_its_member_in_its_org_only(wor
     assert ben_get[0] == 404 and ben_files[0] == 404 and ben_tree[0] == 404
 
 
-# --- Tasks 6415, 6419, 6422, 6445, 6678 and 6713 (STU-CF-EX-3 to 6, 9 and 11): a reference app replaces a block
+# --- Tasks 6415, 6419, 6422, 6445, 6678, 6713 and 6730 (STU-CF-EX-3 to 6, 9, 11 and 12): a reference app replaces a block
 # M11: serve a replaced block template to a code-first org. The 422 case goes red.
 # M12: ask `_template_listed` in the publish. The republish case goes red.
 
@@ -639,7 +639,8 @@ HEIRS: dict[str, list[str]] = {"purchasing": ["request", "request_item", "vendor
                                "helpdesk": ["ticket", "ticket_reply"],
                                "recruiting": ["candidate", "candidate_note", "opening"],
                                "spare-parts": ["part", "part_move"],
-                               "shipments": ["shipment", "shipment_event"]}
+                               "shipments": ["shipment", "shipment_event"],
+                               "visits": ["visit", "visit_line"]}
 
 
 @pytest.mark.parametrize("heir", sorted(HEIRS))
@@ -666,7 +667,7 @@ def test_r8_a_code_first_org_cannot_install_the_replaced_template(world, monkeyp
 @pytest.mark.parametrize("replaced", sorted(reg.REPLACED_BY))
 def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(world, monkeypatch, replaced: str) -> None:
     """Off the flag, org A installs the block template as before. After the flag flip, the
-    owner still publishes that package: the publish asks `_template_served`, not
+    owner still publishes that package: the publish asks `_publish_served`, not
     `_template_listed`, so the answer is never 422 `template_off`."""
     status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": replaced}))
     assert status == 200, got
@@ -686,6 +687,38 @@ def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(wo
     status, again = _run(world, republish)
     assert status == 200, again
     assert _versions(world, pid) == [1, 2]
+
+
+# --- Task 6770: the id of an own app is free, also when a reference app has the same id -------------
+# M15: ask `_template_served` in the publish. Each case of the first test goes red.
+# M16: let `_publish_served` answer True for each id. `test_ops_listings_r8` goes red.
+
+
+def _own_app(app_id: str) -> dict[str, Any]:
+    """An app that a member made. Its id is only a word that the member chose."""
+    return {"studio": 1, "id": app_id, "name": "My list", "purpose": "Keep my own list.",
+            "objects": [{"name": "item", "fields": [{"key": "title", "type": "text"}]}]}
+
+
+@pytest.mark.parametrize("app_id", sorted(reg.CODE_TEMPLATE_IDS))
+def test_r8_off_the_flag_an_own_app_with_the_id_of_a_reference_app_publishes(world, app_id: str) -> None:
+    """The gate hides the reference app in the gallery and at the install. It never blocks an app of the member."""
+    assert get_settings().studio_code_first_orgs == ""
+
+    async def make() -> str:
+        status, got = await _call("create_package", world.a, ANA, payload=_own_app(app_id))
+        assert status in (200, 201), got
+        return str(got["package"]["id"])
+
+    pid = _run(world, make)
+    for version in (1, 2):
+        status, got = _run(world, lambda: _call("publish", world.a, ANA, {}, pid))
+        assert status == 200, got
+        assert got["version"]["version"] == version
+    # The reference app itself stays closed.
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": app_id}))
+    assert status == 422, got
+    assert len(_apps(world)) == 1
 
 
 # --- Task 6678 (STU-CF-EX-9): the stock of a part and its history never disagree ------------------
@@ -1128,3 +1161,262 @@ def test_r8_a_long_history_opens_and_the_due_day_has_a_sharp_edge(world, monkeyp
             assert len(rows) == 0
 
     _run(world, go)
+
+
+# --- Task 6730 (STU-CF-EX-12): the field visits app --------------------------------------------------
+# The app saves a step of a visit and its line in one write, and each line names its slot.
+# M20: drop the rule `one_change_at_a_time` of `visit_line`. The race case goes red.
+# M21: drop a rule of `visit`, or a move of `steps_in_order`. The case of the rules goes red.
+# M22: drop `hot` of `visit.starts_at`, `work`, `asks_follow_up` or `follows`. The case of the lists goes red.
+
+
+def _visits(world: Any, monkeypatch: Any) -> str:
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "visits"}))
+    assert status == 200, got
+    return got["package"]["id"]
+
+
+async def _visit_objects(db: Any, pid: str) -> tuple[str, str]:
+    visit = await objects_store.get_object_by_name(db, "visit", package_id=pid)
+    line = await objects_store.get_object_by_name(db, "visit_line", package_id=pid)
+    return visit.id, line.id
+
+
+def _new_visit(oid: str, code: str, **more: Any) -> Any:
+    return objects_store.Write(op="create", object_id=oid, data={
+        "code": code, "customer": "Lotus", "engineer": ANA, "starts_at": "2026-12-23T05:30:00Z", "minutes": 60, "status": "planned",
+        "line_count": 1, **more})
+
+
+def _visit_change(ids: tuple[str, str], rid: str, place: int, data: dict[str, Any], email: str = ANA) -> tuple[Any, ...]:
+    return (objects_store.Write(op="update", object_id=ids[0], record_id=rid, data={**data, "line_count": place}),
+            objects_store.Write(op="create", object_id=ids[1], parent=0, data={
+                "kind": "plan changed", "status": data.get("status", "planned"), "position": place, "slot": f"{rid}:{place}", "author_email": email}))
+
+
+async def _visit_door(world: Any, pid: str, action: str, payload: Any, query: dict[str, str] | None = None) -> tuple[int, Any]:
+    """The door of a write for Ana: a click with its proof, or a card with its *query*."""
+    from fastapi.responses import JSONResponse
+    from gateway.routes.studio import invoke
+
+    path = f"/studio/apps/{pid}/actions/{action}"
+    request = _Request(payload)
+    request.url = SimpleNamespace(path=path)
+    request.query_params = query or {}  # type: ignore[attr-defined]
+    if query is None:
+        request.headers = {direct_proof.HEADER: direct_proof.sign(get_settings().studio_direct_key, ANA, "POST", path)}
+    invoke._IN_FLIGHT.clear()
+    token = bind_tenant(world.a)
+    try:
+        got = await invoke.invoke_action(pid, action, request=request, user=_user(world.a, ANA))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+    return (got.status_code, json.loads(got.body)) if isinstance(got, JSONResponse) else (200, got)
+
+
+def test_r8_two_members_change_one_visit_at_once_and_one_lands(world, monkeypatch) -> None:
+    pid = _visits(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _visit_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_visit(ids[0], "V-AAAA2")))[0].id
+
+        async def press(data: dict[str, Any], email: str) -> str:
+            # Each member has a session of their own, so the two writes meet in the store.
+            async with tenant_session(world.a) as db:
+                try:
+                    await _ship_save(db, pid, *_visit_change(ids, rid, 2, data, email), who=email)
+                    return str(data["status"])
+                except objects_store.BatchError as exc:
+                    return str(exc.cause.rule)
+
+        ends = await asyncio.gather(press({"status": "on the way"}, ANA), press({"status": "cancelled", "why": "Fixed"}, BEN))
+        assert ends.count("one_change_at_a_time") == 1, ends
+        won = next(e for e in ends if e != "one_change_at_a_time")
+        async with tenant_session(world.a) as db:
+            record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+            page = await objects_store.query_records(db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA),
+                                                     filter=[{"field": "visit", "op": "eq", "value": rid}])
+        assert record.data["status"] == won and [r.data["status"] for r in page.records] == [won]
+
+    _run(world, go)
+
+
+def test_r8_the_store_holds_the_steps_and_the_rules_of_a_visit_from_each_door(world, monkeypatch) -> None:
+    pid = _visits(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _visit_objects(db, pid)
+
+            async def set_to(rid: str, **data: Any) -> Any:
+                return await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=rid, data=data))
+
+            async def reads(rid: str) -> tuple[Any, Any]:
+                data = (await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))).data
+                return data["work"], data["asks_follow_up"]
+
+            async def make(code: str, **more: Any) -> str:
+                return (await _ship_save(db, pid, _new_visit(ids[0], code, **more)))[0].id
+
+            rid = await make("V-AAAA2")
+            assert await _ship_refused(_ship_save(db, pid, _new_visit(ids[0], "V-AAAA2"))) == "one_visit_per_number"
+            for minutes in (0, 4, 1441):
+                assert await _ship_refused(_ship_save(db, pid, _new_visit(ids[0], "V-BBBB2", minutes=minutes))) == "a_visit_has_a_length"
+            assert await _ship_refused(_ship_save(db, pid, _new_visit(ids[0], "V-BBBB2", status="done", work_done="x"))) == "steps_in_order"
+            # A step out of order, a report that is missing, and a reason that is missing.
+            assert await _ship_refused(set_to(rid, status="done", work_done="All of it")) == "steps_in_order"
+            assert await _ship_refused(set_to(rid, status="missed")) == "missed_has_a_reason"
+            await set_to(rid, status="on the way")
+            assert await _ship_refused(set_to(rid, engineer=None)) == "started_has_an_engineer"
+            await set_to(rid, status="on site")
+            assert await _ship_refused(set_to(rid, status="done")) == "done_has_a_report"
+            assert await reads(rid) == ("open", "no")
+            await set_to(rid, status="done", work_done="Changed the heater", follow_up="Replace the rail")
+            assert await reads(rid) == ("closed", "yes")
+            # The rules hold later too: a correction cannot empty the report, and a done visit stays done.
+            assert await _ship_refused(set_to(rid, work_done=None)) == "done_has_a_report"
+            assert await _ship_refused(set_to(rid, status="planned")) == "steps_in_order"
+            await set_to(rid, follow_up=None)
+            assert await reads(rid) == ("closed", "no")
+            # One visit follows a report, and a visit that follows none never clashes.
+            await make("V-CCCC2", follows={"id": rid})
+            assert await _ship_refused(_ship_save(db, pid, _new_visit(ids[0], "V-DDDD2", follows={"id": rid}))) == "one_follow_up_visit"
+            free = await make("V-DDDD2", engineer=None)
+            assert await _ship_refused(set_to(free, status="on the way")) == "started_has_an_engineer"
+            await set_to(free, status="cancelled", why="Fixed")
+            assert await reads(free) == ("closed", "no")
+            await set_to(free, status="planned", why=None)
+            assert await reads(free) == ("open", "no")
+
+    _run(world, go)
+
+
+def test_r8_the_lists_of_the_visits_have_a_sharp_edge_past_the_cold_limit(world, monkeypatch) -> None:
+    from acb_common import studio_query
+
+    pid = _visits(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _visit_objects(db, pid)
+
+            async def codes(*filters: tuple[str, str, Any], way: str = "asc") -> list[str]:
+                page = await objects_store.query_records(
+                    db, package_id=pid, object_id=ids[0], viewer=Viewer(ANA), sort={"field": "starts_at", "dir": way}, limit=100, offset=0,
+                    filter=[{"field": f, "op": op, "value": v} for f, op, v in filters])
+                return [r.data["code"] for r in page.records]
+
+            made = {}
+            # The week of a member in India, from Monday 00:00 to the next Monday 00:00, in UTC.
+            first, last = "2026-12-20T18:30:00Z", "2026-12-27T18:30:00Z"
+            for code, start in (("A", "2026-12-20T18:29:59Z"), ("B", first), ("C", "2026-12-27T18:29:59Z"), ("D", last)):
+                made[code] = (await _ship_save(db, pid, _new_visit(ids[0], code, starts_at=start)))[0].id
+            for step in ({"status": "on site"}, {"status": "done", "work_done": "All", "follow_up": "More"}):
+                await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=made["B"], data=step))
+            await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=made["D"], data={"follows": {"id": made["B"]}}))
+            for place in range(2, 122):
+                await _ship_save(db, pid, *_visit_change(ids, made["A"], place, {"minutes": 30 + place % 2}))
+            monkeypatch.setattr(studio_query, "SMALL_OBJECT", 3)
+            assert await codes(("starts_at", "gte", first), ("starts_at", "lt", last)) == ["B", "C"]
+            assert [await codes(("work", "eq", "open")), await codes(("work", "eq", "closed"), way="desc"), await codes(("asks_follow_up", "eq", "yes"))] == [["A", "C", "D"], ["B"], ["B"]]
+            assert [await codes(("follows", "in", [made["B"], made["C"]])), await codes(("code", "eq", "C"))] == [["D"], ["C"]]
+            got = []
+            for offset in (0, 100):
+                page = await objects_store.query_records(
+                    db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA), filter=[{"field": "visit", "op": "eq", "value": made["A"]}],
+                    sort={"field": "position", "dir": "desc"}, limit=100, offset=offset)
+                got += [r.data["position"] for r in page.records]
+            assert got == list(range(121, 1, -1))
+
+    _run(world, go)
+
+
+@pytest.mark.parametrize("path", ["click", "card"])
+def test_r8_a_visit_runs_from_the_plan_to_the_follow_up_through_the_door(world, monkeypatch, path) -> None:
+    """The writes of `savePlan` and `changePlan` in one row, as a click and as a card: plan, on the way, on site, a draft
+    with a photo, done, a correction, and the follow-up. A card of an old visit answers 409 ``record_changed``."""
+    from gateway import app_requests
+    from gateway.studio import files_store
+
+    pid = _visits(world, monkeypatch)
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_direct_key", "k" * 48)
+
+    async def save(action: str, payload: Any, between: Any = None) -> tuple[int, Any]:
+        if path == "click":
+            return await _visit_door(world, pid, action, payload)
+        status, asked = await _visit_door(world, pid, action, payload, {"ask": "1"})
+        if status != 202:
+            return status, asked
+        async with tenant_session(world.a) as db:
+            await app_requests.decide(db, org=world.a, member=ANA, request_id=str(asked["request_id"]), decision="approve",
+                                      idempotency_key=uuid.uuid4().hex)
+        if between:
+            await between()
+        return await _visit_door(world, pid, action, None, {"request_id": str(asked["request_id"])})
+
+    def new(code: str, **more: Any) -> dict[str, Any]:
+        return {"data": {"code": code, "customer": "Lotus", "address": "Pune", "job": "Service", "starts_at": "2026-12-23T05:30:00Z", "minutes": 60,
+                         "engineer": ANA, "engineer_name": "Ana", "status": "planned", "line_count": 1, "added_by_email": ANA,
+                         "lines": [{"data": {"kind": "planned", "status": "planned", "position": 1, "starts_at": "2026-12-23T05:30:00Z"}}], **more}}
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _visit_objects(db, pid)
+        status, out = await save("visit_create", new("V-AAAA2"))
+        assert status == 200, out
+
+        async def by_code(code: str) -> Any:
+            async with tenant_session(world.a) as db:
+                page = await objects_store.query_records(db, package_id=pid, object_id=ids[0], viewer=Viewer(ANA),
+                                                         filter=[{"field": "code", "op": "eq", "value": code}])
+            return page.records[0]
+
+        rid = (await by_code("V-AAAA2")).id
+        async with tenant_session(world.a) as db:
+            photo = await files_store.stage_file(
+                db, ANA, package_id=pid, object_id=ids[0], field_key="photos", name="heater.png", mime="image/png", size_bytes=4,
+                object_key=f"{world.a}/{files_store.UPLOAD_SLUG}/{uuid.uuid4().hex}", sha256="0" * 64)
+
+        async def step(place: int, kind: str, after: str, between: Any = None, **data: Any) -> tuple[int, Any]:
+            return await save("visit_update", {"id": rid, "data": {"photos": [], **data, "line_count": place, "lines": [
+                {"data": {"kind": kind, "status": after, "position": place, "slot": f"{rid}:{place}"}}]}}, between)
+
+        held = [{"id": photo}]
+        for place, kind, after, data in (
+            (2, "on the way", "on the way", {"status": "on the way"}), (3, "on site", "on site", {"status": "on site", "arrived_at": "2026-12-23T05:45:00Z"}),
+            (4, "draft saved", "on site", {"parts_used": "1 heater", "photos": held}),
+            (5, "done", "done", {"status": "done", "work_done": "Changed it", "follow_up": "More", "closed_at": "2026-12-23T07:00:00Z", "photos": held}),
+            (6, "report corrected", "done", {"work_done": "Changed it twice", "photos": held}),
+        ):
+            status, out = await step(place, kind, after, **data)
+            assert status == 200, (kind, out)
+        got = (await by_code("V-AAAA2")).data
+        # Mutation: drop the field `arrived_at` of the manifest. The step on site is refused.
+        assert got["arrived_at"].startswith("2026-12-23T05:45:00"), got["arrived_at"]
+        assert [got["status"], got["work_done"], got["parts_used"], [f["id"] for f in got["photos"]]] == ["done", "Changed it twice", "1 heater", [photo]]
+        # The words of the store reach the page: a place that is taken, and a second follow-up.
+        status, out = await step(6, "report corrected", "done", photos=held)
+        assert status == 422 and out["rule"] == "one_change_at_a_time", out
+        status, out = await save("visit_create", new("V-BBBB2", follows={"id": rid}))
+        assert status == 200, out
+        status, out = await save("visit_create", new("V-CCCC2", follows={"id": rid}))
+        assert status == 422 and out["rule"] == "one_follow_up_visit", out
+        if path == "card":
+            async def other() -> None:
+                async with tenant_session(world.a) as db:
+                    await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=rid, data={"phone": "1"}), who=BEN)
+
+            status, out = await step(7, "report corrected", "done", other, photos=held)
+            assert (status, out["code"]) == (409, "record_changed"), out
+
+    try:
+        _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:o)"), {"o": [ANA, BEN]})
