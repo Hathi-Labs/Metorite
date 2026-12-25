@@ -59,6 +59,20 @@ import type { NodeType, RecordWrite, TriggerSpec } from "./types";
 export const STUDIO_WRITE_KEYS = ["package_id", "action", "record_id", "data"] as const;
 export type StudioWriteKey = (typeof STUDIO_WRITE_KEYS)[number];
 
+/**
+ * BRAIN-5d-2. The one key more of a step that takes values of the record
+ * (`record_refs.SOURCE_KEY`): the app and the list that they come from. The form
+ * writes it only while a value uses it (`recordValues.ts`).
+ */
+export const SOURCE_KEY = "source";
+
+/** The one form of a value of the record: `record_refs._REF`. */
+const REFERENCE = /^\{\{trigger\.record\.([a-z][a-z0-9_]{0,47})\}\}$/;
+
+/** The key of the field that a value takes, or null for each value that is not the one exact form. */
+export const referenceKey = (value: unknown): string | null =>
+  typeof value === "string" ? (REFERENCE.exec(value)?.[1] ?? null) : null;
+
 /** The keys of a create step. A create never holds `record_id`. */
 export const CREATE_KEYS = ["package_id", "action", "data"] as const;
 
@@ -311,16 +325,16 @@ function strings(value: unknown): string[] {
   return [];
 }
 
-const hasRef = (value: unknown): boolean => strings(value).some((s) => s.includes("{{"));
+export const hasRef = (value: unknown): boolean => strings(value).some((s) => s.includes("{{"));
 
-/** The message of a field whose draft holds `{{`, or null (BRAIN-5c). */
-export function refProblem(drafts: Drafts, key: string): string | null {
-  return hasRef(drafts[key]) ? LITERAL_ONLY_MESSAGE : null;
+/** The message of a field whose draft holds `{{`, or null (BRAIN-5c). *message* is the text of BRAIN-5d-2. */
+export function refProblem(drafts: Drafts, key: string, message = LITERAL_ONLY_MESSAGE): string | null {
+  return hasRef(drafts[key]) ? message : null;
 }
 
 /** The fields whose stored value holds `{{`, so an open form shows them before a publish. */
-export function refErrors(fields: readonly FieldSpec[], drafts: Drafts): Record<string, string> {
-  return Object.fromEntries(fields.filter((f) => refProblem(drafts, f.key)).map((f) => [f.key, LITERAL_ONLY_MESSAGE]));
+export function refErrors(fields: readonly FieldSpec[], drafts: Drafts, message = LITERAL_ONLY_MESSAGE): Record<string, string> {
+  return Object.fromEntries(fields.filter((f) => refProblem(drafts, f.key)).map((f) => [f.key, message]));
 }
 
 const CARD_HIDES = "After a record change, this step stops. The approval card must show each value, and it never shows this one.";
@@ -358,6 +372,14 @@ export function cardHides(
 }
 
 /**
+ * BRAIN-5d-2. What a create says at a hidden field that takes a value of the
+ * record. A required field, and a box that is always sent, cannot be left out.
+ */
+export const takenHidden = (f: FieldSpec): string =>
+  f.required || f.type === "checkbox" ? CANNOT_ADD : "Use a fixed value, then leave the field empty.";
+const CANNOT_ADD = "A record change cannot add this kind of record.";
+
+/**
  * What a create says at a hidden field that it sets, or null when it sends no
  * value of it. A box with no tick is a value, so it is sent.
  */
@@ -366,7 +388,7 @@ export function createSets(drafts: Drafts): (f: FieldSpec) => string | null {
     const one = checkForm([f], drafts);
     if (!(one.ok ? Object.hasOwn(one.value, f.key) : draftToValue(f, drafts[f.key]) !== undefined)) return null;
     return f.required || f.type === "checkbox"
-      ? "A record change cannot add this kind of record."
+      ? CANNOT_ADD
       : "Leave the field empty.";
   };
 }
@@ -487,7 +509,9 @@ export function actionPatch(actionId: string): { action: string; record_id: unde
  */
 export function pickPatch(config: Record<string, unknown>, key: "package_id" | "action", value: string) {
   if (config[key] === value) return null;
-  return key === "package_id" ? packagePatch(value) : actionPatch(value);
+  const patch = key === "package_id" ? packagePatch(value) : actionPatch(value);
+  // BRAIN-5d-2: the values go, so the source that they came from goes too.
+  return config[SOURCE_KEY] === undefined ? patch : { ...patch, [SOURCE_KEY]: undefined };
 }
 
 /** The patch for a pick of a record: the id, and nothing about the record. */
@@ -658,15 +682,18 @@ const textOf = (config: Record<string, unknown>, key: string): string =>
  * `detail` is `undefined` while the read is on its way, and `null` when the
  * package could not be read as an owner. `known` is whether the package is in
  * the list of the owner (`undefined` while the list loads). `fields` are the
- * fields of the form of the step's offer (`fieldsFor`).
+ * fields of the form of the step's offer (`fieldsFor`). *takesValues* is true
+ * when the org can take values of the record, so the form knows `source` too.
  */
 export function uneditableReason(
   config: Record<string, unknown>,
   known: boolean | undefined,
   detail: PackageView | null | undefined,
   fields: readonly FieldSpec[] | null,
+  takesValues = false,
 ): string | null {
-  const extra = presentKeys(config).filter((k) => !(STUDIO_WRITE_KEYS as readonly string[]).includes(k));
+  const extra = presentKeys(config).filter((k) =>
+    !(STUDIO_WRITE_KEYS as readonly string[]).includes(k) && !(takesValues && k === SOURCE_KEY));
   if (extra.length > 0) {
     return "This step holds a value that the editor does not know, so the editor cannot change it.";
   }
@@ -708,18 +735,29 @@ const isLink = (v: unknown): boolean =>
     ? v.length > 0 && v.every(isLink)
     : isRecord(v) && Object.keys(v).length === 1 && typeof v.id === "string";
 
-/** The summary of a stored step, in words. It holds no input, and the record shows by its id only. */
+/** BRAIN-5d-2. The words of a value of the record in the read-only view. That view reads no app. */
+export const takenSummary = (key: string): string => `Taken from the field "${key}" of the record that starts the workflow`;
+/** The words of the app and of the record in that view, when no read names them. */
+export const NAMELESS_APP = "An app that this page cannot name";
+export const PICKED_RECORD = "One record that the owner picked";
+
+/**
+ * The summary of a stored step, in words. It holds no input. Without *linkWords*
+ * (the flag off) the app and the record show by their ids, as before. With it, no
+ * id shows (BRAIN-5d-2).
+ */
 export function storedSummary(
   config: Record<string, unknown>, packageName?: string, linkWords = false,
 ): SummaryLine[] {
   const lines: SummaryLine[] = [];
   const pkg = textOf(config, "package_id");
-  lines.push({ label: "Package", value: packageName || pkg || "Not set" });
+  lines.push({ label: "Package", value: packageName || (linkWords && pkg ? NAMELESS_APP : pkg) || "Not set" });
   lines.push({ label: "Action", value: textOf(config, "action") || "Not set" });
-  if (typeof config.record_id === "string") lines.push({ label: "Record", value: config.record_id });
+  if (typeof config.record_id === "string") lines.push({ label: "Record", value: linkWords ? PICKED_RECORD : config.record_id });
   const data = isRecord(config.data) ? config.data : {};
   for (const [key, value] of Object.entries(data)) {
-    lines.push({ label: key, value: linkWords && isLink(value) ? LINKED_ITEM
+    const taken = linkWords ? referenceKey(value) : null;
+    lines.push({ label: key, value: linkWords && isLink(value) ? LINKED_ITEM : taken !== null ? takenSummary(taken)
       : clip(typeof value === "string" ? value : JSON.stringify(value)) });
   }
   return lines;

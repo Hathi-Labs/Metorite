@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from acb_common.studio_rules import FORMULA, LOOKUP, ROLLUP
 from gateway.routes.workflows import park
 from gateway.routes.workflows.engine import record_refs
 from sqlalchemy import text
@@ -42,6 +43,8 @@ COPIES: Mapping[str, bool] = {
 }
 #: The events that leave a record to read. A deleted one has no values.
 VALUE_EVENTS = frozenset({"studio.record.created", "studio.record.updated"})
+#: The kinds of rule that compute a field, as ``StudioObject.computed`` takes them.
+COMPUTING = (FORMULA, ROLLUP, LOOKUP)
 
 NO_RECORD_VALUES = "no_record_values"
 SOURCE_OTHER = "other_source"
@@ -76,6 +79,15 @@ _RUN_SQL = (
     "       trigger_payload ->> 'event_type' AS event_type "
     "  FROM workflow_runs WHERE id = CAST(:run AS uuid)"
 )
+
+
+def offer() -> dict[str, list[str]]:
+    """What the picker of the editor needs to list only the fields that this module
+    takes (BRAIN-5d-2): the types that copy, the events that give values, and the kinds
+    of rule that compute a field. It is the offer and no check: each run asks again.
+    Fence: ``recordValues.json``, which the tests of the gateway and the editor read."""
+    return {"types": sorted(t for t, copies in COPIES.items() if copies),
+            "events": sorted(VALUE_EVENTS), "computing": sorted(COMPUTING)}
 
 
 @dataclass(frozen=True)

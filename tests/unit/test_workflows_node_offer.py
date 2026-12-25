@@ -457,7 +457,7 @@ def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches
     after = _catalog()
     assert after.pop("record_write") == {
         "open_cards_max": record_write.OPEN_CARDS_MAX, "blocked": None,
-        "secret_names": _hidden_fields()["names"]}
+        "secret_names": _hidden_fields()["names"], "values": _record_values()["values"]}
     assert after == before
     # `*` is each org, and a session with no org gets nothing.
     switches("*")
@@ -468,6 +468,41 @@ def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches
 def _hidden_fields() -> dict[str, Any]:
     """The cases that ``studioWrite.test.ts`` runs over ``cardHides``."""
     return json.loads((_FORM_RULES.parent / "hiddenFields.json").read_text(encoding="utf-8"))
+
+
+def _record_values() -> dict[str, Any]:
+    """The rules and the cases that ``recordValues.test.ts`` runs over the picker (BRAIN-5d-2)."""
+    return json.loads((_FORM_RULES.parent / "recordValues.json").read_text(encoding="utf-8"))
+
+
+def test_the_picker_reads_a_value_as_the_gateway_reads_it() -> None:
+    """One file of cases for the form of a value and of its source.
+
+    Mutation: let ``record_refs._REF`` take a space, or drop the set test of ``source_of``."""
+    from gateway.routes.workflows.engine import record_refs
+
+    for case in _record_values()["forms"]:
+        config = {"data": {"to": case["value"]}}
+        assert record_refs.references(config).get("to") == case["key"], case
+        assert (record_refs.problem({**config, "source": _record_values()["sources"][0]["source"]})
+                is None) is (case["key"] is not None or not record_refs.holds_mark(config)), case
+    for case in _record_values()["sources"]:
+        assert (record_refs.source_of({"source": case["source"]}) is not None) is case["ok"], case
+
+
+def test_the_picker_knows_each_kind_of_rule_that_computes_a_field() -> None:
+    """``StudioObject.computed`` decides, so a new kind of rule that computes turns this red.
+
+    Mutation: drop ``LOOKUP`` from ``record_values.COMPUTING``."""
+    from types import SimpleNamespace
+
+    from acb_common import studio_rules
+    from gateway.studio.objects_store import StudioObject, computed_targets
+
+    kinds = {v for k, v in vars(studio_rules).items() if k.isupper() and isinstance(v, str)}
+    rules = [SimpleNamespace(kind=k, target=k) for k in kinds]
+    computed = StudioObject.computed.fget(SimpleNamespace(constraints=rules))
+    assert sorted(set(computed)) == sorted(computed_targets(rules)) == _record_values()["values"]["computing"]
 
 
 def test_the_editor_warns_at_the_fields_that_a_card_hides() -> None:
