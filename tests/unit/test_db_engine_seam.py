@@ -526,8 +526,6 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: 16 → 11: task 566 S0 (2026-12-24). Task 6760 moved the broadcast handler
 #: (-1). Four reads of the tenant catalog are discovery sites (-4). The number
 #: is gone: ``H2_OPEN_SITES`` names each site, so a new one cannot take the
-#: place of an old one. S5 (2026-12-25) removed the four of routes/notes.
-H2_OPEN_SITES: dict[tuple[str, str], str] = {
 #: place of an old one. S5 (2026-12-25) removed the four of routes/notes, and
 #: S4 the two of routes/workflows.
 H2_OPEN_SITES: dict[tuple[str, str], str] = {

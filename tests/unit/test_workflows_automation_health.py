@@ -110,6 +110,12 @@ def _failures(n: int) -> list[SimpleNamespace]:
 
 
 @pytest.fixture(autouse=True)
+def _listed_org(monkeypatch):
+    """Only an org on ``WORKFLOW_UNATTENDED_ORGS`` can auto-disable."""
+    monkeypatch.setattr(service.unattended, "org_allowed", lambda org: org == "org-1")
+
+
+@pytest.fixture(autouse=True)
 def _quiet_activity(monkeypatch):
     """The activity feed is best-effort Redis; record calls instead."""
     calls: list[dict] = []
@@ -472,3 +478,10 @@ def test_rollback_resets_the_health_window(monkeypatch) -> None:
 
     update = next(s for s in db.statements if "SET status = 'published'" in s)
     assert "health_since = now()" in update
+
+
+@pytest.mark.parametrize("org", [None, "org-2"])
+def test_a_run_with_no_org_or_an_unlisted_org_disables_nothing(monkeypatch, org) -> None:
+    db = _ScriptedDb([_failures(service.AUTO_DISABLE_AFTER), None])
+    _install(monkeypatch, service, db)
+    assert _evaluate(organization_id=org) is False
