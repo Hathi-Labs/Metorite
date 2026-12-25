@@ -65,10 +65,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     os.environ.setdefault("PYTHONUTF8", "1")
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
-    # Task 6844: build the routes on a thread while the rest of the startup runs.
-    # The end of the startup waits for it (`_routes_built`).
-    route_warm = start_route_warm(_app)
-
     # A stopping gateway must not ride through its OWN restart: its agents
     # call this process's port, and each wait holds the old process up
     # (acb_llm.ride_through, review of the 2026-10-08 fix). uvicorn holds its
@@ -935,8 +931,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # our default tier is DeepSeek, where this is a no-op cost).
     _asyncio.ensure_future(_prewarm_prompt_cache())
 
-    await _routes_built(route_warm)
-
     yield
 
     # First on the way out: delete this process's heartbeat key, so the next
@@ -1787,8 +1781,6 @@ async def _provider_sign_in_unchecked(request: Request, exc: ProviderSignInUnche
 # the answer and the matched route template only: never the concrete path,
 # the query or the body. The org comes from the tenant seam only (R5).
 # Fence: tests/unit/test_failure_capture_sites.py.
-import asyncio  # noqa: E402
-import threading  # noqa: E402
 import weakref  # noqa: E402
 from contextlib import suppress  # noqa: E402
 
@@ -1862,42 +1854,6 @@ def _route_paths(app_obj: Any) -> frozenset[str]:
     with suppress(TypeError):  # an app that takes no weak reference: no cache
         _ROUTE_PATHS[app_obj] = found
     return found
-
-
-#: The most that the startup waits for the routes, in seconds (task 6844).
-ROUTE_WARM_LIMIT_S = 60.0
-
-
-def start_route_warm(app_obj: Any) -> threading.Thread | None:
-    """Build the routes of each included router now, on a thread (task 6844).
-
-    FastAPI builds them when a request first looks at the router, and it keeps
-    them. So the first request of the process built about 1,500 routes on the event
-    loop. No other request got an answer in that time, 10 seconds on a busy box, and
-    the MCP edge gave up. `_route_paths` reads each router, so it builds all of them.
-    Never raises. Fence: tests/unit/test_gateway_route_warm.py."""
-    try:
-        thread = threading.Thread(
-            target=_route_paths, args=(app_obj,), name="route-warm", daemon=True)
-        thread.start()
-        return thread
-    except Exception as exc:
-        _log.warning("gateway.route_warm_skipped", error=str(exc)[:200])
-        return None
-
-
-async def _routes_built(thread: threading.Thread | None) -> None:
-    """Wait for the thread of `start_route_warm`, before the port opens.
-
-    A thread alone is not enough: a request that comes first waits on the lock of
-    the router, and it holds the event loop. A closed port is better, because the
-    clients try a refused connection again. After the limit the startup goes on."""
-    if thread is None:
-        return
-    started = time.monotonic()
-    await asyncio.to_thread(thread.join, ROUTE_WARM_LIMIT_S)
-    _log.info("gateway.route_warm_done", finished=not thread.is_alive(),
-              waited_s=round(time.monotonic() - started, 2))
 
 
 def _route_template(scope: Any) -> str | None:
