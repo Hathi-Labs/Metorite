@@ -15729,11 +15729,10 @@ def _and_list(parts: list[str]) -> str:
 def _ppl_rights(p: dict[str, Any]) -> str:
     """What the roles of a person let them do with the records. ``can_save`` and
     ``can_delete`` each stand alone, and the app still checks each record."""
-    may = [w for w, on in (("add or edit", p["can_save"]), ("delete", p["can_delete"])) if on]
-    never = [w for w, on in (("add or edit", p["can_save"]), ("delete", p["can_delete"])) if not on]
-    if not may:
-        return "cannot add, edit or delete records"
-    return f"may {' or '.join(may)} some records" + (f", and cannot {never[0]} any" if never else "")
+    return {(False, False): "cannot add, edit or delete records",
+            (True, False): "may add or edit some records, but cannot delete any",
+            (False, True): "may delete some records, but cannot add or edit any",
+            (True, True): "may add, edit and delete some records"}[p["can_save"], p["can_delete"]]
 
 
 def _ppl_who(p: dict[str, Any], way: bool = True) -> list[str]:
@@ -15785,6 +15784,7 @@ def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
 def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
     live, paused = data["version"], data["paused"]
     installed = data["installed_version"]
+    behind = any(p["gets"] and p["gets"]["through"] != "share" for p in data["people"])
     return [
         ("app", f"App: {_shown(data['app_name'])}"),
         ("version", f"Version: {installed}, the live version" if installed == live
@@ -15792,7 +15792,8 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
         *([("paused", _PPL_PAUSED)] if paused else []),
         *((f"person{n}", f"Person {n}: {_ppl_share_words(p, live, paused)}")
           for n, p in enumerate(data["people"], start=1)),
-        ("later", "Later versions: They also get each later version that you publish."),
+        ("later", "Later versions: They also get each later version that you publish."
+         + (" A person with another copy in front stays on the version of that copy." if behind else "")),
         ("end", "End date: None. The share stays until you take it back."),
         ("message", "Message: Metorite sends them no message."),
     ]
@@ -15856,7 +15857,8 @@ async def _ppl_card(data: dict[str, Any], act: str) -> tuple[str, dict[str, Any]
     unnamed = act == "unshare" and not _ppl_safe(data.get("app_name"), "").startswith("«")
     app = "this app" if unnamed else f"the app {_title_name(data['app_name'])}"
     title = (f"Share {app} with {many}?" if act == "share" else f"Stop sharing {app} with {many}?")
-    detail = ("They can open and use this app." if act == "share"
+    detail = (("After the pause, they" if data["paused"] else "They")
+              + " can open and use this app, if they have AI Studio." if act == "share"
               else "Only your share goes. Each other way to the app stays.")
     decision = await _decide(title, detail, context)
     if decision == "approved":

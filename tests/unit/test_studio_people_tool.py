@@ -194,7 +194,7 @@ async def test_each_line_of_a_card_is_a_row(gw, card) -> None:
     people = [x for x in lines if x.startswith("Person ")]
     assert people == [
         "Person 1: «Ana», «ana@acme.test». Does not have the app now. Gets the roles «clerk» and app "
-        "editor, and may add or edit or delete some records.",
+        "editor, and may add, edit and delete some records.",
         "Person 2: «Ben», «ben@acme.test». Has no AI Studio, so cannot open the app now. The rest "
         "counts only with AI Studio. Is a guest. Has the app now through the team «Sales», at version 2. "
         "This share changes nothing now, because that way stays in front. Gets no role, and cannot add, "

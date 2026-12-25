@@ -158,7 +158,8 @@ def test_r8_case_1_the_owner_shares_and_the_person_opens(chat) -> None:
     assert out["ok"] is True and out["shared"] == 2 and out["without_ai_studio"] == 1, out
     [card] = chat.cards
     assert card == (
-        "Share the app «Site visits» with 2 people?\nThey can open and use this app.\n"
+        "Share the app «Site visits» with 2 people?\nThey can open and use this app, if they have "
+        "AI Studio.\n"
         "Approve to share this app with these people. Reject to change nothing.\n"
         "App: «Site visits»\nVersion: 1, the live version\n"
         f"Person 1: «Ana Diaz», «{ANA_LOW}». Does not have the app now. Gets no role, and "
@@ -428,9 +429,9 @@ def _verbs(w: Any, *verbs: str) -> None:
 
 
 @pytest.mark.parametrize(("verbs", "words"), [
-    (("create",), "may add or edit some records, and cannot delete any"),
-    (("delete",), "may delete some records, and cannot add or edit any"),
-    (("update", "delete"), "may add or edit or delete some records"),
+    (("create",), "may add or edit some records, but cannot delete any"),
+    (("delete",), "may delete some records, but cannot add or edit any"),
+    (("update", "delete"), "may add, edit and delete some records"),
 ])
 def test_r8_the_card_names_the_roles_and_what_they_do(
     chat, monkeypatch, verbs: tuple[str, ...], words: str,
@@ -452,6 +453,7 @@ def test_r8_a_paused_app_says_not_known(chat, monkeypatch) -> None:
     [card] = chat.cards
     assert st._PPL_PAUSED in card.splitlines()
     assert f"Person 1: «Ana Diaz», «{ANA_LOW}»." in card.splitlines()
+    assert "\nAfter the pause, they can open and use this app, if they have AI Studio.\n" in card
     assert "Is a guest" in card and "role app editor" not in card and "Gets" not in card
     assert _do(chat, "unshare", ANA)["ok"] is True
     back = chat.cards[1]
@@ -474,6 +476,7 @@ def test_r8_a_share_behind_another_copy_says_that_nothing_changes(chat) -> None:
     want = ("Has the app now through the team «Sales», at version 1. "
             "This share changes nothing now, because that way stays in front.")
     assert want in chat.cards[0], chat.cards[0]
+    assert "A person with another copy in front stays on the version of that copy." in chat.cards[0]
     _run(chat.w, lambda: _install(chat.w, "org", 2))
     _do(chat, "share", ANA)
     assert "Has the app now with everyone in the company. This share changes nothing now" in chat.cards[1]
