@@ -287,7 +287,8 @@ def test_the_line_takes_one_clean_name(monkeypatch) -> None:
     for bad in ("", "ben@acme.example", "*URGENT* evil.example/login", "Go to evil.example",
                 "evil*.com", "evil\u200b.com", "x.com", "evil-x.com",
                 "evil.c\u034fom", "evil.\ufe0fcom", "x.\u092d\u093e\u0930\u0924", "10.0.0.1", "1. ",
-                "Asha 9800000003", "Asha +91 98000-00003"):
+                "Asha 9800000003", "Asha +91 98000-00003",
+                "Asha \u2468\u2467\u24ea\u24ea\u24ea\u24ea\u2462", "Asha \u2079\u2078\u2070\u2070\u2070\u2070\u00b3"):
         assert acts.waiting_line(bad, act, "org-1").startswith(
             f"Confirm in {branded('Metorite')}: "), bad
     for name, shown in (("*Asha* _Rao_", "Asha Rao"), ("Asha\u202e Rao", "Asha Rao"),
