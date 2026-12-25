@@ -1,0 +1,1206 @@
+{
+ "audience": {
+  "status": 200,
+  "body": {
+   "package_id": "c34f44e6-3c02-49d5-906c-e13e63879dc3",
+   "live_version": 1,
+   "paused": false,
+   "words": [
+    "Karthik Iyer, Priya Nair and Rohan Mehta can use this app."
+   ],
+   "not_checked": [
+    "people_more",
+    "private_copies"
+   ],
+   "installs": [
+    {
+     "scope_kind": "private",
+     "scope": "private",
+     "name": "You",
+     "yours": true,
+     "version": 1,
+     "older_version": false,
+     "state": "active",
+     "ends_at": null,
+     "shows_now": true,
+     "hidden_reason": null
+    }
+   ],
+   "installs_more": 0,
+   "people": [
+    {
+     "user_id": "ef94d617-e77b-4b45-a456-e47c7700e98e",
+     "email": "karthik@kiteandco.example",
+     "name": "Karthik Iyer",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 1,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": null
+    },
+    {
+     "user_id": "5334742b-bacb-42d8-bd65-173de5e5c1b2",
+     "email": "priya@kiteandco.example",
+     "name": "Priya Nair",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 1,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": null
+    },
+    {
+     "user_id": "4dc4eec8-1758-4ff1-82d8-72ff43306acc",
+     "email": "rohan@kiteandco.example",
+     "name": "Rohan Mehta",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 1,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": null
+    }
+   ],
+   "people_more": 0,
+   "next_after": null,
+   "people_without_access": 0,
+   "private_copies": 0
+  }
+ },
+ "save": {
+  "status": 200,
+  "body": {
+   "scope": "private",
+   "version": 1,
+   "roles": [
+    "manager",
+    "site_crew",
+    "accountant",
+    "+editor"
+   ],
+   "role_map": {
+    "accountant": [
+     "group:people",
+     "org"
+    ],
+    "manager": [
+     "group:operations",
+     "rohan@kiteandco.example"
+    ],
+    "site_crew": [
+     "karthik@kiteandco.example",
+     "meera@kiteandco.example"
+    ]
+   },
+   "map_hash": "37a13c7b9b52bfc815a79c9d06f923fd32c787a50a3ae330402b53990c3099dc",
+   "gone": [],
+   "can": {
+    "manager": {
+     "job": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "site_crew": {
+     "job": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [
+       "margin",
+       "price"
+      ],
+      "unread": [
+       "margin",
+       "price"
+      ],
+      "no_new": [],
+      "where": "site_lead"
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "accountant": {
+     "job": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "+editor": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    }
+   },
+   "core": false,
+   "changed": [],
+   "reach": {
+    "group:operations": {
+     "name": "Operations",
+     "opens": true,
+     "reason": null,
+     "gets": 1,
+     "people": 3
+    },
+    "group:people": {
+     "name": "People",
+     "opens": false,
+     "reason": "no_people",
+     "gets": 0,
+     "people": 0
+    },
+    "karthik@kiteandco.example": {
+     "name": "Karthik Iyer",
+     "opens": true,
+     "reason": null,
+     "studio": true
+    },
+    "meera@kiteandco.example": {
+     "name": "Meera Shah",
+     "opens": false,
+     "reason": "no_share",
+     "studio": true
+    },
+    "org": {
+     "name": null,
+     "opens": true,
+     "reason": null,
+     "gets": 3,
+     "people": 7
+    },
+    "rohan@kiteandco.example": {
+     "name": "Rohan Mehta",
+     "opens": true,
+     "reason": null,
+     "studio": true
+    }
+   }
+  }
+ },
+ "stale": {
+  "status": 409,
+  "body": {
+   "detail": {
+    "code": "roles_changed",
+    "message": "The roles of this app changed after you read them, so nothing was saved. Read them again, then save."
+   }
+  }
+ },
+ "refused": {
+  "status": 422,
+  "body": {
+   "detail": {
+    "code": "not_a_member",
+    "message": "Entry 2 of the role `manager` is a person who is not in your organization. Remove that person, then save again.",
+    "place": {
+     "role": "manager",
+     "position": 2
+    }
+   }
+  }
+ },
+ "read": {
+  "status": 200,
+  "body": {
+   "scope": "private",
+   "version": 1,
+   "roles": [
+    "manager",
+    "site_crew",
+    "accountant",
+    "+editor"
+   ],
+   "role_map": {
+    "accountant": [
+     "group:people",
+     "org"
+    ],
+    "manager": [
+     "group:operations",
+     "rohan@kiteandco.example"
+    ],
+    "site_crew": [
+     "karthik@kiteandco.example",
+     "meera@kiteandco.example"
+    ]
+   },
+   "map_hash": "37a13c7b9b52bfc815a79c9d06f923fd32c787a50a3ae330402b53990c3099dc",
+   "gone": [],
+   "can": {
+    "manager": {
+     "job": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "site_crew": {
+     "job": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [
+       "margin",
+       "price"
+      ],
+      "unread": [
+       "margin",
+       "price"
+      ],
+      "no_new": [],
+      "where": "site_lead"
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "accountant": {
+     "job": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "+editor": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    }
+   },
+   "core": false,
+   "changed": [],
+   "reach": {
+    "group:operations": {
+     "name": "Operations",
+     "opens": true,
+     "reason": null,
+     "gets": 1,
+     "people": 3
+    },
+    "group:people": {
+     "name": "People",
+     "opens": false,
+     "reason": "no_people",
+     "gets": 0,
+     "people": 0
+    },
+    "karthik@kiteandco.example": {
+     "name": "Karthik Iyer",
+     "opens": true,
+     "reason": null,
+     "studio": true
+    },
+    "meera@kiteandco.example": {
+     "name": "Meera Shah",
+     "opens": false,
+     "reason": "no_share",
+     "studio": true
+    },
+    "org": {
+     "name": null,
+     "opens": true,
+     "reason": null,
+     "gets": 3,
+     "people": 7
+    },
+    "rohan@kiteandco.example": {
+     "name": "Rohan Mehta",
+     "opens": true,
+     "reason": null,
+     "studio": true
+    }
+   }
+  }
+ },
+ "noinstall": {
+  "status": 404,
+  "body": {
+   "detail": {
+    "code": "install_not_found",
+    "message": "This app has no install at this scope, so install it first."
+   }
+  }
+ },
+ "off": {
+  "status": 404,
+  "body": {
+   "detail": "Not found"
+  }
+ },
+ "version": {
+  "status": 200,
+  "body": {
+   "version": {
+    "version": 1,
+    "manifest": {
+     "id": "site_visits",
+     "name": "Site visits",
+     "roles": [
+      "manager",
+      "site_crew",
+      "accountant"
+     ],
+     "objects": [
+      {
+       "name": "job",
+       "label": "Job",
+       "access": [
+        {
+         "read": "all",
+         "role": "manager",
+         "write": "all"
+        },
+        {
+         "hide": [
+          "price",
+          "margin"
+         ],
+         "read": {
+          "where": "site_lead = $me"
+         },
+         "role": "site_crew",
+         "write": "all"
+        },
+        {
+         "read": "all",
+         "role": "accountant"
+        }
+       ],
+       "fields": [
+        {
+         "key": "title",
+         "type": "text",
+         "label": "Title",
+         "required": true
+        },
+        {
+         "hot": true,
+         "key": "status",
+         "type": "select",
+         "label": "Status",
+         "options": [
+          "Planned",
+          "On site",
+          "Done"
+         ]
+        },
+        {
+         "hot": true,
+         "key": "site_lead",
+         "type": "person",
+         "label": "Site lead"
+        },
+        {
+         "key": "price",
+         "type": "number",
+         "label": "Price"
+        },
+        {
+         "key": "margin",
+         "type": "number",
+         "label": "Margin"
+        },
+        {
+         "key": "photo",
+         "type": "file",
+         "label": "Site photo"
+        }
+       ]
+      },
+      {
+       "name": "material",
+       "label": "Material",
+       "fields": [
+        {
+         "key": "title",
+         "type": "text",
+         "label": "Name",
+         "required": true
+        },
+        {
+         "key": "supplier",
+         "type": "text",
+         "label": "Supplier"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "manifest_hash": "78f848992c00103ccd2ba7b1df52f8c21e0529de998a8c79abfd4c41786b003a",
+   "files_sha256": null
+  }
+ },
+ "crm": {
+  "status": 200,
+  "body": {
+   "scope": "private",
+   "version": 1,
+   "roles": [
+    "manager",
+    "site_crew",
+    "accountant",
+    "+editor"
+   ],
+   "role_map": {
+    "manager": [
+     "rohan@kiteandco.example"
+    ]
+   },
+   "map_hash": "018e32838b39b7ce18c91a947f710509f0c5944c0576a7efb70dcb6f0c4e4fb7",
+   "gone": [],
+   "can": {
+    "manager": {
+     "job": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "site_crew": {
+     "job": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [
+       "margin",
+       "price"
+      ],
+      "no_new": [],
+      "where": "site_lead"
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "accountant": {
+     "job": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "+editor": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    }
+   },
+   "core": true,
+   "changed": [],
+   "reach": {
+    "rohan@kiteandco.example": {
+     "name": "Rohan Mehta",
+     "opens": true,
+     "reason": null,
+     "studio": true
+    }
+   }
+  }
+ },
+ "teamAudience": {
+  "status": 200,
+  "body": {
+   "package_id": "b7d4b3e5-2da3-4a87-8a4f-79da26c3a9c3",
+   "live_version": 2,
+   "paused": false,
+   "words": [
+    "Members of the team Operations who have AI Studio can use this app.",
+    "The team Operations stays on version 1. The newest version is 2.",
+    "Rohan Mehta can use this app.",
+    "Karthik Iyer gets this app through a team, at the version of that team."
+   ],
+   "not_checked": [
+    "people_more",
+    "private_copies"
+   ],
+   "installs": [
+    {
+     "scope_kind": "private",
+     "scope": "private",
+     "name": "You",
+     "yours": true,
+     "version": 2,
+     "older_version": false,
+     "state": "active",
+     "ends_at": null,
+     "shows_now": true,
+     "hidden_reason": null
+    },
+    {
+     "scope_kind": "group",
+     "scope": "group:operations",
+     "name": "Operations",
+     "yours": false,
+     "version": 1,
+     "older_version": true,
+     "state": "active",
+     "ends_at": null,
+     "shows_now": true,
+     "hidden_reason": null
+    }
+   ],
+   "installs_more": 0,
+   "people": [
+    {
+     "user_id": "ef94d617-e77b-4b45-a456-e47c7700e98e",
+     "email": "karthik@kiteandco.example",
+     "name": "Karthik Iyer",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 1,
+     "through": "group",
+     "through_team": "Operations",
+     "hidden_reason": null
+    },
+    {
+     "user_id": "4dc4eec8-1758-4ff1-82d8-72ff43306acc",
+     "email": "rohan@kiteandco.example",
+     "name": "Rohan Mehta",
+     "shared_by_you": true,
+     "can_use": true,
+     "version": 2,
+     "through": null,
+     "through_team": null,
+     "hidden_reason": null
+    }
+   ],
+   "people_more": 0,
+   "next_after": null,
+   "people_without_access": 0,
+   "private_copies": 0
+  }
+ },
+ "teamRoles": {
+  "status": 200,
+  "body": {
+   "scope": "group:operations",
+   "version": 1,
+   "roles": [
+    "manager",
+    "site_crew",
+    "accountant",
+    "+editor"
+   ],
+   "role_map": {
+    "accountant": [
+     "vikram@kiteandco.example"
+    ],
+    "manager": [
+     "arjun@kiteandco.example",
+     "group:operations",
+     "group:sales"
+    ]
+   },
+   "map_hash": "b522e6f7abe530ba3b5ac8f1b2ee5493a8b10273922d927d03c80b49d072937a",
+   "gone": [],
+   "can": {
+    "manager": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "site_crew": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": "site_lead"
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "accountant": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "+editor": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    }
+   },
+   "core": false,
+   "changed": [
+    "job"
+   ],
+   "reach": {
+    "arjun@kiteandco.example": {
+     "name": "Arjun Pillai",
+     "opens": true,
+     "reason": null,
+     "studio": true
+    },
+    "group:operations": {
+     "name": "Operations",
+     "opens": true,
+     "reason": null,
+     "gets": 3,
+     "people": 3
+    },
+    "group:sales": {
+     "name": "Sales",
+     "opens": false,
+     "reason": "not_in_team",
+     "gets": 0,
+     "people": 2
+    },
+    "vikram@kiteandco.example": {
+     "name": "Vikram Das",
+     "opens": true,
+     "reason": null,
+     "studio": true
+    }
+   }
+  }
+ },
+ "goneRoles": {
+  "status": 200,
+  "body": {
+   "scope": "private",
+   "version": 2,
+   "roles": [
+    "manager",
+    "site_crew",
+    "+editor"
+   ],
+   "role_map": {
+    "accountant": [
+     "karthik@kiteandco.example",
+     "rohan@kiteandco.example"
+    ]
+   },
+   "map_hash": "b16bfb8ccbd505892b176d34eb51e555c83a75503289a0229e9e0baf1eaae66b",
+   "gone": [
+    "accountant"
+   ],
+   "can": {
+    "manager": {
+     "job": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "site_crew": {
+     "job": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [
+       "margin",
+       "price"
+      ],
+      "unread": [
+       "margin",
+       "price"
+      ],
+      "no_new": [],
+      "where": "site_lead"
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "+editor": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    }
+   },
+   "core": false,
+   "changed": [],
+   "reach": {
+    "karthik@kiteandco.example": {
+     "name": "Karthik Iyer",
+     "opens": false,
+     "reason": "another_install_in_front",
+     "studio": true
+    },
+    "rohan@kiteandco.example": {
+     "name": "Rohan Mehta",
+     "opens": true,
+     "reason": null,
+     "studio": true
+    }
+   }
+  }
+ },
+ "empty": {
+  "status": 200,
+  "body": {
+   "scope": "private",
+   "version": 1,
+   "roles": [
+    "manager",
+    "site_crew",
+    "accountant",
+    "+editor"
+   ],
+   "role_map": {},
+   "map_hash": "580824cfdcd9e403799a0d31241c3b6037fa764117f21f861e10a9054b886140",
+   "gone": [],
+   "can": {
+    "manager": {
+     "job": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "site_crew": {
+     "job": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [
+       "margin",
+       "price"
+      ],
+      "unread": [
+       "margin",
+       "price"
+      ],
+      "no_new": [],
+      "where": "site_lead"
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "accountant": {
+     "job": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    },
+    "+editor": {
+     "job": {
+      "verbs": [],
+      "closed": [],
+      "unread": [
+       "margin",
+       "photo",
+       "price",
+       "site_lead",
+       "status",
+       "title"
+      ],
+      "no_new": [],
+      "where": null
+     },
+     "material": {
+      "verbs": [
+       "list",
+       "get",
+       "create",
+       "update",
+       "delete"
+      ],
+      "closed": [],
+      "unread": [],
+      "no_new": [],
+      "where": null
+     }
+    }
+   },
+   "core": false,
+   "changed": [],
+   "reach": {}
+  }
+ },
+ "refusedNoTeam": {
+  "status": 422,
+  "body": {
+   "detail": {
+    "code": "unknown_group",
+    "message": "Entry 1 of the role `manager` names the group 'nobody', and your organization has no such group. Remove it, then save again.",
+    "place": {
+     "role": "manager",
+     "position": 1
+    }
+   }
+  }
+ }
+}

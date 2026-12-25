@@ -520,6 +520,8 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/memberCan.ts", "who.owner || Object.keys(who.can ?? {})", RULE],
     ["lib/studio/memberCan.ts", "return who.owner || !!one &&", RULE],
     ["lib/studio/memberCan.ts", "const who: Rights = { owner: false, can };", RULE],
+    ["lib/studio/appAccessModel.ts", "const who: { owner: false; can: MemberCan }", "a question about a role, to say in words what it reads. No person writes with it"],
+    ["lib/studio/appAccessModel.ts", 'owner: ["This is you. You own the app', "the words for the reason `owner` of the server"],
     ["lib/studio/installConsent.ts", "const owner = isObject(found) ? text(found.owner) : null;", "the address of the owner of another app, on the install card"],
     ["lib/studio/installConsent.ts", "return name && owner ?", "the address of the owner of another app, on the install card"],
     ["lib/studio/packageDraft.ts", 'if (packageAccess(pkg) !== "owner") throw', "a draft has its owner only"],

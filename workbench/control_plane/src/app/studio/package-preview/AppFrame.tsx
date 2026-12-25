@@ -42,6 +42,7 @@ import GenerativeUINode from "@/components/GenerativeUINode";
 import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
+import AppAccessButton from "@/components/studio/AppAccessDialog";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import AppInstallBar from "@/components/studio/AppInstallBar";
 import InstallConsent from "@/components/studio/InstallConsent";
@@ -811,6 +812,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
       {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />}
+      <AppAccessButton pkg={pkg} name={detail.name} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>

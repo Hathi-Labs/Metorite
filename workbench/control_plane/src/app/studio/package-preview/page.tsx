@@ -41,6 +41,7 @@ import DeleteRecordButton from "@/components/studio/DeleteRecordButton";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioForm from "@/components/studio/StudioForm";
+import AppAccessButton from "@/components/studio/AppAccessDialog";
 import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import AppInstallBar from "@/components/studio/AppInstallBar";
@@ -180,6 +181,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const ownerBar = controls.owner ? (
     <>
       {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} labels={objectLabels(detail.data?.objects ?? [])} />}
+      <AppAccessButton pkg={pkg} name={detail.data?.name ?? ""} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
