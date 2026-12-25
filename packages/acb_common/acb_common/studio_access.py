@@ -679,12 +679,21 @@ def quiet_keys(levels: Mapping[str, str], surface: str | None) -> frozenset[str]
 
 def holds_mark(value: Any) -> bool:
     """SHARE-2c. True when *value* is :data:`MARK`, or holds it in a list or an
-    object. A write that sends it would store the mark over the value."""
-    if isinstance(value, str):
-        return value.strip() == MARK
-    if isinstance(value, Mapping):
-        return any(holds_mark(v) for v in value.values())
-    return isinstance(value, (list, tuple)) and any(holds_mark(v) for v in value)
+    object. A write that sends it would store the mark over the value.
+
+    Task 6776. It is a loop, never a call to itself: it reads the body of a
+    caller before any limit, so a very deep body must give an answer."""
+    rest = [value]
+    while rest:
+        item = rest.pop()
+        if isinstance(item, str):
+            if item.strip() == MARK:
+                return True
+        elif isinstance(item, Mapping):
+            rest.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            rest.extend(item)
+    return False
 
 
 def scope_for(grants: Sequence[Grant] | None, viewer: Viewer, *, owner: bool,
