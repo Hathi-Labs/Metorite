@@ -534,19 +534,25 @@ async def test_one_run_parks_one_act_and_a_second_card_is_refused() -> None:
         assert run.parked is not None and run.parked.arguments == {"title": "x"}
 
 
-async def test_a_second_act_says_that_another_change_waits() -> None:
+@pytest.mark.parametrize("retired", [True, False])
+async def test_a_second_act_says_that_another_change_waits(
+    monkeypatch: pytest.MonkeyPatch, retired: bool,
+) -> None:
     """RSA-3 row E. The second act of a run reads :data:`BUSY_TEXT`, never "use
-    the web app". A tool that may not park keeps its own answer. Mutation: drop
-    the module test of ``busy_line`` -> red."""
+    the web app". A tool that may not park keeps its own answer. With
+    ``SPECIALISTS_RETIRED_ORGS`` empty, the second act answers as before. Mutation:
+    drop the module test or the flag test of ``busy_line`` -> red."""
+    from acb_skills import tool_packs
     from skill_projects.writes import _not_confirmed
 
+    monkeypatch.setattr(tool_packs, "specialists_retired_on", lambda _org: retired)
     said: list[str] = []
     with ask_tools.refuse_cards(), wui.whatsapp_run("orchestrator", writes=True):
         for name in ("update_task", "create_task", "create_task", "update_task"):
             with wacts.tool_call(_named(name), (), {"title": "x"}):
                 await ask_tools.request_confirmation(title="t", detail="d", context="c")
                 said.append(_not_confirmed())
-    assert said[1:3] == [wacts.PARKED_TEXT, wacts.BUSY_TEXT]
+    assert said[1:3] == [wacts.PARKED_TEXT, wacts.BUSY_TEXT if retired else said[0]]
     assert said[0] == said[3] and said[0] not in (wacts.PARKED_TEXT, wacts.BUSY_TEXT)
 
 
