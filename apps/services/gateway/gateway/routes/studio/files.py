@@ -199,6 +199,7 @@ from gateway.routes.studio.invoke import (
     STORE_BUSY,
     _access_changed,
     _Fail,
+    _get_action,
     _needs_connection,
     _Outcome,
     _reader_slot,
@@ -337,21 +338,6 @@ def _uuid(raw: str) -> str:
         return str(uuid.UUID(raw))
     except (ValueError, TypeError, AttributeError):
         raise _not_found() from None
-
-
-def _get_action(manifest: dict[str, Any], object_name: str) -> str | None:
-    """The id of the first action with ``uses`` of ``object:<object_name>.get``,
-    or None. A viewer needs it, as the door needs it for a ``get`` of the
-    object. The id feeds the I1a gate."""
-    actions = manifest.get("actions")
-    if not isinstance(actions, list):
-        return None
-    for entry in actions:
-        ref = parse_uses(entry.get("uses")) if isinstance(entry, dict) else None
-        if ref is not None and ref.source == "object" and ref.object == object_name \
-                and ref.op == "get" and isinstance(entry.get("id"), str):
-            return str(entry["id"])
-    return None
 
 
 def _declares_get(manifest: dict[str, Any], object_name: str) -> bool:
