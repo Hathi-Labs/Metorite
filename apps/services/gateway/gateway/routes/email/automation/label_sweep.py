@@ -57,7 +57,6 @@ writes the same status again, with the reason "Fix correction".
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -186,17 +185,12 @@ async def push_again(account_id: str) -> int:
 async def _sign_in(account_id: str) -> Any:
     """The mailbox after its sign-in, or None. Nothing is claimed yet, so a
     refused sign-in costs no try."""
-    from acb_llm.key_store import get_key_store
     from gateway.routes.email.automation.label_settle import Mailbox
-    from gateway.routes.email.automation.replyzero import _account_row
 
-    acc = await _account_row(account_id)
-    if acc is None:
+    opened = await mark_done.open_mailbox(account_id)
+    if opened is None:
         return None
-    store = get_key_store()
-    creds = json.loads(store.decrypt(acc.credentials_encrypted))
-    mailbox = Mailbox(
-        account_id, mark_done._instantiate_provider(acc.provider, creds), store)
+    mailbox = Mailbox(account_id, *opened)
     return mailbox if await mailbox.sign_in() else None
 
 

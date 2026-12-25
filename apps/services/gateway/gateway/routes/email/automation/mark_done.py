@@ -546,7 +546,10 @@ async def recheck_in_own_block(
 
 # ── The label job of the member ──────────────────────────────────────────────
 
-async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
+async def open_mailbox(account_id: str) -> tuple[Any, Any] | None:
+    """The provider of the mailbox, NOT signed in yet, and the key store. None
+    when the mailbox is gone. The label sweep uses it too, so the credentials
+    are read in one place."""
     async with _tenant_session() as db:
         acc = (await db.execute(text(
             "SELECT provider, credentials_encrypted FROM email_accounts "
@@ -558,7 +561,14 @@ async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
 
     store = get_key_store()
     creds = json.loads(store.decrypt(acc.credentials_encrypted))
-    provider = _instantiate_provider(acc.provider, creds)
+    return _instantiate_provider(acc.provider, creds), store
+
+
+async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
+    opened = await open_mailbox(account_id)
+    if opened is None:
+        return None
+    provider, store = opened
     try:
         authed = await provider.authenticate()
     except ProviderSignInUnchecked:  # task 4211: no answer, as before
