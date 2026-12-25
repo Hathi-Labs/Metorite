@@ -611,6 +611,58 @@ def test_r8_a_restore_lowers_no_level_and_a_view_of_then_does_not_stop_it(
     assert [r["pay"] for r in _data(world, "case").values()] == [5] * records
 
 
+def test_r8_an_export_of_then_leaves_out_a_field_that_is_sensitive_now(
+        world, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-9a. No version may export a field with a level. The level rose after the
+    version, so the restore takes that field out of `exports`, and it is not refused."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            d["exports"] = [{"object": "case", "fields": ["qty", "pay"]}]
+        _ok(await _publish(world, await _draft(world, first), None))
+        await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "pay": 5})
+        bid = (await _export(world))["backup_id"]
+
+        def second(d: Any) -> None:
+            _object(d, "case")["fields"][3]["sensitivity"] = "personal"
+        no = await _publish(world, await _draft(world, second), None)
+        assert isinstance(no, HTTPException) and "exports" in json.dumps(no.detail)
+        _ok(await _publish(world, await _draft(world, lambda d: d.pop("exports")), None))
+        _ok(await _restore(world, bid))
+        # The version that came back is the draft too, and the next publish takes it.
+        _ok(await _publish(world, await _draft(world, lambda d: d.update(purpose="Next.")), None))
+
+    _run(world, go)
+    kept = _admin(world, "SELECT manifest->'exports' FROM app_versions "
+                         "WHERE app_id = CAST(:p AS uuid) ORDER BY version DESC LIMIT 2", p=world.pid)
+    assert [r[0] for r in kept] == [[{"object": "case", "fields": ["qty"]}]] * 2
+    assert [r["pay"] for r in _data(world, "case").values()] == [5]
+
+
+def test_an_export_with_no_open_field_goes() -> None:
+    """Also a total of a sensitive field: the taint of the rules counts, as in the sync."""
+    import types
+
+    spec = objects_store.FieldSpec
+    row = types.SimpleNamespace(
+        id="1", name="case", constraints=(), append_only=False, access=None,
+        fields=(spec(key="pay", type="number", sensitivity="personal"),
+                spec(key="twice", type="number"), spec(key="qty", type="number")))
+    old = {"objects": [{"name": "case", "rules": [
+        {"name": "two", "kind": "formula", "target": "twice", "rounding": "up",
+         "expr": {"fn": "mul", "args": [{"ref": "pay"}, {"num": "2"}]}}], "fields": [
+            {"key": k, "type": "number"} for k in ("pay", "twice", "qty")]}]}
+
+    def left(*fields: str) -> Any:
+        doc = {**old, "exports": [{"object": "case", "fields": list(fields)}]}
+        return objects_store.fit_to_rows(doc, [], [row], [row], ()).manifest["exports"]
+    assert left("pay", "twice") == []
+    assert left("pay", "twice", "qty") == [{"object": "case", "fields": ["qty"]}]
+    assert "exports" not in objects_store.fit_to_rows(old, [], [row], [row], ()).manifest
+
+
 def _room(w: Any, n: int) -> int:
     """The cap that leaves room for *n* hot fields beside the other apps of the org."""
     [(others,)] = _admin(
@@ -943,11 +995,11 @@ def test_only_the_view_refusal_of_sensitive_fields_passes_in_a_restore() -> None
                "measures": [{"op": "sum", "field": "pay"}]}}}]}
     assert [e.path for e in validate_manifest(doc)] == ["$.views[0].source.args.measures[0].field"]
     with pytest.raises(store.PackageStoreError):
-        store._check_publishable(doc, {})
-    store._check_publishable(doc, {}, old_views=True)
+        store._check_publishable(doc, {}, str(uuid.uuid4()))
+    store._check_publishable(doc, {}, str(uuid.uuid4()), old_views=True)
     doc["views"].append({"id": "top", "block": "table", "object": "gone"})
     with pytest.raises(store.PackageStoreError) as no:
-        store._check_publishable(doc, {}, old_views=True)
+        store._check_publishable(doc, {}, str(uuid.uuid4()), old_views=True)
     assert no.value.errors and all("restricted" not in e.message for e in no.value.errors)
 
 

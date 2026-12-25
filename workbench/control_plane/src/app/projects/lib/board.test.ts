@@ -406,6 +406,21 @@ describe("openBoardId (task 6725)", () => {
   });
 });
 
+describe("after a drop (task 6789)", () => {
+  it("the reason comes after the reload, and an Undo reads the canvas on screen", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8").replace(/\r\n/g, "\n");
+    // `loadProject` clears the error line first. So words set before a reload
+    // never draw. Browser test: `e2e/projects-drop-reason.spec.ts`.
+    expect(page).not.toMatch(/setError\([^\n]*\);\n\s*(\/\/[^\n]*\n\s*)*await reloadBoard\(\)/);
+    const drop = page.slice(page.indexOf("async function handleDrop("), page.indexOf("const chatScopes ="));
+    expect(drop.match(/await reloadBoard\(\);\n\s*setError\(/g)).toHaveLength(2);
+    expect(drop.match(/afterDropRef\.current\(\)/g)).toHaveLength(2);
+    expect(page).toContain("await Promise.all([reloadBoard(), month ? loadMonth() : undefined]);");
+  });
+});
+
 describe("dropping on a STAGE column (§9.12.3)", () => {
   const lane = (id: string, name: string, category: string, position: number) => ({
     id,

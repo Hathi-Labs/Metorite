@@ -4642,6 +4642,7 @@ Each slice is HIGH tier unless it names another tier, so it runs the full loop. 
 - **The waiting key.** `list_apps.waiting` holds the live requests of THIS connection only, with no call and no card.
 - **A route refusal after the spend.** Branch 0 spends before the route runs. So a route 422, 409 or 412 after the spend still uses the approval. The agent asks again.
 - **The org flag at the spend.** `_door_gate` does not read `APP_REQUESTS_ORGS` again at the spend. The flag stops the ask and the wait. An approved request of an org that leaves the flag can still spend.
+- **At most 20 levels (task 6776, 2026-12-25).** A body with more than 20 levels of lists and objects gets 422 `bad_args`, with words that name the limit. The body is level 1. The rule covers each source. Fence: `test_27_a_change_with_too_many_levels_is_refused`.
 - **No dead ask (review P2, 2026-11-16).** The ask refuses a call that no send can deliver, with 422 `bad_args`. One case is a float that JSONB changes: a float with an exponent, or `-0.0`. The other case is an `If-Match` outside `app_manifests.IF_MATCH_PATTERN`. The edge refuses the same version before the ask.
 - **A lost race (review P2, 2026-11-16).** Two waits can send one approved request together. The send that gets 409 `approval_used` reads the request again. When the request is done, the edge says that the change already ran.
 

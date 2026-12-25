@@ -69,6 +69,15 @@ A payment or a credit of another mail never holds (:data:`MONEY_MOVED`).
 ⚠️ Never let a clearer fact take the place of one with a ``ref``. The number is
 the only proof that two equal orders are two (review of 68e06341f6).
 
+**Two forms of one number (MIQ-9o, D-EM-79).** "PO 77" and "PO-77" are one number.
+:func:`number_form` is the one rule, and nothing stores its answer. A fact with a
+number and an amount takes the key of the stored row of the same order
+(:func:`_stored_key`). In one mail and in one thread, the zeros at the start of a run
+say nothing. In two threads they do, because one sender can forward the invoices of two
+vendors. With no such row the fact keeps the exact key of :func:`dedupe_key`. So a
+numbered row alone never adds to the fold of All inboxes. ⚠️ A fact with no number can:
+a mail whose number joined a row of another thread holds no row that takes a chase.
+
 **A scan in doubt (MIQ-9k, D-EM-78, ``mail_intelligence.md`` §5.1).** A scan that
 reads another amount or another number than the text of its mail stays outside
 the totals. :func:`doubt_scans` is the one rule, and the job calls it. The mark is
@@ -99,6 +108,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
+from itertools import groupby
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
@@ -129,6 +139,7 @@ __all__ = [
     "doubt_scans",
     "insights_enabled",
     "lock_mailbox",
+    "number_form",
     "opt_in_sql",
     "order_of",
     "stored_orders",
@@ -402,6 +413,61 @@ def dedupe_key(row: dict[str, Any], *, message_id: str,
     )).lower()
 
 
+# ── Two forms of one number (MIQ-9o, D-EM-79) ───────────────────────────────
+
+
+#: The label words that say nothing, for each type.
+_ANY_LABEL = ("no", "nr", "num", "number", "ref")
+_INVOICE_LABEL = ("inv", "invno", "invoice", "tax invoice", "bill")
+#: The label words of ONE type. INV-77 on a purchase order is another series, so a
+#: label goes only from its own type. EM-T14f decides the sales types.
+_LABELS: MappingProxyType[str, tuple[str, ...]] = MappingProxyType({
+    "purchase_order": ("po", "p o", "pono", "purchase order", "order"),
+    "invoice": _INVOICE_LABEL,
+    "payment_request": _INVOICE_LABEL,
+    "payment_confirmation": _INVOICE_LABEL,
+    "credit_note": ("cn", "credit note", "credit memo"),
+})
+#: The longest form. One character can become 18 with NFKC.
+_FORM_CAP = 128
+
+
+def _run_kind(ch: str) -> str:
+    """'0' for a decimal digit, 'a' for a letter, a mark or a number sign such as
+    a circled one, and '' for a border."""
+    if ch.isdecimal():
+        return "0"
+    return "a" if unicodedata.category(ch)[0] in "LMN" else ""
+
+
+def number_form(fact_type: str, ref: str, *, zeros: bool = False) -> str:
+    """The form of a number, only to compare it with another one of the same type
+    (the table of ``mail_intelligence.md`` §6.2). Nothing stores it or shows it.
+    ``zeros`` keeps the zeros at the start of a run, for two mails of two threads.
+
+    ⚠️ Two equal forms are no proof of one order. The caller also needs an equal
+    amount, currency and sender. ⚠️ The runs join with a SPACE. With no border,
+    PO/2026/7 and PO/20267 are one number, and a real order is lost."""
+    # NFKC writes a raised 2 as a plain one, so PO-77 with a footnote is PO-772.
+    apart = "".join(f" {c} " if unicodedata.category(c) == "No" else c for c in ref)
+    plain = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", apart).casefold())
+    runs = []
+    for kind, group in groupby(plain, _run_kind):
+        run = "".join(group)
+        if kind == "0":
+            run = "".join(str(unicodedata.decimal(c)) for c in run)
+            run = run if zeros else run.lstrip("0") or "0"
+        if kind:
+            runs.append(run)
+    if not any(run.isdecimal() for run in runs):  # A word is no number. It stays.
+        return ref.lower()[:_FORM_CAP].strip()
+    labels = [label.split() for label in (*_ANY_LABEL, *_LABELS.get(fact_type, ()))]
+    # A digit is always behind a label, because no label holds one.
+    while cut := next((len(w) for w in labels if runs[:len(w)] == w), 0):
+        runs = runs[cut:]
+    return " ".join(runs)[:_FORM_CAP].strip()
+
+
 # ── A scan in doubt (MIQ-9k, D-EM-78) ───────────────────────────────────────
 
 
@@ -442,8 +508,8 @@ def _one_apart(a: str, b: str) -> bool:
 
 
 def _number(order: Order) -> str:
-    """The number as :func:`dedupe_key` compares it. '' is no number."""
-    return (order.ref or "").lower()
+    """The form of the number (:func:`number_form`). '' is no number."""
+    return number_form(order.fact_type, order.ref) if order.ref else ""
 
 
 def _comparable(a: Order, b: Order) -> bool:
@@ -465,12 +531,17 @@ def _one_number(a: Order, b: Order) -> bool:
 
 def _misread(scan: Order, partner: Order) -> bool:
     """*scan* looks like a wrong read of *partner*: only one of the two values
-    differs. When the amount AND the number differ, they are two orders."""
+    differs. When the amount AND the number differ, they are two orders.
+
+    The number as the mail wrote it counts too, not only its form. The forms of
+    PO-077 and PO-177 have two lengths."""
     x, y = _number(scan), _number(partner)
     if not _comparable(scan, partner):
         return False
     if scan.amount == partner.amount:
-        return min(_core(x), _core(y)) >= _MIN_NUMBER and _one_apart(x, y)
+        a, b = (scan.ref or "").lower(), (partner.ref or "").lower()
+        return (min(_core(a), _core(b)) >= _MIN_NUMBER
+                and (_one_apart(a, b) or _one_apart(x, y)))
     if x and y and x != y:
         return False
     return (_one_apart(f"{scan.amount:.2f}", f"{partner.amount:.2f}")
@@ -498,19 +569,25 @@ def doubt_scans(
     document already.
 
     A scan that equals a fact of the text is not in doubt. A scan with the number of
-    a fact of the text and another amount always is. For each other scan, a text fact
-    with its document already proves nothing (:func:`_has_its_document`)."""
+    a fact of the text and another amount always is. The same is true when the text has
+    no number, and ANOTHER file agrees with it and gives that number (MIQ-9o). For each
+    other scan, a text fact with its document already proves nothing
+    (:func:`_has_its_document`)."""
     texts = list(texts)
     read = [(source, fact, order_of(source, fact, scan=True))
             for source, facts in scans for fact in facts]
     known = [*texts, *(o for _s, _f, o in read if o is not None)]
     words = [t for t in texts if not t.scan]
+    # ⚠️ Only a file that agrees with the text gives its number. Two scans alone say
+    # nothing about each other.
+    proven = [o for o in known if any(_agree(o, t) for t in words)]
 
     def doubt(order: Order | None) -> bool:
         if order is None or any(_agree(order, t) for t in words):
             return False
-        return any(_one_number(order, t) or (
-            _misread(order, t) and not _has_its_document(t, order, known)) for t in words)
+        if any(o.source != order.source and _one_number(order, o) for o in proven):
+            return True
+        return any(_misread(order, t) and not _has_its_document(t, order, known) for t in words)
 
     marked: dict[str | None, list[Fact]] = {source: [] for source, _facts in scans}
     for source, fact, order in read:
@@ -680,16 +757,50 @@ _HELD_SQL = text(
     "WHERE g.account_id = CAST(:aid AS uuid) "
     f"AND g.dedupe_key = ANY(CAST(:keys AS text[])) AND {_HOLDS}")
 
-# The numbers of this write that have a clear row from ANOTHER mail (MIQ-9k). The
-# scan reads what is in the total already, so it is a repeat and adds nothing. That
-# row can be a scan too, so it does not prove the figure. The sender rule is the one
-# of _HOLDS: PO-1 of two people at a free mail host is one key and two orders.
-_PROVEN_SQL = text(
-    "SELECT g.dedupe_key FROM email_insights g "
-    "WHERE g.account_id = CAST(:aid AS uuid) "
-    "AND g.message_id <> CAST(:mid AS uuid) "
-    f"AND {_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} "
-    "AND g.dedupe_key = ANY(CAST(:keys AS text[]))")
+#: Each ASCII character but 1 to 9. ``translate`` removes it. Two equal forms have the
+#: same digits 1 to 9 in the same order. NUL is in no text of Postgres.
+_NO_DIGIT = "".join(map(chr, range(1, 128))).translate(str.maketrans("", "", "123456789"))
+
+# The stored rows that can hold the number of a fact in ANOTHER spelling, and the one
+# with its exact key (MIQ-9o). Python compares the forms. ``same`` is the sender rule
+# of _HOLDS: PO-1 of two people at a free mail host is one exact key and two orders.
+#
+# ⚠️ Money that moved: another spelling in another mail can be a second equal part, so
+# it joins inside ONE mail only.
+#
+# ``near``: the row is of this mail or of its real thread. An empty thread id is no
+# thread. Both mails must be of this mailbox. For a row that is not near, the zeros at
+# the start of a run count: INV-001 and INV-1 can be two vendors that one colleague
+# forwards.
+#
+# The best row is first: a row of the sender, a row of this source, one that is not
+# dismissed, one with a mark, the oldest. ⚠️ A row of this source goes before an older
+# one, because _DELETE_OLDER_SQL removes the row that a new version does not name. A
+# dismissed row goes last, because it is in no total.
+#
+# ``translate`` keeps the rows that Python reads few, also with 10,000 orders of one
+# amount. LIKE goes first only because it is much faster. A number with a character
+# outside ASCII always goes to Python.
+_FORMS_SQL = text(
+    "SELECT g.dedupe_key, g.ref, k.same, k.here, "
+    "k.here OR COALESCE((SELECT NULLIF(gm.thread_id, '') = NULLIF(own.thread_id, '') "
+    "FROM email_messages gm, email_messages own WHERE gm.id = g.message_id "
+    "AND own.id = CAST(:mid AS uuid) AND gm.account_id = g.account_id "
+    "AND own.account_id = g.account_id), false) AS near FROM email_insights g "
+    "CROSS JOIN LATERAL (SELECT "
+    f"{_same_sender('g.counterpart_email', 'CAST(:sender AS text)')} AS same, "
+    "g.message_id = CAST(:mid AS uuid) AS here) k "
+    "WHERE g.account_id = CAST(:aid AS uuid) AND g.ref IS NOT NULL "
+    "AND g.amount = CAST(:amount AS numeric) AND g.fact_type = :fact_type "
+    "AND g.currency IS NOT DISTINCT FROM CAST(:currency AS char(3)) "
+    f"AND {_CLEAR.format(t='g')} "
+    "AND (octet_length(g.ref) <> char_length(g.ref) OR (g.ref LIKE :in_order "
+    "AND translate(g.ref, CAST(:no_digit AS text), '') = CAST(:digits AS text))) "
+    "AND (g.dedupe_key = :key OR (k.same AND (k.here "
+    f"OR g.fact_type <> ALL(CAST(ARRAY[{', '.join(map(repr, MONEY_MOVED))}] AS text[]))))) "
+    "ORDER BY k.same DESC, "
+    "(k.here AND g.attachment_id IS NOT DISTINCT FROM CAST(:att AS uuid)) DESC, "
+    "g.state = 'dismissed', g.state = 'open', g.created_at, g.id")
 
 # The facts of one mail with an amount, for :func:`doubt_scans`.
 _ORDERS_SQL = text(
@@ -821,6 +932,55 @@ async def _joined_key(
         msg.internet_message_id, msg.received_at, joins["mid"])
 
 
+async def _rows_of_number(db: Any, row: dict[str, Any], joins: dict[str, Any]) -> list[Any]:
+    """The stored rows that hold the order of *row*, a fact with a number and an
+    amount. The best one is first (:data:`_FORMS_SQL`)."""
+    form = number_form(row["fact_type"], row["ref"])
+    digits = re.sub(r"[^1-9]", "", form)
+    found = (await db.execute(_FORMS_SQL, {
+        **{k: row[k] for k in ("fact_type", "amount", "currency")}, **joins,
+        "key": row["dedupe_key"], "no_digit": _NO_DIGIT,
+        "digits": digits, "in_order": "%" + "".join(f"{d}%" for d in digits)})).fetchall()
+    far = number_form(row["fact_type"], row["ref"], zeros=True)
+    return [r for r in found if (
+        number_form(row["fact_type"], r.ref) == form if r.near
+        else number_form(row["fact_type"], r.ref, zeros=True) == far)]
+
+
+def _one_spelling(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The numbered facts of ONE source, with no second spelling of one order (MIQ-9o).
+
+    ⚠️ Both spellings meet one key, and the upsert of one source replaces the fields of
+    the row. "77" with no due date then takes the due date of "INV-77" away. The fact
+    with a due date stays, or the overdue answer loses the order. Then the one with more
+    fields stays, and else the first. No field moves to it, because its quote does not
+    hold that field (D-EM-41)."""
+    best: dict[tuple[Money, str], dict[str, Any]] = {}
+    for row in rows:
+        if row["amount"] is not None:
+            order = _money(row), number_form(row["fact_type"], row["ref"])
+            if order not in best or _filled(row) > _filled(best[order]):
+                best[order] = row
+    stay = {(money, row["ref"].lower()) for (money, _form), row in best.items()}
+    return [r for r in rows if r["amount"] is None or (_money(r), r["ref"].lower()) in stay]
+
+
+def _filled(row: dict[str, Any]) -> tuple[bool, int]:
+    """A due date goes before any count of fields. See :func:`_one_spelling`."""
+    return row["due_on"] is not None, sum(
+        row[k] is not None for k in ("direction", "counterpart"))
+
+
+async def _stored_key(db: Any, row: dict[str, Any], joins: dict[str, Any]) -> str:
+    """The key of the stored row that holds the order of *row*, or its own exact key.
+
+    ⚠️ A new row never gets the FORM as its key. A second mailbox can hold the exact
+    key of before, and the fold of All inboxes then counts one order two times. A
+    numbered row alone never adds to the fold."""
+    found = await _rows_of_number(db, row, joins)
+    return str(found[0].dedupe_key if found else row["dedupe_key"])
+
+
 async def stored_orders(db: Any, account_id: str, message_id: str) -> list[Order]:
     """The stored facts of one mail with an amount, in each ``state``. The job reads
     them for a LATE scan, because it does not read the body again. ``scan`` is True for
@@ -836,16 +996,16 @@ async def _doubt_keys(
 ) -> list[dict[str, Any]]:
     """The rows of *doubtful* that stay in doubt, each with a key of its own.
 
-    A scan whose number and amount have a row from another mail is not in doubt.
-    It is a normal repeat, with the confidence of the extractor. That row stays as it is.
+    A scan whose number and amount have a clear row from another mail of the sender is
+    not in doubt. It reads what is in the total already, so it is a normal repeat with
+    the confidence of the extractor. That row stays as it is. It can be a scan too, so
+    it does not prove the figure.
 
     ⚠️ The key ends with ``|doubt``, so it is never the key of a clear order. With no
     number it also names the mail (:func:`_group_suffix`), so the scan of each month
     has its own row."""
-    keys = [row["dedupe_key"] for row in doubtful if row["ref"] is not None]
-    proven = {r.dedupe_key for r in (await db.execute(
-        _PROVEN_SQL, {**joins, "keys": keys})).fetchall()} if keys else set()
-    out = [row for row in doubtful if row["dedupe_key"] not in proven]
+    out = [row for row in doubtful if row["ref"] is None or not any(
+        r.same and not r.here for r in await _rows_of_number(db, row, joins))]
     for row in out:
         row["confidence"] = CONF_DOUBT
         row["dedupe_key"] += "|doubt"
@@ -955,9 +1115,15 @@ async def write_facts(
     # nothing and takes nothing, so it is in neither list (MIQ-9k).
     doubtful = await _doubt_keys(db, doubtful, joins, msg)
     clear = [r for r in rows if not any(r is d for d in doubtful)]
-    numbered = [r for r in clear if r["ref"] is not None]
+    numbered = _one_spelling([r for r in clear if r["ref"] is not None])
     plain = [r for r in clear if r["ref"] is None]
-    written = await upsert(numbered)
+    # One lookup and one write for each (MIQ-9o).
+    # ⚠️ Under the lock, or two writers with two forms both see no row.
+    written = 0
+    for row in numbered:
+        if row["amount"] is not None:
+            row["dedupe_key"] = await _stored_key(db, row, joins)
+        written += await upsert([row])
     deleted, held = await _take_unnumbered(db, numbered, joins)
     # ⚠️ The lookup runs BEFORE the DELETE. A new version then finds its own
     # row, and the mark of the member stays.
