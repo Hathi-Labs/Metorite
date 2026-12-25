@@ -504,8 +504,21 @@ def test_an_admin_of_a_locked_org_may_cancel(paid, eng):
     assert org.cancel(email).json() == {"cancelled": True}
 
 
-def test_a_change_never_lowers_a_seat_that_came_later(paid, eng):
+def test_a_new_request_replaces_a_change_that_outlived_its_seat(paid, eng):
     """The change outlived its seat, and the member got Pro again after that."""
+    org, email = paid
+    org.move(email, "core")
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE seat_tier_change SET created_at = now() - interval '1 day' "
+                          "WHERE organization_id = :o"), {"o": org.id})
+    # A new request writes a fresh change, and that one applies.
+    org.move(email, "core")
+    org.make_due()
+    assert org.sweep() == ["applied"]
+    assert len(org.audits("seat.tier_schedule")) == 2
+
+
+def test_the_sweep_drops_a_change_that_outlived_its_seat(paid, eng):
     org, email = paid
     org.move(email, "core")
     with eng.begin() as conn:

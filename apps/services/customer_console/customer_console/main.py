@@ -8543,6 +8543,9 @@ def change_seat_tier_admin(
             _audit(conn, org_id, "seat.tier_change", detail, actor=actor)
             return {**said, "changed": True}
 
+        # A change that outlived an older seat must not answer for this one.
+        if not store.tier_change_is_current(conn, org_id=org_id, identity_id=target_id):
+            store.cancel_tier_change(conn, org_id=org_id, identity_id=target_id)
         new = store.schedule_tier_change(
             conn,
             org_id=org_id,
@@ -8560,7 +8563,7 @@ def change_seat_tier_admin(
                 actor=actor,
             )
         waits = store.scheduled_tier_change(conn, org_id=org_id, identity_id=target_id)
-        assert waits is not None  # written above, and the membership row is locked
+        assert waits is not None  # written above, and this transaction locks the row
         return {
             **said,
             "effective_at": waits["effective_at"].isoformat(),
