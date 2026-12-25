@@ -6292,9 +6292,11 @@ async def _api_may_attach(
 ) -> bool:
     """True when :func:`_inject_api_connections` can put a tool in this WhatsApp
     run, asked before the packs load (RSA-3 row E). It asks the one gate
-    (:func:`_api_run_gate`) for the bound tenant, then the flag of the datasets,
-    then the connections of the member. A connection that needs a reconnect counts
-    too, because its line leaves with the tools. A fault reads as True."""
+    (:func:`_api_run_gate`) for the bound tenant, then the connections of the
+    member. A connection that needs a reconnect counts too, because its line leaves
+    with the tools. A dataset needs no read of its own: only ``data_fetch`` makes
+    one, and it needs a connection. So ``DATASETS_ORGS`` alone keeps no specialist.
+    The mirror tools refuse a WhatsApp run. A fault reads as True."""
     try:
         gate = _api_run_gate(agent, agent_name, organization_id=None,
                              is_authorized=is_authorized, batch_thread=False,
@@ -6303,11 +6305,7 @@ async def _api_may_attach(
             return False
         from gateway.routes import api_connections as routes
 
-        from orchestrator import data_tools
-
         org, member, has = gate
-        if data_tools.flag_on(org):
-            return True
         return bool(await routes.chat_connections(routes.ChatCaller(
             organization_id=org, email=member, has_permission=has)))
     except Exception as exc:  # the class only: a DB message can echo a value

@@ -283,7 +283,7 @@ def api(monkeypatch: pytest.MonkeyPatch) -> Any:
     from gateway.routes import api_connections as routes
     from orchestrator import _maf_mcp, api_tools, data_tools, executor
 
-    box: dict[str, Any] = {"rows": [], "data": False}
+    box: dict[str, Any] = {"rows": []}
 
     async def _rows(caller: Any) -> list[Any]:
         assert (caller.organization_id, caller.email) == (R.ORG, R.MEMBER)
@@ -295,7 +295,7 @@ def api(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(_maf_mcp, "connected_systems_org_allowed", lambda _org: True)
     monkeypatch.setattr(executor, "_verified_run_member", lambda: R.MEMBER)
     monkeypatch.setattr(routes, "chat_connections", _rows)
-    monkeypatch.setattr(data_tools, "flag_on", lambda _org: box["data"])
+    monkeypatch.setattr(data_tools, "flag_on", lambda _org: True)
 
     def may(*_a: Any, **_k: Any) -> bool:
         return True
@@ -305,15 +305,15 @@ def api(monkeypatch: pytest.MonkeyPatch) -> Any:
     return box
 
 
-@pytest.mark.parametrize("case", ["none", "connection", "dataset", "fault"])
+@pytest.mark.parametrize("case", ["none", "connection", "fault"])
 async def test_the_connections_of_the_member_stay(turn_on: Any, api: Any, case: str) -> None:
     """A run with the email pack gets no API and no dataset tool. So a member who
-    has one keeps the email assistant, and the tools still attach beside it.
-    Mutation: ``_batch_mail_open`` asks for the MCP servers only -> red."""
+    has a connection keeps the email assistant, and the tools still attach beside
+    it. The flags alone, with no connection, keep nothing. Mutations:
+    ``_batch_mail_open`` asks for the MCP servers only, or the flag of the datasets
+    counts as a tool -> red."""
     if case == "connection":
         api["rows"] = [object()]
-    elif case == "dataset":
-        api["data"] = True
     elif case == "fault":
         api["rows"] = RuntimeError("no database")
     with ask_tools.refuse_cards(), R._tenant():
