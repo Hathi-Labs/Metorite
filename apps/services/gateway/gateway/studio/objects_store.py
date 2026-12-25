@@ -6295,8 +6295,9 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     not read hidden data counts as it is, before and after the change.
     Each refusal gets one text. The owner gets the real cap. A value that only
     the surface withholds counts as it is (SHARE-2b, :meth:`_View.no_right_on`)."""
-    hidden = (frozenset() if held.scope is None or before is None
-              else held.view().no_right_on(before))
+    if held.scope is None or before is None:
+        return record_json(after)
+    hidden = held.view().no_right_on(before)
     if not hidden:
         return record_json(after)
     by_key = {f.key: f for f in held.fields}
