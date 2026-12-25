@@ -59,7 +59,7 @@ from typing import Any, NamedTuple
 import httpx
 from acb_common.card_body import CardWontFit, unseen_escaped
 from acb_common.no_person import NO_PERSON_TEXT, no_person_present
-from acb_common.paging import bounds, page_line, paged
+from acb_common.paging import bounds, first_names, page_line, paged
 
 from skill_projects import client
 from skill_projects.client import GatewayRefusal, data, get, post, uuid_of
@@ -748,11 +748,10 @@ def _stopped_card(place: _Place, rows: list[dict[str, Any]]) -> tuple[str, list[
     """The body of the card, and the runs that it shows. No name is cut, so a
     card with long titles holds fewer agents. The press starts only these."""
     for size in _CARD_AGENTS:
-        shown = rows[:size]
+        shown, rest = first_names(rows, size)
         card: dict[str, Any] = {"machine": f"{data(place.name)} ({data(place.starts_text)})"}
         for number, row in enumerate(shown, start=1):
             card[f"stopped agent {number}"] = _stopped_ref(row)
-        rest = len(rows) - len(shown)
         card["note"] = ("Each agent goes on with its own task, with your sign-ins."
                         + (f" {_agents(rest)} more stopped, and this card does not start "
                            f"{'it' if rest == 1 else 'them'}." if rest else ""))
