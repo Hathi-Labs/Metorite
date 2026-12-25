@@ -6446,10 +6446,9 @@ function ProjectsWorkspace() {
           // The chat's link says `fill.by=chat`, so a link with no name counts too.
           const name = visibleName(f.name) || undefined;
           const suggested = f.by !== undefined || f.name !== undefined;
-          // A refused row keeps its name, so the link shows that row and does not replace it.
-          if (creating?.refused === undefined) {
-            changeDraft({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
-          }
+          // The link always opens a new row, also in place of a refused one: a row that
+          // is out of sight must never make "New project" do nothing.
+          changeDraft({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
           if (isMobile) setSheet("tree");
           else setRailOpen(true);
         }}

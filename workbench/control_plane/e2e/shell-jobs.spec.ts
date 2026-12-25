@@ -286,10 +286,6 @@ test("phone: a row that saves says so in the sheet, and a refusal gives the name
   await expect(saving).toHaveCount(0);
   await expect(name).toBeEditable();
   await expect(name).toHaveValue("Website");
-  // A link does not take the refused name away.
-  await push(page, "/projects?do=new-project&fill.by=chat&fill.name=Second");
-  await page.waitForTimeout(800);
-  await expect(name).toHaveValue("Website");
   // The sheet closes during a second try, and opens again. The row does not stay locked.
   held = new Promise<void>((r) => { release = r; });
   await save.click();
@@ -304,13 +300,15 @@ test("phone: a row that saves says so in the sheet, and a refusal gives the name
   await name.fill("Edited");
   await save.click();
   await expect(name).toBeEditable();
-  // With the sheet closed, "New project" shows the refused row and its name. It never does nothing.
+  // The sheet closes after the refusal. The row keeps the refused name for the next look.
+  await page.mouse.click(195, 200);
+  await expect(name).toHaveCount(0);
+  await page.getByRole("button", { name: "Projects", exact: true }).last().click();
+  await expect(name).toHaveValue("Edited");
+  // With the refused row out of sight, "New project" opens a new row. It never does nothing.
   await page.mouse.click(195, 200);
   await expect(name).toHaveCount(0);
   await push(page, "/projects?do=new-project");
-  await expect(name).toHaveValue("Edited", { timeout: 15_000 });
-  await page.getByRole("button", { name: "Cancel new space" }).click();
-  await expect(name).toHaveCount(0);
-  await push(page, "/projects?do=new-project");
   await expect(name).toHaveValue("", { timeout: 15_000 });
+  await expect(name).toBeFocused();
 });
