@@ -871,7 +871,7 @@ def strict_tool(fn: Any) -> Any:
         async def invoke(self, *, arguments: Any = None, context: Any = None,
                          skip_parsing: bool = False, **kwargs: Any) -> Any:
             given = arguments if arguments is not None else getattr(context, "arguments", None)
-            known = list(self.input_model.model_fields)
+            known = list(model.model_fields)
             extra = sorted(str(k) for k in given if k not in known) if isinstance(
                 given, Mapping) else []
             if extra:
@@ -879,11 +879,12 @@ def strict_tool(fn: Any) -> Any:
                         f"{', '.join(known)}. Nothing ran.")
                 skip = skip_parsing or self.result_parser is SKIP_PARSING
                 return text if skip else [Content.from_text(text)]
-            return await super().invoke(arguments=arguments, context=context,
-                                        skip_parsing=skip_parsing, **kwargs)
+            parent: Any = super()  # the overloads of MAF take no plain bool
+            return await parent.invoke(arguments=arguments, context=context,
+                                       skip_parsing=skip_parsing, **kwargs)
 
     name, about = fn.__name__, fn.__doc__ or ""
-    base = FunctionTool(name=name, description=about, func=fn).input_model
-    model = type(base.__name__, (base,), {"model_config": ConfigDict(extra="forbid"),
+    base: Any = FunctionTool(name=name, description=about, func=fn).input_model
+    model: Any = type(base.__name__, (base,), {"model_config": ConfigDict(extra="forbid"),
                                          "__module__": base.__module__})
-    return _Strict(name=name, description=about, func=fn, input_model=model)
+                                              return _Strict(name=name, description=about, func=fn, input_model=model)

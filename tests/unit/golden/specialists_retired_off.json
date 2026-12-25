@@ -1,17 +1,17 @@
 {
- "base": "23cf489746",
+ "base": "80ae10a0b6",
  "turns": {
   "plain": {
    "system_sha256": "533985386cc9a65643da70d44b74cffaed6b9941444b202343f4fac4d57c303b",
-   "tools_sha256": "a47230971d05857671acccd93bf2476f4b04d7ac84bc1dced029a8bd1fb5dfdc"
+   "tools_sha256": "651790ded4a68f0e4bf1d0eac48e72e82afa62217b19053acc7ad5e28c537339"
   },
   "projects_pack": {
    "system_sha256": "a4f3a96af983bb9b21aa9b293387a78b1eb252629d69c5295e1fa887887a13da",
-   "tools_sha256": "e544b82a3a446aa4f7fb5f0abce019d48d9e6b12cdafbee97e7340697a0ae48c"
+   "tools_sha256": "202d02931fe9a286c5bac79295686157358f01a1350d21c5ebf59f8145ee1330"
   },
   "studio_surface": {
    "system_sha256": "a47a4474898b95291c470ce90b670e88150402d0cd7d1fa3c1c08d2791a85a00",
-   "tools_sha256": "6df8123a8934db6cd04b5bc17f9272ff43bbf56e2e4c432522f277d3f6d39620"
+   "tools_sha256": "21b77899f969d1138c662abeca47121749b4325ed010f62d180d0635a9df17ac"
   }
  }
 }

@@ -30,6 +30,10 @@ SAFE_RUN_TYPES = frozenset({"trigger", "condition", "set", "output"})
 #: The mark on the output of a step that did not run.
 STUB_KEY = "test_stub"
 
+#: On the result of a step that gave the stand-in output (task 6794). It is a key of the result,
+#: as :data:`SAMPLE_KEY` is. :data:`STUB_KEY` is in the output, and a run input can hold it too.
+STAND_IN_KEY = "stand_in"
+
 #: On the result of a step that read a stand-in: the ids of the steps with no data.
 NO_DATA_KEY = "no_data_from"
 

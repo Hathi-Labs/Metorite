@@ -95,7 +95,7 @@ def test_a_step_gives_its_sample_data_and_never_runs_or_pauses(ntype: str, value
     assert out.outputs == [value] and type(out.outputs[0]) is type(value)
     step = out.node_results["step"]
     assert (step["output"], step["sample_data"], step["status"]) == (value, True, "ok")
-    assert "sample_data" not in out.node_results["after"]
+    assert "sample_data" not in out.node_results["after"] and "stand_in" not in step
     # The live console gets the mark too, beside the output.
     assert [e[2]["sample_data"] for e in events if e[:2] == ("step", "ok")] == [True]
 

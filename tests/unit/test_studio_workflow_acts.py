@@ -750,11 +750,11 @@ def _safe_run(results: dict[str, Any], **over: Any) -> tuple[int, dict[str, Any]
 async def test_the_read_of_a_safe_run_names_the_steps_with_no_data(gw: Gateway) -> None:
     """Mutation: leave out :func:`_safe_marks` -> red. Mutation: put a name of
     ``no_data_from`` outside the frame -> red."""
-    stub = {safe_engine.STUB_KEY: True}
+    stub, stood = {safe_engine.STUB_KEY: True}, {safe_engine.STAND_IN_KEY: True}
     gw.force["get_run"] = _safe_run({
         "start": {"status": "ok", "output": {}},
-        PLANTED: {"status": "ok", "output": {"approved": True, **stub}},
-        "wait": {"status": "ok", "output": stub},
+        PLANTED: {"status": "ok", "output": {"approved": True, **stub}, **stood},
+        "wait": {"status": "ok", "output": stub, **stood},
         "mail": {"status": "ok", "output": {"task_id": TASK_ID}, safe_engine.SAMPLE_KEY: True},
         "check": {"status": "ok", "output": {"branch": "no"}, safe_engine.NO_DATA_KEY: [PLANTED]},
         "late": {"status": "skipped"}})
@@ -790,11 +790,21 @@ async def test_the_names_of_the_steps_with_no_data_are_bounded(gw: Gateway) -> N
         assert all(len(n) <= st.MAX_OUTLINE_NAME_CHARS + 4 for n in step["no_data_from"])
 
 
+async def test_a_run_input_that_holds_the_mark_is_a_step_that_ran(gw: Gateway) -> None:
+    """The output of the trigger is the input of the run. Mutation: read the mark from
+    the output -> red."""
+    gw.force["get_run"] = _safe_run({
+        "start": {"status": "ok", "output": {"test_stub": True, "approved": True}}})
+    out = await st.studio_workflow_runs(run_id=str(uuid.uuid4()))
+    assert json.loads(_block(out["run"])[2])["steps"] == [{"step": "start", "state": "ok"}]
+    assert out["step_states"] == {"ok": 1}
+
+
 async def test_a_real_run_never_reads_as_a_step_that_did_not_run(gw: Gateway) -> None:
     """The output of a real step can hold the same key. Mutation: read the marks
     of each run -> red."""
     gw.force["get_run"] = _safe_run(
-        {"n1": {"status": "ok", "output": {"test_stub": True}}}, run_mode=None)
+        {"n1": {"status": "ok", "output": {"test_stub": True}, "stand_in": True}}, run_mode=None)
     out = await st.studio_workflow_runs(run_id=str(uuid.uuid4()))
     assert out["safe_test"] is False and "no_data_steps" not in out
     assert json.loads(_block(out["run"])[2])["steps"] == [{"step": "n1", "state": "ok"}]

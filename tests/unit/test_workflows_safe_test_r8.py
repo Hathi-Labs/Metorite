@@ -203,7 +203,8 @@ def test_the_chat_starts_a_safe_test_and_names_the_steps_with_no_data(
                 return await call("member", method, path, json)
 
         monkeypatch.setattr(st.httpx, "AsyncClient", lambda **_kw: Client())
-        first = await st.studio_workflow_run(flows["a1"], '{"name": "Asha"}', safe=True)
+        first = await st.studio_workflow_run(
+            flows["a1"], '{"name": "Asha", "test_stub": true, "approved": true}', safe=True)
         assert first["ok"], first
         await _ended(call, first["run_id"])
         read = await st.studio_workflow_runs(run_id=first["run_id"])
@@ -222,6 +223,7 @@ def test_the_chat_starts_a_safe_test_and_names_the_steps_with_no_data(
     _first, read, again, other = _run(world, fn)
     assert read["safe_test"] is True and read["status"] == "succeeded"
     assert read["step_states"] == {"did_not_run": 4, "ok": 2} and read["no_data_steps"] == 1
+    assert '"step":"start","state":"ok"}' in read["run"]  # the input holds the mark
     assert '"step":"done","state":"ok","no_data_from":["send"]' in read["run"]
     assert '"step":"send","state":"did_not_run","gave":"no data"' in read["run"]
     assert [(o["ok"], o["status"], o["errors"][0]["message"]) for o in other] == [

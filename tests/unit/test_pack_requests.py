@@ -476,7 +476,23 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                             "safe test the Booking workflow",
                             "can you test my New patient intake workflow please?",
                             "do a dry run of my workflow",
-                            "I want to test if my booking workflow works"),
+                            "I want to test if my booking workflow works",
+                            'test the "Booking" workflow', "test the “Booking” workflow",
+                            "test the «Booking» workflow", "test the 'Booking' workflow",
+                            "safe-test the booking workflow", "retest my workflow",
+                            "re-test the booking workflow", "test Booking workflow",
+                            "run the booking workflow in test mode",
+                            "run the booking workflow as a test",
+                            "run the booking workflow safely",
+                            "run the booking workflow in safe mode",
+                            "try the booking workflow", "try out the booking workflow",
+                            "simulate my workflow", "do a trial of the booking workflow",
+                            "test all my workflows",
+                            "test the Follow up with patients workflow",
+                            "test the email to CRM workflow",
+                            "test the order of service workflow",
+                            "test the Leads to CRM workflow", "test the v2.1 booking workflow",
+                            "test my booking flow please"),
     "studio_workflow_save": ("create a workflow called Weekly digest",
                              "delete the workflow that chases invoices"),
     "studio_workflow_build": ("change the workflow so it also sends a summary",),
@@ -935,16 +951,28 @@ def test_a_turn_about_a_seat_elsewhere_does_not_load_org_admin(words: str) -> No
 
 
 @pytest.mark.parametrize("words", [
-    "test the email rule", "test the email rule in the workflow", "load test the website",
-    "load test my workflow", "the flow of the test", "test the flow rate", "test my flow meter",
-    "test the ci workflow on github", "fix the test workflow in the repo",
-    "send the test results to my workflow team", "show the latest workflow news",
-    "who passed the test for the workflow course", "test the contact form",
+    "test the email rule", "load test the website", "the flow of the test", "test the flow rate",
+    "test my flow meter", "test the contact form", "show the latest workflow news",
+    "Test the email rule. Then open the workflow board", "test the form\nlist the workflow names",
+    "test one two three four five six seven eight nine ten eleven workflow",
 ])
 def test_a_test_of_another_thing_does_not_load_the_workflows(words: str) -> None:
-    """Task 6794. Mutation: let any word stand between "test" and "workflow", or let a
-    bare "flow" match -> red."""
+    """Task 6794. Mutation: let the pattern cross a sentence, take more than ten words,
+    or take a bare "flow" -> red."""
     assert "studio-workflows" not in _chosen(words), words
+
+
+@pytest.mark.parametrize("part", [
+    "test ", "test my ", "a ", "a", " ", ".", ". ", "test a-", "workflow ", "my flow x ", "test\"",
+])
+def test_the_pattern_of_a_workflow_test_is_linear(part: str) -> None:
+    """Task 6794. 100,000 characters. Mutation: drop the bounds of the pattern -> red."""
+    import time
+
+    text = "test " + (part * (100_000 // len(part)))
+    start = time.perf_counter()
+    tp._WORKFLOW_TEST.search(text)
+    assert time.perf_counter() - start < 2.0, part
 
 
 def test_the_older_run_tool_sends_a_test_to_the_studio_tool() -> None:
@@ -954,7 +982,9 @@ def test_the_older_run_tool_sends_a_test_to_the_studio_tool() -> None:
 
     text = " ".join((run_workflow.__doc__ or "").split())
     assert "for real" in text.split(".")[0] and "It can send messages." in text
-    assert "Never use it for a test: a test is studio_workflow_run with safe." in text
+    assert "Never for a test: use studio_workflow_run with safe." in text
+    assert ("If it is not visible to you, say that no test can run here, and run nothing."
+            in text)
 
 
 def test_a_plain_test_is_a_safe_test_in_the_rules() -> None:

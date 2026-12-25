@@ -2338,17 +2338,21 @@ _STUDIO_APPS_WORDS = (
     "app checkpoints", "stored data of the app", "app template",
 )
 
-#: Task 6794: a test of a workflow, with its name between: "safely test the booking
-#: workflow", "a dry run of my workflow". ⚠️ A miss is not harmless. The run then holds only the
-#: older ``run_workflow``, which runs the live version for real. A name holds no joining word, so
-#: "test the email rule in the workflow" is out, and no word of a code pipeline. A bare "flow"
-#: counts only with no name and no noun after it. Fence: ``test_pack_requests.py``.
+#: Task 6794: a test word and "workflow" in one sentence, in either order, at most ten words
+#: apart. ⚠️ The pattern leans towards a load. A wrong load costs only tokens. A miss can reach a
+#: real run, because the run then holds only the older ``run_workflow``, which asks for no card. So
+#: a name, a quote or a joining word can stand between, and "test the email rule in the workflow"
+#: loads too. A bare "flow" is weaker: it needs "my", "our", "this" or "that", and no noun after it.
+#: Each part is bounded and possessive, so the time is linear. Fence: ``test_pack_requests.py``.
+_TEST_WORD = (r"\b(?:re[\s-]?)?(?:test(?:s|ed|ing)?|try(?:ing)?|safe(?:ly|[\s-]+mode)|dry[\s-]+runs?"
+              r"|simulat(?:e|es|ed|ing|ion)|trials?)\b")
+_TEST_SPACE = r"(?:(?![.!?](?:\s|$))[^\w\n]){1,20}+"
+_TEST_GAP = rf"{_TEST_SPACE}(?:\w{{1,60}}+{_TEST_SPACE}){{0,10}}?"
 _WORKFLOW_TEST = re.compile(
-    r"(?i)(?<![\w-])(?<!load )(?<!unit )(?<!stress )(?:test(?:ing)?(?:[\s-]+run)?|dry[\s-]+run)\s+"
-    r"(?:(?:out|of|on|if|whether|that)\s+)?(?:the|my|this|that|our|a|an)\s+"
-    r"(?:(?:(?!(?:in|on|of|for|from|to|with|and|or|about|by|then|before|after|into|is|are|"
-    r"github|gitlab|ci|actions?|rules?)\b)[\w&'\u2019-]+\s+){0,5}?workflows?(?![\w-])"
-    r"|flow(?=\s*(?:[.,!?;:]|$)|\s+(?:first|now|again|please|safely|before|with|and|so|for\s+me)\b))"
+    rf"(?i){_TEST_WORD}{_TEST_GAP}(?:workflows?\b"
+    rf"|(?:my|our|this|that){_TEST_SPACE}(?:\w{{1,60}}+{_TEST_SPACE}){{0,5}}?"
+    r"flow(?=\s*(?:[.,!?;:]|$)|\s+(?:first|now|again|please|safely|before|with|and|so|for\s+me)\b))"
+    rf"|\bworkflows?{_TEST_GAP}{_TEST_WORD}"
 )
 
 #: The words of the ``studio-workflows`` pack (STB-6b, PAR-8a). Each names a

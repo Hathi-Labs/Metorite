@@ -28,7 +28,7 @@ from gateway.routes.workflows.engine.handlers import (
     node_timeout,
     resolve_wait_seconds,
 )
-from gateway.routes.workflows.engine.safe import SAMPLE_KEY, mark_no_data, stand_in
+from gateway.routes.workflows.engine.safe import SAMPLE_KEY, STAND_IN_KEY, mark_no_data, stand_in
 
 #: Overall wall-clock budget for one run.
 RUN_TIMEOUT_SECS = 15 * 60.0
@@ -237,7 +237,7 @@ async def execute_workflow(
                 output = {**output, **gate_facts[node_id]}
             state[node_id] = output
             done = {"output": output, "duration_ms": duration_ms,
-                    **({SAMPLE_KEY: True} if stub is not None and stub.sample else {})}
+                    **({SAMPLE_KEY if stub.sample else STAND_IN_KEY: True} if stub is not None else {})}
             node_results[node_id] = {"status": "ok", **done}
             emit(node_id, "ok", done)
             if ntype == "output":

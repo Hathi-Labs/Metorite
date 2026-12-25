@@ -11837,16 +11837,19 @@ async def _runs_of(wid: str, offset: Any, limit: Any) -> dict[str, Any]:
 def _safe_marks(res: dict[str, Any]) -> dict[str, Any]:
     """The marks of one step of a SAFE run (``engine/safe.py``, task 6794).
 
-    A step that gave a stand-in did not run, so its state says so and not "ok".
+    A step that gave a stand-in did not run, so its state says so and not "ok". Only the
+    runner writes ``stand_in``, beside the output. The output is no proof: the output of the
+    trigger is the input of the run, and that can hold ``test_stub`` too.
     ``no_data_from`` holds the ids of the steps that gave this step no value. A
     member wrote each id, so it is member text."""
     marks: dict[str, Any] = {}
     output = res.get("output")
     if res.get("sample_data") is True:
         marks = {"state": SAFE_NOT_RUN, "gave": "sample data"}
-    elif isinstance(output, dict) and output.get("test_stub") is True:
+    elif res.get("stand_in") is True:
         # An approval passes as "yes", so the test walks on.
-        gave = "an automatic yes" if output.get("approved") is True else "no data"
+        approved = isinstance(output, dict) and output.get("approved") is True
+        gave = "an automatic yes" if approved else "no data"
         marks = {"state": SAFE_NOT_RUN, "gave": gave}
     missing = res.get("no_data_from")
     if isinstance(missing, list) and missing:
