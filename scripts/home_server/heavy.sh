@@ -14,6 +14,7 @@
 #      a file in HEAVY_DIR, so it is shared by every user of the box (dev, ci).
 #      The jobs of one user get the slots in the order that they came (task 6827). A slot
 #      that stays free for 10 looks goes to any job, so a stuck first job stops nobody.
+#      A job that waits for its turn says so after 10 s.
 #   2. Holding the slot, it waits while the free memory is under HEAVY_MEM_FLOOR_MB
 #      (default 4096). So a job never starts into swap on the hard drive.
 #      Free memory is the lower of MemAvailable and the room under the cgroup
@@ -27,8 +28,7 @@
 #      (metorite-tests.slice: CPUWeight 1000, MemoryLow 8G) with
 #      `systemd-run --user --scope`. With no user manager it runs the command
 #      as it is, still in its slot.
-#      While it waits, it says so at the start (a job that waits for its turn: after 10 s)
-#      and then every 5 minutes.
+#      While it waits, it says so at the start and then every 5 minutes.
 #   4. It appends one line to HEAVY_LOG (~/lanes/heavy.tsv):
 #      <UTC start>\t<user>\t<slot>\t<wait s>\t<run s>\t<rc>\t<cwd>\t<command>
 #
@@ -186,7 +186,8 @@ open_slot() {
   return 1
 }
 
-# my_turn: no job of this user came earlier and still waits. AHEAD is the pid of one that does. Only one user counts, because
+# my_turn: no job of this user came earlier and still waits.
+# AHEAD is the pid of one that does. Only one user counts, because
 # another user can have another slot count, and then a slot that is free for this job is
 # none for that one. A wait file with text holds a slot already and waits for memory. A file
 # of a process that is gone, that is stopped (T), or that is no heavy.sh counts for nothing.

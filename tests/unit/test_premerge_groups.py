@@ -123,6 +123,24 @@ def test_exit_5_needs_a_skip_and_each_file(repo):  # noqa: F811
     assert res.returncode == 1, "pytest did not say that it skipped"
 
 
+@pytest.mark.parametrize(("words", "ok"), [
+    ("echo '1 skipped in 0.1s'", True), ("echo '2 deselected in 0.1s'", True), ("true", False),
+    ("echo '1 skipped in 0.1s'; echo '[gw0] node down: Not properly terminated'", False),
+    ("echo '1 skipped in 0.1s'; echo 'INTERNALERROR> boom'", False)])
+def test_exit_5_reads_the_words_of_its_own_group(repo, words, ok):  # noqa: F811
+    """Each file is there, so only the words of pytest decide. A file that skips itself beside
+    a worker that dies prints both."""
+    paths = [f"tests/t{i}x.py" for i in range(4)]
+    _pick(repo, paths, 1)
+    for path in paths:
+        (repo / path).write_text("", encoding="utf-8")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "-m", "tests")
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
+               PREMERGE_PYTEST_CMD=_fake(repo, {"t3x": f"{words}; exit 5"}))
+    assert (res.returncode == 0) is ok, res.stdout + res.stderr
+
+
 @pytest.mark.timeout(200)
 @pytest.mark.parametrize("workers", ["", "-n 2", "-n 2 --max-worker-restart=0"])
 @pytest.mark.parametrize("bad", ["killed", "one worker killed", "missing"])
