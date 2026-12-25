@@ -525,7 +525,7 @@ def test_the_card_names_the_audience_and_the_first_screen() -> None:
 
 
 def test_the_first_screen_is_the_first_menu_row_that_names_a_page() -> None:
-    """Task 6781. Mutation: return ``pages[0]`` first in ``_landing`` -> red."""
+    """Task 6781. Mutation: return ``pages[0]`` first in ``studio_look.landing_page`` -> red."""
     pages = [{"id": "add", "title": "Add visit"}, {"id": "visits", "title": "Visits"}]
     nav = [{"title": "", "rows": [{"page": "gone"}, {"page": "visits"}, {"page": "add"}]}]
     assert "First screen: «Visits»" in st.design_card_lines({"pages": pages, "nav": nav})
