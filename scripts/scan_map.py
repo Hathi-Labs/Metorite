@@ -11,9 +11,13 @@ This script RUNS each scanner alone and writes what it read to ``tests/scan_map.
     uv run python scripts/scan_map.py --check         # only count: how many entries count today
     uv run python scripts/scan_map.py tests/unit/test_x.py
 
-A scanner gets NO entry, and so always runs, when a test of it failed or skipped, when it
-starts another process, or when no test ran. Set the two database addresses
-(``scripts/dev_db.sh --export``), or each R8 scanner skips and gets no entry.
+A scanner gets NO entry, and so always runs, when a test of it failed or skipped, or when no
+test ran. A scanner that starts another process can read anything, so its entry is the whole
+repo, and it always runs too. The entry only saves a second measurement.
+
+An R8 scanner skips without a database, so it is measured only when the two addresses of
+``scripts/dev_db.sh --export`` are set. ``refresh_test_durations.py --pr`` runs this script each
+night with ``--minutes``. An entry that is old costs time and never a missed test.
 """
 from __future__ import annotations
 
@@ -23,6 +27,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -30,6 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import affected_tests
 
 ROOT = affected_tests.ROOT
+NO_TIME = "no time left"
+DB_VARS = ("TENANT_LADDER_DATABASE_URL", "CUSTOMER_CONSOLE_DATABASE_URL")
 
 
 def tops(folders: list[str]) -> list[str]:
@@ -42,9 +49,9 @@ def tops(folders: list[str]) -> list[str]:
 
 def entry(test: str, seen: dict, root: Path = ROOT) -> dict | None:
     """The map entry of one measured test file, or None when the run proves too little."""
-    if seen["child"] or set(seen["outcomes"]) != {"passed"}:
+    if set(seen["outcomes"]) != {"passed"}:
         return None
-    scan = tops(seen["folders"])
+    scan = ["."] if seen["child"] else tops(seen["folders"])
     below = [f for f in seen["files"] if not affected_tests.scan_hits({"scan": scan, "files": []}, [f])]
     sources = sorted({test, *seen["sources"]})
     return {"scan": scan, "files": below, "sources": sources,
@@ -66,7 +73,7 @@ def measure(test: str, limit: int) -> tuple[str, dict | None, str]:
         except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
             return test, None, type(exc).__name__
     got = entry(test, seen)
-    return test, got, "" if got else ("starts a process" if seen["child"] else str(seen["outcomes"]))
+    return test, got, ("starts a process" if seen["child"] else "") if got else str(seen["outcomes"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="measure every scanner again")
     ap.add_argument("--check", action="store_true", help="count the entries, and measure nothing")
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--minutes", type=float, default=0, help="start no more measurements after this time")
     ap.add_argument("--timeout", type=int, default=600, help="seconds for one test file")
     ap.add_argument("tests", nargs="*")
     args = ap.parse_args(argv)
@@ -86,12 +94,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         return 0
     todo = sorted(args.tests or (scanners if args.all else scanners - good))
-    out = {t: e for t, e in have.items() if t in good and t not in todo}
+    if not args.tests and not all(os.environ.get(v) for v in DB_VARS):
+        r8 = set(affected_tests.r8_files(ROOT))
+        print(f"no database: {len(r8.intersection(todo))} R8 scanners are not measured")
+        todo = [t for t in todo if t not in r8]
+    end = time.monotonic() + args.minutes * 60 if args.minutes else float("inf")
+    out = {t: have[t] for t in good}
+    def one(test: str) -> tuple[str, dict | None, str]:
+        return (test, None, NO_TIME) if time.monotonic() > end else measure(test, args.timeout)
+
     with ThreadPoolExecutor(args.workers) as pool:
-        for n, (test, got, why) in enumerate(pool.map(lambda t: measure(t, args.timeout), todo), 1):
+        for n, (test, got, why) in enumerate(pool.map(one, todo), 1):
             if got:
                 out[test] = got
-            print(f"[{n}/{len(todo)}] {test}: {'ok' if got else 'no entry, ' + why}", flush=True)
+            elif why != NO_TIME:
+                out.pop(test, None)
+            print(f"[{n}/{len(todo)}] {test}: {'ok' if got else 'no entry,'} {why}", flush=True)
     lines = [f"{json.dumps(t)}: {json.dumps(out[t], sort_keys=True)}" for t in sorted(out)]
     (ROOT / affected_tests.SCAN_MAP).write_text("{\n" + ",\n".join(lines) + "\n}\n", encoding="utf-8")
     print(f"wrote {len(out)} entries to {affected_tests.SCAN_MAP}")

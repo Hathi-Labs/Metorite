@@ -160,12 +160,73 @@ def test_an_entry_keeps_the_top_folders_and_the_files_outside_them(repo):
 
 
 @pytest.mark.parametrize("over", [
-    {"child": True}, {"outcomes": {}}, {"outcomes": {"skipped": 1}}, {"outcomes": {"passed": 3, "skipped": 1}},
+    {"outcomes": {}}, {"outcomes": {"skipped": 1}}, {"outcomes": {"passed": 3, "skipped": 1}},
     {"outcomes": {"passed": 3, "failed": 1}}, {"outcomes": {"passed": 1, "collect-failed": 1}},
 ])
 def test_a_run_that_proves_too_little_gives_no_entry(repo, over):
-    """A skipped R8 test lists nothing, and a child process reads where no hook sees it."""
+    """A skipped R8 test lists nothing."""
     assert scan_map.entry(SCANNER, _seen(**over), repo) is None
+    assert scan_map.entry(SCANNER, _seen(**over, child=True), repo) is None
+
+
+def test_a_scanner_that_starts_a_process_always_runs(repo):
+    """The child reads where no hook sees it, so the entry is the whole repo."""
+    got = scan_map.entry(SCANNER, _seen(child=True), repo)
+    assert got is not None and got["scan"] == ["."]
+    _save(repo, {SCANNER: got})
+    assert not _left_out(repo, "lib/two.py")
+
+
+@pytest.fixture
+def tool(repo, monkeypatch):
+    """The command on the small repo, with a measurement that only notes its calls."""
+    calls: list[str] = []
+    other = "tests/unit/test_scan_db.py"
+    _write(repo, other, SCANNER_BODY + "_DB_GATE = 1\n")
+    new = _entry(repo, scan=["lib"])
+    monkeypatch.setattr(scan_map, "ROOT", repo)
+    monkeypatch.setattr(sel, "scanning_tests", lambda tests: {SCANNER, other})
+    monkeypatch.setattr(scan_map.affected_tests, "scan_map", lambda root: json.loads((repo / sel.SCAN_MAP).read_text()))
+    monkeypatch.setattr(scan_map, "measure", lambda t, limit: (calls.append(t), (t, new, ""))[1])
+    for v in scan_map.DB_VARS:
+        monkeypatch.delenv(v, raising=False)
+
+    def run(*argv: str) -> tuple[list[str], dict]:
+        calls.clear()
+        assert scan_map.main(list(argv)) == 0
+        return list(calls), json.loads((repo / sel.SCAN_MAP).read_text(encoding="utf-8"))
+
+    return run, other
+
+
+def test_the_command_measures_only_what_is_missing_or_old(tool, repo, monkeypatch):
+    run, other = tool
+    assert run() == ([], {SCANNER: _entry(repo)}), "the R8 scanner waits for a database"
+    assert run("--check")[0] == []
+    _write(repo, SCANNER, SCANNER_BODY + "# edited\n")
+    calls, saved = run()
+    assert calls == [SCANNER] and saved[SCANNER]["scan"] == ["lib"]
+    for v in scan_map.DB_VARS:
+        monkeypatch.setenv(v, "postgresql://x")
+    assert run("--all")[0] == [other, SCANNER]
+
+
+def test_no_time_left_keeps_a_good_entry(tool, repo):
+    run, _ = tool
+    assert run("--all", "--minutes", "0.0000001") == ([], {SCANNER: _entry(repo)})
+
+
+def test_the_nightly_refresh_saves_the_map_and_survives_a_failure(monkeypatch):
+    import refresh_test_durations as nightly
+
+    src = (_ROOT / "scripts/refresh_test_durations.py").read_text(encoding="utf-8")
+    assert '"tests/scan_map.json")\n    git("commit"' in src and "{refresh_scan_map()}" in src
+
+    def fails(*a, **k):
+        raise subprocess.TimeoutExpired("uv", 600)
+
+    monkeypatch.setattr(nightly.subprocess, "run", fails)
+    assert nightly.refresh_scan_map() == "tests/scan_map.json was not refreshed: TimeoutExpired"
 
 
 def _record(root: Path, body: str) -> dict:

@@ -203,7 +203,7 @@ def _open_pr(stamp: str, note: str) -> None:
         subprocess.run(["git", *a], check=True, cwd=ROOT)
 
     git("switch", "-c", branch, "origin/main")
-    git("add", ".test_durations", scanner_budget.TEST_FILE, "tests/red_fences.txt")
+    git("add", ".test_durations", scanner_budget.TEST_FILE, "tests/red_fences.txt", "tests/scan_map.json")
     git("commit", "-m", f"CIV-33b: refresh .test_durations ({stamp})")
     git("push", "-u", "origin", branch)
     _gh(
@@ -223,6 +223,20 @@ def refresh_red_fences() -> str:
     except Exception as exc:
         return f"tests/red_fences.txt was not refreshed: {type(exc).__name__}"
     return f"tests/red_fences.txt: {len(red_fences.read_list())} files."
+
+
+def refresh_scan_map() -> str:
+    """CIV-33f: measure the scan tests that are new or edited, for a few minutes.
+
+    A test that it does not reach has no entry, so each pull request runs it. A failure here
+    must not stop the durations. `uv run`, because this script runs with the system Python."""
+    cmd = ["uv", "run", "python", "scripts/scan_map.py", "--minutes", "6", "--timeout", "120"]
+    try:
+        done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=600)
+        done.check_returncode()
+        return f"tests/scan_map.json: {done.stdout.strip().splitlines()[-1]}"
+    except Exception as exc:
+        return f"tests/scan_map.json was not refreshed: {type(exc).__name__}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -260,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         budget_file.write_text(new_budget_text, encoding="utf-8")
     note = f"{note}\n\n{block}"
     if args.pr:
-        note = f"{note}\n\n{refresh_red_fences()}"
+        note = f"{note}\n\n{refresh_red_fences()}\n\n{refresh_scan_map()}"
     print(note)
     if args.pr:
         _open_pr(stamp, note)
