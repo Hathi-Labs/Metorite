@@ -1,10 +1,11 @@
 """SHARE-2c-2c (task 6729): the words that teach a builder to mark a sensitive field.
 
 One text (``acb_common.studio_sensitive_rules``) has two readers: the guide for an outside coding
-agent, and Mira. Mira gets it only for an org on ``STUDIO_FIELD_SENSITIVITY_ORGS``, because the publish of
-each other org refuses the key. The golden holds the whole text that the flag adds. Mutations, one at a time:
+agent, and Mira. Mira gets it only for an org on ``STUDIO_FIELD_SENSITIVITY_ORGS`` and on
+``STUDIO_APP_ROLES_ORGS``. With no roles, no grant gives a value to a person, so her words are false. The golden holds the whole text that the flag adds. Mutations, one at a time:
 
-* drop the flag from ``_describe_fields`` or from ``pack_rules`` -> the flag-off tests are red;
+* drop one of the two flags from ``studio_flags.sensitive_words_on`` -> ``test_one_flag_alone`` is red;
+* drop the flags from ``_describe_fields`` or from ``pack_rules`` -> the flag-off tests are red;
 * read the flag of another org -> ``test_another_org_on_the_flag_opens_nothing`` is red;
 * change one word of the rules -> the golden is red;
 * give the example no ``access`` -> ``test_the_example_is_a_valid_object`` is red.
@@ -22,14 +23,17 @@ from typing import Any
 
 import pytest
 from acb_common import db, get_settings
+from acb_common.studio_access import Grant
+from acb_common.studio_fields import FieldSpec
 from acb_common.studio_manifest import validate_manifest
+from acb_common.studio_rules import RULE_KINDS, Rule
 from acb_common.studio_sensitive_rules import (
     MIRA_SENSITIVE_RULES,
     SENSITIVE_EXAMPLE,
     SENSITIVE_MARKER,
     SENSITIVE_RULES,
 )
-from acb_common.studio_sensitivity import raw_readers
+from acb_common.studio_sensitivity import LevelObject, level_problems, raw_readers
 from acb_playbook import load_topic
 from acb_playbook.kit_zip import studio_agents_md
 from acb_skills import studio_tools as st
@@ -47,8 +51,9 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Any:
     token = db.bind_tenant(ORG)
     monkeypatch.setattr(st, "_run_org", lambda: ORG)
 
-    def read(orgs: str, code_first: str = "") -> tuple[dict[str, str], dict[str, Any]]:
+    def read(orgs: str, code_first: str = "", roles: str | None = None) -> tuple[dict[str, str], dict[str, Any]]:
         monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", orgs)
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", orgs if roles is None else roles)
         monkeypatch.setattr(get_settings(), "studio_code_first_orgs", code_first)
         return ({slug: tp.rules_for(slug) for slug in tp.PACKS},
                 {p: asyncio.run(st.studio_describe(p, "a table")) for p in st.DESCRIBE_PARTS})
@@ -73,6 +78,14 @@ def test_another_org_on_the_flag_opens_nothing(run: Any, code_first: str) -> Non
     assert json.dumps(run(OTHER, code_first)) == json.dumps(run("", code_first))
 
 
+@CODE_FIRST
+def test_one_flag_alone_changes_nothing(run: Any, code_first: str) -> None:
+    """Round 2, P1-C. With no roles only the owner reads a closed value, so Mira says nothing of a level."""
+    off = json.dumps(run("", code_first, roles=""))
+    for orgs, roles in ((ORG, ""), (ORG, OTHER), ("", ORG), (OTHER, ORG)):
+        assert json.dumps(run(orgs, code_first, roles=roles)) == off
+
+
 def test_on_the_flag_the_tool_gives_the_shared_text(run: Any) -> None:
     for orgs in (ORG, "*", f"{OTHER}, {ORG}"):
         found = run(orgs)[1]["fields"]["fields"]["sensitive"]
@@ -91,11 +104,42 @@ def test_mira_marks_each_kind_with_no_question_and_says_who_reads_it() -> None:
     line, first = " ".join(MIRA_SENSITIVE_RULES.split()), SENSITIVE_RULES[0]
     for kind in ("salary", "bank account", "identity number", "health note", "private phone number"):
         assert kind in line and kind in first, kind
-    for words in ("Ask no question about a new level, a key or JSON", "Mark no other field", "plain words who can read"):
+    for words in ("Ask no question about a key or JSON", "Mark no other field", "plain words who can read",
+                  "which step is left", "Give HR its role in Who can use this app"):
         assert words in line, words
-    assert "never each field" in first and len(line.split()) <= 90
+    assert "never each field" in first and len(line.split()) <= 95
     # The names of the keys are in the part of the tool, so the prompt holds no second rule of one.
     assert not any(key in line for key in ("`", "reveal", "access", "restricted", "personal"))
+
+
+def test_mira_never_closes_an_open_list_in_silence() -> None:
+    [rule] = [r for r in SENSITIVE_RULES if r.startswith("Never add `access` to an open object")]
+    for words in ("published app before you ask", "one plain question with two ways", "loses its records",
+                  "The way to recommend keeps the list open", "a new object with its own `access`",
+                  "A new app needs no question"):
+        assert words in rule, words
+    # The way to recommend is safe at the door: ``test_studio_readers_r8.py``, the separate object.
+    assert any("no role there then reads no record" in r and "Who can use this app" in r for r in SENSITIVE_RULES)
+
+
+def test_each_limit_that_the_rules_name_is_a_refusal_of_the_validator() -> None:
+    """The rule on ``hot``, ``unique``, ``group_sum_min``, the tree, the timer and the ``file`` field."""
+    [rule] = [r for r in SENSITIVE_RULES if "cannot be `hot`" in r]
+    assert all(x in rule for x in ("`unique`", "`group_sum_min`", "tree", "timer", "`file`"))
+    def problems(field: dict[str, Any], *rules: Any) -> str:
+        spec = FieldSpec(key="x", type="text", sensitivity=field["sensitivity"], hot=field.get("hot", False))
+        found = level_problems([LevelObject("pay", [spec], rules, [Grant("hr")])])
+        return " ".join(p.message for p in found)
+    keyed = {kind: Rule(name="r", kind=kind, keys=("x",), field="x", target="x") for kind in RULE_KINDS}
+    assert "cannot be hot" in problems({"sensitivity": "restricted", "hot": True})
+    for level, kinds in (("restricted", ("unique", "group_sum_min", "hierarchy", "timer")),
+                         ("personal", ("hierarchy", "timer"))):
+        for kind in ("unique", "group_sum_min", "hierarchy", "timer"):
+            refused = "reads it. Remove the rule or the level" in problems({"sensitivity": level}, keyed[kind])
+            assert refused is (kind in kinds), (level, kind)
+    doc = {"studio": 1, "id": "staff", "name": "Staff", "purpose": "Keep the staff list.", "objects": [
+        {"name": "staff", "fields": [{"key": "scan", "type": "file", "sensitivity": "personal"}]}]}
+    assert any("A file field takes no `sensitivity`" in e.message for e in validate_manifest(doc))
 
 
 def test_the_guide_holds_the_same_text_and_no_file_holds_a_copy() -> None:

@@ -29,13 +29,15 @@ from acb_common.studio_manifest import validate_manifest
 from acb_common.studio_rules import parse_rules
 from acb_common.studio_sensitivity import (
     MORE_ROLES,
+    NO_ROLE_LOSES,
     LevelObject,
+    closed_objects,
     field_reads,
     level_problems,
     levels_over,
     package_levels,
-    raw_joined,
     raw_levels,
+    raw_more_roles,
     raw_readers,
     with_levels,
 )
@@ -202,13 +204,13 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
     ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
     **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
-    ("packages/acb_common/acb_common/studio_sensitivity.py", "_seen"): ["surface"],
+    ("packages/acb_common/acb_common/studio_sensitivity.py", "_needs"): ["surface"],
     ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
     ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
 }
 #: The places that may name the surface `app`.
 APP_PLACES = {*(("packages/acb_common/acb_common/studio_sensitivity.py", f)  # they read no record
-                for f in ("readers", "reach", "joined")),
+                for f in ("readers", "reach", "more_roles")),
               ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk"),
               # SHARE-1f-2: it answers NAMES of keys for the screens of the app. It reads no record.
               ("studio/objects_store.py", "unread_keys")}
@@ -528,7 +530,9 @@ def test_a_field_opens_with_no_new_reveal_too() -> None:
 def test_the_readers_of_the_shared_table(case: dict[str, Any]) -> None:
     """The twin of ``readersOf``. ``test_studio_readers_r8.py`` proves that ``readers`` equals the door."""
     assert [list(x) for x in raw_readers(case)] == case["readers"]
-    assert sorted(list(x) for x in raw_joined(case)) == case["joined"]
+    old = {"objects": case["before"]} if "before" in case else None
+    assert sorted(list(x) for x in raw_more_roles(old, case)) == case["more"]
+    assert raw_more_roles(case, case) == set()
 
 
 def _pair(*extra: Any, a: str = "hr", b: str = "boss", total_to: str = "hr") -> dict[str, Any]:
@@ -560,11 +564,41 @@ def test_a_card_says_that_two_roles_together_read_more() -> None:
         assert not any("pay.total" in x for x in widens(old, new) if x.startswith("Shows")) or not says
     one = _pair()
     del one["objects"][0]["access"][1]
-    assert raw_joined(one) == set()  # one role
+    assert raw_more_roles(None, one) == set()  # one role
     data = card.publish_card_data(none, both, {}, {}, version=2, replaces=1)
     [access] = [g for g in data["groups"] if g["id"] == "access"]
     assert "A member with more than one role can read more" in [r["text"] for r in access["rows"]]
     assert MORE_ROLES in outline_text(both).splitlines() and MORE_ROLES not in outline_text(none)
+
+
+def _opened_then_closed() -> tuple[dict[str, Any], dict[str, Any]]:
+    """An open list with a private number, and the same list with an ``access``."""
+    return _doc(None), _doc([_hr("iban")])
+
+
+def test_a_card_says_who_loses_the_records_when_an_open_object_closes() -> None:
+    """SHARE-2c-2c. Mutations: drop the rows from ``groups_of``, say it for an app with no level, or for an
+    object that was closed before -> red."""
+    from acb_skills import studio_publish_card as card
+    from acb_skills.studio_tools import plan_card_text
+
+    opened, closed = _opened_then_closed()
+    assert NO_ROLE_LOSES == "A person with no role for it no longer sees its records"
+    assert closed_objects(opened, closed) == ["pay"]
+    plain = (_doc(None, None), _doc([_hr()], None))
+    for old, new in ((closed, opened), (closed, closed), (opened, opened), (None, closed), plain):
+        assert closed_objects(old, new) == []
+        assert NO_ROLE_LOSES not in json.dumps(card.groups_of(old, new, {}, {}, first=old is None))
+    # The level comes from the store too.
+    assert closed_objects(with_levels(plain[0], {"pay": {"iban": "personal"}}), plain[1]) == ["pay"]
+    data = card.publish_card_data(plain[0], plain[1], {}, {}, version=2, replaces=1,
+                                  levels={"pay": {"iban": "personal"}})
+    [rows] = [g["rows"] for g in data["groups"] if g["id"] == "data"]
+    assert rows[0]["text"] == f"Pay slip: {NO_ROLE_LOSES}" and rows[0]["reach"] is True
+    assert f"«pay»: {NO_ROLE_LOSES}." in plan_card_text(closed, closes=["pay"]).splitlines()
+    assert NO_ROLE_LOSES not in plan_card_text(closed)
+    # A loss asks for no new consent.
+    assert not any("no longer" in x for x in widens(opened, closed))
 
 
 def _valid_manifests() -> list[dict[str, Any]]:
@@ -581,7 +615,7 @@ def test_an_equal_version_asks_for_nothing_whatever_level_is_stored() -> None:
     """SHARE-2c-2c (a). The stored levels, and the levels of the versions, on both sides. Mutations: give
     ``levels_over`` no levels of the version before, or no rules of it -> red."""
     found = _valid_manifests()
-    assert len(found) > 25 and sum(bool(raw_joined(m)) for m in found) > 2
+    assert len(found) > 25 and sum(bool(raw_more_roles(None, m)) for m in found) > 2
     for m in found:
         with_rules = copy.deepcopy(m)
         for o in m["objects"]:
@@ -699,20 +733,21 @@ async def test_the_plan_reads_the_levels_of_the_app_each_time(monkeypatch: pytes
             "objects": [{"name": "pay", "fields": [{"key": "iban", "sensitivity": "personal"}]}]})
     monkeypatch.setattr(st, "_pkg_get", read)
     doc = _doc(None, None)
-    levels = await st._app_levels(pid, doc)
+    levels, closes = await st._plan_app(pid, doc)
+    assert closes == []
     assert "(1): every member reads pay.iban" in st.outline_text(doc, levels=levels)
     assert asked == [f"{st.PACKAGES_PATH}/{pid}"]
     monkeypatch.setattr(st, "_bound_package", lambda: ("", "", None))
-    assert await st._app_levels(None, doc) == {}  # a new app
+    assert await st._plan_app(None, doc) == ({}, [])  # a new app
     rows += [3, {"id": "x", "manifest_id": "other"}, {"id": pid, "manifest_id": doc["id"]}]
-    assert await st._app_levels(None, doc) == levels == {"pay": {"iban": "personal"}}
+    assert (await st._plan_app(None, doc))[0] == levels == {"pay": {"iban": "personal"}}
     for fault in (404, 503):
         for at in (pid, None):
             if fault == 404:
-                assert await st._app_levels(at, doc) == {}
+                assert await st._plan_app(at, doc) == ({}, [])
                 continue
             with pytest.raises(st._Refused):
-                await st._app_levels(at, doc)
+                await st._plan_app(at, doc)
 
 
 async def test_the_plan_card_reads_the_app_of_the_chat_and_never_guesses(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -732,19 +767,44 @@ async def test_the_plan_card_reads_the_app_of_the_chat_and_never_guesses(monkeyp
             {"name": "pay", "fields": [{"key": key, "sensitivity": "personal"}]}]})
     monkeypatch.setattr(st, "_pkg_get", read)
     monkeypatch.setattr(st, "_bound_package", lambda: (bound, "", None))
-    assert await st._app_levels(None, doc) == {"pay": {"iban": "personal"}}
-    assert await st._app_levels(first, doc) == {"pay": {"note": "personal"}}  # the caller names the app
+    assert (await st._plan_app(None, doc))[0] == {"pay": {"iban": "personal"}}
+    assert (await st._plan_app(first, doc))[0] == {"pay": {"note": "personal"}}  # the caller names the app
     for at in ("", other):  # no app of the chat, or the chat of another app
         bound = at
         with pytest.raises(st._Refused, match="more than one app"):
-            await st._app_levels(None, doc)
+            await st._plan_app(None, doc)
         assert await st._app_of_plan(None, doc) == (None, False, None)
     del apps[first]
-    assert await st._app_levels(None, doc) == {"pay": {"iban": "personal"}}
+    assert (await st._plan_app(None, doc))[0] == {"pay": {"iban": "personal"}}
     bound, fault = mine, 503
     with pytest.raises(st._Refused, match="could not read"):
-        await st._app_levels(None, doc)
+        await st._plan_app(None, doc)
     assert "ask the member" in st._PLAN_TWO_APPS.lower() and "package_id" in st._PLAN_TWO_APPS
+
+
+async def test_the_plan_card_names_the_live_object_that_it_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The DRAFT can be closed already, so the plan reads the live version. Mutations: compare with the draft,
+    read no live version, or go on after a failed read -> red."""
+    from acb_skills import studio_tools as st
+    opened, closed = _opened_then_closed()
+    live, answer, asked = 3, 200, []
+
+    async def read(path: str) -> Any:
+        asked.append(path)
+        if "/versions/" in path:
+            return st._Reply(answer, {"version": {"manifest": opened}})
+        return st._Reply(200, {"package": {"manifest": closed, "live_version": live}, "objects": [
+            {"name": "pay", "fields": [{"key": "iban", "sensitivity": "personal"}]}]})
+    monkeypatch.setattr(st, "_pkg_get", read)
+    assert (await st._plan_app("p", closed))[1] == ["pay"]
+    assert asked[-1].endswith("/p/versions/3")
+    asked.clear()
+    assert (await st._plan_app("p", opened))[1] == [] and len(asked) == 1  # the plan closes nothing
+    answer = 503
+    with pytest.raises(st._Refused):
+        await st._plan_app("p", closed)
+    live = None  # no version is live, so nobody loses a record
+    assert (await st._plan_app("p", closed))[1] == []
 
 
 def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:

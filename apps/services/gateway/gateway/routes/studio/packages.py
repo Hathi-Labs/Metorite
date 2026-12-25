@@ -538,7 +538,7 @@ from acb_common.studio_folder import (
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
 from acb_common.studio_query import QueryError
-from acb_common.studio_sensitivity import field_reads, names_level
+from acb_common.studio_sensitivity import field_reads
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -3236,7 +3236,19 @@ async def _installed_consent(
 
     It runs in the session of the caller. ``host_store.install_at_scope``
     takes the org lock, so the install that it finds stays until the end
-    of the transaction. A bad scope raises ``host_store.InstallError``."""
+    of the transaction. A bad scope raises ``host_store.InstallError``.
+
+    The levels of an older version are a read of each version up to it, so it
+    comes BEFORE the lock. A published manifest never changes. So the answer
+    stands when the install has the same version under the lock, and else the
+    read runs once more."""
+    async def told(at: host_store.Install | None) -> tuple[int, dict[str, dict[str, str]]] | None:
+        if at is None or at.version is None or at.version == live_version:
+            return None
+        return at.version, await store.declared_levels(db, user.email, pid, at.version)
+
+    early = await told(await host_store.install_at_scope(
+        db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=False))
     installed = await host_store.install_at_scope(
         db, app_id=pid, scope_kind=kind, scope_subject=subject)
     if installed is None or installed.version is None:
@@ -3246,11 +3258,11 @@ async def _installed_consent(
         return installed, None
     # SHARE-2c-2. A version can leave out a level. The installed one has the levels that the versions up to
     # it gave, and the live one has the stored levels, also of a version between the two. An install of the
-    # live version has the stored levels too.
+    # live version has the stored levels too. An older one always asks: a level that went down between the two
+    # is in no field now, so nothing else says it.
     stored = _stored_levels(await objects_store.list_objects(db, pid))
-    levels = (stored if installed.version == live_version
-              else await store.declared_levels(db, user.email, pid, installed.version)
-              if stored or names_level(live) else {})
+    late = early if early is not None and early[0] == installed.version else await told(installed)
+    levels = stored if late is None else late[1]
     return installed, widens(old.manifest, live, levels, stored)
 
 

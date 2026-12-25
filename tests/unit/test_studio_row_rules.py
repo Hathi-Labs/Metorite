@@ -1326,7 +1326,7 @@ _VIEWERS_WITH_ROLES = {
     ("apps/services/gateway/gateway/package_host/viewer.py", "row_viewer"),
     ("apps/services/gateway/gateway/studio/objects_store.py", "reader_hidden_keys"),
     # SHARE-2c-2. It asks who CAN read a field, for the card of a publish. It reads no record.
-    ("packages/acb_common/acb_common/studio_sensitivity.py", "_seen"),
+    ("packages/acb_common/acb_common/studio_sensitivity.py", "_needs"),
 }
 
 

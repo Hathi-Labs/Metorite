@@ -93,7 +93,7 @@ organization, and the organization has limits.
 
 | File | What it does |
 |---|---|
-| `briefs.json` | The briefs. Each has a slug, the round it joined (`since`), the reference app to compare with (`reference`) and the text. Change no brief of an old slug, or the rounds stop comparing. `staff-records` (r6) needs an organization on `STUDIO_FIELD_SENSITIVITY_ORGS`. Score its fields with `marks` of `evals/trajectories/test_studio_build_trajectory.py`. |
+| `briefs.json` | The briefs. Each has a slug, the round it joined (`since`), the reference app to compare with (`reference`) and the text. Change no brief of an old slug, or the rounds stop comparing. `staff-records` (r6) needs an organization on `STUDIO_FIELD_SENSITIVITY_ORGS` and on `STUDIO_APP_ROLES_ORGS`. Score its fields with `marks` of `evals/trajectories/test_studio_build_trajectory.py`. |
 | `run.sh` | One round: the builds, the spend, the captures and the checks |
 | `build.cjs` | The robot member of one build |
 | `capture.cjs` | The review captures of one app |

@@ -3243,7 +3243,8 @@ async def declared_levels(db: Any, member: str, package_id: str,
     An install can stay on an old version, and the stored levels are those of the live one (SHARE-2c-2)."""
     rows = (await db.execute(text(_LEVEL_PARTS_SQL), {
         "m": _member(member), "id": _package_id(package_id), "v": _version_number(version)})).all()
-    return levels_over({"objects": _jsonb(row[0])} for row in rows)
+    # The fold is CPU work: 200 versions of 135 KB take seconds, so it leaves the event loop to the others.
+    return await asyncio.to_thread(lambda: levels_over({"objects": _jsonb(row[0])} for row in rows))
 
 
 async def version_files_sha256(db: Any, member: str, package_id: str,

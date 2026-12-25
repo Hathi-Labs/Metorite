@@ -43,6 +43,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import random
 import uuid
 from typing import Any
 
@@ -658,6 +659,51 @@ def _paid(*reveal: str, level: str = "personal", access: bool = True) -> dict[st
         pay["access"] = [{"role": "hr", "read": "all", "reveal": list(reveal)}]
     return {**_manifest("Claims now"), "roles": ["hr"], "objects": [
         pay, {"name": "team", "fields": [{"key": "cost", "type": "number"}], "rules": [cost]}]}
+
+
+def test_a_role_with_no_grant_on_an_opened_type_gets_its_line_and_no_crash() -> None:
+    """Round 2, P1-A. ``part`` is closed, and ``stock`` opens with a roll-up of it. So ``hr`` reads the cost
+    there and holds no grant on ``stock``. Mutation: ``fresh`` for each role with no grant now -> KeyError."""
+    def app(access: Any) -> dict[str, Any]:
+        roll = {"name": "cost", "kind": "rollup", "target": "cost", "source": "part", "via": "up", "agg": "sum",
+                "field": "a"}
+        return {**_visit(), "roles": ["hr", "boss"], "objects": [
+            {"name": "part", "access": [{"role": "hr", "read": "all"}], "fields": [
+                {"key": "a", "type": "number", "hot": True},
+                {"key": "up", "type": "relation", "to": "stock", "hot": True}]},
+            {"name": "stock", "rules": [roll], **({} if access is None else {"access": access}),
+             "fields": [{"key": "name", "type": "text"}, {"key": "cost", "type": "number"}]}]}
+    closed, opened = app([{"role": "boss", "read": "all"}]), app(None)
+    [(at, line)] = st._rev_app_lines(closed, opened)
+    assert at == st.REV_OPENS and "every person with the app, not only some roles" in line
+    assert line.endswith("role «hr» sees «cost»"), line
+    [(at, line)] = st._rev_app_lines(opened, closed)
+    assert at == st.REV_GUARDS and "only some roles, not every person with the app" in line
+
+
+def test_a_restore_of_random_versions_never_raises_and_names_each_opening() -> None:
+    """Round 2, P1-A. 28 of 3,000 random restores raised. Each new right to a sensitive value of a type that
+    is in both versions gives a line that opens. Mutation: the same as above -> red."""
+    from acb_common.studio_sensitivity import raw_opened, raw_reach
+
+    from tests.unit.test_studio_readers_r8 import case, step
+
+    rng, opens = random.Random(5100), 0
+    for n in range(1500):
+        now = case(rng)
+        back = step(rng, now) if n % 3 == 0 else case(rng)
+        lines = st._rev_app_lines({"objects": now}, {"objects": back})
+        gone = st._rev_app_lines({"objects": now}, {"objects": [o for o in back if o["name"] != "part"]})
+        assert all(isinstance(text, str) and text for _at, text in (*lines, *gone))
+        told = " ".join(text for at, text in lines if at == st.REV_OPENS)
+        reach = raw_reach({"objects": now})
+        for obj, role, key in raw_opened({"objects": now}, {"objects": back})[0]:
+            had = reach[obj].get("" if role == "*" else role, reach[obj].get("", {}))
+            if key in had:
+                continue  # the level went up, and this reader saw the value before
+            assert f"«{obj}»" in told and f"«{key}»" in told, (n, obj, key, lines)
+            opens += 1
+    assert opens > 500
 
 
 def test_a_computed_field_follows_its_hidden_inputs_on_the_restore_card() -> None:

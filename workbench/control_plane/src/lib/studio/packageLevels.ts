@@ -1,6 +1,6 @@
 /**
  * The levels of the fields of a manifest, and who reads a sensitive field (SHARE-2c-2). The twin of `package_levels`,
- * `readers`, `opened` and `joined` of `studio_sensitivity.py`. Pure, and it never throws on a value of another shape.
+ * `readers`, `opened`, `more_roles` and `closed_objects` of `studio_sensitivity.py`. Pure, and it never throws on a value of another shape.
  *
  * The level of a formula, a roll-up or a lookup is the highest of the fields that it reads. A level that a manifest
  * leaves out stays, so `stored` holds the levels of the server. Fences: `manifestDiff.test.ts` and `draftProblems.test.ts`.
@@ -64,19 +64,6 @@ export function packageLevels(objects: unknown, stored: Levels = {}): Levels {
 type Rights = { role: string; key: string }[];
 const names = (v: unknown): string[] => (Array.isArray(v) ? v.map(str) : []);
 
-/** `hidden`, and each formula and lookup target that reads a hidden key. The twin of `with_formulas`. */
-function closed(hidden: Iterable<string>, rules: Raw[]): Set<string> {
-  const out = new Set(hidden);
-  for (let grown = true; grown;) {
-    grown = false;
-    for (const r of rules) {
-      if (r.kind === "rollup" || out.has(str(r.target)) || !readsOf(r)?.own.some((k) => out.has(k))) continue;
-      out.add(str(r.target)); grown = true;
-    }
-  }
-  return out;
-}
-
 /** The keys with a level of each record type, or null when the app has none. */
 function sensitiveKeys(rows: Raw[], levels: Levels): Map<string, string[]> | null {
   const out = new Map(rows.map((o) => {
@@ -88,33 +75,58 @@ function sensitiveKeys(rows: Raw[], levels: Levels): Map<string, string[]> | nul
 
 const rolesOf = (rows: Raw[]): string[] => [...new Set(rows.flatMap((o) => list(o.access).map((g) => str(g.role))))].sort();
 
+/** What each field needs: one of the roles of EACH set. `EVERY` in a set asks for no role, and an empty set holds nobody. */
+type Needs = Map<string, Map<string, Set<string>[]>>;
+
+/** `key`, and each key that a formula or a lookup of it reads, through each one. The twin of `close_inputs`. */
+function inputsOf(key: string, rules: Raw[]): Set<string> {
+  const out = new Set([key]);
+  for (const k of out) for (const r of rules) {
+    if (r.kind !== "rollup" && str(r.target) === k) for (const read of readsOf(r)?.own ?? []) out.add(read);
+  }
+  return out;
+}
+
 /**
- * The keys that each record type hides from a member with `roles`, on a record that each grant of the member reads.
- * Null is a record type that the member cannot read. The door decides it the same way. The twin of `_seen`.
+ * The one rule of who sees a field in the app, on a record that each grant of the member reads. Some role must show the
+ * field, some role each field that a formula reads, and ONE role the whole source of a roll-up or a lookup. The door
+ * decides it the same way. The twin of `_needs`. With `only`, it answers for those keys and no other.
  */
-function hiddenFrom(rows: Raw[], levels: Levels, sensitive: Map<string, string[]>, roles: readonly string[]): Map<string, Set<string> | null> {
-  // The hidden keys of each grant of the member. An open record type has one grant that hides each restricted field.
-  const grants = new Map(rows.map((o) => {
+function needsOf(rows: Raw[], levels: Levels, only?: Map<string, string[]>): Needs {
+  const level = (name: string, key: string) => rankOf(at(at(levels, name), key));
+  const objects = new Map(rows.map((o) => {
     const name = str(o.name);
-    const secret = sensitive.get(name) ?? [];
-    return [name, o.access == null ? [{ all: true, hide: secret.filter((k) => at(at(levels, name), k) !== "personal") }]
-      : list(o.access).filter((g) => roles.includes(str(g.role))).map((g) => {
-        const shown = names(g.reveal);
-        return { all: g.read === "all", hide: [...names(g.hide), ...secret.filter((k) => !shown.includes(k))] };
-      })] as const;
+    const rules = list(o.rules);
+    const grants = o.access == null ? null : list(o.access).map((g) => {
+      const no = names(g.hide), shown = names(g.reveal);
+      const hides = (k: string) => no.includes(k) || (level(name, k) > 0 && !shown.includes(k));
+      return { role: str(g.role), all: g.read === "all", hides };
+    });
+    // An open record type shows no restricted field to a member.
+    const shut = (k: string) => grants === null && level(name, k) > 1;
+    return [name, { rules, grants, shut }] as const;
   }));
-  const rules = new Map(rows.map((o) => [str(o.name), list(o.rules)]));
-  const shows = (source: string, keys: string[]) => (grants.get(source) ?? []).some((g) => {
-    const no = closed(g.hide, rules.get(source) ?? []);
-    return g.all && !keys.some((k) => no.has(k));
-  });
-  return new Map(rows.map((o) => {
-    const mine = grants.get(str(o.name)) ?? [];
-    if (mine.length === 0) return [str(o.name), null];
-    const over = list(o.rules).filter((r) => (r.kind === "rollup" || r.kind === "lookup") && !shows(str(r.source), readsOf(r)?.from ?? [])).map((r) => str(r.target));
-    return [str(o.name), closed([...mine[0].hide.filter((k) => mine.every((g) => g.hide.includes(k))), ...over], list(o.rules))];
+  const whole = (source: string, keys: string[]): Set<string> => {
+    const o = objects.get(source);
+    if (!o || keys.some(o.shut)) return new Set();
+    if (!o.grants) return new Set([EVERY]);
+    const all = [...new Set(keys.flatMap((k) => [...inputsOf(k, o.rules)]))];
+    return new Set(o.grants.filter((g) => g.all && !all.some(g.hides)).map((g) => g.role));
+  };
+  return new Map([...objects].map(([name, o]) => {
+    const each = new Map<string, Set<string>[]>();
+    const one = (k: string): Set<string>[] => [
+      o.shut(k) ? new Set<string>() : o.grants ? new Set(o.grants.filter((g) => !g.hides(k)).map((g) => g.role)) : new Set([EVERY]),
+      ...o.rules.filter((r) => (r.kind === "rollup" || r.kind === "lookup") && str(r.target) === k)
+        .map((r) => whole(str(r.source), readsOf(r)?.from ?? []))];
+    const need = (k: string) => { if (!each.has(k)) each.set(k, one(k)); return each.get(k)!; };
+    const keys = only ? only.get(name) ?? [] : Object.keys(at(levels, name) ?? {});
+    return [name, new Map(keys.map((key) => [key, [...inputsOf(key, o.rules)].flatMap(need)]))];
   }));
 }
+
+/** True when a member with `roles` fills each need. The twin of `_shows`. */
+const shows = (needs: Set<string>[], roles: readonly string[]): boolean => needs.every((q) => q.has(EVERY) || roles.some((r) => q.has(r)));
 
 /**
  * Who, beside the owner, reads a sensitive field: each role and key, by record type. `EVERY` stands for each member,
@@ -126,47 +138,42 @@ export function readersOf(objects: unknown, levels: Levels): Map<string, Rights>
   const out = new Map<string, Rights>(rows.map((o) => [str(o.name), []]));
   const sensitive = sensitiveKeys(rows, levels);
   if (!sensitive) return out;
-  for (const role of [EVERY, ...rolesOf(rows)]) {
-    for (const [name, no] of hiddenFrom(rows, levels, sensitive, [role])) {
-      if (!no) continue;
-      const got = out.get(name)!;
-      for (const key of sensitive.get(name) ?? []) {
-        if (!no.has(key) && !got.some((p) => p.role === EVERY && p.key === key)) got.push({ role, key });
-      }
-    }
+  const needs = needsOf(rows, levels, sensitive);
+  for (const role of [EVERY, ...rolesOf(rows)]) for (const [name, own] of needs) for (const [key, need] of own) {
+    if (shows(need, role === EVERY ? [] : [role]) && (role === EVERY || !shows(need, []))) out.get(name)!.push({ role, key });
   }
   return out;
 }
 
 /**
- * The sensitive computed fields that no single role shows, and that a member with more than one role reads. Each row is
- * the record type, the field, one input of it that a role shows (or the field itself, for its `reveal`) and that role.
- * So a new row is a new right. The twin of `joined`.
+ * The sensitive fields that some member with more than one role reads in `after` and not in `before`, when no line of a
+ * role names that member. Each row is a record type and a field. `was` and `now` hold the levels. The most that such a
+ * member can hold is each role out of one need of `before` that nobody of them fills, less each role that reads the
+ * field alone now, because that one has its own line. So it is exact. The twin of `more_roles`.
  */
-export function joinedOf(objects: unknown, levels: Levels): Set<string> {
-  const rows = list(objects);
+export function moreRolesOf(before: unknown, was: Levels, after: unknown, now: Levels): Set<string> {
   const out = new Set<string>();
-  const sensitive = sensitiveKeys(rows, levels);
+  const rows = list(after);
   const roles = rolesOf(rows);
+  const sensitive = sensitiveKeys(rows, now);
   if (!sensitive || roles.length < 2) return out;
-  const filled = rows.flatMap((o) => list(o.rules).flatMap((r) => {
-    const reads = readsOf(r);
-    return reads && sensitive.get(str(o.name))?.includes(str(r.target)) ? [{ o, r, reads, key: str(r.target) }] : [];
-  }));
-  if (filled.length === 0) return out;
-  const one = new Map([EVERY, ...roles].map((role) => [role, hiddenFrom(rows, levels, sensitive, [role])]));
-  const both = hiddenFrom(rows, levels, sensitive, roles);
-  const sees = (role: string, name: string, key: string) => {
-    const no = one.get(role)?.get(name);
-    return no != null && at(at(levels, name), key) !== undefined && !no.has(key);
-  };
-  for (const { o, r, reads, key } of filled) {
-    const name = str(o.name);
-    if (both.get(name)?.has(key) !== false || [...one.keys()].some((role) => sees(role, name, key))) continue;
-    const add = (input: string, role: string) => out.add(JSON.stringify([name, key, input, role]));
-    for (const g of list(o.access)) if (names(g.reveal).includes(key) && !names(g.hide).includes(key)) add(key, str(g.role));
-    const inputs = [...reads.own.map((k) => [name, k]), ...reads.from.map((k) => [str(r.source), k])];
-    for (const [from, k] of inputs) for (const role of roles) if (sees(role, from, k) && !sees(EVERY, from, k)) add(`${from}.${k}`, role);
+  const old = needsOf(list(before), was);
+  for (const [name, own] of needsOf(rows, now, sensitive)) for (const [key, need] of own) {
+    if (shows(need, [])) continue;
+    const rest = roles.filter((r) => !shows(need, [r]));
+    const had = old.get(name)?.get(key) ?? [new Set<string>()];
+    if (had.some((q) => !q.has(EVERY) && shows(need, rest.filter((r) => !q.has(r))))) out.add(JSON.stringify([name, key]));
   }
   return out;
+}
+
+/**
+ * The record types that each member reads in `before` and that take an `access` in `after`. A member with no role there
+ * then reads no record. Only for an app with a level. The twin of `closed_objects`.
+ */
+export function closedOf(before: unknown, was: Levels, after: unknown, now: Levels): string[] {
+  const old = list(before), rows = list(after);
+  if (!sensitiveKeys(old, was) && !sensitiveKeys(rows, now)) return [];
+  const open = new Set(old.filter((o) => o.access == null).map((o) => str(o.name)));
+  return [...new Set(rows.filter((o) => o.access != null).map((o) => str(o.name)))].filter((n) => open.has(n)).sort();
 }

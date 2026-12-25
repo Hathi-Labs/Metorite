@@ -155,10 +155,13 @@ from acb_common.studio_sensitive_rules import SENSITIVE_EXAMPLE, SENSITIVE_RULES
 from acb_common.studio_sensitivity import (
     EVERY,
     MORE_ROLES,
+    NO_ROLE_LOSES,
     Levels,
+    closed_objects,
+    names_level,
     rank,
-    raw_joined,
     raw_levels,
+    raw_more_roles,
     raw_reach,
     raw_readers,
     with_levels,
@@ -576,7 +579,7 @@ def outline_text(manifest: Any, fence: bool = False, levels: Levels | None = Non
             f"{'every member' if role == EVERY else _name(role, fence)} reads {_name(f'{obj}.{key}', fence)}"
             for obj, role, key in seen])]
           if (seen := raw_readers(held := with_levels(manifest, levels or {}))) else []),
-        *([MORE_ROLES] if raw_joined(held) else []),
+        *([MORE_ROLES] if raw_more_roles(None, held) else []),
         _line("Actions", _names(manifest.get("actions"), "id", fence)),
         _line("Views", _names(manifest.get("views"), "id", fence)),
         *_frame_lines(manifest, fence),
@@ -1264,7 +1267,7 @@ def plan_card_text(manifest: Any, held: bool = False,
                    audience: str | None = None,
                    files: list[str] | None = None,
                    first: bool = False, since: Iterable[str] = (),
-                   levels: Levels | None = None) -> str:
+                   levels: Levels | None = None, closes: Iterable[str] = ()) -> str:
     """The text of the plan card: the outline, the count of parts, the line of
     the tables, the cost line, and what approval does.
 
@@ -1277,11 +1280,13 @@ def plan_card_text(manifest: Any, held: bool = False,
     (:func:`files_card_lines`) of a plan with a package (G16b). With *first*
     (an org on ``STUDIO_CODE_FIRST_ORGS``), the last line says that a publish
     shows its own card. *since* is what changed since the last card of this
-    app (:func:`_build_card`)."""
+    app (:func:`_build_card`). *closes* names each live object that the plan takes from a
+    person with no role (:func:`_plan_app`)."""
     note = added_actions_line(added or [], skipped)
     changed = [f"- «{line}»" for line in since]
     return "\n".join([
         outline_text(manifest, fence=True, levels=levels),
+        *(f"{_name(name, True)}: {NO_ROLE_LOSES}." for name in closes),
         f"Parts: {parts_count(manifest)}",
         structure_line(manifest),
         runtime_line(manifest),
@@ -1355,14 +1360,14 @@ async def studio_plan(manifest: dict[str, Any],
         return card
     doc, added, skipped = card.doc, card.added, card.skipped
     try:
-        levels = await _app_levels(at or pid, doc)
+        levels, closes = await _plan_app(at or pid, doc)
     except _Refused as exc:
         return _refusal(str(exc))
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
     context = plan_card_text(doc, held=held, added=added, skipped=skipped, pieces=pieces,
                              audience=audience, files=lines, first=first, since=card.since,
-                             levels=levels)
+                             levels=levels, closes=closes)
     if lines and len(context) > CARD_CLIP:
         # G16b decision B: a card that the channel cuts could hide a file.
         return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
@@ -1592,19 +1597,19 @@ def _describe_fields() -> dict[str, Any]:
         },
         "computed": _describe_computed(),
         "notes": _NOTES_RULE,
-        # SHARE-2c-2c. Off the flag a publish refuses the key, so this part says nothing of it.
+        # SHARE-2c-2c. Off the two flags this part says nothing of it (``sensitive_words_on``).
         **({"sensitive": {"rules": list(SENSITIVE_RULES), "example": json.loads(SENSITIVE_EXAMPLE)}}
-           if _sensitive_fields_on() else {}),
+           if _sensitive_words_on() else {}),
     }
 
 
-def _sensitive_fields_on() -> bool:
-    """True when the org of the run is on ``STUDIO_FIELD_SENSITIVITY_ORGS``. The org is :func:`_run_org`,
-    never an argument (R5). It fails closed."""
+def _sensitive_words_on() -> bool:
+    """``studio_flags.sensitive_words_on`` for the org of the run. The org is :func:`_run_org`, never an
+    argument (R5). It fails closed."""
     try:
-        from acb_common.studio_flags import field_sensitivity_on
+        from acb_common.studio_flags import sensitive_words_on
 
-        return field_sensitivity_on(_run_org() or None)
+        return sensitive_words_on(_run_org() or None)
     except Exception:  # never teach a key that the publish refuses
         return False
 
@@ -4489,7 +4494,7 @@ async def _app_of_plan(pid: str | None, doc: dict[str, Any]
     rows = listed.data.get("packages") if listed.ok and isinstance(listed.data, dict) else None
     same = [p for p in (rows if isinstance(rows, list) else [])
             if isinstance(p, dict) and p.get("manifest_id") == doc.get("id")]
-    # Two apps with this manifest id: no read says which one, so :func:`_app_levels` asks for the app.
+    # Two apps with this manifest id: no read says which one, so :func:`_plan_app` asks for the app.
     return None, any(p.get("live_version") for p in same), (
         _skill_path(same[0].get("id")) if len(same) == 1 else None)
 
@@ -4902,20 +4907,21 @@ _PLAN_TWO_APPS = ("The member has more than one app with this manifest id, so no
                   "which app to change, and call studio_plan with its package_id. For a new app, use another id.")
 
 
-async def _app_levels(pid: str | None, doc: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """The stored levels of the app *pid* of a plan, else of the app of this build (:func:`_bound_package`),
+async def _plan_app(pid: str | None, doc: dict[str, Any]) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """What a plan card must know of the app that it changes: the stored levels, and each object that is open
+    in the LIVE version and takes an ``access`` (:func:`closed_objects`). The app is *pid* of a plan, else of the app of this build (:func:`_bound_package`),
     else of the app of the member with the manifest id of *doc*. That id is not unique, so with two such
     apps no card shows and Mira asks for the app. A plan that leaves out a level and the ``access`` opens
     a field and names neither, so each plan asks. An app that is not there has none. Raise
     :class:`_Refused` for another failed read: this card can be the only one that the member approves, so
-    it does not show without the levels."""
+    it does not show without them."""
     if not pid and (bound := _bound_package()[0]):
         reply = await _pkg_get(f"{PACKAGES_PATH}/{bound}")
         if not reply.ok and reply.status != 404:
             raise _Refused(_PLAN_LEVELS_UNREAD)
         stored = _package_of(reply).get("manifest")
         if isinstance(stored, dict) and stored.get("id") == doc.get("id"):
-            return _levels_in(reply)
+            return await _plan_facts(bound, reply, doc)
     if not pid:
         listed = await _pkg_get(PACKAGES_PATH)
         rows = listed.data.get("packages") if isinstance(listed.data, dict) else None
@@ -4927,11 +4933,26 @@ async def _app_levels(pid: str | None, doc: dict[str, Any]) -> dict[str, dict[st
             raise _Refused(_PLAN_TWO_APPS)
         pid = same[0] if same else None
     if not pid:
-        return {}
+        return {}, []
     reply = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
     if not reply.ok and reply.status != 404:
         raise _Refused(_PLAN_LEVELS_UNREAD)
-    return _levels_in(reply)
+    return await _plan_facts(pid, reply, doc)
+
+
+async def _plan_facts(pid: str, reply: _Reply, doc: dict[str, Any]) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """The two answers of :func:`_plan_app` from the read *reply* of the package *pid*. It reads the live
+    version only when the plan can close an object of an app with a level."""
+    levels, live = _levels_in(reply), _package_of(reply).get("live_version")
+    now = with_levels(doc, levels)
+    shuts = any(isinstance(o, dict) and o.get("access") is not None for o in doc.get("objects") or ())
+    if not live or not shuts or not (levels or names_level(now)):
+        return levels, []
+    read = await _pkg_get(f"/studio/packages/{pid}/versions/{live}")
+    found = read.data.get("version") if read.ok and isinstance(read.data, dict) else None
+    if not isinstance(found, dict) or not isinstance(found.get("manifest"), dict):
+        raise _Refused(_PLAN_LEVELS_UNREAD)
+    return levels, closed_objects(with_levels(found["manifest"], levels), now)
 
 
 def _detail(reply: _Reply) -> Any:
@@ -15493,7 +15514,9 @@ def _rev_access_lines(label: str, name: str, now: Any, back: Any, seen: _RevPair
             less += [f"{who} loses its access"] if a is not None else []
             continue
         rows: tuple[list[str], list[str]] = ([], [])
-        fresh = a is not None and role not in was
+        # An open record type can have a row for a role with no grant there (``reach``). It is no new reader:
+        # the line of every person with the app says so.
+        fresh = a is not None and role not in was and (not role or role in will)
         if role in was and role in will:
             rows = _rev_row_words(was[role], will[role])
         elif fresh and role:

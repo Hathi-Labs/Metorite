@@ -36,7 +36,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from acb_common.studio_consent import consent, widens
-from acb_common.studio_sensitivity import Levels
+from acb_common.studio_sensitivity import NO_ROLE_LOSES, Levels, closed_objects, raw_levels, with_levels
 
 from acb_skills.hidden_text import strip_hidden
 
@@ -665,6 +665,10 @@ def groups_of(old: Any, new: Any, old_files: Mapping[str, str], new_files: Mappi
     wide = _Widened(before, new, names, workflows, levels)
     code = code_rows(old_files, new_files, names)
     data = _data_rows(ch, names, wide.tables)
+    # SHARE-2c-2c. A loss is no line of ``widens``. It is a row that no count hides, so the member reads it.
+    was = with_levels(before, levels or {})
+    data = [_row(f"{names.of('table', t)}: {NO_ROLE_LOSES}", reach=True)
+            for t in closed_objects(was, with_levels(new, raw_levels(was)))] + data
     rows: dict[str, list[dict[str, Any]]] = {
         "code": code,
         "pages": _page_rows(ch, names, _new_screen_views(new, code, names)),

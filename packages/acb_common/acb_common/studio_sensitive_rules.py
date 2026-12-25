@@ -5,7 +5,7 @@ Two readers build an app, and both read this text:
 * The guide for an outside coding agent, the playbook topic ``studio-app``. The file holds
   :data:`SENSITIVE_MARKER`, and ``acb_playbook.loader.parse_topic`` puts the text in its place.
 * Mira, in the part ``fields`` of ``studio_describe`` (``acb_skills/studio_tools.py``), only for an
-  org on ``STUDIO_FIELD_SENSITIVITY_ORGS``. :data:`MIRA_SENSITIVE_RULES` is the one line of her
+  org on ``STUDIO_FIELD_SENSITIVITY_ORGS`` and ``STUDIO_APP_ROLES_ORGS`` (``studio_flags.sensitive_words_on``). :data:`MIRA_SENSITIVE_RULES` is the one line of her
   prompt that sends her there (``acb_skills/tool_packs.py``, ``pack_rules``). It holds no rule of a key.
 
 They live here because both packages depend on ``acb_common`` and not on each other. The rules of the
@@ -25,9 +25,15 @@ SENSITIVE_RULES: tuple[str, ...] = (
     "A role reads the field in the app only when its grant in `access` names the field in `reveal`. The owner "
     "of the app always reads it. With no `access` on the object, each member who can use the app reads a "
     "`personal` field.",
-    "A `restricted` field needs `access` on its object, and it cannot be `hot`. A role with no grant there "
-    "reads no record. So give a grant to each role that uses the records, and a `reveal` only to a role that "
-    "the member named.",
+    "A `restricted` field needs `access` on its object. A person with no role there then reads no record at "
+    "all. The owner gives each person or team a role in the window \"Who can use this app\". Give a `reveal` "
+    "only to a role that the member named.",
+    "Never add `access` to an open object of a published app before you ask. Each person with no role loses "
+    "its records. Ask one plain question with two ways. The way to recommend keeps the list open, and puts "
+    "the sensitive fields in a new object with its own `access` and a required relation to the record. The "
+    "other way closes the list until each person has a role. A new app needs no question.",
+    "A `restricted` field cannot be `hot`, and no `unique` or `group_sum_min` rule may read it. No tree or "
+    "timer may read a field with a level. A `file` field takes no level.",
     "A field that a formula, a roll-up or a lookup fills takes the highest level of its inputs. A role reads "
     "it only when it can read each input too.",
     "No title of a card or a record may come from a sensitive field. Put a normal field first, such as a name "
@@ -54,12 +60,13 @@ SENSITIVE_EXAMPLE = """{
   ]
 }"""
 
-#: The line of Mira. At most 90 words, because each Studio turn pays for it.
+#: The line of Mira. At most 95 words, because each Studio turn pays for it.
 MIRA_SENSITIVE_RULES = """- SENSITIVE FIELDS. When a record holds a salary, a bank account, an identity number, a health
   note or a private phone number, mark that field as sensitive, also when the member does not ask.
   First read "sensitive" in studio_describe part "fields", and follow it. Mark no other field. Ask
-  no question about a new level, a key or JSON. In your answer, say in plain words who can read
-  each marked field, such as: "Only you and HR can read the salary."
+  no question about a key or JSON. In your answer, say in plain words who can read each marked
+  field, and which step is left, such as: "Only you and HR can read the salary. Give HR its role
+  in Who can use this app."
 """
 
 

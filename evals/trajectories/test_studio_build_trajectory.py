@@ -101,6 +101,7 @@ async def test_a_plain_request_for_a_salary_marks_it_and_the_card_says_who_reads
     org = "00000000-0000-4000-8000-0000000000a1"
     monkeypatch.setattr(st, "_run_org", lambda: org)
     monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", org)
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", org)
     token = db.bind_tenant(org)
     try:
         rules = tp.rules_for("studio")

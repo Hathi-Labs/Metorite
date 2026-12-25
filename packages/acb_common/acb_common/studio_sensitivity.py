@@ -16,8 +16,9 @@ rules, the grants or the other objects of the package.
   ``restricted`` field, because the door refuses that read for every person.
 * **What a publish opens** (:func:`readers`, :func:`opened`, :func:`raw_opened`): who reads a
   sensitive field now and did not before, and each level that went down. The sync and each card ask it.
-  :func:`joined` finds a computed field that only two roles together read.
-* **What a restore opens** (:func:`reach`, BRAIN-4b). It has the one rule of the readers, :func:`_seen`.
+  :func:`more_roles` finds a right that only two roles together get.
+* **What a publish closes** (:func:`closed_objects`): an open object that takes an ``access``.
+* **What a restore opens** (:func:`reach`, BRAIN-4b). It has the one rule of the readers, :func:`_needs`.
 * **The levels of an old version** (:func:`levels_over`): each version on top of the one before it.
 
 A2 (``studio_manifest.py``) and the object store
@@ -47,11 +48,10 @@ from acb_common.studio_access import (
     Grant,
     Viewer,
     access_reads,
+    close_inputs,
     parse_access,
-    rollup_hidden,
     rollup_withheld,
     source_scope,
-    with_formulas,
     withheld_keys,
 )
 from acb_common.studio_fields import NORMAL, RESTRICTED, SENSITIVITIES, FieldSpec
@@ -277,35 +277,69 @@ def read_problems(reads: Iterable[FieldRead],
 Levels = Mapping[str, Mapping[str, str]]
 #: The role of a right that each member who reaches the app holds. No role takes this name.
 EVERY = "*"
-#: The line of a card for a new right of :func:`joined`. The TypeScript twin is in ``manifestDiff.ts``.
+#: The line of a card for a new right of :func:`more_roles`. The TypeScript twin is in ``manifestDiff.ts``.
 MORE_ROLES = "A member with more than one role can read more."
+#: The words of a card for an object of :func:`closed_objects`, after its name. The twin is there too.
+NO_ROLE_LOSES = "A person with no role for it no longer sees its records"
 
 
-def _seen(objects: Sequence[LevelObject], levels: Levels, roles: Collection[str],
-          surface: str) -> dict[str, frozenset[str]]:
-    """THE one rule of who sees a field: the keys that each object shows on *surface* to a member with
-    *roles*, on a record that each grant of the member reads. *levels* holds the level of EACH field.
+#: What a field needs: one of the roles of EACH set. A set with :data:`EVERY` asks for no role, and an
+#: empty set holds nobody. By object and field key.
+_Needs = dict[str, dict[str, list[frozenset[str]]]]
 
-    It asks the helpers of the door (``objects_store._build_view``), so a computed field shows only when
-    each value that fills it shows too. :func:`readers`, :func:`reach` and :func:`joined` read a right
-    from here, and no other code counts one."""
+
+def _needs(objects: Sequence[LevelObject], levels: Levels, surface: str) -> _Needs:
+    """THE one rule of who sees a field on *surface*, on a record that each grant of the member reads. It
+    asks the helpers of the door (``objects_store._build_view``) about each role alone. *levels* holds the
+    level of EACH field.
+
+    The door joins the roles of a member in one way only. A field shows when some role shows the field
+    itself, some role shows each field that a formula reads, and ONE role reads the whole source of each
+    roll-up and lookup (``Scope.shows_all``). So these sets are the whole answer for each set of roles.
+    :func:`_seen` and :func:`more_roles` read them, and no other code decides a right."""
     held = {o.name: {k: v for k, v in levels.get(o.name, {}).items() if v != NORMAL} for o in objects}
-    who = Viewer("reader@studio.invalid", surface=surface, roles=frozenset(roles))
-    scopes = {o.name: source_scope(o.access, who, name=o.name, rules=tuple(o.rules),
-                                   sensitive=held[o.name]) for o in objects}
     kept = {o.name: withheld_keys(held[o.name], surface, owner=False, is_open=o.access is None)
             for o in objects}
-    out: dict[str, frozenset[str]] = {}
-    for o in objects:
-        scope = scopes[o.name]
-        if not scope.reads:
-            out[o.name] = frozenset()
-            continue
-        # A key is hidden on such a record when EACH grant hides it, as in ``Scope.hidden_for``.
-        own = frozenset() if scope.open else frozenset.intersection(*(frozenset(g.hide) for g in scope.grants))
-        out[o.name] = frozenset(levels.get(o.name, {})) - with_formulas(
-            own | kept[o.name] | rollup_hidden(o.rules, scopes) | rollup_withheld(o.rules, kept), tuple(o.rules))
-    return out
+    who = {r: Viewer("reader@studio.invalid", surface=surface, roles=frozenset(() if r == EVERY else (r,)))
+           for r in (EVERY, *_roles(objects))}
+    scopes = {o.name: {r: source_scope(o.access, v, name=o.name, rules=tuple(o.rules), sensitive=held[o.name])
+                       for r, v in who.items()} for o in objects}
+    nobody: frozenset[str] = frozenset()
+
+    def of_object(o: LevelObject) -> dict[str, list[frozenset[str]]]:
+        rules, own = tuple(o.rules), scopes[o.name]
+        away = rollup_withheld(rules, kept)
+        reads: dict[str, list[frozenset[str]]] = {}
+        for rule in rules:
+            if rule.kind in (ROLLUP, LOOKUP) and rule.target is not None:
+                source, keys = scopes.get(str(rule.source), {}), source_reads(rule)
+                reads.setdefault(rule.target, []).append(
+                    frozenset(r for r, scope in source.items() if scope.shows_all(keys)))
+
+        def one(key: str) -> list[frozenset[str]]:
+            if key in kept[o.name] or key in away:
+                return [nobody]
+            return [frozenset(r for r, scope in own.items()
+                              if scope.open or any(key not in g.hide for g in scope.grants)), *reads.get(key, ())]
+        each: dict[str, list[frozenset[str]]] = {}
+        out = {}
+        for key in levels.get(o.name, {}):
+            for k in (inputs := close_inputs((key,), rules)):
+                if k not in each:
+                    each[k] = one(k)
+            out[key] = list(dict.fromkeys(q for k in sorted(inputs) for q in each[k]))
+        return out
+    return {o.name: of_object(o) for o in objects}
+
+
+def _shows(needs: Iterable[frozenset[str]], roles: Collection[str]) -> bool:
+    """True when a member with *roles* fills each need."""
+    return all(EVERY in q or any(r in q for r in roles) for q in needs)
+
+
+def _seen(needs: _Needs, roles: Collection[str]) -> dict[str, frozenset[str]]:
+    """The keys that each object shows to a member with *roles*."""
+    return {name: frozenset(k for k, q in own.items() if _shows(q, roles)) for name, own in needs.items()}
 
 
 def _roles(objects: Sequence[LevelObject]) -> list[str]:
@@ -320,12 +354,13 @@ def readers(objects: Sequence[LevelObject], levels: Levels) -> dict[str, set[tup
     """Who, beside the owner, reads a sensitive field: each pair of a role and a field key, by object, for a
     member with that ONE role in the app (:func:`_seen`). *levels* holds the level of each field
     (:func:`package_levels`, or the stored ones). A member with no role is :data:`EVERY`, and a role has no
-    pair for a key that EVERY reads. :func:`joined` covers a member with more than one role."""
+    pair for a key that EVERY reads. :func:`more_roles` covers a member with more than one role."""
     out: dict[str, set[tuple[str, str]]] = {o.name: set() for o in objects}
     if not _has_level(levels):
         return out
+    needs = _needs(objects, levels, SURFACE_APP)
     for role in (EVERY, *_roles(objects)):
-        for name, keys in _seen(objects, levels, () if role == EVERY else (role,), SURFACE_APP).items():
+        for name, keys in _seen(needs, () if role == EVERY else (role,)).items():
             out[name] |= {(role, k) for k in keys
                           if levels[name][k] != NORMAL and (EVERY, k) not in out[name]}
     return out
@@ -337,10 +372,10 @@ def reach(objects: Sequence[LevelObject], levels: Levels) -> dict[str, dict[str,
     when it reads other fields there, because a roll-up reads a closed object. The card of a restore
     compares two versions with it. It has the rule of :func:`readers`, and it gives normal fields too."""
     out: dict[str, dict[str, dict[str, int]]] = {o.name: {} for o in objects}
+    in_app, in_chat = (_needs(objects, levels, s) for s in (SURFACE_APP, SURFACE_CHAT))
     for role in ("", *_roles(objects)):
         roles = (role,) if role else ()
-        app = _seen(objects, levels, roles, SURFACE_APP)
-        chat = _seen(objects, levels, roles, SURFACE_CHAT)
+        app, chat = _seen(in_app, roles), _seen(in_chat, roles)
         for o in objects:
             found = {k: 2 if k in chat[o.name] else 1 for k in app[o.name]}
             if (o.access is None and found != out[o.name].get("")) or any(
@@ -349,27 +384,41 @@ def reach(objects: Sequence[LevelObject], levels: Levels) -> dict[str, dict[str,
     return out
 
 
-def joined(objects: Sequence[LevelObject], levels: Levels) -> set[tuple[str, str, str, str]]:
-    """The sensitive computed fields that no single role shows, and that a member with more than one role
-    reads. Each row is the object, the field, one input of it that a role shows (or the field itself, for
-    its ``reveal``) and that role. So a new row is a new right, and an equal app gives no new row."""
-    roles = _roles(objects)
-    filled = [(o, r, str(r.target)) for o in objects for r in o.rules if r.kind in (FORMULA, ROLLUP, LOOKUP)
-              and levels.get(o.name, {}).get(str(r.target), NORMAL) != NORMAL]
-    if len(roles) < 2 or not filled:
+def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[LevelObject],
+               now: Levels) -> set[tuple[str, str]]:
+    """The sensitive fields that some member with more than one role reads in *after* and not in *before*, when
+    no line of :func:`opened` names a role of that member. Each row is an object and a field key. *was* and
+    *now* hold the level of each field.
+
+    It is exact. A member did not read the field when one need of *before* holds none of the roles. So the
+    most that such a member can hold is each role out of that need. A role that reads the field alone now has
+    a line of its own, so it goes too. More roles never show less, so when that member does not read the field
+    in *after*, no smaller one does. An equal app gives nothing: the same need is still empty."""
+    if len(roles := _roles(after)) < 2 or not _has_level(now):
         return set()
-    one = {role: _seen(objects, levels, () if role == EVERY else (role,), SURFACE_APP)
-           for role in (EVERY, *roles)}
-    both = _seen(objects, levels, roles, SURFACE_APP)
-    out: set[tuple[str, str, str, str]] = set()
-    for o, rule, key in filled:
-        if key not in both[o.name] or any(key in seen[o.name] for seen in one.values()):
-            continue
-        out |= {(o.name, key, key, g.role) for g in o.access or () if key in g.reveal and key not in g.hide}
-        reads = [(o.name, k) for k in rule_reads(rule)] + [(str(rule.source), k) for k in source_reads(rule)]
-        out |= {(o.name, key, f"{name}.{k}", role) for role in roles for name, k in reads
-                if k in one[role].get(name, ()) and k not in one[EVERY].get(name, ())}
+    old, new = (_needs(o, levels, SURFACE_APP) for o, levels in ((before, was), (after, now)))
+    out: set[tuple[str, str]] = set()
+    for name, own in new.items():
+        for key, needs in own.items():
+            if now[name][key] == NORMAL or _shows(needs, ()):
+                continue
+            rest = [r for r in roles if not _shows(needs, (r,))]
+            # A field that *before* does not hold showed to nobody.
+            if any(EVERY not in q and _shows(needs, [r for r in rest if r not in q])
+                   for q in old.get(name, {}).get(key, [frozenset()])):
+                out.add((name, key))
     return out
+
+
+def closed_objects(before: Any, after: Any) -> list[str]:
+    """The objects that each member reads in the manifest *before* and that take an ``access`` in *after*,
+    sorted. A member with no role there then reads no record. Only for an app with a level (SHARE-2c-2c), so
+    a card of each other app does not change. Both carry their stored levels (:func:`with_levels`)."""
+    was, now = _raw_objects(before), _raw_objects(after)
+    if not any(_has_level(package_levels(objects)) for objects in (was, now)):
+        return []
+    is_open = {o.name for o in was if o.access is None}
+    return sorted({o.name for o in now if o.access is not None and o.name in is_open})
 
 
 def opened(before: Collection[tuple[str, str]], after: Collection[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -465,10 +514,10 @@ def raw_reach(manifest: Any) -> dict[str, dict[str, dict[str, int]]]:
     return reach(objects, package_levels(objects))
 
 
-def raw_joined(manifest: Any) -> set[tuple[str, str, str, str]]:
-    """:func:`joined` of a manifest that carries its stored levels (:func:`with_levels`)."""
-    objects = _raw_objects(manifest)
-    return joined(objects, package_levels(objects))
+def raw_more_roles(old: Any, new: Any) -> set[tuple[str, str]]:
+    """:func:`more_roles` of two manifests that carry their stored levels (:func:`with_levels`)."""
+    was, now = _raw_objects(old), _raw_objects(new)
+    return more_roles(was, package_levels(was), now, package_levels(now))
 
 
 def raw_opened(old: Any, new: Any) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str, str]]]:

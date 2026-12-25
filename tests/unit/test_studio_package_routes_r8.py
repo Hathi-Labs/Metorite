@@ -993,6 +993,57 @@ def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_kn
     assert not any("Adds the sensitive" in x for x in moved) and same == []
 
 
+def test_r8_share_2c2c_a_level_that_went_down_and_is_left_out_is_named(world, monkeypatch) -> None:
+    """v1 ``personal``, v2 leaves it out and is installed, v3 ``normal``, v4 leaves it out and is live. No field has a
+    level now, and v4 names none. The read of the versions comes before the org lock, and it runs again when
+    the install moved. Mutations: ask only for a stored or a named level, or keep the early read after a move -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(level: str | None) -> dict[str, Any]:
+        fields = [f if f["key"] != "price" or level is None else {**f, "sensitivity": level} for f in _FIELDS]
+        return _manifest(mid, [{**_visit(fields), "label": f"Visit {level}"}])
+    lines = _consent_lines(world, monkeypatch)
+    at, order = [2, 2], []
+    declared = packages.store.declared_levels
+
+    async def told(db: Any, member: str, pid: str, version: int) -> Any:
+        order.append(version)
+        return await declared(db, member, pid, version)
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app("personal"))
+        for level in (None, "normal", None):
+            assert (await _save(world.a, ANA, pid, app(level)))[0] == 200
+            status, got = await _publish(world.a, ANA, pid)
+            assert status == 200, got
+        live = await _call("get_version", world.a, ANA, pid, version="4")
+        monkeypatch.setattr(packages.store, "declared_levels", told)
+        out = [live[1].get("levels"), await lines(pid, 2, 4, app(None)), await lines(pid, 3, 4, app(None))]
+        order.clear()
+
+        async def moved(_db: Any, *, lock: bool = True, **_kw: Any) -> Any:
+            order.append("lock" if lock else "read")
+            return SimpleNamespace(version=at[lock])
+        monkeypatch.setattr(packages.host_store, "install_at_scope", moved)
+        for pair in ([2, 2], [3, 2]):
+            at[:] = pair
+            token = bind_tenant(world.a)
+            try:
+                async with packages._tenant_session() as db:
+                    out.append((await packages._installed_consent(
+                        db, _user(world.a, ANA), pid, "org", "", app(None), 4))[1])
+            finally:
+                release_tenant(token)
+        return out
+
+    levels, moved, third, early, late = _run(world, go)
+    lowered = "Lowers the level of the field `visit.price` from personal to normal."
+    assert not levels and lowered in moved and lowered not in third
+    assert lowered in early and lowered in late
+    assert order == ["read", 2, "lock", "read", 3, "lock", 2]
+
+
 def test_r8_a_new_object_with_rules_stores_them_with_its_fields(world) -> None:
     pid = _run(world, lambda: _live(world.a, ANA, _manifest(_mid(), [_visit(rules=[_FLOW])])))
     stored = _objects(world, pid)[0][3]

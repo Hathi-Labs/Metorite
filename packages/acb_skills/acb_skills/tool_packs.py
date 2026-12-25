@@ -4254,11 +4254,10 @@ def _screen_places_on(org: object) -> bool:
         return False
 
 
-def _sensitive_fields_on(org: object) -> bool:
-    """True when *org* is on ``STUDIO_FIELD_SENSITIVITY_ORGS``. It asks
-    ``acb_common.studio_flags.field_sensitivity_on``, the one reader, and fails closed."""
+def _sensitive_words_on(org: object) -> bool:
+    """``acb_common.studio_flags.sensitive_words_on`` for *org*. It fails closed."""
     try:
-        from acb_common.studio_flags import field_sensitivity_on as _on
+        from acb_common.studio_flags import sensitive_words_on as _on
 
         return bool(_on(str(org or "").strip() or None))
     except Exception:  # never teach a key that the publish refuses
@@ -4298,7 +4297,7 @@ def pack_rules(found: Pack) -> str:
     ``STUDIO_FILE_UPLOAD_ORGS`` and the map rule for an org on ``MAPS_ORGS``.
     The map rule brings the place rule for an org on ``MAPS_PLACE_ORGS`` (MAPS-3b).
     The pack ``studio`` adds ``MIRA_SENSITIVE_RULES`` for an org on
-    ``STUDIO_FIELD_SENSITIVITY_ORGS`` (SHARE-2c-2c, task 6729).
+    ``STUDIO_FIELD_SENSITIVITY_ORGS`` and ``STUDIO_APP_ROLES_ORGS`` (SHARE-2c-2c, task 6729).
     The pack ``email`` adds :data:`_EMAIL_ACT_RULES` for an org on
     ``CHAT_ACT_RULES_ORGS`` (task 2874).
     The org comes from the run binding, never from input (R5)."""
@@ -4311,7 +4310,7 @@ def pack_rules(found: Pack) -> str:
             org = current_tenant()
         except Exception:  # no binding reads as no org
             org = None
-        more = MIRA_SENSITIVE_RULES if found.slug == "studio" and org and _sensitive_fields_on(org) else ""
+        more = MIRA_SENSITIVE_RULES if found.slug == "studio" and org and _sensitive_words_on(org) else ""
         if org and code_first_on(org):
             rules = CODE_FIRST_RULES[found.slug] + more
             if found.slug == "studio-code" and _file_upload_on(org):
