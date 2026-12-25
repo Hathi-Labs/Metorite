@@ -1,15 +1,15 @@
 "use client";
 
 /**
- * One group (TC-4): its header, the search inside it, and its two tabs. One is
- * its messages, and the other is what happened in it (TC-5b). The tab is in the
- * address, so Back closes it. A person who is not on the list sees no tab.
+ * One group (TC-4): its header, the search inside it, and its tabs: what
+ * happened in it (TC-5b), its messages, and its files (FILES-4b) when it has
+ * one. The tab is in the address, so Back closes it. A person who is not on the list sees no tab.
  *
  * On a phone the header is the app's one bar, with the way back to the list.
  */
 
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
@@ -18,8 +18,10 @@ import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { OverflowTip } from "@/components/ui/OverflowTip";
 
-import type { TeamChat } from "../lib/api";
+import { readFiles, type FilePage, type TeamChat } from "../lib/api";
+import { FileLoader } from "../lib/files";
 import { whatIsKept, whoReads } from "../lib/words";
+import GroupFiles from "./GroupFiles";
 import GroupMenu, { type GroupAct } from "./GroupMenu";
 import MessageThread, { type Target } from "./MessageThread";
 import SearchResults, { MIN_WORDS } from "./SearchResults";
@@ -28,12 +30,16 @@ import WhatHappened from "./WhatHappened";
 export const groupHref = (chatId: string, messageId?: string | null) =>
   messageId ? `/team-chats/${chatId}?message=${messageId}` : `/team-chats/${chatId}`;
 
-const happenedHref = (chatId: string) => `/team-chats/${chatId}?view=happened`;
+/** The tabs that the address can hold. The messages are the bare address. */
+export type GroupView = "messages" | "happened" | "files";
+
+const viewHref = (chatId: string, view: Exclude<GroupView, "messages">) => `/team-chats/${chatId}?view=${view}`;
 
 const TABS = [
   { id: "happened", label: "What happened" },
   { id: "messages", label: "Messages" },
 ];
+const FILES_TAB = { id: "files", label: "Files" };
 const PANEL = "team-chat-panel";
 
 const BACK = { href: "/team-chats", label: "Back to the groups" };
@@ -49,7 +55,7 @@ export default function GroupPane({
   me,
   isMobile,
   messageId,
-  happened,
+  view,
   onAct,
   onGone,
 }: {
@@ -59,18 +65,20 @@ export default function GroupPane({
   isMobile: boolean;
   /** The message of the address, or null. */
   messageId: string | null;
-  /** The tab "What happened" of the address. */
-  happened: boolean;
+  /** The tab of the address. */
+  view: GroupView;
   /** An act of the menu, or undefined for a person who is no admin. */
   onAct?: (act: GroupAct) => void;
   onGone: () => void;
 }) {
   const router = useRouter();
+  const happened = view === "happened";
+  const inFiles = view === "files";
   const [target, setTarget] = useState<Target>({ id: messageId, n: 0 });
   // The address can change while the group stays: a link to another message, or Back.
   const [seen, setSeen] = useState(messageId);
   // The other tab has no message in its address, and the messages keep their place under it.
-  if (!happened && seen !== messageId) {
+  if (view === "messages" && seen !== messageId) {
     setSeen(messageId);
     if (messageId !== target.id) setTarget({ id: messageId, n: target.n + 1 });
   }
@@ -87,6 +95,33 @@ export default function GroupPane({
   // The items stay under the messages once they were open, so they keep their place too.
   const [wasHappened, setWasHappened] = useState(happened);
   if (happened && !wasHappened) setWasHappened(true);
+
+  const [wasFiles, setWasFiles] = useState(inFiles);
+  if (inFiles && !wasFiles) setWasFiles(true);
+
+  // The bytes of the files live here, and they go with the group.
+  const [loader] = useState(() => new FileLoader(chat.id));
+  const gone = useRef(onGone);
+  useEffect(() => {
+    gone.current = onGone;
+  });
+  useEffect(() => {
+    loader.whenGone(() => gone.current());
+    return () => loader.close();
+  }, [loader]);
+
+  // One read when the group opens says if it has a file. A link to WhatsApp says
+  // nothing about that: the files can be off for the company.
+  const [firstFiles, setFirstFiles] = useState<FilePage | null>(null);
+  const canRead = chat.can_read;
+  useEffect(() => {
+    if (!canRead) return;
+    const ctl = new AbortController();
+    // With no answer no tab shows. The messages say what is wrong.
+    readFiles(chat.id, null, null, ctl.signal).then(setFirstFiles, () => undefined);
+    return () => ctl.abort();
+  }, [chat.id, canRead]);
+  const hasFiles = inFiles || wasFiles || (firstFiles?.files.length ?? 0) > 0;
 
   const [search, setSearch] = useState<{ words: string; results: boolean } | null>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -134,13 +169,14 @@ export default function GroupPane({
       {chat.can_read ? (
         <Tabs
           variant="underline"
-          tabs={TABS}
-          activeTab={happened ? "happened" : "messages"}
+          tabs={hasFiles ? [...TABS, FILES_TAB] : TABS}
+          activeTab={view}
           panelId={PANEL}
           onTabChange={(id) => {
             setSearch(null);
-            if (happened === (id === "happened")) return;
-            router.push(id === "happened" ? happenedHref(chat.id) : groupHref(chat.id, seen), { scroll: false });
+            if (id === view) return;
+            const href = id === "happened" || id === "files" ? viewHref(chat.id, id) : groupHref(chat.id, seen);
+            router.push(href, { scroll: false });
           }}
         />
       ) : null}
@@ -186,12 +222,19 @@ export default function GroupPane({
         <div
           id={PANEL}
           role="tabpanel"
-          aria-labelledby={`${PANEL}-tab-${happened ? "happened" : "messages"}`}
+          aria-labelledby={`${PANEL}-tab-${view}`}
           className="relative flex min-h-0 flex-1 flex-col"
         >
           {/* The messages stay under the results and the other tab, so they keep their place. */}
-          <div className={`flex min-h-0 flex-1 flex-col ${showResults || happened ? "invisible" : ""}`}>
-            <MessageThread chat={chat} target={target} onNewest={() => go(null)} onGone={onGone} />
+          <div className={`flex min-h-0 flex-1 flex-col ${showResults || view !== "messages" ? "invisible" : ""}`}>
+            <MessageThread
+              chat={chat}
+              target={target}
+              loader={loader}
+              shown={!showResults && view === "messages"}
+              onNewest={() => go(null)}
+              onGone={onGone}
+            />
           </div>
           {wasHappened ? (
             <div className={`absolute inset-0 overflow-y-auto ${showResults || !happened ? "invisible" : ""}`}>
@@ -204,6 +247,19 @@ export default function GroupPane({
                   onGone={onGone}
                 />
               </div>
+            </div>
+          ) : null}
+          {wasFiles ? (
+            <div className={`absolute inset-0 flex flex-col ${showResults || !inFiles ? "invisible" : ""}`}>
+              <GroupFiles
+                chatId={chat.id}
+                loader={loader}
+                first={firstFiles}
+                shown={inFiles && !showResults}
+                hrefOf={(id) => groupHref(chat.id, id)}
+                onPick={openItem}
+                onGone={onGone}
+              />
             </div>
           ) : null}
           {showResults ? (
