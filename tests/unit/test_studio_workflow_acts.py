@@ -1028,15 +1028,17 @@ ROWS = {
 }
 
 
-def test_the_18_rows_are_covered_and_the_ceiling_is_zero() -> None:
+def test_the_18_rows_are_covered_and_only_the_safe_test_is_debt() -> None:
     from acb_skills import chat_parity as cp
 
     assert len(ROWS) == 18
     for key, tool in ROWS.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT and key not in cp.EXEMPT, key
     assert cp.ALSO["PUT /api/workflows/{}"] == ("studio_workflow_build",)
-    assert not [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "workflows"]
-    assert cp.DEBT_CEILING["workflows"] == 0
+    # FO-61a (task 4475) added Safe test. Task 6794 pays it, and then this list is empty again.
+    left = [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "workflows"]
+    assert left == ["POST /api/workflows/{}/safe-test"]
+    assert cp.DEBT_CEILING["workflows"] == len(left) == 1
     assert 3903 in cp.WAVES["P-6"][2]
 
 
