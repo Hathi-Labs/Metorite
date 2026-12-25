@@ -153,7 +153,8 @@ export const FULL_LATER = `${APPLIES_LATER} It needs a free seat then, and none 
 export type TierOption = { value: string; label: string; description: string };
 
 /**
- * The tiers that this row may move to. An empty list draws no control.
+ * The tiers that this row may move to. An empty list draws no control. With one
+ * tier it is empty, because no other tier is left.
  *
  * It is a courtesy, not the rule: the Console refuses an inactive member and a
  * member with no seat. It leaves out the tier that already waits, because a
@@ -166,7 +167,7 @@ export function tierOptions(
   seats: readonly SeatRow[],
 ): TierOption[] {
   const present = tierOf(m, tiers);
-  if (!present || !isTiered(tiers)) return [];
+  if (!present) return [];
   if (m.status === "suspended" || m.status === "removed") return [];
   const full = (slug: string) => seats.find((s) => s.plan_slug === slug)?.available === 0;
   return tiers
