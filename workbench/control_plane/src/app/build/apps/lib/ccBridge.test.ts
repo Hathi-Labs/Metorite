@@ -1321,6 +1321,19 @@ describe("the click write of the screen dispatcher (STU-L1e)", () => {
     expect(calls.slice(2).every((c) => c.clicked === undefined)).toBe(true);
   });
 
+  // BRAIN-8c. Mutation: accept `crm.` in CLICK_ACTION of `dataDoor.tsx` -> red.
+  it("a real click never stores a CRM deal or a project task: each one takes the card", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    w.active = true;
+    for (const action of ["crm.update_deal", "projects.create_task"]) {
+      await d(RUN(action, { record_id: "r1" }));
+      w.t += CLICK_SPAN_MS;
+    }
+    expect(calls.map((c) => [c.action, c.clicked])).toEqual([["crm.update_deal", undefined], ["projects.create_task", undefined]]);
+  });
+
   it("a delete keeps the card, and so do a declared id, a render and an action of another source", async () => {
     const { w, gate } = world();
     const { ask, calls } = recordingAsk();
