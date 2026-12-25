@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -141,15 +142,27 @@ def test_a_path_skip_is_an_if_on_the_job_never_a_trigger_filter(job, area):
 
 def test_the_unit_shards_follow_the_changes_job_and_the_aggregate_is_never_skipped():
     # CIV-3. The shards run a selection. A FAILED `changes` job must not skip
-    # them (a skip counts as a pass), and the required aggregate stays `always()`.
+    # them (a skip counts as a pass), and the required aggregate runs after a red one.
     jobs = _jobs()
     assert "changes" in jobs["test"]["needs"]
     cond = jobs["test"]["if"]
     assert "!cancelled()" in cond and "always()" not in cond
     assert "needs.changes.outputs.full" not in cond, "the shards decide inside, not by an if"
-    assert jobs["unit-tests"]["if"] == "always()"
+    assert jobs["unit-tests"]["if"] == "${{ !cancelled() }}"
     assert jobs["unit-tests"]["name"] == "Unit tests"
     assert "paths" not in (yaml.safe_load(_PR_CHECK.read_text(encoding="utf-8"))[True]["pull_request"] or {})
+
+
+def test_no_job_of_a_replaced_run_waits_for_a_runner():
+    # Task 6761. A new push cancels the old run. A job with `always()` still asks
+    # for a runner then, and the old run holds the concurrency group until it
+    # gets one, so the new run waits. A plain `cancelled()` does the same.
+    text = _PR_CHECK.read_text(encoding="utf-8")
+    assert yaml.safe_load(text)["concurrency"]["cancel-in-progress"] is True
+    for name, job in _jobs().items():
+        cond = str(job.get("if", "")).replace("!cancelled()", "")
+        assert not re.search(r"\b(always|cancelled)\(\)", cond), (
+            f"{name}: this job keeps a cancelled run open. Use !cancelled()")
 
 
 def test_the_frontend_unit_job_is_never_skipped_by_path():
