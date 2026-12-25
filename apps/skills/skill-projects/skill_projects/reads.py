@@ -1103,7 +1103,9 @@ async def _my_health() -> str:
     """RSA-2e: the health of the member's lists (``GET /projects/my/health``)."""
     facts = (await get("/projects/my/health")) or {}
     counts = facts.get("counts") or {}
-    listed = ", ".join(f"{str(k).lower()} {int(v)}" for k, v in sorted(counts.items()))
+    # The route counts each task of mine, finished and binned ones too.
+    listed = ", ".join(f"{str(k).lower()} {int(v)}" for k, v in sorted(counts.items())
+                       if str(k).upper() not in ("DONE", "TRASH"))
     return "\n".join([
         "The health of my lists:",
         f"- Open tasks in each list: {listed or 'none'}",
@@ -1148,6 +1150,11 @@ async def my_work(
     which = "inbox" if untriaged else (view or "assigned").strip().lower()
     if which not in _MY_VIEWS:
         return f"Unknown view {data(view)}. Use one of: {', '.join(_MY_VIEWS)}."
+    context = context.strip()
+    if context and which not in ("inbox", *_MY_LISTS):
+        # Never a wider list with no word about the filter.
+        return ("context narrows these views only: inbox, "
+                f"{', '.join(_MY_LISTS)}. Call my_work again with one of them.")
     if which == "health":
         return await _my_health()
     params: dict[str, Any] = {"page": max(1, int(page or 1)), "page_size": MAX_PAGE}
@@ -1168,8 +1175,8 @@ async def my_work(
             # D170 (INB-1, 2026-11-03): the inbox is the captures, the rows
             # of INBOX disposition. The app's list reads the same filter.
             params["disposition"] = "INBOX"
-        if context.strip():
-            params["context"] = context.strip()
+        if context:
+            params["context"] = context
         payload = await get("/projects/my/inbox", params)
         title = "New in My tasks: assigned to me, not planned yet. A ready agent task (D170 amendment) is not here. It shows under Next or Someday." if untriaged else "My task inbox"
         # The personal project is where a private task lives (D53). Named
@@ -1183,8 +1190,8 @@ async def my_work(
         # too (`VIEW_FLAGS.all`), so a task that waits for its day is listed.
         params["disposition"], title = _MY_LISTS[which]
         params["include_deferred"] = True
-        if context.strip():
-            params["context"] = context.strip()
+        if context:
+            params["context"] = context
         payload = await get("/projects/my/inbox", params)
     elif which == "archived":
         # ARC-1: the one list route over mine, filed tasks only. The app's
@@ -1200,6 +1207,9 @@ async def my_work(
         title = "Assigned to me"
     rows = (payload or {}).get("rows") or []
     total = int((payload or {}).get("total") or 0)
+    if not rows and context:
+        return "\n".join([*home, f"{title}: nothing with the context {data(context)}. "
+                          "A context matches as it is written, such as @calls."])
     if not rows:
         return "\n".join([*home, f"{title}: nothing."])
     plans: dict[str, Any] = {}
@@ -1218,6 +1228,9 @@ async def my_work(
             overlay.append(f"deferred until {_day(row['defer_until'])}")
         if which == "waiting":
             overlay += _waiting_facts(row)
+        if which == "next" and row.get("is_mine") is False:
+            # The Next list of the screen holds only tasks assigned to me.
+            overlay.append("not assigned to me, so the Next list of the app leaves it out")
         if overlay:
             head += " · " + " · ".join(overlay)
         out.append(head)

@@ -3771,7 +3771,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/packSwi
 
 ## 10. Retire the specialist assistants (RSA, owner 2026-11-30)
 
-**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749), RSA-2a (CRM, task 4564) and RSA-2d (`task-manager` and `apis-config`, task 6759) are BUILT, dark (2026-12-24). RSA-3 (task 4551) has rows H and M BUILT, dark, and its other rows and RSA-4 are DESIGN.
+**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749), RSA-2a (CRM, task 4564) and RSA-2d (`task-manager` and `apis-config`, task 6759) are BUILT, dark (2026-12-24). RSA-3 (task 4551) has rows H and M BUILT, dark, and its other rows and RSA-4 are DESIGN. RSA-2e (task 6762) is BUILT, with no flag.
 
 The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
 
@@ -4039,13 +4039,13 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 
 | Acts of `task-manager` | Where each act goes |
 |---|---|
-| Read one task or its subtasks: `my_tasks_detail`, `my_tasks_subtasks` | `task_detail` of `projects` |
+| Read one task or its subtasks: `my_tasks_detail`, `my_tasks_subtasks` | `task_detail` of `projects`. `my_task` of `projects` gives my own overlay of the task: the energy, the context and my time block |
 | List my tasks: `my_tasks_list` | `my_work` of `projects`. RSA-2e (task 6762) gave it the Next, Waiting, Someday and Reference lists, and a filter by context. The Waiting list says who each task waits on, and since when. `list_tasks` finds a word in the title or the description |
 | List projects: `my_tasks_list_projects` | `projects_tree` of `projects` for the company projects, and `my_areas` of `projects-reminders` for my private Areas |
 | Find a person: `my_tasks_people` | `people_for` of `projects`, by name, address or title, 8 rows at most. `people_directory` of `people` searches by title, department and team, and by skill with the HR right. `fit_for_task` of `projects-plan` ranks people for one task by skill |
 | Capture: `my_tasks_capture`, `my_tasks_capture_many` | `create_personal_task` of `projects`, one call for each task. The model splits a paragraph itself. Nothing skips a duplicate |
 | Triage: `my_tasks_clarify`, `my_tasks_organize`, `my_tasks_move` | `set_my_overlay`, `update_task`, `move_task` and `defer` of `projects`. The model proposes the next step itself |
-| Change: `my_tasks_update`, `my_tasks_complete`, `my_tasks_set_stage`, `my_tasks_delegate`, `my_tasks_add_subtasks` | `update_task`, `complete`, `assign` and `add_subtasks` of `projects` |
+| Change: `my_tasks_update`, `my_tasks_complete`, `my_tasks_set_stage`, `my_tasks_delegate`, `my_tasks_add_subtasks` | `update_task`, `complete`, `assign` and `add_subtasks` of `projects`. `set_my_overlay` and `defer` hold my context, energy, deep work and snooze date. A delegation is `assign` and then `set_my_overlay` with WAITING and `waiting_on` |
 | Archive: `my_tasks_archive` | `archive_task` and `unarchive_task` of `projects-bulk` |
 | Plan a project: `my_tasks_plan_project` | `propose_plan` and `create_project` of `projects-plan` |
 | The day: `my_tasks_schedule`, `my_tasks_unschedule`, `my_tasks_list_schedule`, `my_tasks_plan_day`, `my_tasks_replan_day`, `my_tasks_rollover`, `my_tasks_day_digest`, `my_tasks_set_one_thing` | The same tools, in the `calendar-day` pack |

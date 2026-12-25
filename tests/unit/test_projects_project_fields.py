@@ -818,14 +818,42 @@ async def test_the_waiting_list_says_who_and_since_when(monkeypatch) -> None:
 
 
 async def test_the_health_view_reads_the_health_route_only(monkeypatch) -> None:
-    """Mutation: count the rows of one page here -> red."""
+    """The line says "Open tasks", so it leaves out the finished and binned ones that
+    the route counts. Mutation: count the rows of one page here, or print each
+    count of the route -> red."""
     calls = fake_gateway(monkeypatch, _gateway({("GET", "/projects/my/health"): {
-        "counts": {"NEXT": 4, "WAITING": 2}, "oldest_inbox_at": "2026-12-01T08:00:00+00:00",
+        "counts": {"DONE": 214, "NEXT": 4, "TRASH": 3, "WAITING": 2}, "oldest_inbox_at": "2026-12-01T08:00:00+00:00",
         "stale_waiting": 1, "projects_without_next_action": 3}}))
     out = await skill_projects.my_work(view="health")
     assert [c["path"] for c in calls] == ["/projects/my/health"]
-    assert "next 4, waiting 2" in out and "2026-12-01" in out
+    assert "list: next 4, waiting 2\n" in out and "2026-12-01" in out
     assert "more than 5 days: 1" in out and "no next action: 3" in out
+
+
+@pytest.mark.parametrize("view", ["assigned", "", "archived", "health"])
+async def test_a_context_never_gives_a_wider_list(view: str, monkeypatch) -> None:
+    """Mutation: ignore ``context`` for a view that cannot filter -> red."""
+    calls = fake_gateway(monkeypatch, _gateway({}))
+    out = await skill_projects.my_work(view=view, context="@calls")
+    assert calls == [] and out.startswith("context narrows these views only: inbox, next")
+
+
+async def test_an_empty_context_says_how_a_context_matches(monkeypatch) -> None:
+    fake_gateway(monkeypatch, _gateway({("GET", "/projects/my/inbox"): {"rows": [], "total": 0}}))
+    out = await skill_projects.my_work(view="next", context="calls")
+    assert "nothing with the context" in out and "such as @calls" in out
+
+
+async def test_the_next_list_marks_a_task_that_is_not_mine(monkeypatch) -> None:
+    """The screen shows Next only for a task assigned to me (``myTasks.ts``).
+    Mutation: drop the mark -> red."""
+    rows = [{"id": TASK, "task_number": 9, "title": "Mine", "is_mine": True},
+            {"id": TASK, "task_number": 10, "title": "Not mine", "is_mine": False}]
+    fake_gateway(monkeypatch, _gateway({
+        ("GET", "/projects/my/inbox"): {"rows": rows, "total": 2}}))
+    out = await skill_projects.my_work(view="next")
+    marked = [line for line in out.splitlines() if "leaves it out" in line]
+    assert len(marked) == 1 and "#10" in marked[0]
 
 
 async def test_an_unknown_view_reads_nothing(monkeypatch) -> None:

@@ -911,6 +911,7 @@ class TestTheListsInTheChat:
 
         out = await self._say(armed, monkeypatch, A, view="health")
         assert "waiting 1" in out and "more than 5 days: 0" in out
+        assert "a_done" in armed.t and "done" not in out, "a finished task is not open"
         since(9)
         try:
             out = await self._say(armed, monkeypatch, A, view="health")
