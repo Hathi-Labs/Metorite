@@ -761,6 +761,7 @@
       "tests/unit/test_studio_files_sweep_r8.py",
       "tests/unit/test_studio_folder_r8.py",
       "tests/unit/test_studio_formula_r8.py",
+      "tests/unit/test_studio_hidden_size_r8.py",
       "tests/unit/test_studio_hierarchy_r8.py",
       "tests/unit/test_studio_implicit_aggregate_r8.py",
       "tests/unit/test_studio_install_tool_r8.py",

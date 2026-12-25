@@ -2192,8 +2192,9 @@ def move_guard(live: Sequence[StudioObject], objects: Sequence[Any],
 
 #: The rules that write their target.
 _FILLS = (FORMULA, ROLLUP, LOOKUP)
-#: The most bytes that a hidden value counts for in :func:`check_move_size`.
-_MOVE_HIDDEN_BYTES = MAX_RECORD_BYTES // 2
+#: The most bytes that the kept hidden values of a record count for, in
+#: :func:`check_move_size` and in :func:`_record_text`: half of the record cap.
+_HIDDEN_ROOM = MAX_RECORD_BYTES // 2
 
 
 def _reads_hidden(name: str, rule: Rule, secret: Mapping[str, frozenset[str]]) -> bool:
@@ -2246,7 +2247,7 @@ def check_move_size(fields: Sequence[FieldSpec], secret: Collection[str],
     known = sum(entry_bytes(k, v) for k, v in data.items())
     seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in secret)
     most = sum(max_entry_bytes(f) for f in fields if f.key in secret)
-    if known + min(most, max(MAX_RECORD_BYTES - seen, 0), _MOVE_HIDDEN_BYTES) > MAX_RECORD_BYTES:
+    if known + min(most, max(MAX_RECORD_BYTES - seen, 0), _HIDDEN_ROOM) > MAX_RECORD_BYTES:
         raise RecordError(_SIZE_TEXT)
 
 
@@ -6269,8 +6270,8 @@ def _check_line_of(held: _Held, link: _Lines, parent: str,
 
 #: Fix round 4 (rule 18). The one text of a record over the cap, for a viewer
 #: that cannot read each value of the record.
-_SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The store counts "
-              "each value that you cannot read at its largest size, so shorten a long value.")
+_SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The store keeps room "
+              "for the values that you cannot read. Keep the text that you can read shorter.")
 
 
 def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[str, Any],
@@ -6278,14 +6279,20 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     """Fix round 4 (rule 18). The JSON of a change, under the record cap. For a
     viewer that cannot read each value of the record, the cap decides on
     data that the viewer can read: the size of each value that the viewer
-    reads, plus the largest size of each value that it cannot. That bound is
-    at least the real size, so the real cap never decides on hidden data.
+    reads, plus a room for the values that it cannot. That room is at least
+    the real size, so the real cap never decides on hidden data.
 
-    A hidden value that the change keeps counts at the smaller of two bounds:
-    the largest value of its field (``max_entry_bytes``), and the room that
-    the visible values of the stored record leave. A hidden roll-up target in
-    *fresh*, which a derived write computes again, counts at its largest. A
-    hidden formula target that does not read hidden data counts as it is.
+    The hidden values that the change keeps take the smallest of three rooms:
+    the largest value of each field (``max_entry_bytes``), what the other values
+    of the stored record leave, and half of the cap (SHARE-1h). ⚠️ The half
+    holds only while their stored size is at most that half. Above it, only the
+    first two hold, so the visible data cannot grow. So a viewer learns one
+    fact at most, "over half or not", and no size. A member write that does not
+    grow the visible data always fits.
+
+    A hidden roll-up target in *fresh*, which a derived write computes again,
+    counts at its largest, outside these rooms. A hidden formula target that does
+    not read hidden data counts as it is, before and after the change.
     Each refusal gets one text. The owner gets the real cap. A value that only
     the surface withholds counts as it is (SHARE-2b, :meth:`_View.no_right_on`)."""
     hidden = (frozenset() if held.scope is None or before is None
@@ -6302,9 +6309,12 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
         return sum(max_entry_bytes(by_key[k]) if k in by_key else MAX_RECORD_BYTES for k in keys)
 
     known = sum(entry_bytes(k, v) for k, v in after.items() if k not in same and k not in new)
-    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in hidden)
-    room = min(most(same), max(MAX_RECORD_BYTES - seen, 0)) + most(new)
-    if known + room > MAX_RECORD_BYTES:
+    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in same and k not in new)
+    kept = sum(entry_bytes(k, v) for k, v in before.items() if k in same)
+    room = min(most(same), max(MAX_RECORD_BYTES - seen, 0))
+    if kept <= _HIDDEN_ROOM:
+        room = min(room, _HIDDEN_ROOM)
+    if known + room + most(new) > MAX_RECORD_BYTES:
         raise RecordError(_SIZE_TEXT)
     try:
         return record_json(after)

@@ -37,6 +37,7 @@ R8 half is ``test_studio_row_rules_r8.py``.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 import re
 from pathlib import Path
@@ -781,35 +782,208 @@ def test_a_grant_cannot_hide_the_field_that_links_a_line_to_its_record() -> None
     assert validate_manifest(doc) == []
 
 
-@pytest.mark.parametrize("spec", [
-    {"key": "t", "type": "text"}, {"key": "lt", "type": "longText"},
-    {"key": "n", "type": "number"}, {"key": "m", "type": "money"},
-    {"key": "d", "type": "date"}, {"key": "dt", "type": "datetime"},
-    {"key": "c", "type": "checkbox"}, {"key": "p", "type": "person"},
-    {"key": "e", "type": "email"}, {"key": "r", "type": "relation", "to": "x"},
-    {"key": "f", "type": "file"}, {"key": "u", "type": "url"}, {"key": "ph", "type": "phone"},
-    {"key": "g", "type": "geo"}, {"key": "s", "type": "select", "options": ["a", "ünï"]},
-    {"key": "ms", "type": "multiSelect", "options": ["a", "bb", "ccc"]},
-    {"key": "tm", "type": "text", "many": True},
-])
-def test_the_largest_value_of_a_field_fits_its_bound(spec: dict[str, Any]) -> None:
-    """Rule 18. ``max_entry_bytes`` holds the largest value of each type."""
-    field = sf.parse_field_spec(spec)
-    worst = {
-        "text": "\x01" * sf.MAX_TEXT_CHARS, "longText": "\x01" * sf.MAX_LONG_TEXT_CHARS,
-        "number": -0.00012345678901234567, "money": {"minor": -(10**15 - 1), "currency": "INR"},
-        "date": "2026-12-31", "datetime": "2026-12-31T23:59:59.999999Z", "checkbox": False,
-        "person": "a" * 240 + "@example.test", "email": "a" * 240 + "@example.test",
-        "relation": {"id": "a" * sf.MAX_ID_CHARS},
-        "file": {"id": "00000000-0000-0000-0000-000000000000"},
-        "url": "https://x.test/" + "\u00fc" * (sf.MAX_URL_CHARS - 15),
-        "phone": "+123456789012345", "geo": {"lat": -89.12345678901234, "lng": -179.1234567890123},
-        "select": "ünï", "multiSelect": ["a", "bb", "ccc"],
-    }[field.type]
-    value = [worst] * sf.MAX_MANY_ITEMS if field.many else worst
-    sf.check_value(field, value)
-    assert sf.entry_bytes(field.key, value) <= sf.max_entry_bytes(field)
+#: SHARE-1h. One spec and its largest value for each name of ``FIELD_TYPES``. The spec is the
+#: widest one of the type. A new type with no row here fails the test below.
+_LARGEST: dict[str, tuple[dict[str, Any], Any]] = {
+    "text": ({}, "\x01" * sf.MAX_TEXT_CHARS),
+    "longText": ({}, "\x01" * sf.MAX_LONG_TEXT_CHARS),
+    "number": ({}, -0.00012345678901234567),
+    "money": ({}, {"minor": -(10**15 - 1), "currency": "INR"}),
+    "date": ({}, "2026-12-31"),
+    "datetime": ({}, "2026-12-31T23:59:59.999999Z"),
+    "checkbox": ({}, False),
+    "select": ({"options": ["a", "\u00fcn\u00ef"]}, "\u00fcn\u00ef"),
+    "multiSelect": ({"options": ["a", "bb", "ccc"]}, ["a", "bb", "ccc"]),
+    "person": ({}, "a" * 240 + "@example.test"),
+    "relation": ({"to": "x"}, {"id": "a" * sf.MAX_ID_CHARS}),
+    "file": ({}, {"id": "00000000-0000-0000-0000-000000000000"}),
+    "url": ({}, "https://x.test/" + "\u00fc" * (sf.MAX_URL_CHARS - 15)),
+    "email": ({}, "a" * 240 + "@example.test"),
+    "phone": ({}, "+123456789012345"),
+    "geo": ({}, {"lat": -89.12345678901234, "lng": -179.1234567890123}),
+    "richText": ({}, "\x01" * sf.MAX_RICH_TEXT_CHARS),
+    "rating": ({"min": 0, "max": sf.MAX_RATING_BOUND}, sf.MAX_RATING_BOUND),
+    "duration": ({}, sf.MAX_DURATION_SECONDS - 1),
+    "quantity": ({"units": ["\x01" * sf.MAX_UNIT_CHARS]},
+                 {"value": "-999999999999999.999999", "unit": "\x01" * sf.MAX_UNIT_CHARS}),
+    "percent": ({}, -(sf.MAX_PERCENT_BP - 1)),
+    "barcode": ({"format": "qr"}, "\U0001f600" * sf.MAX_QR_CHARS),
+    "autonumber": ({"prefix": "P" * sf.MAX_AUTONUMBER_PREFIX},
+                   "P" * sf.MAX_AUTONUMBER_PREFIX + str(sf.MAX_AUTONUMBER)),
+    "coded": ({"system": "S" * sf.MAX_CODE_SYSTEM_CHARS},
+              {"system": "S" * sf.MAX_CODE_SYSTEM_CHARS, "code": "\U0001f600" * sf.MAX_CODED_CHARS}),
+}
 
+
+def _of(kind: str, **more: Any) -> sf.FieldSpec:
+    return sf.parse_field_spec({"key": "secret", "type": kind, **more})
+
+
+@pytest.mark.parametrize("many", [False, True])
+@pytest.mark.parametrize("kind", sf.FIELD_TYPES)
+def test_the_largest_value_of_a_field_fits_its_bound(kind: str, many: bool) -> None:
+    """Rule 18. ``max_entry_bytes`` holds the largest value of each type. SHARE-1h: each type
+    has a bound of its own, so none falls to the whole record.
+    Mutation: drop one type from ``_max_value_bytes``."""
+    assert set(_LARGEST) == set(sf.FIELD_TYPES), "a new type needs its largest value here"
+    extra, worst = _LARGEST[kind]
+    if many:
+        if sf.validate_field_spec({"key": "secret", "type": kind, "many": True, **extra}):
+            return  # the type takes no `many`
+        extra, worst = {**extra, "many": True}, [worst] * sf.MAX_MANY_ITEMS
+    field = _of(kind, **extra)
+    sf.check_value(field, worst)
+    assert sf.entry_bytes(field.key, worst) <= sf.max_entry_bytes(field)
+    assert sf._max_value_bytes(field) != sf.MAX_RECORD_BYTES, f"{kind} has no bound of its own"
+
+
+def test_a_type_that_the_bounds_do_not_know_gets_the_whole_record() -> None:
+    """The bound fails closed."""
+    assert sf._max_value_bytes(dataclasses.replace(_of("text"), type="hologram")) == sf.MAX_RECORD_BYTES
+
+
+@pytest.mark.parametrize(("kind", "narrow"), [
+    ("rating", {"min": 1, "max": 2}), ("quantity", {"units": ["g"]}),
+    ("barcode", {"format": "ean13"}), ("barcode", {"format": "code128"})])
+def test_the_bound_does_not_follow_the_spec_of_today(kind: str, narrow: dict[str, Any]) -> None:
+    """SHARE-1h. A stored value can come from an older, wider version of the field."""
+    extra, worst = _LARGEST[kind]
+    assert sf.max_entry_bytes(_of(kind, **narrow)) == sf.max_entry_bytes(_of(kind, **extra))
+    assert sf.entry_bytes("secret", worst) <= sf.max_entry_bytes(_of(kind, **narrow))
+
+
+def test_the_bound_of_a_select_follows_the_options_of_today() -> None:
+    """A KNOWN GAP of SHARE-1h, measured and not repaired. An option that a later version
+    dropped can be longer than the bound. The gap is 238 bytes for a ``select`` with the
+    longest option in Hindi, and 23,758 bytes for a full ``multiSelect``. Each value check
+    refuses the old value before the record cap, so no save reaches the gap
+    (``test_r8_a_value_of_an_older_spec_never_lets_the_real_cap_decide``)."""
+    old = "\u0915" * 80
+    was, now = _of("select", options=["aa", old]), _of("select", options=["aa"])
+    assert sf.entry_bytes("secret", old) - sf.max_entry_bytes(now) == 238
+    with pytest.raises(sf.FieldError):
+        sf.check_value(now, sf.check_value(was, old))
+    names = [f"{i:02d}" + "\u0915" * 78 for i in range(sf.MAX_OPTIONS)]
+    many, few = _of("multiSelect", options=names), _of("multiSelect", options=names[:1])
+    assert sf.entry_bytes("secret", names) - sf.max_entry_bytes(few) == 23_758
+    with pytest.raises(sf.FieldError):
+        sf.check_value(few, sf.check_value(many, names))
+
+
+# ── SHARE-1h: the room of the hidden values ──
+
+
+def _held_hiding(*keys: str, rules: list[dict[str, Any]] | None = None) -> Any:
+    """An object with a visible `note`, a visible `n` and hidden *keys*, as a batch holds it
+    for a clerk. A key `twice` is a number, and each other key is a long text."""
+    fields = [_field("note", "longText"), _field("n", "number"),
+              *(_field(k, "number" if k == "twice" else "longText") for k in keys)]
+    grants = sa.parse_access([{"role": "clerk", "read": "all", "write": "all", "hide": list(keys)}])
+    parsed = tuple(parse_rules(rules or []))
+    scope = sa.scope_for(grants, sa.Viewer(ME, frozenset({"clerk"})), owner=False, rules=parsed)
+    return store._Held(name="doc", fields=fields, rules=parsed, scope=scope)
+
+
+def _field(key: str, kind: str) -> sf.FieldSpec:
+    return sf.parse_field_spec({"key": key, "type": kind})
+
+
+def _sized(key: str, size: int) -> dict[str, str]:
+    """One entry whose part of the record takes *size* bytes."""
+    n = size - sf.entry_bytes(key, "")
+    return {key: "\x01" * (n // 6) + "a" * (n % 6)}
+
+
+def _says(held: Any, before: dict[str, Any], after: dict[str, Any],
+          fresh: tuple[str, ...] = ()) -> str:
+    try:
+        store._record_text(held, before, after, fresh)
+    except sf.RecordError as exc:
+        return str(exc)
+    return "ok"
+
+
+@pytest.fixture
+def real_cap(monkeypatch) -> list[int]:
+    """The sizes that the REAL cap refused. The bound must refuse each one first."""
+    hits: list[int] = []
+    real = store.record_json
+
+    def spy(data: Any) -> str:
+        try:
+            return real(data)
+        except sf.RecordError:
+            hits.append(sum(sf.entry_bytes(k, v) for k, v in data.items()))
+            raise
+    monkeypatch.setattr(store, "record_json", spy)
+    return hits
+
+
+def test_the_real_cap_never_decides_on_hidden_data(real_cap) -> None:
+    """The model of SHARE-1h over a grid of sizes. A text that does not grow always saves. The
+    answer follows the hidden size in ONE way: at most half of the cap, or more."""
+    held, half, cap = _held_hiding("a", "b"), sf.MAX_RECORD_BYTES // 2, sf.MAX_RECORD_BYTES
+    seen: dict[tuple[bool, int, int], set[str]] = {}
+    for hidden in (24, 100, 20_000, half - 1, half, half + 1, 40_000, 60_000, cap - 20):
+        # The hidden size is the SUM of the two values.
+        parts = {**_sized("a", hidden - 12), **_sized("b", 12)}
+        for before in (12, 20, 5_000, half - 1, half, half + 1, 45_000):
+            if before + hidden > cap:
+                continue
+            for after in sorted({12, before - 1, before, before + 1, half - 1, half, half + 1,
+                                 cap - hidden, cap - hidden + 1, cap - 24, cap}):
+                if after < 12:
+                    continue
+                said = _says(held, {**_sized("note", before), **parts},
+                             {**_sized("note", after), **parts})
+                seen.setdefault((hidden > half, before, after), set()).add(said)
+                if after <= before:
+                    assert said == "ok", (hidden, before, after)
+                elif hidden <= half:
+                    assert (said == "ok") == (after <= half), (hidden, before, after)
+                else:
+                    assert said != "ok", (hidden, before, after)
+    # The hidden size changes no answer inside one half.
+    assert len(seen) > 100 and all(len(s) == 1 for s in seen.values())
+    assert real_cap == []
+
+
+def test_a_hidden_formula_over_visible_data_does_not_stop_an_equal_text(real_cap) -> None:
+    """`twice` is hidden, and it reads only `n`. So it counts as it is, before and after."""
+    rules = [{"name": "dbl", "kind": "formula", "target": "twice", "rounding": "half_up",
+              "expr": {"fn": "add", "args": [{"ref": "n"}, {"ref": "n"}]}}]
+    held = _held_hiding("a", "twice", rules=rules)
+    assert held.view().no_right_on({}) == {"a", "twice"} and not held.frozen
+    before = {**_sized("note", 40_000), "n": 7, "twice": 14, **_sized("a", 20_000)}
+    assert _says(held, before, dict(before)) == "ok"
+    assert _says(held, before, {**before, **_sized("note", 40_001)}) != "ok"
+    assert real_cap == []
+
+
+def test_a_fresh_roll_up_counts_at_its_largest_outside_the_half(real_cap) -> None:
+    """A derived write computes a hidden target again. Its size, before and after, changes
+    no answer, and it comes on top of the half."""
+    held, half = _held_hiding("a", "twice"), sf.MAX_RECORD_BYTES // 2
+    most = sf.max_entry_bytes(_field("twice", "number"))
+    for size, answer in ((half - most, "ok"), (half - most + 1, store._SIZE_TEXT)):
+        said = {_says(held, {"note": "x", "twice": was, **_sized("a", 20_000)},
+                      {**_sized("note", size), "twice": now, **_sized("a", 20_000)}, ("twice",))
+                for was in (1, 10**14) for now in (2, 10**15 - 1)}
+        assert said == {answer}, size
+    assert real_cap == []
+
+
+def test_the_owner_keeps_the_whole_cap_and_a_create_the_real_one() -> None:
+    held, full = _held_hiding("a"), _sized("note", sf.MAX_RECORD_BYTES)
+    owner = dataclasses.replace(held, scope=sa.scope_for(None, sa.Viewer(ME), owner=True))
+    assert _says(owner, {"note": "x"}, full) == "ok" == _says(held, None, full)
+    over = _says(owner, {"note": "x"}, _sized("note", sf.MAX_RECORD_BYTES + 1))
+    assert over.endswith("Shorten a long value.")
+
+
+def test_the_refusal_says_what_helps_and_names_no_size_of_a_hidden_value() -> None:
+    assert "Keep the text that you can read shorter." in store._SIZE_TEXT
+    assert re.findall(r"\d+", store._SIZE_TEXT) == [str(sf.MAX_RECORD_BYTES)]
 
 
 def test_the_access_check_comes_before_the_formulas_on_each_write() -> None:
