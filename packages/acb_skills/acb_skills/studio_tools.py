@@ -11704,15 +11704,26 @@ async def _run_after_card(wid: str, payload: dict[str, Any], draft: bool) -> dic
 # -- studio_workflow_runs --------------------------------------------------------
 
 
+#: In place of the error of a safe test in the list of runs.
+_SAFE_ERROR = "A step failed. Read this run for its error."
+#: In place of the output and the errors of a safe test that used sample data
+#: (FO-61b): each one can repeat the data, and the model never reads it.
+_SAMPLE_HIDDEN = "Not shown. This safe test used the sample data of a step."
+
+
 def _run_row(r: dict[str, Any]) -> dict[str, Any]:
-    """One run of the list. The error and the person are text of others."""
+    """One run of the list. The error and the person are text of others. The
+    error of a safe test can hold sample data (FO-61b), and this list does not
+    say so, so it points to the read of that run."""
+    safe = r.get("run_mode") == "safe"
+    error = _member_text(r.get("error"), MAX_RUN_ERROR_CHARS) or None
     return {
         "id": _tag(r.get("id"), 40),
         "version": _version_no(r.get("version")),
         "trigger_kind": _tag(r.get("trigger_kind"), 20),
-        "safe_test": r.get("run_mode") == "safe",
+        "safe_test": safe,
         "status": _tag(r.get("status"), 20),
-        "error": _member_text(r.get("error"), MAX_RUN_ERROR_CHARS) or None,
+        "error": _SAFE_ERROR if safe and error else error,
         "started_by": _tag(r.get("started_by"), 254),
         "started_at": _tag(r.get("started_at"), 40),
         "finished_at": _tag(r.get("finished_at"), 40),
@@ -11755,6 +11766,12 @@ def _run_steps_of(found: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _used_sample_data(found: Any) -> bool:
+    """True when a step of the run gave its sample data (``engine/safe.py``)."""
+    return isinstance(found, dict) and any(
+        isinstance(r, dict) and r.get("sample_data") is True for r in found.values())
+
+
 async def _run_one(rid: str) -> dict[str, Any]:
     """``GET /workflows/runs/{id}``, in ONE frame. The input of the run never shows."""
     try:
@@ -11767,9 +11784,12 @@ async def _run_one(rid: str) -> dict[str, Any]:
         return _refusal(_WF_SHAPE)
     data = reply.data
     steps = _run_steps_of(data.get("node_results"))
+    output, error = data.get("output"), data.get("error")
+    if _used_sample_data(data.get("node_results")):
+        output, error = output and _SAMPLE_HIDDEN, error and _SAMPLE_HIDDEN
+        steps = [{**s, "error": _SAMPLE_HIDDEN} if "error" in s else s for s in steps]
     page = paged(steps, 0, MAX_RUN_STEP_ROWS, default=MAX_RUN_STEP_ROWS,
                  maximum=MAX_RUN_STEP_ROWS, noun="steps")
-    output = data.get("output")
     text = "" if output is None else json.dumps(output, ensure_ascii=False, default=repr)
     states: dict[str, int] = {}
     for step in steps:
@@ -11777,7 +11797,7 @@ async def _run_one(rid: str) -> dict[str, Any]:
         states[key] = states.get(key, 0) + 1
     shown = _wfa_frame("WORKFLOW RUN", {
         "workflow_name": _member_text(data.get("workflow_name"), MAX_WORKFLOW_NAME_CHARS),
-        "error": _member_text(data.get("error"), MAX_RUN_ERROR_CHARS) or None,
+        "error": _member_text(error, MAX_RUN_ERROR_CHARS) or None,
         "started_by": _tag(data.get("started_by"), 254),
         "steps": page.items,
         "output": _clip(text, MAX_RUN_OUTPUT_CHARS) if text else None,

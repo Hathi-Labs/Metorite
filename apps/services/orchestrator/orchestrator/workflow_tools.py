@@ -170,6 +170,8 @@ def _describe(summary: dict[str, Any]) -> str:
     parts = [f"Run {summary.get('run_id')} ('{summary.get('workflow_name')}'): {status}."]
     if status == "paused":
         parts.append(_WAITS_FOR.get(str(summary.get("waits_for") or ""), _WAITS_UNKNOWN))
+    if summary.get("note"):
+        parts.append(str(summary["note"]))
     if summary.get("error"):
         parts.append(f"Error: {summary['error']}")
     if summary.get("output") is not None:

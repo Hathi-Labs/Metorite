@@ -224,6 +224,22 @@ def test_run_workflow_reports_paused_as_waiting_for_inbox(monkeypatch, bound_org
     assert "paused" in out and "approvals inbox" in out
 
 
+def test_a_failed_safe_test_ends_the_wait_and_says_why_it_shows_no_error(
+    monkeypatch, bound_org,
+) -> None:
+    """FO-61b: ``run_summary`` gives no error for a safe test, so the loop ends on the status."""
+    from gateway.routes.workflows.service import SAFE_TEST_NOTE
+
+    row = {"run_id": "r1", "workflow_name": "Lead intake", "error": None, "output": None,
+           "note": SAFE_TEST_NOTE}
+    monkeypatch.setattr(workflow_tools, "_POLL_INTERVAL_SECONDS", 0.01)
+    calls = _patch_service(
+        monkeypatch, summaries=[{**row, "status": "running"}, {**row, "status": "failed"}])
+    out = asyncio.run(workflow_tools._wait_and_report("r1", 5, bound_org))
+    assert len(calls["summary"]) == 2
+    assert "failed" in out and SAFE_TEST_NOTE in out and "Error:" not in out
+
+
 def test_run_workflow_bad_payload_and_unknown_ref(monkeypatch, bound_org) -> None:
     _patch_service(monkeypatch)
     assert "not valid JSON" in asyncio.run(workflow_tools.run_workflow("Lead intake", "{nope"))

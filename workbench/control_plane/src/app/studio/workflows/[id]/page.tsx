@@ -61,7 +61,7 @@ import { hasCapability } from "@/lib/access";
 import CopilotPanel from "@/app/workflows/components/CopilotPanel";
 import NodeInspector from "@/app/workflows/components/NodeInspector";
 import NodePalette, { type PaletteDrop } from "@/app/workflows/components/NodePalette";
-import RunConsole from "@/app/workflows/components/RunConsole";
+import RunConsole, { shownStatus, withNoData } from "@/app/workflows/components/RunConsole";
 import TriggerPanel from "@/app/workflows/components/TriggerPanel";
 import { CANVAS_STYLE } from "@/app/workflows/lib/canvasLook";
 import { catalogOffersCrmEvents, catalogOffersWhatsapp, cleanTriggers } from "@/app/workflows/lib/eventTriggers";
@@ -76,6 +76,8 @@ import {
   publishWorkflow,
   rollbackWorkflow,
   runWorkflow,
+  safeTestWorkflow,
+  getRun,
   updateWorkflow,
   validateWorkflow,
 } from "@/app/workflows/lib/api";
@@ -83,6 +85,7 @@ import { workflowDeleteCopy, workflowDeleteUrl } from "@/lib/studio/libraryDelet
 import { refusalNotice } from "@/app/workflows/lib/refusalNotice";
 import { agentLabel } from "@/app/workflows/lib/types";
 import { readOnlyNote } from "@/app/workflows/lib/humanStep";
+import { keepSampleText, pinOf, readSample, sampleSaveProblem, sampleTextOf } from "@/app/workflows/lib/sampleData";
 import { studioWriteSummary, writerRole } from "@/app/workflows/lib/studioWrite";
 import { newWorkflowGraph, normalizeTriggerId } from "@/app/workflows/lib/triggerId";
 import type {
@@ -125,6 +128,7 @@ function flowFromGraph(
         label: n.data?.label ?? n.id,
         nodeType: n.type,
         config: n.data?.config ?? {},
+        sampleText: sampleTextOf(n.data),
         ...describeNode(n.type, n.data?.config ?? {}, catalog),
       },
     })),
@@ -344,6 +348,11 @@ function EditorInner({ id }: { id: string }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [issues, setIssues] = useState<GraphIssue[]>([]);
   const [dirty, setDirty] = useState(false);
+  /** A trigger changed and is not saved. A trigger goes live with its save, so a safe test leaves it out. */
+  const [triggersDirty, setTriggersDirty] = useState(false);
+  /** The newest triggers. A save compares them with the ones that it sent. */
+  const triggersNow = useRef<TriggerSpec[] | null>(null);
+  const unsaved = dirty || triggersDirty;
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [showTriggers, setShowTriggers] = useState(false);
@@ -352,6 +361,10 @@ function EditorInner({ id }: { id: string }) {
   const [testPayload, setTestPayload] = useState('{\n  "body": "example"\n}');
   const [runEvents, setRunEvents] = useState<RunEvent[]>([]);
   const [running, setRunning] = useState(false);
+  /** The run that shows is a safe test (FO-61a). */
+  const [safeRun, setSafeRun] = useState(false);
+  /** What the page could not read of the live run. The console shows it in full. */
+  const [runNote, setRunNote] = useState<string | null>(null);
   // Null until the member chooses: open on a desktop, shut on a phone (E7a).
   const [consoleCollapsed, setConsoleCollapsed] = useState<boolean | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -362,7 +375,8 @@ function EditorInner({ id }: { id: string }) {
   // truncates `notice`, so they show in full on the notice line under it.
   const [refusal, setRefusal] = useState<string | null>(null);
   const [leftTab, setLeftTab] = useState<"palette" | "copilot">("palette");
-  const [undoGraph, setUndoGraph] = useState<WorkflowGraph | null>(null);
+  // `steps` keeps the text of each sample data box, because `graph` holds no wrong text (FO-61b).
+  const [undoState, setUndoState] = useState<{ graph: WorkflowGraph; steps: Node[] } | null>(null);
   /** Edge armed by its "+": the next block picked is spliced into it. */
   const [insertEdgeId, setInsertEdgeId] = useState<string | null>(null);
   /** Text handed from the canvas prompt bar to the Copilot, once. */
@@ -372,6 +386,10 @@ function EditorInner({ id }: { id: string }) {
   const [describe, setDescribe] = useState("");
   const counter = useRef(1);
   const esRef = useRef<EventSource | null>(null);
+  /** One test at a time, from the press to the end of its run (FO-61a). */
+  const testLock = useRef(false);
+  /** The number of the newest test. A late answer of an older one changes nothing. */
+  const testSeq = useRef(0);
 
   // ── Load ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -423,7 +441,7 @@ function EditorInner({ id }: { id: string }) {
           id: n.id,
           type: d.nodeType,
           position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
-          data: { label: d.label, config: d.config ?? {} },
+          data: { label: d.label, config: d.config ?? {}, ...pinOf(d.sampleText) },
         };
       }),
       edges: edges.map((e) => ({
@@ -435,29 +453,42 @@ function EditorInner({ id }: { id: string }) {
     };
   }, [nodes, edges]);
 
-  const save = useCallback(async (): Promise<boolean> => {
-    setSaving(true);
+  // `parts`: "draft" saves the name and the steps, and leaves the triggers out.
+  // The gateway puts a saved trigger of a published workflow live at once.
+  const save = useCallback(async (parts: "all" | "draft" = "all"): Promise<boolean> => {
+    const withTriggers = parts === "all";
     setNotice(null);
     setRefusal(null);
     setSaveError(null);
+    // FO-61b: a wrong text in a sample data box is never lost without a word.
+    const wrong = sampleSaveProblem(nodes);
+    if (wrong) {
+      setRefusal(wrong);
+      return false;
+    }
+    setSaving(true);
     try {
       const wf = await updateWorkflow(id, {
         name: name.trim() || "Untitled workflow",
         graph: toGraph(),
-        triggers: cleanTriggers(triggers),
+        ...(withTriggers ? { triggers: cleanTriggers(triggers) } : {}),
       });
       // The save answer holds no versions or hook fields: keep what the page already has.
       setDetail((d) => (d ? { ...d, ...wf } : wf));
+      // A trigger that changed while this save ran is still to save.
+      if (withTriggers && (triggersNow.current ?? triggers) === triggers) setTriggersDirty(false);
       setDirty(false);
       return true;
     } catch (e) {
-      setNotice(String(e instanceof Error ? e.message : e));
+      // The gateway refused the steps: the toolbar cuts its words, the line under it does not.
+      if (e instanceof ApiError && (e.status === 422 || e.status === 413)) setRefusal(refusalNotice(e));
+      else setNotice(String(e instanceof Error ? e.message : e));
       setSaveError(String(e instanceof Error ? e.message : e));
       return false;
     } finally {
       setSaving(false);
     }
-  }, [id, name, toGraph, triggers]);
+  }, [id, name, nodes, toGraph, triggers]);
 
   // ── Canvas callbacks ────────────────────────────────────────────────────
   const onNodesChange = useCallback((changes: NodeChange[]) => {
@@ -663,11 +694,14 @@ function EditorInner({ id }: { id: string }) {
 
   const displayNodes = useMemo(
     () =>
-      nodes.map((n) =>
-        (n.data as CCNodeData).nodeType === "trigger"
-          ? { ...n, data: { ...n.data, ...triggerFacts } }
-          : n,
-      ),
+      nodes.map((n) => {
+        const d = n.data as CCNodeData;
+        if (d.nodeType === "trigger") return { ...n, data: { ...d, ...triggerFacts } };
+        // FO-61b: the card says that the step holds sample data.
+        return readSample(d.sampleText).value === undefined
+          ? n
+          : { ...n, data: { ...d, badges: [...(d.badges ?? []), "sample data"] } };
+      }),
     [nodes, triggerFacts],
   );
 
@@ -766,6 +800,17 @@ function EditorInner({ id }: { id: string }) {
     [selectedId],
   );
 
+  const setSelectedSample = useCallback(
+    (sampleText: string) => {
+      if (!selectedId) return;
+      setNodes((ns) =>
+        ns.map((n) => (n.id === selectedId ? { ...n, data: { ...n.data, sampleText } } : n)),
+      );
+      setDirty(true);
+    },
+    [selectedId],
+  );
+
   const deleteSelected = useCallback(() => {
     if (!selectedId) return;
     setNodes((ns) => ns.filter((n) => n.id !== selectedId));
@@ -779,24 +824,24 @@ function EditorInner({ id }: { id: string }) {
   // ── Copilot: apply / undo / catalog refresh ─────────────────────────────
   const applyCopilotGraph = useCallback(
     (graph: WorkflowGraph) => {
-      setUndoGraph(toGraph()); // snapshot for one-click undo
+      setUndoState({ graph: toGraph(), steps: nodes }); // snapshot for one-click undo
       const flow = flowFromGraph(graph, catalog);
-      setNodes(flow.nodes);
+      setNodes((ns) => keepSampleText(flow.nodes, ns));
       setEdges(flow.edges);
       setSelectedId(null);
       setDirty(true);
     },
-    [toGraph, catalog],
+    [toGraph, nodes, catalog],
   );
 
   const undoCopilot = useCallback(() => {
-    if (!undoGraph) return;
-    const flow = flowFromGraph(undoGraph, catalog);
-    setNodes(flow.nodes);
+    if (!undoState) return;
+    const flow = flowFromGraph(undoState.graph, catalog);
+    setNodes((ns) => keepSampleText(flow.nodes, [...undoState.steps, ...ns]));
     setEdges(flow.edges);
-    setUndoGraph(null);
+    setUndoState(null);
     setDirty(true);
-  }, [undoGraph, catalog]);
+  }, [undoState, catalog]);
 
   const refreshCatalog = useCallback(async () => {
     try {
@@ -870,27 +915,43 @@ function EditorInner({ id }: { id: string }) {
   // History drill-in (spec F9): paint a recorded run's node_results onto the
   // canvas (null clears). Nodes added since that run simply stay unpainted.
   const paintRunResults = useCallback(
-    (results: Record<string, NodeResult> | null) => {
+    (results: Record<string, NodeResult> | null, safe = false) => {
       setNodes((ns) =>
-        ns.map((n) => ({
-          ...n,
-          data: {
-            ...n.data,
-            runStatus: results
-              ? (results[n.id]?.status as CCNodeData["runStatus"])
-              : undefined,
-            durationMs: results ? results[n.id]?.duration_ms : undefined,
-          },
-        })),
+        ns.map((n) => {
+          const r = results?.[n.id];
+          const status = shownStatus(r, safe) as CCNodeData["runStatus"];
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              runStatus: status,
+              durationMs: status === "skipped" ? undefined : r?.duration_ms,
+            },
+          };
+        }),
       );
     },
     [],
   );
 
-  const onTest = useCallback(async () => {
-    setBusy("test");
+  const stepNames = useMemo(
+    () => Object.fromEntries(nodes.map((n) => [n.id, (n.data as CCNodeData).label])),
+    [nodes],
+  );
+
+  // `how`: "real" runs each step, "safe" sends nothing (FO-61a), and a run id
+  // is a safe test with the stored input of that past run.
+  const onTest = useCallback(async (how: "real" | "safe" | { again: string } = "real") => {
+    if (testLock.current) return;
+    testLock.current = true;
+    const seq = ++testSeq.current;
+    let streaming = false;
+    const safe = how !== "real";
+    setBusy(how === "real" ? "test" : "safe");
+    setSafeRun(safe);
     setNotice(null);
     setRefusal(null);
+    setRunNote(null);
     setRunEvents([]);
     setConsoleCollapsed(false);
     setNodes((ns) =>
@@ -900,40 +961,63 @@ function EditorInner({ id }: { id: string }) {
       })),
     );
     try {
-      if (!(await save())) return;
+      if (!(await save(safe ? "draft" : "all"))) return;
       let payload: Record<string, unknown> = {};
       try {
-        payload = JSON.parse(testPayload || "{}");
+        // A run again reads its input on the server, never from this box.
+        if (typeof how === "string") payload = JSON.parse(testPayload || "{}");
       } catch {
         setNotice("Test payload is not valid JSON");
         return;
       }
-      const res = await runWorkflow(id, payload, true);
+      const res =
+        how === "real"
+          ? await runWorkflow(id, payload, true)
+          : await safeTestWorkflow(id, how === "safe" ? { payload } : { from_run_id: how.again });
       setRunning(true);
       const es = new EventSource(`/api/workflows/runs/${res.run_id}/stream`);
       esRef.current = es;
+      streaming = true;
+      const over = () => {
+        setRunning(false);
+        es.close();
+        if (testSeq.current === seq) testLock.current = false;
+      };
       es.onmessage = (ev) => {
         try {
           const event = JSON.parse(ev.data) as RunEvent;
           setRunEvents((prev) => [...prev, event]);
           if (event.event === "node" && event.node_id) {
+            const status = shownStatus(event, safe);
             setNodeRunStatus(
               event.node_id,
-              event.status as CCNodeData["runStatus"],
-              event.duration_ms,
+              status as CCNodeData["runStatus"],
+              status === "skipped" ? undefined : event.duration_ms,
             );
           }
           if (event.event === "run" && event.status !== "running") {
-            setRunning(false);
-            es.close();
+            over();
+            // The stream does not carry which steps had no data to read.
+            if (safe) {
+              void getRun(res.run_id)
+                .then((run) => {
+                  if (testSeq.current !== seq) return;
+                  setRunEvents((prev) => withNoData(prev, run));
+                })
+                .catch(() => {
+                  if (testSeq.current !== seq) return;
+                  setRunNote("The page could not read which steps had no data. Open this run from History.");
+                });
+            }
           }
         } catch {
           /* ignore malformed frames */
         }
       };
       es.onerror = () => {
-        setRunning(false);
-        es.close();
+        over();
+        if (testSeq.current !== seq) return;
+        setRunNote("The page lost this run before its end. Open it from History.");
       };
     } catch (e) {
       const err = e instanceof ApiError ? e : null;
@@ -945,6 +1029,7 @@ function EditorInner({ id }: { id: string }) {
       }
       setRunning(false);
     } finally {
+      if (!streaming) testLock.current = false;
       setBusy(null);
     }
   }, [id, save, testPayload, applyIssues, setNodeRunStatus]);
@@ -1226,9 +1311,9 @@ function EditorInner({ id }: { id: string }) {
           )}
           {/* On a phone, Save and Validate show their icon and keep their name for a screen reader. */}
           <button
-            onClick={save}
-            disabled={saving || !dirty}
-            aria-label={phone ? (dirty ? "Save" : "Saved") : undefined}
+            onClick={() => void save()}
+            disabled={saving || !unsaved}
+            aria-label={phone ? (unsaved ? "Save" : "Saved") : undefined}
             className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground hover:bg-secondary tech-transition flex items-center gap-1 disabled:opacity-50"
           >
             {saving ? (
@@ -1236,7 +1321,7 @@ function EditorInner({ id }: { id: string }) {
             ) : (
               <Icon name="Save" className="w-3.5 h-3.5" />
             )}
-            {phone ? null : dirty ? "Save" : "Saved"}
+            {phone ? null : unsaved ? "Save" : "Saved"}
           </button>
           <button
             onClick={onValidate}
@@ -1251,20 +1336,31 @@ function EditorInner({ id }: { id: string }) {
             )}
             {phone ? null : "Validate"}
           </button>
+          {/* A phone has no room for a fifth button, so Safe test is in the menu there. */}
+          {!phone && <button
+            onClick={() => void onTest("safe")}
+            disabled={busy !== null || running}
+            title="Runs only the data steps of the draft. Nothing is sent."
+            className="rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary tech-transition flex items-center gap-1 disabled:opacity-50"
+          >
+            {busy === "safe" || (running && safeRun) ? (
+              <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Icon name="FlaskConical" className="w-3.5 h-3.5" />
+            )}
+            Safe test
+          </button>}
           <div className="flex items-center">
             <button
-              onClick={
-                phone
-                  ? () => {
-                      setPhoneTab(phoneTabAfter("test"));
-                      void onTest();
-                    }
-                  : onTest
-              }
+              onClick={() => {
+                if (phone) setPhoneTab(phoneTabAfter("test"));
+                void onTest("real");
+              }}
               disabled={busy !== null || running}
+              title="Runs each step of the draft for real"
               className="rounded-l-lg border border-border px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary tech-transition flex items-center gap-1 disabled:opacity-50"
             >
-              {busy === "test" || running ? (
+              {busy === "test" || (running && !safeRun) ? (
                 <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Icon name="Play" className="w-3.5 h-3.5" />
@@ -1295,6 +1391,10 @@ function EditorInner({ id }: { id: string }) {
             {phone ? null : "Publish"}
           </Button>
           <CardMenu name={name || "this workflow"} items={[
+            ...(phone && busy === null && !running ? [{
+              label: "Safe test: sends nothing", icon: "FlaskConical",
+              onSelect: () => { setPhoneTab(phoneTabAfter("test")); void onTest("safe"); },
+            }] : []),
             { label: "Delete workflow", icon: "Trash2", onSelect: remove.ask, danger: true },
           ]} />
         </div>
@@ -1352,7 +1452,8 @@ function EditorInner({ id }: { id: string }) {
           onChange={(next) => {
             setSaveError(null);
             setTriggers(next);
-            setDirty(true);
+            triggersNow.current = next;
+            setTriggersDirty(true);
           }}
           onClose={() => setShowTriggers(false)}
           phone={phone}
@@ -1446,7 +1547,7 @@ function EditorInner({ id }: { id: string }) {
                 seed={copilotSeed}
                 onApplyGraph={applyCopilotGraph}
                 onUndo={undoCopilot}
-                canUndo={undoGraph !== null}
+                canUndo={undoState !== null}
                 onModulesCreated={refreshCatalog}
                 fill={phone}
               />
@@ -1532,6 +1633,8 @@ function EditorInner({ id }: { id: string }) {
             onLabel={relabelSelected}
             onDelete={deleteSelected}
             studioWrite={studioWrite}
+            sampleText={(nodes.find((n) => n.id === selectedId)?.data as CCNodeData | undefined)?.sampleText}
+            onSampleText={setSelectedSample}
             fill={phone}
           />
         )}
@@ -1544,6 +1647,12 @@ function EditorInner({ id }: { id: string }) {
         collapsed={runConsoleCollapsed(consoleCollapsed, phone)}
         onToggle={() => setConsoleCollapsed((c) => !runConsoleCollapsed(c, phone))}
         onPaintRun={paintRunResults}
+        safe={safeRun}
+        note={runNote}
+        starting={busy === "test" || busy === "safe"}
+        stepNames={stepNames}
+        canRunAgain={busy === null && !running}
+        onRunAgain={(runId) => void onTest({ again: runId })}
       />
     </div>
   );

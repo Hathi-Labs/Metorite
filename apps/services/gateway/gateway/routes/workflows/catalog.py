@@ -25,7 +25,9 @@ from acb_auth import UserContext, get_current_user
 from acb_common.brand import branded
 from fastapi import Depends
 from gateway.routes.workflows.core import _log, _tenant_session, iso, router
+from gateway.routes.workflows.engine.graph import NODE_TYPES
 from gateway.routes.workflows.engine.handlers import own_timeout_max
+from gateway.routes.workflows.engine.safe import takes_pin
 from gateway.routes.workflows.tools import list_tools
 from sqlalchemy import text
 
@@ -451,6 +453,8 @@ async def get_catalog(
         "node_types": node_types_for(getattr(user, "organization_id", None)),
         "condition_ops": CONDITION_OPS,
         "step_timeouts": {t: int(own_timeout_max(t)) for t in TIMED_STEP_TYPES},
+        # FO-61b: the steps that a safe test does not run take sample data.
+        "sample_data_types": sorted(t for t in NODE_TYPES if takes_pin(t)),
         "event_topics": event_topics(getattr(user, "organization_id", None)),
         "agents": _agent_entries(),
         "integrations": _offered_integrations(),

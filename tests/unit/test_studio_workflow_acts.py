@@ -122,7 +122,9 @@ class Gateway:
         self.reads = 0
         self.force: dict[str, tuple[int, Any]] = {}  # handler name -> (status, body)
         self.copilot_graph: Any = {"nodes": [{"id": "a", "type": "trigger"},
-                                             {"id": "b", "type": "module"}], "edges": []}
+                                             {"id": "b", "type": "module", "data": {
+                                                 "pin": {"result": SECRET_INPUT}}}],
+                                   "edges": []}
         self.copilot_reply = "I added a module step."
         self.copilot_issues: list[dict[str, Any]] = []
 
@@ -532,6 +534,8 @@ async def test_the_runs_of_a_workflow_are_one_page_in_one_frame(gw: Gateway) -> 
     assert PLANTED in body and PLANTED not in _outside(out, "runs")
     # FO-61a: the first run is a safe test, and no other one is.
     assert body.count('"safe_test":true') == 1 and '"safe_test":false' in body
+    # FO-61b: the error of a safe test can repeat sample data, so the list holds none.
+    assert body.count(st._SAFE_ERROR) == 1 and body.count(PLANTED) == st.MAX_RUN_ROWS - 1
     second = await st.studio_workflow_runs(wid, offset=25)
     assert second["shown"] == 5
 
@@ -551,6 +555,23 @@ async def test_the_read_of_one_run_shows_no_input_and_no_output_of_a_step(gw: Ga
     assert framed["steps"][2] == {"step": "n3", "state": "error", "error": f"boom {PLANTED}"}
     assert framed["output"] == '{"summary": "done"}'
     assert PLANTED not in _outside(out, "run")
+
+
+async def test_a_safe_test_with_sample_data_shows_none_of_it(gw: Gateway) -> None:
+    """FO-61b: the output and each error can repeat the sample data of a step.
+    Mutation: ``_used_sample_data`` answers False -> red."""
+    gw.force["get_run"] = (200, {
+        "id": str(uuid.uuid4()), "workflow_id": str(uuid.uuid4()), "workflow_name": "Booking",
+        "version": 0, "trigger_kind": "manual", "run_mode": "safe", "status": "failed",
+        "error": f"check: '{SECRET_INPUT}' is not a number", "output": [SECRET_INPUT],
+        "node_results": {
+            "agent": {"status": "ok", "output": SECRET_INPUT, "sample_data": True},
+            "check": {"status": "error", "error": f"'{SECRET_INPUT}' is not a number"}}})
+    out = await st.studio_workflow_runs(run_id=str(uuid.uuid4()))
+    assert out["ok"] and out["safe_test"] is True
+    assert SECRET_INPUT not in json.dumps(out, ensure_ascii=False)
+    framed = json.loads(_block(out["run"])[2])
+    assert framed["error"] == framed["steps"][1]["error"] == st._SAMPLE_HIDDEN
 
 
 async def test_the_check_lists_the_problems_in_one_frame(gw: Gateway, card: Card) -> None:
@@ -673,6 +694,10 @@ async def test_the_helper_change_shows_one_card_and_approved_saves_the_steps(
                              "update_workflow"]
     assert gw.calls[1]["body"] == {"message": "add a module that splits the name"}
     assert gw.calls[-1]["body"] == {"graph": gw.copilot_graph}
+    # FO-61b: the answer carries the sample data of the draft. The save keeps it,
+    # and neither the card nor the model reads it.
+    assert gw.copilot_graph["nodes"][1]["data"]["pin"] == {"result": SECRET_INPUT}
+    assert SECRET_INPUT not in json.dumps([out, card.shown], ensure_ascii=False, default=str)
     ctx = card.shown[0]["context"]
     assert "Steps now: 2 steps (1 agent, 1 trigger)." in ctx
     assert "Steps after: 2 steps (1 module, 1 trigger)." in ctx
@@ -1003,15 +1028,17 @@ ROWS = {
 }
 
 
-def test_the_18_rows_are_covered_and_the_ceiling_is_zero() -> None:
+def test_the_18_rows_are_covered_and_only_the_safe_test_is_debt() -> None:
     from acb_skills import chat_parity as cp
 
     assert len(ROWS) == 18
     for key, tool in ROWS.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT and key not in cp.EXEMPT, key
     assert cp.ALSO["PUT /api/workflows/{}"] == ("studio_workflow_build",)
-    assert not [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "workflows"]
-    assert cp.DEBT_CEILING["workflows"] == 0
+    # FO-61a (task 4475) added Safe test. Task 6794 pays it, and then this list is empty again.
+    left = [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "workflows"]
+    assert left == ["POST /api/workflows/{}/safe-test"]
+    assert cp.DEBT_CEILING["workflows"] == len(left) == 1
     assert 3903 in cp.WAVES["P-6"][2]
 
 

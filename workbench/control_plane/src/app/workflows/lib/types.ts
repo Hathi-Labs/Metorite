@@ -21,6 +21,8 @@ export type WorkflowNodeData = {
   config: Record<string, unknown>;
   /** Declared outputs → {{…}} autocomplete (typed, optional). */
   outputs?: Record<string, string>;
+  /** Sample data for a safe test (FO-61b): any JSON value, also null. Absent is none. */
+  pin?: unknown;
 };
 
 export type WorkflowGraphNode = {
@@ -100,6 +102,8 @@ export type RunSummary = {
   id: string;
   version: number;
   trigger_kind: string;
+  /** "safe" for a safe test, which sent nothing (FO-61a). */
+  run_mode?: "safe" | null;
   status: RunStatus;
   error: string | null;
   started_by: string;
@@ -112,6 +116,10 @@ export type NodeResult = {
   output?: unknown;
   error?: string;
   duration_ms?: number;
+  /** In a safe test: the steps that gave this step no data to read. */
+  no_data_from?: string[];
+  /** In a safe test: the step did not run, and `output` is its sample data (FO-61b). */
+  sample_data?: boolean;
 };
 
 export type RunDetail = RunSummary & {
@@ -129,6 +137,8 @@ export type RunEvent = {
   output?: unknown;
   error?: string;
   duration_ms?: number;
+  no_data_from?: string[];
+  sample_data?: boolean;
   ts?: number;
 };
 
@@ -225,6 +235,8 @@ export type Catalog = {
   condition_ops: string[];
   /** The longest time of a step, in seconds, for each type that offers a limit (FO-W3). */
   step_timeouts?: Partial<Record<NodeType, number>>;
+  /** The step types that take sample data, because a safe test does not run them (FO-61b). */
+  sample_data_types?: NodeType[];
   /** The event topics of the org. WhatsApp `channel.message` shows only on the flag. */
   event_topics?: { source: string; event_type: string; label: string }[];
   agents: CatalogAgent[];
