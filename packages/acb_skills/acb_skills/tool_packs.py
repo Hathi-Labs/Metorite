@@ -4630,7 +4630,8 @@ def specialists_retired_on(org: object) -> bool:
     never a value from request input (R5). The callers are :func:`packs_on` and
     :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
     ``orchestrator._tool_injection._apply_tool_packs`` and
-    ``gateway.routes.agent._refuse_retired_agent`` (RSA-3 row H). Any value other than
+    ``gateway.routes.agent._refuse_retired_agent`` and ``_stamp_retired`` there
+    (RSA-3 rows H and M). Any value other than
     empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
     ``tests/unit/test_specialists_retired.py``.
     """

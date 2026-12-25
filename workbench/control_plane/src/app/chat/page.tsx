@@ -55,6 +55,7 @@ import {
   tierRoutingUiOn,
 } from "@/lib/tierRouting";
 import type { AgentEntry } from "@/app/api/agent/list/route";
+import { offeredAgents } from "@/lib/offeredAgents";
 import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import { filterWord, shellBarOn } from "@/lib/shell/registry";
 import { ShellJob, jobFields } from "@/lib/shell/doJob";
@@ -179,7 +180,7 @@ function AgentPickerModal({
   useEffect(() => {
     fetch("/api/agent/list")
       .then((r) => r.json())
-      .then((data: AgentEntry[]) => setAgents(data))
+      .then((data: AgentEntry[]) => setAgents(offeredAgents(data)))
       .catch(() => {})
       .finally(() => setLoading(false));
     // Fetch integration statuses in background for badges
