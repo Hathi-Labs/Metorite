@@ -567,11 +567,21 @@ function TaskRowView({ row }: { row: ProjectTaskRow }) {
   );
 }
 
+/** The title of each view of `my_work` (RSA-2e). "assigned" is the default. */
+const MY_WORK_LABEL: Record<string, string> = {
+  inbox: "My task inbox",
+  next: "My Next list",
+  waiting: "Waiting on other people",
+  someday: "My Someday list",
+  reference: "My Reference list",
+  archived: "My archive",
+};
+
 /** The words a task-list read is known by: "Search · extruder", "My inbox". */
-function listLabel(e: ToolEvent): string {
+export function listLabel(e: ToolEvent): string {
   const args = (e.args ?? {}) as Record<string, unknown>;
   if (e.name === "find_tasks") return `Search${args.query ? ` · ${String(args.query)}` : ""}`;
-  if (e.name === "my_work") return String(args.view ?? "") === "inbox" ? "My task inbox" : args.untriaged ? "New in My tasks" : "Assigned to me";
+  if (e.name === "my_work") return args.untriaged ? "New in My tasks" : MY_WORK_LABEL[String(args.view ?? "").trim().toLowerCase()] ?? "Assigned to me";
   if (e.name === "calendar") return "Calendar";
   if (e.name === "intake_queue") return "Intake";
   if (e.name === "notifications") return "Notifications";

@@ -270,7 +270,8 @@ def test_the_two_rows_are_covered_and_the_debt_went_down() -> None:
     for row in rows:
         assert cp.COVERED[row] == "studio_revisions" and row not in cp.DEBT
     # BRAIN-4a paid both (13 to 11). STU-ART-4 (task 6547) then added the delete of a graphic (11 to 12, task 6705).
-    assert cp.DEBT_CEILING["studio"] <= 12
+    # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11, task 6698).
+    assert cp.DEBT_CEILING["studio"] <= 11
 
 
 @pytest.mark.parametrize("words", [
