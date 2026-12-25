@@ -33,6 +33,10 @@ for ``git diff BASE...HEAD``. It fails open: any error gives ``full: true``.
 It uses the standard library only, because the CI ``changes`` job has plain
 ``python3`` and no ``uv``.
 
+``--quick`` is the check before a push (task 2329). It does not run the picker. It
+takes the changed test files and tests/red_fences.txt, the cheap files that turned
+pr-check red lately (scripts/red_fences.py). A pass is not the gate.
+
 ``--r8`` prints the R8 files, one a line, without the process fences
 (CIV-4b). deploy.yml's R8 gate runs them on each release. ``r8_files()`` is
 the one rule for an R8 file, and ``--gate`` uses it for a migration change.
@@ -48,8 +52,8 @@ import functools
 import json
 import re
 import subprocess
-import tempfile
 import sys
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -1665,6 +1669,49 @@ def drop_local_hangs(picked: list[str]) -> list[str]:
     return kept
 
 
+QUICK_WORKERS = 4
+
+
+def file_durations(root: Path = ROOT) -> dict[str, float]:
+    """Seconds for each test file, summed from .test_durations (CIV-33b keeps it fresh)."""
+    out: dict[str, float] = {}
+    for node, seconds in json.loads((root / ".test_durations").read_text(encoding="utf-8")).items():
+        name = node.split("::", 1)[0]
+        out[name] = out.get(name, 0.0) + seconds
+    return out
+
+
+def quick_selection(changed: list[str], root: Path = ROOT) -> list[str]:
+    """The changed tests/unit files and the files of tests/red_fences.txt."""
+    import red_fences  # scripts/red_fences.py, standard library only
+
+    own = {c for c in changed if c.startswith(TESTS.as_posix()) and Path(c).name.startswith("test_")}
+    listed = set(red_fences.read_list(root / "tests" / "red_fences.txt"))
+    return sorted(p for p in own | listed if p.endswith(".py") and (root / p).is_file())
+
+
+def quick_plan(changed: list[str], extra: list[str]) -> tuple[list[str], list[str]]:
+    """(files, pytest arguments) for --quick."""
+    # pyproject.toml sets -ra, so pytest itself names each skip and its reason.
+    print("quick: a skipped test is no check. Read the SKIPPED lines at the end for a missing database or Redis.")
+    if not any(a.startswith("--dist") for a in extra):
+        extra = ["--dist", "loadfile", *extra]  # one file on one worker, as in pr-check
+    if not any(a.startswith(("-n", "--numprocesses")) for a in extra):
+        extra = ["-n", str(QUICK_WORKERS), *extra]
+    return quick_selection(changed), extra
+
+
+def parse(ap: argparse.ArgumentParser, argv: list[str] | None) -> tuple[argparse.Namespace, list[str]]:
+    args, extra = ap.parse_known_args(argv)
+    if args.quick and args.files:
+        # A loose value replaces the git diff, and then the changed tests do not run.
+        ap.error(
+            f"--quick reads the git diff and takes no file: {' '.join(args.files)}. "
+            "Give a pytest option in one word, with no `--` before it: -n2, -x."
+        )
+    return args, extra
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", default="origin/main")
@@ -1676,8 +1723,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--r8", action="store_true", help="print the R8 files of the release gate, one a line"
     )
+    ap.add_argument(
+        "--quick", action="store_true", help="the changed tests and the fences that went red lately"
+    )
     ap.add_argument("files", nargs="*", help="changed files (default: the diff against --base)")
-    args, extra = ap.parse_known_args(argv)
+    args, extra = parse(ap, argv)
 
     if args.r8:
         # No fail-open here. deploy.yml stops on an error or an empty list,
@@ -1700,7 +1750,10 @@ def main(argv: list[str] | None = None) -> int:
     changed = [f.replace("\\", "/") for f in args.files] or changed_files(args.base)
     # The same picker as pr-check (`--gate`), so local green means CI green.
     # Explicit file arguments have no BASE diff, so they keep the old selector.
-    if args.files:
+    if args.quick:
+        picked, extra = quick_plan(changed, extra)
+        full, frontend = [], [c for c in changed if c.startswith(FRONTEND_APPS)]
+    elif args.files:
         picked, full, frontend = select(changed)
     else:
         picked, full, frontend = local_selection(changed, args.base)
