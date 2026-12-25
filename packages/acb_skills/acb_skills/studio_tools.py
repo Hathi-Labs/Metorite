@@ -15591,10 +15591,14 @@ _PPL_CARD_DATA = "The block holds the card. People wrote the names in it."
 _PPL_CHOICE_DATA = "The block holds the people who fit a name. People wrote the names in it."
 _PPL_LIST_DATA = "The block holds the installs and the people of the app. People wrote the names in it."
 _PPL_UNSAFE_NAME = "a name that cannot be shown safely"
-_PPL_PAUSED = ("Paused: the app is paused, so nobody can use it now. Who has it now, and what each "
+_PPL_PAUSED = ("Paused: The app is paused, so nobody can use it now. Who has it now, and what each "
                "person may do in it after the pause, is not known.")
-_PPL_PAUSED_BACK = ("Paused: the app is paused, so nobody can use it now. Who keeps it after the "
+_PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who keeps it after the "
                     "pause, and which roles go, is not known.")
+#: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
+_PPL_LATER = ("Later: A role that you gave to a person by name does not come back with a new "
+              "share.")
+_PPL_LATER_PAUSED = (_PPL_LATER + " A role for everyone or for a team does.")
 #: Why an install or a person does not get the app now (``audience.py``), in plain words.
 _PPL_WHY = {
     "app_paused": "the app is paused", "install_paused": "the install is paused",
@@ -15622,7 +15626,9 @@ def _ppl_person_ok(p: Any, act: str, paused: bool) -> bool:
         return False
     if not all(isinstance(p.get(k), bool) for k in ("has_studio", "guest")):
         return False
-    roles = ("roles",) if act == "share" else ("roles", "roles_lost")
+    if act == "unshare" and not isinstance(p.get("active"), bool):
+        return False
+    roles = ("roles",) if act == "share" else ("roles", "roles_lost", "roles_back")
     if paused:
         if any(p.get(k, 0) is not None for k in (*roles, "can_save", "can_delete")):
             return False
@@ -15639,7 +15645,7 @@ def _ppl_read(data: Any, pid: str, act: str, count: int) -> dict[str, Any] | Non
     """The answer of a check of *count* entries, or None for another shape."""
     if not isinstance(data, dict) or _skill_path(data.get("package_id")) != pid or data.get("act") != act:
         return None
-    if not isinstance(data.get("paused"), bool) or not isinstance(data.get("kept"), bool):
+    if any(not isinstance(data.get(k), bool) for k in ("paused", "kept", "holds_code")):
         return None
     if not all(data.get(k) is None or _version_no(data[k]) is not None
                for k in ("version", "installed_version")):
@@ -15693,15 +15699,22 @@ async def _ppl_check(pid: str, act: str, people: list[str]) -> _Reply:
 
 
 def _ppl_unsafe(value: Any) -> bool:
-    """True when *value* holds a character that no person sees."""
-    return bool(_hidden_in(value) or _shown_count(value)[1])
+    """True when *value* holds a hidden character (``hidden_text``, the ONE rule). A
+    joiner of Persian, Hindi or an emoji is legal there, so those names pass."""
+    return bool(_hidden_in(value))
+
+
+def _ppl_shown(value: Any) -> str:
+    """A checked value as one line inside « ». :func:`_shown` also drops the legal
+    joiners, so a card would show another name than the one of the person."""
+    return "«" + _bare(one_line(value)) + "»"
 
 
 def _ppl_safe(value: str | None, none: str) -> str:
     """A name on an unshare card: whole inside « », or a plain note. *none* is for no name."""
     if not (value or "").strip():
         return none
-    return _PPL_UNSAFE_NAME if _ppl_unsafe(value) else _shown(value)
+    return _PPL_UNSAFE_NAME if _ppl_unsafe(value) else _ppl_shown(value)
 
 
 def _ppl_way(way: dict[str, Any], live: Any) -> str:
@@ -15718,7 +15731,7 @@ def _ppl_roles(names: list[str]) -> str:
     """``the role «clerk»`` or ``the roles «clerk» and app editor``."""
     from acb_common.studio_access import EDITOR
 
-    shown = ["app editor" if r == EDITOR else _shown(r) for r in names]
+    shown = ["app editor" if r == EDITOR else _ppl_shown(r) for r in names]
     return f"the role{'' if len(shown) == 1 else 's'} {_and_list(shown)}"
 
 
@@ -15768,13 +15781,19 @@ def _ppl_share_words(p: dict[str, Any], live: Any, paused: bool) -> str:
 
 
 def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
-    """One person of an unshare card, in one line."""
+    """One person of an unshare card, in one line. For an account that is not active,
+    the server knows no name and no other way, so the line says only what goes."""
+    if not p["active"]:
+        return f"{_shown(p['email'])}. This account is not active now. Your share goes."
     out = _ppl_who(p, p["keeps"] is not None)
     if not paused:
         keeps = p["keeps"]
         out.append("Loses the app" if keeps is None else f"Keeps the app {_ppl_way(keeps, live)}")
         if p["roles_lost"]:
             out.append(f"Loses {_ppl_roles(p['roles_lost'])}")
+        if p["roles_back"]:
+            out.append(f"A new share gives {_ppl_roles(p['roles_back'])} again, because the app "
+                       "gives it to everyone or to a team of this person")
         if keeps is not None:
             out.append(f"Keeps {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
                        else f"Has no role then, and {_ppl_rights(p)}")
@@ -15788,14 +15807,16 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
     installed = data["installed_version"]
     behind = any(p["gets"] and p["gets"]["through"] != "share" for p in data["people"])
     return [
-        ("app", f"App: {_shown(data['app_name'])}"),
+        ("app", f"App: {_ppl_shown(data['app_name'])}"),
         ("version", f"Version: {installed}, the live version" if installed == live
          else f"Version: {installed}. The live version is {live}"),
         *([("paused", _PPL_PAUSED)] if paused else []),
         *((f"person{n}", f"Person {n}: {_ppl_share_words(p, live, paused)}")
           for n, p in enumerate(data["people"], start=1)),
         ("later", "Later versions: They also get each later version that you publish."
-         + (" A person with another copy in front stays on the version of that copy." if behind else "")),
+         + (" A person with another copy in front stays on the version of that copy." if behind else "")
+         + (" A later version with code must be approved first. Until then they may not be able "
+            "to run it." if data["holds_code"] else "")),
         ("end", "End date: None. The share stays until you take it back."),
         ("message", f"Message: {product_name()} sends them no message."),
     ]
@@ -15805,12 +15826,13 @@ def _ppl_unshare_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
     from acb_common.brand import product_name
 
     live, paused = data["version"], data["paused"]
+    named = any(set(p["roles_lost"] or []) - set(p["roles_back"] or []) for p in data["people"])
     return [
         ("app", f"App: {_ppl_safe(data.get('app_name'), 'an app with no name')}"),
         *([("paused", _PPL_PAUSED_BACK)] if paused else []),
         *((f"person{n}", f"Person {n}: {_ppl_unshare_words(p, live, paused)}")
           for n, p in enumerate(data["people"], start=1)),
-        ("later", "Later: A new share does not give an old role back."),
+        *([("later", _PPL_LATER_PAUSED)] if paused else [("later", _PPL_LATER)] if named else []),
         ("message", f"Message: {product_name()} sends them no message."),
     ]
 
@@ -15859,7 +15881,7 @@ async def _ppl_card(data: dict[str, Any], act: str) -> tuple[str, dict[str, Any]
     context = await _card(_PPL_CARD_NOTE[act], rows, _PPL_WONT_FIT)
     many = _plural(len(data["people"]), "person").replace("persons", "people")
     unnamed = act == "unshare" and not _ppl_safe(data.get("app_name"), "").startswith("«")
-    app = "this app" if unnamed else f"the app {_title_name(data['app_name'])}"
+    app = "this app" if unnamed else f"the app {_ppl_shown(_line_of(data['app_name'], 80))}"
     title = (f"Share {app} with {many}?" if act == "share" else f"Stop sharing {app} with {many}?")
     detail = (("After the pause, they" if data["paused"] else "They")
               + " can open and use this app, if they have AI Studio." if act == "share"
@@ -15953,13 +15975,17 @@ async def _ppl_unshare(pid: str, people: list[str]) -> dict[str, Any]:
     if left:
         return _refusal("A share with one of these people is still there. List the people of the app.",
                         **counts)
-    keep = sum(p["keeps"] is not None for p in data["people"])
+    keep = sum(p["active"] and p["keeps"] is not None for p in data["people"])
+    asleep = sum(not p["active"] for p in data["people"])
     note = f"Took back {_plural(gone, 'share')}. No message was sent."
     if keep:
         note += f" {keep} of these people keep the app in another way."
+    if asleep:
+        note += (f" {asleep} of these people {'has' if asleep == 1 else 'have'} an account that is "
+                 "not active now. When it is active again, they can still get the app in another way.")
     if left is None:
         note += " The people of the app could not be read again."
-    return _result(True, [], [], changed=gone > 0, keep_the_app=keep, note=note, **counts)
+    return _result(True, [], [], changed=gone > 0, keep_the_app=keep, not_active=asleep, note=note, **counts)
 
 
 async def _ppl_take_back(pid: str, people: list[dict[str, Any]]) -> tuple[int, str]:
@@ -16067,7 +16093,10 @@ async def _ppl_list(pid: str, names: list[str]) -> dict[str, Any]:
     live = _version_no(head.get("live_version"))
     found = [p for p in every if _ppl_wanted(p, names)] if names else every
     installs, more = first_names([i for i in head["installs"] if isinstance(i, dict)], MAX_PEOPLE_INSTALLS)
-    shown: dict[str, Any] = {"installs": [_ppl_install_row(i) for i in installs], "people": []}
+    said = head.get("words")
+    shown: dict[str, Any] = {
+        "words": [_apv_text(w, 1_000) for w in said if isinstance(w, str)] if isinstance(said, list) else [],
+        "installs": [_ppl_install_row(i) for i in installs], "people": []}
     size, rows = len(_approvals_text([shown])), shown["people"]
     for p in found:
         row = _ppl_person_row(p, live)
@@ -16077,7 +16106,10 @@ async def _ppl_list(pid: str, names: list[str]) -> dict[str, Any]:
         rows.append(row)
     unread = 0 if whole else _row_count(head.get("people_more"))
     cut = len(found) - len(rows)
-    note = _PPL_LIST_DATA
+    note = (_PPL_LIST_DATA + " The counts of people are of the shares alone. The words and the "
+            "installs also tell of a team or everyone.")
+    if head.get("next_after") is not None:
+        note += " The words name only the first people of the list."
     if cut:
         note += (f" {cut} more people of this answer are not shown. Send a name or an address as "
                  "people to find one.")
@@ -16090,7 +16122,7 @@ async def _ppl_list(pid: str, names: list[str]) -> dict[str, Any]:
     return _result(
         True, [], [], package_id=pid, live_version=live, paused=head.get("paused") is True,
         people_with_a_share=len(every) + unread,
-        people_who_can_use_it=sum(p.get("can_use") is True for p in every),
+        people_with_a_share_who_can_use_it=sum(p.get("can_use") is True for p in every),
         people_without_access=_row_count(head.get("people_without_access")),
         private_copies=_row_count(head.get("private_copies")),
         installs_not_shown=more + _row_count(head.get("installs_more")), people_not_shown=cut,

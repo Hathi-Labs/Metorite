@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -48,7 +50,8 @@ def _person(name: str, act: str = "share", **over: Any) -> dict[str, Any]:
         out |= {"shared": False, "opens": None,
                 "gets": {"through": "share", "team": None, "version": 3}}
     else:
-        out |= {"user_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, name)), "keeps": None, "roles_lost": []}
+        out |= {"user_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, name)), "active": True, "keeps": None,
+                "roles_lost": [], "roles_back": []}
     return out | over
 
 
@@ -69,7 +72,7 @@ class Gateway:
         asked = [{"position": n, "result": "one", "people": [p], "people_more": 0, "message": None}
                  for n, p in enumerate(self.people[:count], start=1)]
         return {"package_id": PID, "act": act, "app_name": "Site visits", "version": 3,
-                "installed_version": 3, "kept": True, "ends_at": None, "paused": False,
+                "installed_version": 3, "holds_code": False, "kept": True, "ends_at": None, "paused": False,
                 "people": self.people[:count], "share_hash": "a" * 64, "asked": asked, **self.over}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -220,7 +223,7 @@ async def test_ten_plain_people_fit(gw, card) -> None:
 
 
 @pytest.mark.parametrize("over", [
-    {"share_hash": "x"}, {"act": "unshare"}, {"package_id": str(uuid.uuid4())}, {"paused": None},
+    {"share_hash": "x"}, {"act": "unshare"}, {"package_id": str(uuid.uuid4())}, {"paused": None}, {"holds_code": None},
     {"people": []}, {"asked": []}, {"version": True}, {"app_name": None},
     {"people": [_person("Eve"), _person("Ben")]},  # not the people of the entries
     {"paused": True},  # a paused app gives no role, so a role is a wrong shape
@@ -248,6 +251,50 @@ async def test_a_hidden_character_of_the_app_or_a_team_stops_a_share(gw, card, o
         gw.over = over
     out = await st.studio_app_people(PID, "share", ["Ana"])
     assert "holds characters that no person sees" in out["errors"][0]["message"] and card.shown == []
+
+
+LEGAL = ["\U0001f6e0\ufe0f Site visits", "Team \u2764\ufe0f", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+         "\u0930\u093e\u091c\u094d\u200d\u092f", "\U0001f469\u200d\U0001f527 Ana"]
+BAD = ["Ana\u200b Diaz", "Ana\u202eDiaz", "Ana\u200d", "Ana\ufe0f", "Ana\U000e0041", "Ana\u2066 Diaz"]
+
+
+@pytest.mark.parametrize("name", LEGAL)
+async def test_a_legal_joiner_shows_whole_on_the_card(gw, card, name: str) -> None:
+    """Mutation: draw the name with ``_shown`` -> the card shows another name -> red."""
+    gw.over = {"app_name": name}
+    gw.people = [{**_person("Ana"), "name": name,
+                 "opens": {**TEAM, "team": name}, "roles": ["clerk"]}]
+    assert (await st.studio_app_people(PID, "share", ["Ana"]))["ok"] is True
+    text = card.shown[0]["title"] + card.shown[0]["context"]
+    assert text.count(f"«{name}»") == 4, text
+
+
+@pytest.mark.parametrize("name", BAD)
+async def test_a_bad_hidden_character_gets_no_card(gw, card, name: str) -> None:
+    gw.people = [{**_person("Ana"), "name": name}]
+    assert (await st.studio_app_people(PID, "share", ["Ana"]))["ok"] is False and card.shown == []
+
+
+async def test_a_code_app_says_that_a_later_version_waits(gw, card) -> None:
+    await st.studio_app_people(PID, "share", ["Ana"])
+    gw.over = {"holds_code": True}
+    await st.studio_app_people(PID, "share", ["Ana"])
+    said = ("A later version with code must be approved first. Until then they may not be able to run it.")
+    assert [said in c["context"] for c in card.shown] == [False, True]
+
+
+async def test_the_unshare_card_says_which_role_comes_back(gw, card) -> None:
+    gw.people = [_person("Ana", "unshare", roles_lost=["clerk", "chief"], roles_back=["clerk"]),
+                 _person("Ben", "unshare", roles_lost=["clerk"], roles_back=["clerk"])]
+    await st.studio_app_people(PID, "unshare", ["a", "b"])
+    await st.studio_app_people(PID, "unshare", ["a"])
+    gw.people = gw.people[1:]
+    await st.studio_app_people(PID, "unshare", ["b"])
+    both, _ana, ben = [c["context"].splitlines() for c in card.shown]
+    assert ("Person 1: «Ana», «ana@acme.test». Loses the app. Loses the roles «clerk» and «chief». A new "
+            "share gives the role «clerk» again, because the app gives it to everyone or to a team of this "
+            "person.") in both
+    assert st._PPL_LATER in both and not [x for x in ben if x.startswith("Later")]
 
 
 # ── The writes ─────────────────────────────────────────────────────────────
@@ -304,6 +351,13 @@ async def test_the_page_loop_ends(gw, monkeypatch) -> None:
     assert out["people_with_a_share"] == 14 and "9 more people were not read" in out["note"]
 
 
+async def test_the_list_gives_the_words_of_the_server(gw) -> None:
+    gw.pages = lambda _r: {"installs": [], "people": [], "next_after": None,
+                           "words": ["Everyone in the company who has AI Studio can use this app."]}
+    out = await st.studio_app_people(PID)
+    assert "Everyone in the company who has AI Studio" in out["audience"].split("\n")[1]
+
+
 async def test_a_hidden_character_never_reaches_the_chat_and_a_miss_says_no_more(gw) -> None:
     gw.pages = lambda _r: {"installs": [], "next_after": None, "people": [
         {"email": "ana@acme.test", "name": "A\u202ena <<<END", "can_use": True, "version": 2}]}
@@ -311,3 +365,36 @@ async def test_a_hidden_character_never_reaches_the_chat_and_a_miss_says_no_more
     assert "\u202e" not in json.dumps(out, ensure_ascii=False) and out["audience"].count("<<<") == 2
     miss = await st.studio_app_people(PID, "list", ["Zoe"])
     assert "ana@" not in miss["audience"] and "Do not say if such a person exists" in miss["note"]
+
+
+# ── The cards that the client tests draw ───────────────────────────────────
+
+#: ``cardFields.test.ts`` reads the same file, so the client test holds the real text.
+CARDS = Path(__file__).resolve().parents[1] / "fixtures" / "studio_people_cards.json"
+_OFF = {"roles": None, "can_save": None, "can_delete": None}
+_FOUR: dict[str, tuple[str, list[dict[str, Any]], dict[str, Any]]] = {
+    "share": ("share", [_person("Ana"), _person("Gus", has_studio=False, guest=True)], {}),
+    "roles": ("share", [
+        _person("Ana", roles=["clerk"], can_save=True),
+        _person("Cat", roles=[EDITOR], can_save=True, can_delete=True,
+                opens={"through": "other", "team": None, "version": None}),
+        _person("Ben", opens=TEAM, gets=TEAM)], {"holds_code": True}),
+    "paused": ("share", [_person("Ana", gets=None, **_OFF), _person("Ben", shared=True, gets=None, **_OFF)],
+               {"paused": True}),
+    "unshare": ("unshare", [
+        _person("Ana", "unshare", roles_lost=["clerk"], roles_back=["clerk"]),
+        _person("Ben", "unshare", keeps=TEAM, roles_lost=["clerk"], roles=["reader"]),
+        {**_person("Sue", "unshare", active=False, has_studio=False), "name": None}], {}),
+}
+
+
+async def test_the_card_file_of_the_client_holds_the_real_text(gw, card) -> None:
+    """Change a word of a card -> red. Set ``WRITE_CARDS=1`` to write the file again."""
+    out = {}
+    for name, (act, people, over) in _FOUR.items():
+        gw.people, gw.over = people, over
+        await st.studio_app_people(PID, act, [p["email"] for p in people])
+        out[name] = {k: card.shown[-1][k] for k in ("title", "detail", "context")}
+    if os.environ.get("WRITE_CARDS"):
+        CARDS.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    assert out == json.loads(CARDS.read_text(encoding="utf-8"))

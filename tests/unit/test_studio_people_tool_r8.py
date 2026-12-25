@@ -35,13 +35,14 @@ import structlog
 from acb_auth import AgentScope, UserContext, UserRole, build_access, get_current_user
 from acb_auth.roles import SandboxScope
 from acb_common import get_settings
-from acb_common.db import bind_tenant, release_tenant
+from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import EDITOR
 from acb_skills import ask_tools, egress
 from acb_skills import studio_tools as st
 from fastapi import FastAPI, Request
 from gateway.package_host import share_check
 from gateway.routes.studio import router as studio_router
+from gateway.studio import packages_store
 from sqlalchemy import text
 
 from tests.unit import test_studio_package_audience_r8 as aud
@@ -348,7 +349,8 @@ def test_r8_case_12_the_unshare_says_who_keeps_the_app(chat) -> None:
     chat.cards.clear()
     out = _do(chat, "unshare", "ana", BEN, CAT, SUE)
     assert out["ok"] is True and out["taken_back"] == 4 and out["keep_the_app"] == 2, out
-    assert out["still_shared"] == 0
+    assert out["still_shared"] == 0 and out["not_active"] == 1
+    assert "1 of these people has an account that is not active now." in out["note"]
     [card] = chat.cards
     assert card.startswith("Stop sharing the app «Site visits» with 4 people?\n"
                            "Only your share goes. Each other way to the app stays.\n")
@@ -357,7 +359,7 @@ def test_r8_case_12_the_unshare_says_who_keeps_the_app(chat) -> None:
                  "Has no role then, and cannot add, edit or delete records.",
                  f"Person 3: «Cat Moss», «{CAT}». Keeps the app in another way, which you did not "
                  "give, at version 1. Has no role then, and cannot add, edit or delete records.",
-                 f"Person 4: a person with no name, «{SUE}». Loses the app."):
+                 f"Person 4: «{SUE}». This account is not active now. Your share goes."):
         assert line in card.splitlines(), card
     # The words are true: each person has what the card said.
     assert [_run(w, lambda p=p: aud._open(w, p)) for p in (ANA, BEN, CAT)] == [
@@ -404,7 +406,8 @@ def test_r8_cases_13_and_14_an_old_role_stays_away_and_a_repeat_changes_nothing(
     assert _do(chat, "share", ANA)["ok"] is True
     _map(chat.w, OWEN, {EDITOR: [ANA_LOW]})
     assert _do(chat, "unshare", ANA)["ok"] is True
-    assert "Loses the app. Loses the role app editor." in chat.cards[-1]
+    assert "Loses the app. Loses the role app editor.\n" in chat.cards[-1]
+    assert f"\n{st._PPL_LATER}\n" in chat.cards[-1]
     count = len(chat.cards)
     again = _do(chat, "unshare", ANA)
     assert again["ok"] is False and _said(again) == f"Entry 1: {share_check.NO_SHARE}"
@@ -413,6 +416,67 @@ def test_r8_cases_13_and_14_an_old_role_stays_away_and_a_repeat_changes_nothing(
     assert "Gets no role, and" in chat.cards[-1]
     [roles] = _rows(chat.w, "SELECT role_map FROM package_install WHERE app_id = CAST(:p AS uuid)")
     assert ANA_LOW not in json.dumps(roles)
+
+
+@pytest.mark.parametrize("subject", ["org", SALES], ids=["everyone", "a team"])
+def test_r8_case_13_a_role_for_everyone_or_a_team_comes_back(chat, monkeypatch, subject: str) -> None:
+    """The card says so, and the second share proves it."""
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", chat.w.a)
+    _map(chat.w, OWEN, {EDITOR: [subject]})
+    assert _do(chat, "share", BEN)["ok"] is True
+    assert _do(chat, "unshare", BEN)["ok"] is True
+    assert ("Loses the role app editor. A new share gives the role app editor again, because the app "
+            "gives it to everyone or to a team of this person.") in chat.cards[-1]
+    assert "\nLater:" not in chat.cards[-1]
+    assert _do(chat, "share", BEN)["ok"] is True
+    assert "Gets the role app editor" in chat.cards[-1]
+
+
+def test_r8_a_person_who_is_not_active_can_have_the_app_later(chat) -> None:
+    """The company has the app. The card of the suspended person says no more than it knows."""
+    assert _do(chat, "share", ANA)["ok"] is True
+    _run(chat.w, lambda: _install(chat.w, "org"))
+    _status(chat.w, ANA, "suspended")
+    out = _do(chat, "unshare", ANA)
+    assert out["ok"] is True and (out["not_active"], out["keep_the_app"]) == (1, 0)
+    assert f"Person 1: «{ANA_LOW}». This account is not active now. Your share goes.\n" in chat.cards[-1]
+    for word in ("Loses", "Keeps", "no name", "Ana Diaz"):
+        assert word not in chat.cards[-1]
+    _status(chat.w, ANA, "active")
+    assert _run(chat.w, lambda: aud._open(chat.w, ANA)) == (200, 1)
+
+
+def test_r8_an_app_for_the_company_with_no_share(chat) -> None:
+    _run(chat.w, lambda: _install(chat.w, "org"))
+    out = _do(chat, "list")
+    assert "Everyone in the company who has AI Studio can use this app." in out["audience"]
+    assert out["people_with_a_share_who_can_use_it"] == 0 and "people_who_can_use_it" not in out
+    assert "of the shares alone" in out["note"]
+
+
+def test_r8_a_code_app_that_is_approved(chat, monkeypatch) -> None:
+    """The later version waits, so Ana does not run it (``runnable_tool_files``)."""
+    w = chat.w
+    monkeypatch.setattr(get_settings(), "user_tool_share_orgs", w.a)
+
+    def code(version: int, review: str) -> None:
+        with w.p.admin_engine.begin() as c, triggers_off(c, "app_versions"):
+            c.execute(text("UPDATE app_versions SET files = '{\"main.py\": \"x\"}', files_sha256 = "
+                           "repeat('a', 64), review_status = :r WHERE app_id = CAST(:p AS uuid) "
+                           "AND version = :v"), {"p": w.pid, "v": version, "r": review})
+
+    async def runs() -> Any:
+        async with tenant_session(w.a) as db:
+            return await packages_store.runnable_tool_files(db, ANA, w.pid)
+
+    code(1, "approved")
+    assert _do(chat, "share", ANA)["ok"] is True
+    assert "A later version with code must be approved first." in chat.cards[0]
+    assert _run(w, runs).refusal is None
+    _run(w, lambda: aud._publish(w))
+    code(2, "pending")
+    got = _run(w, runs)
+    assert got.version == 2 and got.refusal == packages_store.TOOL_NOT_APPROVED
 
 
 # ── What the card says of the role, a pause and another copy ───────────────
@@ -459,7 +523,7 @@ def test_r8_a_paused_app_says_not_known(chat, monkeypatch) -> None:
     back = chat.cards[1]
     assert st._PPL_PAUSED_BACK in back.splitlines() and "Loses" not in back
     listed = _do(chat, "list")
-    assert listed["paused"] is True and listed["people_who_can_use_it"] == 0
+    assert listed["paused"] is True and listed["people_with_a_share_who_can_use_it"] == 0
     assert "the app is paused" in listed["audience"]
 
 
@@ -535,5 +599,5 @@ def test_r8_the_list_names_the_teams_and_the_people(chat) -> None:
     assert rows["people"] == [
         {"name": "Ana Diaz", "address": ANA_LOW, "can_use": True, "through": "your share"},
         {"name": "Gus Guest", "address": GUS, "can_use": False, "why_not": "this person has no AI Studio"}]
-    assert (out["people_with_a_share"], out["people_who_can_use_it"], out["people_without_access"]) == (2, 1, 1)
+    assert (out["people_with_a_share"], out["people_with_a_share_who_can_use_it"], out["people_without_access"]) == (2, 1, 1)
     assert SUE not in json.dumps(out)

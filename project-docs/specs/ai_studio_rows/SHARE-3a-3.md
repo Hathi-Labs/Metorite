@@ -45,7 +45,7 @@ Paths: `studio_tools.py::studio_app_people`, the pack `studio-people` in `tool_p
 
 - **The tool.** `studio_app_people(package_id, act, people)` has the acts `list`, `share` and `unshare`. It takes no org and no member (R5). It spends no `app_requests` row.
 - **The pack.** `studio-people` is off by default through `TOOL_PACKS`. It has no surface, it is not in `FOLLOWS`, and it adds no flag. With the pack off, no run holds the tool.
-- **The list.** It reads each page of the audience and gives the counts. A long list says how many people it does not show. A name in `people` finds one of them.
+- **The list.** It reads each page of the audience and gives the counts. The counts of people are of the shares alone. The frame also holds the `words` of the server, so the answer says when a team or everyone has the app. A long list says how many people it does not show. A name in `people` finds one of them.
 - **A name.** A name that fits two people gives the choices and no card. Nobody gives the one text of the server.
 - **The share card.** Each value is of the check of the same call. The card names the app and the live version. For each person, it says these facts in this order:
   1. The name and the address.
@@ -55,23 +55,26 @@ Paths: `studio_tools.py::studio_app_people`, the pack `studio-people` in `tool_p
   5. That the share changes nothing now, when another copy stays in front.
   6. The roles, and if the person may add, edit or delete records.
 - The card also says "They also get each later version that you publish", the end date and "Metorite sends them no message". For a paused app it says "not known", and it names no role.
+- **An app with code.** The card adds "A later version with code must be approved first. Until then they may not be able to run it." `packages_store.runnable_tool_files` holds that rule, and `holds_code` of the check says which app it is.
 - **One approval is one act.** The share sends the `version` and the `share_hash` of the check of the call. A 409 is never tried again. The member gets a new card on a new call.
 - **Not kept.** The tool says "Keep the app first". It never keeps the app.
-- **Untrusted text.** A share with a hidden character in the app name, a person name or a team name shows no card. A card that is too long is not shown.
+- **Untrusted text.** `hidden_text.py` is the one rule. A legal joiner of Persian, Hindi or an emoji passes, and the card shows it. A share with a hidden character in the app name, a person name or a team name shows no card. A card that is too long is not shown.
 - ⚠️ **The unshare shows a card for a hidden character too.** It gives a plain note in place of the name. Without this rule, a person could keep a share with a bad name.
-- **The unshare card** says who loses the app, who keeps it and how, and which roles go. After the approval, the tool checks again and compares the hash. Then it sends one `DELETE` for each person, and it reads the audience again.
+- **The unshare card** says who loses the app, who keeps it and how, and which roles go. It says which of these roles a new share gives again, because the app gives them to everyone or to a team of the person. For an account that is not active, it says "This account is not active now. Your share goes." and no more. After the approval, the tool checks again and compares the hash. Then it sends one `DELETE` for each person, and it reads the audience again.
 - ⚠️ **The `DELETE` for each person is its own transaction.** When one fails, the tool stops. The answer counts the shares that came back.
-- **No address in a log line.** The `DELETE` also takes the `user_id` of the check, because a server logs each path. An id that names no member of the org answers `removed: false`. A share whose person has no member row goes by the address, as before.
+- **No address in a log line.** The `DELETE` also takes the `user_id` of the check, because a server logs each path. An id that names no member of the org answers `removed: false`. An id that took nothing writes an audit row with no person. A share whose person has no member row goes by the address, as before.
 
 **What the server half got in this slice.**
 
 - `can_delete` stands beside `can_save`, from the same answer of `viewer.can_do`. It is null for a paused app, and the hash covers it. ⚠️ `can_save: false` does not mean read only.
 - `gets` says how each person gets the app after the share. When its `through` is not `share`, another copy still wins.
-- `user_id` stands on each person of an unshare.
+- `user_id`, `active` and `roles_back` stand on each person of an unshare. `holds_code` stands on the card. The hash covers each one.
 
 **No parity row.** No screen sends the check, the share or the unshare yet, so `chat_parity.py` can name none of them. SHARE-3a-2 adds the rows with its screen.
 
 **What the owner of Metorite confirms before the flip.** The flip is one `TOOL_PACKS` line with `studio-people`.
+
+⚠️ `TOOL_PACKS=*` turns this pack on too, with no line of its own. ⚠️ A run that holds `agent_registry_set_skills` sees the slug `studio-people` in the text of that tool, also when the pack is off. A test holds that text equal to `SKILL_FAMILIES`. The other dark packs are there too. To take a slug out needs a second list or a flag that hides the pack, so it stays.
 
 1. "Metorite sends them no message" is right for a share and for an unshare.
 2. A share to a person with no AI Studio is allowed, and the card says so.

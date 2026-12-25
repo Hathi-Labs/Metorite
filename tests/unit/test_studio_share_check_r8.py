@@ -160,7 +160,7 @@ def test_r8_the_owner_checks_shares_and_the_person_opens(world) -> None:  # noqa
     json.dumps(card)
     assert {k: v for k, v in card.items() if k not in ("share_hash", "asked")} == {
         "package_id": world.pid, "act": "share", "app_name": "Site visits", "version": 1,
-        "installed_version": 1, "kept": True, "ends_at": None, "paused": False,
+        "installed_version": 1, "holds_code": False, "kept": True, "ends_at": None, "paused": False,
         "people": [
             {"email": e, "name": n, "has_studio": s, "guest": False, "roles": [],
              "can_save": False, "can_delete": False, "shared": False, "opens": None,
@@ -509,8 +509,8 @@ def test_r8_case_12_an_unshare_says_who_keeps_the_app(world) -> None:  # noqa: F
     [sue] = _rows(world, "SELECT CAST(id AS text) FROM app_user WHERE CAST(:p AS text) <> '' "
                          f"AND email = '{SUE}'")
     assert by_mail["people"] == [
-        {"email": SUE, "user_id": sue, "name": None, "has_studio": False, "guest": False,
-         "roles": [], "can_save": False, "can_delete": False, "keeps": None, "roles_lost": []}]
+        {"email": SUE, "user_id": sue, "active": False, "name": None, "has_studio": False, "guest": False,
+         "roles": [], "can_save": False, "can_delete": False, "keeps": None, "roles_lost": [], "roles_back": []}]
     # The words are true: after the unshare, each person has what the card said.
     for person in (ANA, BEN, CAT, SUE):
         assert _run(world, lambda p=person: _unshare(world, p)) == (200, {"removed": True})
@@ -592,6 +592,10 @@ def test_r8_an_unshare_by_the_id_puts_no_address_in_the_path(world) -> None:  # 
 
     nobody, own, other, gone = _run(world, go)
     assert nobody == [(200, {"removed": False})] * 3
+    # An id that took nothing leaves no address in the audit row.
+    rows = [a for a in _audits(world) if a["op"] == "package.unshare"]
+    assert [(a["removed"], a.get("person")) for a in rows] == [
+        (False, None), (True, ANA_LOW), (True, SUE)] and CAT not in json.dumps(rows)
     assert own[0] == 422 and own[1]["code"] == "own_address" and other == (404, "Not found")
     assert gone == [(200, {"removed": True})] * 2 and _grants(world) == []
 
@@ -758,6 +762,9 @@ def test_r8_a_share_says_the_role_that_the_person_gets(
     many, single = _run(world, groups)
     assert many == single and f"group:else{TAG}" in many[BEN]
     assert one("unshare") == ([], False, [EDITOR])
+    # Only a role of everyone or of a team comes back with a new share.
+    [back] = _ok(_run(world, lambda: _check(world, BEN, act="unshare")))["people"]
+    assert back["roles_back"] == ([] if subject == BEN else [EDITOR]) and back["active"] is True
     # Through the team, the person keeps the role of the map of the team.
     _run(world, lambda: _install(world, SALES, 2))
     assert one("unshare") == ([], False, [])
@@ -802,7 +809,7 @@ def test_r8_a_paused_app_says_no_role_and_the_end_of_the_pause_moves_the_hash(
         **unknown, "shared": False, "opens": None, "gets": None}.items()
     _run(world, lambda: _call(world, "share_package", {"people": [ANA]}))
     back = _ok(_run(world, lambda: _check(world, ANA, act="unshare")))
-    assert back["people"][0].items() >= {**unknown, "roles_lost": None, "keeps": None}.items()
+    assert back["people"][0].items() >= {**unknown, "roles_lost": None, "roles_back": None, "keeps": None}.items()
     _run(world, lambda: _unshare(world, ANA))
     _admin(world, pause.format("NULL"))
     status, got = _run(world, lambda: _send(world, card))
