@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from acb_common import get_settings
 from acb_skills import ask_tools
 from acb_skills import skill_families as sf
 from acb_skills import tool_packs as tp
@@ -21,12 +22,14 @@ from acb_skills import whatsapp_acts as wacts
 from acb_skills import whatsapp_ui as wui
 from orchestrator import _tool_injection as ti
 
+from tests.unit import test_chat_packs_batch as G2
 from tests.unit import test_load_skill_tools as LS
 from tests.unit import test_specialists_retired as R
 from tests.unit import test_wac_email_confirm as C
 from tests.unit._egress_mark_store import install_memory_mark_store
 
 EA = "email-assistant"
+wa_run = G2.wa_run
 MAIL_WORDS = "show my inbox"
 PACKS = tp.batch_allowed(tp.PACKS, mail=True)
 
@@ -305,23 +308,32 @@ def api(monkeypatch: pytest.MonkeyPatch) -> Any:
     return box
 
 
-@pytest.mark.parametrize("case", ["none", "connection", "fault"])
-async def test_the_connections_of_the_member_stay(turn_on: Any, api: Any, case: str) -> None:
+@pytest.mark.parametrize("case", ["none", "connection", "fault", "gate-fault"])
+async def test_the_connections_of_the_member_stay(
+    turn_on: Any, api: Any, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
     """A run with the email pack gets no API and no dataset tool. So a member who
     has a connection keeps the email assistant, and the tools still attach beside
     it. The flags alone, with no connection, keep nothing. Mutations:
-    ``_batch_mail_open`` asks for the MCP servers only, or the flag of the datasets
-    counts as a tool -> red."""
+    ``_batch_mail_open`` asks for the MCP servers only, the flag of the datasets
+    counts as a tool, or the lookahead asks the gate with no ``strict`` -> red."""
     if case == "connection":
         api["rows"] = [object()]
     elif case == "fault":
         api["rows"] = RuntimeError("no database")
+    elif case == "gate-fault":
+        from orchestrator import api_tools
+
+        def broken(_org: str) -> bool:
+            raise RuntimeError("no settings")
+
+        monkeypatch.setattr(api_tools, "flags_on", broken)
     with ask_tools.refuse_cards(), R._tenant():
         agent, applied = await _turn(is_authorized=api["may"])
         gate = ti._api_run_gate(agent, "orchestrator", organization_id=R.ORG,
                                 is_authorized=api["may"], batch_thread=False, no_egress=False)
     reads_mail = case == "none"
-    assert (gate is None) is reads_mail
+    assert (gate is None) is (reads_mail or case == "gate-fault"), "the attach fails closed"
     assert ("query_inbox" in R._names(agent)) is reads_mail
     assert ("email_assistant" in R._names(agent)) is not reads_mail
     assert (applied.record.retired >= tp.BATCH_KEPT_OWNERS) is reads_mail
@@ -346,3 +358,27 @@ async def test_a_retry_keeps_the_path_to_the_mail(turn_on: Any, first: bool) -> 
     agent, _applied = await _turn(batch_mail=again.mail)
     assert ("query_inbox" in R._names(agent)) is first
     assert ("email_assistant" in R._names(agent)) is not first
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_the_real_retry_hands_the_first_answer_to_the_apply(
+    wa_run: Any, monkeypatch: pytest.MonkeyPatch, first: bool,
+) -> None:
+    """The real batch run and its real self-anneal. The answer of the MCP servers
+    changes after the first attempt. Mutation: ``_apply_batch_packs`` passes no
+    ``packs.mail`` -> red."""
+    asked: list[bool] = []
+
+    async def _may(*_a: Any, **_k: Any) -> bool:
+        asked.append(True)
+        return first if len(asked) > 1 else not first
+
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", G2.ORG, raising=False)
+    monkeypatch.setattr(ti, "_mcp_may_attach", _may)
+    wa_run.knobs.update(build=G2._real_orchestrator, words=MAIL_WORDS,
+                        errors=[RuntimeError("429 rate limit"), RuntimeError("429 rate limit")])
+    wa_run()
+    assert len(wa_run.seen) == 3
+    for got in wa_run.seen:
+        assert ("query_inbox" in got["tools"]) is first
+        assert (got["record"].retired >= tp.BATCH_KEPT_OWNERS) is first

@@ -6300,7 +6300,7 @@ async def _api_may_attach(
     try:
         gate = _api_run_gate(agent, agent_name, organization_id=None,
                              is_authorized=is_authorized, batch_thread=False,
-                             no_egress=bool(run_ctx.get("no_egress")))
+                             no_egress=bool(run_ctx.get("no_egress")), strict=True)
         if gate is None:
             return False
         from gateway.routes import api_connections as routes
@@ -8898,6 +8898,7 @@ def _api_run_gate(
     is_authorized: Any,
     batch_thread: bool,
     no_egress: bool,
+    strict: bool = False,
 ) -> tuple[str, str, Any] | None:
     """THE gate of the API tools of one run: ``(org, member, has)``, or None.
 
@@ -8907,7 +8908,8 @@ def _api_run_gate(
     is the run's stamp or the run binding, the member is the verified member
     of the run binding, and *has* is the folded check of *is_authorized*. No
     model argument and no channel text sets one. The list of checks is in
-    :func:`_inject_api_connections`. A fault reads as None."""
+    :func:`_inject_api_connections`. A fault reads as None. With *strict* it raises,
+    so a lookahead (:func:`_api_may_attach`) can tell it from a closed gate."""
     if no_egress or batch_thread or is_authorized is None:
         return None
     has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
@@ -8941,6 +8943,8 @@ def _api_run_gate(
         member = _verified_run_member()
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
+        if strict:
+            raise
         return None
     return (str(org), member, has) if member else None
 
