@@ -3215,6 +3215,9 @@ uv run pytest -q tests/unit/test_email_attachment_no_session_r8.py \
 ⚠️ **Cost note.** EM-T4a-0 turns these jobs on. "Process past emails" keeps its own ceiling in the
 API, and EM-T4b adds the shared cap and the budget.
 
+🔨 **Slice 2 (the folder list, the folder create, the label list, the label colour and the label restore) is BUILT**
+on branch `em-t4a4-folders` (task 599, 2026-12-24), not merged. `core.signed_in_provider` signs in with no session open.
+
 ##### EM-T4b — one cap and one daily budget for the model calls
 
 **Status.** ✅ MERGED #617 (2026-10-04), dark. Review round 1 fixed four findings and recorded three more on 2026-10-04. The audit narrowed it on 2026-10-04 and verified it at 012483a43. The build keeps the defaults (budget `log`, cap 0) and makes no box change. The as-built notes and the review round 1 note follow the Verify block.
