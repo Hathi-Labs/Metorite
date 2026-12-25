@@ -76,10 +76,13 @@ Before you install it, run `foreman connect` and `foreman connect --runner`. For
 |---|---|
 | Linux | The systemd user unit `metorite-foreman-watch.service` |
 | macOS | The LaunchAgent `com.metorite.foreman.watch` |
-| Windows | The scheduled task `Metorite Foreman watch (<your name>)`, and a hidden launcher in the Foreman home |
+| Windows | The scheduled task `Metorite Foreman watch (<your name>)`, and a hidden launcher in `%LOCALAPPDATA%\MetoriteForeman\service` |
 
 - A stop or a restart of the service ends no job. `foreman service uninstall` ends the watcher and removes these files. Your sign-in, your jobs and your folders stay.
 - **On Linux, a logout ends the watcher and its agents.** To keep them running, run `loginctl enable-linger`. On Windows and macOS, a sign-out always ends them.
+- **Before `foreman disconnect`, run `foreman service uninstall`.** A disconnect leaves the service, which then starts no agent.
+- Close each `foreman watch` in a terminal before the install. Foreman refuses the install while one runs the sync.
+- Foreman leaves some folders out of the PATH of the service, and it names them. They are allowed folders, copies of projects, the Foreman home, and on Linux and macOS folders that each user can write.
 - The unit keeps the PATH of the terminal where you ran the install. Run the install again after you move `node`, `claude` or `git`.
 - The unit holds no token and no key. So sign in to Claude Code with its own login, and not with an environment value. An SSH agent of your terminal does not reach the service.
 - After `foreman update`, the watcher that runs keeps the old program. To start the new one now, run `foreman service uninstall` and then `foreman service install`.

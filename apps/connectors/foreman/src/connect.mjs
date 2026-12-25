@@ -3,7 +3,9 @@
  * `foreman connect`, `foreman connect --runner` and `foreman disconnect`: the sign-in of this machine.
  * Each token comes from the hidden prompt of a terminal, and from nowhere else.
  */
+import fs from 'node:fs';
 import { TOKEN_RE, connectionInfo, forgetConnection, forgetRunner, hasRunner, redact, saveConnection, saveRunner, savedOrganization } from './connection.mjs';
+import { serviceFile } from './store.mjs';
 import { MetoriteError, createReader } from './metorite.mjs';
 
 /** The string of a field, from its `untrusted_text` wrapper or a bare string, else null. @param {any} v */
@@ -135,7 +137,8 @@ export async function connectCommand(cmd, argv, out) {
   }
   if (cmd === 'disconnect') {
     const had = forgetConnection();
-    out({ connected: false, had }, had ? 'This machine is signed out, and each token is deleted here. To end a token itself, revoke it in Metorite, under Integrations, AI agents.' : 'This machine was not connected.');
+    const service = fs.existsSync(serviceFile());
+    out({ connected: false, had, ...(service ? { service } : {}) }, `${had ? 'This machine is signed out, and each token is deleted here. To end a token itself, revoke it in Metorite, under Integrations, AI agents.' : 'This machine was not connected.'}${service ? '\nThe service stays, and it starts no agent. To remove it, run: foreman service uninstall' : ''}`);
     return 0;
   }
   if (runner) {

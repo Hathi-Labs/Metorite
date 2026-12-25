@@ -11,7 +11,8 @@
  *   Linux    KillMode=process, so systemd ends the watcher alone.
  *   macOS    AbandonProcessGroup, so launchd leaves the other processes alone.
  *   Windows  The task ends at once and leaves the launcher behind. So no task runs that a person or a time limit
- *            can end together with its processes. `uninstall` ends the watcher by its own process id.
+ *            can end together with its processes. The watcher ends itself when its launcher file is gone, so a stop
+ *            needs no process id and no answer of PowerShell.
  *
  * No text here holds a token: the watcher reads the saved ones itself.
  */
@@ -23,28 +24,30 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { connectionInfo, hasRunner, loadRunner, loadToken, NO_RUNNER, NOT_CONNECTED } from './connection.mjs';
 import { findProgram } from './resolve.mjs';
-import { inAgent, withoutTokens } from './safety.mjs';
+import { inAgent, isInside, withoutTokens } from './safety.mjs';
 import { hasScreen, put, xml } from './screen/desktop.mjs';
-import { homeDir, testOn, writeFileAtomic, writeJson } from './store.mjs';
-import { adminCheck, procStart, readHolder } from './tree.mjs';
+import { loopRuns } from './forge.mjs';
+import { allowedFolders, copies, homeDir, readJson, serviceFile, testOn, writeFileAtomic, writeJson } from './store.mjs';
+import { adminCheck, alive, procStart, readHolder } from './tree.mjs';
 
 export const UNIT = 'metorite-foreman-watch.service';
 export const LABEL = 'com.metorite.foreman.watch';
 const MADE = 'Made by "foreman service install". To remove it, run: foreman service uninstall';
 /** The wait before a new start after a crash. */
 const AGAIN_S = 30;
-/** The launcher of Windows sets this, so that the watcher saves its process id. */
+/** How long an install waits for the watcher of Windows to say that it lives. */
+const START_WAIT_MS = 20000;
+/** The launcher of Windows puts its own path here. The watcher then saves its process id beside it, and it ends with it. */
 const SERVICE_ENV = 'FOREMAN_SERVICE';
 
-/** What `install` keeps: `screen`, the answer of hasScreen() in the terminal of the person. CLD-2 reads it, because a service has no terminal to ask. */
-export const serviceFile = () => path.join(homeDir(), 'service.json');
-const holderFile = () => path.join(homeDir(), 'service.pid');
+const LAUNCHER = /^service-[0-9a-f]{8}\.vbs$/;
+const pidOf = (launcher) => launcher.replace(/\.vbs$/, '.pid');
 
 /**
  * The world of one call. A test gives each part, and it can never reach the service manager of its machine.
  * @param {{platform?:string,home?:string,env?:NodeJS.ProcessEnv,uid?:number,node?:string,foreman?:string,
  *   run?:(cmd:string,args:string[],o:any)=>any,find?:(name:string,PATH:string)=>string|null,isDir?:(p:string)=>boolean,
- *   kill?:(pid:number)=>void,wait?:(ms:number)=>void}} o
+ *   wait?:(ms:number)=>void}} o
  */
 function context(o) {
   if (!o.run && testOn()) throw new Error('A test must give its own command runner.');
@@ -52,14 +55,14 @@ function context(o) {
   const platform = o.platform || process.platform;
   const spawn = o.run || spawnSync;
   return {
+    /** What `pathOf` found. Only an install fills it. */
+    path: { dirs: /** @type {string[]} */ ([]), left: /** @type {string[]} */ ([]) },
     platform, env, spawn, uid: o.uid ?? process.getuid?.(),
     home: o.home || os.homedir(),
-    state: homeDir(),
     node: o.node || process.execPath,
     foreman: o.foreman || fs.realpathSync(fileURLToPath(new URL('../foreman.mjs', import.meta.url))),
     find: o.find || ((name, PATH) => findProgram(name, { ...env, PATH, Path: PATH })),
     isDir: o.isDir || ((p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } }),
-    kill: o.kill || ((pid) => { process.kill(pid); }),
     wait: o.wait || ((ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }),
     /** One command of the system, with no shell and no token in its environment. */
     call(cmd, args) {
@@ -80,24 +83,43 @@ function plainPath(c, p) {
   return p;
 }
 
+/** Can another person of this machine put a program in this folder, or put another folder in its place? POSIX only. @param {string} real */
+function othersWrite(real) {
+  const me = process.getuid?.();
+  for (let at = real; ; at = path.dirname(at)) {
+    const s = fs.statSync(at);
+    if (s.uid !== 0 && s.uid !== me) return true;
+    if (s.mode & 0o002 && (at === real || !(s.mode & 0o1000))) return true; // a folder in /tmp is safe: only its owner can move it
+    if (at === path.dirname(at)) return false;
+  }
+}
+
 /**
  * The PATH of the unit: the folders of this terminal that are there and stay there. A service starts with a short
  * PATH, and then it finds no `claude`. A folder that lives only as long as this terminal (fnm) becomes its real folder.
- * @param {Ctx} c
+ * A folder where an agent or another person can put a program stays out, and `left` names it.
+ * @param {Ctx} c @returns {{dirs:string[],left:string[]}}
  */
 function pathOf(c) {
   const win = c.platform === 'win32';
   const sep = win ? ';' : ':';
+  const theirs = [...allowedFolders(), ...Object.keys(copies()), fs.realpathSync.native(homeDir())];
   /** @type {string[]} */ const dirs = [];
+  /** @type {string[]} */ const left = [];
   for (let d of String(c.env.PATH || c.env.Path || '').split(sep)) {
     if (/[\\/]fnm_multishells[\\/]/.test(d)) { try { d = fs.realpathSync(d); } catch { continue; } }
-    if ((win ? path.win32 : path).isAbsolute(d) && !/[\p{C}"]/u.test(d) && !hasToken(d) && !dirs.includes(d) && c.isDir(d)) dirs.push(d);
+    if (!(win ? path.win32 : path).isAbsolute(d) || /[\p{C}"]/u.test(d) || hasToken(d) || dirs.includes(d) || left.includes(d) || !c.isDir(d)) continue;
+    let real = d;
+    let bad = false;
+    try { real = fs.realpathSync.native(d); bad = !win && othersWrite(real); } catch { bad = !win; }
+    (bad || theirs.some((t) => isInside(t, real)) ? left : dirs).push(d);
   }
   for (const name of ['claude', 'git']) {
-    if (!c.find(name, dirs.join(sep))) throw new Error(`Foreman did not find "${name}" on the PATH of this terminal, so it set up nothing. Install it, open a new terminal, then run: foreman service install`);
+    if (!c.find(name, dirs.join(sep))) throw new Error(`Foreman did not find "${name}" on the PATH of this terminal, so it set up nothing. ${left.length ? `${leftText(left)} ` : ''}Install it, open a new terminal, then run: foreman service install`);
   }
-  return dirs;
+  return { dirs, left };
 }
+const leftText = (left) => `Foreman left out these folders of the PATH, because an agent or another person can put a program there: ${left.join(', ')}.`;
 
 /** The environment of the unit: folders only. @param {Ctx} c */
 function envOf(c) {
@@ -110,9 +132,10 @@ function envOf(c) {
 }
 
 /**
- * One system. `texts` gives the files of the unit. `look` says what is there now: `on` means that nothing is left to
- * do. `start` makes the files count, and it (re)starts the watcher. `stop` ends the watcher and removes its unit.
- * @typedef {{texts:()=>{file:string,text:string|Buffer}[],files:()=>string[],look:()=>{installed:boolean,running:boolean,on:boolean},start:()=>void,stop:()=>void}} System
+ * One system. `texts` gives the files of the unit. `look` says what is there now. `known`: the service manager has the
+ * unit, also with no file of it. `on`: nothing is left to do. `start` makes the files count, and it (re)starts the
+ * watcher. `stop` ends the watcher and removes its unit. `mine` is false for a unit that a person wrote.
+ * @typedef {{texts:()=>{file:string,text:string|Buffer}[],files:()=>string[],mine:()=>boolean,look:()=>{installed:boolean,known:boolean,running:boolean,on:boolean},start:()=>void,stop:()=>void}} System
  */
 
 const read = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
@@ -125,7 +148,10 @@ const mustBeOurs = (file) => { if (read(file) !== null && !ours(file)) throw new
 function linux(c) {
   const file = path.join(c.env.XDG_CONFIG_HOME || path.join(c.home, '.config'), 'systemd', 'user', UNIT);
   const q = (s) => `"${s.replace(/[\\"]/g, '\\$&').replace(/%/g, '%%')}"`;
-  const word = (s) => q(plainPath(c, s)).replace(/\$/g, '$$$$'); // a $ in a command names a variable
+  // A $ in an argument names a variable, so it is written two times. systemd reads the program path as it is.
+  const word = (s) => q(plainPath(c, s)).replace(/\$/g, '$$$$');
+  const wants = path.join(path.dirname(file), 'default.target.wants', UNIT); // `enable` makes this link
+  const linked = () => { try { return fs.lstatSync(wants).isSymbolicLink(); } catch { return false; } };
   const ctl = (...a) => c.call('systemctl', ['--user', ...a]);
   const must = (...a) => { if (!ctl(...a).ok) throw new Error('Linux did not accept the service, so Foreman changed nothing. It needs systemd and a normal sign-in of this person. Without them, run: foreman watch'); };
   return {
@@ -136,8 +162,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-ExecStart=${word(c.node)} ${word(c.foreman)} watch
-${[['PATH', pathOf(c).join(':')], ...envOf(c)].map(([k, v]) => `Environment=${q(`${k}=${v}`)}`).join('\n')}
+ExecStart=${q(plainPath(c, c.node))} ${word(c.foreman)} watch
+${[['PATH', c.path.dirs.join(':')], ...envOf(c)].map(([k, v]) => `Environment=${q(`${k}=${v}`)}`).join('\n')}
 Restart=always
 RestartSec=${AGAIN_S}
 KillMode=process
@@ -147,14 +173,19 @@ OOMPolicy=continue
 WantedBy=default.target
 ` }],
     files: () => (ours(file) ? [file] : []),
+    mine: () => ours(file) || read(file) === null,
     look: () => {
-      const installed = ours(file) && ctl('is-enabled', UNIT).ok;
+      const enabled = ctl('is-enabled', UNIT).ok || linked();
       const state = ctl('is-active', UNIT).out; // `activating` is the wait after a crash
-      return { installed, running: state === 'active', on: installed && (state === 'active' || state === 'activating') };
+      const live = state === 'active' || state === 'activating';
+      const installed = ours(file) && enabled;
+      return { installed, known: enabled || live, running: state === 'active', on: installed && live };
     },
     start: () => { must('daemon-reload'); must('enable', UNIT); must('restart', UNIT); },
     stop: () => {
-      if (!ctl('disable', '--now', UNIT).ok) throw new Error('Linux did not stop the service, so Foreman removed nothing. Run the command again in a normal sign-in of this person.');
+      // `disable` fails when a person deleted the file. The unit can still run then.
+      if (!ctl('disable', '--now', UNIT).ok && (fs.existsSync(file) || !ctl('stop', UNIT).ok)) throw new Error('Linux did not stop the service, so Foreman removed nothing. Run the command again in a normal sign-in of this person.');
+      if (linked()) drop(wants);
       drop(file);
       ctl('daemon-reload');
     },
@@ -181,7 +212,7 @@ function mac(c) {
 <plist version="1.0"><dict>
 <key>Label</key>${s(LABEL)}
 <key>ProgramArguments</key><array>${s(plainPath(c, c.node))}${s(plainPath(c, c.foreman))}${s('watch')}</array>
-<key>EnvironmentVariables</key><dict>${[['PATH', pathOf(c).join(':')], ...envOf(c)].map(([k, v]) => `<key>${k}</key>${s(v)}`).join('')}</dict>
+<key>EnvironmentVariables</key><dict>${[['PATH', c.path.dirs.join(':')], ...envOf(c)].map(([k, v]) => `<key>${k}</key>${s(v)}`).join('')}</dict>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>${AGAIN_S}</integer>
@@ -189,9 +220,10 @@ function mac(c) {
 </dict></plist>
 ` }],
     files: () => (ours(file) ? [file] : []),
+    mine: () => ours(file) || read(file) === null,
     look: () => {
       const l = loaded();
-      return { installed: ours(file), running: l.ok && /^\s*state = running$/m.test(l.out), on: ours(file) && l.ok };
+      return { installed: ours(file), known: l.ok, running: l.ok && /^\s*state = running$/m.test(l.out), on: ours(file) && l.ok };
     },
     start: () => {
       const free = unload();
@@ -210,19 +242,26 @@ function windows(c) {
   const sys32 = (...p) => path.win32.join(c.env.SystemRoot || 'C:\\Windows', 'System32', ...p);
   const user = c.env.USERNAME || os.userInfo().username;
   const task = `Metorite Foreman watch (${user.replace(/[\p{C}\\/:*?"<>|%]/gu, '_')})`;
-  const taskFile = path.join(c.state, 'service-task.xml');
+  // One place for each person. So a terminal with another FOREMAN_HOME finds the same service.
+  const dir = path.join(c.env.LOCALAPPDATA || path.join(c.home, 'AppData', 'Local'), 'MetoriteForeman', 'service');
+  const taskFile = path.join(dir, 'service-task.xml');
   const utf16 = (t) => Buffer.from(`\ufeff${t.replace(/\r?\n/g, '\r\n')}`, 'utf16le');
   const vbs = (s) => `"${s.replace(/"/g, '""')}"`;
-  const launchers = () => fs.readdirSync(c.state).filter((n) => /^service-[0-9a-f]{8}\.vbs$/.test(n)).map((n) => path.join(c.state, n));
-  // A new name for each start: an old launcher ends when its own file is gone, so two never run.
-  const old = launchers()[0];
+  const list = (what) => { try { return fs.readdirSync(dir).filter((n) => what.test(n)).map((n) => path.join(dir, n)); } catch { return []; } };
+  const launchers = () => list(LAUNCHER);
+  // A new name for each start. The launcher and the watcher of an old one end when their own file is gone, so two never stay.
   const ctl = (...a) => c.call(sys32('schtasks.exe'), a);
   const known = () => ctl('/Query', '/TN', task).ok;
-  const holder = () => { const h = readHolder(holderFile()); return h && h.match !== 'different' ? h : null; };
-  /** End the watcher of the service alone: never its tree. */
-  const end = () => { const h = holder(); if (h) { try { c.kill(h.pid); } catch { /* gone */ } } };
-  /** Foreman ends no process that only might be the watcher. */
-  const sure = () => { const h = holder(); if (h && h.match !== 'same') throw new Error('Windows did not say in time which process is the watcher, so Foreman changed nothing. Run the command again.'); };
+  /** The watcher of a launcher, when its process lives. */
+  const holder = (l = launchers()[0]) => { const h = l ? readHolder(pidOf(l)) : null; return h && h.match !== 'different' ? h : null; };
+  const until = (done, ms) => { for (let i = 0; i < ms / 250 && !done(); i++) c.wait(250); };
+  /** Remove launchers, and wait for the end of the watchers that Foreman knows. Another one ends by itself. @param {string[]} files */
+  const end = (files) => {
+    const pids = files.map((f) => holder(f)?.pid).filter((p) => p !== undefined);
+    files.forEach(drop);
+    until(() => !pids.some((p) => alive(p)), 10000);
+    files.forEach((f) => drop(pidOf(f)));
+  };
   const script = () => utf16(`' ${MADE}
 ' It starts "foreman watch" with no window, and again ${AGAIN_S} seconds after a crash. It ends when this file is gone.
 Set sh = CreateObject("WScript.Shell")
@@ -234,9 +273,9 @@ WScript.Quit
 End If
 Set env = sh.Environment("Process")
 p = ""
-${pathOf(c).map((d) => `p = p & ${vbs(`${d};`)}`).join('\n')}
+${c.path.dirs.map((d) => `p = p & ${vbs(`${d};`)}`).join('\n')}
 env("PATH") = p
-${[...envOf(c), [SERVICE_ENV, '1']].map(([k, v]) => `env("${k}") = ${vbs(v)}`).join('\n')}
+${envOf(c).map(([k, v]) => `env("${k}") = ${vbs(v)}\n`).join('')}env("${SERVICE_ENV}") = own
 Do While files.FileExists(own)
 sh.Run ${vbs(`"${plainPath(c, c.node)}" "${plainPath(c, c.foreman)}" watch`)}, 0, True
 If Not files.FileExists(own) Then Exit Do
@@ -267,33 +306,32 @@ Loop
   return {
     texts: () => {
       const text = script();
-      const same = old && read(old)?.equals(text) && holder();
-      const launcher = same ? old : path.join(c.state, `service-${crypto.randomBytes(4).toString('hex')}.vbs`);
+      const old = launchers().find((f) => read(f)?.equals(text));
+      if (old && !fs.existsSync(pidOf(old)) && known()) until(() => fs.existsSync(pidOf(old)), START_WAIT_MS); // it starts now
+      const launcher = old && holder(old) ? old : path.join(dir, `service-${crypto.randomBytes(4).toString('hex')}.vbs`);
       return [{ file: launcher, text }, { file: taskFile, text: definition(launcher) }];
     },
     files: () => [...launchers(), ...(fs.existsSync(taskFile) ? [taskFile] : [])],
+    mine: () => true,
     look: () => {
-      const installed = launchers().length > 0 && known();
+      const task = known();
+      const installed = launchers().length > 0 && task;
       const running = holder() !== null;
-      return { installed, running, on: installed && running };
+      return { installed, known: task, running, on: installed && running };
     },
     start: () => {
-      sure();
       if (!ctl('/Create', '/TN', task, '/XML', taskFile, '/F').ok) throw new Error('Windows did not accept the scheduled task, so Foreman changed nothing. Ask the administrator of this PC if a person may make one. Without it, run: foreman watch');
       const now = String(read(taskFile)?.toString('utf16le')); // it names the launcher that counts
-      for (const f of launchers()) if (!now.includes(path.basename(f))) drop(f);
-      end();
-      drop(holderFile());
+      end(launchers().filter((f) => !now.includes(path.basename(f))));
       if (!ctl('/Run', '/TN', task).ok) throw new Error('Windows did not start the scheduled task, so Foreman changed nothing. Run the command again.');
-      for (let i = 0; i < 80 && !holder(); i++) c.wait(250); // the watcher saves its process id
+      until(() => holder() !== null, START_WAIT_MS); // the watcher saves its process id
     },
     stop: () => {
-      sure();
       if (known() && !ctl('/Delete', '/TN', task, '/F').ok) throw new Error('Windows did not remove the scheduled task, so Foreman removed nothing. Run the command again.');
-      for (const f of launchers()) drop(f);
+      end(launchers());
       drop(taskFile);
-      end();
-      drop(holderFile());
+      list(/^service-[0-9a-f]{8}\.pid$/).forEach(drop);
+      try { fs.rmdirSync(dir); } catch { /* it holds something else, or it is gone */ }
     },
   };
 }
@@ -321,12 +359,21 @@ export function installService(o = {}) {
   const c = context(o);
   refuse(c);
   const s = systemOf(c);
+  c.path = pathOf(c);
   const want = s.texts();
   if (c.platform !== 'win32') want.forEach((w) => mustBeOurs(w.file));
   if (want.some((w) => hasToken(w.text.toString('utf8')) || hasToken(w.text.toString('utf16le')))) throw new Error('A value of this terminal looks like a token, so Foreman set up nothing.');
   const files = want.map((w) => w.file);
   const same = want.every((w) => read(w.file)?.equals(Buffer.from(/** @type {any} */ (w.text))));
-  if (same && s.look().on) return { platform: c.platform, changed: false, running: s.look().running, files };
+  const now = s.look();
+  if (!now.running && loopRuns()) throw new Error(`Close the other "foreman watch" of this machine, then run: foreman service install. Two watchers cannot run, so Foreman changed nothing.`);
+  const answer = (changed) => {
+    const kept = readJson(serviceFile(), null);
+    const screen = hasScreen(c.env, /** @type {any} */ (c.platform));
+    if (!kept || kept.screen !== screen) writeJson(serviceFile(), { version: 1, installedAt: new Date().toISOString(), screen });
+    return { platform: c.platform, changed, running: s.look().running, files, leftOut: c.path.left };
+  };
+  if (same && now.on) return answer(false);
   const had = s.files().map((file) => ({ file, text: /** @type {Buffer} */ (read(file)) }));
   try {
     for (const w of want) put(w.file, w.text);
@@ -338,8 +385,7 @@ export function installService(o = {}) {
     if (had.length && !s.look().on) { try { s.start(); } catch { /* the old one starts at the next sign-in */ } }
     throw e;
   }
-  if (!fs.existsSync(serviceFile())) writeJson(serviceFile(), { version: 1, installedAt: new Date().toISOString(), screen: hasScreen(c.env, /** @type {any} */ (c.platform)) });
-  return { platform: c.platform, changed: true, running: s.look().running, files };
+  return answer(true);
 }
 
 /** Remove what `installService` made, and nothing else. @param {Parameters<typeof context>[0]} [o] */
@@ -347,24 +393,49 @@ export function uninstallService(o = {}) {
   const c = context(o);
   const s = systemOf(c);
   const removed = s.files();
-  if (removed.length || s.look().installed) s.stop();
+  // The service manager can have a unit whose files a person deleted.
+  const there = s.mine() && (removed.length > 0 || s.look().known || s.look().running);
+  if (there) s.stop();
   drop(serviceFile());
-  return { platform: c.platform, removed };
+  return { platform: c.platform, there, removed };
 }
 
 /** @param {Parameters<typeof context>[0]} [o] */
 export function serviceStatus(o = {}) {
   const c = context(o);
   const s = systemOf(c);
-  const { installed, running } = s.look();
-  return { platform: c.platform, installed, running, files: s.files() };
+  const { installed, known, running } = s.look();
+  const files = s.files();
+  return { platform: c.platform, installed, running, files, part: !installed && s.mine() && (known || running || files.length > 0), other: !running && loopRuns() };
 }
 
-/** `foreman watch` calls this first. On Windows, the watcher of the service saves its process id. A job never gets the mark. */
-export function noteService() {
-  if (process.env[SERVICE_ENV] !== '1') return;
+/** How often the watcher of Windows looks for its launcher, and how long it waits before it asks for its start time again. */
+const LOOK_MS = 2000;
+const ASK_MS = 30000;
+
+/**
+ * `foreman watch` calls this first. It does something only for the watcher of the Windows service: it saves its process
+ * id beside its launcher, and it ends this process when the launcher is gone. A job never gets the mark.
+ * @param {{exit?:()=>void,start?:(pid:number)=>string|null,askMs?:number}} [o] a test gives these
+ */
+export function noteService({ exit = () => process.exit(0), start = procStart, askMs = ASK_MS } = {}) {
+  const launcher = process.env[SERVICE_ENV];
   delete process.env[SERVICE_ENV];
-  try { writeFileAtomic(holderFile(), `${process.pid}\n${procStart(process.pid) || ''}`); } catch { /* disk: the watcher goes on */ }
+  if (!launcher || !LAUNCHER.test(path.basename(launcher))) return;
+  const file = pidOf(launcher);
+  let born = '';
+  let next = 0;
+  const save = () => { try { writeFileAtomic(file, `${process.pid}\n${born}`); } catch { /* disk: the watcher goes on */ } };
+  const look = () => {
+    if (!fs.existsSync(launcher)) { drop(file); exit(); return; }
+    if (born || performance.now() < next) return;
+    born = start(process.pid) || ''; // a busy PC can give no answer, so ask again later
+    next = performance.now() + askMs;
+    if (born) save();
+  };
+  if (fs.existsSync(launcher)) save();
+  look();
+  setInterval(look, LOOK_MS).unref();
 }
 
 const LINGER = 'When you log out, Linux ends the watcher and its agents. To keep them running after logout, run: loginctl enable-linger';
@@ -378,18 +449,19 @@ export function serviceCommand(rest, out, o = {}) {
     out({ ...r, ...(linux ? { afterLogout: 'loginctl enable-linger' } : {}) }, [
       ...(r.changed ? ['Set up:', ...r.files, 'foreman watch now starts when you sign in.'] : ['The service was set up already. Nothing changed.']),
       r.running ? 'It runs now.' : 'It does not run yet. Run: foreman service status',
+      ...(r.leftOut.length ? [leftText(r.leftOut)] : []),
       ...(linux ? [LINGER] : []),
     ].join('\n'));
     return 0;
   }
   if (sub === 'uninstall') {
     const r = uninstallService(o);
-    out(r, r.removed.length ? `Removed:\n${r.removed.join('\n')}\nAgents that work go on. Your sign-in and your folders stay.` : 'Nothing was set up.');
+    out(r, r.there ? `${r.removed.length ? `Removed:\n${r.removed.join('\n')}` : 'Removed the service. Its files were gone already.'}\nAgents that work go on. Your sign-in and your folders stay.` : 'Nothing was set up.');
     return 0;
   }
   if (sub === 'status') {
     const r = serviceStatus(o);
-    out(r, `${r.installed ? 'The service is installed.' : 'The service is not installed. Run: foreman service install'}\n${r.running ? 'It runs.' : 'It does not run.'}`);
+    out(r, `${r.installed ? 'The service is installed.' : r.part ? 'Only a part of the service is there. To repair it, run: foreman service install. To remove it, run: foreman service uninstall' : 'The service is not installed. Run: foreman service install'}\n${r.running ? 'It runs.' : 'It does not run.'}${r.other ? ' Another "foreman watch" runs on this machine. Close it, and the service goes on.' : ''}`);
     return 0;
   }
   throw new Error('Run: foreman service install, uninstall or status');

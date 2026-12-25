@@ -1206,11 +1206,11 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **S1, one unit.** `foreman service install` writes one unit for the system. It runs the full path of node and `foreman.mjs watch`. Linux gets a systemd user unit, enabled and started. Windows gets a scheduled task at logon, and macOS gets a LaunchAgent.
   - **S2, no token.** No unit, argument, environment value or log holds a token.
   - **S3, the refusals.** The install refuses with one sentence, and it writes nothing. It refuses with no connection, with no runner token, for root or an administrator, and inside an agent CLI.
-  - **S4, the jobs live.** A stop or a restart of the service never ends a job. Linux has `KillMode=process`, and macOS has `AbandonProcessGroup`. On Windows the task ends at once and leaves a hidden launcher, so no task can end a job.
+  - **S4, the jobs live.** A stop or a restart of the service never ends a job. Linux has `KillMode=process`, and macOS has `AbandonProcessGroup`. On Windows the task ends at once and leaves a hidden launcher, so no task can end a job. The watcher there ends itself when its launcher file is gone.
   - **S5, the Windows task.** It has `LeastPrivilege`, `InteractiveToken` and no time limit (`PT0S`). It runs on battery, and it shows no console window.
-  - **S6, the PATH.** The unit holds the folders of the PATH of the person that exist. The install refuses when `claude` or `git` is in none of them.
-  - **S7, one watcher.** A second install changes nothing, and it starts no second watcher. After a crash, the watcher starts again 30 seconds later.
-  - **S8, the uninstall.** It removes only what the install made. The tokens, the jobs, the copies of projects and the entries of `foreman app install` stay.
+  - **S6, the PATH.** The unit holds the folders of the PATH of the person that exist. The install refuses when `claude` or `git` is in none of them. A folder where an agent or another user can put a program stays out, and the output names it.
+  - **S7, one watcher.** A second install changes nothing, and it starts no second watcher. After a crash, the watcher starts again 30 seconds later. The install refuses while a `foreman watch` of a terminal runs the sync.
+  - **S8, the uninstall.** It removes only what the install made. The tokens, the jobs, the copies of projects and the entries of `foreman app install` stay. It asks the service manager too, so it also removes a unit whose files are gone.
   - **S9, the status.** `foreman service status` says if the service is installed, and if it runs.
   - **S10, the logout.** On Linux, the output names `loginctl enable-linger`, which keeps the watcher after a logout.
 - **FORGE-8a, the screen.** The install saves the answer of `hasScreen()` as `screen` in `service.json` of the Foreman home, and not in the unit. CLD-2 reads it there.

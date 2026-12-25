@@ -5,10 +5,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { FOREMAN, WIN } from './helpers.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { FOREMAN, sleep, until, WIN } from './helpers.mjs';
 import { saveConnection, saveRunner } from '../src/connection.mjs';
-import { installService, LABEL, noteService, serviceCommand, serviceFile, serviceStatus, uninstallService, UNIT } from '../src/service.mjs';
+import { installService, LABEL, noteService, serviceCommand, serviceStatus, uninstallService, UNIT } from '../src/service.mjs';
+import { allowFolder, saveCopy, serviceFile } from '../src/store.mjs';
+import { connectCommand } from '../src/connect.mjs';
 import { alive, procStart } from '../src/tree.mjs';
 
 process.env.FOREMAN_TEST = '1';
@@ -16,6 +18,7 @@ const FIRST = `mbt_${'A'.repeat(43)}`;
 const RUNNER = `mbt_${'B'.repeat(43)}`;
 const STRAY = `mbt_${'C'.repeat(43)}`;
 const SYSTEMS = ['linux', 'darwin', 'win32'];
+const SERVICE = new URL('../src/service.mjs', import.meta.url).href;
 const skip = WIN; // the paths of this file are POSIX paths
 
 /** A pretend service manager for one system. It keeps what is registered and what runs. */
@@ -30,7 +33,8 @@ function manager(platform, m) {
       assert.equal(cmd, 'systemctl'); assert.equal(args[0], '--user');
       if (has('enable')) m.known = true;
       if (has('restart')) { m.runs = true; m.starts += 1; }
-      if (has('disable')) { m.known = false; m.runs = false; }
+      if (has('disable')) { if (m.fileGone) return say(1); m.known = false; m.runs = false; }
+      if (has('stop')) { m.known = false; m.runs = false; }
       if (has('is-enabled')) return say(m.known ? 0 : 1);
       if (has('is-active')) return m.runs ? say(0, 'active\n') : say(3, m.waits ? 'activating\n' : 'inactive\n');
     } else if (platform === 'darwin') {
@@ -43,14 +47,14 @@ function manager(platform, m) {
       if (has('/Create')) { m.known = true; m.xml = fs.readFileSync(args[args.indexOf('/XML') + 1]).toString('utf16le'); }
       if (has('/Delete')) { if (!m.known) return say(1); m.known = false; }
       if (has('/Query')) return say(m.known ? 0 : 1);
-      if (has('/Run')) { m.starts += 1; const p = m.watcher(); fs.writeFileSync(path.join(process.env.FOREMAN_HOME, 'service.pid'), `${p.pid}\n${procStart(p.pid)}`); }
+      if (has('/Run')) { m.starts += 1; if (!m.slow) m.watcher(/&quot;([^&]*\.vbs)&quot;/.exec(m.xml)[1]); }
     }
     return say(0);
   };
 }
 
 /** One sandbox: a home, a Foreman home, two made-up tokens, and a pretend system. */
-function world(platform, body, { first = true, runner = true } = {}) {
+async function world(platform, body, { first = true, runner = true } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-service-')));
   const home = path.join(root, 'ho me');
   const state = path.join(home, '.metorite', 'foreman');
@@ -59,22 +63,24 @@ function world(platform, body, { first = true, runner = true } = {}) {
   for (const n of ['claude', 'git']) fs.writeFileSync(path.join(bin, n), '#!/bin/sh\n', { mode: 0o755 });
   const before = process.env.FOREMAN_HOME;
   process.env.FOREMAN_HOME = state;
-  /** @type {import('node:child_process').ChildProcess[]} */ const kids = [];
-  const m = { calls: [], known: false, runs: false, starts: 0, waits: false, admin: false, fail: '', xml: '', watcher: () => { const p = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' }); kids.push(p); return p; } };
+  /** @type {number[]} */ const kids = [];
+  const m = { calls: [], known: false, runs: false, starts: 0, waits: false, admin: false, fail: '', xml: '', slow: false, fileGone: false,
+    /** A real process that does what `foreman watch` does first. A shell starts it, so its parent never has to reap it. */
+    watcher: (launcher, code = `(await import(${JSON.stringify(SERVICE)})).noteService();`) => { const pid = Number(execFileSync('sh', ['-c', '"$0" --input-type=module -e "$1" >/dev/null 2>&1 & echo $!', process.execPath, `${code} setInterval(() => {}, 1000);`], { env: { ...process.env, FOREMAN_SERVICE: launcher || '' }, encoding: 'utf8' })); kids.push(pid); return pid; } };
   const win = platform === 'win32';
   const env = win
     ? { Path: ['C:\\Program Files\\nodejs', 'relative', 'C:\\gone', 'C:\\Tools'].join(';'), SystemRoot: 'C:\\Windows', USERNAME: 'Zoë', USERDOMAIN: 'PC', GH_TOKEN: STRAY }
     : { PATH: [bin, 'relative', path.join(root, 'gone'), bin].join(':'), DISPLAY: ':0', GH_TOKEN: STRAY };
   const o = {
-    platform, home, env, uid: 501, node: win ? 'C:\\Program Files\\nodejs\\node.exe' : '/opt/n ode/node', foreman: win ? 'C:\\Tools\\foreman.mjs' : '/opt/fo$re/foreman.mjs',
-    run: manager(platform, m), wait: () => {}, ...(win ? { isDir: (d) => d !== 'C:\\gone', find: (n, PATH) => (PATH === 'C:\\Program Files\\nodejs;C:\\Tools' ? n : null) } : {}),
+    platform, home, env, uid: 501, node: win ? 'C:\\Program Files\\nodejs\\node.exe' : '/opt/n$ ode/node', foreman: win ? 'C:\\Tools\\foreman.mjs' : '/opt/fo$re/foreman.mjs',
+    run: manager(platform, m), ...(win ? { isDir: (d) => d !== 'C:\\gone', find: (n, PATH) => (PATH === 'C:\\Program Files\\nodejs;C:\\Tools' ? n : null) } : {}),
   };
   try {
     if (first) saveConnection({ token: FIRST, email: 'a@example.com', machine: 'box' });
     if (runner) saveRunner(RUNNER);
-    return body({ root, home, state, bin, m, o, kids });
+    return await body({ root, home, state, bin, m, o, kids });
   } finally {
-    for (const k of kids) k.kill('SIGKILL');
+    for (const k of kids) { try { process.kill(k, 'SIGKILL'); } catch { /* it ended */ } }
     if (before === undefined) delete process.env.FOREMAN_HOME; else process.env.FOREMAN_HOME = before;
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -90,31 +96,31 @@ const each = (name, body, opt) => { for (const p of SYSTEMS) test(`${p}: ${name}
 test('S1 S4 S6 S7 linux: a user unit runs node and foreman watch, ends the watcher alone, and starts again', { skip }, () => world('linux', ({ home, state, bin, m, o }) => {
   const r = installService(o);
   const file = path.join(home, '.config', 'systemd', 'user', UNIT);
-  assert.deepEqual(r, { platform: 'linux', changed: true, running: true, files: [file] });
+  assert.deepEqual(r, { platform: 'linux', changed: true, running: true, files: [file], leftOut: [] });
   const t = fs.readFileSync(file, 'utf8');
-  assert.match(t, /^ExecStart="\/opt\/n ode\/node" "\/opt\/fo\$\$re\/foreman\.mjs" watch$/m);
+  assert.match(t, /^ExecStart="\/opt\/n\$ ode\/node" "\/opt\/fo\$\$re\/foreman\.mjs" watch$/m);
   assert.ok(t.includes(`Environment="PATH=${bin.replace('%', '%%')}"\n`), 'one folder: the good one, one time');
   assert.doesNotMatch(t, new RegExp(`${state}`), 'FOREMAN_HOME of this process is not the one of the unit');
   for (const l of ['Type=exec', 'KillMode=process', 'OOMPolicy=continue', 'Restart=always', 'RestartSec=30', 'StartLimitIntervalSec=0', 'WantedBy=default.target']) assert.ok(t.split('\n').includes(l), l);
-  assert.deepEqual(act(m).slice(0, 3), ['daemon-reload', `enable ${UNIT}`, `restart ${UNIT}`]);
+  assert.deepEqual(act(m).filter((a) => !a.startsWith('is-')), ['daemon-reload', `enable ${UNIT}`, `restart ${UNIT}`]);
 }));
 
 test('S1 S4 S6 S7 macOS: a LaunchAgent does the same', { skip }, () => world('darwin', ({ home, bin, m, o }) => {
   const [file] = installService(o).files;
   assert.equal(file, path.join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`));
   const t = fs.readFileSync(file, 'utf8');
-  assert.ok(t.includes('<array><string>/opt/n ode/node</string><string>/opt/fo$re/foreman.mjs</string><string>watch</string></array>'));
+  assert.ok(t.includes('<array><string>/opt/n$ ode/node</string><string>/opt/fo$re/foreman.mjs</string><string>watch</string></array>'));
   assert.ok(t.includes(`<key>PATH</key><string>${bin}</string>`));
   for (const k of ['RunAtLoad', 'KeepAlive', 'AbandonProcessGroup']) assert.ok(t.includes(`<key>${k}</key><true/>`), k);
   assert.match(t, /<key>ThrottleInterval<\/key><integer>30<\/integer>/);
   assert.deepEqual(act(m).filter((a) => !a.startsWith('print')), [`enable gui/501/${LABEL}`, 'bootstrap gui/501']);
 }));
 
-test('S1 S4 S5 S6 S7 Windows: a task at logon starts a hidden launcher and ends at once', { skip }, () => world('win32', ({ state, m, o }) => {
+test('S1 S4 S5 S6 S7 Windows: a task at logon starts a hidden launcher and ends at once', { skip }, () => world('win32', ({ home, m, o }) => {
   const r = installService(o);
   assert.equal(r.running, true);
   const [vbs, xmlFile] = r.files;
-  assert.equal(path.dirname(vbs), state);
+  assert.equal(path.dirname(vbs), path.join(home, 'AppData', 'Local', 'MetoriteForeman', 'service'));
   assert.equal(fs.readFileSync(xmlFile).subarray(0, 2).toString('hex'), 'fffe', 'UTF-16, so a name such as Zoë stays right');
   for (const l of ['<LogonTrigger><Enabled>true</Enabled><UserId>PC\\Zoë</UserId></LogonTrigger>', '<LogonType>InteractiveToken</LogonType>', '<RunLevel>LeastPrivilege</RunLevel>', '<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>', '<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>', '<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>', '<Command>C:\\Windows\\System32\\wscript.exe</Command>', `<Arguments>//B //Nologo &quot;${vbs}&quot;</Arguments>`]) assert.ok(m.xml.includes(l), l);
   const t = fs.readFileSync(vbs, 'utf16le').split('\r\n');
@@ -122,6 +128,7 @@ test('S1 S4 S5 S6 S7 Windows: a task at logon starts a hidden launcher and ends 
   assert.ok(t.includes('sh.Run """C:\\Program Files\\nodejs\\node.exe"" ""C:\\Tools\\foreman.mjs"" watch", 0, True'), 'window style 0: hidden');
   assert.deepEqual(t.filter((l) => l.startsWith('p = p')), ['p = p & "C:\\Program Files\\nodejs;"', 'p = p & "C:\\Tools;"']);
   assert.ok(t.includes('WScript.Sleep 30000'));
+  assert.ok(t.includes('env("FOREMAN_SERVICE") = own'), 'the watcher knows its launcher');
   assert.ok(!m.calls.some((c) => c.args.includes('/End')));
 }));
 
@@ -189,42 +196,184 @@ test('S7 linux: an install in the wait after a crash starts no second watcher', 
   assert.equal(m.starts, 1);
 }));
 
-test('S7 Windows: a new start has a new launcher name, so the old launcher ends', { skip }, () => world('win32', ({ state, m, o, kids }) => {
-  const a = installService(o).files[0];
-  fs.writeFileSync(path.join(state, 'service.pid'), '1\nwin32:0'); // a crash: the watcher is gone, and its launcher waits
-  const b = installService(o).files[0];
+const launcherOf = (w) => w.m.xml && /&quot;([^&]*\.vbs)&quot;/.exec(w.m.xml)[1];
+const pidFile = (l) => l.replace(/\.vbs$/, '.pid');
+const gone = (pid) => until(() => !alive(pid), 15000);
+
+test('S7 Windows: a new start has a new launcher name, so the old launcher ends', { skip }, () => world('win32', async (w) => {
+  const a = installService(w.o).files[0];
+  process.kill(w.kids[0], 'SIGKILL'); // a crash: the watcher is gone, and its launcher waits
+  await gone(w.kids[0]);
+  const b = installService(w.o).files[0];
   assert.notEqual(a, b);
-  assert.deepEqual(fs.readdirSync(state).filter((n) => n.endsWith('.vbs')), [path.basename(b)]);
-  assert.ok(m.xml.includes(path.basename(b)));
-  assert.equal(kids.length, 2);
+  assert.deepEqual(fs.readdirSync(path.dirname(b)).filter((n) => n.endsWith('.vbs')), [path.basename(b)]);
+  assert.equal(launcherOf(w), b);
+  assert.equal(w.kids.length, 2);
+}));
+
+test('S8 Windows: with no start time from PowerShell, the watcher still ends with its launcher', { skip, timeout: 60000 }, () => world('win32', async (w) => {
+  w.m.slow = true;
+  w.o.wait = () => {};
+  installService(w.o);
+  const l = launcherOf(w);
+  const pid = w.m.watcher(l, `(await import(${JSON.stringify(SERVICE)})).noteService({ start: () => null });`);
+  await until(() => fs.existsSync(pidFile(l)));
+  assert.equal(fs.readFileSync(pidFile(l), 'utf8'), `${pid}\n`, 'no start time');
+  assert.equal(serviceStatus(w.o).running, true);
+  delete w.o.wait;
+  uninstallService(w.o);
+  await gone(pid);
+  assert.equal(w.m.known, false);
+  assert.deepEqual(serviceStatus(w.o).files, []);
+}));
+
+test('S8 Windows: the watcher asks for its start time until it knows it', { skip }, () => world('win32', async ({ root }) => {
+  const l = path.join(root, 'service-0a1b2c3d.vbs');
+  fs.writeFileSync(l, '');
+  let asked = 0;
+  process.env.FOREMAN_SERVICE = l;
+  let ended = 0;
+  noteService({ askMs: 0, exit: () => { ended += 1; }, start: () => { asked += 1; return asked < 2 ? null : 'linux:7'; } });
+  assert.equal(fs.readFileSync(pidFile(l), 'utf8'), `${process.pid}\n`);
+  const end = Date.now() + 15000;
+  while (!fs.readFileSync(pidFile(l), 'utf8').endsWith('linux:7') && Date.now() < end) await sleep(100);
+  assert.equal(asked, 2);
+  fs.unlinkSync(l);
+  while (!ended && Date.now() < end) await sleep(100);
+  assert.ok(ended);
+  assert.ok(!fs.existsSync(pidFile(l)));
+}));
+
+test('S8 Windows: an uninstall while the watcher starts leaves no watcher', { skip, timeout: 60000 }, () => world('win32', async (w) => {
+  w.m.slow = true;
+  w.o.wait = () => {};
+  installService(w.o);
+  const l = launcherOf(w);
+  const pid = w.m.watcher(l, `await new Promise((r) => setTimeout(r, 1500)); (await import(${JSON.stringify(SERVICE)})).noteService();`);
+  assert.ok(!fs.existsSync(pidFile(l)));
+  assert.equal(uninstallService(w.o).there, true);
+  assert.ok(alive(pid), 'the uninstall came first');
+  await gone(pid);
+  assert.ok(!fs.existsSync(pidFile(l)));
+}));
+
+test('S7 Windows: a second install while the watcher starts keeps that watcher', { skip, timeout: 60000 }, () => world('win32', (w) => {
+  w.m.slow = true;
+  w.o.wait = () => {};
+  const l = installService(w.o).files[0];
+  const pid = w.m.watcher(l, `await new Promise((r) => setTimeout(r, 1000)); (await import(${JSON.stringify(SERVICE)})).noteService();`);
+  delete w.o.wait;
+  const r = installService(w.o);
+  assert.deepEqual([r.changed, r.running, r.files[0], w.m.starts], [false, true, l, 1]);
+  assert.equal(fs.readFileSync(pidFile(l), 'utf8').split('\n')[0], String(pid));
+}));
+
+test('S7 Windows: a changed install ends the old watcher, and no old one writes over the new process id', { skip, timeout: 60000 }, () => world('win32', async (w) => {
+  installService(w.o);
+  const r = installService({ ...w.o, foreman: 'C:\\Tools\\new.mjs' });
+  await gone(w.kids[0]);
+  assert.ok(alive(w.kids[1]));
+  assert.equal(fs.readFileSync(pidFile(r.files[0]), 'utf8').split('\n')[0], String(w.kids[1]));
+}));
+
+each('S7 no install while a foreman watch in a terminal holds the loop', async (p, w) => {
+  const lock = path.join(w.state, 'forge', 'loop.lock');
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const pid = w.m.watcher('', '');
+  fs.writeFileSync(lock, JSON.stringify({ pid, start: procStart(pid), instance: 'x' }));
+  const was = tree(w.home);
+  assert.throws(() => installService(w.o), /^Error: Close the other "foreman watch"/);
+  assert.deepEqual(tree(w.home), was);
+  assert.equal(w.m.starts, 0);
+  assert.equal(serviceStatus(w.o).other, true);
+  process.kill(pid, 'SIGKILL');
+  await gone(pid);
+  assert.equal(installService(w.o).running, true, 'a lock of a dead watcher stops nothing');
+});
+
+each('S6 a folder where an agent can put a program stays out of the PATH, and its name shows', (p, w) => {
+  const win = p === 'win32';
+  const at = (n) => { const d = path.join(w.root, n, 'bin'); fs.mkdirSync(d, { recursive: true }); return d; };
+  const [project, copy, open] = [at('project'), at('copy'), at('open')];
+  const own = path.join(w.state, 'bin');
+  fs.mkdirSync(own);
+  const link = path.join(w.root, 'link');
+  fs.symlinkSync(project, link);
+  fs.chmodSync(open, 0o777);
+  const under = path.join(open, 'deep');
+  fs.mkdirSync(under);
+  allowFolder(path.dirname(project));
+  saveCopy(path.dirname(copy), { repo: path.dirname(project), task: 'x', branch: 'agent/aaaaaaaa', ready: true });
+  const bad = [project, copy, own, link, ...(win ? [] : [open, under])];
+  const good = win ? ['C:\\Tools'] : [w.bin];
+  const env = { ...w.o.env, [win ? 'Path' : 'PATH']: [...bad, ...good].join(win ? ';' : ':') };
+  // path.win32 calls a POSIX path absolute too, so the same folders serve here.
+  let said = '';
+  let left = [];
+  serviceCommand(['install'], (d, t) => { said = t; left = d.leftOut; }, { ...w.o, env, find: (n, PATH) => (PATH === good[0] ? n : null) });
+  assert.deepEqual(left, bad);
+  for (const d of bad) assert.ok(said.includes(d), d);
+  // The refusal names them too: `claude` can be in one of them.
+  assert.throws(() => installService({ ...w.o, env, find: () => null }), (e) => bad.every((d) => e.message.includes(d)));
+});
+
+test('S6 linux: a program path with a $ is written as it is, and systemd reads it', { skip: skip || !fs.existsSync('/usr/bin/systemd-analyze') }, () => world('linux', ({ root, o }) => {
+  const dir = path.join(root, 'n$ode');
+  fs.mkdirSync(dir);
+  const node = path.join(dir, 'node');
+  fs.writeFileSync(node, '#!/bin/sh\n', { mode: 0o755 });
+  const [file] = installService({ ...o, node }).files;
+  assert.ok(fs.readFileSync(file, 'utf8').includes(`ExecStart="${node}" "`));
+  // It only reads the file. It starts nothing, and it talks to no manager.
+  const r = spawnSync('/usr/bin/systemd-analyze', ['verify', '--user', '--man=no', file], { env: { HOME: root, XDG_RUNTIME_DIR: root, PATH: '/usr/bin:/bin' }, encoding: 'utf8', timeout: 30000 });
+  assert.doesNotMatch(r.stderr, /not executable|No such file/);
+}));
+
+test('S2 the last check reads the text of the unit itself', { skip }, () => world('win32', ({ home, m, o }) => {
+  const was = tree(home);
+  assert.throws(() => installService({ ...o, env: { ...o.env, USERDOMAIN: STRAY } }), /looks like a token/);
+  assert.deepEqual(tree(home), was);
+  assert.ok(!act(m).some((a) => /Create|Run/.test(a)));
 }));
 
 each('S4 S8 uninstall ends the watcher, keeps a job, and removes only what install made', async (p, { home, state, m, o, kids }) => {
   const other = [path.join(home, '.config', 'autostart', 'metorite-foreman.desktop'), path.join(home, 'Library', 'LaunchAgents', 'com.metorite.foreman.plist'), path.join(state, 'jobs', 'aaaaaaaa', 'job.json'), path.join(state, 'copies.json'), path.join(state, 'allowed.json')];
   for (const f of other) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); }
   const was = tree(home);
-  const ended = [];
   installService(o);
-  const job = m.watcher(); // it stands for the supervisor of a job
-  const r = uninstallService({ ...o, kill: (pid) => ended.push(pid) });
+  const job = m.watcher('', ''); // it stands for the supervisor of a job
+  const r = uninstallService(o);
   assert.ok(r.removed.length >= 1);
   assert.deepEqual(tree(home), was, 'tokens, jobs, copies and the app entries stay, and nothing of ours does');
   assert.equal(m.known, false);
-  assert.ok(alive(job.pid));
-  assert.deepEqual(ended, p === 'win32' ? [kids[0].pid] : [], 'Windows: the watcher alone, by its own id');
+  assert.ok(alive(job));
+  if (p === 'win32') assert.ok(!alive(kids[0]), 'the watcher ended itself');
   const n = m.calls.length;
   assert.deepEqual(uninstallService(o).removed, []);
   assert.ok(m.calls.slice(n).every((c) => c.args.some((a) => /^(is-active|is-enabled|print|\/Query)$/.test(a))), 'a second uninstall only asks');
 });
 
-test('S8 Windows: a process that only might be the watcher is not ended, and nothing is removed', { skip }, () => world('win32', ({ home, state, o, kids }) => {
-  installService(o);
-  fs.writeFileSync(path.join(state, 'service.pid'), `${kids[0].pid}\n`); // no start time: not known
-  const was = tree(home);
-  const ended = [];
-  assert.throws(() => uninstallService({ ...o, kill: (pid) => ended.push(pid) }), /which process is the watcher/);
-  assert.deepEqual([tree(home), ended], [was, []]);
-}));
+each('S8 uninstall asks the service manager too: the files are gone by hand, or the terminal has another Foreman home', (p, w) => {
+  const { files } = installService(w.o);
+  w.m.fileGone = true;
+  for (const f of files) fs.unlinkSync(f);
+  assert.equal(serviceStatus(w.o).part, true);
+  let said = '';
+  serviceCommand(['uninstall'], (d, t) => { said = t; }, w.o);
+  assert.match(said, /^Removed the service/);
+  assert.deepEqual([w.m.known, w.m.runs], [false, false]);
+  w.m.fileGone = false;
+  const again = installService(w.o).files;
+  const other = path.join(w.root, 'other');
+  process.env.FOREMAN_HOME = other;
+  serviceCommand(['uninstall'], (d, t) => { said = t; }, w.o);
+  process.env.FOREMAN_HOME = w.state;
+  assert.match(said, /^Removed:/);
+  assert.ok(!again.some((f) => fs.existsSync(f)));
+  assert.equal(w.m.known, false);
+  serviceCommand(['uninstall'], (d, t) => { said = t; }, w.o);
+  assert.equal(said, 'Nothing was set up.');
+});
 
 for (const p of ['linux', 'darwin']) {
   test(`S8 ${p}: a unit with our name that a person wrote stays`, { skip }, () => world(p, ({ home, o }) => {
@@ -252,13 +401,13 @@ each('S8 a failed install leaves nothing, and a failed change puts the old unit 
   assert.deepEqual(tree(home), good);
 });
 
-each('S9 status says installed or not, and running or not', (p, { state, m, o }) => {
+each('S9 status says installed or not, and running or not', async (p, { m, o, kids }) => {
   const say = () => { let t = ''; serviceCommand(['status'], (d, x) => { t = `${d.installed} ${d.running} ${x}`; }, o); return t.replace(/\n/g, ' '); };
   assert.equal(say(), 'false false The service is not installed. Run: foreman service install It does not run.');
   installService(o);
   assert.equal(say(), 'true true The service is installed. It runs.');
   m.runs = false;
-  if (p === 'win32') fs.writeFileSync(path.join(state, 'service.pid'), '1\nwin32:0');
+  if (p === 'win32') { process.kill(kids[0], 'SIGKILL'); await gone(kids[0]); }
   assert.equal(say(), 'true false The service is installed. It does not run.');
   assert.equal(serviceStatus(o).files.length, p === 'win32' ? 2 : 1);
 });
@@ -273,16 +422,28 @@ each('the install saves the answer of hasScreen in the Foreman home, and not in 
   const { files } = installService(o);
   assert.equal(JSON.parse(fs.readFileSync(serviceFile(), 'utf8')).screen, true);
   assert.doesNotMatch(unitText(p, files), /DISPLAY|SCREEN/i);
-  uninstallService(o);
-  installService({ ...o, env: { ...o.env, SSH_CONNECTION: 'x' } });
+  // A repeat install from another terminal changes no service, and it keeps the new answer.
+  assert.equal(installService({ ...o, env: { ...o.env, SSH_CONNECTION: 'x' } }).changed, false);
   assert.equal(JSON.parse(fs.readFileSync(serviceFile(), 'utf8')).screen, false);
 });
 
-test('the watcher of the Windows service saves its process id, and a job never gets the mark', { skip }, () => world('linux', ({ state }) => {
-  noteService();
-  assert.ok(!fs.existsSync(path.join(state, 'service.pid')), 'a watcher that a person started saves nothing');
-  process.env.FOREMAN_SERVICE = '1';
-  noteService();
-  assert.equal(process.env.FOREMAN_SERVICE, undefined);
-  assert.equal(fs.readFileSync(path.join(state, 'service.pid'), 'utf8'), `${process.pid}\n${procStart(process.pid)}`);
+test('foreman disconnect says that the service stays', { skip }, () => world('linux', async ({ o }) => {
+  let said = '';
+  const out = (d, t) => { said = t; };
+  installService(o);
+  await connectCommand('disconnect', ['disconnect'], out);
+  assert.match(said, /The service stays.*foreman service uninstall/);
+  uninstallService(o);
+  await connectCommand('disconnect', ['disconnect'], out);
+  assert.equal(said, 'This machine was not connected.');
+}));
+
+test('a watcher that a person started saves nothing, and a job never gets the mark', { skip }, () => world('linux', ({ root }) => {
+  const was = tree(root);
+  for (const v of [undefined, '1', path.join(root, 'other.vbs')]) {
+    if (v) process.env.FOREMAN_SERVICE = v;
+    noteService({ exit: () => assert.fail('it ended') });
+    assert.equal(process.env.FOREMAN_SERVICE, undefined);
+  }
+  assert.deepEqual(tree(root), was);
 }));
