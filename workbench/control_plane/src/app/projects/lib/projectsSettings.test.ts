@@ -86,7 +86,7 @@ describe("the review's findings stay fixed", () => {
   it("a change re-reads the board's fields and tags, not only its lanes", () => {
     const pane = page.slice(page.indexOf("onBoardStale={() => {"), page.indexOf("onBoardStale={() => {") + 200);
     expect(pane).toContain("setTreeKey");
-    expect(pane).toContain("loadProject");
+    expect(pane).toContain("reloadBoard()");
   });
   it("the sidebar row starts afresh, at the selected space", () => {
     // AH-6: `navApp` opens the row from the dashboard by its deep link, and

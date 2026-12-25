@@ -159,6 +159,7 @@ def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
 #: ⚠️ A new row is a new reader of values. Name its surface, or `none` for no sensitive value.
 GATEWAY = "apps/services/gateway/gateway"
 VIEWERS: dict[tuple[str, str], list[str]] = {
+    ("package_host/share_check.py", "_roles"): ["none"],
     ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
     ("routes/crm/form_module.py", ""): ["none"],
     ("routes/crm/own_modules.py", "_viewer"): ["none"],

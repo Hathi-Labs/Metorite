@@ -58,7 +58,7 @@ jobs:
   # the steps of the old single `test` job, unchanged.
   tip:
     name: "Unit batch (tested commit)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # Read only. The range step reads the Actions API (`actions: read`) and
     # the notice of the last green batch (`checks: read`). The caller's
@@ -278,7 +278,7 @@ jobs:
   # min with the conclusion `cancelled`, and the aggregate turns red.
   shard:
     name: "Unit batch (shard ${{ matrix.shard }}/8)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [tip]
     timeout-minutes: 45
     permissions:
@@ -372,7 +372,7 @@ jobs:
   # when this job and every job before it passed.
   aggregate:
     name: "Unit batch (every shard)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [tip, shard]
     if: always()
     timeout-minutes: 15

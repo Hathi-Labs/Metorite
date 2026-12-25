@@ -470,7 +470,7 @@ def test_a_stopped_premerge_leaves_no_orphan_and_puts_the_branch_back(env, behin
     The next run then read "contains main. Merge now" with no test."""
     e, tmp, _ = env
     wrap = ("timeout", "300") if how == "timeout" else ()
-    run = premerge(e, behind, *wrap, PREMERGE_AFFECTED_CMD="echo $PPID > ../pid; sleep 30")
+    run = premerge(e, behind, *wrap, PREMERGE_AFFECTED_CMD="echo $PPID > ../pid; sleep 90")
     wait_for(tmp / "pid")
     assert premerges_in(behind), "the scan for a live premerge finds nothing"
     # ALRM is the own timer of `timeout`. A real short timer fires too early on a loaded box.
@@ -502,3 +502,88 @@ def test_a_branch_that_conflicts_does_not_wait_for_a_slot(env, behind):
     _, err = run.communicate(timeout=60)
     assert run.returncode == 1 and "conflicts in: moved.txt" in err
     assert log_rows(tmp) == []
+
+
+ADJ = Path("/proc/self/oom_score_adj")
+LINUX = pytest.mark.skipif(not ADJ.exists(), reason="Linux only")
+
+
+@LINUX
+def test_the_command_and_its_children_die_first_when_memory_is_full(env):
+    """Task 6763: the kernel killed the systemd manager of the user, and not a test."""
+    e, tmp, _ = env
+    out, more = tmp / "adj", str(min(1000, int(ADJ.read_text()) + 7))
+    read = f"cat {ADJ}"
+    start(e, "bash", "-c", f"{read} > {out}; bash -c '{read}' >> {out}", HEAVY_OOM_ADJ=more).wait(timeout=60)
+    assert out.read_text().split() == [more, more]
+
+
+@LINUX
+def test_a_higher_score_of_the_caller_stays_and_heavy_sh_keeps_its_own(env):
+    e, tmp, _ = env
+    out, mine = tmp / "adj", int(ADJ.read_text())
+    if mine > 980:
+        pytest.skip("no room above the score of this run")
+    show = f"cat {ADJ} /proc/$PPID/oom_score_adj > {out}"
+    # The caller is 10 above the setting: the command keeps the score of the caller.
+    high = ["bash", "-c", f"echo {mine + 10} > {ADJ}; exec bash {HEAVY} -- bash -c '{show}'"]
+    subprocess.run(high, env={**e, "HEAVY_OOM_ADJ": str(mine + 5)}, check=True, timeout=60)
+    assert out.read_text().split() == [str(mine + 10)] * 2
+    # The caller is below it: the command rises, and heavy.sh stays.
+    start(e, "bash", "-c", show, HEAVY_OOM_ADJ=str(mine + 5)).wait(timeout=60)
+    assert out.read_text().split() == [str(mine + 5), str(mine)]
+
+
+@LINUX
+def test_a_refused_score_does_not_stop_the_command(env):
+    e, tmp, _ = env
+    job = start(e, "touch", str(tmp / "ran"), HEAVY_OOM_ADJ="nonsense")
+    _, err = job.communicate(timeout=60)
+    assert (job.returncode, err) == (0, "") and (tmp / "ran").exists()
+
+
+@LINUX
+def test_a_pytest_run_outside_the_queue_dies_before_a_queued_job(env, monkeypatch):
+    """Else the kernel kills the jobs that waited for memory, and spares the others."""
+    from tests import conftest
+
+    e, tmp, _ = env
+    default = int(HEAVY.read_text(encoding="utf-8").split("HEAVY_OOM_ADJ:-")[1].split("}")[0])
+    assert 0 < default < conftest.OOM_SCORE_ADJ
+    f, top = tmp / "adj", str(conftest.OOM_SCORE_ADJ)
+
+    def after(before: str) -> str:
+        f.write_text(before + "\n", encoding="ascii")
+        conftest.die_first_when_memory_is_full(str(f))
+        return f.read_text(encoding="ascii").strip()
+
+    monkeypatch.delenv("HEAVY_JOB", raising=False)
+    # 200: a service of the user manager starts there.
+    assert [after(s) for s in ("0", "200", "900", "junk")] == [top, top, "900", "junk"]
+    conftest.die_first_when_memory_is_full(str(tmp / "missing"))
+    monkeypatch.setenv("HEAVY_JOB", "1")
+    assert after(str(default)) == str(default)
+    # heavy.sh sets that mark for its command, and this very run has a raised score.
+    e.pop("HEAVY_JOB", None)
+    assert start(e, "bash", "-c", '[ -n "$HEAVY_JOB" ]').wait(timeout=60) == 0
+    assert int(ADJ.read_text()) != 0
+
+
+@pytest.mark.parametrize(("code", "said"), [("kill -TERM $$", True), ("kill -9 $$", True), ("exit 1", False)])
+def test_a_job_that_the_system_stops_says_so(env, code, said):
+    e, _, _ = env
+    job = start(e, "bash", "-c", code)
+    _, err = job.communicate(timeout=60)
+    assert ("lack of memory" in err) is said
+
+
+@pytest.mark.parametrize("_try", range(4))
+def test_a_signal_to_the_whole_group_keeps_the_code_of_the_command(env, _try):
+    """An outer `timeout` signals the group, so the command can end before heavy.sh reads its code."""
+    e, tmp, _ = env
+    body = f"trap 'exit 9' TERM; touch {tmp}/up; while :; do sleep 0.1; done"
+    job = subprocess.Popen(["bash", str(HEAVY), "--", "bash", "-c", body], env=e, start_new_session=True)
+    wait_for(tmp / "up")
+    os.killpg(job.pid, signal.SIGTERM)
+    assert job.wait(timeout=60) == 9
+    assert log_rows(tmp)[0][5] == "9"
