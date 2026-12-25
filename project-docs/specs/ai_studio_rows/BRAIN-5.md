@@ -192,7 +192,7 @@ The offer is no security boundary. The save, the publish and the run keep their 
 3. **The fields.** The code drops each field that a card hides, and each field that the store fills or computes. It drops each type that a step cannot copy. A list with such a field that is required is not offered.
 4. **The names are data.** Each name goes through `record_write.shown` into one `UntrustedFrame` block. The offer holds no record, no app of another member and no name of a hidden field.
 5. **The caps.** At most 10 apps, 20 lists, 30 fields of one list and 8,000 characters for the lists. The rules and the frame add about 3,500, so the whole message holds at most 11,500. A list that does not fit is left out whole, and the message says that some are missing. Of a list with more fields, each required field stays.
-   - **The order before the cut.** First come the lists and the apps that the request names. The code compares whole words, with a plural or without. Then come the lists and the apps of a stored Studio write and of its source. The newest apps come last.
+   - **The order before the cut.** First come the lists and the apps that the last message names, then those of the messages before it. The code compares whole words, with a plural or without. Then come the lists and the apps of a stored Studio write and of its source. The newest apps come last.
    - **No list.** An owner with no list to offer gets one line, so the helper says why it cannot build the step.
    - **An option of a select** that the block would show in another form is left out. A copied value can still hold it.
 6. **The check.** The code checks each new or changed write against the offer:
@@ -214,7 +214,7 @@ The offer is no security boundary. The save, the publish, the card and the write
 - An installed app gives values in 5d, and the helper does not offer it. The owner picks it in the editor.
 - A list with no create action, or with a required person, file or linked record, is not offered as a source either.
 - The helper never changes a stored write. The owner opens the step in the editor, or asks the helper to remove it.
-- The order reads the last message only. With many apps, a list that the owner named in an earlier message can be missing.
+- The order reads the names in the talk. With many apps, a list that no message names can be missing, and the helper then says so.
 - The reply names the trigger also when the workflow has it. The helper does not read the triggers.
 - The reply does not say that another switch of 5b is off. The form of the step says it.
 

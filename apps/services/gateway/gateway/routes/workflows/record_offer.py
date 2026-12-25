@@ -218,26 +218,31 @@ def _words(said: Any) -> str:
     return " " + "".join(f"{_stem(w)} " for w in re.findall(r"[^\W_]+", str(said or "").casefold()))
 
 
-def _ranked(found: list[OfferedList], request: str, stored: Any) -> list[OfferedList]:
+def _ranked(found: list[OfferedList], request: str, stored: Any,
+            earlier: str = "") -> list[OfferedList]:
     """*found* with the lists that this turn needs first: a list or an app that *request*
-    names, then the lists and the apps of a stored write and of its source. The others keep
-    their order, the newest app first. The sort is stable, and no model decides."""
-    asked = _words(request)
+    names, then one that the *earlier* turns name ("yes, do that" names none), then the lists
+    and the apps of a stored write and of its source. The others keep their order, the newest
+    app first. The sort is stable, and no model decides."""
     configs = [_config(n) for n in _nodes(stored) if studio_write_prints({"nodes": [n]})]
     targets = {(str(c.get("package_id")), str(c.get("action"))) for c in configs}
     sources = {s for c in configs if (s := record_refs.source_of(c)) is not None}
     held = {pid for pid, _part in targets | sources}
 
-    def named(name: str) -> bool:
+    def named(name: str, asked: str) -> bool:
         return bool(name.strip()) and len(_words(name)) > 1 and _words(name) in asked
 
+    turns = (_words(request), _words(earlier))
+
     def rank(one: OfferedList) -> int:
-        listed, app = named(one.label) or named(one.object), named(one.app)
-        if listed or app:
-            return 0 if listed and app else 1 if listed else 2
+        for base, asked in zip((0, 3), turns, strict=True):
+            listed = named(one.label, asked) or named(one.object, asked)
+            app = named(one.app, asked)
+            if listed or app:
+                return base + (0 if listed and app else 1 if listed else 2)
         if (one.package_id, one.action) in targets or (one.package_id, one.object) in sources:
-            return 3
-        return 4 if one.package_id in held else 5
+            return 6
+        return 7 if one.package_id in held else 8
 
     return sorted(found, key=rank)
 
@@ -275,15 +280,15 @@ def _message(lists: list[OfferedList], cut: bool) -> str:
 
 
 def build(apps: Iterable[Any], objects: Mapping[str, Any], request: str = "",
-          stored: Any = None) -> Offer:
+          stored: Any = None, earlier: str = "") -> Offer:
     """The offer of an owner from the live *apps* and their lists, for the *request* of the
-    member and the *stored* graph. A list that does not fit is left out whole, so no line
+    member, the *earlier* turns and the *stored* graph. A list that does not fit is left out whole, so no line
     is cut. The rank comes before each cap."""
     found, cut = _collect(apps, objects)
     lists: list[OfferedList] = []
     used: set[str] = set()
     room = MAX_CHARS
-    for one in _ranked(found, request, stored):
+    for one in _ranked(found, request, stored, earlier):
         size = len(one.line()) + 1
         if (size > room or len(lists) >= MAX_LISTS
                 or (one.package_id not in used and len(used) >= MAX_APPS)):
@@ -297,9 +302,10 @@ def build(apps: Iterable[Any], objects: Mapping[str, Any], request: str = "",
 
 
 async def load(db: Any, row: Any, user: Any, request: str = "", stored: Any = None,
-               ) -> Offer | None:
+               history: Iterable[Mapping[str, Any]] = ()) -> Offer | None:
     """The offer for *user* on the workflow *row*, or None with the org off the flag.
-    *request* and the *stored* graph give the order only (:func:`_ranked`). The org comes from the stored row and the member from the session (R5)."""
+    *request*, the *history* of the talk and the *stored* graph give the order only
+    (:func:`_ranked`). The org comes from the stored row, and the member from the session (R5)."""
     from gateway.routes.workflows.crud import _is_author
     from gateway.studio import objects_store, packages_store
 
@@ -312,7 +318,7 @@ async def load(db: Any, row: Any, user: Any, request: str = "", stored: Any = No
     apps = [p for p in await packages_store.list_live_packages(db, _uid(user))
             if p.paused_at is None and p.status != "archived"]
     return build(apps, await objects_store.list_objects_of(db, [p.id for p in apps]),
-                 request, stored)
+                 request, stored, "\n".join(str(t.get("content") or "") for t in history))
 
 
 def messages(offer: Offer | None) -> list[dict[str, str]]:

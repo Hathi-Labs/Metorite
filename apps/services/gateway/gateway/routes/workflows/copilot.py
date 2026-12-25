@@ -334,7 +334,7 @@ async def workflow_copilot(
         row = await load_workflow_or_404(db, workflow_id)
         graph = parse_jsonb(row.graph, {"nodes": [], "edges": []})
         context = await _capability_context(body.message, db)
-        offer = await record_offer.load(db, row, user, body.message, graph)  # BRAIN-5e
+        offer = await record_offer.load(db, row, user, body.message, graph, body.history)  # BRAIN-5e
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": COPILOT_SYSTEM_PROMPT + "\n\n" + voice_prompt("chat", json=True)},

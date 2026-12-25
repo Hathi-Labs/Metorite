@@ -184,7 +184,7 @@ def test_the_caps_drop_whole_lists_and_say_that_some_are_missing() -> None:
         DESK: [_obj("order", *(_f(f"f{k}", required=True) for k in range(31)))]}).lists == ()
 
 
-def _ten(request: str = "", stored: Any = None) -> list[str]:
+def _ten(request: str = "", stored: Any = None, earlier: str = "") -> list[str]:
     """Twelve apps, the newest first, and only four lists fit. The names of the offer."""
     pad = [_f(f"f{k}", label="x" * 60) for k in range(18)]
     apps = [_app(f"7a1c0e55-0000-4000-8000-{n:012d}", f"App {n}", ("add", f"object:l{n}.create"))
@@ -192,7 +192,7 @@ def _ten(request: str = "", stored: Any = None) -> list[str]:
     objects = {a.id: [_obj(f"l{n}", *pad, label=f"List {n}")] for n, a in enumerate(apps)}
     apps[10].name, objects[apps[10].id][0].label = "Field visits", "Site visit"
     apps[11].name, objects[apps[11].id][0].label = "Purchasing", "Supply company"
-    offer = record_offer.build(apps, objects, request, stored)
+    offer = record_offer.build(apps, objects, request, stored, earlier)
     assert "size limit" in offer.text and len(offer.lists) < 6
     return [one.label for one in offer.lists]
 
@@ -207,6 +207,15 @@ def test_the_list_that_the_member_names_comes_before_the_cut() -> None:
     assert _ten("supplying accompanying purchasings2") == newest, "whole words only"
     # A list that is named goes before an app that is named.
     assert _ten("purchasing, for each site visit")[:2] == ["Site visit", "Supply company"]
+
+
+def test_a_list_that_an_earlier_turn_names_stays_in_the_offer() -> None:
+    """Mutation: rank the last message only -> red."""
+    newest = _ten()
+    assert _ten("yes, do that", earlier="add a supply company") == ["Supply company", *newest[:-1]]
+    # The last message goes first.
+    assert _ten("no, a site visit", earlier="add a supply company")[:2] == [
+        "Site visit", "Supply company"]
 
 
 def test_the_lists_of_a_stored_write_come_before_the_newest() -> None:
@@ -546,7 +555,8 @@ class _Db:
 def turn(store, monkeypatch: pytest.MonkeyPatch) -> Any:
     """One turn: the answers of the model in, the answer of the route and the prompts out."""
 
-    def go(*answers: Any, stored: Any = None, member: str = OWNER) -> tuple[Any, list[Any]]:
+    def go(*answers: Any, stored: Any = None, member: str = OWNER,
+           history: Any = ()) -> tuple[Any, list[Any]]:
         @asynccontextmanager
         async def _session():
             yield _Db(stored or _EMPTY)
@@ -565,7 +575,8 @@ def turn(store, monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(search_mod, "_module_entries", _no_modules)
         monkeypatch.setattr(copilot_mod, "_call_copilot", _model)
         out = asyncio.run(copilot_mod.workflow_copilot(
-            "wf-1", copilot_mod.CopilotRequest(message="add an order for each request"),
+            "wf-1", copilot_mod.CopilotRequest(
+                message="add an order for each request", history=list(history)),
             user=SimpleNamespace(email=member, organization_id=ORG)))
         return out, prompts
 
@@ -584,6 +595,20 @@ def test_the_prompt_is_the_old_one_for_each_other_reader(turn, monkeypatch) -> N
     out, prompts = turn({"graph": _pair()}, {"graph": _pair()})
     assert len(prompts) == 2 and out["graph"] == _pair()
     assert {i["code"] for i in out["issues"]} == {"templated_config", "unknown_field"}
+
+
+def test_the_route_gives_the_history_to_the_order(turn, monkeypatch) -> None:
+    """Mutation: drop ``body.history`` from the call in ``copilot.py`` -> red."""
+    seen: list[tuple[str, str]] = []
+    ranked = record_offer._ranked
+
+    def _spy(found: Any, request: str, stored: Any, earlier: str = "") -> Any:
+        seen.append((request, earlier))
+        return ranked(found, request, stored, earlier)
+
+    monkeypatch.setattr(record_offer, "_ranked", _spy)
+    turn({"graph": None}, history=[{"role": "user", "content": "use the app Desk"}])
+    assert seen == [("add an order for each request", "use the app Desk")]
 
 
 def test_a_good_answer_needs_one_round(turn) -> None:
