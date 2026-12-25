@@ -205,6 +205,10 @@ export function targetFields(target: WriteOffer, data: unknown, rules: RecordVal
     || (isData(data) && Object.hasOwn(data, f.key) && !isLinesField(f) && closedTarget(target, f.key, rules) !== null));
 }
 
+/** Does the stored step set the field *key*? */
+export const holdsValue = (config: Record<string, unknown>, key: string): boolean =>
+  isData(config.data) && Object.hasOwn(config.data, key);
+
 export const REMOVE_FIELD = "Remove the field from this step.";
 
 /** Why no value of the record reaches the field *to*, or null: the field is closed, or a card hides it. */

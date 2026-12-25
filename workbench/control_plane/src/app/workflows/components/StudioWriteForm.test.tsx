@@ -497,7 +497,7 @@ describe("a value of the record (BRAIN-5d-2)", () => {
         ],
       }],
     });
-    put(`/api/studio/packages/sources:${[SRC, ...Object.keys(more)].sort().join(",")}`, { [SRC]: source, ...more });
+    put(`studio:workflow-value-sources:${[SRC, ...Object.keys(more)].sort().join(",")}`, { [SRC]: source, ...more });
   };
   const source = { package_id: SRC, object: "request" };
   const taken = (data: Record<string, unknown>, more = {}) => write({ ...stored, data, source, ...more });
@@ -586,6 +586,9 @@ describe("a value of the record (BRAIN-5d-2)", () => {
     expect(plainStep).toContain("The app fills Made at by itself, so a step cannot set it.");
     for (const label of ["Copy", "Made at", "Total"]) expect(plainStep, label).not.toContain(`Where ${label} comes from`);
     expect(plainStep.match(/data-closed-field/g)).toHaveLength(2);
+    // A stored fixed value there stops each run, so the form says how to take it out.
+    expect(plainStep).not.toContain("still holds a value");
+    expect(said(write({ ...stored, data: { title: "A", at: "2026-01-01" } })).match(/still holds a value for it/g)).toHaveLength(1);
     // The formula field has no row until a stored value needs a reason. It was a step that nobody could edit.
     expect(plainStep).not.toContain("computes Total");
     for (const key of ["copy", "at", "total"]) {

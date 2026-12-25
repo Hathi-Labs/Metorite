@@ -24,6 +24,7 @@ import {
   REMOVE_FIELD,
   activeSource,
   closedTarget,
+  holdsValue,
   emptyNote,
   gives,
   noPickerReason,
@@ -53,6 +54,7 @@ import type { RecordValueRules, RecordWrite, TriggerSpec } from "../lib/types";
 
 const NOTE = "text-[10px] text-muted-foreground";
 const FAILED = "Could not read the app whose records start the workflow. Check the connection, then try again.";
+const OLD_VALUE = "This step still holds a value for it, so each run stops. Press “Use these values” to take it out.";
 const NO_FIT = "It has no field of the same kind as a field below, so each value here is fixed.";
 
 /** What the triggers and their apps give to the form. Null: the form takes fixed values only. */
@@ -82,7 +84,7 @@ export function useValueContext(
     .filter((s, i, all) => all.findIndex((o) => sameSource(o, s)) === i) : [];
   const ids = [...new Set(wanted.map((s) => s.package_id))].sort();
   const read = useCachedResource(
-    ids.length > 0 ? `/api/studio/packages/sources:${ids.join(",")}` : null, () => readSourceApps(ids));
+    ids.length > 0 ? `studio:workflow-value-sources:${ids.join(",")}` : null, () => readSourceApps(ids));
   if (!rules || !recordWrite || !given || !into) return null;
   const apps = read.data;
   return {
@@ -229,6 +231,8 @@ export function useTakenValues(
         <div id={id} role="note" tabIndex={-1} aria-describedby={errorId} data-closed-field=""
           className="cc-link min-w-0 break-words rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground">
           {ctx.into.verb === "update" ? "No value can go here" : shut}
+          {/* A create drops a stored fixed value with its next save, and each run stops until then. */}
+          {ctx.into.verb !== "update" && holdsValue(stored().config, f.key) && ` ${OLD_VALUE}`}
         </div>
       );
     }
