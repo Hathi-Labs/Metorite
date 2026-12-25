@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gateway.module_runs import ModuleRunsOff
-from gateway.routes.workflows.engine.modules import run_module_code
+from gateway.routes.workflows.engine.modules import MODULE_WALL_TIMEOUT_SECS, run_module_code
 from gateway.routes.workflows.engine.templating import resolve_value
 
 #: Waits at or below this run INLINE (the run holds its slot and sleeps);
@@ -49,9 +49,45 @@ NODE_TIMEOUTS: dict[str, float] = {
 }
 DEFAULT_NODE_TIMEOUT = 60.0
 
+#: The config key of the timeout of ONE node (FO-W3, ``workflows_app.md`` §16.4).
+TIMEOUT_KEY = "timeout_seconds"
+
+
+def node_ceiling(ntype: str) -> float:
+    """The longest time that a node of this type may take."""
+    return NODE_TIMEOUTS.get(ntype, DEFAULT_NODE_TIMEOUT)
+
+
+def own_timeout_max(ntype: str) -> float:
+    """The highest value of the setting: the ceiling of the type. A module run
+    stops itself at ``MODULE_WALL_TIMEOUT_SECS``, before the budget of its
+    node, so a higher value would do nothing."""
+    return MODULE_WALL_TIMEOUT_SECS if ntype == "module" else node_ceiling(ntype)
+
+
+def is_node_timeout(value: Any, ntype: str) -> bool:
+    """True for a whole number from 1 to :func:`own_timeout_max`. Pure."""
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and 1 <= value <= own_timeout_max(ntype))
+
+
+def node_timeout(block: dict[str, Any]) -> float:
+    """The time that this node may take: its own setting, or the ceiling of
+    its type. A stored value out of the limits reads as the ceiling, so a
+    version never runs past it."""
+    ntype = str(block.get("type") or "")
+    config = block.get("config")
+    own = config.get(TIMEOUT_KEY) if isinstance(config, dict) else None
+    return float(own) if is_node_timeout(own, ntype) else node_ceiling(ntype)
+
 
 class NodeExecutionError(Exception):
     """A node failed; the message is safe to surface in the run console."""
+
+
+class NodeRefusedError(NodeExecutionError):
+    """The platform refused the step, and nothing broke (BRAIN-5b). The run ends
+    ``cancelled`` with the message, so it never counts for the auto-disable."""
 
 
 @dataclass(slots=True)
@@ -110,6 +146,9 @@ class NodeServices:
     #: holds a ``conversation_key``. A ``wait_for_message`` node fails in any
     #: other run, because no message can reach it.
     conversation: bool = False
+    #: True for a safe test (FO-61a, ``engine/safe.py``): the runner gives a
+    #: stand-in output for each step that is not a data step.
+    safe: bool = False
     #: ``is_stopped()`` → True when the workflow of the run is disabled
     #: (STU-J3c-1). The runner calls it before each node that it does not
     #: replay, and before the gate check. The wiring

@@ -17,9 +17,10 @@ import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { useAccess } from "@/components/AccessProvider";
-import { canSeePath, checkAccessAgain, isOrgless } from "@/lib/access";
+import { canSeePath, checkAccessAgain, closedState, isOrgless } from "@/lib/access";
 import OrgLinkGate from "@/components/OrgLinkGate";
 import { productName } from "@/lib/brand";
+import { MembershipStateScreen } from "@/components/onboarding/MembershipStateScreen";
 import { NoMembership } from "@/components/onboarding/NoMembership";
 
 /**
@@ -62,8 +63,19 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // The fork below is where the owner's stray-duplicate-org worry lives: an
   // uninvited-but-legitimate employee, or a founder about to set up their
   // company, must be told which of the two they are and what each path looks
-  // like. (An INVITED colleague never lands here — their first admitted
-  // sign-in activates them on both planes, D50.3.)
+  // like. An invited colleague does not reach that fork: the first admitted
+  // sign-in activates them on both planes (D50.3), and a session that was open
+  // before the invitation reads the invited screen below.
+  //
+  // SGN-2: a paused, removed or invited person holds a row in a company, so
+  // "Create my company" and "I was invited" are false for them. They read the
+  // screen of their own state. `AppShell` draws no app around it, because
+  // `isOrgless` is true for each of these states.
+  const closed = closedState(access);
+  if (closed) {
+    return <MembershipStateScreen state={closed} company={access.membership_company} email={access.email ?? ""} />;
+  }
+
   if (isOrgless(access)) {
     return (
       <NoMembership

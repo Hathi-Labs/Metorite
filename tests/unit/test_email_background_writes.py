@@ -698,6 +698,16 @@ async def test_draft_cleanup_keeps_a_member_draft(monkeypatch) -> None:
     assert [p["id"] for p in db.ran("DELETE FROM email_messages")] == ["row-p-ai"]
 
 
+async def test_draft_cleanup_never_trashes_the_mail_that_just_went(monkeypatch) -> None:
+    """Task 6754: the database dropped after the send, so the row of the sent draft is
+    still here with the unchanged AI text. It is a sent mail now."""
+    db, trashed = _drafts_rig(monkeypatch, [AI_TEXT], [
+        _draft("p-sent", AI_TEXT), _draft("p-other", AI_TEXT)])
+    await drafting._cleanup_thread_drafts(ACC, "t-1", "row-p-sent")
+    assert trashed == ["p-other"]
+    assert [p["id"] for p in db.ran("DELETE FROM email_messages")] == ["row-p-other"]
+
+
 async def test_no_stored_ai_draft_trashes_nothing(monkeypatch) -> None:
     db, trashed = _drafts_rig(monkeypatch, [], [_draft("p-own", "Mine.")])
     await drafting._cleanup_thread_drafts(ACC, "t-1")
