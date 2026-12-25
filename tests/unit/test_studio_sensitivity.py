@@ -166,6 +166,7 @@ def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
 #: ⚠️ A new row is a new reader of values. Name its surface, or `none` for no sensitive value.
 GATEWAY = "apps/services/gateway/gateway"
 VIEWERS: dict[tuple[str, str], list[str]] = {
+    ("package_host/role_facts.py", "role_rights"): ["none"],
     ("package_host/share_check.py", "_roles"): ["none"],
     ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
     ("routes/crm/form_module.py", ""): ["none"],
@@ -190,6 +191,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
     ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
+    ("routes/workflows/record_values.py", "RecordValues"): ["none", "none"],
     ("studio/graph_records.py", "open_records"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],

@@ -104,6 +104,11 @@ class Store:
         self.orgs_read = 0
         self.selects: list[str] = []
         self.written: list[tuple[str, list[int]]] = []
+        self.chunked: list[tuple[str, int]] = []
+
+    async def chunk_missing(self, org: str, limit: int) -> int:
+        self.chunked.append((org, limit))
+        return 0
 
     async def organization_ids(self) -> list[str]:
         self.orgs_read += 1
@@ -136,6 +141,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(sweep, "_organization_ids", store.organization_ids)
     monkeypatch.setattr(sweep, "select_waiting", store.select)
+    monkeypatch.setattr(sweep, "chunk_missing", store.chunk_missing)
     monkeypatch.setattr(index_mod, "write_vectors", store.write)
     monkeypatch.setattr(embed_mod, "embed", door)
     monkeypatch.setattr(my_day_loop, "departed", fake_departed)

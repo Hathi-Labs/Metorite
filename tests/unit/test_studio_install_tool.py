@@ -235,7 +235,7 @@ def test_the_plain_rows_are_those_of_the_screen() -> None:
 
 def test_the_card_says_what_an_app_gives_and_what_it_reads_of_another_app() -> None:
     """BRAIN-9a. The one case of the screen fence too. The name of the other app stands in
-    quotes with its owner after it, and an app that the member cannot open is "another app".
+    quotes with its owner before it, and an app that the member cannot open is "another app".
     Mutation: drop the owner, or the replacement of a UUID -> red."""
     case = CASES["exports"]
     read = st._named_apps({"version": 1, **case["wire"]})

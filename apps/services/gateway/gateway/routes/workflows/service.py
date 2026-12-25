@@ -1786,6 +1786,10 @@ async def _hold_at_gate(
             organization_id=organization_id,
         )
     is_wait = resume_at is not None
+    if (not is_wait and trigger_kind == "schedule"
+            and (ended := record_write.schedule_refusal(serialized, node_id)) is not None):
+        await _fail_paused_run(run_id, organization_id, ended[1], status=ended[0])
+        return ended
     if (not is_wait and trigger_kind != "schedule" and studio_write_on(organization_id)
             and record_write.gate_is_for_write(serialized, node_id)):
         ended = await record_write.hold(

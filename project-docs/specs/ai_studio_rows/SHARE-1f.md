@@ -34,7 +34,12 @@ The refusal stays until the page loads again, also when the screen read the reco
 
 A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to use the page of the record, or to ask the owner.
 
-A write that names a closed or a hidden field gets a refusal that names it. After the rights changed, the words ask for a page load.
+**What a code screen answers for a key of a write:**
+
+- An update that names a key which the member does not read now gets a refusal that names the field.
+- An update that names a key which was hidden before in the same screen, and is readable now, gets other words. They ask for a page load, and they name no field. An update of an object that `can` does not name gets the same words.
+- An update that names a closed key which the member always read goes to the door. The door takes an unchanged value. It refuses a changed one with words that name the field. A closed lines field is the exception. When it holds a line, the save stops in the screen, also with no change.
+- A create that names a closed key with a value gets a refusal that names the field. A blank value, `null` or an empty text, goes to the door.
 
 **The owner reads these points before the flag goes on.**
 
