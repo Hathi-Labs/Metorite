@@ -172,7 +172,8 @@ class Gateway:
         return self._r(200, [{"id": str(uuid.uuid4()), "version": 3, "trigger_kind": "manual",
                               "status": "failed", "error": f"Agent said {PLANTED}",
                               "started_by": MEMBER, "started_at": "2026-11-20T10:00:00+00:00",
-                              "finished_at": None} for _ in range(30)])
+                              "run_mode": "safe" if i == 0 else None,
+                              "finished_at": None} for i in range(30)])
 
     def _get_run(self, path: str, _body: Any, _q: str) -> httpx.Response:
         return self._r(200, {
@@ -529,6 +530,8 @@ async def test_the_runs_of_a_workflow_are_one_page_in_one_frame(gw: Gateway) -> 
     token, label, body = _block(out["runs"])
     assert label == "WORKFLOW RUNS" and token in out["note"]
     assert PLANTED in body and PLANTED not in _outside(out, "runs")
+    # FO-61a: the first run is a safe test, and no other one is.
+    assert body.count('"safe_test":true') == 1 and '"safe_test":false' in body
     second = await st.studio_workflow_runs(wid, offset=25)
     assert second["shown"] == 5
 

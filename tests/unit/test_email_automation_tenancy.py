@@ -1027,8 +1027,8 @@ class TestFixRoundOne:
     async def test_a_failed_send_leaves_last_digest_at_and_a_good_one_stamps(
         self, promoted, app_engine, monkeypatch,  # noqa: F811
     ):
-        """The stamp lands only when the send returned. A stamp in a block of
-        its own before the send would land on a failed send."""
+        """The stamp stays only when the send returned. Since EM-T4a-3 PR 2 it
+        lands before the send, as a claim, and a failed send gives it back."""
         _assert_non_priv(app_engine)
         p = promoted
         acc = _seed_account(p.admin_engine, org=p.org_b, owner="b@em-t1b2.test")
@@ -1597,6 +1597,20 @@ _B1_WRITES = {
     "backfill": ("resolve_classification", "project_reply_status_from_matches",
                  "_reconcile_thread_labels"),
 }
+
+
+def _assert_writes_with_an_act(job: str, blocks: dict, block_w: tuple) -> None:
+    """The writes of a mail that a rule acts on. The backfill holds them in
+    Block W. In the rules job, Block W is the plan block (EM-T4a-3 PR 4a): the
+    acts follow with NO block open, and ONE final block then holds the
+    projection, the reconcile and the stamp."""
+    writes = _B1_WRITES["backfill" if job == "backfill" else "runner"]
+    want = dict.fromkeys(writes, block_w)
+    if job != "backfill":
+        want = dict.fromkeys(writes, (block_w[0] + 1, 1)) | {
+            "resolve_classification": block_w, "_apply_matches": (block_w[0], 0)}
+    assert {name: blocks.get(name) for name in writes} == want, (
+        f"a write left its block: {blocks}")
 
 
 def _rm_mode(monkeypatch, clear, mode: str) -> None:
@@ -2223,9 +2237,7 @@ async def test_the_job_status_ask_runs_with_no_session_open(
     assert block_s == (read[0] + 1, 1), blocks
     assert block_w == (block_s[0] + 1, 1), (
         f"Block W is not the next block after Block S: {blocks}")
-    writes = _B1_WRITES["backfill" if job == "backfill" else "runner"]
-    assert {name: blocks.get(name) for name in writes} == dict.fromkeys(
-        writes, block_w), f"Block W is not ONE block: {blocks}"
+    _assert_writes_with_an_act(job, blocks, block_w)
     assert _applied(job, calls) == [("r-done", None),
                                     ("r-receipt", "conversation")]
     assert state["open"] == 0
@@ -2531,8 +2543,8 @@ async def test_the_on_status_ask_runs_with_no_session_open(
     In ``on``, the status ask of each job reaches ``decide`` with ZERO open
     blocks. On the ``first`` path, Block R reads the status and the ask
     comes before the rule-match ask (fix round 3). On the ``late`` path,
-    Block S reads it after the match. Block W comes next, holds each
-    write, and makes Done the ONE live match (#110)."""
+    Block S reads it after the match. Block W comes next, and makes Done the
+    ONE live match (#110)."""
     state, tagged, calls = _b3_env(monkeypatch, decide_env, job=job, path=path)
 
     await _B1_JOBS[job]()
@@ -2557,9 +2569,7 @@ async def test_the_on_status_ask_runs_with_no_session_open(
         applied = [("r-done", None)]
     assert block_w == (before_w[0] + 1, 1), (
         f"Block W is not the next block: {blocks}")
-    writes = _B1_WRITES["backfill" if job == "backfill" else "runner"]
-    assert {name: blocks.get(name) for name in writes} == dict.fromkeys(
-        writes, block_w), f"Block W is not ONE block: {blocks}"
+    _assert_writes_with_an_act(job, blocks, block_w)
     assert _applied(job, calls) == applied
     assert state["open"] == 0
 
@@ -3265,7 +3275,7 @@ async def test_the_on_status_ask_runs_with_no_session_open_with_the_skip(
     """F4, the flag-on variant of
     ``test_the_on_status_ask_runs_with_no_session_open[first]``. The status
     ask sees ZERO open blocks, Block R reads the status, no rule match is
-    asked, and Block W is the next block and holds each write."""
+    asked, and Block W is the next block."""
     state, tagged, calls, _db = _pb_env(monkeypatch, decide_env, job=job)
 
     await _B1_JOBS[job]()
@@ -3278,9 +3288,7 @@ async def test_the_on_status_ask_runs_with_no_session_open_with_the_skip(
     block_w = blocks["resolve_classification"]
     assert block_s == read, f"the status read left Block R: {blocks}"
     assert block_w == (read[0] + 1, 1), f"Block W is not the next block: {blocks}"
-    writes = _B1_WRITES["backfill" if job == "backfill" else "runner"]
-    assert {name: blocks.get(name) for name in writes} == dict.fromkeys(
-        writes, block_w), f"Block W is not ONE block: {blocks}"
+    _assert_writes_with_an_act(job, blocks, block_w)
     assert _applied(job, calls) == [("r-done", None)]
     assert state["open"] == 0
 

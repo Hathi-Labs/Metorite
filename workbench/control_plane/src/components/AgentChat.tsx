@@ -3983,7 +3983,7 @@ export default function AgentChat({
                   Specialised agents lock you into their session for clean history. */}
               {controls.showAgentSwitch && (
                 <div className="relative">
-                  <button onClick={() => setShowAgentMenu((v) => !v)}
+                  <button type="button" onClick={() => setShowAgentMenu((v) => !v)}
                     className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-secondary hover:text-foreground tech-transition">
                     <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" />
                     <span className="truncate max-w-[72px] sm:max-w-[90px] font-medium">{currentAgentLabel}</span>
@@ -3996,7 +3996,7 @@ export default function AgentChat({
                         <div className="px-3 py-2 text-xs text-muted-foreground">No agents available</div>
                       ) : (
                         agents.map((a) => (
-                          <button key={a.name} onClick={() => handleSwitchAgent(a)}
+                          <button type="button" key={a.name} onClick={() => handleSwitchAgent(a)}
                             className={`w-full text-left px-3 py-1.5 text-xs hover:bg-secondary tech-transition ${a.name === currentAgentName ? "text-foreground bg-secondary/60" : "text-muted-foreground"}`}>
                             <div className="flex items-center justify-between gap-1">
                               <span className="flex items-center gap-1.5 min-w-0">
@@ -4061,6 +4061,7 @@ export default function AgentChat({
                         <div className="max-h-60 overflow-y-auto py-1 scrollbar-thin">
                           {mailboxes!.map((mb) => (
                             <button
+                              type="button"
                               key={mb.id}
                               role="option"
                               aria-selected={mb.id === activeMailboxId}
@@ -4115,7 +4116,7 @@ export default function AgentChat({
                   agent the tier policy covers (WS-45 S3, D90). */}
               {!lockModel && modelPlan.showPicker && (
               <div className="relative">
-                <button onClick={() => setShowModelMenu((v) => !v)}
+                <button type="button" onClick={() => setShowModelMenu((v) => !v)}
                   className="flex items-center gap-1 px-2 py-1 rounded-md hover:bg-secondary hover:text-foreground tech-transition truncate max-w-[110px] sm:max-w-[150px]">
                   <span className="truncate">{currentModelLabel}</span>
                   <span className="text-muted-foreground/50 shrink-0">▾</span>
@@ -4127,7 +4128,7 @@ export default function AgentChat({
                         <div key={group}>
                           <div className="px-3 pt-2 pb-1 text-[9px] text-muted-foreground/60 uppercase tracking-wider font-semibold">{group}</div>
                           {sortedModels.filter((m) => m.group === group).map((m) => (
-                            <button key={m.id}
+                            <button type="button" key={m.id}
                               onClick={() => { setCurrentModel(m.id); setShowModelMenu(false); }}
                               className={`w-full text-left px-3 py-1.5 text-xs tech-transition flex items-center justify-between gap-2 ${m.id === currentModel ? "text-foreground bg-secondary/60" : "text-muted-foreground hover:bg-secondary"}`}>
                               <span className="truncate">{m.label}</span>

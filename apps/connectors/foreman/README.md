@@ -45,6 +45,7 @@ Each command accepts `--json`.
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
+| `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
 
 `signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
 
@@ -97,15 +98,28 @@ In a git project, each task gets its own copy of the project, with its own branc
 
 Run `foreman config remoteControl on`. The default is `off`.
 
-With this setting, `foreman watch` starts each job as `claude --bg` with Remote Control. You can open the session in the Claude app, or run `claude attach <id>` on this machine.
+With this setting, `foreman watch` starts each job as `claude --bg` with Remote Control, also a job of the sync. You can open the session in the Claude app, or run `claude attach <id>` on this machine.
 
 - The session name is the task number and a short title.
 - The watcher sends Metorite the session id, the link, the name and a masked account address, such as `v***@example.com`.
 - The job ends when the turn ends. The session stays open, so you can write to it. `foreman stop <id>` closes it, and so does a new job for the same task.
-- The watcher closes a session that nobody used for 12 hours.
+- The watcher closes a session that nobody used for 12 hours. When `claude stop` fails, it tries again: 5 times soon, and then each hour. Until the session closes, no new job starts for its task, and `foreman watch --status` names it. When you know that the session is gone, run `foreman stop <id> --force`.
 - Run `claude` in the folder one time and accept the trust question. Else the job starts without Remote Control, and `foreman read <id>` says so.
 - Claude Code does not document the file that holds the link. When a later version removes it or names a new state, the job fails after 90 seconds and says so.
 - A session that waits for a person for 10 minutes gives its slot back and stays open. A working session with no change for 3 hours is stopped.
+
+### Keep Claude Code current each day
+
+Run `foreman config dailyCliUpdate on`. The default is `off`.
+
+With this setting, `foreman watch` runs `foreman agents update claude` one time in 24 hours. It runs with and without a runner token.
+
+- A failed update uses the try of that day. The next try comes 24 hours later.
+- While an update runs, a new Claude Code job waits. Jobs that run go on, and a stop from Metorite still arrives.
+- When you press Ctrl+C, the watcher ends at once. The update finishes its checks by itself.
+- `foreman watch --off` does not stop the daily update. To stop it, run `foreman config dailyCliUpdate off`.
+- Foreman updates only the native install of Claude Code. On Windows, with an npm copy, or as an administrator, it starts no update and says why in one line.
+- `foreman watch --status` shows the setting, the last time and the result. `watch/watch.log` has the same facts, with no output of Claude Code.
 
 ### When no agent could take a task
 
@@ -154,7 +168,9 @@ With a runner token, `foreman watch` sends one report each minute, and the start
 - A folder that is no git project holds one job. An order for a busy folder, or for a machine with no room, waits and starts later. You do not press again.
 - Foreman looks every 5 minutes which agents are here and signed in.
 - `foreman watch --status` shows the state of the sync and of the folders. `forge/forge.log` holds its lines, with no token.
-- **Not with the sync:** a job has no background session, also with `remoteControl` on. So **Open session** in Metorite cannot reach it.
+- With `remoteControl` on, **Open session** in Metorite reaches a job of the sync. The first token of this machine sends the link, after the agent claimed the task. A run that ends in its first minute can show no link.
+- A stop from Metorite closes the session too. A stop during the start of a session can take about 50 seconds.
+- After the job ended, Metorite sends no stop. So its idle session stays open for up to 12 hours. Run `foreman stop <id>` to close it now.
 - An answer on a run that started before you saved the runner token starts nothing. That run has no start order. Press **Ask an agent** again after that run ends.
 - One sync runs on a machine. A second `foreman watch` ends at once.
 - The label is a name of 1 to 80 characters with no `/` and no `\`. Metorite gets the label and the project id, and never the path.

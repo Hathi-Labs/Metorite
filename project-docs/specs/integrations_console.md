@@ -402,7 +402,7 @@ Each one is real at `ba6bbb7b6`. The last column names the slice that fixes it.
 | **IN-D5** | 🔴 **Server-side request forgery.** `/mcp/test` makes the gateway GET any URL with the caller's headers. Plugin install fetches any URL. | `integrations.py:1857-1887`, `:1948-1983` | IN-0 |
 | **IN-D6** | **MCP register and plugin install cannot succeed.** They put `%s` inside `text()`, omit `organization_id`, and use `ON CONFLICT (name)` against a key that migration 158 changed. No test covers them. | `integrations.py:1827-1841`, `:2073-2092` (at `c1850b5d9`) | WS-8c |
 | **IN-D7** | **The agent resolvers read only the environment.** A per-org key never reaches a run, and `credential()` lets the environment win over the per-run value. | `acb_skills/integrations.py:63-196`, `:322-339` | IN-3 |
-| **IN-D8** | **Status is deployment-wide.** `configured` comes from the environment, and `_is_configured` answers True for an unknown service. `/test` tests the environment. | `integrations.py:388-424` (`:420`), `:744-778`, `:1595-1605` | IN-1 |
+| **IN-D8** | **Status is deployment-wide.** `configured` comes from the environment, and `_is_configured` answers True for an unknown service. `/test` tests the environment. **Closed for `/test` by IN-14** (task 6668). | `integrations.py:388-424` (`:420`), `:744-778`, `:1595-1605` | IN-1 |
 | **IN-D9** | **The old OAuth route is dead and unscoped.** Its state binds no org and no member, it writes `.env`, `refresh_access_token` has no caller, and no UI uses it. | `routes/oauth.py:61-119`, `:231-264` | IN-5 (retire), CRM-Z2 replaces it for Zoho |
 | **IN-D10** | **GitHub is one token for the deployment**, and connect-cli imports the server's own `gh` token. | `integrations.py:2327-2390` | IN-7 |
 | **IN-D11** | **A model-output token writes configure with the internal token and no tenant** (`<<<SETUP:svc:KEY=val>>>`). | `orchestrator/executor.py:5737-5755`, `src/app/api/agent/chat/route.ts:927` (the pattern) and `:937` (the POST), HANDOFF H-244 | IN-0 (e), held behind H-244 |
@@ -939,7 +939,7 @@ contract test pins these names, so an upgrade of `mcp` fails loud.
 
 - **The console** shows "acts as <admin email> at <provider>" on the
   connection row and in its side panel. The admin email is `connected_by`.
-- **The Connect dialog** says, before the consent, that the agents of every
+- **The Connect dialog** says, before the consent, that the assistant of every
   member use this connection as the admin. It also says that each tool runs
   with no card, so every member can read and change what the admin can read
   and change at the provider (MCP-NC1, owner directive 2026-11-16).
@@ -2656,7 +2656,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 
 ### 3.12 The shape of the app (INT-SHAPE, task 6557)
 
-> **Status: BUILT, waits for the owner's Approve** (2026-12-23). The owner asked
+> **Status: MERGED** (PR 4831, 2026-12-23). **Rung 2** (task 6591, Keys) is built. The owner asked
 > for the final shape and delegated the design. This section changes the views
 > of §3.10.1. The cards, the connect flows and the rights of §3.10 stay.
 
@@ -2667,7 +2667,6 @@ of Browse, because an admin looks for "Notion" and not for "an MCP server".
 |---|---|
 | Browse | Find a tool and connect it. Pills: All, Apps, MCP servers, APIs, On-prem |
 | Connected | See what is connected, and repair or remove it |
-| Keys | Service keys. Rung 2 moves its panel into Browse and Connected |
 | AI agents | Let an outside AI agent act as the member |
 | On-prem | See the office computers (§3.8.17). It shows only while its gate is on |
 
@@ -2683,8 +2682,28 @@ of Browse, because an admin looks for "Notion" and not for "an MCP server".
   it holds no company data.
 
 **The old addresses still work.** `?view=mcp` and `?view=apis` open Browse on that
-filter. `?view=plugins` opens Browse. `?view=keys`, `?view=agents` and
-`?view=skills` keep their place. The filter is in the address as `?kind=`.
+filter. `?view=plugins` opens Browse. `?view=agents` and `?view=skills`
+keep their place. `?view=keys` opens Browse on APIs. The filter is in the address as `?kind=`.
+
+**The key panel (rung 2, task 6591).** Keys left the rail. A card of Browse and
+a key row of Connected open one side panel, `KeyDrawer`. The panel sets, tests
+and removes the key. It never shows a stored value.
+
+- The address holds the panel as `?service=<id>`. Back closes it.
+- `?view=keys&service=<id>` still opens it. The gateway sends that address to
+  the owner of a WhatsApp number.
+- Browse has one card for each service of `GET /integrations/status` that the
+  company can set up. An API that the company added had no card before.
+- A service that only the operator sets shows "Details" and no form. Microsoft
+  OAuth has no card, and its address still opens it.
+- The owner of a WhatsApp number sees "Manage numbers" with no manage right.
+- A stored key reads "Key saved" on each screen. "Connected" needs a proof.
+- A public API that needs no key never reads "Key saved", and it shows no form.
+- A second read of the services never empties a half-typed key.
+- A failed read of the WhatsApp numbers says so, and it offers "Try again".
+- No view lists the agents that use a key, because D99 made one assistant.
+- The old API keys view stays while `INTEGRATIONS_CATALOG_ORGS` does not hold
+  the organization.
 
 **The rail waits.** The page draws no rail before the shell read answers. Before
 this slice it drew the old rail first, and then the entries moved. On-prem is the
@@ -2701,7 +2720,7 @@ older, narrow scope still shows it in its panel, as "Limited to".
 never "Connect". A row that needs a new sign-in shows Reconnect on the row.
 
 **Fences:** `WhoCanUse.test.tsx`, `catalog.test.ts`, `catalogViews.test.tsx`, `console.test.ts`,
-`assistantView.test.tsx`, and rule U2 of `uxLint.test.ts`.
+`keyServices.test.ts`, `assistantView.test.tsx`, and rule U2 of `uxLint.test.ts`.
 
 ### 3.11 The connection lifecycle
 
@@ -2973,6 +2992,7 @@ IN-0 comes first and alone, because it closes live holes.
 | **IN-11** (task 3174) | **The connector list** (§3.7 rule 3). One curated file of the providers that a member can connect. Studio checks each name of `connections` against it, and `ai_studio.md` I1a checks the grammar only | 🟢 AGENT-SAFE. 🔨 **BUILT (2026-11-14). Studio I8a (task 3168) is the first caller.** Fence: `tests/unit/test_connector_list.py`. Readers: §3.7 rule 3. The manifest validator still checks the grammar only | A test holds a row for each provider with a connect flow, and an owning app or the console for each row. The console, Studio and the result card read the one file |
 | **IN-12** (task 3175) | **A connection outlives its person** (§3.7 rule 4). The member removal names each org connection that acts as the leaver, with its apps | 🟢 AGENT-SAFE. HIGH tier | A removal of a member who owns one org connection lists it and its apps. After a reconnect, the row names the new person. R8: the list holds only the rows of the org |
 | **IN-13** (task 4698, folds 4670) 🔨 BUILT 2026-12-01, dark | **The catalog console** (§3.10). Browse, the MCP servers page and the card connect flow, dark behind `INTEGRATIONS_CATALOG_ORGS`. The catalog data is in the connector list. The flag reader is lane gcp-int | 🟢 AGENT-SAFE. STANDARD UI. The flip is the owner act | Rows C1 to C8 of §3.10.5 pass. **Demo** (`orchestration_playbook.md` §6d): after the flip, the owner searches "Salesforce" on production and connects one server from a card |
+| **IN-14** (task 6668) 🔨 BUILT 2026-12-24 | **The Test uses the key of the organization.** `GET /integrations/test` reads the saved key of Apollo, Google Maps and Instantly from the key store, with the bound tenant. With no saved key it says so and sends nothing. It never reads the key of the operator. The route needs `integrations:manage`. No answer repeats the text of a provider or of an exception. A service with no test says that it cannot be tested. Apollo answers 200 for a wrong key, so the test reads `is_logged_in` of the body. The Google test calls Places API (New), the API of our setup guide. **One exception:** the probes of `gmail-oauth` and `microsoft-oauth` check the mail apps of the deployment, because Metorite owns them (D-EM-1). **Known limit:** `ProviderKeyStore.get` keeps a found key in its process, so a second gateway process can test the old key after a save. The units start one process | 🟢 AGENT-SAFE. HIGH tier | `test_integrations_test_key_r8.py` (R8): two organizations, two keys, each Test sends its own. `test_integrations_test_key.py`: no answer and no log line holds the key |
 
 ### 7.3 IN-4 acceptance
 

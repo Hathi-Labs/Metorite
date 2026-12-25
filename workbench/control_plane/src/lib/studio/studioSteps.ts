@@ -564,6 +564,17 @@ function describeOne(
       }
       return { kind: "read", label: `${running ? "Listing" : "Listed"} the versions of the app` };
     }
+    case "studio_install_package": {
+      // BRAIN-4c: the answer of a member that an install names. Each other act installs the app.
+      const act = str(args.act)?.trim().toLowerCase();
+      if (act === "consent") {
+        return { kind: "edit", label: running ? "Asking for your consent" : "Saved your consent for the app" };
+      }
+      if (act === "withdraw") {
+        return { kind: "edit", label: running ? "Asking you to confirm your no" : "Saved your answer · the app does not run as you" };
+      }
+      return null;
+    }
     case "studio_image":
       if (!running && callFailed(result, status)) {
         return { kind: "edit", label: "Could not make a graphic of the app", status: "failed" };

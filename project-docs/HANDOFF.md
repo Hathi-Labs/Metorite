@@ -1634,9 +1634,8 @@ line — never reclaim a number by deleting the other entry.
 - **Metorite:** #660. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** in `apps/services/gateway/gateway/routes/email/automation/runner.py`,
   find "Block W" in `_run_rules_job`. If `_apply_matches` still runs inside
-  that `async with _tenant_session()`, this is open. Also check
-  `_ensure_subscription` in `transport/sync.py`, and the hydrate in
-  `get_message` in `transport/messages.py`.
+  that `async with _tenant_session()`, this is open. Also check the
+  hydrate in `get_message` in `transport/messages.py`.
 - **Added:** 2026-10-18 · email route errors (gateway log, 7 days)
 
 ### H-354 · A refusal looks wrong in two chat places · [AGENT] · finding
@@ -1875,11 +1874,6 @@ line — never reclaim a number by deleting the other entry.
 ### H-427 · Find the cause of the duplicate board names, and look at the chat task table · [AGENT]
 - **Metorite:** #883. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** Metorite tasks #48 and #50 are not Done.
-- **Added:** 2026-10-27 · WS-64 session
-
-### H-428 · Pin the other CI jobs to ubuntu-24.04, and look at one flaky browser test · [AGENT]
-- **Metorite:** #884. The task holds the full entry (moved 2026-10-28, D118).
-- **Check:** `git grep -n "ubuntu-latest" origin/main -- .github/workflows` prints lines.
 - **Added:** 2026-10-27 · WS-64 session
 
 ### H-429 · Small gaps that wave 2 left · [AGENT]

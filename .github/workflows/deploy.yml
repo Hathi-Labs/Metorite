@@ -211,7 +211,7 @@ jobs:
   # Fence: tests/unit/test_green_pointer.py, tests/unit/test_green_slot.py.
   release-commit:
     name: "Release commit"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # 30 min of wait + 2 min of grace + the pick (CIV-30c).
     timeout-minutes: 45
     # `statuses: read`: the pick reads the status `green/main` (CIV-30c).
@@ -436,7 +436,7 @@ jobs:
   # CIV-30: it lints the release commit. On a push that is GITHUB_SHA.
   lint:
     name: "Lint & type-check"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: release-commit
     steps:
       - uses: actions/checkout@v5
@@ -474,7 +474,7 @@ jobs:
   # Fence: tests/unit/test_deploy_next_build_swap.py.
   workbench-types:
     name: "Workbench type check"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: release-commit
     timeout-minutes: 20
     steps:
@@ -755,6 +755,7 @@ jobs:
       - name: Run the R8 suites (this shard)
         env:
           LINK_R8_REDIS_URL: redis://127.0.0.1:6380/0
+          R8_REDIS_URL: redis://127.0.0.1:6380/1
           GUARD_ALSO: >-
             tests/unit/test_billing_proxy_route.py
             tests/unit/test_invite_console_mirror.py
@@ -902,7 +903,7 @@ jobs:
   # staging box exists (spec §5.6 phase 4), and that is harmless.
   publish-staging:
     name: "Publish staging ref"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [lint, workbench-types]
     if: ${{ always() && needs.lint.result == 'success' && needs.workbench-types.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
     permissions:
@@ -961,7 +962,7 @@ jobs:
   # `workbench-types` before `publish-release`, so green/main needs no check.
   mark-green:
     name: "Mark green/main"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [lint, test]
     if: >-
       ${{ always()
@@ -1082,7 +1083,7 @@ jobs:
   # A nightly run is a schedule run or a nightly dispatch (CIV-13).
   release-hold:
     name: "Release held"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     if: ${{ (github.event_name == 'schedule' || inputs.nightly) && vars.RELEASE_HOLD == '1' }}
     steps:
       - name: Report the hold
@@ -1147,7 +1148,7 @@ jobs:
   # Fence: tests/unit/test_daily_release.py, tests/unit/test_green_slot.py.
   release-window:
     name: "Release window"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [lint, test, r8-gate, release-commit]
     if: ${{ always() && (github.event_name == 'schedule' || inputs.nightly) && vars.RELEASE_HOLD != '1' }}
     # Read only, for the step `once`. A job-level block replaces the
@@ -1373,7 +1374,7 @@ jobs:
   # than rewriting, so a force-push to main can never silently rewind the box.
   publish-release:
     name: "Publish release ref"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # CIV-30: `lint` needs `release-commit`, so a green `lint` means the
     # release commit was picked. The step checks the sha again.
     needs: [lint, workbench-types, test, r8-gate, release-window, release-commit]
@@ -1446,7 +1447,7 @@ jobs:
   # ── Gate 3: Build & Deploy to Hostinger ────────────────────────────────
   deploy:
     name: "Deploy to Hostinger"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # ── ONE DEPLOY AT A TIME — scoped to THIS JOB, never the workflow ───────
     #
     # Added 2026-08-26 after two merges three minutes apart put two deploys on
@@ -1976,7 +1977,7 @@ jobs:
   # days looked exactly like this before (WS-25, 2026-08-05).
   pull-delivery:
     name: "Confirm delivery by the pull path"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [deploy, release-commit]
     # ⚠️ `always()` is load-bearing. Without it GitHub adds `success()`, and
     # `success()` is FALSE when any ancestor was SKIPPED. A `skip_tests`
@@ -2082,7 +2083,7 @@ jobs:
   # means another deploy held it for the whole wait. That is a warning.
   chat-smoke:
     name: "Chat saves (smoke)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [deploy, pull-delivery, release-commit]
     # `always()`, for the reason the `pull-delivery` job records. A skipped
     # `pull-delivery` is the NORMAL case, when the push path reached the box.
@@ -2219,7 +2220,7 @@ jobs:
   # ── Post-deploy: Smoke test (hit /health endpoint) ─────────────────────
   smoke:
     name: "Smoke test"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [deploy, release-commit]
     # `always()`, because `success()` is FALSE when any ancestor job SKIPPED.
     # `release-window` skips on every dispatch, so a bare `success()` skipped
@@ -2297,7 +2298,7 @@ jobs:
   # prints a notice and posts nothing.
   release-record:
     name: "Release record (SW-72)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [deploy, pull-delivery, release-commit]
     if: >-
       ${{ always()
