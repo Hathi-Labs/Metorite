@@ -840,6 +840,7 @@
       "tests/unit/test_studio_tree_door_r8.py",
       "tests/unit/test_studio_view_tool_r8.py",
       "tests/unit/test_studio_workflow_write_r8.py",
+      "tests/unit/test_studio_workflow_write_values_r8.py",
       "tests/unit/test_task_check_r8.py",
       "tests/unit/test_task_edit_card_r8.py",
       "tests/unit/test_task_routes_per_org_r8.py",
