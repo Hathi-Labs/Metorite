@@ -6200,7 +6200,8 @@ def _turn_persona(
     from acb_skills import tool_packs
 
     if read_only:
-        rules = tool_packs.batch_rules((b.slug for b in builds), acts, loader=bool(retired))
+        rules = tool_packs.batch_rules((b.slug for b in builds), acts, loader=bool(retired),
+                                       mail=tool_packs.BATCH_KEPT_OWNERS <= retired)
         try:
             # RSA-3 row E: no line may name an owner that the run retires.
             persona = tool_packs.swap_retired_text(
@@ -6237,13 +6238,14 @@ def _turn_persona(
 _DELEGATE_TOOL = "delegate_to_agent"
 
 
-def _retired_owners(org: str, *, read_only: bool) -> frozenset[str]:
+def _retired_owners(org: str) -> frozenset[str]:
     """The owners that this run retires (``tool_packs.RETIRED_OWNERS``), or
     none.
 
     *org* is the bound tenant of the run (``current_tenant()``), never a
     request field (R5, B7). A read-only WhatsApp turn keeps the owners of
-    ``tool_packs.BATCH_KEPT_OWNERS`` (RSA-3 row E, B2b). A covered org keeps
+    ``tool_packs.BATCH_KEPT_OWNERS`` where no mail pack can load
+    (:func:`_batch_mail_open`, RSA-3 row E). A covered org keeps
     each owner (B2a, row K of §10.4): its Projects
     specialist is the one path that the sandbox pins, so RSA-Q5 keeps it,
     and the set acts for no owner there. ``_run_covered`` fails closed, so a
@@ -6256,8 +6258,29 @@ def _retired_owners(org: str, *, read_only: bool) -> frozenset[str]:
     if _run_covered("projects-assistant", org):
         _log.info("executor.specialists_kept", reason="covered")
         return frozenset()
-    return tool_packs.RETIRED_OWNERS - (
-        tool_packs.BATCH_KEPT_OWNERS if read_only else frozenset())
+    return tool_packs.RETIRED_OWNERS
+
+
+async def _batch_mail_open(
+    agent: Any, agent_name: str, allow: frozenset[str], run_ctx: Mapping[str, Any],
+    is_authorized: Any,
+) -> bool:
+    """RSA-3 row E, email half: True when a WhatsApp turn may load the email
+    packs in place of the email assistant.
+
+    Each of these must hold: the pack ``email`` is on for the run (*allow*, after
+    the admin's toggles), its owner module loads, and no MCP server can attach
+    (:func:`_mcp_may_attach`, which fails closed). A run that reads the mail of
+    strangers holds no such server (OA-7b), and the member must not lose the
+    servers, so the turn then keeps the email assistant."""
+    if "email" not in allow or _pack_owner_module("email-assistant") is None:
+        return False
+    if await _mcp_may_attach(
+            agent, agent_name, no_egress=bool(run_ctx.get("no_egress")),
+            is_authorized=is_authorized, held_untrusted=False):
+        _log.info("executor.specialists_kept", reason="mcp_beside_mail")
+        return False
+    return True
 
 
 def _log_retired(record: Any, pool: Sequence[Any]) -> None:
@@ -6409,11 +6432,9 @@ async def _apply_tool_packs(
     # RSA-2 (B7): the owners that this run retires, decided ONCE from the bound
     # tenant. Nothing changes on the agent until the last exit with None is
     # behind (B9), so such an exit keeps every specialist.
-    retired = _retired_owners(org, read_only=read_only)
-    # RSA-3 row E: a WhatsApp turn that retires owners may hold the acts that
-    # park behind Confirm. It gets the load tool, because a pack is then the
-    # one path to the work of those owners. It gets no ``find_tools``.
-    acts = tool_packs.batch_acts(org) if read_only and retired else frozenset()
+    retired = _retired_owners(org)
+    # RSA-3 row E: a WhatsApp turn that retires owners gets the load tool,
+    # because a pack is then the one path to their work. It gets no ``find_tools``.
     offer_loader = bool(retired) if read_only else offer_loader
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
     # its parent off, as it is on where the pack flag names its parent. STU-LAND:
@@ -6432,6 +6453,17 @@ async def _apply_tool_packs(
     # coding agents and no team chat.
     if read_only:
         allow -= tool_packs.WEB_CHAT_PACKS
+    # RSA-3 row E: the tools that such a turn may hold beside the reads of the
+    # registry. The acts park behind Confirm or the member's code.
+    acts: frozenset[str] = frozenset()
+    if read_only and retired:
+        acts = tool_packs.batch_acts(org)
+        if await _batch_mail_open(agent, agent_name, allow, run_ctx, is_authorized):
+            acts |= tool_packs.batch_mail_tools()
+        else:
+            retired -= tool_packs.BATCH_KEPT_OWNERS
+    if read_only and not tool_packs.BATCH_KEPT_OWNERS <= retired:
+        allow = tool_packs.batch_allowed(allow)
     # RSA-2a: the four CRM set-up packs take the place of the CRM assistant. A run that
     # keeps it (a covered org) holds none of them.
     if "crm-assistant" not in retired:

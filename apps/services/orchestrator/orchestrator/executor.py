@@ -2398,7 +2398,9 @@ def _start_pack_turn(
         return None
     allowed = tool_packs.packs_on(organization_id)
     if whatsapp:
-        allowed = (tool_packs.batch_allowed(allowed)
+        # RSA-3 row E: the apply decides for a mail pack (``_batch_mail_open``).
+        allowed = (tool_packs.batch_allowed(
+                       allowed, mail=tool_packs.specialists_retired_on(organization_id))
                    if tool_packs.packs_batch_on(organization_id) else frozenset())
     if not allowed:
         return None
