@@ -3,7 +3,7 @@
  * not see shows its stored link as text, or a sentence. A required one stops the save, and the form says so at the top.
  *
  * Mutation 1: give the hidden target no control of its own in `Control`. "asks for no id" turns red.
- * Mutation 2: drop `if (blocked) return;` from the submit. "sends nothing" turns red.
+ * Mutation 2: drop the `check.ok` return of the submit. "sends nothing" turns red.
  * Mutation 3: drop the hidden entry of `relationTargets`. "asks for no id" turns red.
  */
 import { type ReactElement, createElement } from "react";
@@ -82,7 +82,6 @@ describe("a link to an object that the member does not see", () => {
       return view!;
     };
     const stopped = catcher(member(null));
-    // With a link in the draft the check of the form passes, so only the block can stop the send.
     stopped.onSubmit();
     await Promise.resolve();
     expect(run).not.toHaveBeenCalled();

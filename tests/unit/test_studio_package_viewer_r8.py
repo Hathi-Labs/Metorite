@@ -1612,14 +1612,18 @@ def test_r8_the_changed_mark_of_a_line_is_the_answer_of_the_door(lworld) -> None
     """SHARE-1g-2, round 2. ``part`` declares a list only, and a save of its job writes it.
     Version 2 closes ``tally``, which adds up the parts, so each such save stops. ``write``
     is the mark for each role that saves a job, also for the ``mate``, whose ``parts`` are
-    closed: the door says ``app_changed`` first. The ``eye`` saves no job, so its part has
-    no mark. Mutation: ask only the declared verbs, or answer ``write`` for each one."""
+    closed: the door says ``app_changed`` first. The ``eye`` and the ``packer`` save no
+    job, so their part has no mark. Mutation: ask only the declared verbs, or answer ``write`` for each one."""
     w = lworld
 
     async def go() -> dict[str, Any]:
         doc = _lines_manifest(_mid())
         part = next(o for o in doc["objects"] if o["name"] == "part")
         part["fields"].append({"key": "tally", "type": "relation", "to": "tally", "hot": True})
+        # The packer writes parts, and only reads jobs. So no act of the packer writes a part.
+        doc["roles"].append("packer")
+        doc["objects"][0]["access"].append({"role": "packer", "read": "all"})
+        part["access"].append(_all("packer"))
         doc["objects"].append({
             "name": "tally", "fields": [{"key": "text", "type": "text"}, {"key": "n", "type": "number"}],
             "rules": [{"name": "n", "kind": "rollup", "target": "n", "source": "part",
@@ -1642,7 +1646,7 @@ def test_r8_the_changed_mark_of_a_line_is_the_answer_of_the_door(lworld) -> None
                     for s, b in [await _write_door(w.a, ANA, pid, *t) for t in tries]}
 
         out: dict[str, Any] = {}
-        roles = ("clerk", "chief", "mate", "eye")
+        roles = ("clerk", "chief", "mate", "eye", "packer")
         for when in ("before", "after"):
             for role in roles:
                 await _map(w, pid, {role: [ANA]})
@@ -1660,8 +1664,8 @@ def test_r8_the_changed_mark_of_a_line_is_the_answer_of_the_door(lworld) -> None
         assert can["part"]["changed"] == real, (when, role, door)
         assert can["job"]["changed"] is None and can["part"]["verbs"] in (["list"], [])
         assert can["tally"]["changed"] == ("read" if when == "after" else None)
-    assert {r: got["after", r][0]["part"]["changed"] for r in ("clerk", "chief", "mate", "eye")} == {
-        "clerk": "write", "chief": "write", "mate": "write", "eye": None}
+    assert {r: got["after", r][0]["part"]["changed"] for r in ("clerk", "chief", "mate", "eye", "packer")} == {
+        "clerk": "write", "chief": "write", "mate": "write", "eye": None, "packer": None}
     assert got["before", "chief"][1] == {200}
 
 

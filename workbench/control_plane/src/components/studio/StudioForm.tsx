@@ -750,7 +750,7 @@ export function StudioForm({
       return next;
     });
 
-  // SHARE-1i: a required link that the member cannot pick. The check of the form refuses it, so no save can work.
+  // SHARE-1i: a required link that the member cannot pick. The check of `submit` refuses it, so Enter sends nothing too.
   const stuck = fields.flatMap((f) => {
     const words = f.type === "relation" && targets ? noPickWords(pickTarget(f, targets, declared)) : null;
     return words && blurProblem(all, drafts, f.key, initial, { opened: base, create, locked }) ? [`${labelOf(f)} is required. ${words}`] : [];
@@ -758,7 +758,6 @@ export function StudioForm({
   const blocked = stuck.length > 0 ? `You cannot save this form now. ${stuck.join(" ")}` : undefined;
 
   const submit = async () => {
-    if (blocked) return;
     // STU-L1c. In the frame a save can wait 300 s for the card of the member. A second Enter or
     // click in that time sends nothing, and it keeps the errors, the waiting line and the busy
     // button. `sendRecord` would only answer `busy`, after this code had cleared them.

@@ -335,6 +335,18 @@ def _saves_lines(viewer: Viewer, name: str | None, rows: Sequence[StudioObject],
         return False
 
 
+def _write_reaches(name: str, app: InstalledApp, rows: Sequence[StudioObject],
+                   declared: Mapping[str, set[str]], verbs: Mapping[str, set[str]]) -> bool:
+    """SHARE-1g-2. True when an act of the member writes the object *name*: its own
+    action, or a save of a parent with *name* as a line. *verbs* holds what the member
+    does on each object. The door looks at the access before the closed keys, so a closed
+    lines key changes nothing."""
+    return bool(set(WRITE_VERBS) & declared.get(name, set())) or any(
+        f.lines is not None and f.to == name and f.key in app.field_keys(p.name)
+        and {"create", "update"} & verbs.get(p.name, set())
+        for p in rows for f in p.fields)
+
+
 def can_do(app: InstalledApp, viewer: Viewer,
            rows: Sequence[StudioObject], core: bool) -> dict[str, dict[str, Any]] | None:
     """SHARE-1f. What *viewer* may do on each object of the installed version, or
@@ -440,14 +452,9 @@ def can_do(app: InstalledApp, viewer: Viewer,
         out[obj.name] = {"verbs": verbs, "closed": sorted(closed), "unread": sorted(unread),
                          "no_new": sorted(no_new), "changed": changed}
     for name in stopped:
-        # A write reaches the object by its own action, or as a line of a parent that the member saves.
-        # The door looks at the access before the closed keys, so a closed lines key changes nothing.
-        if set(WRITE_VERBS) & declared.get(name, set()) or any(
-                p.name in out and f.lines is not None and f.to == name
-                and f.key in app.field_keys(p.name)
-                and {"create", "update"} & (set(out[p.name]["verbs"]) or (
-                    declared.get(p.name, set()) if p.name in stopped else set()))
-                for p in rows for f in p.fields):
+        if _write_reaches(name, app, rows, declared, {
+                n: declared.get(n, set()) if n in stopped else set(one["verbs"])
+                for n, one in out.items()}):
             out[name]["changed"] = "write"
     # The door asks no declared verb for a line, so a child with no verb is written too.
     for name in lined & set(out):
