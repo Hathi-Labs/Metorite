@@ -50,8 +50,9 @@ USAGE
 # An unknown word STOPS here, before docker. On 2026-12-25 `--help` started the
 # databases, and applied an old schema to the slot of another lane (task 6837).
 [ "$#" -le 1 ] || { say "ERROR: dev_db.sh takes one option, not $#: $*"; exit 2; }
-case "${1:-}" in
-    ''|--export|--down) ;;
+# An empty word is unknown too: a caller can pass "$MODE" with no value.
+[ "$#" = 0 ] || case "$1" in
+    --export|--down) ;;
     -h|--help) usage; exit 0 ;;
     *) say "ERROR: dev_db.sh does not know '$1'. It takes --export, --down or --help. Nothing started."; exit 2 ;;
 esac
