@@ -101,6 +101,9 @@ _MET_ROWS_SQL = (
     "AND subject = ANY(CAST(:people AS text[])) FOR UPDATE"
 )
 
+#: The same rows with no lock, for the check of a share (SHARE-3a-3a).
+MET_ROWS_READ_SQL = _MET_ROWS_SQL.removesuffix(" FOR UPDATE")
+
 #: One share. A conflict keeps the role and the consent hash, and sets
 #: ``granted_by`` to the sharer (PK-7). The guard names the bound org, and
 #: it changes only a consent row or a row of this sharer.
@@ -134,7 +137,16 @@ class ShareRefused(InstallError):
     The codes: ``bad_people``, ``no_people``, ``too_many_people``,
     ``not_a_person``, ``own_address``, ``not_a_member`` and
     ``shared_by_another_owner``. No message names an address.
+
+    SHARE-3a-3a: the check of a share sets ``position``, the bad entry of the
+    list from 1. The text never repeats the entry. A share sets none.
     """
+
+    position: int | None = None
+
+    def detail_for(self, viewer: str) -> dict[str, Any]:
+        out = super().detail_for(viewer)
+        return out if self.position is None else {**out, "position": self.position}
 
 
 def _people(emails: object, sharer: str) -> tuple[str, ...]:
@@ -161,6 +173,15 @@ def _people(emails: object, sharer: str) -> tuple[str, ...]:
         if subject not in out:
             out.append(subject)
     return tuple(out)
+
+
+def refuse_other_sharer(met: Sequence[Any], sharer: str) -> None:
+    """Refuse when a row of *met* (``subject``, ``granted_by``) is the share of
+    another member. A consent row and a row of *sharer* pass."""
+    if any(str(r[1]).lower() not in (str(r[0]).lower(), sharer) for r in met):
+        raise ShareRefused(
+            "shared_by_another_owner",
+            "Another member of the org shares this app with a person in the list already.")
 
 
 async def share_with_people(db: Any, *, install_id: str, emails: Sequence[str],
@@ -195,10 +216,7 @@ async def share_with_people(db: Any, *, install_id: str, emails: Sequence[str],
         raise ShareRefused("not_a_member", "Each person must be an active member of the org.")
     met = (await db.execute(text(_MET_ROWS_SQL), {"app": str(row[0]),
                                                   "people": list(people)})).all()
-    if any(str(r[1]).lower() not in (str(r[0]).lower(), by) for r in met):
-        raise ShareRefused(
-            "shared_by_another_owner",
-            "Another member of the org shares this app with a person in the list already.")
+    refuse_other_sharer(met, by)
     await db.execute(text(_SHARE_SQL), [
         {"app": str(row[0]), "subject": p, "sharer": by} for p in people])
     return people

@@ -263,14 +263,17 @@ class RuleRun:
         self._adopt(got[1])
         return True
 
-    async def release(self, action: dict[str, Any]) -> None:
+    async def release(self, action: dict[str, Any], also: Step | None = None) -> None:
         """Take back the mark of :meth:`start`, for an act that did not run.
-        When this fails too, the mark stays and no later run does the act."""
+        When this fails too, the mark stays and no later run does the act.
+        *also* is a second write that lands with it, or not at all."""
         rid = str(self._row["rid"])
         left = list(self._errors)
         left.remove(_mark(action, self._version))
 
         async def _block(db: Any) -> None:
+            if also is not None:
+                await also(db)
             if left:
                 await log_execution(
                     db, {**self._row, "pmid": self.pmid, "status": "FAILED",
