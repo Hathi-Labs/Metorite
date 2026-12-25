@@ -513,6 +513,8 @@ NEVER_ON_THE_EDGE = (
     ("DELETE", "/studio/packages/{package_id}/pin"),
     # SHARE-3a-1: the read gives the names and the addresses of people.
     ("GET", "/studio/packages/{package_id}/audience"),
+    # SHARE-3a-3a: the check finds people by name, and it goes before a share.
+    ("POST", "/studio/packages/{package_id}/share/check"),
 )
 
 

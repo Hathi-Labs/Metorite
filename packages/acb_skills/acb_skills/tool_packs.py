@@ -2214,6 +2214,8 @@ _STUDIO_ART_RULES = """STUDIO GRAPHIC TOOL. You hold studio_image, the tool that
   make one again only when the member asks, because each picture is charged.
 - A screen draws it with AppImage of @cc/ui/blocks: AppImage({door,name,alt,fallback,className}).
   Give a fallback of the same size. The app must look right and work with no picture at all.
+- To give each record a picture, add NO field for it. In the screen, map each option of a select
+  field, such as the category, to a graphic name. Draw AppImage with that name and a fallback.
 - Never put a name of a person, a number or a word to draw in the subject.
 - Read the app first. Its graphics list shows the names it has. A call with one of them replaces
   that picture, so use a new name unless the member asks for a change.
@@ -4552,10 +4554,10 @@ def seamless_any() -> bool:
 # holds a :class:`PackRun` that is not read-only, in an org that is not
 # covered. ``_tool_injection._apply_tool_packs`` decides the set ONCE for each
 # run and keeps it in :attr:`PackRun.retired`. :func:`packs_on` reads the flag too,
-# for :data:`CRM_SETUP_PACKS`. A
-# run with no record (a shared room, a delegated run, a run with no card, a
-# batch run, an exit of the apply with None) keeps each specialist, until
-# RSA-3 moves those callers. Fence: ``tests/unit/test_specialists_retired.py``.
+# for :data:`CRM_SETUP_PACKS`. A run with no record (a shared room, a delegated
+# run, a run with no card, a batch run, an exit of the apply with None) keeps
+# each specialist, until RSA-3 moves those callers. Row H is built: the routes
+# ``/agent/run`` and ``/agent/run/async`` refuse a run of a retired owner. Fence: ``tests/unit/test_specialists_retired.py``.
 
 #: The owners whose specialist the chat path retires (RSA-2). CRM joined with
 #: RSA-2a (task 4564): :data:`CRM_SETUP_PACKS` hold the 56 tools that no pack held,
@@ -4624,8 +4626,9 @@ def specialists_retired_on(org: object) -> bool:
 
     The caller passes the bound tenant of the run (``current_tenant()``),
     never a value from request input (R5). The callers are :func:`packs_on` and
-    :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`, and
-    ``orchestrator._tool_injection._apply_tool_packs``. Any value other than
+    :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
+    ``orchestrator._tool_injection._apply_tool_packs`` and
+    ``gateway.routes.agent._refuse_retired_agent`` (RSA-3 row H). Any value other than
     empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
     ``tests/unit/test_specialists_retired.py``.
     """

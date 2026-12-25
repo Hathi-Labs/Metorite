@@ -72,7 +72,7 @@ concurrency:
 jobs:
   check:
     name: "Is Phase 0 still true?"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Trigger (b) — a second human with commit access

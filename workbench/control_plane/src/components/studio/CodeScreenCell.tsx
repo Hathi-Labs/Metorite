@@ -18,7 +18,8 @@
  * STU-L1c D4. A `cc.door.run` of the screen opens ONE request through the door (`ask=1`), and
  * the cell draws the one card, `AppRequestCard`, under the frame (`useScreenAsk`). Approve
  * spends the request once, and the screen gets the answer. A viewer of an install gets
- * `read_only` from the gateway, as a built-in block does.
+ * `read_only` from the gateway, as a built-in block does. SHARE-1f-2: with `can`, a click write of a role runs, and no
+ * card opens for a viewer, because the gateway refuses each ask of one.
  */
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -29,6 +30,7 @@ import StudioBlockState from "@/components/studio/StudioBlockState";
 import Button from "@/components/ui/Button";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { PickWords } from "@/lib/studio/filePick";
+import type { Rights } from "@/lib/studio/memberCan";
 import type { PackageAccess } from "@/lib/studio/realDoor";
 import { type HeldScreen, type ScreenFrom, type ScreenLoad, loadScreen, nextScreen, screenCacheKey, screenText } from "@/lib/studio/screenFiles";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -61,11 +63,13 @@ export interface CodeScreenCellProps {
    * so it would lose the code that the member did not save.
    */
   stay?: boolean;
+  /** SHARE-1f-2. Who draws the page, and what a viewer may write (`can`). Absent: the frame decides nothing itself. */
+  rights?: Rights;
   /** STU-FILE Q6. The app name and the field labels of the button "Choose a file for <field> in <app>". */
   pickWords?: PickWords;
 }
 
-function ScreenRead({ pkg, access, from, screen, door, version = null, stay = false, pickWords }: CodeScreenCellProps) {
+function ScreenRead({ pkg, access, from, screen, door, version = null, stay = false, rights, pickWords }: CodeScreenCellProps) {
   const router = useRouter();
   const ask = useScreenAsk(door);
   const read = useCachedResource<ScreenLoad>(screenCacheKey(pkg, from, screen, version),
@@ -88,7 +92,7 @@ function ScreenRead({ pkg, access, from, screen, door, version = null, stay = fa
           </div>
         ) : null}
         <CustomScreen screenId={`screen:${screen}`} files={source.files} entry={source.entry} door={door} author={access === "owner"}
-          onNavigate={stay ? STAY : (href) => router.push(href)} onAsk={ask.onAsk} pickWords={pickWords} />
+          onNavigate={stay ? STAY : (href) => router.push(href)} onAsk={ask.onAsk} rights={rights} pickWords={pickWords} />
         {ask.card}
       </div>
     );

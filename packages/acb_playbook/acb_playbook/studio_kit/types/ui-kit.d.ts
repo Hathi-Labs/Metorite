@@ -451,6 +451,7 @@ export interface FieldSpec {
     format?: string;
     lines?: string;
     reads?: boolean;
+    closed?: boolean;
     record?: string;
     prefix?: string;
     pad?: number;
