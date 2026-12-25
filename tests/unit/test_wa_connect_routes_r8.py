@@ -154,6 +154,12 @@ class _Service:
         self.seen: list[tuple[str, str]] = []
         self.full = False
         self.store_down = False
+        self.no_people = False  # a service from before FO-71b
+        self.group = ""  # of the last ask for the people
+        self.posts: list[tuple[str, dict[str, str]]] = []  # each ask for an answer
+        #: What `/v2/answer` says, or a call that gives it (FO-71b part 3).
+        self.said: Any = (200, {"sent_at": "2026-12-24T10:00:00Z",
+                                "sender_id": "100000000000009@lid"})
         me = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -169,7 +175,12 @@ class _Service:
                 ok = sig == kit.mac(aad + b"." + raw) and abs(int(t or 0) - time.time()) <= 300
                 if ok:
                     try:
-                        ok = kit.unseal(raw, aad) == b"{}"
+                        asked = json.loads(kit.unseal(raw, aad))
+                        ok = set(asked) == {"/v2/people": {"group"}, "/v2/answer": {
+                            "group", "to", "id", "text"}}.get(self.path, set())
+                        if self.path == "/v2/answer":
+                            me.posts.append((org, asked))
+                        me.group = asked.get("group", me.group)
                     except Exception:
                         ok = False
                 if not ok:
@@ -177,7 +188,10 @@ class _Service:
                     self.end_headers()
                     return
                 me.seen.append((self.path, org))
-                status, body = me.answer(self.path, org)
+                if self.path == "/v2/answer":
+                    status, body = me.said() if callable(me.said) else me.said
+                else:
+                    status, body = me.answer(self.path, org)
                 text = f"answer.{status}.{sig}".encode()
                 out = kit.seal(json.dumps(body).encode(), text)
                 self.send_response(status)
@@ -220,6 +234,11 @@ class _Service:
             if d["state"] != "connected":
                 return 409, {"error": "not_connected"}
             return 200, {"groups": d["groups"]}
+        if path == "/v2/people" and not self.no_people:
+            if d["state"] != "connected":
+                return 409, {"error": "not_connected"}
+            found = d.get("people", {}).get(self.group)
+            return (200, found) if found else (409, {"error": "not_in_group"})
         if path == "/v2/cancel":
             if d["state"] == "pairing":
                 d.update(state="none", qr=None)

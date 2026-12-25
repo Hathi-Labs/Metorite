@@ -1909,6 +1909,26 @@ def test_r8_a_write_with_no_ask_marker_opens_no_card_and_writes_nothing(rworld, 
     assert _studio_runs(w) == 1
 
 
+@pytest.mark.parametrize("levels", [18, 600, 5_000])
+def test_r8_an_ask_with_too_many_levels_opens_no_card(rworld, levels) -> None:
+    """Task 6776. The body and its ``data`` are levels 1 and 2, so 18 more give
+    20, and the card opens (the store checks the type at the save). Each deeper ask is 422 in words, and
+    never a ``RecursionError``. Mutation: call ``holds_mark`` from itself."""
+    w = rworld
+    value: Any = "x"
+    for _ in range(levels):
+        value = [value]
+    count = _record_count(w, w.obj)
+    status, body = _run(w, lambda: _delegated(
+        w.a, ANA, w.pkg, "add", {"data": {**_DATA, "notes": value}}))
+    if levels == 18:
+        assert (status, body["state"]) == (202, "awaiting")
+    else:
+        assert status == 422 and "at most 20 levels" in body[0]["message"], body
+    assert _studio_runs(w) == (1 if levels == 18 else 0)
+    assert _record_count(w, w.obj) == count
+
+
 def test_r8_an_ask_after_a_run_opens_a_new_request(rworld) -> None:
     w = rworld
     card = {"id": w.rec, "data": {"notes": "Card note"}}

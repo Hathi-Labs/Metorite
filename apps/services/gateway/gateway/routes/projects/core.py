@@ -2945,6 +2945,27 @@ async def insert_row(db: Any, table: str, values: dict[str, Any]) -> Any:
     )).fetchone()
 
 
+async def seed_order_board(db: Any, project_id: str, created_by: str) -> None:
+    """Give a new node its Board view (task 6725, spec section 3.9).
+
+    The Projects page keeps the hand order of the cards on the board view of
+    the OPEN project, and each member's Subtasks mode too. A node with no such
+    view loses both. So each path that inserts a ``pm_projects`` row calls this
+    once, for a folder too, because a folder can become a project later.
+
+    Position 200 is below the position of a saved view (300), so this view
+    stays the order board when a member saves a board of their own.
+    """
+    await insert_row(db, "pm_views", {
+        "project_id": project_id, "name": "Board", "view_type": "board",
+        "config": {
+            "column_by": "status", "sort_by": "manual",
+            "filters": {"include_subtree": True},
+        },
+        "position": 200.0, "created_by": created_by,
+    })
+
+
 async def update_row(
     db: Any, table: str, record_id: str, values: dict[str, Any],
     *, touch: bool = True,

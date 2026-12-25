@@ -181,7 +181,10 @@ class _World:
     def __init__(self) -> None:
         self.data: dict[str, Any] = {
             "pmid": _OLD, "folder": "inbox", "stamped": False, "labels": [],
-            "flags": set(), "log": [], "drafts": [], "tokens": []}
+            "flags": set(), "log": [], "drafts": [], "tokens": [],
+            # PR 4b: the claim (its token), the old draft and the AI record.
+            "claim": None, "old_draft": None, "record": None}
+        self.paired = False  # the mail has a copy in a paired mailbox
         self.others: set[str] = set()  # ids that another row holds
         self.state = {"open": 0, "opens": 0, "most": 0}
         self.fail: Callable[[_World, int], Exception | None] = lambda _w, _n: None
@@ -224,7 +227,17 @@ class _World:
             cold_email_blocker="OFF", multi_rule_execution=False,
             org_domains=None, draft_confidence=None)
         value: Any = d["pmid"]
-        if "INSERT INTO email_executed_rules" in sql:
+        if "pg_try_advisory" in sql:
+            one = SimpleNamespace(got=True) if self.paired else None
+        elif "AS answered" in sql:
+            one = SimpleNamespace(answered=False)
+        elif "email_ai_drafts" in sql:
+            one = self._draft_record(sql, q, d)
+        elif "IN ('drafts', 'draft')" in sql:
+            one = d["old_draft"]
+        elif "DELETE FROM email_messages" in sql:
+            d["old_draft"] = None
+        elif "INSERT INTO email_executed_rules" in sql:
             value = f"x-{len(d['log'])}"
             d["log"].append({"id": value, "status": "SKIPPED", **q})
         elif "UPDATE email_executed_rules" in sql:
@@ -253,6 +266,25 @@ class _World:
         return MagicMock(fetchone=MagicMock(return_value=one), rowcount=1,
                          fetchall=MagicMock(return_value=many),
                          scalar=MagicMock(return_value=value))
+
+    @staticmethod
+    def _draft_record(sql: str, q: dict, d: dict) -> Any:
+        """One statement of ``email_ai_drafts``: the claim or the AI record."""
+        row = SimpleNamespace(account_id=_DC_ACC, thread_id="claim:x")
+        if "RETURNING k.account_id" in sql:  # take
+            if d["claim"] not in (None, q["token"]):
+                return None
+            d["claim"] = q["token"]
+        elif "UPDATE email_ai_drafts" in sql:  # renew
+            return row if d["claim"] == q["token"] else None
+        elif "DELETE FROM email_ai_drafts" in sql:
+            if d["claim"] == q["token"]:
+                d["claim"] = None
+        elif "INSERT INTO email_ai_drafts" in sql:
+            d["record"] = (q["tid"], q["txt"])
+        else:
+            return d["record"] and SimpleNamespace(draft_text=d["record"][1])
+        return row
 
     def _update_mail(self, sql: str, q: dict, d: dict) -> int:
         """One UPDATE of the mail row, with its guard. Returns the row count."""
@@ -343,11 +375,6 @@ def world(monkeypatch, decide_env) -> SimpleNamespace:  # noqa: F811
     monkeypatch.setattr(actions_mod.outbound_guard, "request", _post)
     monkeypatch.setattr(reach_requests, "reach_status", _reach)
     monkeypatch.setattr(reach_requests, "tell_me", AsyncMock())
-    monkeypatch.setattr(actions_mod, "_record_rule_draft", AsyncMock())
-    monkeypatch.setattr(actions_mod, "_resolve_existing_thread_draft",
-                        AsyncMock(return_value="none"))
-    monkeypatch.setattr(actions_mod, "_skip_for_paired_mailbox",
-                        AsyncMock(return_value=False))
     return env
 
 
@@ -434,13 +461,12 @@ async def test_the_fence_can_fail(world) -> None:
         _assert_no_session_across_an_act(world)
 
 
-async def test_a_reply_draft_keeps_one_block_of_its_own(world) -> None:
-    """Until PR 4b. The pair lock ends with that block, so the block holds the
-    draft and its local copy."""
+async def test_a_reply_draft_holds_no_session(world) -> None:
+    """Since PR 4b. ``test_email_rule_draft_split.py`` holds the rest."""
     world.rules = [_rule(_LABEL, _REPLY, "ARCHIVE")]
     await _job()
     assert [(c[0], c[2]) for c in world.box.calls if c[0] != "authenticate"] == [
-        ("labels", 0), ("draft", 1), ("move:archive", 0)]
+        ("labels", 0), ("draft", 0), ("move:archive", 0)]
     assert world.w.state["most"] == 1
     assert _audit(world) == [("r-1", "APPLIED", ["LABEL", "REPLY", "ARCHIVE"])]
 
@@ -508,9 +534,12 @@ async def test_a_draft_block_opens_at_the_second_try(world, error) -> None:
 
 @pytest.mark.parametrize("name", ["pool", "pooler", "restart"])
 async def test_a_draft_block_that_started_never_runs_again(world, name) -> None:
-    """The draft is at the provider when the commit fails. A second run of the
-    block would make a second draft. History says that the result is not
-    known, and it shows no text of the database."""
+    """The draft is at the provider when the commit of its local copy fails. No
+    second draft comes, and History shows no text of the database.
+
+    PR 4b changed the answer. Before it, one block held ``create_draft`` and the
+    copy, so the run could not tell a close before the draft from one after it,
+    and History said "not known". Now the run knows that the draft exists."""
     world.rules = [_rule(_LABEL, _REPLY)]
     left = [1]
 
@@ -525,10 +554,9 @@ async def test_a_draft_block_that_started_never_runs_again(world, name) -> None:
     await _job()
     assert (left, _count(world, "draft")) == ([0], 1)
     [row] = world.w.log
-    assert json.loads(row["aerr"]) == [
-        {"type": "REPLY", "error": run_mod.RUN_NOT_ENDED}]
-    assert (row["status"], json.loads(row["acts"])) == ("APPLIED", ["LABEL"])
-    assert world.w.stamped
+    assert json.loads(row["aerr"]) == []
+    assert (row["status"], json.loads(row["acts"])) == ("APPLIED", ["LABEL", "REPLY"])
+    assert world.w.stamped and world.w.drafts == []
 
 
 async def test_a_mark_that_no_block_could_take_back_repeats_nothing(world) -> None:
@@ -1506,7 +1534,6 @@ class TestTheRuleRunOnPostgres:
         s = seeded
         reply = {"type": "REPLY", "content": "Thanks, we have it."}
         s.match(_seed_rule(s.p, s.acc, "R", reply))
-        monkeypatch.setattr(actions_mod, "_upsert_local_draft", AsyncMock())
         real, left = run_mod._tenant_session, [2]
 
         def _session(*a):
@@ -1515,7 +1542,7 @@ class TestTheRuleRunOnPostgres:
                 raise _ERRORS["pooler"]
             return real(*a)
 
-        monkeypatch.setattr(actions_mod, "_tenant_session", _session)
+        monkeypatch.setattr(run_mod, "_tenant_session", _session)
         async with self._in_b(s):
             await self._run(s)
             assert left == [0] and self._log(s) == []

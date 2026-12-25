@@ -105,6 +105,11 @@ REQUEST_TTL = agent_runs.ARCHIVE_REQUEST_TTL
 #: The largest call that a card shows, in bytes of compact JSON (D8 rule 1).
 MAX_CALL_BYTES = 32 * 1024
 
+#: The most levels of lists and objects in the body of a call (task 6776).
+#: The body itself is level 1. The card draws each level, and the checks below
+#: call themselves for each one.
+MAX_CALL_DEPTH = 20
+
 #: The live requests of one connection, or of one member and app (AD-13).
 OPEN_CAP = 20
 
@@ -212,6 +217,21 @@ class Decided:
 # ── The checks of a call (D8) ───────────────────────────────────────────────
 
 
+def _too_deep(value: Any) -> bool:
+    """True when *value* nests more than :data:`MAX_CALL_DEPTH` levels of lists
+    and objects (task 6776). It is a loop, never a call to itself, and it stops
+    at the limit. So it runs before each check that calls itself, and before
+    the size, because ``json.dumps`` calls itself too."""
+    level = [value]
+    for _ in range(MAX_CALL_DEPTH + 1):
+        level = [item for item in level if isinstance(item, (Mapping, list, tuple))]
+        if not level:
+            return False
+        level = [inner for item in level
+                 for inner in (item.values() if isinstance(item, Mapping) else item)]
+    return True
+
+
 def _holds_secret_key(value: Any) -> bool:
     """True when a key of *value*, at any depth, holds a word of
     :data:`SECRET_WORDS`."""
@@ -267,6 +287,11 @@ def _unshowable(value: Any) -> bool:
 
 def check_shown(call: Mapping[str, Any]) -> None:
     """Refuse a call that the card cannot show exactly (:func:`_unshowable`)."""
+    # Before each check that calls itself (task 6776).
+    if _too_deep(call.get("body")):
+        raise _refuse(422, BAD_ARGS,
+                      f"The change has too many levels of lists and objects. The card shows "
+                      f"at most {MAX_CALL_DEPTH} levels.")
     if _unshowable(call):
         raise _refuse(422, BAD_ARGS,
                       "The change holds a value that the card cannot show exactly: a whole "
