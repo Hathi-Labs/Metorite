@@ -1271,11 +1271,11 @@ async def test_r8_the_flag_off_is_the_answer_of_before(f, monkeypatch) -> None:
     ran.clear()
     off = await f.read()
     named = await f.read(f.name(company))
-        # Five for each read: the four of before MIQ-9b, and the mails with more files (MIQ-9q).
-        assert len(ran) == 10 and asked == 6, "no statement of the link with the flag off"
+    # Five for each read: the four of before MIQ-9b, and the mails with more files (MIQ-9q).
+    assert len(ran) == 10 and asked == 6, "no statement of the link with the flag off"
     assert not [q for q in ran if "counterparts" in q or "crm_companies" in q
                 or "customers" in q]
-    assert ran[5] == ran[1].replace(
+    assert ran[6] == ran[1].replace(
         " ORDER BY em.dedupe_key", " AND (em.counterpart ILIKE :who ESCAPE '\\' "
         "OR em.counterpart_email ILIKE :who ESCAPE '\\') ORDER BY em.dedupe_key")
     assert _ids(named) == {text_match}, "the name in the mail text still matches"
