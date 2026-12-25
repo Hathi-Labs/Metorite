@@ -587,3 +587,51 @@ def test_a_signal_to_the_whole_group_keeps_the_code_of_the_command(env, _try):
     os.killpg(job.pid, signal.SIGTERM)
     assert job.wait(timeout=60) == 9
     assert log_rows(tmp)[0][5] == "9"
+
+
+# ── The systemd manager of the user (task 6806) ─────────────────────────────
+
+@pytest.fixture
+def manager(env):
+    """A fake user manager. It lives while the file `up` exists."""
+    e, tmp, mem = env
+    fake, up = tmp / "bin", tmp / "up"
+    fake.mkdir()
+    gone = f'[ -e {up} ] || {{ echo "Failed to connect to bus: Connection refused" >&2; exit 1; }}\n'
+    (fake / "systemctl").write_text(f"#!/bin/bash\n{gone}", encoding="utf-8")
+    (fake / "systemd-run").write_text(
+        f'#!/bin/bash\n{gone}while [ "$1" != -- ]; do shift; done; shift\nVIA=systemd exec "$@"\n', encoding="utf-8")
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    e.update(PATH=f"{fake}:{e['PATH']}", HEAVY_SYSTEMD_RUN="1", HEAVY_SLOTS="1")
+    e.pop("VIA", None)
+    return e, tmp, mem, up
+
+
+@pytest.mark.parametrize("wait_on", ["slot", "memory"])
+@pytest.mark.parametrize(("before", "after"), [(True, False), (False, True), (True, True)])
+def test_a_job_uses_the_user_manager_that_lives_after_the_wait(manager, wait_on, before, after):
+    """2026-12-25: the kernel killed the manager, and each job in the queue ended with no run."""
+    e, tmp, mem, up = manager
+    if before:
+        up.touch()
+    go = tmp / "go"
+    if wait_on == "slot":
+        first = start(e, "bash", "-c", f"touch {tmp}/held; until [ -e {go} ]; do sleep 0.1; done")
+        wait_for(tmp / "held")
+    else:
+        meminfo(mem, 2 * GB)
+    # 7: the code of the command. One line for each run: a failed command never starts twice.
+    job = start(e, "bash", "-c", f'echo "ran ${{VIA:-alone}}" >> {tmp}/runs; exit 7')
+    said = job.stderr.readline()
+    assert "Waiting" in said
+    up.touch() if after else up.unlink()
+    if wait_on == "slot":
+        go.touch()
+        assert first.wait(timeout=60) == 0
+    else:
+        meminfo(mem, 8 * GB)
+    _, err = job.communicate(timeout=60)
+    assert job.returncode == 7, err
+    assert (tmp / "runs").read_text().splitlines() == ["ran systemd" if after else "ran alone"]
+    assert ("went away during the wait" in err) is (before and not after)

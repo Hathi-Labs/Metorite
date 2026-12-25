@@ -23,8 +23,8 @@
 #      heap that premerge gives to tsc (less under a limit below 24 GB). With no limit nothing changes.
 #   3. It runs the command in the systemd user slice HEAVY_SLICE
 #      (metorite-tests.slice: CPUWeight 1000, MemoryLow 8G) with
-#      `systemd-run --user --scope`. With no user manager it runs the command
-#      as it is, still in its slot.
+#      `systemd-run --user --scope`. With no user manager at the end of the wait it
+#      runs the command as it is, still in its slot.
 #      While it waits, it says so at the start and then every 5 minutes.
 #   4. It appends one line to HEAVY_LOG (~/lanes/heavy.tsv):
 #      <UTC start>\t<user>\t<slot>\t<wait s>\t<run s>\t<rc>\t<cwd>\t<command>
@@ -83,23 +83,29 @@ if [ "${HEAVY_NESTED:-1}" != 0 ] && in_a_slot; then
   exec "$@"
 fi
 
-runner=()
-# A reachable user manager (it may read "degraded"): run in the tests slice.
-if [ "$USE_SYSTEMD" = 1 ] && command -v systemd-run >/dev/null 2>&1 \
-   && systemctl --user show-environment >/dev/null 2>&1; then
-  runner=(systemd-run --user --scope --quiet --collect "--slice=$SLICE" --)
-fi
-
-# The cgroup that the job will run under. With systemd-run it is the user manager
-# and not the cgroup of this shell. HEAVY_CGROUP_ROOT and HEAVY_CGROUP_PATH: a test.
+# HEAVY_CGROUP_ROOT and HEAVY_CGROUP_PATH: a test.
 CG_ROOT="${HEAVY_CGROUP_ROOT:-/sys/fs/cgroup}"
-CG_PATH="${HEAVY_CGROUP_PATH:-}"
-if [ -z "$CG_PATH" ]; then
+# pick_runner: sets runner, and CG_PATH, the cgroup that the job will run under. With
+# systemd-run it is the user manager and not the cgroup of this shell. It runs again at
+# the end of the wait: on 2026-12-25 the kernel killed the user manager, and each job
+# that waited then ended with exit 1 and no run (task 6806).
+pick_runner() {
+  local uid
+  runner=()
+  # A reachable user manager (it may read "degraded"): run in the tests slice.
+  if [ "$USE_SYSTEMD" = 1 ] && command -v systemd-run >/dev/null 2>&1 \
+     && timeout 10 systemctl --user show-environment >/dev/null 2>&1; then
+    runner=(systemd-run --user --scope --quiet --collect "--slice=$SLICE" --)
+  fi
+  CG_PATH="${HEAVY_CGROUP_PATH:-}"
+  [ -z "$CG_PATH" ] || return 0
   uid="$(id -u)"
   [ "${#runner[@]}" -gt 0 ] && CG_PATH="/user.slice/user-$uid.slice/user@$uid.service"
   [ -n "$CG_PATH" ] && [ -d "$CG_ROOT$CG_PATH" ] \
     || CG_PATH="$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | head -1)"
-fi
+}
+pick_runner
+had_manager=${#runner[@]}
 
 # cgroup_room: sets ROOM_MB, the least room in MB under a memory.max from CG_PATH up to
 # the root, and LIMIT_MB, the lowest memory.max. Both stay empty when no level has a limit
@@ -198,11 +204,13 @@ while :; do
   sleep "$POLL"
 done
 told=""
-while free_mem; [ "$FREE_MB" -lt "$FLOOR_MB" ]; do
+while pick_runner; free_mem; [ "$FREE_MB" -lt "$FLOOR_MB" ]; do
   tell "$FREE_SRC is $FREE_MB MB, under the floor of $FLOOR_MB MB. Waiting."
   sleep "$POLL"
 done
 rm -f "$waiter"
+[ "$had_manager" = 0 ] || [ "${#runner[@]}" -gt 0 ] \
+  || echo "heavy.sh: the systemd manager of this user went away during the wait. The command runs with no slice." >&2
 began=$(date +%s)
 wait_s=$((began - start))
 
