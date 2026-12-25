@@ -875,7 +875,8 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # crm-modules, so each position moves back by one more.
     # STU-MAPS MAPS-1b-i (task 6256): the hidden maps pack comes next, one place more.
     # TC-WA-3b (task 6231): the hidden whatsapp-groups pack is last, one place more.
-    assert sf.pack_slugs()[-27:-14] == ("studio", "studio-more", "studio-approvals", PACK,
+    # RSA-2a (task 4564): the four dark CRM set-up packs come after crm-prices, four places more.
+    assert sf.pack_slugs()[-31:-18] == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
                                       "studio-code", "studio-look", "studio-logo", "studio-art",
                                         "studio-history", "studio-share"), (

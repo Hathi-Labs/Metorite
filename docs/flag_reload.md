@@ -1686,8 +1686,10 @@ gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through
 `POST /projects/tasks/{task_id}/starts`, and reads the orders of a task
-through the GET of the same path. `*` lists every org, and the default is
-empty. Empty means both routes answer 404 before any read. Its one reader is
+through the GET of the same path. A member also starts the lost jobs of an own
+machine again, through `/projects/agent-seats/{connection_id}/lost-jobs`
+(FORGE-10a). `*` lists every org, and the default is empty. Empty means each of
+these routes answers 404 before any read. Its one reader is
 `gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), and FORGE-11 is the flip task.
@@ -2382,8 +2384,9 @@ Its one reader is
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
-Email or Projects specialist in a pack-turn run (`one_assistant_context.md`
-§10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
+CRM, Email, Projects or WhatsApp specialist in a pack-turn run, and it turns on
+the four CRM set-up packs for an org that has `crm-records`
+(`one_assistant_context.md` §10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
 is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
