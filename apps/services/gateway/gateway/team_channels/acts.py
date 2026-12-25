@@ -404,6 +404,7 @@ def _shown_name(name: str) -> str:
                    if c.isalnum() or c in _NAME_SIGNS or unicodedata.category(c) in ("Mn", "Mc"))
     # After the filter: a sign that it took, or an unseen mark, could split an address.
     bare = "".join(c for c in kept if unicodedata.category(c) not in ("Mn", "Mc"))
+    bare = unicodedata.normalize("NFKC", bare)  # a circled or a raised digit is a digit too
     if _WEB_ADDRESS.search(bare) or _PHONE.search(bare):
         return ""
     return " ".join(_BEFORE_LETTERS.sub("", kept).split())[:NAME_MAX].rstrip()
