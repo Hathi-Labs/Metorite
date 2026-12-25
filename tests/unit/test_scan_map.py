@@ -1,0 +1,204 @@
+"""CIV-33f (task 6838): a pull request leaves out a scan test that reads nothing it changed.
+
+``tests/scan_map.json`` holds what each scan test read when ``scripts/scan_map.py`` ran it
+alone. A wrong "leave out" lets red code merge, so most cases here prove that the rule FAILS
+OPEN: with any doubt, the scanner runs.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(_ROOT / "scripts"))
+import affected_tests as sel
+import scan_map
+
+SCANNER = "tests/unit/test_scan_src.py"
+SCANNER_BODY = 'from pathlib import Path\n\ndef test_a():\n    assert list(Path("src").rglob("*.py"))\n'
+
+
+def _write(root: Path, path: str, body: str = "X = 1\n") -> None:
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(body, encoding="utf-8")
+
+
+def _entry(root: Path, **over) -> dict:
+    sources = over.pop("sources", [SCANNER])
+    return {"scan": ["src"], "files": ["lib/one.py"], "sources": sources,
+            "sig": sel.scan_signature(sources, root), **over}
+
+
+def _save(root: Path, entries: object) -> None:
+    _write(root, sel.SCAN_MAP, json.dumps(entries))
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    _write(tmp_path, SCANNER, SCANNER_BODY)
+    _write(tmp_path, "src/a.py")
+    _write(tmp_path, "lib/one.py")
+    _write(tmp_path, "lib/two.py")
+    _write(tmp_path, "tests/unit/_helper.py")
+    _write(tmp_path, "tests/unit/test_leaf.py", "def test_x(): pass\n")
+    _save(tmp_path, {SCANNER: _entry(tmp_path)})
+    return tmp_path
+
+
+def _left_out(root: Path, *changed: str) -> bool:
+    return sel.scanners_not_reached({SCANNER}, list(changed), root) == {SCANNER}
+
+
+# ── The rule ────────────────────────────────────────────────────────────────
+
+
+def test_a_scanner_that_reads_nothing_of_the_change_is_left_out(repo):
+    assert _left_out(repo, "lib/two.py")
+    assert _left_out(repo, "tests/unit/test_leaf.py", "srcs/a.py")
+
+
+@pytest.mark.parametrize("changed", ["src/a.py", "src/new/deep.py", "lib/one.py", SCANNER])
+def test_a_scanner_runs_when_the_change_is_in_what_it_read(repo, changed):
+    assert not _left_out(repo, "lib/two.py", changed)
+
+
+def test_a_scanner_that_lists_the_repo_root_always_runs(repo):
+    _save(repo, {SCANNER: _entry(repo, scan=["."])})
+    assert not _left_out(repo, "lib/two.py")
+
+
+@pytest.mark.parametrize("path", [sel.SCAN_MAP, "scripts/scan_map.py", "scripts/scan_map_plugin.py"])
+def test_a_change_to_the_map_or_its_maker_leaves_out_nothing(repo, path):
+    assert not _left_out(repo, "lib/two.py", path)
+
+
+def test_no_entry_runs(repo):
+    _save(repo, {})
+    assert not _left_out(repo, "lib/two.py")
+
+
+def test_no_map_and_a_broken_map_run(repo):
+    for body in ("{", "[]", "null", ""):
+        (repo / sel.SCAN_MAP).write_text(body, encoding="utf-8")
+        assert not _left_out(repo, "lib/two.py"), body
+    (repo / sel.SCAN_MAP).unlink()
+    assert not _left_out(repo, "lib/two.py")
+
+
+def test_an_edited_scanner_or_an_edited_helper_of_it_runs(repo):
+    _save(repo, {SCANNER: _entry(repo, sources=[SCANNER, "tests/unit/_helper.py"])})
+    assert _left_out(repo, "lib/two.py")
+    _write(repo, "tests/unit/_helper.py", "X = 2\n")
+    assert not _left_out(repo, "lib/two.py")
+    _save(repo, {SCANNER: _entry(repo)})
+    _write(repo, SCANNER, SCANNER_BODY.replace("src", "lib"))
+    assert not _left_out(repo, "lib/two.py")
+
+
+def test_a_source_that_is_gone_runs(repo):
+    _save(repo, {SCANNER: _entry(repo, sources=[SCANNER, "tests/unit/_helper.py"])})
+    (repo / "tests/unit/_helper.py").unlink()
+    assert not _left_out(repo, "lib/two.py")
+
+
+@pytest.mark.parametrize("over", [
+    {"scan": None}, {"scan": "lib"}, {"files": None}, {"scan": [1]}, {"sig": None}, {"sources": []},
+])
+def test_an_entry_of_another_shape_runs(repo, over):
+    _save(repo, {SCANNER: _entry(repo, **over)})
+    assert not _left_out(repo, "lib/two.py")
+
+
+def test_an_entry_that_is_no_object_runs(repo):
+    for value in (None, [], "src", 3):
+        _save(repo, {SCANNER: value})
+        assert not _left_out(repo, "lib/two.py")
+
+
+def test_line_ends_do_not_change_the_signature(repo):
+    (repo / SCANNER).write_bytes(SCANNER_BODY.replace("\n", "\r\n").encode())
+    assert _left_out(repo, "lib/two.py")
+
+
+# ── The gate ────────────────────────────────────────────────────────────────
+
+
+def test_the_gate_uses_the_map_and_keeps_each_safety_fence(repo, monkeypatch):
+    monkeypatch.setattr(sel, "_safety_fences", lambda root: [])
+    assert SCANNER not in sel.gate(["lib/two.py"], repo)["files"]
+    assert SCANNER in sel.gate(["src/a.py"], repo)["files"]
+    monkeypatch.setattr(sel, "_safety_fences", lambda root: [SCANNER])
+    assert SCANNER in sel.gate(["lib/two.py"], repo)["files"]
+
+
+# ── The measurement ─────────────────────────────────────────────────────────
+
+
+def _seen(**over) -> dict:
+    return {"folders": ["src", "src/deep"], "files": ["src/a.py", "lib/one.py"], "sources": [],
+            "child": False, "outcomes": {"passed": 1}, **over}
+
+
+def test_an_entry_keeps_the_top_folders_and_the_files_outside_them(repo):
+    assert scan_map.entry(SCANNER, _seen(), repo) == _entry(repo)
+
+
+@pytest.mark.parametrize("over", [
+    {"child": True}, {"outcomes": {}}, {"outcomes": {"skipped": 1}}, {"outcomes": {"passed": 3, "skipped": 1}},
+    {"outcomes": {"passed": 3, "failed": 1}}, {"outcomes": {"passed": 1, "collect-failed": 1}},
+])
+def test_a_run_that_proves_too_little_gives_no_entry(repo, over):
+    """A skipped R8 test lists nothing, and a child process reads where no hook sees it."""
+    assert scan_map.entry(SCANNER, _seen(**over), repo) is None
+
+
+def _record(root: Path, body: str) -> dict:
+    _write(root, "tests/unit/test_probe.py", body)
+    out = root.parent / "seen.json"
+    env = {**os.environ, "SCAN_MAP_ROOT": str(root), "SCAN_MAP_OUT": str(out),
+           "PYTHONPATH": str(_ROOT / "scripts")}
+    env.pop("PYTEST_ADDOPTS", None)
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "scan_map_plugin", "-p", "no:cacheprovider",
+         "--rootdir", str(root), "-c", os.devnull, "tests/unit/test_probe.py"],
+        cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=240)
+    assert out.is_file(), done.stdout + done.stderr
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_the_recorder_sees_a_listing_and_a_read_through_a_helper(tmp_path):
+    root = tmp_path / "repo"
+    for p in ("src/deep/a.py", "lib/one.py", "lib/two.py", "pkg/mod.py"):
+        _write(root, p)
+    _write(root, "tests/unit/_look.py",
+           'import os\nfrom pathlib import Path\n\ndef look():\n    list(os.walk("src"))\n'
+           '    Path("lib/one.py").read_text()\n')
+    seen = _record(root, 'import sys\nsys.path[:0] = ["tests/unit", "."]\nimport _look\nimport pkg.mod\n\n'
+                         'def test_a():\n    _look.look()\n')
+    assert seen["outcomes"] == {"passed": 1} and seen["child"] is False
+    assert seen["folders"] == ["src", "src/deep"]
+    assert seen["files"] == ["lib/one.py"], "an import is not a read, and lib/two.py was not opened"
+    assert seen["sources"] == ["tests/unit/_look.py", "tests/unit/test_probe.py"]
+
+
+def test_the_recorder_reports_a_child_process(tmp_path):
+    root = tmp_path / "repo"
+    seen = _record(root, 'import subprocess, sys\n\ndef test_a():\n    subprocess.run([sys.executable, "-c", ""])\n')
+    assert seen["child"] is True
+
+
+# ── The committed map ───────────────────────────────────────────────────────
+
+
+def test_the_committed_map_has_the_known_shape():
+    entries = sel.scan_map()
+    assert entries, "tests/scan_map.json is empty or does not parse, so each scanner runs on each PR"
+    for test, e in entries.items():
+        assert test.startswith("tests/unit/test_") and test in e["sources"], test
+        assert set(e) == {"scan", "files", "sources", "sig"}, test
+        assert all(isinstance(s, str) and s and not s.startswith("/") for k in ("scan", "files") for s in e[k]), test

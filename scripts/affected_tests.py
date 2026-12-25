@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import ast
 import functools
+import hashlib
 import json
 import re
 import subprocess
@@ -435,6 +436,65 @@ def scanning_tests(tests: dict[str, str]) -> set[str]:
     TypeScript and JSON, so an import of one does not make a test a scanner.
     """
     return {t for t, body in tests.items() if _has_scan_idiom(body) and _is_scanner(body)}
+
+
+# CIV-33f (task 6838, 2026-12-25). What each scanner read when scripts/scan_map.py ran it alone.
+# On that day a change of ONE test file selected 551 scanners, 86 minutes of recorded tests.
+SCAN_MAP = "tests/scan_map.json"
+
+
+def scan_map(root: Path = ROOT) -> dict[str, dict]:
+    """``tests/scan_map.json``. A file that is gone or does not parse is an empty map."""
+    try:
+        data = json.loads((root / SCAN_MAP).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def scan_signature(sources: list[str], root: Path = ROOT) -> str:
+    """One hash over the text of the test and of each repo file that did its listing."""
+    h = hashlib.sha256()
+    for s in sources:
+        # splitlines: a checkout with CRLF gives the same hash.
+        body = "\n".join((root / s).read_text(encoding="utf-8", errors="replace").splitlines())
+        h.update(f"{s}\0{body}\0".encode())
+    return h.hexdigest()[:16]
+
+
+def scan_entry_counts(entry: object, root: Path = ROOT) -> bool:
+    """True when the entry has the known shape and none of its sources changed since."""
+    try:
+        lists = [entry[k] for k in ("scan", "files", "sources")]  # type: ignore[index]
+        if not all(isinstance(v, list) and all(isinstance(s, str) for s in v) for v in lists):
+            return False
+        return bool(lists[2]) and scan_signature(lists[2], root) == entry["sig"]  # type: ignore[index]
+    except (KeyError, TypeError, OSError):
+        return False
+
+
+def scan_hits(entry: dict, changed: list[str]) -> bool:
+    """True when a changed file is one that the test read, or is below a folder that it listed."""
+    return any(
+        c in entry["files"] or any(d == "." or c.startswith(f"{d}/") for d in entry["scan"])
+        for c in changed
+    )
+
+
+def scanners_not_reached(scanners: set[str], changed: list[str], root: Path = ROOT) -> set[str]:
+    """The scanners that the pull request tier can leave out for this change.
+
+    It fails open. A scanner with no entry, with an entry of another shape, or with a
+    source that changed since the measurement always runs. A change to the map itself, or to the code that
+    makes it, leaves out nothing. Main's own batch runs every test, so a wrong entry shows there."""
+    if {SCAN_MAP, "scripts/scan_map.py", "scripts/scan_map_plugin.py"} & set(changed):
+        return set()
+    entries = scan_map(root)
+    return {
+        t for t in scanners
+        if t in entries and t not in changed
+        and scan_entry_counts(entries[t], root) and not scan_hits(entries[t], changed)
+    }
 
 
 # CIV-34 (task 4885, 2026-12-02). The scanners above follow a Python change
@@ -1504,7 +1564,8 @@ def _gate(
     # for a change that two tests import.
     floor = set(_safety_fences(root))
     if any(c.endswith(".py") for c in changed):
-        floor |= scanning_tests(tests)
+        scanners = scanning_tests(tests)
+        floor |= scanners - scanners_not_reached(scanners, changed, root)
     floor |= suffix_scanning_tests(changed, tests)
     picked: set[str] = set(fence_tests)
     if needles is not None:
