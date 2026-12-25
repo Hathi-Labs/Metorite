@@ -27,6 +27,7 @@ from gateway.routes.workflows.core import (
     parse_jsonb,
     router,
 )
+from gateway.routes.workflows.engine.graph import add_pins
 from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE
 from gateway.routes.workflows.runs import compile_draft
 from gateway.routes.workflows.service import RunRejected, start_run
@@ -74,7 +75,9 @@ async def safe_test_workflow(
         )
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
-        serialized = await compile_draft(db, row)
+        # FO-61b: only a safe run gets the sample data of the draft.
+        serialized = add_pins(
+            await compile_draft(db, row), parse_jsonb(row.graph, {"nodes": [], "edges": []}))
         payload = (
             body.payload if body.from_run_id is None
             else await _stored_input(db, str(row.id), body.from_run_id)

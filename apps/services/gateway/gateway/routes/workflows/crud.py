@@ -44,9 +44,11 @@ from gateway.routes.workflows.core import (
     router,
 )
 from gateway.routes.workflows.engine.graph import (
+    pin_problem,
     retired_agent_nodes,
     studio_write_prints,
     validate_graph,
+    without_pins,
 )
 
 # `__init__` imports publish before crud, so this import keeps the order in
@@ -173,6 +175,7 @@ async def duplicate_workflow(
     enabled — safe to copy verbatim because triggers only fire for PUBLISHED
     workflows, and the copy starts as a draft with no versions). The webhook
     hook token is always regenerated: it is a credential, never cloned.
+    The sample data of a step stays with the source (FO-61b).
     """
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
@@ -192,7 +195,7 @@ async def duplicate_workflow(
                     "description": row.description or "",
                     "owner": _uid(user),
                     "token": new_hook_token(),
-                    "graph": json.dumps(parse_jsonb(row.graph, {}), default=str),
+                    "graph": json.dumps(without_pins(parse_jsonb(row.graph, {})), default=str),
                     "variables": json.dumps(parse_jsonb(row.variables, {}), default=str),
                 },
             )
@@ -291,6 +294,7 @@ async def update_workflow(
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     if body.graph is not None:
+        refuse_bad_pins(body.graph)
         encoded = json.dumps(body.graph, default=str)
         if len(encoded.encode()) > MAX_GRAPH_BYTES:
             raise HTTPException(status_code=413, detail="Graph too large")
@@ -442,6 +446,13 @@ async def validate_workflow(
         retired_agents=retired_agent_names(),
     )
     return {"ok": not issues, "issues": [i.as_dict() for i in issues]}
+
+
+def refuse_bad_pins(graph: Any) -> None:
+    """422 in plain words when the sample data of a step cannot be saved (FO-61b)."""
+    problem = pin_problem(graph)
+    if problem is not None:
+        raise HTTPException(status_code=422, detail=problem)
 
 
 def refuse_retired_agents(graph: Any) -> None:
