@@ -977,11 +977,13 @@ def test_the_pattern_of_a_workflow_test_is_linear(part: str) -> None:
 
 def test_the_older_run_tool_sends_a_test_to_the_studio_tool() -> None:
     """Task 6794. A turn that loads no pack holds only ``run_workflow``, which runs the live
-    version with no card. Mutation: drop the line from its docstring -> red."""
+    version after one yes of the member (task 6820). Mutation: drop a line from its docstring
+    -> red."""
     from orchestrator.workflow_tools import run_workflow
 
     text = " ".join((run_workflow.__doc__ or "").split())
     assert "for real" in text.split(".")[0] and "It can send messages." in text
+    assert "It asks the member first." in text
     assert "Never for a test: use studio_workflow_run with safe." in text
     assert ("If it is not visible to you, say that no test can run here, and run nothing."
             in text)

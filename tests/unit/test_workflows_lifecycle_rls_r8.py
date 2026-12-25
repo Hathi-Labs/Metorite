@@ -827,11 +827,22 @@ def test_a_payload_never_chooses_the_org_of_a_run(promoted):
 
 
 def _agent_run(promoted, name: str, payload: dict) -> str:
-    """The real ``run_workflow`` tool, as a member's agent calls it in org C."""
+    """The real ``run_workflow`` tool, as a member's agent calls it in org C.
+    The member is verified and says yes to each card (task 6820), so only the
+    refusal of the workflow can stop a run."""
+    from unittest.mock import patch
+
+    from acb_common import bind_run_context
+    from acb_skills import ask_tools
     from orchestrator import workflow_tools
 
+    async def yes(*_a, **_k):
+        return True
+
     async def body():
-        return await workflow_tools.run_workflow(name, json.dumps(payload), wait_seconds=20)
+        bind_run_context(user="ana@acme.test", member_verified=True)
+        with patch.object(ask_tools, "request_confirmation", yes):
+            return await workflow_tools.run_workflow(name, json.dumps(payload), wait_seconds=20)
 
     return _on_app_role(promoted, promoted.org_c, body)
 

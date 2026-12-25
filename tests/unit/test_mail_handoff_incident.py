@@ -217,7 +217,7 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         f"{_READS_ONLY} A hand-off to studio-builder is refused. So this text "
         "never reaches WhatsApp. Finding: WhatsApp has no way to save or build "
         "a workflow or a code module. run_workflow can still start a published "
-        "workflow."),
+        "workflow, after the member taps Confirm (task 6820)."),
     ("packages/acb_skills/acb_skills/spreadsheets.py",
      "A spreadsheet cannot be sent on WhatsApp yet"): (
         "A second guard that no model call reaches today. A WhatsApp run with "

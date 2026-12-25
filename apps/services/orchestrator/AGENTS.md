@@ -59,6 +59,9 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - The trio binds the run's org from `executor._current_run_org()`. No tool takes an org argument. With no org, a tool returns `NO_ORG` and reads nothing.
    - `run_workflow` refuses a workflow with a wait that can pause. Fence: `test_workflows_tool_rls_r8.py`.
    - `run_workflow` refuses a workflow with a `pm_task` or `pm_lifecycle` node. A run writes those by primary key with no member check. Fence: `test_workflows_lifecycle_rls_r8.py`.
+   - `run_workflow` asks the member for one yes before each run of a chat (task 6820). It checks first, so a refusal shows no card. It starts the id and the version of the card.
+   - Only `workflow_tools._no_person_reason` skips the card. It reads the workflow run mark, the no-person mark and `batch_chain` of the artifact context. Never read `batch_thread` or a missing channel for it: a delegated child of a batch run says False there.
+   - The gate says "approved" for one call through `_tool_injection.call_approved_at_gate`, so a marked chat shows one card. Never set `destructive=True` on this tool: the gate then shows no card. Fence: `test_run_workflow_card.py`.
 9. Run correlation binds in **two** places in run_agent_stream, on purpose (spec `observability_e2.md` §7).
    - `bind_run_context(...)` runs at the run boundary, BEFORE `load_agent`, so a load failure is still correlated. `_bind_run_instance(instance, run_id)` tops up `instance` after the load.
    - Do not "simplify" this into one bind. The single `clear_run_context()` in the `finally` unbinds every key.

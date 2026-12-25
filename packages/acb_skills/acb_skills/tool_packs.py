@@ -2347,11 +2347,13 @@ _STUDIO_APPS_WORDS = (
 )
 
 #: Task 6794: a test word and "workflow" in one sentence, in either order, at most ten words
-#: apart. ⚠️ The pattern leans towards a load. A wrong load costs only tokens. A miss can reach a
-#: real run, because the run then holds only the older ``run_workflow``, which asks for no card. So
-#: a name, a quote or a joining word can stand between, and "test the email rule in the workflow"
-#: loads too. A bare "flow" is weaker: it needs "the", "my" or the like before, and no noun after it.
-#: Each part is bounded and possessive, so the time is linear. Fence: ``test_pack_requests.py``.
+#: apart. ⚠️ The pattern leans towards a load. A wrong load costs tokens, and at the cap it can push
+#: out an old sticky pack (:func:`_choose`, rule 4). A miss costs more: the run then holds only the
+#: older ``run_workflow``, which has no safe test. It asks the member before a real run (task 6820),
+#: so a miss starts nothing by itself, but the member gets no test. So a name, a quote or a joining
+#: word can stand between, and "test the email rule in the workflow" loads too. A bare "flow"
+#: is weaker: it needs "the", "my" or the like before, and no noun after it. Each part is bounded
+#: and possessive, so the time is linear. Fence: ``test_pack_requests.py``.
 _TEST_WORD = (r"\b(?:re[\s-]?)?(?:test(?:s|ed|ing)?|try(?:ing)?|safe(?:ly|[\s-]+mode)|dry[\s-]+runs?"
               r"|simulat(?:e|es|ed|ing|ion)|trials?)\b")
 _TEST_SPACE = r"(?:(?![.!?](?:\s|$))[^\w\n]){1,20}+"

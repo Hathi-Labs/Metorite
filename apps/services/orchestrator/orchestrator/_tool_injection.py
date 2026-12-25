@@ -26,7 +26,7 @@ import functools
 import os
 import threading
 import weakref
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
@@ -1249,6 +1249,33 @@ def _object_is_platform_read(fn: Any) -> bool:
         return False
 
 
+#: The tool whose call the member approved at this gate, or "" (task 6820).
+#: :func:`_gate_injected_tool` sets it for each async call and resets it, so a
+#: call that this call starts never reads the yes of its parent.
+_CALL_APPROVED_AT_GATE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "acb_call_approved_at_gate", default="",
+)
+
+
+def call_approved_at_gate(tool_name: str) -> bool:
+    """True when the member approved THIS call of *tool_name* at the gate, on
+    the untrusted-answer card or its WhatsApp Confirm (task 6820).
+
+    A tool that asks its own card in each chat reads it, so a marked chat shows
+    one card and not two. No argument and no request field sets it."""
+    return bool(tool_name) and _CALL_APPROVED_AT_GATE.get() == tool_name
+
+
+@contextlib.contextmanager
+def _gate_approval(tool_name: str) -> Iterator[None]:
+    """Hold the yes of the gate for one call. An empty name holds no yes."""
+    token = _CALL_APPROVED_AT_GATE.set(tool_name)
+    try:
+        yield
+    finally:
+        _CALL_APPROVED_AT_GATE.reset(token)
+
+
 def _gate_injected_tool(fn: Any) -> Any:
     """Wrap an injected platform tool with the risk-aware permission gate (B6).
 
@@ -1326,6 +1353,7 @@ def _gate_injected_tool(fn: Any) -> Any:
             allowed, reason = _gate(kwargs, marked)
             if not allowed:
                 return f"[blocked by permission policy: {reason}]"
+            approved = ""
             if _after_untrusted_answer(reason, marked) and not _handoff_child_held(fn):
                 # Task 5539: a tool that states its reach (``build_tool``:
                 # the install from PyPI) names it on the card.
@@ -1333,10 +1361,12 @@ def _gate_injected_tool(fn: Any) -> Any:
                     tool_name, kwargs, args, reach=await _egress_reach(fn, kwargs))
                 if held is not None:
                     return held
+                approved = tool_name  # task 6820: the member said yes here
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
             # outside a WhatsApp run with writes on. Task 3130: the act key
             # of each card that this call draws.
-            with _whatsapp_tool_call(fn, args, kwargs), _card_call(fn, args, kwargs):
+            with (_gate_approval(approved), _whatsapp_tool_call(fn, args, kwargs),
+                  _card_call(fn, args, kwargs)):
                 _forget_card_marks()
                 result = await fn(*args, **kwargs)
             # Task 3595: an approved card whose tool said "the act ran" at

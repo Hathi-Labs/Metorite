@@ -450,6 +450,18 @@ EGRESS_DETAIL = EGRESS_CARD_DETAIL
 EGRESS_DETAIL_PROGRAM = EGRESS_CARD_DETAIL_PROGRAM
 
 
+#: What a parked ``run_workflow`` tells the model (task 6820). A run of a
+#: workflow waits for the Confirm in each WhatsApp chat, so this text claims no
+#: mail and no connected program.
+WORKFLOW_PARKED_TEXT = (
+    branded("Not done yet. The workflow did not start, and nothing ran. It starts only "
+    "when the member taps Confirm. After your reply, Metorite sends the member a "
+    "summary with Confirm and Cancel buttons. Tell the member in one line that "
+    "it waits for their Confirm. Add no buttons of your own, do not say that it "
+    "ran, and stop.")
+)
+
+
 def egress_parked_text() -> str:
     """What a parked egress call tells the model, in the words of the source
     of the mark (``egress.mark_is_program``): :data:`EGRESS_PARKED_TEXT` or
@@ -488,6 +500,22 @@ def egress_context(view: str) -> str:
 _ACT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
+@dataclass(frozen=True)
+class CallCard:
+    """The own words of the card of one egress call (task 6820).
+
+    A tool that asks in each chat, such as ``run_workflow``, gives its title
+    and its detail, because :func:`egress_detail` says that the chat read an
+    email. *view* gives the whole call in a limit, or None. *facts* are what
+    the card names and the arguments do not hold, such as the version. The
+    stored card text binds them, so a Confirm after a change parks again."""
+
+    title: str
+    detail: str
+    view: Callable[[int], str | None]
+    facts: dict[str, Any]
+
+
 @dataclass
 class Approving:
     """The yes for ONE egress call at Confirm (:func:`approving`)."""
@@ -517,13 +545,16 @@ def egress_tool(name: str) -> str:
     return str(name)[len(EGRESS_ACT_PREFIX):] if is_egress_act(name) else str(name)
 
 
-def egress_card_text(tool: str, arguments: dict[str, Any]) -> str:
-    """The one text that a Confirm must match: the tool and ALL its arguments."""
-    return json.dumps(["egress", str(tool), arguments], ensure_ascii=False,
-                      sort_keys=True, default=str)
+def egress_card_text(tool: str, arguments: dict[str, Any],
+                     facts: dict[str, Any] | None = None) -> str:
+    """The one text that a Confirm must match: the tool, ALL its arguments, and
+    the *facts* of a :class:`CallCard`."""
+    return json.dumps(["egress", str(tool), arguments, *([facts] if facts else [])],
+                      ensure_ascii=False, sort_keys=True, default=str)
 
 
-def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
+def answer_egress(tool: str, arguments: dict[str, Any] | None,
+                  card: CallCard | None = None) -> str | None:
     """The WhatsApp answer to the untrusted-answer card of one egress call.
 
     * :data:`EGRESS_APPROVED`: inside :func:`approving`, in a WhatsApp run,
@@ -535,17 +566,25 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
       such a call gives this too, so a yes never runs a call that the
       member could not see whole, also an act stored before task 2126.
     * None: no WhatsApp form. The caller refuses, as before WAC-P4.
+
+    *card* (task 6820) gives the words of the card of a tool that asks in each
+    chat. Without it, the card is the one of an untrusted answer.
     """
     run = current_run()
     if run is None:
         return None
     from acb_skills.egress import egress_call_view
 
+    def _view(args: dict[str, Any]) -> str | None:
+        return (card.view(EGRESS_VIEW_ROOM) if card is not None
+                else egress_call_view(tool, args, EGRESS_VIEW_ROOM))
+
+    facts = card.facts if card is not None else None
     stored = _stored_arguments(dict(arguments or {}))
     state = _APPROVING.get()
     if (state is not None and not state.used and not state.closed
-            and stored is not None and egress_card_text(tool, stored) == state.card):
-        if egress_call_view(tool, stored, EGRESS_VIEW_ROOM) is None:
+            and stored is not None and egress_card_text(tool, stored, facts) == state.card):
+        if _view(stored) is None:
             # Nothing runs, so the act closes as unused (``acts.finish``),
             # and the closed yes approves no later call.
             state.closed = True
@@ -558,13 +597,14 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
     # Review P1-1: the recipients, the subject and the attachments come
     # first and whole. A model's argument order never hides them. Task
     # 2126: the other arguments show whole too, or nothing parks.
-    view = egress_call_view(tool, stored, EGRESS_VIEW_ROOM)
+    view = _view(stored)
     if view is None:
         return EGRESS_TOO_LONG
     run.parked = ParkedAct(tool=name, arguments=stored,
-                           card=egress_card_text(tool, stored),
-                           title=EGRESS_TITLE.format(tool=tool),
-                           detail=egress_detail(), context=egress_context(view))
+                           card=egress_card_text(tool, stored, facts),
+                           title=card.title if card else EGRESS_TITLE.format(tool=tool),
+                           detail=card.detail if card else egress_detail(),
+                           context=egress_context(view))
     return EGRESS_PARKED
 
 

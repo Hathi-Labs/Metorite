@@ -63,7 +63,7 @@ import sys
 import threading
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
@@ -1565,8 +1565,33 @@ def _hides_a_key_field(value: Any, depth: int = 0, hidden: bool = False) -> bool
     return any(_hides_a_key_field(v, depth + 1, hidden) for v in value.values())
 
 
+#: The last line of a view with a *head* (:func:`egress_call_view`). It has no
+#: colon, so the web card draws the view as one text, as for
+#: :data:`CALL_VIEW_END`.
+INPUT_VIEW_END = "End of the input."
+
+
+def _input_value(value: Any) -> str:
+    """One value of an input line. A plain text shows as it is. A text that
+    holds a character nobody sees, and each other value, shows as JSON."""
+    if isinstance(value, str) and value and _seen(value) == value:
+        return value
+    return _seen(_json(value), raw=False)
+
+
+def _input_lines(keys: list[tuple[str, str, str]], rest: Mapping[str, Any]) -> list[str]:
+    """The input of a view with a *head*: one line for each field, and the key
+    fields first. Each line starts with a hyphen, so no field of the input can
+    read as a line of the head."""
+    lines = [f"- {where}: {_seen(text)}"
+             for _leaf, where, text in sorted(keys, key=_key_rank)]
+    lines.extend(f"- {_segment(name)}: {_input_value(rest[name])}" for name in sorted(rest))
+    return ["Input:", *lines] if lines else ["Input: none"]
+
+
 def egress_call_view(tool: str, arguments: Mapping[str, Any] | None,
-                     limit: int) -> str | None:
+                     limit: int, *,
+                     head: Sequence[tuple[str, str]] | None = None) -> str | None:
     """What the member reads before they approve ONE egress call, or None.
 
     The tool name first. Then each recipient field, the subject and each
@@ -1585,6 +1610,12 @@ def egress_call_view(tool: str, arguments: Mapping[str, Any] | None,
     * None when the whole view does not fit in *limit*, when a key field
       sits too deep to show, or when a value or a key is not JSON.
 
+    Task 6820: *head* is for a card of a tool that every member reads
+    (``run_workflow``). It holds the label and the text of each first line, in
+    plain words, in place of the tool name. The arguments then show as the
+    input, one line for each field (:func:`_input_lines`). Each rule above
+    still holds.
+
     With None the caller asks no yes, parks nothing and runs nothing, and
     the call answers :data:`EGRESS_CALL_TOO_LONG_TEXT`."""
     args = dict(arguments or {})
@@ -1593,6 +1624,10 @@ def egress_call_view(tool: str, arguments: Mapping[str, Any] | None,
     keys: list[tuple[str, str, str]] = []
     try:
         rest = _split_call(args, "", 0, keys)
+        if head is not None:
+            view = "\n".join([*(f"{label}: {_seen(text)}" for label, text in head),
+                              *_input_lines(keys, rest), INPUT_VIEW_END])
+            return view if len(view) <= limit else None
         lines = [f"Tool: {_seen(str(tool))}"]
         lines.extend(f"{where}: {_seen(text)}"
                      for _leaf, where, text in sorted(keys, key=_key_rank))

@@ -24,16 +24,29 @@ RLS. Each tool takes the org of the agent run from the run binding
 inside ``tenant_session(org)``. No tool takes an org argument, so tool input
 never chooses the tenant (R5, R11). With no bound org, a tool refuses and
 reads nothing. Fence: ``tests/unit/test_workflows_tool_rls_r8.py``.
+
+**One yes before each run of a member's chat (task 6820).** ``run_workflow``
+checks the workflow first, so a refusal shows no card. Then the member of the
+run says yes to ONE card that names the workflow, its version and the whole
+input. On WhatsApp the call parks for the Confirm button. Only then does the
+run start, by id and in that version. A chat with no verified member starts
+nothing. A run with no person (:func:`_no_person_reason`) has nobody to ask,
+so it starts as before, with one log line. Everything that is not known reads
+as a member's chat, so it asks or refuses. Fence:
+``tests/unit/test_run_workflow_card.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from acb_common import get_logger
 from acb_common.paging import paged
+
+if TYPE_CHECKING:
+    from acb_skills.whatsapp_acts import CallCard
 
 _log = get_logger("orchestrator.workflow_tools")
 
@@ -91,17 +104,163 @@ async def list_workflows(offset: int = 0) -> str:
     return "\n".join((out, page.line)) if page.line else out
 
 
+#: What ``run_workflow`` says when a chat has no verified member to ask.
+NO_MEMBER = (
+    "The workflow did not run. A signed-in member must approve each run from a "
+    "chat, and this chat has no such member. Tell the person that nothing ran."
+)
+#: What it says when the card cannot show the whole input.
+INPUT_TOO_LONG = (
+    "The workflow did not run, and nobody was asked. The member must see the "
+    "whole input before the approval, and this input is too long or holds a part "
+    "that the approval cannot display. Call again with a shorter payload_json. "
+    "If you cannot make it shorter, tell the member that nothing ran."
+)
+#: What it says on WhatsApp when no Confirm button can go out.
+NO_CONFIRM = (
+    "The workflow did not run. No Confirm button can go out now, because this "
+    "chat may not change things, or another request already waits for a Confirm. "
+    "Tell the member that nothing ran."
+)
+#: What it says when the approval itself failed.
+ASK_FAILED = (
+    "The workflow did not run. The approval failed, so nothing ran. Tell the "
+    "member, and ask whether to try again."
+)
+#: The sentence of the act in the text of a card that got no yes.
+_NOT_RUN = "The workflow did not run."
+#: The longest name in the title of a card. The body always holds it whole.
+_TITLE_NAME_CHARS = 80
+#: The most characters of the card body: the limit of ``request_confirmation``.
+_CARD_CHARS = 4000
+
+
+def _no_person_reason() -> str | None:
+    """Why no person can answer a card of this run, or None (task 6820).
+
+    ``service.no_person_reason`` knows a step of a workflow run and a marked
+    run. ``batch_chain`` is the executor's own answer: this run, or a run above
+    it, has no chat (``executor._run_agent_inner``). ``batch_thread`` is not
+    enough, because the delegated child of a batch run reads False there. A
+    missing channel proves nothing, so it is no reason. A fault gives None, and
+    the caller then asks the member."""
+    try:
+        from acb_skills.write_artifact import artifact_context
+        from gateway.routes.workflows.service import no_person_reason
+
+        reason = no_person_reason()
+        if reason is None and artifact_context().get("batch_chain") is True:
+            reason = "batch_chain"
+        return reason
+    except Exception:  # fail closed: the card asks
+        return None
+
+
+def _run_member() -> str:
+    """The verified member of the run on this frame, or "". Never an argument."""
+    try:
+        from orchestrator.executor import _verified_run_member
+
+        return str(_verified_run_member() or "")
+    except Exception:
+        return ""
+
+
+def _run_card(target: dict[str, Any], payload: dict[str, Any]) -> CallCard:
+    """The words of the card of one run, for the web and for WhatsApp."""
+    from acb_common.card_body import unseen_escaped
+    from acb_skills.ask_tools import clip_words
+    from acb_skills.egress import egress_call_view
+    from acb_skills.whatsapp_acts import CallCard
+
+    name, version = str(target["workflow_name"]), int(target["version"])
+    head = [("Workflow", name), ("Version", str(version))]
+    title = clip_words(unseen_escaped(name), _TITLE_NAME_CHARS)
+    return CallCard(
+        title=f"Run {title}?",
+        detail=f"Version {version} runs once now, for real. It can send messages.",
+        view=lambda limit: egress_call_view("run_workflow", payload, limit, head=head),
+        facts={"workflow_id": str(target["workflow_id"]), "version": version},
+    )
+
+
+async def _ask_member(card: CallCard, arguments: dict[str, Any], member: str) -> str | None:
+    """None when *member* said yes to this ONE run. Else the answer of the tool,
+    and nothing ran.
+
+    The gate can hold the yes already: a chat that read outside text asks there,
+    so this call shows no second card. A WhatsApp run cannot wait, so the call
+    parks for the Confirm button."""
+    from acb_skills import ask_tools, whatsapp_acts
+    from acb_skills.whatsapp_ui import current_run
+
+    from orchestrator._tool_injection import call_approved_at_gate
+
+    if call_approved_at_gate("run_workflow"):
+        return None
+    if current_run() is not None:
+        verdict = whatsapp_acts.answer_egress("run_workflow", arguments, card)
+        if verdict == whatsapp_acts.EGRESS_APPROVED:
+            return None
+        return {whatsapp_acts.EGRESS_PARKED: whatsapp_acts.WORKFLOW_PARKED_TEXT,
+                whatsapp_acts.EGRESS_TOO_LONG: INPUT_TOO_LONG}.get(verdict or "", NO_CONFIRM)
+    context = card.view(_CARD_CHARS)
+    if context is None:
+        return INPUT_TOO_LONG
+    # The ids go into the record of a late approve, and the card shows no id.
+    whatsapp_acts.card_facts(**card.facts)
+    answer = await ask_tools.request_confirmation(
+        card.title, card.detail, context, non_interactive_default="deny",
+        close_on_steer=True, responder=member)
+    return None if answer is True else ask_tools.card_not_done_text(_NOT_RUN)
+
+
+async def _start(workflow: str, payload: dict[str, Any], org: str,
+                 arguments: dict[str, Any]) -> dict[str, Any] | str:
+    """The started run, or ``{error}``. A text when the member gave no yes."""
+    from acb_skills import ask_tools
+    from gateway.routes.workflows.service import check_published_workflow, run_published_workflow
+
+    reason = _no_person_reason()
+    if reason is not None:
+        started = await run_published_workflow(
+            workflow, payload, started_by="agent-tool", organization_id=org)
+        _log.info("workflow_tools.run_no_person", reason=reason,
+                  workflow_id=started.get("workflow_id"), run_id=started.get("run_id"))
+        return started
+    target = await check_published_workflow(workflow, organization_id=org)
+    if target.get("error"):
+        return target
+    member = _run_member()
+    if not member:
+        return NO_MEMBER
+    try:
+        refused = await _ask_member(_run_card(target, payload), arguments, member)
+    except Exception as exc:  # a fault is no yes. A park is a CancelledError.
+        _log.warning("workflow_tools.ask_failed", error_type=type(exc).__name__)
+        return ASK_FAILED
+    if refused is not None:
+        return refused
+    started = await run_published_workflow(
+        str(target["workflow_id"]), payload, started_by="agent-tool",
+        organization_id=org, expected_version=int(target["version"]))
+    if started.get("changed"):
+        return ask_tools.card_outcome_text(ask_tools.CARD_CHANGED_SINCE, _NOT_RUN)
+    if not started.get("error"):
+        ask_tools.act_ran()
+    return started
+
+
 async def run_workflow(workflow: str, payload_json: str = "{}", wait_seconds: int = 0) -> str:
     """Run a published workflow for real, by name or id. It can send messages.
 
+    It asks the member first.
     Never for a test: use studio_workflow_run with safe. If it is not visible
     to you, say that no test can run here, and run nothing.
-    payload_json is the {{trigger.*}} data. With wait_seconds > 0 (max 120) it
-    returns the output, else the run_id for get_workflow_run. A run that
-    pauses waits for a person in the approvals inbox.
+    payload_json is {{trigger.*}} data. With wait_seconds (max 120) it
+    returns the output, else a run_id for get_workflow_run. A paused run
+    waits in the approvals inbox.
     """
-    from gateway.routes.workflows.service import run_published_workflow
-
     org = _run_org()
     if not org:
         return NO_ORG
@@ -112,9 +271,10 @@ async def run_workflow(workflow: str, payload_json: str = "{}", wait_seconds: in
     except ValueError:
         return 'payload_json is not valid JSON — pass an object like {"body": "…"}'
 
-    started = await run_published_workflow(
-        workflow, payload, started_by="agent-tool", organization_id=org,
-    )
+    started = await _start(workflow, payload, org, {
+        "workflow": workflow, "payload_json": payload_json, "wait_seconds": wait_seconds})
+    if isinstance(started, str):
+        return started
     if started.get("error"):
         return f"Could not start workflow: {started['error']}"
     run_id = str(started["run_id"])
@@ -199,6 +359,8 @@ def load_workflow_tools(agent_name: str) -> list[Any]:
             "get_workflow_run",
             {"read_only": True, "destructive": False, "idempotent": True, "open_world": False},
         )
+        # ``destructive`` stays False: True shows no card, because the gate then
+        # trusts the tool to ask for itself. This tool asks itself (task 6820).
         # Not destructive itself. Each `tool` node that writes outward is
         # broker-gated, and publish asks for an approval node before it. A
         # `pm_task` or `pm_lifecycle` node has neither gate, and it writes
