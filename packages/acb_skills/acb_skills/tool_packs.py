@@ -78,6 +78,7 @@ __all__ = [
     "AGENTS_PACK",
     "ALL",
     "BATCH_NAMESPACE",
+    "BATCH_ACT_HANDOFF_REFUSED",
     "BATCH_ACT_RULES",
     "BATCH_READ_RULES",
     "BATCH_WRITE_REFUSED",
@@ -4798,8 +4799,17 @@ BATCH_READ_RULES = (
 #: RSA-3 row E: the sentence after :data:`BATCH_READ_RULES` in a WhatsApp turn
 #: that holds one or more acts (:func:`batch_acts`).
 BATCH_ACT_RULES = (
-    " You also hold {acts}. Call it yourself, and do not send that work to an "
-    "assistant tool. It writes nothing until the member taps Confirm."
+    " You also hold {acts}. Where another rule says to ask the Projects "
+    "assistant for one of them, call it yourself instead. It writes nothing "
+    "until the member taps Confirm."
+)
+
+#: RSA-3 row E: a hand-off to the owner of an act that this WhatsApp turn
+#: already called (:meth:`PackRun.refusal`). One run parks one act, so the
+#: card of the specialist would only be denied.
+BATCH_ACT_HANDOFF_REFUSED = (
+    "Not run. In this turn you already called a tool that does this work. Tell "
+    "the member the result of that tool, and stop."
 )
 
 
@@ -5611,12 +5621,15 @@ class PackRun:
         True for an ask that starts a hand-off (:func:`delegation_refusal`).
 
         G2 (task 3494): a read-only record refuses no hand-off. The specialist
-        does the writes of a WhatsApp turn, as before the packs.
+        does the writes of a WhatsApp turn, as before the packs. RSA-3 row E:
+        after an act of :attr:`acts` ran, a hand-off to its owner answers
+        :data:`BATCH_ACT_HANDOFF_REFUSED`.
 
         RSA-2 (B2c, B3): a hand-off to a retired owner (:attr:`retired`)
         answers :data:`LOAD_RETIRED_PLAIN` first, and records nothing."""
         if self.read_only:
-            return None
+            wrote = self.acts and self.wrote_refusal(str(agent_name or ""), starts=starts)
+            return BATCH_ACT_HANDOFF_REFUSED if wrote else None
         if self.retired and _owner_name(agent_name) in self.retired:
             return LOAD_RETIRED_PLAIN
         name = str(agent_name or "")

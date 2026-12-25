@@ -529,49 +529,102 @@ def test_a_web_turn_holds_no_act_record(monkeypatch: pytest.MonkeyPatch) -> None
     assert record.acts == frozenset()
 
 
-async def test_a_pack_act_parks_and_writes_nothing(
-    store: Any, monkeypatch: pytest.MonkeyPatch,
+_UUID = "11111111-1111-4111-8111-111111111111"
+_BLOCK = {"block_start": "2026-10-16 08:30", "block_end": "2026-10-16 10:30"}
+
+
+def _act_record() -> tp.PackRun:
+    from acb_skills.whatsapp_acts import ALLOWED_ACTS
+
+    choice = tp.Choice(slugs=("projects",), layers={"projects": "words"}, first={})
+    turn = tp.PackTurn(ORG, THREAD, tp._member_part(MEMBER), 3, (), "", stored=True,
+                       namespace=tp.BATCH_NAMESPACE)
+    return tp.PackRun.of(turn, choice, [("projects", False)], read_only=True,
+                         acts=ALLOWED_ACTS)
+
+
+@pytest.mark.parametrize(("tool", "kwargs"), [
+    ("create_task", {"project_id": _UUID, "title": "Call the vendor"}),
+    ("create_personal_task", {"title": "Call the vendor", **_BLOCK}),
+    ("set_my_overlay", {"task_id": _UUID, **_BLOCK}),
+])
+async def test_a_pack_act_parks_and_confirm_runs_the_same_call(
+    store: Any, monkeypatch: pytest.MonkeyPatch, tool: str, kwargs: dict[str, Any],
 ) -> None:
-    """The REAL ``create_task`` of the pack, through the REAL pack call and the
-    REAL gate. Its card parks for Confirm under the module that Confirm runs,
-    and no create leaves. Another write of the same pack still refuses.
-    Mutation: drop the act test of ``batch_write_refusal`` -> red."""
+    """Each REAL act of the pack, through the REAL pack call and the REAL gate.
+    Its card parks and nothing is written. The stored call, run as
+    ``whatsapp_channel/acts.py`` runs it, matches its card and writes once.
+    Another write of the pack still refuses. Mutation: drop the act test of
+    ``batch_write_refusal`` -> red."""
     import skill_projects.client as client
     from acb_skills import ask_tools
     from acb_skills import whatsapp_acts as wacts
     from acb_skills.memory_tools import _bind_memory_user_id, _unbind_memory_user_id
+    from gateway.routes.whatsapp_channel.acts import act_function
 
     from tests.unit._projects_agent_fakes import FakeClient
-    from tests.unit.test_projects_agent_writes import UUID, responder
+    from tests.unit.test_projects_agent_writes import responder
+
+    def gateway(call: dict[str, Any]) -> Any:
+        if call["path"] == "/projects/my/today":
+            return {"today": "2026-10-15", "timezone": "Asia/Kolkata", "stored": True}
+        return responder(call)
 
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(client, "httpx", types.SimpleNamespace(
-        AsyncClient=lambda **_kw: FakeClient(calls, responder)))
+        AsyncClient=lambda **_kw: FakeClient(calls, gateway)))
+
+    def writes() -> list[Any]:
+        return [c for c in calls if c["method"] != "GET"]
+
     built = {ti._tool_name(t): t for t in tp.owner_tools(
         "projects", ti._pack_owner_module(PA))}
     key = "rk-g2"
-    choice = tp.Choice(slugs=("projects",), layers={"projects": "words"}, first={})
-    turn = tp.PackTurn(ORG, THREAD, tp._member_part(MEMBER), 3, (), "", stored=True,
-                       namespace=tp.BATCH_NAMESPACE)
-    record = tp.PackRun.of(turn, choice, [("projects", False)], read_only=True,
-                           acts=wacts.ALLOWED_ACTS)
 
     def call(name: str) -> Any:
         fn = ti._pack_call(built[name], PA, False, key, "projects")
         return getattr(fn, "func", fn)
 
-    with _wa_writes(monkeypatch) as run, ask_tools.refuse_cards(), _frame(record, key):
-        assert await call("update_task")(task_id=UUID, title="x") == tp.BATCH_WRITE_REFUSED
-        assert run.parked is None and calls == []
-        token = _bind_memory_user_id(MEMBER)
-        try:
-            said = await call("create_task")(project_id=UUID, title="Call the vendor")
-        finally:
-            _unbind_memory_user_id(token)
-    assert said == wacts.PARKED_TEXT
-    assert run.parked is not None and run.parked.tool == "create_task"
-    assert run.parked.arguments["title"] == "Call the vendor"
-    assert not [c for c in calls if c.get("method", "GET").upper() == "POST"], calls
+    token = _bind_memory_user_id(MEMBER)
+    try:
+        with _wa_writes(monkeypatch) as run, ask_tools.refuse_cards(), \
+                _frame(_act_record(), key):
+            refused = await call("update_task")(task_id=_UUID, title="x")
+            assert refused == tp.BATCH_WRITE_REFUSED and run.parked is None and calls == []
+            assert await call(tool)(**kwargs) == wacts.PARKED_TEXT
+        act = run.parked
+        assert act is not None and act.tool == tool and writes() == [], calls
+        fn = act_function(act.tool)
+        assert fn is not None
+        with ask_tools.refuse_cards(), wacts.confirming(act.card) as state:
+            await fn(**act.arguments)
+        assert state.used and state.matched
+        assert len(writes()) == 1, calls
+    finally:
+        _unbind_memory_user_id(token)
+
+
+def test_an_act_and_a_hand_off_never_both_run() -> None:
+    """Both orders in one WhatsApp turn. After an act, a hand-off to Projects
+    refuses, and a hand-off to another owner stays open. After a hand-off, the
+    act refuses. A record with no act refuses no hand-off, as in G2. Mutation:
+    return None for each read-only record in ``PackRun.refusal`` -> red."""
+    record = _act_record()
+    ctx = {tp.PACKS_KEY: record}
+    assert tp.delegation_refusal(PA, ctx) is None
+    assert tp.pack_write_refusal(PA, "create_task", ctx) is None
+    assert tp.delegation_refusal(PA, ctx, starts=True) == tp.BATCH_ACT_HANDOFF_REFUSED
+    assert tp.delegation_refusal(CRM, ctx, starts=True) is None
+
+    record = _act_record()
+    ctx = {tp.PACKS_KEY: record}
+    assert tp.delegation_refusal(PA, ctx, starts=True, run_id="r-sub") is None
+    assert tp.pack_write_refusal(PA, "create_task", ctx) is not None
+    assert tp.delegation_refusal(PA, ctx) is None, "the answer of the hand-off stays"
+
+    plain = _record(True)
+    plain.wrote[PA] = "create_task"
+    assert tp.delegation_refusal(PA, {tp.PACKS_KEY: plain}, starts=True) is None
 
 
 # ── 7. The sticky state ──────────────────────────────────────────────────────
