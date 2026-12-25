@@ -535,6 +535,7 @@
       "tests/unit/test_customer_console_router.py",
       "tests/unit/test_customer_console_sandbox_meter.py",
       "tests/unit/test_customer_console_seat_overview.py",
+      "tests/unit/test_customer_console_seat_tier_change.py",
       "tests/unit/test_customer_console_seat_tier_signin.py",
       "tests/unit/test_customer_console_seat_tiers.py",
       "tests/unit/test_customer_console_sql.py",
