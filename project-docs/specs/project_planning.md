@@ -166,6 +166,8 @@ A delete stays a single guarded act (class C). No batch tool deletes.
 | `projects-reminders` | 9 (ALN-2a added `answer_decision` and `my_decisions`) | gains `capture_intake`, `intake_queue`, `triage_intake`, `create_area`, `delete_area`, `rename_area`, `my_areas`, `my_contexts`, `notifications`, `mark_notifications_read` | 19 | — |
 | `projects-bulk` | 22 (PJP-4 added `update_tasks`) | none | 22 | — |
 
+**Changed by task 6857 (2026-12-25).** `create_project` moved from `projects-plan` to the core pack. The core pack holds 24 tools, and `projects-plan` holds 25. The reason is in `one_assistant_context.md`, "As built, OA-8b".
+
 **The reach rule (fix round 1, 2026-11-03).** Two Projects packs fill the room of a request. The core and `projects-plan` make 103 tools, and no third pack fits. So the old rule, which needed EVERY other pack to fit, almost never reached the owner. Two rules replace it. They bind only an owner of `SPECIALIST_STAYS_UNTIL_REACHED`.
 
 1. **Reach.** The Projects owner is reached when each of its packs is allowed and ONE of them fits. Only a pack of `REACH_MIN_TOOLS` (4) tools or more counts (fix round 4). A smaller pack cannot carry a work request. Each pack stays on offer. A load that does not fit either frees a spare pack (RX-1) or fails on the cap. That failure opens the hand-off (`via_failed`, `LOAD_NO_PATH`).

@@ -77,6 +77,7 @@
     "comment",
     "complete",
     "create_personal_task",
+    "create_project",
     "create_task",
     "defer",
     "find_tasks",
@@ -133,8 +134,8 @@
     "get_workflow_run",
     "load_skill_tools"
    ],
-   "system_chars": 17708,
-   "system_sha256": "a4f3a96af983bb9b21aa9b293387a78b1eb252629d69c5295e1fa887887a13da"
+   "system_chars": 18152,
+   "system_sha256": "528f9d108d00a891657840207502d4e56da7de0aec9e649fd30f2b375dff79c7"
   },
   "studio_surface": {
    "names": [

@@ -187,6 +187,11 @@ class Pack:
     rules: str
     references: tuple[re.Pattern[str], ...] = ()
     words: tuple[str, ...] = ()
+    #: Task 6857. Patterns for words that no list of phrases can hold, such as a
+    #: count ("53 action points"). A match is the layer "words" and not
+    #: "reference", so a load by the model can move the pack out
+    #: (:meth:`PackRun.spare`, order 2).
+    word_patterns: tuple[re.Pattern[str], ...] = ()
     tier_floor: str | None = None
     keeps_reasoning: bool = False
     #: OA-7c. Not empty: while the pack is loaded, the owner's specialist tool
@@ -819,6 +824,11 @@ No Projects agent exists to hand a task to.
   sees one card. When load_skill_tools offers the pack projects-bulk, load it.
   Else give the set to projects-assistant with call_agent. Do not make the
   tasks one by one.
+- create_project makes a space, a folder, a project or a subproject (kind,
+  parent). Its card names the parent.
+- For a plan with many parts, make the project first and wait for its receipt.
+  Then make all subprojects in one step. Then load projects-bulk and make the
+  tasks, one call for each subproject, with owner and due date.
 - Find a task by a short word with find_tasks. It searches descriptions too.
   Try a shorter fragment before you say a task does not exist. Another
   person's work is list_tasks with assignee, never my_work.
@@ -840,8 +850,9 @@ No Projects agent exists to hand a task to.
   mail, a call or a chat. Call it at once there. Do not ask which project. The
   member's own triage is set_my_overlay, and it never touches the team's
   board.
-- Work that these tools cannot do: projects-plan holds analytics, capacity,
-  plans and links. projects-reports holds reports. projects-structure holds
+- Never say that you cannot do work that an offered pack holds. Load it first.
+- Work that these tools cannot do: projects-plan holds analytics, capacity, a
+  plan from a goal, links and project settings. projects-reports holds reports. projects-structure holds
   statuses, tags, fields, access and views. projects-reminders holds
   reminders, areas and notifications. projects-bulk holds many tasks at once,
   archive, delete and edit forms. projects-authority holds authority pages.
@@ -877,8 +888,7 @@ No Projects agent exists to hand a task to.
   call link_tasks for each link. Read the receipt, and never make a link again
   that it lists.
 - A repeating task: recurrence reads the rule and set_recurrence sets it.
-- create_project makes a space, a folder, a project or a subproject. Its card
-  names the parent. update_project and edit_project change a project.
+- update_project and edit_project change a project.
 - waiting_agent_requests lists what agents ask of the member. Give each
   link. Only the member answers a request to archive a task, on the task
   card. No tool of yours approves or declines it. When the member says
@@ -1318,6 +1328,12 @@ _PROJECTS_WORDS = (
     "to-do", "to-do list", "todo", "my projects", "all projects",
     "project summary", "task board",
     "kanban board", "show the board", "draw a board",
+    # Task 6857: create_project is in this pack. A bare "project" stays out.
+    "create a project", "create a new project", "create the project",
+    "create project", "create projects", "new project", "new projects",
+    "add a project", "add a new project", "add the project", "make a project",
+    "make the project", "set up a project", "set up the project",
+    "start a project", "sub-project", "sub-projects", "subproject", "subprojects",
 )
 _PROJECTS_PLAN_WORDS = (
     "burndown", "velocity", "team capacity", "workload",
@@ -1329,10 +1345,7 @@ _PROJECTS_PLAN_WORDS = (
     "have we finished", "tasks finished", "finished tasks",
     "completed tasks", "tasks completed", "throughput", "sprint outlook",
     "outlook for the sprint", "will we finish", "tasks are stuck",
-    "task is stuck", "create a project", "create a new project",
-    "new project", "create project", "add a project", "add a new project",
-    "make a project", "set up a project", "start a project",
-    "project settings", "project deadline", "project deadlines",
+    "task is stuck", "project settings", "project deadline", "project deadlines",
     "rename the project", "rename project", "edit the project",
     "update the project", "change the project",
     "best fit for",
@@ -1399,6 +1412,28 @@ _PROJECTS_BULK_WORDS = (
     "rest of the done", "rest of the completed",
     # WS-SF SF-7a: the repository of a project. "repository" alone is out.
     "github repository", "github repo",
+)
+#: Task 6857. A count of new tasks: "a project with 11 sub-projects and 53
+#: action points". One act of the member makes them all, so it is the work of
+#: ``create_tasks``. It needs a verb that makes, a count of two or more, and
+#: the count as the object of the verb, or as a part of a project. So "show my
+#: 5 tasks", "a task with 3 action points", "add the 3 action items to the
+#: email" and "add these six tasks to the next cycle" do not match. Fence: ``tests/unit/test_projects_plan_request.py``.
+_TASK_COUNT_N = (
+    r"(?:(?:[2-9]|[1-9]\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+    r"|twenty|thirty|forty|fifty)\s+(?:[\w-]+\s+)?(?:action\s+(?:points|items)|(?:sub-?)?tasks|to-?dos)"
+    r"|all\s+(?:(?:the|these|those|my|our)\s+)?action\s+(?:points|items))\b"
+    r"(?!\s+(?:to|in|into|on|from)\s+(?:an?|the|this|that|my|our)\s+"
+    r"(?:(?:next|current|last)\s+)?"
+    r"(?:e-?mail|mail|reply|draft|message|note|deck|slides?|docs?|document|report|cycle|sprint)\b)"
+)
+_TASK_COUNT = re.compile(
+    r"(?i)\b(?:create|add|make|load|import|enter|set\s+up)\s+"
+    r"(?:(?:(?:me|us|all|the|these|those|this|my|our|new|another)\s+){0,3}" + _TASK_COUNT_N
+    + r"|(?!(?:an?|one)\s+(?:new\s+)?(?:sub-?)?task\b)[^.?!\n]{0,120}?\b(?:sub-?)?projects?\b"
+    r"[^.?!\n]{0,120}?(?:\b(?:with|and|plus)|[,:])\s+(?:all\s+(?:the\s+)?)?" + _TASK_COUNT_N + r")"
+    r"|\b(?:turn|split|break|convert)\b[^.?!\n]{0,80}?\binto\s+" + _TASK_COUNT_N
+    + r"|\b" + _TASK_COUNT_N + r"\s+as\s+(?:sub-?)?tasks\b"
 )
 #: The words of the reminders pack. A reminder is its own object (D114), not a
 #: task. A bare "alert" or "ping" is out: a mail or a CRM turn uses them.
@@ -3247,7 +3282,7 @@ PACKS: dict[str, Pack] = {
     # specialist first, so the core pack outlasts the three others.
     "projects": Pack(
         slug="projects",
-        when=("Load for tasks, projects and my work: find, create, update, assign and complete. "
+        when=("Load to create projects and tasks and for my work: find, update, assign, complete. "
               "Also for a question on a named project or task."),
         rules=_PROJECTS_RULES,
         words=_PROJECTS_WORDS,
@@ -3258,7 +3293,7 @@ PACKS: dict[str, Pack] = {
     ),
     "projects-plan": Pack(
         slug="projects-plan",
-        when="Load for team load, capacity, a timeline, a plan from a goal, task links, repeats, new projects or to change an unread answer.",
+        when="Load for team load, capacity, a timeline, a plan from a goal, task links, repeats, project settings or to change an unread answer.",
         rules=_PROJECTS_PLAN_RULES,
         words=_PROJECTS_PLAN_WORDS,
         replaces_core="projects",
@@ -3281,6 +3316,7 @@ PACKS: dict[str, Pack] = {
         when="Load for many tasks at once, and to archive, delete, move, merge, attach a file, watch, nudge or undo a change.",
         rules=_PROJECTS_BULK_RULES,
         words=_PROJECTS_BULK_WORDS,
+        word_patterns=(_TASK_COUNT,),
         replaces_core="projects",
         delegation_refusal=_PROJECTS_DELEGATION_REFUSED,
         handoff_swap=(_PROJECTS_NO_AGENT_LINE, _PROJECTS_ROUTE_LINE),
@@ -5911,7 +5947,7 @@ def matched_layer(slug: str, words: str) -> str | None:
 
     "reference" when a pattern of :attr:`Pack.references` is in the words,
     else "words" when a word of :attr:`Pack.words` is, each as a whole word,
-    in any case. The words are the member's own text of this turn, never a
+    in any case, or when a pattern of :attr:`Pack.word_patterns` is. The words are the member's own text of this turn, never a
     tool result. A match only adds a pack that the flag allows. It changes
     no guard.
     """
@@ -5923,6 +5959,8 @@ def matched_layer(slug: str, words: str) -> str | None:
         return "reference"
     text = _plain(raw)
     if text and any(_word_re(word).search(text) for word in found.words):
+        return "words"
+    if any(pattern.search(raw) for pattern in found.word_patterns):
         return "words"
     return None
 

@@ -3,15 +3,15 @@
  "turns": {
   "plain": {
    "system_sha256": "533985386cc9a65643da70d44b74cffaed6b9941444b202343f4fac4d57c303b",
-   "tools_sha256": "ae652407a3008477b188ee6fb5269417d4468706f0a0661ed4d868e3c04d91ed"
+   "tools_sha256": "d07f9bd47af701b0f1de081f33071a4f328373499b8e6de783b7f7b02adaafb8"
   },
   "projects_pack": {
-   "system_sha256": "a4f3a96af983bb9b21aa9b293387a78b1eb252629d69c5295e1fa887887a13da",
-   "tools_sha256": "c5e0b307efb412e78dd586cbecd622eb4fbb89a4c5aeb62a7e25992f82772c4f"
+   "system_sha256": "528f9d108d00a891657840207502d4e56da7de0aec9e649fd30f2b375dff79c7",
+   "tools_sha256": "bdcda84147a36ab24d0667a46a4f09f98ead75ff1adf44606882a48525f84cbe"
   },
   "studio_surface": {
    "system_sha256": "a47a4474898b95291c470ce90b670e88150402d0cd7d1fa3c1c08d2791a85a00",
-   "tools_sha256": "216cffdf863e6a7d2e0299c5dee77e88ce6f251e897fa6c37858e15d3794e5e9"
+   "tools_sha256": "68095ce5bff54cf3ec9834ff6b1428582d8ba819f4608c325d5b19ebbc3e4dc1"
   }
  }
 }

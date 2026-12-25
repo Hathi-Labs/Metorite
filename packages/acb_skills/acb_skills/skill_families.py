@@ -512,25 +512,28 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "dynamic": False,
     },
     # WS-67 OA-8b (one_assistant_context.md §4.3.3): the Projects assistant's
-    # 120 own tools in four packs. Each holds 35 tools or fewer. The core pack
-    # holds 23, so that it fits beside the 31 email tools and the measured
-    # base under the 110-tool request cap. The four together equal
-    # ``skill_projects.__all__`` and the owner's ``own_tool_scope``.
+    # 120 own tools in four packs. Each holds 35 tools or fewer. The four
+    # together equal ``skill_projects.__all__`` and the owner's ``own_tool_scope``.
+    # The core pack held 23 tools, so that it fitted beside the 31 email tools
+    # under the 110-tool cap of a request. Task 6857 moved create_project in (24),
+    # because a request that holds this pack could not load projects-plan. With
+    # seamless tools on, the cap is 128 tools and the two still fit.
     "projects": {
         "label": "Projects",
         "summary": (
             "The daily work on tasks: my work, find and read tasks and "
             "projects, the tree, a summary, the calendar, draw a board or a "
-            "task table, create, update, assign, comment, complete, defer "
-            "and move a task, subtasks, private tasks and the member's own "
-            "triage."
+            "task table, make a project or a sub-project, create, update, "
+            "assign, comment, complete, defer and move a task, subtasks, "
+            "private tasks and the member's own triage."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the daily "
             "work on tasks, for the main assistant to load in a Projects, "
             "Tasks or Calendar turn. It holds the tools to read the tree, a "
             "project and its tasks, find a task, show the member's own work "
-            "and the calendar, draw a board, and to create, update, assign, "
+            "and the calendar, draw a board, make a space, a folder, a "
+            "project or a sub-project, and to create, update, assign, "
             "comment on, complete, defer and move a task. Each write asks "
             "the member first. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
@@ -542,6 +545,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "comment",
             "complete",
             "create_personal_task",
+            "create_project",
             "create_task",
             "defer",
             "find_tasks",
@@ -570,7 +574,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Plan projects: analytics, team capacity, who fits a task, "
             "conflicts, a task table, a timeline, a plan from a goal, task "
-            "links, repeat rules, new projects and project settings."
+            "links, repeat rules and project settings."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to plan, for "
@@ -578,7 +582,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "It holds the five analytics reads, the team's capacity, who "
             "fits a task, plan conflicts, the task table, the "
             "timeline, a plan from a goal, links between tasks, repeat "
-            "rules, and a new project with its settings. It also lists the "
+            "rules, and the settings of a project. It also lists the "
             "agent requests that wait for the member, and it takes back or "
             "changes the member's answer to an agent. The reports are in "
             "projects-reports. A run loads a pack "
@@ -596,7 +600,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             # beside the list of the agent requests. It takes the last room of
             # the pack in the sticky-pack case (test_projects_packs.py).
             "change_agent_answer",
-            "create_project",
             "edit_project",
             "find_conflicts",
             "fit_for_task",

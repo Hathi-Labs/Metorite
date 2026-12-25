@@ -45,10 +45,10 @@ WHEN = {
         "Load to make, change, publish, embed or read a web form or a landing page that "
         "captures leads, or its submissions."),
     "projects": (
-        "Load for tasks, projects and my work: find, create, update, assign and complete. "
+        "Load to create projects and tasks and for my work: find, update, assign, complete. "
         "Also for a question on a named project or task."),
     # SW-43c: the plan pack holds the change of an answer to an agent.
-    "projects-plan": "Load for team load, capacity, a timeline, a plan from a goal, task links, repeats, new projects or to change an unread answer.",
+    "projects-plan": "Load for team load, capacity, a timeline, a plan from a goal, task links, repeats, project settings or to change an unread answer.",
     "projects-structure": "Load to change statuses, task types, custom fields, tags, project access, saved views or project templates.",
     "projects-bulk": "Load for many tasks at once, and to archive, delete, move, merge, attach a file, watch, nudge or undo a change.",
     "projects-reminders": (
