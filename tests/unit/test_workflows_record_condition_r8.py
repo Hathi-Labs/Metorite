@@ -195,6 +195,15 @@ def _statements() -> Any:
 
 @_DB_GATE
 class TestTheConditionOfARecordTriggerOnARealDatabase:
+    @pytest.fixture(autouse=True)
+    def _a_personal_project(self, v):  # noqa: F811
+        """The first card of a person makes the personal project. Two first cards at one
+        time race for it, and that race is older than this slice. So one card comes first."""
+        if not hasattr(v, "carded"):
+            self._carded(v, _hear(v, _config(v.intake[v.org_a])))
+            _sql(v, "DELETE FROM workflow_triggers")
+            v.carded = True
+
     # ── Becomes ─────────────────────────────────────────────────────────
 
     def test_only_the_change_that_gives_the_value_starts_a_run(self, v):  # noqa: F811
@@ -222,6 +231,19 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         second = _write(v, app, "request", {"state": "Shut"}, made[1])
         for late in (second, first, made):
             _emit(v, app, "request", late)
+        assert _statuses(v, wid) == ["paused"]
+
+    def test_a_late_event_of_another_edit_never_takes_the_next_change(self, v):  # noqa: F811
+        """The history page of the first edit starts at the row of the second one, because
+        the first edit did not touch the field. That row has an event of its own."""
+        app = v.intake[v.org_a]
+        wid = _hear(v, _config(app))
+        rec = _write(v, app, "request", {"state": "Open"})[1]
+        edit = _write(v, app, "request", {"need": "Nuts"}, rec)
+        became = _write(v, app, "request", {"state": "Shut"}, rec)
+        _emit(v, app, "request", edit)
+        assert _runs_of(v, wid) == []
+        _emit(v, app, "request", became)
         assert _statuses(v, wid) == ["paused"]
 
     def test_a_record_that_is_created_with_the_value_starts_one_run(self, v):  # noqa: F811
@@ -540,6 +562,20 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         spent = base._one(v, "SELECT snapshot ->> :k AS mark FROM workflow_run_pauses WHERE "
                              "run_id = CAST(:r AS uuid)", k=record_write.WRITTEN, r=run)
         assert spent.mark is None, "the check comes before the claim"
+
+    def test_a_record_that_leaves_the_rows_of_the_owner_writes_nothing(self, v):  # noqa: F811
+        """The field still holds the value, but the owner may not open the record now."""
+        app = v.slips
+        _on_app_role(v, lambda: _roles(v, {"worker": [OWNER_A]}))
+        wid = _hear(v, _config(app, "Bolts", "need", obj="slip"))
+        rec = _write(v, app, "slip", {"who": OWNER_A, "need": "x"}, who=PUBLISHER)[1]
+        _save(v, app, "slip", {"need": "Bolts"}, rec, who=PUBLISHER)
+        [run] = _runs_of(v, wid)
+        [made] = _decisions_of(v, run.id)
+        _write(v, app, "slip", {"who": PUBLISHER}, rec, who=PUBLISHER)
+        got = self._yes(v, run.id, made)
+        assert got.status == "cancelled" and f"({record_condition.GONE})" in got.error
+        assert _written(v) == []
 
     def test_a_fault_of_the_check_writes_nothing_and_names_no_text(self, v, monkeypatch, capfd):  # noqa: F811
         _rec, run, made = self._carded(v, _hear(v, _config(v.intake[v.org_a])))
