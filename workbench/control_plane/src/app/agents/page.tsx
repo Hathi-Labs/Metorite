@@ -2058,12 +2058,15 @@ function AgentSidePanel({
         <PendingCommits agentName={agent.name} />
 
         <div className="flex gap-2 pt-2">
-          <Link
-            href={`/chat?agent=${encodeURIComponent(agent.name)}`}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-primary hover:bg-primary-hover text-sm font-medium text-primary-foreground transition-colors"
-          >
-            <AppIcon name="MessageCircle" className="w-4 h-4" /> Chat
-          </Link>
+          {/* RSA-3 row M: a retired agent starts no new chat. */}
+          {!agent.retired && (
+            <Link
+              href={`/chat?agent=${encodeURIComponent(agent.name)}`}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-primary hover:bg-primary-hover text-sm font-medium text-primary-foreground transition-colors"
+            >
+              <AppIcon name="MessageCircle" className="w-4 h-4" /> Chat
+            </Link>
+          )}
           {agent.dynamic && (
             confirming ? (
               <div className="flex items-center gap-1.5">
