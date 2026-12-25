@@ -1839,7 +1839,7 @@ _STUDIO_WORKFLOWS_RULES = """STUDIO WORKFLOW TOOLS. You hold the tools that make
   safe: it runs the draft, sends nothing and shows no card. Send draft only when the
   member asks for a real test that sends. Else it runs the live version. A real run
   shows ONE card. Send an input only when the member gives one. Then read the run for
-  its state. Never use run_workflow for this.
+  its state. Never use the older tool that runs a workflow by name.
 - CHANGES. studio_workflow_save makes, renames, copies or deletes a workflow. A
   delete always shows ONE card. studio_workflow_build sends the words of the
   member to the workflow helper of the editor. When the helper gives new steps,
