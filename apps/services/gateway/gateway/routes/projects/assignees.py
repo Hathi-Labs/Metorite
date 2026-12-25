@@ -359,7 +359,7 @@ async def _agent_rows(db: Any, needle: str, org: str | None = None) -> list[Pick
     out: list[PickerRow] = []
     for row in rows:
         name = (row.name or "").strip()
-        if not name or name in gone:
+        if not name or name.lower() in gone:
             continue
         if needle and needle not in name.lower() and needle not in (
                 row.description or "").lower():
