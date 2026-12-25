@@ -1448,9 +1448,13 @@ function ProjectsWorkspace() {
         level: NodeLevel;
         /** A name that the chat filled in (OB-5). */
         name?: string;
+        /** The chat or a filled link opened the row (OB-5). */
+        suggested?: boolean;
       }
     | undefined
   >(undefined);
+  /** True while the create of a node runs (`submitProject`). */
+  const nodeSaving = useRef(false);
   const [newTask, setNewTask] = useState("");
   const [treeKey, setTreeKey] = useState(0);
   // The subtree roll-up for the current selection, and the space whose
@@ -4208,7 +4212,9 @@ function ProjectsWorkspace() {
    * keep a half-typed value after a cancel.
    */
   async function submitProject(name: string) {
-    if (!creating) return;
+    // One create at a time: a second press before the answer made a second node.
+    if (!creating || nodeSaving.current) return;
+    nodeSaving.current = true;
     setError(null);
     try {
       const created = await projectsApi.createProject({
@@ -4245,6 +4251,8 @@ function ProjectsWorkspace() {
       // The draft row is KEPT on failure, so the typing is not lost and the
       // refusal is visible beside the thing it refused.
       setError(String((err as Error).message));
+    } finally {
+      nodeSaving.current = false;
     }
   }
 
@@ -5190,6 +5198,7 @@ function ProjectsWorkspace() {
         label: creating.label,
         level: creating.level,
         name: creating.name,
+        suggested: creating.suggested,
       }
     : null;
 
@@ -6419,8 +6428,10 @@ function ProjectsWorkspace() {
         ready={!loading && mountSettled}
         onOpen={(f) => {
           // OB-5: the chat may fill the name. The member saves the row.
+          // The chat's link says `fill.by=chat`, so a link with no name counts too.
           const name = f.name?.trim().slice(0, 200) || undefined;
-          setCreating({ parent: null, kind: "project", label: "New space", level: "space", name });
+          const suggested = f.by !== undefined || f.name !== undefined;
+          setCreating({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
           if (isMobile) setSheet("tree");
           else setRailOpen(true);
         }}

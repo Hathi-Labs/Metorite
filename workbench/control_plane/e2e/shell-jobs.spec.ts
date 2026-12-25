@@ -211,3 +211,33 @@ test("a space that the member names still saves on blur, and a filled one cancel
   await expect.poll(() => made.length).toBe(1);
   expect(JSON.parse(made[0])).toMatchObject({ name: "Mine" });
 });
+
+test("the chat's link with no name takes no focus and saves nothing on blur, and two presses make one space", async ({ page }) => {
+  test.setTimeout(120_000);
+  const made = writes(page, "/api/projects/nodes");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stub(page);
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/projects/nodes", async (r) => {
+    if (r.request().method() !== "POST") return r.fallback();
+    await held;
+    return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "s1", name: "Mine" }) });
+  });
+  await page.goto("/projects?do=new-project&fill.by=chat");
+  const name = page.getByRole("textbox", { name: "New space" });
+  await expect(name).toBeVisible({ timeout: 15_000 });
+  await expect(name).not.toBeFocused();
+  await expect(page.getByText("Opened by AI", { exact: true })).toBeVisible();
+  const save = page.getByRole("button", { name: "Save new space" });
+  await expect(save).toBeDisabled();
+  await name.fill("Mine");
+  await name.blur();
+  await page.waitForTimeout(800);
+  expect(made).toEqual([]);
+  await save.dblclick();
+  await page.waitForTimeout(800);
+  expect(made).toHaveLength(1);
+  release();
+  await expect(name).toHaveCount(0);
+});

@@ -115,7 +115,7 @@ SETUP_STEPS: dict[str, dict[str, str]] = {
         "title": "Invite your team",
         "open": "/settings/organization?do=invite&fill.emails=<addresses>&fill.name=<name>"},
     "first_project": {"title": "Start your first project",
-                      "open": "/projects?do=new-project&fill.name=<name>"},
+                      "open": "/projects?do=new-project&fill.by=chat&fill.name=<name>"},
     "ask_assistant": {"title": "Ask the assistant something", "open": "/chat"},
     "org_profile": {"title": "Add your logo and company details",
                     "open": "/settings/organization?tab=branding"},
@@ -238,10 +238,10 @@ SETUP_NOTE = (
     "Name the open steps, then ask which one to do now. Leave a skipped step out unless the "
     "member asks for it. Open the page of one step with show_in_app, and give the same page as "
     "a link in your reply, because a phone or the full chat does not move. Replace each <...> "
-    "with the member's own words, URL encoded, with a comma between addresses. Leave out a fill "
-    "part that the member did not give, and fill the name with one address only. The link fills "
-    "the form and saves nothing. The member checks it and presses the button, so never say that "
-    "an invite is sent or a space exists. Raise setup only when the member asks for it.")
+    "with the member's own words, URL encoded, with a comma between addresses. With no words for "
+    "a <...>, leave out that part only. Fill the name with one address only. The link fills the "
+    "form and saves nothing. The member checks it and presses the button, so never say that an "
+    "invite is sent or a space exists. Raise setup only when the member asks for it.")
 SETUP_DONE_NOTE = "No setup step is open. Say so in one sentence."
 PREFS_NOTE = "The block holds the member's Home settings. The member wrote the lines."
 

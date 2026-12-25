@@ -306,7 +306,11 @@ export default function OrganizationAdmin() {
   const [filled, setFilled] = useState<InviteFill>(NO_FILL);
   // While a send runs, the dialog neither closes nor starts again, so each result shows.
   const [inviteBusy, setInviteBusy] = useState(false);
+  // After a send, the form holds its results. A job link waits until it closes.
+  const [inviteSent, setInviteSent] = useState(false);
   const closeInvite = () => {
+    setInviteBusy(false);
+    setInviteSent(false);
     setInviting(false);
     setFilled(NO_FILL);
   };
@@ -581,7 +585,7 @@ export default function OrganizationAdmin() {
           reaches this far, and the gateway authorizes the invite itself. */}
       <ShellJob
         id="invite"
-        ready={access.is_admin && !loading && !inviteBusy}
+        ready={access.is_admin && !loading && !inviteSent}
         onOpen={(f) => {
           setTab("members");
           setFilled(inviteFill(f.emails, f.name));
@@ -813,7 +817,10 @@ export default function OrganizationAdmin() {
           roles={roles}
           fill={filled}
           busy={inviteBusy}
-          onBusy={setInviteBusy}
+          onBusy={(busy) => {
+            setInviteBusy(busy);
+            if (busy) setInviteSent(true);
+          }}
           onClose={closeInvite}
           onDone={async (keepOpen) => {
             if (!keepOpen) closeInvite();

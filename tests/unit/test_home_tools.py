@@ -629,7 +629,8 @@ def test_the_page_of_each_step_opens_for_a_member_who_holds_it(step: str) -> Non
     assert iap.refusal(link, held, admin=True) is None
     query = dict(parse_qsl(urlsplit(link).query))
     fills = [k[5:] for k in query if k.startswith("fill.")]
-    assert all(query[f"fill.{k}"] == "ann+1@x.test,bo@x.test" for k in fills)
+    assert all(query[f"fill.{k}"] == "ann+1@x.test,bo@x.test" for k in fills if k != "by")
+    assert query.get("fill.by", "chat") == "chat"
     if "do" not in query:
         assert not fills
         return

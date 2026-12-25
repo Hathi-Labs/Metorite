@@ -131,6 +131,15 @@ export default function InviteForm({
   const [results, setResults] = useState<{ address: string; outcome: InviteOutcome }[]>([]);
   const [loaded, setLoaded] = useState<Role[] | null>(null);
   const resultRef = useRef<HTMLDivElement | null>(null);
+  // `onSent` may close this form and open another before it ends. A form that
+  // left the page must not close the new one, nor free its frame.
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (given) return;
@@ -180,10 +189,10 @@ export default function InviteForm({
           return;
         }
       }
-      if (!stayOpen && clean) onClose();
+      if (!stayOpen && clean && live.current) onClose();
     } finally {
       setBusy(false);
-      onBusy?.(false);
+      if (live.current) onBusy?.(false);
     }
   };
 

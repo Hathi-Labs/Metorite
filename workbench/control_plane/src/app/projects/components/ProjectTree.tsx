@@ -188,6 +188,8 @@ export interface CreatingDraft {
   level: NodeLevel;
   /** A name that the chat or a link filled in (OB-5). The member checks it and saves it. */
   name?: string;
+  /** The chat or a filled link opened the row, with a name or with none (OB-5). */
+  suggested?: boolean;
 }
 
 /**
@@ -224,10 +226,10 @@ function DraftRow({
     if (trimmed) onCommit(trimmed);
     else onCancel();
   };
-  // OB-5: a filled name is a suggestion, never an act (navigation_shell.md §6.4
-  // rule 2). The row can open while the member types in the chat, so it takes no
-  // focus, and leaving the field saves nothing, edited or not. Save and Enter do.
-  const filled = Boolean(draft.name);
+  // OB-5: what the chat opens is a suggestion, never an act (navigation_shell.md
+  // §6.4 rule 2). The row can open while the member types in the chat, so it takes
+  // no focus, and leaving the field saves nothing, edited or not. Save and Enter do.
+  const filled = Boolean(draft.suggested);
   return (
     <li>
       <RailRow
@@ -277,7 +279,7 @@ function DraftRow({
       {filled ? (
         <div className="flex items-center gap-1.5 px-3 py-1 text-xs text-muted-foreground">
           <Icon name="Sparkles" size={13} className="shrink-0 text-primary" />
-          <span className="min-w-0 flex-1">Filled by AI</span>
+          <span className="min-w-0 flex-1">{draft.name ? "Filled by AI" : "Opened by AI"}</span>
           <Button variant="ghost" size="icon-xs" icon="Check" onClick={commit} disabled={!name.trim()} aria-label={`Save ${draft.label.toLowerCase()}`} />
           <Button variant="ghost" size="icon-xs" icon="X" onClick={onCancel} aria-label={`Cancel ${draft.label.toLowerCase()}`} />
         </div>
@@ -1020,7 +1022,7 @@ export function ProjectTree({
       ))}
       {draftAtRoot && onCommitCreate && onCancelCreate ? (
         <DraftRow
-          key={creating!.name ?? ""}
+          key={`${creating!.suggested ? "chat" : "own"}|${creating!.name ?? ""}`}
           draft={creating!}
           depth={0}
           onCommit={onCommitCreate}
