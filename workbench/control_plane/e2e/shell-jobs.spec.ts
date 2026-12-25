@@ -238,6 +238,26 @@ test("the chat's link with no name takes no focus and saves nothing on blur, and
   await save.dblclick();
   await page.waitForTimeout(800);
   expect(made).toHaveLength(1);
+  // While the create runs, the row stays and says so. A second row cannot open and take its place.
+  await expect(page.getByText("Saving…", { exact: true })).toBeVisible();
+  await push(page, "/projects?do=new-project&fill.name=Second");
+  await name.press("Escape");
+  await expect(name).toHaveValue("Mine");
+  await expect(name).not.toBeEditable();
   release();
+  // The link that waited opens after the answer.
+  await expect(name).toHaveValue("Second", { timeout: 15_000 });
+  expect(made).toHaveLength(1);
+  await page.getByRole("button", { name: "Cancel new space" }).click();
   await expect(name).toHaveCount(0);
+});
+
+test("a long filled name shows in full below its field", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stub(page);
+  const long = "Website relaunch for the new year";
+  await page.goto(`/projects?do=new-project&fill.by=chat&fill.name=${encodeURIComponent(long)}`);
+  await expect(page.getByRole("textbox", { name: "New space" })).toHaveValue(long, { timeout: 15_000 });
+  await expect(page.getByText(long, { exact: true })).toBeVisible();
 });

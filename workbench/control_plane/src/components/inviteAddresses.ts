@@ -82,6 +82,19 @@ export const NO_FILL: InviteFill = { text: "", name: "", many: false };
 
 /** A control, format or other character that no person sees. A line break is not one. */
 const HIDDEN = /[^\P{C}\n\r\t]/u;
+/** A character that draws nothing: a blank letter, a variation selector, a Braille blank. */
+const BLANK = /[\p{Default_Ignorable_Code_Point}\u2800]/u;
+
+/**
+ * A name from a link, with each character that draws nothing taken out, so the
+ * member sees all of what they save. The two joiners stay, because Indic scripts
+ * and emoji need them.
+ */
+export function visibleName(name: string | undefined): string {
+  const seen = [...(name ?? "")].filter((ch) => /[\u200c\u200d\ufe0f]/.test(ch) || !(/\p{C}/u.test(ch) || BLANK.test(ch)));
+  const text = seen.join("").trim().slice(0, 200);
+  return /[^\s\u200c\u200d\ufe0f]/.test(text) ? text : "";
+}
 
 /**
  * The start of the form from filled text. The text is a suggestion that a model
@@ -93,7 +106,7 @@ const HIDDEN = /[^\P{C}\n\r\t]/u;
 export function inviteFill(emails: string | undefined, name: string | undefined): InviteFill {
   const raw = emails ?? "";
   const label = (name ?? "").trim().slice(0, 200);
-  if (HIDDEN.test(raw) || HIDDEN.test(label)) return NO_FILL;
+  if (HIDDEN.test(raw) || BLANK.test(raw) || HIDDEN.test(label)) return NO_FILL;
   // "Ann <ann@acme.test>" gives the word and the address.
   const { valid, invalid } = parseAddresses(raw.replace(/[<>"]/g, " "));
   const tokens = [...valid, ...invalid];

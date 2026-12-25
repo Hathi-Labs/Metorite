@@ -190,6 +190,8 @@ export interface CreatingDraft {
   name?: string;
   /** The chat or a filled link opened the row, with a name or with none (OB-5). */
   suggested?: boolean;
+  /** The create of this row runs. The name is fixed until it answers. */
+  busy?: boolean;
 }
 
 /**
@@ -251,6 +253,8 @@ function DraftRow({
           />
           <Input
             autoFocus={!filled}
+            readOnly={draft.busy}
+            aria-busy={draft.busy || undefined}
             inputSize="sm"
             value={name}
             // The placeholder is the level's word ALONE. It does not name
@@ -275,13 +279,20 @@ function DraftRow({
         </form>
         }
       />
-      {/* Below the name, so the rail shows the whole of it to check. */}
+      {/* The rail is narrow, so a long name shows in full below its field: the
+          member checks all of a name that they did not type. */}
+      {filled && name.length > 20 ? (
+        <p className="px-3 pt-1 text-xs break-words text-foreground">{name}</p>
+      ) : null}
+      {draft.busy && !filled ? (
+        <p role="status" className="px-3 py-1 text-xs text-muted-foreground">Saving…</p>
+      ) : null}
       {filled ? (
         <div className="flex items-center gap-1.5 px-3 py-1 text-xs text-muted-foreground">
           <Icon name="Sparkles" size={13} className="shrink-0 text-primary" />
-          <span className="min-w-0 flex-1">{draft.name ? "Filled by AI" : "Opened by AI"}</span>
-          <Button variant="ghost" size="icon-xs" icon="Check" onClick={commit} disabled={!name.trim()} aria-label={`Save ${draft.label.toLowerCase()}`} />
-          <Button variant="ghost" size="icon-xs" icon="X" onClick={onCancel} aria-label={`Cancel ${draft.label.toLowerCase()}`} />
+          <span className="min-w-0 flex-1">{draft.busy ? "Saving…" : draft.name ? "Filled by AI" : "Opened by AI"}</span>
+          <Button variant="ghost" size="icon-xs" icon="Check" onClick={commit} disabled={!name.trim() || draft.busy} aria-label={`Save ${draft.label.toLowerCase()}`} />
+          <Button variant="ghost" size="icon-xs" icon="X" onClick={onCancel} disabled={draft.busy} aria-label={`Cancel ${draft.label.toLowerCase()}`} />
         </div>
       ) : null}
     </li>

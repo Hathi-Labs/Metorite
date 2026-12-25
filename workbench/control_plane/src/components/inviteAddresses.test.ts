@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { afterInvite, fromInviteFailure } from "@/app/settings/organization/lib/inviteSeat";
 
-import { MAX_ADDRESSES, NO_FILL, addressHint, canSend, inviteFill, parseAddresses, resultTone } from "./inviteAddresses";
+import { MAX_ADDRESSES, NO_FILL, addressHint, canSend, inviteFill, parseAddresses, resultTone, visibleName } from "./inviteAddresses";
 
 describe("resultTone", () => {
   it("gives a clean member the success tone, never the destructive one", () => {
@@ -14,6 +14,17 @@ describe("resultTone", () => {
   });
   it("gives a refusal the destructive tone", () => {
     expect(resultTone(fromInviteFailure("Seat limit reached."))).toBe("destructive");
+  });
+});
+
+describe("visibleName", () => {
+  it("takes out what draws nothing, and keeps the joiners and the rest", () => {
+    expect(visibleName("  Web\u200bsite\u202e re\u3164launch ")).toBe("Website relaunch");
+    expect(visibleName("Launch 🚀\ufe0f")).toBe("Launch 🚀\ufe0f");
+    expect(visibleName("\u0928\u094d\u200d\u092f")).toBe("\u0928\u094d\u200d\u092f");
+  });
+  it("is empty for a name that a person cannot see", () => {
+    for (const none of [undefined, "", "  ", "\u3164", "\u200d", "\u2800\ufe0f"]) expect(visibleName(none)).toBe("");
   });
 });
 
@@ -88,5 +99,11 @@ describe("inviteFill (OB-5)", () => {
   });
   it("nothing gives an empty form", () => {
     expect(inviteFill(undefined, undefined)).toEqual(NO_FILL);
+  });
+});
+
+describe("inviteFill and characters that draw nothing", () => {
+  it.each(["a@acme\u3164.test", "a@acme\ufe0f.test", "a@acme\u2800.test"])("empties the fill for %j", (raw) => {
+    expect(inviteFill(raw, undefined)).toEqual(NO_FILL);
   });
 });

@@ -22,6 +22,7 @@ import Button from "@/components/ui/Button";
 import AssistantToggle from "@/components/AssistantToggle";
 import { AppSearchButton, AppTopBar } from "@/components/AppTopBar";
 import { ShellJob } from "@/lib/shell/doJob";
+import { visibleName } from "@/components/inviteAddresses";
 import { CHAT_HREF, OPEN_CHAT_JOB } from "@/lib/runActivity";
 import { askRailSession } from "@/lib/railSessions";
 import { PROJECTS_AGENT } from "@/lib/projectsAgent";
@@ -1455,6 +1456,11 @@ function ProjectsWorkspace() {
   >(undefined);
   /** True while the create of a node runs (`submitProject`). */
   const nodeSaving = useRef(false);
+  const [nodeBusy, setNodeBusy] = useState(false);
+  /** Open or close the draft row. While a create runs, its row stays, so no typed name is lost. */
+  const changeDraft = (next: typeof creating) => {
+    if (!nodeSaving.current) setCreating(next);
+  };
   const [newTask, setNewTask] = useState("");
   const [treeKey, setTreeKey] = useState(0);
   // The subtree roll-up for the current selection, and the space whose
@@ -2619,20 +2625,20 @@ function ProjectsWorkspace() {
                 openTemplatePicker(parent, option.level);
                 return;
               }
-              setCreating({ parent, kind: option.kind, label: option.label, level: option.level });
+              changeDraft({ parent, kind: option.kind, label: option.label, level: option.level });
             }}
             onOpenSettings={setSettingsFor}
             onMove={setMovingNode}
             onDropNode={dropNode}
             onNewSpace={() => {
-              setCreating({
+              changeDraft({
                 parent: null, kind: "project",
                 label: "New space", level: "space",
               });
             }}
             creating={treeDraft}
             onCommitCreate={(name) => void submitProject(name)}
-            onCancelCreate={() => setCreating(undefined)}
+            onCancelCreate={() => changeDraft(undefined)}
             onPicked={() => setSheet(null)}
             actions={treeMenuActions}
             onManageStatuses={manageSpace(setManagingStatuses)}
@@ -4215,6 +4221,7 @@ function ProjectsWorkspace() {
     // One create at a time: a second press before the answer made a second node.
     if (!creating || nodeSaving.current) return;
     nodeSaving.current = true;
+    setNodeBusy(true);
     setError(null);
     try {
       const created = await projectsApi.createProject({
@@ -4253,6 +4260,7 @@ function ProjectsWorkspace() {
       setError(String((err as Error).message));
     } finally {
       nodeSaving.current = false;
+      setNodeBusy(false);
     }
   }
 
@@ -5199,6 +5207,7 @@ function ProjectsWorkspace() {
         level: creating.level,
         name: creating.name,
         suggested: creating.suggested,
+        busy: nodeBusy,
       }
     : null;
 
@@ -6425,13 +6434,13 @@ function ProjectsWorkspace() {
       />
       <ShellJob
         id="new-project"
-        ready={!loading && mountSettled}
+        ready={!loading && mountSettled && !nodeBusy}
         onOpen={(f) => {
           // OB-5: the chat may fill the name. The member saves the row.
           // The chat's link says `fill.by=chat`, so a link with no name counts too.
-          const name = f.name?.trim().slice(0, 200) || undefined;
+          const name = visibleName(f.name) || undefined;
           const suggested = f.by !== undefined || f.name !== undefined;
-          setCreating({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
+          changeDraft({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
           if (isMobile) setSheet("tree");
           else setRailOpen(true);
         }}
@@ -7002,20 +7011,20 @@ function ProjectsWorkspace() {
                 openTemplatePicker(parent, option.level);
                 return;
               }
-              setCreating({ parent, kind: option.kind, label: option.label, level: option.level });
+              changeDraft({ parent, kind: option.kind, label: option.label, level: option.level });
               }}
               onOpenSettings={setSettingsFor}
               onMove={setMovingNode}
               onDropNode={dropNode}
               onNewSpace={() => {
-                setCreating({
+                changeDraft({
                   parent: null, kind: "project",
                   label: "New space", level: "space",
                 });
               }}
                 creating={treeDraft}
               onCommitCreate={(name) => void submitProject(name)}
-              onCancelCreate={() => setCreating(undefined)}
+              onCancelCreate={() => changeDraft(undefined)}
               actions={treeMenuActions}
               onManageStatuses={manageSpace(setManagingStatuses)}
               onManageFields={manageSpace(setManagingFields)}

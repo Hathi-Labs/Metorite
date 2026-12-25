@@ -638,7 +638,7 @@ def test_the_page_of_each_step_opens_for_a_member_who_holds_it(step: str) -> Non
         encoding="utf-8")
     mount = src[src.index(f'id="{query["do"]}"'):][:900]
     for name in fills:
-        assert f"f.{name}" in mount, (step, name)
+        assert re.search(rf"\bf\.{name}\b", mount), (step, name)
 
 
 async def test_the_setup_view_is_dark_without_its_own_flag(gw: Gateway, monkeypatch) -> None:
@@ -663,7 +663,7 @@ async def test_the_setup_view_is_dark_without_its_own_flag(gw: Gateway, monkeypa
 #: gateway route ``/admin/members``. A GET of the roster is not a send.
 _INVITE_SEND = re.compile(
     r"members/invite|send_invite_email"
-    r"|(?:[\"']POST[\"']\s*,\s*|_post\(\s*|\.post\(\s*)(?:f?[\"'][^\"']*/admin/members/?[\"']|\w*\.?MEMBERS_PATH\b)",
+    r"|(?:[\"'](?i:post)[\"']\s*,\s*|_post\(\s*|\.post\(\s*)(?:\w+\s*=\s*)?(?:f?[\"'][^\"']*/admin/members/?[\"']|\w*\.?MEMBERS_PATH\b)",
 )
 
 
@@ -671,6 +671,8 @@ _INVITE_SEND = re.compile(
     ('await oa._send("POST", "/admin/members", body)', True),
     ('await _send(\n    "POST", MEMBERS_PATH, body)', True),
     ('await client.post(f"{base}/admin/members", json=b)', True),
+    ('await _send(method="POST", path="/admin/members", body=b)', True),
+    ('await _send("post", "/admin/members", body)', True),
     ('await _get(MEMBERS_PATH)', False),
     ('await _send("POST", "/admin/members/requests/x/approve", b)', False),
 ])
