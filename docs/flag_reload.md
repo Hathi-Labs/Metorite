@@ -2395,7 +2395,7 @@ An assignment of a Projects task to a retired agent starts no run. The draft con
 Email and the lookups of the notes copilot run the one assistant with read tools only. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
 tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
-pack is off, or where an MCP server can attach. Any
+pack is off, or where an MCP server, an API connection or a dataset tool can attach. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira

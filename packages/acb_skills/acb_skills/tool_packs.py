@@ -4815,7 +4815,7 @@ BATCH_LOADER_RULES = (
 )
 
 #: RSA-3 row E, email half: the line after :data:`BATCH_LOADER_RULES` in a turn
-#: that retired the email assistant too (:func:`batch_mail`).
+#: that retired the email assistant too.
 BATCH_MAIL_RULES = (
     " The Email assistant is not here. Where another rule says to ask it, use the "
     "Email tools yourself, with the same arguments. An email change waits for the "
@@ -4837,7 +4837,9 @@ BATCH_KEPT_OWNERS = frozenset({"email-assistant"})
 
 #: RSA-3 row E, email half: the reads of the email packs that a WhatsApp turn may
 #: hold. The registry marks no tool of the email agent as read-only, so this list
-#: names each one. With writes on, the turn also holds ``whatsapp_acts.EMAIL_ACTS``,
+#: names each one. None sends, and none changes the mailbox at the provider.
+#: ``read_email`` marks the mail as read in Metorite, and ``read_email_attachment``
+#: can save the file in the chat. With writes on, the turn also holds ``whatsapp_acts.EMAIL_ACTS``,
 #: which wait for the member's code, and :data:`BATCH_MAIL_DRAFT`. A new tool of the
 #: packs stays out until a person puts it in a list. Fence:
 #: ``test_whatsapp_mail_pack.py::test_each_email_tool_is_in_one_list``.

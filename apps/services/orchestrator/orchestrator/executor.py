@@ -2489,6 +2489,7 @@ async def _apply_pack_turn(
     agent_config: dict[str, Any] | None,
     is_authorized: Any = None,
     read_only: bool = False,
+    batch_mail: bool | None = None,
 ) -> Any:
     """Await the read of :func:`_start_pack_turn` and apply layer (a).
 
@@ -2520,7 +2521,7 @@ async def _apply_pack_turn(
                 agents, turn, run_ctx, allowed=allowed, agent_name=agent_name,
                 tool_scope=tool_scope, agent_config=agent_config,
                 bullets=PACK_DELEGATION_BULLETS, offer_loader=False,
-                is_authorized=is_authorized, read_only=True,
+                is_authorized=is_authorized, read_only=True, batch_mail=batch_mail,
             )
         return await _apply_tool_packs(
             agents, turn, run_ctx, allowed=allowed, agent_name=agent_name,
@@ -6929,6 +6930,9 @@ class _BatchPacks:
     applied: Any = None
     #: The read of the turn (:func:`_start_pack_turn`), once for all attempts.
     read: asyncio.Future[Any] | None = None
+    #: RSA-3 row E: a retry holds the answer of the first attempt here. True when
+    #: that attempt read the mail itself, False when it kept the email assistant.
+    mail: bool | None = None
     #: RSA-3 row A: the packs of a consult run (``orchestrator.consult``). With
     #: one, the run holds the read tools of these packs and nothing else.
     consult: tuple[str, ...] = ()
@@ -6994,11 +6998,15 @@ def _retry_packs(packs: _BatchPacks | None) -> _BatchPacks | None:
     with no pack and no loader has no path to that work. The copy starts with
     nothing applied, so the retry makes its own run key and record. It keeps
     *read*, so the retry chooses the packs that the first attempt chose. A
-    pack that the model loaded in the first attempt is then on offer again."""
+    pack that the model loaded in the first attempt is then on offer again. It
+    keeps the same path to the mail (*mail*), because a retry only narrows."""
     record = getattr(getattr(packs, "applied", None), "record", None)
     if packs is None or not getattr(record, "retired", None):
         return None
-    return dataclasses.replace(packs, applied=None)
+    from acb_skills.tool_packs import BATCH_KEPT_OWNERS
+
+    return dataclasses.replace(packs, applied=None,
+                               mail=record.retired >= BATCH_KEPT_OWNERS)
 
 
 def _bind_batch_packs(packs: _BatchPacks | None) -> None:
@@ -7031,6 +7039,7 @@ async def _apply_batch_packs(
         packs.read, agents, packs.run_ctx, agent_name=agent_name,
         tool_scope=_job_tool_scope(agent_name, loaded.config.get("tool_scope") or None),
         agent_config=loaded.config, is_authorized=packs.is_authorized, read_only=True,
+        batch_mail=packs.mail,
     )
 
 

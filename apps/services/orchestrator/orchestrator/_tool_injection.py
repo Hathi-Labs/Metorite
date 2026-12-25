@@ -6269,10 +6269,11 @@ async def _batch_mail_open(
     packs in place of the email assistant.
 
     Each of these must hold: the pack ``email`` is on for the run (*allow*, after
-    the admin's toggles), its owner module loads, and no MCP server can attach
-    (:func:`_mcp_may_attach`, which fails closed). A run that reads the mail of
-    strangers holds no such server (OA-7b), and the member must not lose the
-    servers, so the turn then keeps the email assistant."""
+    the admin's toggles), its owner module loads, no MCP server can attach
+    (:func:`_mcp_may_attach`), and no API or dataset tool can attach
+    (:func:`_api_may_attach`). Both lookaheads fail closed. A run that reads the
+    mail of strangers holds none of those tools (OA-7b), and the member must not
+    lose them, so the turn then keeps the email assistant."""
     if "email" not in allow or _pack_owner_module("email-assistant") is None:
         return False
     if await _mcp_may_attach(
@@ -6280,7 +6281,38 @@ async def _batch_mail_open(
             is_authorized=is_authorized, held_untrusted=False):
         _log.info("executor.specialists_kept", reason="mcp_beside_mail")
         return False
+    if await _api_may_attach(agent, agent_name, run_ctx, is_authorized):
+        _log.info("executor.specialists_kept", reason="api_beside_mail")
+        return False
     return True
+
+
+async def _api_may_attach(
+    agent: Any, agent_name: str, run_ctx: Mapping[str, Any], is_authorized: Any,
+) -> bool:
+    """True when :func:`_inject_api_connections` can put a tool in this WhatsApp
+    run, asked before the packs load (RSA-3 row E). It asks the one gate
+    (:func:`_api_run_gate`) for the bound tenant, then the flag of the datasets,
+    then the connections of the member. A connection that needs a reconnect counts
+    too, because its line leaves with the tools. A fault reads as True."""
+    try:
+        gate = _api_run_gate(agent, agent_name, organization_id=None,
+                             is_authorized=is_authorized, batch_thread=False,
+                             no_egress=bool(run_ctx.get("no_egress")))
+        if gate is None:
+            return False
+        from gateway.routes import api_connections as routes
+
+        from orchestrator import data_tools
+
+        org, member, has = gate
+        if data_tools.flag_on(org):
+            return True
+        return bool(await routes.chat_connections(routes.ChatCaller(
+            organization_id=org, email=member, has_permission=has)))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.pack_api_lookahead_failed", error=type(exc).__name__)
+        return True
 
 
 def _log_retired(record: Any, pool: Sequence[Any]) -> None:
@@ -6364,6 +6396,7 @@ async def _apply_tool_packs(
     offer_loader: bool = False,
     is_authorized: Any = None,
     read_only: bool = False,
+    batch_mail: bool | None = None,
 ) -> PackApply | None:
     """Put the packs of this turn in the run (layer (a), §4.2.2).
 
@@ -6372,7 +6405,9 @@ async def _apply_tool_packs(
     (``tool_packs.batch_read_tools``) and skips a build with none. The record
     is read-only: no owner leaves, no hand-off refuses, and the persona keeps
     its bytes with ``tool_packs.batch_rules`` after it. The executor passes
-    no loader with it.
+    no loader with it. RSA-3 row E: *batch_mail* is the first answer of
+    :func:`_batch_mail_open`, which a retry passes, so both attempts hold the
+    same path to the mail.
 
     *turn* is the ``tool_packs.PackTurn`` that the executor read beside the
     load. *allowed* is ``tool_packs.packs_on`` of the bound tenant. The
@@ -6458,7 +6493,10 @@ async def _apply_tool_packs(
     acts: frozenset[str] = frozenset()
     if read_only and retired:
         acts = tool_packs.batch_acts(org)
-        if await _batch_mail_open(agent, agent_name, allow, run_ctx, is_authorized):
+        if batch_mail is None:
+            batch_mail = await _batch_mail_open(
+                agent, agent_name, allow, run_ctx, is_authorized)
+        if batch_mail:
             acts |= tool_packs.batch_mail_tools()
         else:
             retired -= tool_packs.BATCH_KEPT_OWNERS

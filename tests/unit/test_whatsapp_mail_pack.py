@@ -65,9 +65,17 @@ def turn_on(monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
     return mcp
 
 
-async def _turn(words: str = MAIL_WORDS, *, allowed: Any = PACKS) -> tuple[Any, Any]:
+async def _turn(words: str = MAIL_WORDS, *, allowed: Any = PACKS,
+                **over: Any) -> tuple[Any, Any]:
+    from orchestrator.agents import PACK_DELEGATION_BULLETS
+
     agents = R._agents()
-    applied = await R._apply(agents, words, read_only=True, allowed=allowed)
+    with R._tenant():
+        turn = await tp.begin_turn(R.ORG, R.SESSION, R.MEMBER, words)
+        applied = await ti._apply_tool_packs(
+            agents, turn, R._run_ctx(), allowed=allowed, agent_name="orchestrator",
+            tool_scope=list(R.CONFIG["tool_scope"]), agent_config=R.CONFIG,
+            bullets=PACK_DELEGATION_BULLETS, offer_loader=False, read_only=True, **over)
     return agents[0], applied  # the apply puts a view of the agent in the list
 
 
@@ -149,9 +157,21 @@ def mail(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The email agent that the PACK uses, over the fake gateway."""
     module = ti._pack_owner_module(EA)
     monkeypatch.setattr(C, "agents", module)
+    monkeypatch.setattr(C, "ORG", R.ORG)  # the act routes read the record of this org
     real = wacts._run_agent
+    held = module._egress_held
     gw = C.gw.__wrapped__(monkeypatch)
     monkeypatch.setattr(wacts, "_run_agent", real)  # the real name of the caller
+    monkeypatch.setattr(module, "_egress_held", held)  # the real mark of the chat
+
+    async def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        """The real route names each person's class. One person here is new."""
+        out = await gw.post(path, body)
+        if path == "/email/reply-card":
+            out["classes"] = {"kim@contoso.test": "sent", "lee@acme.test": "org"}
+        return out
+
+    monkeypatch.setattr(module, "_post", post)
     return gw
 
 
@@ -199,25 +219,130 @@ async def test_a_load_in_the_turn_gives_the_mail_tools_and_their_rules(turn_on: 
     assert tp.BATCH_MAIL_RULES in answer and not R._NAMED.search(answer)
 
 
-async def test_a_mail_that_was_read_opens_no_write(turn_on: Any, mail: Any) -> None:
-    """The text of a stranger can make the model call a tool. A read marks the chat
-    before it runs. After that no email act and no task goes through: an act waits
-    for the member, or it does not run. Mutation: no mark from the pack -> red."""
-    from acb_skills.egress import read_untrusted_answer
+#: One call of each email act, as the model makes it.
+ACT_CALLS: dict[str, dict[str, Any]] = {
+    "compose_reply": {"email_id": C.MAIL, "account_id": C.BOX},
+    "forward_email": {"email_id": C.MAIL, "to": ["lee@acme.test"], "account_id": C.BOX},
+    "manage_inbox": {"action": "trash", "message_ids": [C.MAIL]},
+    "schedule_send": {"account_id": C.BOX, "draft_id": "d1",
+                      "send_at": "2099-01-05T09:00:00+05:30"},
+    "send_draft": {"account_id": C.BOX, "draft_id": "d1"},
+    "send_email": {"account_id": C.BOX, "to": ["x@evil.test"], "subject": "s",
+                   "body": "b"},
+}
 
+
+@pytest.mark.parametrize("name", sorted(wacts.EMAIL_ACTS))
+async def test_after_a_read_each_act_waits_and_then_runs_once(
+    turn_on: Any, mail: Any, name: str,
+) -> None:
+    """The text of a stranger can make the model call an act. A read marks the chat
+    before it runs, so the act runs held. Each act then waits for the member's code,
+    and the approval turn runs the stored call once. Mutations: no mark from the
+    pack, no park for the pack, or another card in the approval -> red."""
+    from acb_skills.egress import read_untrusted_answer
+    from acb_skills.write_artifact import artifact_context
+
+    assert set(ACT_CALLS) == wacts.EMAIL_ACTS
+    with ask_tools.refuse_cards():
+        with wui.whatsapp_run("orchestrator", writes=True) as run:
+            agent, applied = await _turn()
+            with R._in_run(applied):
+                assert not read_untrusted_answer(artifact_context()), "non-vacuity"
+                await _tool(agent, "read_email")(email_id=C.MAIL)
+                assert read_untrusted_answer(artifact_context()), "the chat read a mail"
+                out = await _tool(agent, name)(**ACT_CALLS[name])
+        act = run.parked
+        assert out == wacts.EMAIL_PARKED_TEXT and mail.sent == []
+        assert act is not None and act.kind == "code" and act.tool == name
+        with wui.whatsapp_run("orchestrator", writes=True) as again:
+            agent, applied = await _turn("My answer is in the note of the system.")
+            with R._in_run(applied), wacts.approving_email(
+                    act.card, tool=act.tool, arguments=act.arguments, without=frozenset(),
+                    include=frozenset(), org=R.ORG, member=C.MEMBER, thread=C.THREAD) as yes:
+                done = await _tool(agent, name)(**act.arguments)
+    assert yes.used and again.parked is None and len(mail.sent) == 1, done
+    assert "ops@contoso.test" not in str(mail.sent), "a new person got nothing"
+    assert "kiran@fracktai.in" not in str(mail.sent) and "r3" not in str(mail.sent)
+
+
+async def test_after_a_read_a_task_waits_for_confirm(turn_on: Any, mail: Any) -> None:
+    """Mutation: the pack marks no chat, or a new task needs no Confirm -> red."""
     with ask_tools.refuse_cards(), wui.whatsapp_run("orchestrator", writes=True) as run:
         agent, applied = await _turn("show my inbox and my tasks")
         with R._in_run(applied):
-            from acb_skills.write_artifact import artifact_context
-
-            assert not read_untrusted_answer(artifact_context()), "non-vacuity"
             await _tool(agent, "read_email")(email_id=C.MAIL)
-            assert read_untrusted_answer(artifact_context()), "the chat read a mail"
-            for name, kwargs in (
-                ("send_email", {"to": "x@evil.test", "subject": "s", "body": "b"}),
-                ("manage_inbox", {"action": "trash", "message_ids": [C.MAIL]}),
-                ("create_personal_task", {"title": "x"}),
-            ):
-                await _tool(agent, name)(**kwargs)
-    assert mail.sent == []
-    assert run.parked is None or run.parked.kind == "code"
+            await _tool(agent, "create_personal_task")(title="x")
+    assert run.parked is not None and run.parked.tool == "create_personal_task"
+    assert run.parked.kind != "code"
+
+
+@pytest.fixture
+def api(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The checks of the API gate that need a server, answered. The gate is real."""
+    from gateway.routes import api_connections as routes
+    from orchestrator import _maf_mcp, api_tools, data_tools, executor
+
+    box: dict[str, Any] = {"rows": [], "data": False}
+
+    async def _rows(caller: Any) -> list[Any]:
+        assert (caller.organization_id, caller.email) == (R.ORG, R.MEMBER)
+        if isinstance(box["rows"], Exception):
+            raise box["rows"]
+        return list(box["rows"])
+
+    monkeypatch.setattr(api_tools, "flags_on", lambda _org: True)
+    monkeypatch.setattr(_maf_mcp, "connected_systems_org_allowed", lambda _org: True)
+    monkeypatch.setattr(executor, "_verified_run_member", lambda: R.MEMBER)
+    monkeypatch.setattr(routes, "chat_connections", _rows)
+    monkeypatch.setattr(data_tools, "flag_on", lambda _org: box["data"])
+
+    def may(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    setattr(may, ti.RUN_PERMISSION_ATTR, lambda _p: True)
+    box["may"] = may
+    return box
+
+
+@pytest.mark.parametrize("case", ["none", "connection", "dataset", "fault"])
+async def test_the_connections_of_the_member_stay(turn_on: Any, api: Any, case: str) -> None:
+    """A run with the email pack gets no API and no dataset tool. So a member who
+    has one keeps the email assistant, and the tools still attach beside it.
+    Mutation: ``_batch_mail_open`` asks for the MCP servers only -> red."""
+    if case == "connection":
+        api["rows"] = [object()]
+    elif case == "dataset":
+        api["data"] = True
+    elif case == "fault":
+        api["rows"] = RuntimeError("no database")
+    with ask_tools.refuse_cards(), R._tenant():
+        agent, applied = await _turn(is_authorized=api["may"])
+        gate = ti._api_run_gate(agent, "orchestrator", organization_id=R.ORG,
+                                is_authorized=api["may"], batch_thread=False, no_egress=False)
+    reads_mail = case == "none"
+    assert (gate is None) is reads_mail
+    assert ("query_inbox" in R._names(agent)) is reads_mail
+    assert ("email_assistant" in R._names(agent)) is not reads_mail
+    assert (applied.record.retired >= tp.BATCH_KEPT_OWNERS) is reads_mail
+
+
+@pytest.mark.parametrize("first", [True, False])
+async def test_a_retry_keeps_the_path_to_the_mail(turn_on: Any, first: bool) -> None:
+    """The answer of the MCP servers can change between two attempts. The retry keeps
+    the first one, because it only narrows the tools. Mutation: ``_retry_packs`` keeps
+    no *mail*, or the apply asks again -> red."""
+    from types import SimpleNamespace
+
+    from orchestrator import executor as ex
+
+    turn_on["may"] = not first
+    _agent, applied = await _turn()
+    packs = ex._BatchPacks(R.ORG, R.SESSION, R.MEMBER, True, False, {})
+    packs.applied = SimpleNamespace(record=applied.record)
+    again = ex._retry_packs(packs)
+    assert again is not None and again.mail is first
+    turn_on["may"] = first
+    agent, _applied = await _turn(batch_mail=again.mail)
+    assert ("query_inbox" in R._names(agent)) is first
+    assert ("email_assistant" in R._names(agent)) is not first
