@@ -1207,7 +1207,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 - The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).
 - A lawyer reads the notice before a customer uses it.
 - The flip of `TEAM_CHATS_VOICE_ORGS` (TC-8b, §7.11). The flip asks one question. The group notice says only that Mira reads the group, and a voice note goes to a speech service. Must the notice say so, and must a group that is linked already post it again? The recommendation is yes to both.
-- The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first, and only when the code of FILES-2 runs, because it writes the time that the list needs. The notice in the group must say that Metorite keeps the photos and the files. Before the flip, read `VmHWM` of the link service with a paired device and one file of 16 MB. Nobody measured a connected device yet.
+- The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first, and only when the code of FILES-2 runs, because it writes the time that the list needs. The notice in the group must say that Metorite keeps the photos and the files. Before the flip, read `VmHWM` of the link service with a paired device, one file of 16 MB and one answer of Mira (FO-71b) at the same time. Nobody measured a connected device yet.
 - The flip of `TEAM_CHATS_DAY_PUSH_ORGS` (TC-9d, §7.13.5), after the owner sees the push on a phone.
 - The build flag `NEXT_PUBLIC_TEAM_CHATS_SHARE` (TC-L7, §7.14), after one test on a real Android phone. The test is: "Export chat", "Without media", the app in the sheet, and the dialog with the file.
 

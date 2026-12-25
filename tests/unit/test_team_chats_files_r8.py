@@ -26,6 +26,7 @@ Mutation table (R7).
 | M11 | the policy of the table goes | ``test_an_org_reads_no_file_of_another_org`` |
 | M12 | ``lock_channel`` goes | ``test_an_unlink_takes_the_group_first`` |
 | M15 | a Disconnect locks a group, or drops the files with the device row held | ``test_a_busy_group_stops_no_disconnect`` |
+| M16 | a file locks the device before the link | ``test_a_file_takes_the_link_before_the_device`` |
 | M13 | the guard of an org with no row goes | ``test_a_database_with_no_file_deletes_no_object`` |
 | M14 | the purge has no deadline or runs first | ``test_a_store_that_hangs_holds_no_teardown_and_no_answer`` |
 
@@ -573,6 +574,32 @@ async def test_an_unlink_takes_the_group_first(ns) -> None:
             assert await wa_link.open_link(db, kit.GROUP, lock=True) is not None
         await asyncio.wait_for(other, 10)
     assert _rows(ns) == []
+
+
+@_DB_GATE
+async def test_a_file_takes_the_link_before_the_device(ns) -> None:
+    """The purge of a member holds the link, and then it needs the device
+    (``wa_link.forget_member``). A file that holds the device deadlocks with it."""
+    from acb_common.db import tenant_session
+    from sqlalchemy import text
+
+    cid = await _link(ns)
+    body = {"device": kit.DEVICE_A, "group_id": kit.GROUP}
+
+    async def record() -> Any:
+        async with tenant_session(ns.a) as db:
+            return await group_files._link(db, ns.a, body, lock=True)
+
+    async with tenant_engine_scope(ns.dsn):
+        async with tenant_session(ns.a) as db:
+            await db.execute(text("SELECT 1 FROM team_chat_wa_links FOR UPDATE"))
+            other = asyncio.create_task(record())
+            await asyncio.sleep(0.4)
+            assert not other.done()
+            # NOWAIT: an error here is the lock that the file must not hold yet.
+            await db.execute(text("SELECT 1 FROM team_chat_wa_devices FOR UPDATE NOWAIT"))
+        link = await asyncio.wait_for(other, 10)
+    assert link is not None and link[0] == cid
 
 
 @_DB_GATE
