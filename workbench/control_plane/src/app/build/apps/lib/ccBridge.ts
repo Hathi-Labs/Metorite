@@ -61,8 +61,11 @@ import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeError
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
 import { ASSET_NAME, type AssetBytes, isClickAction, type PageChanges, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
+import { type HiddenMemory, hiddenStop, newHiddenMemory, noteHidden } from "@/lib/studio/hiddenMemory";
+import { type Rights, type WriteVerb, maySet, mayWrite, readOnlyWords, wordsFor } from "@/lib/studio/memberCan";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
+import { writeBody } from "@/lib/studio/outsideKit/writeBody";
 import {
   BYTES_REASON, MAX_FILE_BYTES, fileRef, holdsBytes, pickRequest,
   type FileBytes, type FileRef, type PickRequest, type PickedFile, type UploadedFile,
@@ -1065,6 +1068,22 @@ export type ScreenAskHandler = (
 
 /** STU-L1c D6a. The reason of a `door.run` in a host with no ask handler. */
 export const NO_ASK_REASON = "This screen cannot ask for a change here.";
+/** SHARE-1f-2. A write of a member who does not own the app, after the click ended. No card can store it. */
+export const PRESS_AGAIN_REASON = "The save did not start in time. Press Save again.";
+/** SHARE-1f-2. A second write of one press, after the first one was saved. A new press can send the first one again. */
+export const SECOND_WRITE_REASON =
+  "This change was not saved. The change before it was saved. Load the page again before you save, so that nothing is saved twice.";
+/** SHARE-1f-2. A write that needs a card, for a member who does not own the app, in an org with no click writes. */
+export const NO_CARD_REASON = "Nothing was saved. This screen cannot make this change for you. Ask the owner of the app to make it.";
+/** SHARE-1f-2. The same for a delete. The role deletes, so the page of the record can do it, if the app has one. */
+export const NO_DELETE_REASON =
+  "Nothing was deleted. This screen cannot delete a record for you. Delete it on the page of the record, or ask the owner of the app.";
+/** SHARE-1f-2. A write that names a field which the member does not set or does not read. `key` is its name in the app. */
+export const closedKeyReason = (key: string): string =>
+  `Nothing was saved. You cannot change the field ${key} on this screen. If your rights changed, load the page again.`;
+/** SHARE-1f-2. A write after the rights changed. The screen can hold an empty value that the member never saw. */
+export const OLD_SCREEN_REASON =
+  "Nothing was saved. The page is older than your rights in this app. Load the page again, and then make the change.";
 /** STU-FILE Q6. The reason of a `door.pickFile` in a host with no picker. */
 export const NO_PICKER_REASON = "This screen cannot pick a file here.";
 /** STU-FILE Q6. The reason of a `door.file` or a `door.download` on a door that reads no file. */
@@ -1332,6 +1351,13 @@ export interface ScreenDispatcherOptions {
    * `clicked`, and the cell stores it at once. Absent or false: each `door.run` is as in L1c.
    */
   clickWrites?: boolean;
+  /**
+   * SHARE-1f-2. What the member may write now. With `can`, no ask goes out, because the gateway refuses each ask of a
+   * viewer, and the count of changes holds no card. No `can` (the owner, or the flag off) changes nothing.
+   */
+  rights?: () => Rights | undefined;
+  /** SHARE-1f-2. What the document of this frame could not show. It outlives a dispatcher (`CustomScreen`). Default: a new one. */
+  hidden?: HiddenMemory;
   /** STU-L1e D3. The gate of one write for each activation. Default: {@link pageClickGate}. */
   clickGate?: ClickGate;
   /**
@@ -1373,6 +1399,18 @@ export type ScreenDispatcher = BridgeDispatcher & {
 const ASSET_NAMES_MAX = 40;
 const ASSET_CALLS_PER_SECOND = 40;
 
+const OBJECT_WRITE = /^object:([a-z][a-z0-9_]{0,47})\.(create|update|delete)$/;
+
+/**
+ * SHARE-1f-2. A refusal as a screen shows it to `who`, a viewer with `can`. The server puts the name of a field in
+ * backticks, and the frame reads a backtick as a note for the author (`DEV_REASON_SOURCE`). So the marks go.
+ * ⚠️ Write it as an escape here, because a lone backtick blinds the reader of `tests/unit/test_chat_parity.py`.
+ */
+function plainRefusal(err: unknown, who: Rights): unknown {
+  return err instanceof BridgeCallError && err.reason
+    ? new BridgeCallError(err.code, wordsFor(who, err.reason).split("\u0060").join("")) : err;
+}
+
 /**
  * The dispatcher of one screen frame (L1a D4). The methods table holds
  * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
@@ -1413,6 +1451,61 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   const gate = clickWrites ? (opts.clickGate ?? pageClickGate()) : null;
   gate?.stamp();
   let clicks = 0;
+  // SHARE-1f-2. The rights of a member who does not own the app, or null for each other member.
+  // What the document of the frame could not show since it loaded (`hiddenMemory.ts`). The page owns it.
+  const memory = opts.hidden ?? newHiddenMemory();
+  const viewer = (): Rights | null => {
+    const who = opts.rights?.();
+    if (!who?.can) return null;
+    noteHidden(memory, who);
+    return who;
+  };
+  viewer();
+  /**
+   * The refusal of a write of `data`, or null. It is about lost values and plain words, and the door decides the rest.
+   * An update stops at a key whose stored value the screen could not show, because the door takes an unchanged value of
+   * each other closed key. It stops at a line under a closed lines key too: the door takes no such line, also with no
+   * change, and the rights of the page can be old. A create has nothing to lose, so only a closed key with a value stops there. The door
+   * drops `null` there, and "" of an optional field with no level. An undefined value never leaves the page.
+   */
+  const shutKey = (who: Rights, object: string, verb: string, data: unknown): BridgeCallError | null => {
+    for (const [key, value] of data && typeof data === "object" && !Array.isArray(data) ? Object.entries(data) : []) {
+      if (value === undefined) continue;
+      const blank = value === null || (typeof value === "string" && !value.trim());
+      const child = who.childOf?.[`${object}.${key}`];
+      const shut = !maySet(who, object, key) && (verb === "create" ? !blank : !!child && Array.isArray(value) && value.length > 0);
+      const stop = shut ? "closed" : verb === "create" ? null : hiddenStop(memory, who, object, key);
+      if (stop) return new BridgeCallError("door_refused", stop === "old" ? OLD_SCREEN_REASON : closedKeyReason(key));
+      for (const line of child && Array.isArray(value) ? value as ({ id?: unknown; data?: unknown } | null)[] : []) {
+        const no = shutKey(who, child!, line?.id !== undefined ? "update" : "create", line?.data);
+        if (no) return no;
+      }
+    }
+    return null;
+  };
+  /**
+   * The data of a write with no empty list of a closed key in a new record or a new line: the door refuses that list, and
+   * it holds no value. An update keeps its own lists. The answer is `data` itself when nothing leaves it.
+   */
+  const noEmptyLists = (who: Rights, object: string, verb: string, data: unknown): unknown => {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+    const all = Object.entries(data);
+    const kept = all.flatMap(([key, v]): [string, unknown][] => {
+      if (!Array.isArray(v)) return [[key, v]];
+      if (verb === "create" && v.length === 0 && !maySet(who, object, key)) return [];
+      const child = who.childOf?.[`${object}.${key}`];
+      if (!child) return [[key, v]];
+      const lines = v.map((line: { id?: unknown; data?: unknown } | null) => {
+        const was = line?.data;
+        const now = noEmptyLists(who, child, line?.id !== undefined ? "update" : "create", was);
+        return now === was ? line : { ...line, data: now };
+      });
+      return [[key, lines.some((line, i) => line !== v[i]) ? lines : v]];
+    });
+    return kept.length === all.length && kept.every(([, v], i) => v === all[i][1]) ? data : Object.fromEntries(kept);
+  };
+  // The last click write of this member: its answer, and when it ended (infinite while it runs).
+  let last: { saved: Promise<boolean>; endedAt: number } | null = null;
   // STU-FILE Q6. One pick at a time, and at most `uploads_per_mount` for this frame.
   let picking = false;
   let picks = 0;
@@ -1572,6 +1665,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       : {}),
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
+      // SHARE-1f-2: what is hidden now is not in this answer.
+      viewer();
       // STU-CF-R3: an invented action fails loud. The frame logs the reason (`frameDoor`).
       const unknown = opts.door.vet?.(source.action);
       if (unknown) throw new BridgeCallError("door_refused", unknown);
@@ -1589,26 +1684,57 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       }, gone);
     },
     "door.run": async (args, gone) => {
-      const { action, args: body } = runArgs(args);
+      const { action, args: given } = runArgs(args);
+      let body = given;
       const unknown = opts.door.vet?.(action);
       if (unknown) throw new BridgeCallError("door_refused", unknown);
       const ask = opts.ask;
       if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
+      const who = viewer();
+      const write = who ? OBJECT_WRITE.exec(action) : null;
+      if (who && !(write && mayWrite(who, write[1], write[2] as WriteVerb))) throw new BridgeCallError("door_refused", readOnlyWords(who));
+      if (who && write) {
+        // The door wraps a bare row in `data` later (`writeBody`), so the guard reads the wrapped one too.
+        let sent: Record<string, unknown>;
+        try {
+          sent = writeBody(action, body);
+        } catch {
+          throw new BridgeCallError("door_refused", BYTES_REASON);
+        }
+        const data = noEmptyLists(who, write[1], write[2], sent.data);
+        if (data !== sent.data) body = sent = { ...sent, data };
+        const no = shutKey(who, write[1], write[2], sent.data);
+        if (no) throw no;
+      }
       if (asking) throw new BridgeCallError("runtime_busy");
       // STU-L1e D4. Read at once, before any wait: the gate asks the activation of the parent now.
       const clicked = gate !== null && isClickAction(action) && clicks < lim.click_writes_per_mount && gate.take();
       if (clicked) clicks += 1;
-      else if (asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
+      else if (who) {
+        if (gate === null || !isClickAction(action)) throw new BridgeCallError("door_refused", write?.[2] === "delete" ? NO_DELETE_REASON : NO_CARD_REASON);
+        if (clicks >= lim.click_writes_per_mount) throw new BridgeCallError("runtime_busy");
+        // One press gives one write. A screen that sends two after one press gets the truth about the first one.
+        const near = last !== null && now() - last.endedAt < CLICK_SPAN_MS;
+        throw new BridgeCallError("door_refused", near && await last!.saved ? SECOND_WRITE_REASON : PRESS_AGAIN_REASON);
+      } else if (asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
       else {
         asking = true;
         asks += 1;
       }
+      let done: (saved: boolean) => void = () => undefined;
+      const mine = { saved: new Promise<boolean>((r) => { done = r; }), endedAt: Infinity };
+      if (who) last = mine;
       try {
         const out = await ask(action, body, gone, clicked || undefined);
+        done((out as { ok?: unknown } | null)?.ok === true);
         if (gone.aborted) throw gone.reason;
         if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
         return out;
+      } catch (err) {
+        throw who ? plainRefusal(err, who) : err;
       } finally {
+        done(false);
+        mine.endedAt = now();
         if (!clicked) {
           asking = false;
           // STU-L1e D3: a click on Approve or Decline of the card is not a Save.
@@ -1618,10 +1744,13 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
     // Task 6459. The two counts of this frame live here only, so a screen asks for them and never counts for itself.
     // A click write needs a click write left, and each other write needs a card left.
-    "door.changes": async (): Promise<PageChanges> => ({
-      left: Math.max(0, lim.asks_per_mount - asks) + (clickWrites ? Math.max(0, lim.click_writes_per_mount - clicks) : 0),
-      card: asking,
-    }),
+    // SHARE-1f-2: a member who does not own the app has no card, and has a click write only with a role that writes.
+    "door.changes": async (): Promise<PageChanges> => {
+      const who = viewer();
+      const cards = who ? 0 : Math.max(0, lim.asks_per_mount - asks);
+      const saves = clickWrites && (!who || Object.keys(who.can ?? {}).some((o) => mayWrite(who, o, "create") || mayWrite(who, o, "update")));
+      return { left: cards + (saves ? Math.max(0, lim.click_writes_per_mount - clicks) : 0), card: asking };
+    },
     // STU-FILE Q6. The rate passed in `run`. The args come next, then the picker opens with NO wait before
     // it, so the activation of the click in the frame still holds. Then the size, the accept, the thumbnail
     // and the upload. A door with no `upload` (the preview) sends no byte and answers `id: null`.
@@ -1634,6 +1763,12 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       }
       const picker = opts.picker;
       if (!picker) throw new BridgeCallError("door_refused", NO_PICKER_REASON);
+      // SHARE-1f-2: no file window opens for a member whose roles do not write the object.
+      const who = viewer();
+      if (who && !mayWrite(who, req.object, "create") && !mayWrite(who, req.object, "update")) {
+        throw new BridgeCallError("door_refused", readOnlyWords(who));
+      }
+      if (who && !maySet(who, req.object, req.field)) throw new BridgeCallError("door_refused", closedKeyReason(req.field));
       if (picking || picks >= lim.uploads_per_mount) throw new BridgeCallError("runtime_busy");
       picking = true;
       picks += 1;
@@ -1663,7 +1798,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
           try {
             up = await upload.call(opts.door, req.object, req.field, file);
           } catch (err) {
-            throw doorRefusal(err);
+            throw who ? plainRefusal(doorRefusal(err), who) : doorRefusal(err);
           }
           if (gone.aborted) throw gone.reason;
           const saved: PickedFile = { id: up.id, name: up.name, mime: up.mime, size: up.size, preview };

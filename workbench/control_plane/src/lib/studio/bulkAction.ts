@@ -25,6 +25,7 @@ import { refusalText } from "./boardMove";
 import { doorPrefix, type StudioDataDoor } from "./dataDoor";
 import { MAX_BULK_ACTIONS } from "./manifest";
 import { WAITING_SENTENCE } from "./doorWords";
+import { type Rights, mayRun } from "./memberCan";
 import type { DeclaredAction } from "./realDoor";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
 
@@ -47,20 +48,20 @@ export function plainActionName(id: string): string {
 
 /**
  * The bulk actions that this member may run on a table of `object`, in the order of the page.
- * A viewer gets none, and so does an id that the door of the page does not hold, or an action
+ * A viewer gets only what `mayRun` opens (SHARE-1f-2). An id gives no button that the door of the page does not hold, or an action
  * that one record id is not enough to run.
  */
 export function bulkActionsFor(
   ids: readonly string[] | null | undefined,
-  ctx: { actions: readonly DeclaredAction[]; owner: boolean },
+  ctx: Rights & { actions: readonly DeclaredAction[] },
   object: string,
 ): BulkAction[] {
-  if (!ctx.owner || !Array.isArray(ids)) return [];
+  if (!Array.isArray(ids)) return [];
   const out: BulkAction[] = [];
   for (const id of [...new Set(ids)]) {
     // The door runs the first action of an id, so the first one wins here too.
     const a = ctx.actions.find((x) => x.id === id) as (DeclaredAction & { title?: unknown }) | undefined;
-    if (!a) continue;
+    if (!a || !mayRun(ctx, a)) continue;
     const hasSet = isObject(a.set) && Object.keys(a.set).length > 0;
     const noSet = a.set === undefined || a.set === null || (isObject(a.set) && Object.keys(a.set).length === 0);
     const remove = a.uses === `object:${object}.delete` && noSet;
