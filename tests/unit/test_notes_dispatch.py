@@ -295,3 +295,39 @@ async def test_load_strict_raises_on_a_bad_row_and_an_empty_owner() -> None:
         await notes_settings.load_strict("me@x.com", _Db(row=bad))
     with pytest.raises(ValueError):
         await notes_settings.load_strict("  ", _Db(row=None))
+
+
+# ── Task 566 S5: no tenant, no act ──────────────────────────────────────────
+
+@pytest.mark.parametrize("kind", ["task", "email", "document"])
+async def test_a_dispatch_with_no_bound_tenant_acts_on_nothing(monkeypatch, kind):
+    """The unbound path is gone. The claim comes first, and it needs a tenant."""
+    from types import SimpleNamespace
+
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+
+    acted: list[str] = []
+
+    def _never(name):
+        async def _act(*_a, **_k):
+            acted.append(name)
+        return _act
+
+    for step in ("_create_task_from_action", "_dispatch_email", "_dispatch_document"):
+        monkeypatch.setattr(dispatch, step, _never(step))
+    monkeypatch.setattr(dispatch, "_audit", _never_audit)
+    action = SimpleNamespace(id="a1", meeting_id="m1", kind=kind, payload={})
+    meeting = SimpleNamespace(owner_email="a@example.test", attendees=[])
+
+    token = bind_tenant("00000000-0000-4000-8000-000000000001")
+    try:
+        clear_tenant()
+        ref, error = await dispatch._dispatch(action, meeting, "a@example.test")
+    finally:
+        release_tenant(token)
+    assert ref is None and error.startswith("TenantUnbound")
+    assert acted == []
+
+
+async def _never_audit(*_a, **_k) -> None:
+    """The audit row of the refusal is not under test here."""

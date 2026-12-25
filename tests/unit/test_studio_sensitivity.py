@@ -191,6 +191,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
     ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
+    ("routes/workflows/record_values.py", "RecordValues"): ["none", "none"],
     ("studio/graph_records.py", "open_records"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],

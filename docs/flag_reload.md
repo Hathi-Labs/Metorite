@@ -2384,7 +2384,8 @@ Its one reader is
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
-CRM, Email, Projects or WhatsApp specialist in a pack-turn run, and it turns on
+CRM, Email, Projects or WhatsApp specialist, no `task-manager` and no `apis-config`
+in a pack-turn run, and it turns on
 the four CRM set-up packs for an org that has `crm-records`
 (`one_assistant_context.md` §10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
 is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
@@ -3218,9 +3219,12 @@ asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
 `WORKFLOW_STUDIO_WRITE_ORGS` is the switch of a workflow that writes to a
-Studio app (`ai_studio_rows/BRAIN-5.md`, tasks 6686 and 6687). For each listed
-org, a run that a record change started may write one record, after the yes of
-the owner of the workflow. One workflow holds at most 5 open cards. One workflow
+Studio app (`ai_studio_rows/BRAIN-5.md`, tasks 6686, 6687 and 6689). For each
+listed org, a run that a record change started may write one record, after the yes
+of the owner of the workflow. The write can take values of the record that
+changed (5d).
+
+One workflow holds at most 5 open cards. One workflow
 also starts at most 20 runs in 60 seconds from Studio record events, and at most
 500 in a day. `*` lists every org, and the default is empty. Empty writes
 nothing from an event run, and sets no limit on record events.
