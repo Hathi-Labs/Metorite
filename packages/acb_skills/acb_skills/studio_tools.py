@@ -15698,11 +15698,12 @@ _PPL_UNSAFE_NAME = "a name that cannot be shown safely"
 _PPL_PAUSED = ("Paused: The app is paused, so nobody can use it now. Who has it now, and what each "
                "person may do in it after the pause, is not known.")
 _PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who keeps it after the "
-                    "pause, and which roles go, is not known.")
+                    "pause, and which other roles go, is not known.")
 #: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
-_PPL_LATER = ("Later: A role that you gave to a person by name on your share does not come back "
-              "with a new share.")
-_PPL_NAMED_ROLE = "A role that you gave to this person by name on your share goes too"
+_PPL_LATER = ("Later: A new share does not bring back your entry for a person by name. A role from a "
+              "team or the company can still come with it.")
+_PPL_NAMED_ROLE = ("Your entry for this person by name goes. The role can still come from a team or "
+                   "the company")
 #: Why an install or a person does not get the app now (``audience.py``), in plain words.
 _PPL_WHY = {
     "app_paused": "the app is paused", "install_paused": "the install is paused",
@@ -15848,9 +15849,13 @@ def _and_list(parts: list[str]) -> str:
 
 
 def _ppl_rights(p: dict[str, Any]) -> str:
-    """What the roles of a person let them do with the records. ``can_save`` and
-    ``can_delete`` each stand alone, and the app still checks each record."""
-    return {(False, False): "cannot add, edit or delete records",
+    """What the roles of a person let them do with the records, after "and" or "but".
+    ``can_save`` and ``can_delete`` each stand alone, and the app still checks each
+    record. A role that saves nothing says so of the app, because the role has a name
+    such as «editor»."""
+    if p["roles"] and not p["can_save"] and not p["can_delete"]:
+        return "but this app lets them add, edit or delete no records"
+    return "and " + {(False, False): "cannot add, edit or delete records",
             (True, False): "may add or edit some records, but cannot delete any",
             (False, True): "may delete some records, but cannot add or edit any",
             (True, True): "may add, edit and delete some records"}[p["can_save"], p["can_delete"]]
@@ -15883,8 +15888,8 @@ def _ppl_share_words(p: dict[str, Any], live: Any, paused: bool) -> str:
         out.append("Has a share from you already, so nothing changes")
     elif opens is not None:
         out.append(f"After the share, gets it {_ppl_way(gets, live)}")
-    out.append(f"Gets {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-               else f"Gets no role, and {_ppl_rights(p)}")
+    out.append(f"Gets {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
+               else f"Gets no role, {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 
@@ -15907,8 +15912,8 @@ def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
     if p["named_role"] and not set(p["roles_lost"] or []) - set(p["roles_back"] or []):
         out.append(_PPL_NAMED_ROLE)
     if not paused and p["keeps"] is not None:
-        out.append(f"Keeps {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-                   else f"Has no role then, and {_ppl_rights(p)}")
+        out.append(f"Keeps {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
+                   else f"Has no role then, {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 

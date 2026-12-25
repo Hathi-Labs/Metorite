@@ -48,7 +48,7 @@ compares the answer with ``resolve.visible_installs`` and with the open route.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -240,8 +240,8 @@ class _Audience:
             ids.add(str(plus))
         return _first(self.by_id[i] for i in ids if i in self.open)
 
-    def _reason(self, install: AudienceInstall) -> str | None:
-        """Why *install* does not show now, or None when it shows."""
+    def off(self, install: AudienceInstall) -> str | None:
+        """Why *install* shows to nobody now, or None."""
         if install.scope_kind == "group" and install.team is None:
             return TEAM_GONE
         if self.rows.paused:
@@ -250,14 +250,22 @@ class _Audience:
             return ENDED
         if install.state != "active":
             return INSTALL_PAUSED
-        if install.id not in self.open:
-            return NOT_LIVE
+        return NOT_LIVE if install.id not in self.open else None
+
+    def behind_org(self, install: AudienceInstall) -> bool:
+        """True when the org install sits in front of the open *install*."""
+        rivals = [install] if self.org is None or not self.everyone else [install, self.org]
+        return _first(rivals) != install.id
+
+    def _reason(self, install: AudienceInstall) -> str | None:
+        """Why *install* does not show now, or None when it shows."""
+        if off := self.off(install):
+            return off
         if install.scope_kind == "private":
             emails = self.reached_by[install.id]
             hidden = bool(emails) and all(self.picked[e] != install.id for e in emails)
         else:
-            rivals = [install] if self.org is None or not self.everyone else [install, self.org]
-            hidden = _first(rivals) != install.id
+            hidden = self.behind_org(install)
         return IN_FRONT if hidden else None
 
     def wins(self, email: str, *, unshared: bool = False, plus: str | None = None
@@ -372,6 +380,88 @@ def reached(
         now = who.wins(email)
         after = who.wins(email, unshared=share is None, plus=share)
         out[email] = Reached(way(now), way(after), now and now.id, after and after.id)
+    return out
+
+
+#: Why a subject of a role map does not get the role now (SHARE-1g-1), beside the
+#: reasons of an install above.
+NOT_ACTIVE = "not_active"
+NO_SHARE = "no_share"
+NOT_IN_TEAM = "not_in_team"
+IS_OWNER = "owner"
+
+
+def role_reach(
+    rows: AudienceRows | None,
+    owner: str,
+    install_id: str,
+    subjects: Iterable[str],
+    teams: Mapping[str, str | None],
+    studio: Collection[str],
+) -> dict[str, dict[str, Any]]:
+    """If each of *subjects* gets its role from the install *install_id*
+    (SHARE-1g-1): ``{subject: {name, opens, reason}}``. Pure.
+
+    *rows* is ``store.read_audience`` with ``only`` the people of *subjects*,
+    *teams* is ``store.group_names``, and *studio* holds the people with AI Studio.
+    :func:`reached` picks the install of each person, so this holds no rule of who
+    sees the app.
+
+    ``opens`` of a person is true when that person opens the app through THIS
+    install, because no other install gives its roles. The owner opens it as the
+    owner, so a role changes nothing (:data:`IS_OWNER`). A person with a wider or
+    an older install in front gets :data:`IN_FRONT`, also when they have no share,
+    because a share does not help them.
+
+    ``opens`` of a team and of ``org`` says only if the install reaches it.
+    ⚠️ With :data:`NO_SHARE` or :data:`NOT_IN_TEAM`, a member of that team who also
+    has a share, or who is also in the team of the install, does get the role."""
+    me = owner.strip().lower()
+    who = None if rows is None else _Audience(rows, me, studio)
+    install = None if who is None else who.by_id.get(install_id)
+    asked = sorted(subjects)
+    people = [s for s in asked if "@" in s]
+    ways = reached(rows, me, people, share=install_id)
+    named = {} if rows is None else {p.email: p.name for p in rows.people}
+    # An archived install is in no row of the audience.
+    off = NOT_LIVE if who is None or install is None else who.off(install)
+
+    def outside(kind: str) -> str:
+        return NO_SHARE if kind == "private" else NOT_IN_TEAM
+
+    def wide(subject: str) -> str | None:
+        if subject != "org" and subject not in teams:
+            return TEAM_GONE
+        if off or who is None or install is None:
+            return off
+        if who.behind_org(install):
+            return IN_FRONT
+        if subject == "org" or install.scope_kind == "org" or subject == install.scope_subject:
+            return None
+        return outside(install.scope_kind)
+
+    def person(email: str) -> str | None:
+        if email == me:
+            return IS_OWNER
+        if who is None or email not in who.reach:
+            return NOT_ACTIVE
+        if off or install is None:
+            return off
+        way = ways[email]
+        if way.after_id != install.id:
+            return IN_FRONT
+        if way.now_id != install.id:
+            return outside(install.scope_kind)
+        return None if email in studio else NO_STUDIO
+
+    out = {}
+    for s in asked:
+        reason = person(s) if "@" in s else wide(s)
+        out[s] = {
+            "name": _name(named.get(s) if "@" in s else teams.get(s)),
+            "opens": reason is None,
+            "reason": reason,
+        }
     return out
 
 
