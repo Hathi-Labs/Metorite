@@ -1086,6 +1086,16 @@ def studio_migrate_allowed(organization_id: object) -> bool:
                                organization_id))
 
 
+def studio_exports_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_APP_EXPORTS_ORGS`` holds *organization_id* or ``*``
+    (BRAIN-9a). The ONE reader of the flag, for both units. The edge names the
+    exports of a publish only then (BRAIN-9d), and
+    ``gateway.routes.studio.flags.app_exports_allowed`` calls it. Fence:
+    ``tests/unit/test_flag_reload.py``."""
+    return _studio_listed(getattr(get_settings(), "studio_app_exports_orgs", ""),
+                          organization_id)
+
+
 def studio_handover_any() -> bool:
     """True when ``STUDIO_DATA_HANDOVER_ORGS`` names any organization. For the
     download door, which acts before an organization is known (S3a-2).

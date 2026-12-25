@@ -38,6 +38,22 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(lines(give(units("site")), give({ ...units("site"), later: true }))).toEqual(["changes the list of what other apps can read"]);
     expect(lines(give(units("site", "phone")), give(units("phone", "site")))).toEqual(["changes other parts of the app"]);
   });
+  // Review of PR 5104. Mutations: `shown` reads the raw label, or `told` answers `shown`.
+  const phones = (...fields: Record<string, string>[]) => ({ ...base(), objects: [{ name: "pay", label: "Pay", fields }], exports: [{ object: "pay", fields: fields.map((f) => f.key) }] });
+  it("names the key for a label that shows nothing, and both for a label that two fields share", () => {
+    expect(lines(null, phones({ key: "salary", label: "\u200b" }, { key: "iban", label: "«»" }))[0]).toBe("lets other apps read «salary», «iban» in «Pay»");
+    expect(lines(null, phones({ key: "home", label: "Phone" }, { key: "work", label: "phone" }))[0]).toBe("lets other apps read «Phone (home)», «phone (work)» in «Pay»");
+    expect(lines(null, phones({ key: "salary", label: "iban" }, { key: "iban", label: "Bank" }))[0]).toBe("lets other apps read «iban (salary)», «Bank» in «Pay»");
+    const two = phones({ key: "a" });
+    expect(lines(null, { ...two, objects: [...two.objects, { name: "pay2", label: "Pay", fields: [] }] })[0]).toBe("lets other apps read «a» in «Pay (pay)»");
+  });
+  it("shows each new export past the cut, and counts only what it hides", () => {
+    const objects = Array.from({ length: 14 }, (_, i) => ({ name: `o${i}`, fields: [{ key: "a" }] }));
+    const doc = { ...base(), objects, views: [], actions: [], exports: objects.map((o) => ({ object: o.name, fields: ["a"] })) };
+    const said = diffLines(diffManifests(null, doc), 12, true);
+    expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
+    expect(said.slice(14)).toEqual(["and 14 more changes"]);
+  });
   it("takes a record type that goes from the version that had it, and survives a broken export", () => {
     const gone = edit((m) => { m.objects = m.objects.filter((o) => o.name !== "units"); });
     expect(lines(give(units("phone")), gone)[0]).toBe("stops other apps from reading «Phone» in «Units»");

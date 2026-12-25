@@ -11,7 +11,7 @@ import { useEffect, useState } from "react";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import type { Problem } from "@/lib/studio/draftProblems";
-import { cleanName, diffLines, diffManifests } from "@/lib/studio/manifestDiff";
+import { cleanName, diffLines, diffManifests, shownCount } from "@/lib/studio/manifestDiff";
 import type { Levels } from "@/lib/studio/packageLevels";
 import { OPEN_LIVE_APP } from "@/lib/studio/draftLive";
 import { previewHref } from "@/lib/studio/packagePreview";
@@ -77,6 +77,7 @@ export default function PublishDialog(p: PublishDialogProps) {
   const next = done ? done.version : (seenLive ?? 0) + 1;
   const first = seenLive === null;
   const changes = live.state === "ready" ? diffManifests(live.manifest, seen.manifest, live.levels) : [];
+  const cut = shownCount(changes, 12);
   const lines = diffLines(changes, all ? 100 : 12, first);
   const codeLine = codeFilesLine(seen.files.paths);
   const nothing = live.state === "ready" && !first && changes.length === 0 && !codeLine;
@@ -117,12 +118,12 @@ export default function PublishDialog(p: PublishDialogProps) {
             ) : null}
             {lines.length > 0 ? (
               <>
-                <p className="mb-1 text-muted-foreground">{first ? "This first version makes:" : `This version, against live version ${seenLive}:`}</p>
+                <p className="mb-1 text-muted-foreground">{first ? "This first version:" : `This version, against live version ${seenLive}:`}</p>
                 <ul className="list-disc space-y-0.5 pl-4 text-foreground">
                   {lines.map((l, i) => <li key={i} className="break-words">{l}</li>)}
                 </ul>
-                {!all && changes.length > 12 ? (
-                  <button type="button" className="mt-1 text-primary underline" onClick={() => setAll(true)}>Show all ({changes.length - 12} more)</button>
+                {!all && changes.length > cut ? (
+                  <button type="button" className="mt-1 text-primary underline" onClick={() => setAll(true)}>Show all ({changes.length - cut} more)</button>
                 ) : null}
               </>
             ) : null}

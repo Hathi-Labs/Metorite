@@ -45,12 +45,14 @@ export interface Change {
 export const MAX_NAME = 36;
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}­͏ᅟᅠㅤﾠ⠀]/gu;
 
-/** A name for a line: no hidden characters, no « or », one line, at most 36 characters. */
-export function cleanName(raw: unknown): string {
+/** A name for a line: no hidden characters, no « or », one line, at most 36 characters. One parameter: callers map it. */
+export const cleanName = (raw: unknown): string => cutName(raw, MAX_NAME);
+
+function cutName(raw: unknown, max: number): string {
   const text = typeof raw === "string" ? raw : typeof raw === "number" ? String(raw) : "";
   const flat = text.replace(/\s+/g, " ").replace(HIDDEN, "").replace(/[«»]/g, "").trim();
   const chars = [...flat];
-  return chars.length > MAX_NAME ? `${chars.slice(0, MAX_NAME - 1).join("")}…` : flat;
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : flat;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -68,8 +70,20 @@ function byKey(items: Record<string, unknown>[], key: string): Map<string, Recor
   return out;
 }
 
-/** What shows for a record or a field: its label, else its key. */
-const shown = (item: Record<string, unknown>, key: string): string => cleanName(str(item.label) || str(item[key]));
+/** What shows for a record or a field: its label, else its key. A label of hidden characters is no label. */
+const shown = (item: Record<string, unknown>, key: string): string => cleanName(item.label) || cleanName(item[key]);
+
+/**
+ * {@link shown}, with the full key after it when another item of `items` shows the same label or has that label as its
+ * key. So the owner can tell the two apart in a line that opens data.
+ */
+function told(items: Record<string, unknown>[], item: Record<string, unknown>, key: string): string {
+  const word = shown(item, key);
+  const full = cutName(item[key], 99);
+  const same = (w: string) => w.toLowerCase() === word.toLowerCase();
+  const twin = items.some((o) => str(o[key]) !== str(item[key]) && (same(shown(o, key)) || same(cleanName(o[key]))));
+  return twin && word !== full ? `${word} (${full})` : word;
+}
 const viewShown = (v: Record<string, unknown>): string => cleanName(str(v.title) || str(v.id));
 const actionShown = (a: Record<string, unknown>): string => cleanName(str(a.title) || str(a.id));
 
@@ -153,7 +167,7 @@ const EXPORT_PART = "list of what other apps can read";
 
 /**
  * BRAIN-9d. What the app gives to other apps: one line for each record type, with each field that comes or goes. These
- * lines stand with the ones of `diffOpened`, before the rest, so no cut hides one. The twin on an install is
+ * lines stand with the ones of `diffOpened`, before the rest, and no cut hides a new one (`OPENS`). The twin on an install is
  * `_export_lines` of `studio_consent.py`.
  */
 function diffExports(before: Record<string, unknown> | null, after: Record<string, unknown>): Change[] {
@@ -173,9 +187,11 @@ function diffExports(before: Record<string, unknown> | null, after: Record<strin
     [...one].flatMap(([object, keys]) => {
       const fresh = [...keys].filter((k) => !other.get(object)?.has(k));
       if (fresh.length === 0) return [];
-      const o = byKey(list(m?.objects), "name").get(object) ?? { name: object };
-      const fields = byKey(list(o.fields), "key");
-      return [{ kind, name: shown(o, "name"), fields: fresh.map((k) => shown(fields.get(k) ?? { key: k }, "key")) }];
+      const objects = list(m?.objects);
+      const o = byKey(objects, "name").get(object) ?? { name: object };
+      const fields = list(o.fields);
+      const held = byKey(fields, "key");
+      return [{ kind, name: told(objects, o, "name"), fields: fresh.map((k) => told(fields, held.get(k) ?? { key: k }, "key")) }];
     });
   const out = [...lines("export-add", now, was, after), ...lines("export-remove", was, now, before)];
   // Another property of an export that both hold.
@@ -353,9 +369,19 @@ export function changeLine(c: Change, first = false): string {
   }
 }
 
-/** At most `limit` lines, then "and N more changes". `first` words a first version ("makes ..."). */
+/** The changes that let somebody read more. The cut of {@link shownCount} hides none of them. */
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "level-down", "export-add"]);
+
+/** How many changes `diffLines` shows: `limit`, or more when a change that opens data stands after it. */
+export const shownCount = (changes: Change[], limit: number): number =>
+  Math.min(changes.length, changes.reduce((n, c, i) => (OPENS.has(c.kind) ? Math.max(n, i + 1) : n), limit));
+
+/**
+ * At most `limit` lines, then "and N more changes". Each change that opens data shows, past `limit` too. `first` words a
+ * first version ("makes ...").
+ */
 export function diffLines(changes: Change[], limit = 12, first = false): string[] {
-  const lines = changes.slice(0, limit).map((c) => changeLine(c, first));
+  const lines = changes.slice(0, shownCount(changes, limit)).map((c) => changeLine(c, first));
   const more = changes.length - lines.length;
   if (more > 0) lines.push(`and ${more} more change${more === 1 ? "" : "s"}`);
   return lines;
