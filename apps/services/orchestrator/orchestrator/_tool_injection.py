@@ -6432,8 +6432,6 @@ async def _apply_tool_packs(
     # coding agents and no team chat.
     if read_only:
         allow -= tool_packs.WEB_CHAT_PACKS
-        if retired:  # RSA-3 row E: a pack of writes alone holds nothing here
-            allow = tool_packs.batch_usable(allow, acts)
     # RSA-2a: the four CRM set-up packs take the place of the CRM assistant. A run that
     # keeps it (a covered org) holds none of them.
     if "crm-assistant" not in retired:
@@ -8217,13 +8215,20 @@ async def _plan_pack_loader(
 def _load_builder(record: Any) -> Any:
     """The builder of ``load_skill_tools`` for the run of *record*. RSA-3 row
     E: a WhatsApp turn loads the read tools and the acts of a pack only
-    (:func:`_read_only_build`), as layer (a) does there."""
+    (:func:`_read_only_build`), as layer (a) does there. A pack of writes
+    alone loads nothing, and its answer names the web app."""
+    from acb_skills.tool_packs import BATCH_WRITES_ONLY
+
     if not getattr(record, "read_only", False):
         return _build_pack_for_load
     acts = frozenset(record.acts)
 
     async def build(slug: str, ctx: Mapping[str, Any], holds: frozenset[str]) -> Any:
-        return _read_only_build(await _build_pack_for_load(slug, ctx, holds), acts)
+        whole = await _build_pack_for_load(slug, ctx, holds)
+        kept = _read_only_build(whole, acts)
+        if kept is not None and whole.tools and not kept.tools:
+            return dataclasses.replace(kept, empty_note=BATCH_WRITES_ONLY)
+        return kept
 
     return build
 

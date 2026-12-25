@@ -692,6 +692,25 @@ async def test_a_load_in_a_whatsapp_turn_gives_reads_and_the_acts_only(
             assert not _NAMED.search(answer), answer
 
 
+async def test_a_load_of_a_pack_of_writes_alone_names_the_web_app(
+    store, monkeypatch,
+) -> None:
+    """``projects-waiting`` has no read tool and no act, so its load in a
+    WhatsApp turn gives no tool. The answer sends the member to the web app,
+    and it does not say that the tools have a fault. Mutation: drop the note
+    from ``_load_builder`` -> red."""
+    _flag(monkeypatch, ORG)
+    agents = _agents()
+    applied = await _apply(agents, "good morning", read_only=True, allowed=WA_PACKS)
+    loader = next(p.loader for p in agents[0].context_providers
+                  if isinstance(p, tp.LoadSkillToolsProvider))
+    assert "projects-waiting" in loader.offered
+    live: list[Any] = []
+    with _in_run(applied):
+        answer, _passed = await LS._call(loader, "projects-waiting", live)
+    assert answer == f"Not loaded. {tp.BATCH_WRITES_ONLY}" and live == []
+
+
 async def test_a_whatsapp_turn_holds_the_acts_of_its_words(store, monkeypatch) -> None:
     """Layer (a) keeps the three acts of the Projects pack beside its reads,
     and no other write, only with WhatsApp writes on. Mutation: drop *acts*

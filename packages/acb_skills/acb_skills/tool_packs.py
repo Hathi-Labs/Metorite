@@ -81,6 +81,7 @@ __all__ = [
     "BATCH_LOADER_RULES",
     "BATCH_NAMESPACE",
     "BATCH_READ_RULES",
+    "BATCH_WRITES_ONLY",
     "BATCH_WRITE_REFUSED",
     "DECAY_TURNS",
     "LOAD_RETIRED_PLAIN",
@@ -123,7 +124,6 @@ __all__ = [
     "batch_allowed",
     "batch_read_tools",
     "batch_rules",
-    "batch_usable",
     "batch_write_refusal",
     "begin_turn",
     "catalog",
@@ -4810,6 +4810,13 @@ BATCH_LOADER_RULES = (
     "other change, tell the member to make it in the web app."
 )
 
+#: RSA-3 row E: the answer of a load in a WhatsApp turn whose pack holds no
+#: read tool and no act there. The build says it, and no name list decides it:
+#: the risk registry knows the tools of an owner only once its module loads.
+BATCH_WRITES_ONLY = (
+    "These tools only make changes that WhatsApp cannot make. Tell the member "
+    "to make this change in the web app.")
+
 #: RSA-3 row E: the owners that a WhatsApp turn keeps with
 #: ``SPECIALISTS_RETIRED_ORGS`` on. No email pack loads there
 #: (:func:`batch_allowed`), so the email assistant is the one path to the mail.
@@ -4899,16 +4906,6 @@ def batch_read_tools(tools: Iterable[Any], acts: Iterable[str] = ()) -> list[Any
         except Exception:  # an unreadable tool is a write
             continue
     return kept
-
-
-def batch_usable(slugs: Iterable[str], acts: Iterable[str] = ()) -> frozenset[str]:
-    """The packs of *slugs* that hold a tool for a WhatsApp turn: a read tool,
-    or an act of *acts*. A pack of writes alone would load nothing there, so
-    the loader never offers it (RSA-3 row E). It asks :func:`batch_read_tools`
-    for the names of the pack, so the two cannot disagree."""
-    may = frozenset(acts)
-    return frozenset(slug for slug in slugs if pack(slug) is not None and batch_read_tools(
-        [{"name": name} for name in SKILL_FAMILIES[slug]["tools"]], may))
 
 
 def batch_rules(

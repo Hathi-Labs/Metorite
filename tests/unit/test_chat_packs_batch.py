@@ -818,9 +818,9 @@ def test_a_retry_of_a_turn_that_retired_holds_the_same_tools(
 
         with artifact_context_scope(), _tenant():
             bind_artifact_context(**got["ctx"])
-            return (await _call(loader, "crm-forms", live))[0]
+            return (await _call(loader, "projects-plan", live))[0]
 
-    assert "crm-forms" in loader.offered
+    assert "projects-plan" in loader.offered
     answer = asyncio.run(_load_one())
     assert answer.startswith("Loaded the ") and live, answer
     # ``delegate_to_agent`` and ``call_agent_background`` ask this one rule.
@@ -834,22 +834,6 @@ def test_a_retry_that_kept_its_specialists_holds_no_pack(wa_run: Any) -> None:
     got = wa_run()
     assert "find_tasks" in wa_run.seen[0]["tools"]
     assert "find_tasks" not in got["tools"] and "projects_assistant" in got["tools"]
-
-
-def test_the_loader_offers_no_pack_of_writes_alone() -> None:
-    """RSA-3 row E. A pack with no read and no act would load nothing in a
-    WhatsApp turn. Mutation: ``batch_usable`` keeps each pack -> red."""
-    from acb_skills.whatsapp_acts import ALLOWED_ACTS
-
-    every = tp.batch_allowed(tp.PACKS) - tp.WEB_CHAT_PACKS
-    usable = tp.batch_usable(every, ALLOWED_ACTS)
-    assert "projects-waiting" in every - usable, "non-vacuity"
-    assert {"projects", "crm-forms"} <= usable
-    for slug in every:
-        reads = [n for n in sf.SKILL_FAMILIES[slug]["tools"] if annotated_read_only(n)]
-        acts = set(sf.SKILL_FAMILIES[slug]["tools"]) & set(ALLOWED_ACTS)
-        assert (slug in usable) == bool(tp.batch_read_tools(
-            [_probe(n) for n in reads]) or acts), slug
 
 
 def test_the_spec_names_this_fence() -> None:
