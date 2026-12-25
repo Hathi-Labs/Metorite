@@ -44,8 +44,9 @@ describe("StudioRecord", () => {
     expect(model).not.toMatch(/fetch\(/);
   });
 
-  it("gives a viewer no New button, and a disabled New and its reason when the create is not declared", () => {
-    expect(record).toContain('newButtonState(owner, canCreate) !== "hidden"');
+  it("gives a member who may not create no New button, and a disabled New and its reason when the create is not declared", () => {
+    expect(record).toContain('newButtonState(mayWrite({ owner, can }, list.object, "create") && maySet({ owner, can }, list.object, list.field), canCreate)');
+    expect(record).toContain('{newState !== "hidden" ? (');
     expect(record).toContain("does not declare a create action");
   });
 

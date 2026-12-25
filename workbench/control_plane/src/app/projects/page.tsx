@@ -230,6 +230,7 @@ import {
   SAVED_VIEW_POSITION,
   dropBoardView,
   optimisticDrop,
+  openBoardId,
   orderBearingView,
   type planDrop,
 } from "./lib/board";
@@ -1220,6 +1221,8 @@ function ProjectsWorkspace() {
   /** #918. Moves on each `loadProject`, so a column read of the old
    *  question drops its rows. */
   const readGen = useRef(0);
+  // The order board of each project that this page opened (`openBoardId`).
+  const [knownBoards, setKnownBoards] = useState<Record<string, string | null>>({});
   /**
    * How many tasks are on the shelf for the board in view, or null.
    *
@@ -2696,15 +2699,15 @@ function ProjectsWorkspace() {
    * first paint, and the cache answers every switch after it.
    */
   const boardViewId = useMemo(
-    () => orderBearingView(views)?.id ?? null,
-    [views]
+    () => openBoardId(views, selected?.id, knownBoards),
+    [views, selected?.id, knownBoards]
   );
 
   /**
    * D-PM-38 — the view that holds this member's Subtasks mode.
    *
    * The applied saved view, or else the project's own board view. Every
-   * project has one (`tree.py` seeds it), so a member who never saves a view
+   * node has one (`core.seed_order_board`, task 6725), so a member who never saves a view
    * still has the mode remembered per project, in their own overlay. `null`
    * only while the views read is in flight, and then `localSubtasks` holds it.
    */
@@ -2759,6 +2762,7 @@ function ProjectsWorkspace() {
     async (project: ProjectRow) => {
       // #918: a column read that started before this one is stale now.
       readGen.current += 1;
+      const gen = readGen.current;
       setError(null);
       // Filters travel to the server, never applied to the page after it
       // arrives: paging happens in SQL, so a filter applied here would return
@@ -2807,6 +2811,9 @@ function ProjectsWorkspace() {
           // and a shelf read that 500s must not blank a working board.
           read(shelfKey, () => projectsApi.tasks(shelfParams)).catch(() => null),
         ]);
+        // A newer read started, for another project, filter or board order. Its
+        // answer owns the screen, also when this one lands last (task 6725).
+        if (gen !== readGen.current) return;
         setStatuses(statusRes.rows);
         setTasks(taskRes.rows);
         setStatusCounts(countsOf(taskRes));
@@ -2821,6 +2828,7 @@ function ProjectsWorkspace() {
             : shelfRes?.total ?? null,
         );
       } catch (err) {
+        if (gen !== readGen.current) return;
         setError(String((err as Error).message));
         // ⚠️ Only blank what we had nothing for. Clearing rows we are already
         // showing turns a failed refresh into an empty board — the screen goes
@@ -2839,6 +2847,22 @@ function ProjectsWorkspace() {
   useEffect(() => {
     if (selected && !onMyTasks) void loadProject(selected);
   }, [selected, loadProject, onMyTasks]);
+
+  /**
+   * Read the open board again, after a write.
+   *
+   * A write ends some time after the member made it. By then the member can
+   * have another project open, or another filter, sort or view. So the reload
+   * asks what the page asks NOW, and never what it asked when the write
+   * started. `loadProject` from the closure of the write asks the old
+   * question, and its answer takes the screen (task 6725). Only the effect
+   * above and `refreshSurface` call `loadProject`. Fence: `board.test.ts`.
+   */
+  const reloadRef = useRef<() => Promise<void>>(async () => {});
+  reloadRef.current = async () => {
+    if (selected) await loadProject(selected);
+  };
+  const reloadBoard = useCallback(() => reloadRef.current(), []);
 
   /**
    * Fetch the next page of tasks and add it to what is on screen.
@@ -3082,6 +3106,17 @@ function ProjectsWorkspace() {
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   refreshRef.current = refreshSurface;
 
+  /**
+   * After the Undo or Redo of a drag. The member can be on the calendar or the
+   * timeline by then, and going back to the board reads nothing. So the board
+   * is always read, and the month too while it is on screen (task 6789).
+   */
+  const afterDropRef = useRef<() => Promise<void>>(async () => {});
+  afterDropRef.current = async () => {
+    const month = mode === "calendar" || mode === "timeline";
+    await Promise.all([reloadBoard(), month ? loadMonth() : undefined]);
+  };
+
   // WS-27af — the assignee filter's options, accumulated from whatever has
   // been loaded. `mergeAssignees` returns the same array when nothing is new,
   // so this settles after the first load instead of re-rendering the bar.
@@ -3227,7 +3262,12 @@ function ProjectsWorkspace() {
     projectsApi
       .views(selected.id)
       .then((res) => {
-        if (live) setViews(res.rows);
+        if (!live) return;
+        setViews(res.rows);
+        const board = orderBearingView(res.rows)?.id ?? null;
+        setKnownBoards((known) =>
+          known[selected.id] === board ? known : { ...known, [selected.id]: board }
+        );
       })
       .catch(() => {
         // A board that works without its chips beats a board that refuses to
@@ -3423,7 +3463,7 @@ function ProjectsWorkspace() {
       // The selection is KEPT: a sweep is usually several passes over the same
       // set ("these fifty: status, then owner, then tag"), and clearing after
       // each would make the second pass a re-selection.
-      if (selected) await loadProject(selected);
+      await reloadBoard();
       taskUndo.bulkAssigned(request, before, outcome.results, () => refreshRef.current());
     } catch (err) {
       setBulkNotice(String((err as Error).message));
@@ -4236,7 +4276,7 @@ function ProjectsWorkspace() {
       if (prefillAssignee) {
         await taskUndo.assignNew(created, [prefillAssignee], () => refreshRef.current());
       }
-      await loadProject(selected);
+      await reloadBoard();
     } catch (err) {
       setError(String((err as Error).message));
     }
@@ -5013,12 +5053,14 @@ function ProjectsWorkspace() {
             const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
             if (board) await projectsApi.setPositions(board.id, writes);
           }
-          if (selected) await loadProject(selected);
+          // The Undo of the hook runs this reload too.
+          await afterDropRef.current();
         });
         if (asked) return;
       } catch (err) {
+        // The reload clears the error line first, so the reason comes after it.
+        await reloadBoard();
         setError(String((err as Error).message));
-        if (selected) await loadProject(selected);
         return;
       }
     }
@@ -5037,18 +5079,15 @@ function ProjectsWorkspace() {
           receipt: status
             ? `Moved to ${statuses.find((s) => s.id === status)?.name ?? "a new lane"}`
             : "Task moved",
-          after: async () => {
-            if (selected) await loadProject(selected);
-            else await refreshRef.current();
-          },
+          after: () => afterDropRef.current(),
         });
       }
       const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
       if (board) await projectsApi.setPositions(board.id, writes);
-      if (selected) await loadProject(selected);
+      await reloadBoard();
     } catch (err) {
+      await reloadBoard();
       setError(String((err as Error).message));
-      if (selected) await loadProject(selected);
     }
   }
 
@@ -5644,7 +5683,7 @@ function ProjectsWorkspace() {
         // key drives fields and tags, and `loadProject` the lanes and tasks.
         onBoardStale={() => {
           setTreeKey((k) => k + 1);
-          if (selected) void loadProject(selected);
+          void reloadBoard();
         }}
       />
     </div>
@@ -5959,7 +5998,7 @@ function ProjectsWorkspace() {
           statuses={statuses}
           onOpenTask={(id) => void openTaskById(id)}
           onResolved={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}
@@ -6110,13 +6149,13 @@ function ProjectsWorkspace() {
               sort={tableSort}
               onSort={setTableSort}
               projectId={selected.id}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               onSaved={(fresh) =>
                 setTasks((current) =>
                   current.map((t) => (t.id === fresh.id ? { ...t, ...fresh } : t))
                 )
               }
-              onReload={() => void loadProject(selected)}
+              onReload={() => void reloadBoard()}
               onSelect={(task) => void openWithStatuses(task)}
             />
           ) : mode === "board" ? (
@@ -6152,11 +6191,11 @@ function ProjectsWorkspace() {
               projectName={projectName}
               projectId={selected.id}
               shownFields={shownFields}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               // A rename writes one title and the board must redraw it. Same
               // answer as `onCreated` today; a separate prop because they are
               // separate events (see TaskBoard's Props).
-              onRenamed={() => void loadProject(selected)}
+              onRenamed={() => void reloadBoard()}
               onArchive={(taskId, archived) =>
                 void setTaskArchived(taskId, archived)
               }
@@ -6204,7 +6243,7 @@ function ProjectsWorkspace() {
               taskTypes={taskTypes}
               projectId={selected.id}
               shownFields={shownFields}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               selected={picked}
               onToggle={toggleSelection}
               // The list builds the next selection from the rows it DRAWS
@@ -6325,7 +6364,7 @@ function ProjectsWorkspace() {
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
-        else if (selected) void loadProject(selected);
+        else void reloadBoard();
       }}
       onChanged={(fresh) => {
         // OP-11 — My tasks reads the board endpoints, so it reads them again.
@@ -6466,7 +6505,7 @@ function ProjectsWorkspace() {
         onClose={() => setAskingTasks(null)}
         onFinished={() => {
           // Each started run is a pill on its card: read the project again.
-          if (selected) void loadProject(selected);
+          void reloadBoard();
         }}
       />
 
@@ -6685,7 +6724,7 @@ function ProjectsWorkspace() {
           // A rename or merge rewrites task rows, so the board is stale until
           // it reloads — the chips would otherwise show a name no card carries.
           onTasksTouched={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}
@@ -6702,7 +6741,7 @@ function ProjectsWorkspace() {
           // lane, and a rename changes what every card reads. Either way the
           // task rows on screen are stale until they reload.
           onTasksTouched={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}

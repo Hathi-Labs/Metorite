@@ -49,7 +49,8 @@ def _field(key: str, level: str | None = None, kind: str = "number", **more: Any
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_a2_refuses_each_case_of_the_shared_table(case: dict[str, Any]) -> None:
-    found = validate_manifest({**HEAD, **{k: case[k] for k in ("objects", "actions", "views") if k in case}})
+    keys = ("objects", "actions", "views", "exports")
+    found = validate_manifest({**HEAD, **{k: case[k] for k in keys if k in case}})
     assert sorted({e.path for e in found}) == case["at"], [e.message for e in found]
     assert all(len(e.message.split()) <= 25 and not e.message.endswith("...") for e in found)
 
@@ -153,12 +154,19 @@ def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
         assert sa.holds_mark(sent), sent
     for sent in (None, 1, "", "restricted", f"see {sa.MARK}", [], {sa.MARK: 1}):
         assert not sa.holds_mark(sent), sent
+    # Task 6776. A loop, so a very deep value gives an answer and no error.
+    for leaf, found in ((sa.MARK, True), ("x", False)):
+        deep: object = leaf
+        for n in range(20_000):
+            deep = [deep] if n % 2 else {"k": deep}
+        assert sa.holds_mark(deep) is found
 
 
 #: SHARE-2c. Each call that builds a viewer, by file and function, with the surface that it names.
 #: ⚠️ A new row is a new reader of values. Name its surface, or `none` for no sensitive value.
 GATEWAY = "apps/services/gateway/gateway"
 VIEWERS: dict[tuple[str, str], list[str]] = {
+    ("package_host/share_check.py", "_roles"): ["none"],
     ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
     ("routes/crm/form_module.py", ""): ["none"],
     ("routes/crm/own_modules.py", "_viewer"): ["none"],
@@ -181,6 +189,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/invoke.py", "workflow_titles"): ["none"],
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
+    ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
     ("studio/graph_records.py", "open_records"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
@@ -192,7 +201,9 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
 }
 #: The places that may name the surface `app`.
 APP_PLACES = {("packages/acb_common/acb_common/studio_sensitivity.py", "readers"),  # it reads no record
-              ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
+              ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk"),
+              # SHARE-1f-2: it answers NAMES of keys for the screens of the app. It reads no record.
+              ("studio/objects_store.py", "unread_keys")}
 #: A call that builds a viewer, and the place of its positional surface.
 _BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
 
@@ -306,7 +317,20 @@ def test_one_place_of_the_store_decides_the_right(call: str) -> None:
         bare = [ast.unparse(n) for _, n in found if "sensitive" not in {k.arg for k in n.keywords}]
         assert len(bare) == (2 if call == "scope_for" else 0), bare
     if call == "_View":
-        assert len(found) == 2, "`_build_view` and `_Held.view` build a view"
+        assert len(found) == 3, "`_build_view`, `_Held.view` and `unread_keys` build a view"
+
+
+def test_the_unread_keys_read_no_value() -> None:
+    """R7. SHARE-1f-2. `unread_keys` names the surface `app` with no proof of the BFF. So it takes no
+    session, and its answer is the set of names. Only the package read of a viewer calls it."""
+    fn = next(n for n in ast.parse(Path(store.__file__).read_text(encoding="utf-8")).body
+              if getattr(n, "name", "") == "unread_keys")
+    assert isinstance(fn, ast.FunctionDef) and ast.unparse(fn.returns) == "frozenset[str]"
+    assert [a.arg for a in fn.args.args] == ["obj", "scope", "rows", "sources"]
+    root = Path(store.__file__).parents[1]
+    assert {p.relative_to(root).as_posix() for p in root.rglob("*.py")
+            if "unread_keys(" in p.read_text(encoding="utf-8")} == {
+        "studio/objects_store.py", "package_host/viewer.py"}
 
 
 def _pay(a: str | None, total: str | None = None, **more: Any) -> LevelObject:
