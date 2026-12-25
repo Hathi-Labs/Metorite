@@ -25177,8 +25177,9 @@ changes the egress pin in `acb_skills/egress.py`, and each change adds a fence.
 for the three seals, is MERGED as `e1b77461e1` (task 2512, PR 3074), behind the same flag, with
 no migration. SG-5b part 1, the kind of a stored draft, is BUILT (task 2513, migration 801).
 SG-5b part 2, the kind at each server writer and at the send of a draft, is BUILT (task 2513,
-no migration). SG-5c, the composers ask by kind, is BUILT (task 2514, no migration). SG-3b to
-SG-3d, SG-4 and SG-6 to SG-9 are not built.**
+no migration). SG-5c, the composers ask by kind, is MERGED as `84492fb68b` (task 2514, PR 4948,
+no migration). SG-3d, the earlier signatures, is BUILT (task 2498, migration 845). SG-3b, SG-3c,
+SG-4 and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -25750,7 +25751,7 @@ One expand-only migration adds a nullable JSONB column of earlier renders: at mo
 `{layout, fields}` entries, with a CHECK on the type and the size. The writer pushes the old
 entry when the rendered text changes. `for_body` then also tests each earlier render. This also
 covers a change from `template` to `custom`. SG-Q4 (answered): SG-3d builds it, and it merges
-before any flip of the flag.
+before any flip of the flag. SG-3d is built, and 23.6 holds its rules and its limits.
 
 ### 23.4 Tenancy (R5) and safety
 
@@ -25809,13 +25810,13 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-3a** | The writer: `GET` and `PUT /email/signature/settings`, the owner check, the hosted-image rule. No UI, no migration | HIGH (a writer to a FORCE-RLS table, the content of sent mail) | AGENT-SAFE, dark | SG-2 | 2495, built |
 | **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496 |
 | **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497 |
-| **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498 |
+| **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498, built |
 | **SG-4** | The company signature: the `org_settings` key, the admin section, "Use the company signature" | STANDARD | AGENT-SAFE, dark | SG-2 | 2180 |
 | **SG-5** | Replies and forwards. The parent of SG-5a to SG-5c (23.3.6) | — | — | SG-2 | 2181 |
 | **SG-5a** | One signature for every kind: the quote rule, one form for the three seals, the backstops and the strips. No migration | HIGH (the send path) | AGENT-SAFE, dark. Merge after SG-3a and before SG-3d | SG-2 | 2512, merged (`e1b77461e1`) |
 | **SG-5b part 1** | The draft records its kind: `email_messages.draft_kind`, each draft writer, the `kind` of the PUT, the two fields of the settings answers. No signature changes | HIGH (migration) | AGENT-SAFE | SG-5a | 2513, built |
 | **SG-5b part 2** | The server writers and the send of a draft use the kind. The five answers are in 23.3.6. No migration | HIGH (the send path) | AGENT-SAFE | SG-5b part 1 | 2513, built |
-| **SG-5c** | The composers ask by kind: reply, reply-all, forward and a From change. An owner preview | STANDARD | AGENT-SAFE, dark | SG-5b part 2 | 2514, built |
+| **SG-5c** | The composers ask by kind: reply, reply-all, forward and a From change. An owner preview | STANDARD | AGENT-SAFE, dark | SG-5b part 2 | 2514, merged (`84492fb68b`) |
 | **SG-6** | The chat: `get_signature`, `set_signature`, the preview card, the fence set | STANDARD | AGENT-SAFE, dark | SG-2 | 2182 |
 | **SG-7** | Import: Gmail `sendAs`, the Outlook paste | STANDARD | AGENT-SAFE, dark | SG-1 | 2183 |
 | **SG-8** | The live check: the owner sends a signature with a logo to own addresses, and reads it in Gmail web, Outlook web, Outlook desktop and a phone app | OWNER | OWNER-GATE (outbound mail) | SG-3 | 2184 |
@@ -26070,8 +26071,6 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   new mailbox, and the window does not show it.
 - **Known limit.** A browser tab from before the release adds the full form under a compact draft,
   until the member loads the page again.
-- **Known limit.** After an edit of the signature, or a change from a layout to `custom`, a draft
-  can hold a form that no list names. The send then adds a second one (SG-Q4, SG-3d).
 - **Known limit.** A rule FORWARD with no note puts its form at the end of the forwarded text,
   as before (the first known limit of SG-5a).
 - Fences: section 11 of `test_email_signature_resolver.py`, `test_email_draft_kind_r8.py` (R8),
@@ -26187,6 +26186,102 @@ none, and the HTML had the signature block inside the sentence.
   composer signs at the end, and the server above the quote. A repair changes the text of a mailbox
   with the flag off, so it needs a decision.
 
+**SG-3d as built (2026-12-24): a draft from before an edit of the signature.** These points narrow
+23.3.10:
+
+- **The mail carries what the member sees.** The send keeps the old signature of the text, with its
+  own HTML, and adds none. The window shows that text. A new mail gets the new signature. This is
+  the rule of 23.9 for a change of the mode.
+- Migration 845 adds `email_signature_settings.earlier_renders`, nullable JSONB. It is a list of at
+  most three `{layout, fields}` entries, newest first. A CHECK holds the type, the count and the
+  size.
+- `signature.save_settings` is still the one writer. It puts the old entry in the list when the text
+  of the signature changes, and when the mode leaves the layout. It compares the full and the compact
+  text. A new logo or colour keeps the text, so the draft gets the new look and the list stays.
+- No two entries have one text. A return to an old signature takes it out of the list. A save that
+  changes nothing adds nothing. A `custom` row adds nothing, because no mail carried its layout.
+- `LOCK_SETTINGS_SQL` is an upsert that changes no value. It locks the row before the read, also for
+  the first save. So two saves at one time lose no signature. A shared mailbox has one row, and its
+  members share the list.
+- `SignatureForms.earlier` holds the full and the compact form of each entry. A form of one line is
+  there only when the renderer put its separator between two values
+  (`signature_render.joins_values`). So "Ravi Kumar · Lead" counts, and a name does not. `for_body`
+  asks for them after the forms of now. So each reader of `for_body` knows them. These are the send,
+  the draft saves, the seals, send later, the reply card, "Draft with AI" and the learning.
+- **In doubt an earlier form does not count.** A wrong match drops the signature of now, and the
+  mail carries none. Two signatures, as before SG-3d, is a known limit. The limits below name
+  the texts where a wrong match can still happen.
+- **What counts** (`_earlier_place`). The form is in `SignatureForms.earlier`. It ends the new text, on
+  lines of its own. A blank line, or nothing, stands directly above it. No line above it has a sign
+  of a quote header. The text holds none of the characters U+FEFF, U+0085 and U+001C to U+001F, because
+  Python and JavaScript trim them in different ways.
+- **The blank line.** Each writer puts one. The composer seeds it, and `build_signed_bodies` adds it
+  in the text and in the HTML. That function signs a draft, a send, the note of a forward and
+  "Draft with AI". The line stays after a read of that HTML as Gmail or Outlook text.
+  `test_sg3d_each_writer_puts_a_blank_line_above_the_signature` holds it on made-up HTML.
+- **The signs of a quote header** (`_can_hold_a_quote`), with no list of words and no knowledge of
+  dates. One sign above the form is enough:
+  - Two lines in a row with a label and a colon. Blank lines between them do not count. `10:30` and
+    `https://` are no label.
+  - Three numbers close together: three or more groups of digits in three lines in a row. Blank lines
+    between them do not count. "Tue 12/1 10:30 AM" holds four groups.
+  - An attribution: a line that ends with a colon, with a digit or an `@` in it or in one of the two
+    lines above. A blank line ends that search.
+  - A divider: a line that starts and ends with two marks (`-`, `_`, `=` or a long dash), or with `**`.
+    Spaces do not count, so `* * *` is one too. A line of two marks, such as `--`, is none.
+  - A mail address.
+- The rule skips the marks of direction and of no width (U+200B to U+200F, U+202A to U+202E, U+2066 to
+  U+2069). It reads 18 sets of digits, by one list in each copy (`_ZEROS`).
+- **The price of the signs.** A draft with a sign above its old signature gets the signature of now
+  under the old one, as before SG-3d. Three numbers can be an order, a price list, a phone number,
+  or a date with a time. A mail address, a line of dashes and a bold line are signs too. So are
+  "Date: Monday" above "Place: Pune", and the attribution of a quote above the new text.
+- The price in test text: the address and the three numbers cost 8 of 188 draft texts of the email
+  tests. Nobody measured it on real drafts.
+- The last line with words above the last `>` block can be an attribution by this rule. It is then a
+  part of that quote (`_earlier_end`). So `Le 3 mars 2026, Lee a écrit :` under the old form does not
+  hide it. The quote rule of the forms of now does not change.
+- **The place is the end of the new text.** `for_body` answers with an `EarlierForm`. The HTML swap
+  and `strip_signature_text` then take the copy at that place, and not the first copy. The composer
+  does the same. The callers pass `forms.rendered`, as before.
+- A form of now wins. It loses only when its text is a part of the earlier form, as after an edit
+  that took lines away.
+- The settings answer names the texts in `signature_texts_earlier`. It is not a part of
+  `signature_texts_held`, because it has another rule. The composer has one copy of the rule
+  (`earlierAt` in `signature.ts`, `earlierEnd` and `canHoldAQuote` in `quoting.ts`).
+  `signatureCases.json` rows m1 to m9, n1 to n12, o1 to o5 and p1 to p21 run both.
+- With the flag off, or with no row, no code reads the list, and each byte is the one of main.
+- **Known limit, a pasted signature.** A `custom` mailbox has no list. So an edit of a pasted
+  signature still gives an old draft two signatures, as on main. An entry of another shape, such as
+  `{html}`, fits the CHECK. The change needs its own slice, because it adds a second writer.
+  `test_known_limit_an_edit_of_a_pasted_signature_gives_a_draft_two` holds it.
+- **Known limit, one field.** A form with one field never counts, because a member also ends a text
+  with a name. This is a compact form with only a name, also when the name holds " · ". So such a
+  draft shows the old name above the signature of now.
+- **Known limit.** An edit from before this release is not in the list. Nor is a fourth edit back.
+- **Known limit.** Words under the old signature, such as a "PS", hide it. So does a deleted blank
+  line above it. The send then adds the signature of now, as before.
+- **Known limit.** An old mail of the member can end the new text with no header above it. So can a
+  typed contact with the words of the old signature. "Ravi Kumar · Lead · Contoso" as the last line
+  of a list of people, under a blank line, is one. The form then counts, and the send adds none.
+  The member sees that text in the window.
+- **Known limit, a header with no sign.** A pasted old mail can stand under such a header. The send
+  then adds no signature of now, and the member sees the old one. These headers have no sign:
+  - One label line with no digit and no `@`: "Début du message transféré :" or "Lee schrieb:".
+  - Labels with a tab and no colon, with fewer than three numbers.
+  - One or two numbers: "Ravi Kumar 10:30 AM" or "Ravi, 1 Dec 2026". Three numbers in four lines or
+    more are the same case.
+  - An address with a wide `＠`, or with a line break before its `@`.
+  - A quote with `|` at the start of each line, and an old mail under a `>` line.
+- **Known limit.** A browser tab from before the release does not know the list. It shows the
+  signature of now under the old one, and the mail goes as the tab shows it.
+- **Known limit, the old fields stay.** An entry holds the old fields, such as an old phone number.
+  Three more edits of the layout push it out. A mailbox that left the layout makes no new entry, so
+  its entries stay with the mailbox. No route clears them. Each member with send access to a shared
+  mailbox can read the old texts in the settings answer.
+- **Known limit.** The reader renders an entry with the renderer of now. A change of the renderer can
+  change its text, and the old draft then gets a second signature.
+
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
 
@@ -26212,6 +26307,8 @@ person who flips it names the flag and the box in the same message.
 | The composers ask by kind, and a From change asks for `new`. A late read of an ended turn writes nothing | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | "Draft with AI" and `/email/send` sign by the kind that the composer names. With the flag off, the kind changes no byte | `tests/unit/test_email_signature_resolver.py` section 11 (SG-5c) |
 | A request that names no kind keeps the body of before. A mail that comes back keeps its kind | `src/app/email/lib/composeAssistBody.test.ts`, `src/app/email/lib/sendFailure.test.ts` (SG-5c) |
+| A text from before an edit keeps its one signature in each send, save, card and schedule. In doubt the mail gets the signature of now | `tests/unit/test_email_signature_resolver.py` section 13, `tests/unit/test_email_draft_kind_r8.py` (R8), `signatureCases.json` rows m1 to m9, n1 to n12, o1 to o5 and p1 to p21 (SG-3d) |
+| A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
 | The preview route answers 404 with the flag off, renders with the renderer of the send, and writes nothing | `tests/unit/test_email_signature_resolver.py` (SG-2) |
