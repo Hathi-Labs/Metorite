@@ -32,6 +32,8 @@ _done = False
 def _inside(path: object) -> str | None:
     """The path below the repo, "." for the repo itself, or None."""
     try:
+        if isinstance(path, int):  # os.fwalk and shutil list a folder by its descriptor
+            path = os.readlink(f"/proc/self/fd/{path}")
         full = os.path.abspath(os.fsdecode(path))  # type: ignore[arg-type]
     except (TypeError, ValueError, OSError):
         return None
@@ -72,9 +74,8 @@ def _hook(event: str, args: tuple) -> None:
         rel = _inside("." if args[0] is None else args[0])
         seen = folders
     elif event == "open":
+        # An int here is a descriptor that is open already. Its own open was seen.
         rel = _inside(args[0]) if isinstance(args[0], str | bytes | os.PathLike) else None
-        if rel is None or not rel.endswith(".py"):
-            return
         seen = files
     elif event in _CHILD:
         child = True

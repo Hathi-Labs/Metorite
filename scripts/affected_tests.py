@@ -485,9 +485,12 @@ def scanners_not_reached(scanners: set[str], changed: list[str], root: Path = RO
     """The scanners that the pull request tier can leave out for this change.
 
     It fails open. A scanner with no entry, with an entry of another shape, or with a
-    source that changed since the measurement always runs. A change to the map itself, or to the code that
-    makes it, leaves out nothing. Main's own batch runs every test, so a wrong entry shows there."""
+    source that changed since the measurement always runs. A change to the map itself, or to the
+    code that makes it, leaves out nothing. So does a deleted file: Python reports no event when
+    a test asks if a file exists. Main's own batch runs every test, so a wrong entry shows there."""
     if {SCAN_MAP, "scripts/scan_map.py", "scripts/scan_map_plugin.py"} & set(changed):
+        return set()
+    if not all((root / c).exists() for c in changed):
         return set()
     entries = scan_map(root)
     return {

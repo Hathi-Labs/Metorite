@@ -16,8 +16,8 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_ROOT / "scripts"))
-import affected_tests as sel
-import scan_map
+import affected_tests as sel  # noqa: E402
+import scan_map  # noqa: E402
 
 SCANNER = "tests/unit/test_scan_src.py"
 SCANNER_BODY = 'from pathlib import Path\n\ndef test_a():\n    assert list(Path("src").rglob("*.py"))\n'
@@ -44,6 +44,10 @@ def repo(tmp_path: Path) -> Path:
     _write(tmp_path, "src/a.py")
     _write(tmp_path, "lib/one.py")
     _write(tmp_path, "lib/two.py")
+    _write(tmp_path, "srcs/a.py")
+    _write(tmp_path, "src/new/deep.py")
+    _write(tmp_path, "scripts/scan_map.py")
+    _write(tmp_path, "scripts/scan_map_plugin.py")
     _write(tmp_path, "tests/unit/_helper.py")
     _write(tmp_path, "tests/unit/test_leaf.py", "def test_x(): pass\n")
     _save(tmp_path, {SCANNER: _entry(tmp_path)})
@@ -75,6 +79,13 @@ def test_a_scanner_that_lists_the_repo_root_always_runs(repo):
 @pytest.mark.parametrize("path", [sel.SCAN_MAP, "scripts/scan_map.py", "scripts/scan_map_plugin.py"])
 def test_a_change_to_the_map_or_its_maker_leaves_out_nothing(repo, path):
     assert not _left_out(repo, "lib/two.py", path)
+
+
+def test_a_deleted_file_leaves_out_nothing(repo):
+    """A test can ask if a file exists, and the recorder cannot see that."""
+    (repo / "lib/two.py").unlink()
+    assert not _left_out(repo, "lib/two.py")
+    assert _left_out(repo, "srcs/a.py")
 
 
 def test_no_entry_runs(repo):
@@ -173,16 +184,18 @@ def _record(root: Path, body: str) -> dict:
 
 def test_the_recorder_sees_a_listing_and_a_read_through_a_helper(tmp_path):
     root = tmp_path / "repo"
-    for p in ("src/deep/a.py", "lib/one.py", "lib/two.py", "pkg/mod.py"):
+    for p in ("src/deep/a.py", "lib/one.py", "lib/two.py", "pkg/mod.py", "data/x.json"):
         _write(root, p)
     _write(root, "tests/unit/_look.py",
            'import os\nfrom pathlib import Path\n\ndef look():\n    list(os.walk("src"))\n'
-           '    Path("lib/one.py").read_text()\n')
+           '    Path("lib/one.py").read_text()\n    Path("data/x.json").read_text()\n'
+           '    fd = os.open("fdir", os.O_RDONLY)\n    os.listdir(fd)\n    os.close(fd)\n')
+    (root / "fdir").mkdir()
     seen = _record(root, 'import sys\nsys.path[:0] = ["tests/unit", "."]\nimport _look\nimport pkg.mod\n\n'
                          'def test_a():\n    _look.look()\n')
     assert seen["outcomes"] == {"passed": 1} and seen["child"] is False
-    assert seen["folders"] == ["src", "src/deep"]
-    assert seen["files"] == ["lib/one.py"], "an import is not a read, and lib/two.py was not opened"
+    assert seen["folders"] == ["fdir", "src", "src/deep"], "one of them by its descriptor"
+    assert set(seen["files"]) - {"fdir"} == {"data/x.json", "lib/one.py"}, "an import is not a read, and lib/two.py was not opened"
     assert seen["sources"] == ["tests/unit/_look.py", "tests/unit/test_probe.py"]
 
 
