@@ -638,7 +638,7 @@ describe("no block reads the owner for a write", () => {
     expect(frame).toContain("controls.actions, controls.owner, controls.can),");
     expect(frame).toContain("owner={controls.owner} can={controls.can} tab=");
     expect(frame).toContain("rights={screenRights}");
-    expect(frame).toContain("({ ...controls, childOf: linesOf(detail.objects) })");
+    expect(frame).toContain("({ ...controls, childOf: linesOf(detail.objects), objects: detail.objects })");
     expect(frame).toContain("writesAny(controls) || said ? null");
     expect(src("components/studio/StudioRecord.tsx").match(/owner=\{owner\} can=\{can\}/g)).toHaveLength(3);
   });

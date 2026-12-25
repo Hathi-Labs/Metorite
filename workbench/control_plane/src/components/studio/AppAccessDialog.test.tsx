@@ -123,6 +123,7 @@ describe("the names of the buttons", () => {
     const changes = [{ act: "remove", role: "manager", subject: `rohan${K}` }] as const;
     const problem = { words: "x", next: "retry" } as const;
     expect(labels(view(real.save.body, { changes, problem }))).toContain("Keep Rohan Mehta (rohan@kiteandco.example) in Manager");
+    expect(text(draw(view(real.save.body, { changes, problem })))).toContain("Not removed yet. Keep");
     expect(labels(view(real.save.body, { changes, busy: true })).join()).not.toMatch(/Keep|Remove Rohan Mehta/);
   });
 });
