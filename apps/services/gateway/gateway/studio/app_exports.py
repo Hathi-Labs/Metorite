@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
@@ -276,14 +277,23 @@ async def app_names(db: Any, *, member: str, org: str | None,
     return out
 
 
-#: The quote signs that Unicode does not class as an opening or closing sign.
-_QUOTE_SIGNS = frozenset("\"`\u02ba\u02dd\u02ee\u05f4\u2033\u2036\u3003\uff02\uff40")
+#: The quote signs that Unicode does not class as an opening or closing sign: the double
+#: ones, the primes, the accents that stand alone and the quote ornaments.
+_QUOTE_SIGNS = frozenset(
+    "\"`\u00b4\u02b9\u02ba\u02ca\u02cb\u02dd\u02ee\u02f5\u02f6\u05f3\u05f4"
+    "\u2032\u2033\u2034\u2035\u2036\u2037\u2057\u275b\u275c\u275d\u275e\u275f\u2760"
+    "\u3003\uff02\uff40\U0001f676\U0001f677\U0001f678")
+#: Each sign that a person writes for an apostrophe.
+_APOSTROPHES = str.maketrans(dict.fromkeys("\u2018\u2019\u02bc\uff07", "'"))
+#: An apostrophe that does not stand between two letters or digits. Two in a row look like
+#: a closing quote.
+_LOOSE_APOSTROPHE = re.compile(r"(?<!\w)'|'(?!\w)")
 
 
 def _plain(manifest: Mapping[str, Any]) -> str:
     """The name of the version, or nothing when it holds a hidden character. A card shows
     the name in quotes. So each quote and each bracket goes, because the name could seem to
-    end at one, with false words after it (task 6835). An apostrophe stays."""
+    end at one, with false words after it (task 6835). An apostrophe inside a word stays."""
     from acb_skills import skill_packs
 
     found = manifest.get("name")
@@ -292,6 +302,6 @@ def _plain(manifest: Mapping[str, Any]) -> str:
     except ValueError:
         return ""
     text = found if isinstance(found, str) else ""
-    text = text.replace("\u2018", "'").replace("\u2019", "'")
-    return "".join(c for c in text if c not in _QUOTE_SIGNS
-                   and unicodedata.category(c) not in ("Pi", "Pf", "Ps", "Pe")).strip()
+    text = "".join(c for c in text.translate(_APOSTROPHES) if c not in _QUOTE_SIGNS
+                   and unicodedata.category(c) not in ("Pi", "Pf", "Ps", "Pe"))
+    return _LOOSE_APOSTROPHE.sub("", text).strip()
