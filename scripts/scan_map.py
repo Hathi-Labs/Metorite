@@ -76,6 +76,11 @@ def measure(test: str, limit: int) -> tuple[str, dict | None, str]:
     return test, got, ("starts a process" if seen["child"] else "") if got else str(seen["outcomes"])
 
 
+def save(entries: dict[str, dict]) -> None:
+    lines = [f"{json.dumps(t)}: {json.dumps(entries[t], sort_keys=True)}" for t in sorted(entries)]
+    (ROOT / affected_tests.SCAN_MAP).write_text("{\n" + ",\n".join(lines) + "\n}\n", encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--all", action="store_true", help="measure every scanner again")
@@ -109,9 +114,9 @@ def main(argv: list[str] | None = None) -> int:
                 out[test] = got
             elif why != NO_TIME:
                 out.pop(test, None)
+            save(out)  # a run that is stopped keeps what it measured
             print(f"[{n}/{len(todo)}] {test}: {'ok' if got else 'no entry,'} {why}", flush=True)
-    lines = [f"{json.dumps(t)}: {json.dumps(out[t], sort_keys=True)}" for t in sorted(out)]
-    (ROOT / affected_tests.SCAN_MAP).write_text("{\n" + ",\n".join(lines) + "\n}\n", encoding="utf-8")
+    save(out)
     print(f"wrote {len(out)} entries to {affected_tests.SCAN_MAP}")
     return 0
 

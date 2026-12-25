@@ -19,7 +19,7 @@ Its slices are CIV-26 to CIV-38 (tasks 3051 to 3066). CIV-32 (task 3057) is BUIL
 on 2026-11-13, branch `civ32-repair-retest-mt-924c7003`. A repair round runs the
 failed files, the reach of the fix, and the reach of main's move (`gate-meta`).
 §8.5 holds the state of each other slice. CIV-30, CIV-30c and CIV-33a to
-CIV-33e are BUILT.
+CIV-33f are BUILT.
 
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
@@ -1662,6 +1662,27 @@ read. No changed scan reads a Python file there today. The new floor comes from 
 
 **Fence:** `test_the_word_check_sees_each_string_that_python_sees` in
 `tests/unit/test_service_identity_and_webhook_auth.py`.
+
+**The scan map (CIV-33f, built 2026-12-25, task 6838).** A scan test lists source
+files, and no rule on its text can say which ones. So each Python change ran all 551 scan tests.
+`scripts/scan_map.py` now runs each scan test alone and records each folder that it
+lists and each file that it reads. The result is `tests/scan_map.json`.
+`affected_tests.py --gate` leaves out a scan test only when all of these are true:
+
+- The map has an entry for it.
+- The test, and each repo file that did its listing, has the same text as at the measurement.
+- No changed file is in a folder that it listed, and it read no changed file.
+- The change deletes no file. Python reports no event when a test asks if a file exists.
+- The test is not in `python.safety`. Those files run on each pull request, as before.
+
+In each other case the test runs. A test that starts another process always runs,
+because no record shows what the child reads. The batch of main runs every test, so a wrong
+entry turns main red and does not stay hidden. The nightly timing refresh (CIV-33b) measures the
+new and the edited scan tests. An R8 scan test needs `scripts/dev_db.sh` and a run by hand.
+
+RESULT_LINE
+
+**Fence:** `tests/unit/test_scan_map.py`.
 
 
 | Slice | Task | Slice | Task |
