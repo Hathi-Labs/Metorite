@@ -523,14 +523,16 @@ _VERSION_FIELDS = (
 _VERSION_INSERT_COLUMNS = (
     "INSERT INTO app_versions (app_id, version, manifest, bundle_html, "
     "bundle_sha256, release_notes, scope_set_hash, published_by, review_status, "
-    "files, files_sha256, draft_revision) "
+    "prepared, files, files_sha256, draft_revision) "
     "SELECT CAST(:id AS uuid), COALESCE(MAX(version), 0) + 1, "
-    "CAST(:manifest AS jsonb), '', :sha, :notes, '', :m, 'auto', ")
+    "CAST(:manifest AS jsonb), '', :sha, :notes, '', :m, 'auto', CAST(:prepared AS boolean), ")
 
 #: One statement takes the next number, so it never reads a stale maximum.
 #: The caller holds the package row lock. ``bundle_html`` is '' for a package.
 #: ``:files`` and ``:files_sha`` are both NULL, or both set (SBX-5a).
 #: ``:rev`` is the draft revision that the version holds (G17), or NULL.
+#: ``:prepared`` is TRUE for a version that no person made live yet (STU-MCP S3d), else
+#: NULL. A version row never changes, so the press writes only its ``publish`` audit row.
 _VERSION_INSERT_SQL = (
     _VERSION_INSERT_COLUMNS
     + "CAST(:files AS jsonb), :files_sha, CAST(:rev AS integer) "
@@ -538,15 +540,10 @@ _VERSION_INSERT_SQL = (
     f"RETURNING app_id::text, {_VERSION_FIELDS}"
 )
 
-#: STU-MCP S3d. The same INSERT for a prepared version, which no person made live yet.
-#: A version row never changes, so the press writes only its ``publish`` audit row.
-_VERSION_PREPARED_SQL = _VERSION_INSERT_SQL.replace(
-    "draft_revision) ", "draft_revision, prepared) ", 1).replace(
-    "CAST(:rev AS integer) ", "CAST(:rev AS integer), TRUE ", 1)
-
 #: False for a prepared version ``v`` that nobody made live. No tab ran it and no install
 #: agreed to it, so a rule about the older versions of an app leaves it out. The audit is
-#: read for a prepared version only, so a save of a viewer stays cheap.
+#: read for a prepared version only, so a save of a viewer stays cheap. A retention job on
+#: ``app_audit`` must keep the ``publish`` rows.
 _VERSION_WAS_LIVE = (
     "(v.prepared IS NOT TRUE OR EXISTS (SELECT 1 FROM app_audit p WHERE p.app_id = v.app_id "
     "AND p.app_version = v.version AND p.kind = 'publish'))"
@@ -2584,14 +2581,14 @@ async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *
     that waits for a person (STU-MCP S3d)."""
     params: dict[str, Any] = {
         "id": pid, "manifest": encoded, "sha": _sha256(encoded), "notes": notes, "m": m,
-        "rev": revision}
+        "rev": revision, "prepared": True if prepared else None}
     if copy_from is not None:
         if files is not None:  # pragma: no cover - a misuse of this private helper
             raise PackageStoreError("A copy takes the files of the old version only.")
         sql = _VERSION_COPY_SQL
         params["from_v"] = copy_from
     else:
-        sql = _VERSION_PREPARED_SQL if prepared else _VERSION_INSERT_SQL
+        sql = _VERSION_INSERT_SQL
         params["files"], params["files_sha"] = files if files is not None else (None, None)
     row = (await db.execute(text(sql), params)).first()
     if row is None:  # pragma: no cover - the INSERT .. SELECT always answers a row
