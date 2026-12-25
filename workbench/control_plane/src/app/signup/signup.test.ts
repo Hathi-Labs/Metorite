@@ -236,7 +236,7 @@ describe("the form ASKS how many people, instead of silently meaning one", () =>
   // ⚠️ The defect this closes. `_post_provision` never sent `core_seats`, so
   // the Console applied its default of 1. The founder took that seat at their
   // own first resolve. The WelcomeDialog then said "invite your team", the
-  // colleague's first sign-in hit `_allocate_core_seat`'s cap 409, and
+  // colleague's first sign-in hit `_allocate_member_seat`'s cap 409, and
   // `resolve_for_signin` rendered it as *"ask your admin for an invite"* — to
   // the admin who had just invited them. A dead end with friendly copy.
 

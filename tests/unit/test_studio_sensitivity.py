@@ -153,6 +153,12 @@ def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
         assert sa.holds_mark(sent), sent
     for sent in (None, 1, "", "restricted", f"see {sa.MARK}", [], {sa.MARK: 1}):
         assert not sa.holds_mark(sent), sent
+    # Task 6776. A loop, so a very deep value gives an answer and no error.
+    for leaf, found in ((sa.MARK, True), ("x", False)):
+        deep: object = leaf
+        for n in range(20_000):
+            deep = [deep] if n % 2 else {"k": deep}
+        assert sa.holds_mark(deep) is found
 
 
 #: SHARE-2c. Each call that builds a viewer, by file and function, with the surface that it names.
