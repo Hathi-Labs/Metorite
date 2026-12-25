@@ -470,7 +470,64 @@ async def test_the_same_ask_two_times_gives_one_card(live, deal):
     assert first["request_id"] == again["request_id"]
 
 
+def _rename(live, project: str, name: str) -> None:
+    with live.admin.begin() as c:
+        c.execute(text("UPDATE pm_projects SET name = :n WHERE id = CAST(:i AS uuid)"),
+                  {"n": name, "i": project})
+
+
+async def test_a_second_ask_after_the_project_moved_gives_a_new_card(live):
+    """Review P2: the open card shows the old place. Mutation: drop the stamp of the task -> red."""
+    board = _project(live.s, "Moving team", OWNER)
+    args = {"project_id": board, "title": "Call"}
+    first = (await _ask(live, OWNER, "todo", args)).json()["request_id"]
+    assert (await _ask(live, OWNER, "todo", args)).json()["request_id"] == first
+    _rename(live, board, "Other board")
+    second = (await _ask(live, OWNER, "todo", args)).json()["request_id"]
+    assert second != first
+    assert (await _request(live, OWNER, second))["card"]["change"]["place"]["name"] == "Other board"
+
+
 # ── The spend ──────────────────────────────────────────────────────────────
+
+
+async def test_a_project_that_moved_after_the_card_takes_no_task(live):
+    """Review P2: the member approved the old place. Mutation: skip ``_place_refusal`` -> red."""
+    board = _project(live.s, "Parent team", OWNER)
+    title = f"Moved {uuid.uuid4().hex}"
+    rid = await _approved(live, OWNER, "todo", {"project_id": board, "title": title})
+    top = str(live.s.one("SELECT parent_project_id FROM pm_projects WHERE id = CAST(:i AS uuid)",
+                         i=board))
+    _rename(live, top, "Another parent")
+    r = await _spend(live, OWNER, "todo", rid)
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "request_mismatch"), r.text
+    assert _tasks(live, title) == 0
+    # The approval is not spent, so the state never says that something was saved.
+    assert (await _request(live, OWNER, rid))["state"] == "approved"
+
+
+async def test_a_task_that_was_made_stays_spent_when_the_project_moves(live):
+    """A lost answer must not read as a stale card, or the member makes a second task."""
+    board = _project(live.s, "Done team", OWNER)
+    title = f"Done {uuid.uuid4().hex}"
+    rid = await _approved(live, OWNER, "todo", {"project_id": board, "title": title})
+    assert (await _spend(live, OWNER, "todo", rid)).status_code == 200
+    _rename(live, board, "Moved later")
+    r = await _spend(live, OWNER, "todo", rid)
+    assert r.json()["detail"]["code"] == "request_spent"
+    assert _tasks(live, title) == 1
+
+
+async def test_no_answer_to_the_second_read_of_the_place_spends_nothing(live, monkeypatch):
+    title = f"Slow {uuid.uuid4().hex}"
+    rid = await _approved(live, OWNER, "todo", {"project_id": live.board, "title": title})
+    with monkeypatch.context() as m:
+        m.setattr(core_write, "PREPARE_S", 0.0)
+        r = await _spend(live, OWNER, "todo", rid)
+        assert (r.status_code, r.json()["detail"]["code"]) == (503, "app_unavailable")
+    assert _tasks(live, title) == 0
+    assert (await _spend(live, OWNER, "todo", rid)).status_code == 200
+    assert _tasks(live, title) == 1
 
 
 @pytest.mark.parametrize("who", [OWNER, VIEWER])

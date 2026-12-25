@@ -91,6 +91,8 @@ An app can put the text of a deal into a new task. The owner of the app can perh
 | 25 | The card names the app that asks, only under the mark. A refused or unknown change promises no effect. An importance shows as a word | `AppRequestCard.test.ts` |
 | 26 | Each module of the chain imports first in a fresh process | `test_studio_core_writes.py` |
 | 27 | A stage of another pipeline opens no card | `test_studio_core_writes_r8.py` |
+| 28 | A project that moved, or that has another name or lead, gives a new card at the next ask. An old approval adds no task there, and it stays unspent | `test_studio_core_writes_r8.py` |
+| 29 | After a lost answer, no refusal reads as "not saved" unless the request says so | `screenAskModel.test.ts` |
 
 ## Verify with
 
