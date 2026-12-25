@@ -16,6 +16,8 @@
 
 **FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 834. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
 
+**FO-71b part 2 is built (2026-12-24, task 5110, FO-77)**: the people of a linked WhatsApp group, the match of an admin and the guest of one group, with migration 840. It has no screen, and it is dark behind the same flag.
+
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged
@@ -2652,7 +2654,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 - **Q1.** No action. `policy.ACTIONS` stays empty, so each name in `actions` is a 422.
 - **Q2.** DECIDED by the owner (answer 364a50ac, 2026-12-11). A write from a tag parks as a decision for the asker in My Day, not through the Action Broker. `create_task` is the only action. FO-43c-2 builds it.
 - **Q3.** No Studio app joins `policy.APPS` before C9.
-- **Q4.** A guest is an outsider until a guest store exists. So a guest pauses the channel.
+- **Q4.** A guest is an outsider until a guest store exists. So a guest pauses the channel. **Replaced by FO-77 (task 5110):** a guest that an admin approved for one channel pauses nothing (§19.3, FO-71b part 2).
 - **Q5.** "Cannot share" goes only into the asker's hand-off, never into the group.
 - **Q6.** No run in a paused channel.
 
@@ -3333,14 +3335,23 @@ The rules of every part:
 
 **Part 2, done when.**
 
-1. The service names the participants of one linked group, each with its phone when WhatsApp gives one, and its id. A LID is never a phone. It leaves out the number of its own device, so Mira never pauses her own group.
-2. The gateway keeps them in `team_channel_participants`. The link of a group and each tag refresh the list. A list that fails or is not whole counts as unknown, and Mira then posts nothing.
-3. A participant is a member when the phone is the phone of an ACTIVE `whatsapp_member_links` row of the org, or when an admin matched that person. A name is never a match.
-4. A migration adds what table 647 lacks: the member that an admin matched, the guest mark, who set each one, and a wider `source` CHECK. A person whom WhatsApp shows by id only is matched by that id.
-5. An admin sees each person with no match, in one place, for every group of the org. The admin matches the person to a member, or approves a guest. Mira removes nobody.
-6. While a guest is in the group, an answer holds no record (rule 7, D241.13).
-7. While one person has no match and is no guest, Mira posts nothing in that group (rule 7). Only the admin learns it, in the app.
-8. An admin of another org sees no participant.
+1. The service has the route `/v2/people`. It takes the JID of one group and names each person there, with the phone when WhatsApp gives one, and the LID. Each has its own field, so a LID is never a phone. It leaves out its own phone and its own LID, so Mira never pauses her own group. It answers only for a group of the device of the signed org.
+2. The answer says if the list is whole. It is not whole when WhatsApp counts more people than it names, when a person has no address, or when the device itself is not in the list.
+3. The gateway keeps the people in `team_channel_participants`. The link of a group refreshes the list, and so does an admin route. Part 4 adds the refresh of a tag. A list that fails, that is not whole, or that the gateway cannot store counts as unknown. A group with no open link is unknown too. Mira then posts nothing (`audience.PAUSE_PEOPLE_UNKNOWN`). An older answer never replaces a newer one.
+4. One person is one row: by the phone, or by the LID when there is no phone. The LID stands beside the phone, so a tag that names only the LID finds the person. A row holds what the newest list shows, and nothing from an older one. When the LID beside a phone changes or goes, the old row ends, with its guest mark, because the number can have moved to another person. A list that gives one address to two persons counts as unknown.
+5. A participant is a member when the phone is the phone of an ACTIVE `whatsapp_member_links` row of the org, or when an admin matched that person. The verified phone always wins, because a tag run acts as the mapped member. An admin gets a refusal for a verified phone. A name is never a match. A match to a member who is not active counts for nothing. WhatsApp can hide the phone in one group and show it in another. So a person with no phone takes the verified phone that another group shows for the same LID, from a list of after the verification.
+6. A match is of the LID, and never of the phone, because a number can move to another person. It holds for each group of the org that shows this LID (`team_chat_member_matches`). A person whose LID WhatsApp hides cannot be matched. They can verify the phone, or an admin approves them as a guest. A match ends the guest mark of the person.
+
+   A guest holds for ONE group, because an invite link can bring the same person to another group. A guest who leaves and comes back needs a new approval. So does a guest who turns out to be a member: the old mark ends, and it does not come back when the member goes. An approval that an admin gives after the member went is a new one.
+7. Each match and each guest mark raises `participants_version` of each group that it touches. A verified link, and the suspension of a member, raise no version. So a sender reads the people again, and never trusts the version alone.
+8. While a guest is in the group, an answer holds no record, no link to one and no write tool (rule 7, D241.13). A guest who tags Mira gets no answer. A run that opened before the guest came posts nothing. This replaces "a guest pauses" of Q4.
+9. While one person has no match and is no guest, the group is paused. After the match, a tag opens a run (`run_tools.open_tag_run`).
+10. An admin sees the people of every linked group in one answer, with the phone and the last name that WhatsApp gave in that group. This holds also for a group that the admin does not read. No message shows. An admin of another org sees no person.
+11. With the flag off, the gateway asks for no list and stores no person, and each route answers 404.
+12. The remove of a group takes its people. The purge of a member takes the matches to that member, and the name of who set a match or a guest.
+13. No log line and no audit row holds a phone, a name or an id of WhatsApp.
+
+Part 2 has no screen. The list of the people and the word in the app that a group is paused are in Part 5. Mira removes nobody. "Ask to remove" is a sentence on the page of Part 5.
 
 **Part 3, done when.**
 
@@ -3379,6 +3390,8 @@ The rules of every part:
 3. To turn the answers on saves a policy with an empty scope. So the default shares only what the group itself said.
 4. A member who is not an admin sees no control, and each route refuses that member.
 5. The new routes have their rows in the chat parity list.
+6. One list shows the people with no match, for every group. The admin matches a person, approves a guest, or reads how to remove the person in WhatsApp.
+7. The app tells the admin when a group is paused, and why. Nothing about it goes to the group.
 
 **Gate of Part 5.** The owner approves the page before the merge.
 

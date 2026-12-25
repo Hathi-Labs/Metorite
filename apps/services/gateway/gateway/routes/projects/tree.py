@@ -99,6 +99,7 @@ from gateway.routes.projects.core import (
     root_project_id,
     router,
     row_to_dict,
+    seed_order_board,
     status_owner_id,
     task_visibility_clause,
     update_row,
@@ -1533,7 +1534,7 @@ async def get_node_summary(
 async def _seed_root(db: Any, project_id: str, created_by: str) -> None:
     """Give a new root project a working board.
 
-    Statuses, types and one list view. The counter row is NOT seeded here — it
+    Statuses, types, one list view and the Board view. The counter row is NOT seeded here — it
     is created by ``next_task_number``'s upsert on the first task, so there is
     one place that can allocate a number and no way to have a counter without
     having gone through it.
@@ -1560,14 +1561,7 @@ async def _seed_root(db: Any, project_id: str, created_by: str) -> None:
         "config": {"sort_by": "created_at", "filters": {"include_subtree": True}},
         "position": 100.0, "created_by": created_by,
     })
-    await insert_row(db, "pm_views", {
-        "project_id": project_id, "name": "Board", "view_type": "board",
-        "config": {
-            "column_by": "status", "sort_by": "manual",
-            "filters": {"include_subtree": True},
-        },
-        "position": 200.0, "created_by": created_by,
-    })
+    await seed_order_board(db, project_id, created_by)
 
 
 @router.post("/nodes", status_code=201)
@@ -1737,6 +1731,9 @@ async def create_node_in(
                 "project_id": project_id, "subject": "org",
                 "created_by": actor(user),
             })
+    else:
+        # A root gets its board from `_seed_root`.
+        await seed_order_board(db, project_id, actor(user))
     if kind == "project" and tree_owner is None:
         # Rule 11: the maker of a space, a project or a sub-project runs it.
         await grant_creator(db, values["organization_id"], project_id, actor(user))

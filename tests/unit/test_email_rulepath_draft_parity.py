@@ -1,7 +1,7 @@
 """The rule/automation drafting paths must have the same context as the manual
 ones (review §2.4). Three drifts these pin, on the source:
 
-  * the rule-action drafter (``_apply_rule_actions``) built its own reply-context
+  * the rule-action drafter (``_reply_draft``) built its own reply-context
     dict that carried neither ``sender_scope`` nor the To/Cc lines, so the
     direction note + greet-by-name were silent on the highest-volume path — it
     must route through the ONE shared ``_build_reply_context`` builder instead;
@@ -16,14 +16,14 @@ from __future__ import annotations
 
 import inspect
 
-from gateway.routes.email.automation import drafting, followups, runner
+from gateway.routes.email.automation import actions, drafting, followups, rule_draft
 
 
 def test_rule_action_drafter_uses_the_shared_reply_context_builder() -> None:
-    src = inspect.getsource(runner._apply_rule_actions)
-    assert "_build_reply_context" in src, (
-        "the rule-path drafter must build context via the shared builder so it "
-        "gets sender_scope + To/Cc parity, not a hand-assembled subset")
+    for form in (actions._OneBlockDraft, rule_draft.SplitDraft):
+        assert "_build_reply_context(" in inspect.getsource(form.context), (
+            "the rule-path drafter must build context via the shared builder so it "
+            "gets sender_scope + To/Cc parity, not a hand-assembled subset")
 
 
 def test_compose_assist_stores_the_ai_draft_for_edit_learning() -> None:

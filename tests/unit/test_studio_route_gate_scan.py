@@ -162,7 +162,8 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                 calls.append((*where, ast.unparse(node)))
     # WS-STU J2b-2: the share with people reads the verb exactly once.
     # WS-STU J2b-5: the per-person unshare reads it exactly once too.
-    for handler in ("share_package", "unshare_package"):
+    # SHARE-3a-3a: the check of a share reads it exactly once too.
+    for handler in ("share_package", "check_share", "unshare_package"):
         share_name = ("packages.py", handler, "Load")
         share_call = ("packages.py", handler, "user.has_permission(SHARE_RIGHT)")
         assert names.count(share_name) == 1 and calls.count(share_call) == 1, (names, calls)
@@ -301,9 +302,9 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
     sources = _studio_sources()
     share = "    if not user.has_permission(SHARE_RIGHT):\n"
     text = sources["packages.py"].replace("\r\n", "\n")
-    assert text.count(share) == 7, (
+    assert text.count(share) == 8, (
         "non-vacuity: the share checks of the install, the consent read (J6b-1), the "
-        "uninstall, the run_as (B6a), the share of J2b-2, the unshare of J2b-5 and the "
+        "uninstall, the run_as (B6a), the share of J2b-2, its check, the unshare of J2b-5 and the "
         "roles of an install (SHARE-1a)")
     mutated = {**sources, "packages.py": text.replace(
         share, "    if not (user.has_permission(SHARE_RIGHT) or user.has_permission(ADMIN_RIGHT)):\n", 1)}
