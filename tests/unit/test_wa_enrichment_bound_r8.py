@@ -9,9 +9,11 @@ The suite runs the REAL cycle on the phase-4 promoted two-org catalog, as the
 non-privileged app role. The model, the speech-to-text, the media download and
 the embedder are fakes. Each fake records the bound tenant of its call.
 
-Fences (R7): ``wa-enrich-own-org``, ``wa-enrich-keeps-done-work``. Mutations that
-turn it red: the unbound session back in any of the four reads, the
-``bind_tenant`` of the cycle removed, and one session around the whole pass.
+Fences (R7): ``wa-enrich-own-org``, ``wa-enrich-keeps-done-work``,
+``wa-enrich-owner-pays``, ``wa-enrich-pays-once``. Mutations that turn it red: the
+unbound session back in a read, the ``bind_tenant`` of the cycle removed, one
+session around a whole pass, the owner check removed, the wait after a paid call
+with no summary removed, and ``last_message_at`` back in the staleness rule.
 
 Without the database every test here SKIPS. A skip is not a pass.
 """
@@ -61,6 +63,25 @@ def _message(p: Any, org: str, account: str, chat: str, *, kind: str = "text",
     return mid
 
 
+def _join(p: Any, email: str, org: str, status: str = "active") -> None:
+    """A member of *org*, in the rows that ``my_day_loop.departed`` reads."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+            "VALUES (:e, :e, 'employee', :s, CAST(:o AS uuid)) ON CONFLICT DO NOTHING"),
+            {"e": email, "s": status, "o": org})
+        c.execute(text("UPDATE app_user SET status = :s WHERE email = :e AND "
+                       "organization_id = CAST(:o AS uuid)"), {"e": email, "s": status, "o": org})
+        uid = c.execute(text(
+            "INSERT INTO user_identity (email, display_name) VALUES (:e, :e) ON CONFLICT "
+            "(lower(email)) DO UPDATE SET updated_at = now() RETURNING id::text"),
+            {"e": email}).scalar()
+        c.execute(text(
+            "INSERT INTO org_membership (organization_id, user_id, status, joined_at) VALUES "
+            "(CAST(:o AS uuid), CAST(:u AS uuid), :s, now()) ON CONFLICT (organization_id, "
+            "user_id) DO UPDATE SET status = EXCLUDED.status"), {"o": org, "u": uid, "s": status})
+
+
 def _rows(p: Any, sql: str, **params: Any) -> list[Any]:
     with p.admin_engine.connect() as c:
         return c.execute(text(sql), params).all()
@@ -98,6 +119,8 @@ def world(promoted, monkeypatch):  # noqa: F811
         calls.append(("embed", current_tenant()))
         return [[0.1] * 1536 for _ in texts]
 
+    monkeypatch.setenv("IDENTITY_CUTOVER", "1")
+    monkeypatch.setattr(groups, "_NO_SUMMARY_UNTIL", {})
     monkeypatch.setattr("acb_llm.context.acompletion_with_fallback", _llm)
     monkeypatch.setattr(transcription, "_provider_for_account", _provider)
     monkeypatch.setattr("acb_stt.resolve_stt_provider", _stt)
@@ -108,11 +131,13 @@ def world(promoted, monkeypatch):  # noqa: F811
         c.execute(text("DELETE FROM wa_accounts"))
     acc = {}
     for org in (p.org_a, p.org_b):
-        account = _seed_member(p.admin_engine, org=org, pnid=_pnid(), user=f"m@{org[:8]}.test")
+        owner = f"m-{uuid.uuid4().hex[:8]}@{org[:8]}.test"
+        _join(p, owner, org)
+        account = _seed_member(p.admin_engine, org=org, pnid=_pnid(), user=owner)
         chat = _seed_group_chat(p.admin_engine, org=org, account_id=account)
         _message(p, org, account, chat)
         acc[org] = SimpleNamespace(
-            id=account, chat=chat, voice=_message(p, org, account, chat, kind="voice", body=""))
+            id=account, chat=chat, owner=owner, voice=_message(p, org, account, chat, kind="voice", body=""))
     return SimpleNamespace(p=p, acc=acc, calls=calls)
 
 
@@ -147,8 +172,8 @@ async def test_a_second_cycle_has_nothing_left_to_do(world) -> None:
     await _cycle(world)
     world.calls.clear()
     out = await _cycle(world)
-    assert (out["accounts"], out["transcribed"], out["embedded"]) == (2, 0, 0)
-    assert ("stt", world.p.org_a) not in world.calls
+    assert out == {"accounts": 2, "summarized": 0, "transcribed": 0, "embedded": 0}
+    assert world.calls == []
 
 
 async def test_a_fault_in_one_group_keeps_the_summaries_before_it(world, monkeypatch) -> None:
@@ -171,3 +196,64 @@ async def test_a_fault_in_one_group_keeps_the_summaries_before_it(world, monkeyp
     assert [r.c for r in kept] == done
     # The other org and the other passes go on.
     assert out["summarized"] == 1 and out["transcribed"] == 2
+
+
+async def test_a_fault_in_one_note_keeps_the_transcripts_before_it(world, monkeypatch) -> None:
+    acc = world.acc[world.p.org_a]
+    _message(world.p, world.p.org_a, acc.id, acc.chat, kind="voice", body="")
+    real, done = transcription.transcribe_message, []
+
+    async def _fails_on_the_second(db: Any, account: str, message: str, provider: Any) -> Any:
+        if account == acc.id and done:
+            raise RuntimeError("the database went away")
+        done.append(message) if account == acc.id else None
+        return await real(db, account, message, provider)
+
+    monkeypatch.setattr(transcription, "transcribe_message", _fails_on_the_second)
+    await _cycle(world)
+    kept = _rows(world.p, "SELECT id::text AS m FROM wa_messages WHERE transcript_text IS NOT "
+                 "NULL AND account_id = CAST(:a AS uuid)", a=acc.id)
+    assert [r.m for r in kept] == done
+
+
+@pytest.mark.parametrize("left", ["suspended", "moved"])
+async def test_an_owner_who_left_the_org_gets_no_work_and_no_bill(world, left) -> None:
+    """🔴 The Console bills the org of the member. So the account of a person who
+    left org A must not spend, or org B pays for the chats of org A."""
+    acc = world.acc[world.p.org_a]
+    _join(world.p, acc.owner, world.p.org_a, "suspended")
+    if left == "moved":
+        _join(world.p, acc.owner, world.p.org_b)
+    out = await _cycle(world)
+    assert out["accounts"] == 1
+    assert {t for _k, t in world.calls} == {world.p.org_b}
+    assert _rows(world.p, "SELECT 1 FROM wa_group_summaries WHERE account_id = "
+                 "CAST(:a AS uuid)", a=acc.id) == []
+
+
+async def test_a_paid_call_with_no_summary_is_not_paid_again_each_cycle(
+    world, monkeypatch,
+) -> None:
+    paid: list[str] = []
+
+    async def _no_json(**_kw: Any) -> Any:
+        paid.append(str(current_tenant()))
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content="{ cut"))]), "m"
+
+    monkeypatch.setattr("acb_llm.context.acompletion_with_fallback", _no_json)
+    for _ in range(3):
+        assert (await _cycle(world))["summarized"] == 0
+    assert sorted(paid) == sorted(world.acc)
+    groups._NO_SUMMARY_UNTIL.update(dict.fromkeys(groups._NO_SUMMARY_UNTIL, 0.0))
+    await _cycle(world)
+    assert len(paid) == 4, "after the wait, the group gets one more try"
+
+
+async def test_a_sent_message_does_not_make_a_group_stale(world) -> None:
+    await _cycle(world)
+    world.calls.clear()
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE wa_chats SET last_message_at = now() + interval '1 hour'"))
+    assert (await _cycle(world))["summarized"] == 0
+    assert world.calls == []

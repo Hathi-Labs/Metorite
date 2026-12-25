@@ -14,7 +14,11 @@ def _orgs(monkeypatch) -> None:
     async def _one() -> list[str]:
         return ["org-1"]
 
+    async def _stays(_org: str, _member: str) -> None:
+        return None
+
     monkeypatch.setattr("gateway.routes.whatsapp.org_events._organization_ids", _one)
+    monkeypatch.setattr("gateway.my_day_loop.departed", _stays)
 
 
 # ── pure gate + interval ──────────────────────────────────────────────────────
@@ -44,7 +48,7 @@ async def test_cycle_sweeps_every_account_and_totals(monkeypatch) -> None:
     seen: list[str] = []
 
     async def _accounts():
-        return ["a1", "a2"]
+        return [("a1", "o@x.test"), ("a2", "o@x.test")]
 
     async def _sum(aid):
         seen.append(f"sum:{aid}")
@@ -58,7 +62,7 @@ async def test_cycle_sweeps_every_account_and_totals(monkeypatch) -> None:
         seen.append(f"emb:{aid}")
         return 1
 
-    monkeypatch.setattr(sched, "_live_account_ids", _accounts)
+    monkeypatch.setattr(sched, "_live_accounts", _accounts)
     monkeypatch.setattr(sched, "_embed_account", _embed)
     monkeypatch.setattr(
         "gateway.routes.whatsapp.automation.groups.summarize_stale_groups", _sum)
@@ -72,7 +76,7 @@ async def test_cycle_sweeps_every_account_and_totals(monkeypatch) -> None:
 
 async def test_cycle_resilient_to_per_account_failure(monkeypatch) -> None:
     async def _accounts():
-        return ["good", "bad"]
+        return [("good", "o@x.test"), ("bad", "o@x.test")]
 
     async def _sum(aid):
         if aid == "bad":
@@ -85,7 +89,7 @@ async def test_cycle_resilient_to_per_account_failure(monkeypatch) -> None:
     async def _embed(aid):
         return 0
 
-    monkeypatch.setattr(sched, "_live_account_ids", _accounts)
+    monkeypatch.setattr(sched, "_live_accounts", _accounts)
     monkeypatch.setattr(sched, "_embed_account", _embed)
     monkeypatch.setattr(
         "gateway.routes.whatsapp.automation.groups.summarize_stale_groups", _sum)
@@ -105,7 +109,7 @@ async def test_each_org_is_bound_for_its_own_accounts_and_released(monkeypatch) 
     async def _accounts():
         if current_tenant() == "org-bad":
             raise RuntimeError("no such org")
-        return [f"acc of {current_tenant()}"]
+        return [(f"acc of {current_tenant()}", "o@x.test")]
 
     seen: list[tuple[str, str | None]] = []
 
@@ -114,7 +118,7 @@ async def test_each_org_is_bound_for_its_own_accounts_and_released(monkeypatch) 
         return 1
 
     monkeypatch.setattr("gateway.routes.whatsapp.org_events._organization_ids", _orgs)
-    monkeypatch.setattr(sched, "_live_account_ids", _accounts)
+    monkeypatch.setattr(sched, "_live_accounts", _accounts)
     monkeypatch.setattr(sched, "_embed_account", _work)
     monkeypatch.setattr(
         "gateway.routes.whatsapp.automation.groups.summarize_stale_groups", _work)
@@ -126,6 +130,27 @@ async def test_each_org_is_bound_for_its_own_accounts_and_released(monkeypatch) 
     assert {t for _a, t in seen} == {"org-1", "org-2"}
     assert all(a == f"acc of {t}" for a, t in seen)
     assert current_tenant() == before
+
+
+async def test_an_owner_that_no_read_proves_gets_no_work(monkeypatch) -> None:
+    """A failed identity read, and an account with no owner, spend nothing."""
+    async def _accounts():
+        return [("a1", "o@x.test"), ("a2", "")]
+
+    async def _fails(_org, _member):
+        raise RuntimeError("the directory is down")
+
+    async def _work(_aid):
+        raise AssertionError("an account with no proven owner got work")
+
+    monkeypatch.setattr("gateway.my_day_loop.departed", _fails)
+    monkeypatch.setattr(sched, "_live_accounts", _accounts)
+    monkeypatch.setattr(sched, "_embed_account", _work)
+    monkeypatch.setattr(
+        "gateway.routes.whatsapp.automation.groups.summarize_stale_groups", _work)
+    monkeypatch.setattr(
+        "gateway.routes.whatsapp.automation.transcription.transcribe_pending", _work)
+    assert (await sched.run_enrichment_cycle())["accounts"] == 0
 
 
 async def test_start_returns_false_when_disabled(monkeypatch) -> None:

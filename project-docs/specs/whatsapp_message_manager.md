@@ -665,7 +665,11 @@ per-pass bounded and only touch stale/pending rows, so a caught-up account does
 no work, and a per-account failure is logged, never fatal to the sweep. Since task
 566 S3 the sweep binds each organization in turn. Before, it read no row under
 FORCE RLS, so **turning the flag on now starts paid model calls for every live
-member account**. The pure
+member account**. The limits of one cycle are per account: 20 group summaries, 25
+voice notes and 32 embeddings. No limit covers all organizations together. An
+account whose owner is not an active member of its organization gets no work
+(`my_day_loop.departed`), because the Console bills the organization of the owner.
+A group whose paid call gave no summary waits 6 hours. The pure
 gate (`enrichment_enabled`) + interval clamp (`resolve_interval`) + the
 single-cycle sweep (`run_enrichment_cycle`, with per-account error resilience)
 are unit-tested; the on-demand routes keep working regardless of the flag.
