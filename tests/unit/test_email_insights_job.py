@@ -34,6 +34,9 @@ R7 fences named here:
   names that table.
 * ``email-insights-job-number-again`` (R8, WS-MIQ MIQ-9j, task 6631): a PO
   that comes again in a new thread, with its text, counts once.
+* ``email-insights-job-scan-in-doubt`` (R8, WS-MIQ MIQ-9k, task 6595): a scan
+  that reads another figure than the text of its mail is outside the total, and
+  the answer names it.
 * ``email-insights-job-one-transaction`` (R8, WS-MIQ MIQ-9l, task 6717): all
   the facts of a mail and its mark come in one commit. Each source has a
   savepoint, and the last try keeps the sources that did not fail.
@@ -1267,6 +1270,48 @@ _MOVED = {"payment_confirmation", "credit_note"}
 _WRITES = ("words", "body", "scan")
 
 
+def _doubtful(plan: list[tuple[str, list[Any]]], proven: set[Any]) -> set[tuple[int, Any]]:
+    """The model of the doubt (MIQ-9k), from the words of the table in
+    ``mail_intelligence.md`` §5.1. It is for the amounts and the numbers of the random
+    mails only. The answer names the source and the fact. *proven* are the numbers with
+    a clear row from another mail: the last row of the table."""
+    said = [(n, f) for n, (kind, fs) in enumerate(plan) if kind != "scan" for f in fs]
+
+    def near(a: Any, b: Any) -> bool:
+        a, b = str(a), str(b)
+        return len(a) == len(b) and [x == y for x, y in zip(a, b, strict=True)].count(False) == 1
+
+    def wrong(scan: Any, n: int, fact: Any) -> bool:
+        """*scan* is a wrong read of *fact*, which the source *n* gives."""
+        kind, number, amount, cur = scan
+        _k, its_number, its_amount, _c = fact
+        # The same type and currency in the OTHER sources of the mail.
+        others = [f for m, (_kind, fs) in enumerate(plan) if m != n for f in fs
+                  if (f[0], f[3]) == (kind, cur)]
+        # "The number is the same, and the amount differs", but no payment or credit.
+        if number and number == its_number and kind not in _MOVED:
+            return True
+        # "Another source repeats the fact of the text": two orders.
+        if any(f[2] == its_amount and (None in (f[1], its_number) or f[1] == its_number)
+               for f in others):
+            return False
+        # "Only the number differs", and no other source gives the number of the text.
+        if amount == its_amount:
+            return near(number, its_number) and (
+                kind in _MOVED or its_number not in [f[1] for f in others])
+        # "Only the amount differs, by one digit. The numbers are equal, or one is missing."
+        return near(amount, its_amount) and (None in (number, its_number) or number == its_number)
+
+    out = set()
+    for n, (source, fs) in enumerate(plan):
+        for f in fs if source == "scan" else ():
+            texts = [(m, g) for m, g in said if (g[0], g[3]) == (f[0], f[3])]
+            agrees = any(g[2] == f[2] and (None in (f[1], g[1]) or f[1] == g[1]) for _m, g in texts)
+            if f not in proven and not agrees and any(wrong(f, m, g) for m, g in texts):
+                out.add((n, f))
+    return out
+
+
 def _first_givers(mails: list[Any]) -> dict[Any, tuple[str, int]]:
     """The mail and the source that give each number first."""
     first: dict[Any, tuple[str, int]] = {}
@@ -1275,6 +1320,44 @@ def _first_givers(mails: list[Any]) -> dict[Any, tuple[str, int]]:
             for f in (f for f in plan[n][1] if f[1]):
                 first.setdefault(f, (mid, n))
     return first
+
+
+def _with_a_near_scan(rng: random.Random, plan: list[Any], said: Any, other: Any) -> list[Any]:
+    """Often a mail whose body gives *said*, and one more scan that is near it."""
+    if rng.random() > 0.6:
+        return plan
+    read = (said[0], rng.choice([said[1], other[1]]), rng.choice([100, 200, 300]), said[3])
+    return [("scan", [read]), *plan[:-1], ("body", [said])]
+
+
+def _take_doubts(mid: str, plan: list[Any], first: dict[Any, tuple[str, int]]) -> tuple[Any, Any]:
+    """The plan with no scan in doubt, and the rows of the scans: one for each number,
+    and one in each mail for a fact with none. *first* are the numbers with a row."""
+    found = _doubtful(plan, {f for f, (m, _n) in first.items() if m != mid})
+    return ([(kind, [f for f in facts if (n, f) not in found])
+             for n, (kind, facts) in enumerate(plan)],
+            {(None if f[1] else mid, *f) for _n, f in found})
+
+
+def _assert_the_doubts(rows: list[Any], doubts: set[Any], *, apart: bool) -> None:
+    seen = [(None if f["ref"] else str(f["message_id"]), f["fact_type"], f["ref"],
+             int(f["amount"]), f["currency"]) for f in rows]
+    if apart:
+        assert sorted(seen, key=str) == sorted(doubts, key=str)
+    else:  # With no Message-ID, two mails of one day have one key.
+        assert set(seen) <= doubts and {s[1:] for s in seen} == {d[1:] for d in doubts}
+
+
+def _clear_mails(mails: list[Any]) -> tuple[list[Any], set[Any]]:
+    """Each mail with no scan in doubt, and the doubts. The order of the reads counts,
+    because a number of an earlier mail proves a scan."""
+    out: list[Any] = []
+    doubts: set[Any] = set()
+    for mid, plan, *more in mails:
+        clear, new = _take_doubts(mid, plan, _first_givers(out))
+        out.append((mid, clear, *more))
+        doubts |= new
+    return out, doubts
 
 
 def _alone(plan: list[tuple[str, list[Any]]], mine: dict[Any, int]) -> set[tuple[str, int, str]]:
@@ -2138,6 +2221,212 @@ class TestTheStoredText:
         assert (stats.failed, stats.facts, row.insights_tries, stats.stopped) == (1, 2, 3, None)
         assert row.insights_at is not None and "INV-" not in repr(w.log)
 
+    # ── a scan in doubt (MIQ-9k) ──────────────────────────────────────────────
+
+    @staticmethod
+    def _shape(w, box: Any = None) -> list[tuple[str, int, bool]]:
+        """The number, the amount and the doubt of each stored fact."""
+        return sorted((f["ref"] or "", int(f["amount"]), f["confidence"] < 0.2)
+                      for f in _facts(w.p.admin_engine, (box or w.box).aid))
+
+    async def test_a_scan_with_one_wrong_digit_is_outside_the_total(self, w, monkeypatch):
+        """``email-insights-job-scan-in-doubt``. The body says 5,000, and OCR reads
+        6,000. The answer has the total of the body, and it names the scan."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, _fid = self._mail(w, body="Invoice for INR 5,000", name="scan.pdf",
+                               text="Invoice INV-204 Total INR 6,000", ocr=True)
+        stats = await self._run(w)
+        assert (stats.facts, stats.kept) == (2, 0)
+        assert self._shape(w) == [("", 5000, False), ("INV-204", 6000, True)]
+        out = (await self._answer(w, monkeypatch)).splitlines()
+        assert [line for line in out if line.startswith("• ")] == [
+            "• INR payable: 5000.00 (1 facts)"]
+        assert (f"Not in the totals: 1 fact from a scan: INR 6000.00 (email_id {mid}). "
+                "The scan reads another amount or number than its mail. "
+                "Open the mail to check. Say so.") in out
+        assert ["INV-204" in line for line in out if "not in the totals, check this" in line] \
+            == [True]
+
+    @pytest.mark.parametrize(("body", "scan", "want"), [
+        ("Invoice INV-77 for INR 5,000", "Invoice INV-77 for INR 50,000",
+         [("INV-77", 5000, False), ("INV-77", 50000, True)]),
+        ("Invoice INV-77 for INR 5,000", "Invoice INV-71 for INR 5,000",
+         [("INV-71", 5000, True), ("INV-77", 5000, False)]),
+    ], ids=["lost-digit", "number"])
+    async def test_each_other_wrong_read_counts_once(self, w, monkeypatch, body, scan, want):
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        self._mail(w, body=body, name="scan.pdf", text=scan, ocr=True)
+        await self._run(w)
+        assert self._shape(w) == want
+
+    @pytest.mark.parametrize(("body", "files", "want"), [
+        # The amount and the number both differ.
+        ("Invoice INV-204 for INR 5,000", [("Invoice INV-300 for INR 6,000", True)], 2),
+        # The order of the body has its own file, with words or as a scan.
+        ("Invoice for INR 5,000", [("Invoice for INR 5,000", False),
+                                   ("Invoice for INR 6,000", True)], 2),
+        ("Invoice for INR 5,000", [("Invoice for INR 5,000", True),
+                                   ("Invoice for INR 6,000", True)], 2),
+        # The text gives both, in two files with words.
+        (_SEE, [("Invoice for INR 5,000", False), ("Invoice for INR 6,000", False),
+                ("Invoice for INR 6,000", True)], 2),
+        # No figure in the text at all.
+        (_SEE, [("Invoice for INR 5,000", True), ("Invoice for INR 6,000", True)], 2),
+    ], ids=["both-differ", "file", "scan", "both-in-the-text", "see-attached"])
+    async def test_two_real_orders_count_two(self, w, monkeypatch, body, files, want):
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body)
+        for n, (words, ocr) in enumerate(files):
+            self._add_file(w, mid, name=f"{n}.pdf", text=words, ocr=ocr)
+        await self._run(w)
+        assert [d for _r, _a, d in self._shape(w)] == [False] * want
+
+    @pytest.mark.parametrize("truncated", [False, True])
+    async def test_a_words_file_is_never_in_doubt(self, w, monkeypatch, truncated):
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        self._mail(w, body="Invoice for INR 5,000", name="a.pdf",
+                   text="Invoice for INR 6,000", truncated=truncated)
+        await self._run(w)
+        assert self._shape(w) == [("", 5000, False), ("", 6000, False)]
+        out = await self._answer(w, monkeypatch)
+        assert "Not in the totals" not in out
+        assert ("11000.00 (2 facts, 1 to check)" if truncated else "11000.00 (2 facts)") in out
+
+    @pytest.mark.parametrize("state", ["open", "done", "dismissed"])
+    async def test_a_late_scan_reads_the_stored_text_facts(self, w, monkeypatch, state):
+        """The body is not read again. Its row stands in for it, in each state, and
+        no row and no mark of it changes."""
+        model = Model(monkeypatch)
+        self._reads_each_line(monkeypatch, model)
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid,
+                       body="Invoice for INR 5,000")
+        await self._run(w)
+        assert not self._asked_the_table(w)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_insights SET state = :s WHERE message_id = "
+                           "CAST(:m AS uuid)"), {"s": state, "m": mid})
+        [before] = _facts(w.p.admin_engine, w.box.aid)
+        model.calls.clear()
+        self._add_file(w, mid, name="scan.pdf", ocr=True, text="Invoice INV-204 for INR 6,000")
+        stats = await self._run(w)
+        assert (stats.late, stats.facts, len(model.calls)) == (1, 1, 1)
+        assert self._shape(w) == [("", 5000, False), ("INV-204", 6000, True)]
+        assert dict(next(f for f in _facts(w.p.admin_engine, w.box.aid)
+                         if f["ref"] is None)) == dict(before)
+
+    @pytest.mark.parametrize("late", [False, True], ids=["one-batch", "late"])
+    @pytest.mark.parametrize(("body", "good", "ocr", "bad", "want"), [
+        ("Invoice for INR 5,000", "Invoice INV-77 for INR 5,000", False,
+         "Invoice INV-77 for INR 6,000", [("INV-77", 5000, False), ("INV-77", 6000, True)]),
+        ("Invoice INV-77 for INR 5,000", "Invoice INV-77 for INR 5,000", True,
+         "Invoice INV-77 for INR 6,000", [("INV-77", 5000, False), ("INV-77", 6000, True)]),
+        # The bad scan is the document of INV-1001, so INV-1002 is a second order.
+        ("Invoice INV-1001 for INR 5,000", "Invoice INV-1001 for INR 6,000", True,
+         "Invoice INV-1002 for INR 5,000", [("INV-1001", 5000, False), ("INV-1001", 6000, True),
+                                            ("INV-1002", 5000, False)]),
+    ], ids=["words-file", "second-copy", "second-order"])
+    async def test_one_number_is_one_document(self, w, monkeypatch, late, body, good, ocr, bad,
+                                              want):
+        """Review of 13c6261c00, P1 and P3."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, _fid = self._mail(w, body=body, name="a.pdf", text=good, ocr=ocr)
+        if late:
+            await self._run(w)
+        self._add_file(w, mid, name="b.pdf", ocr=True, text=bad)
+        assert (await self._run(w)).late == int(late)
+        assert self._shape(w) == want
+
+    @pytest.mark.parametrize("tries", [0, 2])
+    async def test_a_failed_read_of_the_stored_rows(self, w, monkeypatch, tries):
+        """A late file with words and a late scan. A fault with tries left stores
+        nothing, and the next batch does all of it. On the last try, the file with words
+        keeps its order, and the scan counts because nothing is beside it."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid,
+                       body="Invoice for INR 5,000")
+        await self._run(w)
+        mark = _row(w.p.admin_engine, mid).insights_at
+        self._add_file(w, mid, name="a.pdf", text=self._THREE[0])
+        self._add_file(w, mid, name="b.pdf", ocr=True, text="Invoice for INR 6,000")
+        self._tried(w, mid, tries)
+
+        async def _fails(db, _aid, _mid):
+            await db.execute(text("SELECT 1/0"))
+        with monkeypatch.context() as m:
+            m.setattr(job, "stored_orders", _fails)
+            assert (await self._run(w)).failed == 1
+        row = _row(w.p.admin_engine, mid)
+        assert row.insights_tries == tries + 1
+        if tries:
+            assert row.insights_at > mark
+            assert self._shape(w) == [("", 5000, False), ("", 6000, False), ("INV-300", 700, False)]
+        else:
+            assert row.insights_at == mark and self._shape(w) == [("", 5000, False)]
+            await self._run(w)
+            assert self._shape(w) == [("", 5000, False), ("", 6000, True), ("INV-300", 700, False)]
+
+    async def test_a_late_scan_and_a_stored_scan(self, w, monkeypatch):
+        """The row of an older scan is no partner: it proves no figure."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, _one = self._mail(w, name="one.pdf", ocr=True, text="Invoice for INR 5,000")
+        await self._run(w)
+        self._add_file(w, mid, name="two.pdf", ocr=True, text="Invoice for INR 6,000")
+        await self._run(w)
+        assert self._shape(w) == [("", 5000, False), ("", 6000, False)]
+
+    async def test_a_late_file_with_the_order_of_the_body(self, w, monkeypatch):
+        """Two late files. One has real words, and it takes the row of the body with
+        its number. The order has its document, so the scan is another order."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid,
+                       body="Invoice for INR 5,000")
+        await self._run(w)
+        self._add_file(w, mid, name="a.pdf", text="Invoice INV-204 for INR 5,000")
+        self._add_file(w, mid, name="b.pdf", ocr=True, text="Invoice for INR 6,000")
+        await self._run(w)
+        assert self._shape(w) == [("", 6000, False), ("INV-204", 5000, False)]
+
+    @pytest.mark.parametrize("at", ["write", "after", "release"])
+    async def test_a_text_that_failed_is_no_partner(self, w, monkeypatch, at):
+        """On the last try. With no fact of the text, the scan is the only trace of
+        the order, so it counts as before."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        mid, _fid = self._mail(w, body="Invoice for INR 5,000", name="scan.pdf",
+                               text="Invoice for INR 6,000", ocr=True)
+        self._tried(w, mid, 2)
+        self._break(monkeypatch, None, at)
+        assert (await self._run(w)).failed == 1
+        assert self._shape(w) == [("", 6000, False)]
+
+    async def test_a_text_that_joined_another_mail_is_a_partner(self, w, monkeypatch):
+        """The body has no row of its own, because the first mail holds the order. The
+        figure is in the total, so the scan is in doubt."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        for n in range(2):
+            mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid,
+                           body="Invoice for INR 5,000")
+            if n:
+                self._add_file(w, mid, name="scan.pdf", ocr=True, text="Invoice for INR 6,000")
+            await self._run(w)
+        assert self._shape(w) == [("", 5000, False), ("", 6000, True)]
+
+    async def test_the_stored_rows_are_read_for_a_late_scan_only(self, w, monkeypatch):
+        """A new mail with a scan reads no stored row, and so does a late file with
+        words."""
+        self._reads_each_line(monkeypatch, Model(monkeypatch))
+        self._mail(w, body="Invoice for INR 5,000", name="scan.pdf",
+                   text="Invoice for INR 6,000", ocr=True)
+        await self._run(w)
+        at = next(n for n, s in enumerate(w.sql) if "pg_advisory_xact_lock" in s)
+        assert not [s for s in w.sql[at:] if "email_attachment_texts" in s]
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body="Invoice INR 70")
+        await self._run(w)
+        self._add_file(w, mid, name="late.pdf", text="Invoice INV-204 for INR 90")
+        await self._run(w)
+        at = next(n for n, s in enumerate(w.sql) if "pg_advisory_xact_lock" in s)
+        assert not [s for s in w.sql[at:] if "email_attachment_texts" in s
+                    or s.startswith("SELECT g.attachment_id")]
+
     # ── a number that comes again (MIQ-9j) ────────────────────────────────────
 
     @pytest.mark.parametrize("shape", ["words", "scan", "number-in-body", "two-scans"])
@@ -2212,7 +2501,8 @@ class TestTheStoredText:
 
     @pytest.mark.parametrize("seed", [*range(6), 116])
     @pytest.mark.parametrize("apart", [True, False], ids=["apart", "mixed"])
-    async def test_random_mails_against_a_simple_model(self, w, monkeypatch, seed, apart):
+    @pytest.mark.parametrize("near", [True, False], ids=["near", "far"])
+    async def test_random_mails_against_a_simple_model(self, w, monkeypatch, seed, apart, near):
         """Mails with files, scans and text, with and without numbers. Some of
         them come again in another thread. The real writes of the job run.
 
@@ -2225,6 +2515,11 @@ class TestTheStoredText:
           its row in this mail belongs to the source that wrote it first.
         * Each mail is its own payment or credit. So a number that an earlier
           mail gave does not take the text of one.
+        * A scan in doubt (MIQ-9k) is none of these. It has a row of its own: one for
+          its number, or one for its mail.
+
+        ``near``: each two amounts and each two numbers differ in one place, so many
+        scans are in doubt. ``far``: only one number with two amounts is.
 
         ``mixed``: shared threads, days that are near, and marks of the member.
         No number is lost, no amount is lost, and no mark is lost."""
@@ -2240,14 +2535,17 @@ class TestTheStoredText:
         monkeypatch.setattr(job, "_read_file", _file)
         monkeypatch.setattr(job, "_extract", _facts_of)
 
+        amounts, refs = (([100, 200, 300], ["PO-11", "PO-12", "PO-13"]) if near else
+                         ([100, 2250, 39999], ["PO-11", "PO-22", "PO-33"]))
+
         def order() -> tuple[str, int, str]:
             return (rng.choice(["purchase_order", "invoice", *sorted(_MOVED)]),
-                    rng.choice([100, 200, 300]),
+                    rng.choice(amounts),
                     rng.choice(["INR", "INR", "USD"]))
 
         def fact(orders: list[tuple[str, int, str]]) -> tuple[str, str | None, int, str]:
             kind, amount, cur = rng.choice(orders)
-            return kind, rng.choice([None, None, "PO-1", "PO-2", "PO-3"]), amount, cur
+            return kind, rng.choice([None, None, *refs]), amount, cur
 
         def token(facts: list[Any]) -> str:
             key = f"#{uuid.uuid4().hex}#"
@@ -2266,6 +2564,8 @@ class TestTheStoredText:
             orders = [order(), order()]
             plans.append([(kind, [fact(orders) for _ in range(rng.randint(0, 2))])
                           for kind in (*kinds, "body")])
+            if near:
+                plans[-1] = _with_a_near_scan(rng, plans[-1], fact(orders), fact(orders))
 
         day0, mails = datetime(2024, 1, 1, tzinfo=UTC), []
         for n, plan in enumerate(plans):
@@ -2281,20 +2581,30 @@ class TestTheStoredText:
                                    ocr=kind == "scan") for kind, facts in plan[:-1]]
             mails.append((mid, plan, job._Mail(mid, "s", "billing@acme.test", at, body, True), files))
 
-        numbers = {f for plan in plans for _, facts in plan for f in facts if f[1]}
-        assert numbers and any(k[0] == "scan" for plan in plans for k in plan)
-
         rng.shuffle(mails)
+        # A scan in doubt leaves the model of the clear facts.
+        full = {mid: plan for mid, plan, *_ in mails}
+        mails, doubts = _clear_mails(mails)
+        numbers = {f for _mid, plan, *_ in mails for _, facts in plan for f in facts if f[1]}
+        assert numbers and any(k[0] == "scan" for plan in plans for k in plan)
+        assert doubts or not near
         first = _first_givers(mails)
         plain = {(mid, *order) for mid, plan, *_ in mails
                  for order in _alone(plan, {f: n for f, (m, n) in first.items() if m == mid})}
         assert plain
         marks: dict[Any, str] = {}
-        for _read in (1, 2):
+        for read in (1, 2):
             with w.p.admin_engine.begin() as c:  # The write skips a mail with a mark.
                 c.execute(text("UPDATE email_messages SET insights_at = NULL "
                                "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
-            for _mid, _plan, row, files in mails:
+            for mid, _plan, row, files in mails:
+                if read == 2:  # Now a number of each other mail proves a scan.
+                    # Such a number takes the equal fact with none, as in MIQ-9j.
+                    clear, new = _take_doubts(mid, full[mid], first)
+                    doubts |= new
+                    plain = {o for o in plain if o[0] != mid} | {
+                        (mid, *o) for o in _alone(clear, {
+                            f: n for f, (m, n) in first.items() if m == mid})}
                 async with _as_app(w.p, w.p.org_a):
                     await job._one_message(w.box.aid, row, files, None, job.BatchStats())
                 rows = _facts(w.p.admin_engine, w.box.aid)
@@ -2306,6 +2616,9 @@ class TestTheStoredText:
                                   {"s": state, "i": hit})
             rng.shuffle(mails)  # The second read has another order.
             rows = _facts(w.p.admin_engine, w.box.aid)
+            unsure = [f for f in rows if f["confidence"] < 0.2]
+            _assert_the_doubts(unsure, doubts, apart=apart)
+            rows = [f for f in rows if f["confidence"] >= 0.2]
             got = [(f["fact_type"], f["ref"], int(f["amount"]), f["currency"]) for f in rows]
             assert sorted(g for g in got if g[1]) == sorted(numbers)
             alone = [(str(f["message_id"]), g[0], g[2], g[3])
@@ -2313,9 +2626,9 @@ class TestTheStoredText:
             assert len(alone) == len(set(alone))
             if apart:
                 assert set(alone) == plain
-            wanted = {(t, a, c) for plan in plans for _, fs in plan for t, _r, a, c in fs}
+            wanted = {(t, a, c) for _m, plan, *_ in mails for _, fs in plan for t, _r, a, c in fs}
             assert {(t, a, c) for t, _r, a, c in got} == wanted
-            states = {f["id"]: f["state"] for f in rows}
+            states = {f["id"]: f["state"] for f in (*rows, *unsure)}
             assert {i: states.get(i) for i in marks} == marks
 
 

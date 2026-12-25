@@ -1426,14 +1426,15 @@ and no job does. A run for an org that the flag does not hold exits with 2.
 While `EMAIL_INSIGHTS` is on, the facts job reads the stored text first too
 (MIQ-9f, task 6481). A stored scan can then give facts, and each of those facts
 says "check this". It costs up to 2 more model calls for a mail with one scan,
-and up to 4 more for a mail with 3 scans. ⚠️ A total has no such mark
-(`mail_intelligence.md` §5.1).
+and up to 4 more for a mail with 3 scans. A total says how many of its facts
+need a check. A scan that reads another figure than the text of its mail is in
+no total, and the answer names it (MIQ-9k, `mail_intelligence.md` §5.1).
 
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
 A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1, the
-MIQ-1 gain (R-MIQ-1), task 6595 (a wrong total from a scan) and the RELEASE of
+MIQ-1 gain (R-MIQ-1), task 6595 (a scan in doubt) and the RELEASE of
 task 6500.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
@@ -1685,8 +1686,10 @@ gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through
 `POST /projects/tasks/{task_id}/starts`, and reads the orders of a task
-through the GET of the same path. `*` lists every org, and the default is
-empty. Empty means both routes answer 404 before any read. Its one reader is
+through the GET of the same path. A member also starts the lost jobs of an own
+machine again, through `/projects/agent-seats/{connection_id}/lost-jobs`
+(FORGE-10a). `*` lists every org, and the default is empty. Empty means each of
+these routes answers 404 before any read. Its one reader is
 `gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), and FORGE-11 is the flip task.
@@ -2381,8 +2384,9 @@ Its one reader is
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
-Email or Projects specialist in a pack-turn run (`one_assistant_context.md`
-§10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
+CRM, Email, Projects or WhatsApp specialist in a pack-turn run, and it turns on
+the four CRM set-up packs for an org that has `crm-records`
+(`one_assistant_context.md` §10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
 is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).

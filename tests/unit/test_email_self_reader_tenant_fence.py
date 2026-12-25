@@ -114,7 +114,9 @@ SEEDS: frozenset[tuple[str, str]] = frozenset({
 
 #: The seam that binds the tenant: ``acb_common.db.tenant_session`` and its
 #: per-package alias ``_tenant_session``.
-TENANT_SEAMS = frozenset({"tenant_session", "_tenant_session"})
+#: ``rule_run.own_block`` opens ``_tenant_session`` and gives that session to its
+#: step (EM-T4a-3 PR 4b). :func:`test_own_block_is_the_seam` holds it to that.
+TENANT_SEAMS = frozenset({"tenant_session", "_tenant_session", "own_block"})
 
 #: The openers that bind no tenant. ``open_session`` counts only when it is
 #: NOT a parameter. As a parameter it is the tenant session of the caller
@@ -592,6 +594,18 @@ def _tree_modules() -> list[_Module]:
 #: 2026-11-07. The floor sits well below, so a lane that renames or removes a
 #: reader stays green. A scan that loses most of the readers fails.
 _MIN_JUDGED = 40
+
+
+def test_own_block_is_the_seam():
+    """One function has that name, and it opens the seam and nothing else."""
+    found = [(m.name, f) for m in _tree_modules() for f in m.funcs
+             if f.qualname.rsplit(".", 1)[-1] == "own_block"]
+    assert [name for name, _ in found] == ["gateway.routes.email.automation.rule_run"]
+    source = Path(_ROOT, "apps/services/gateway/gateway/routes/email/automation/"
+                         "rule_run.py").read_text(encoding="utf-8")
+    [node] = [n for n in ast.parse(source).body if getattr(n, "name", "") == "own_block"]
+    assert "async with _tenant_session() as db" in ast.unparse(node)
+    assert found[0][1].unbound == []
 
 
 def test_the_tree_holds_no_reader_off_the_seam():
