@@ -847,8 +847,8 @@ From that point they only go down.
 shell debt from 16 rows to 7. Five tools of the orchestrator do the shell acts
 from the chat (`acb_skills/home_tools.py`).
 
-`home_read` reads the Home feed, Needs you, the brief, the quick find and the
-Home settings. `home_card` changes how one Home card shows. `home_prefs` saves one
+`home_read` reads the Home feed, Needs you, the brief, the quick find, the
+Home settings and the setup steps (OB-5, task 1346). `home_card` changes how one Home card shows. `home_prefs` saves one
 Home setting. `home_layout` sets the default sidebar of a role.
 `home_test_push` sends a test notification.
 

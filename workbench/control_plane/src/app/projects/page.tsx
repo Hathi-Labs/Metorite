@@ -1443,6 +1443,8 @@ function ProjectsWorkspace() {
         label: string;
         /** The level the new node will occupy — it picks the row's glyph. */
         level: NodeLevel;
+        /** A name that the chat filled in (OB-5). */
+        name?: string;
       }
     | undefined
   >(undefined);
@@ -5158,6 +5160,7 @@ function ProjectsWorkspace() {
         kind: creating.kind,
         label: creating.label,
         level: creating.level,
+        name: creating.name,
       }
     : null;
 
@@ -6385,8 +6388,10 @@ function ProjectsWorkspace() {
       <ShellJob
         id="new-project"
         ready={!loading && mountSettled}
-        onOpen={() => {
-          setCreating({ parent: null, kind: "project", label: "New space", level: "space" });
+        onOpen={(f) => {
+          // OB-5: the chat may fill the name. The member presses Enter to save.
+          const name = f.name?.trim() || undefined;
+          setCreating({ parent: null, kind: "project", label: "New space", level: "space", name });
           if (isMobile) setSheet("tree");
           else setRailOpen(true);
         }}

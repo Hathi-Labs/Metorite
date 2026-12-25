@@ -697,6 +697,8 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/shell/search": "home_read",
     "GET /api/shell/feed/prefs": "home_read",
     "GET /api/brief/today": "home_read",
+    # OB-5 (task 1346): the setup steps of the Get started card.
+    "GET /api/shell/setup": "home_read",
     "POST /api/shell/feed/state": "home_card",
     "PUT /api/shell/feed/prefs": "home_prefs",
     "PUT /api/shell/layout": "home_layout",
@@ -1101,12 +1103,6 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "stream",
         "The shell reads the org default of the star set and the preset, to draw the sidebar for a member "
         "with no choice of their own (PKG-17b). No member click sends it. The chat sets no org default here.",
-    ),
-    "GET /api/shell/setup": (
-        "stream",
-        "The Get started card on My Day reads which setup steps are open when the page loads and "
-        "again when the window gets focus (OB-1b, task 1342). No member click sends it. The chat has "
-        "no tool for the steps yet.",
     ),
     # ── AI Studio ──
     "POST /api/studio/skills/match": (

@@ -186,6 +186,8 @@ export interface CreatingDraft {
   label: string;
   /** The level the new node will occupy, for its glyph. */
   level: NodeLevel;
+  /** A name that the chat filled in (OB-5). The member checks it and presses Enter. */
+  name?: string;
 }
 
 /**
@@ -215,12 +217,18 @@ function DraftRow({
   onCommit: (name: string) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(draft.name ?? "");
   // One commit path for Enter and for blur, so the two cannot diverge.
   const commit = () => {
     const trimmed = name.trim();
     if (trimmed) onCommit(trimmed);
     else onCancel();
+  };
+  // OB-5: a filled name is a suggestion, never an act. The member did not type
+  // it, so leaving the field saves nothing and the row stays. Enter saves it.
+  const leave = () => {
+    if (draft.name && name === draft.name) return;
+    commit();
   };
   return (
     <li>
@@ -253,7 +261,7 @@ function DraftRow({
             aria-label={draft.label}
             className="min-w-0 flex-1"
             onChange={(e) => setName(e.target.value)}
-            onBlur={commit}
+            onBlur={leave}
             onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               // The substrate binds Escape on `document`, above React's
@@ -1005,6 +1013,7 @@ export function ProjectTree({
       ))}
       {draftAtRoot && onCommitCreate && onCancelCreate ? (
         <DraftRow
+          key={creating!.name ?? ""}
           draft={creating!}
           depth={0}
           onCommit={onCommitCreate}

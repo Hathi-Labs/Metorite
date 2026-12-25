@@ -81,6 +81,10 @@ export interface InviteFormProps {
   roles?: Role[];
   /** One field for one or more addresses, no display name. The card uses it. */
   multi?: boolean;
+  /** The address text to start with, such as the one the chat filled in (OB-5). */
+  initialText?: string;
+  /** The display name to start with. Only the form for one address reads it. */
+  initialName?: string;
   /** The label of the send button. */
   submitLabel?: string;
   /** The label of the close button. */
@@ -102,6 +106,8 @@ export interface InviteFormProps {
 export default function InviteForm({
   roles: given,
   multi = false,
+  initialText = "",
+  initialName = "",
   submitLabel = "Invite",
   closeLabel = "Cancel",
   stayOpen = false,
@@ -109,8 +115,8 @@ export default function InviteForm({
   onSent,
   onClose,
 }: InviteFormProps) {
-  const [text, setText] = useState("");
-  const [displayName, setDisplayName] = useState("");
+  const [text, setText] = useState(initialText);
+  const [displayName, setDisplayName] = useState(initialName);
   const [role, setRole] = useState("member");
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<{ address: string; outcome: InviteOutcome }[]>([]);

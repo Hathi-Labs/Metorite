@@ -109,3 +109,62 @@ test("a member's invite link opens nothing", async ({ page }) => {
   await page.waitForTimeout(4000);
   await expect(page.getByText("Work email", { exact: true })).toHaveCount(0);
 });
+
+// OB-5: the chat opens a form that it filled. The person presses the button,
+// so an open form must send nothing on its own (D-PM-40).
+const writes = (page: Page, path: string) => {
+  const seen: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && new URL(r.url()).pathname === path) seen.push(r.postData() ?? "");
+  });
+  return seen;
+};
+
+test("the chat fills one address and a name, and nothing is sent until the admin presses Invite", async ({ page }) => {
+  test.setTimeout(120_000);
+  const sent = writes(page, "/api/admin/members/invite");
+  await stub(page, true);
+  await page.goto(`/settings/organization?do=invite&fill.emails=${encodeURIComponent("ann+1@acme.test")}&fill.name=Ann`);
+  const form = page.getByTestId("invite-form");
+  await expect(form.getByLabel("Work email")).toHaveValue("ann+1@acme.test", { timeout: 15_000 });
+  await expect(form.getByLabel("Display name (optional)")).toHaveValue("Ann");
+  await expect(page).toHaveURL(/\/settings\/organization$/);
+  await page.waitForTimeout(1500);
+  expect(sent).toEqual([]);
+  await form.getByTestId("invite-form-send").click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(JSON.parse(sent[0])).toMatchObject({ email: "ann+1@acme.test", display_name: "Ann", roles: ["member"] });
+});
+
+test("the chat fills two addresses, and the next plain Invite starts empty", async ({ page }) => {
+  test.setTimeout(120_000);
+  const sent = writes(page, "/api/admin/members/invite");
+  await stub(page, true);
+  await page.goto(`/settings/organization?do=invite&fill.emails=${encodeURIComponent("ann@acme.test,bo@acme.test")}`);
+  const form = page.getByTestId("invite-form");
+  await expect(form.getByRole("textbox").first()).toHaveValue("ann@acme.test,bo@acme.test", { timeout: 15_000 });
+  await expect(form.getByTestId("invite-form-send")).toBeEnabled();
+  await form.getByTestId("invite-form-close").click();
+  await expect(form).toHaveCount(0);
+  await push(page, "/settings/organization?do=invite");
+  await expect(form.getByLabel("Work email")).toHaveValue("", { timeout: 15_000 });
+  expect(sent).toEqual([]);
+});
+
+test("a filled space name saves on Enter, and never when the field loses focus", async ({ page }) => {
+  test.setTimeout(120_000);
+  const made = writes(page, "/api/projects/nodes");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stub(page);
+  await page.goto("/projects?do=new-project&fill.name=Website%20relaunch");
+  const name = page.getByRole("textbox", { name: "New space" });
+  await expect(name).toHaveValue("Website relaunch", { timeout: 15_000 });
+  await name.focus();
+  await name.blur();
+  await page.waitForTimeout(1000);
+  await expect(name).toBeVisible();
+  expect(made).toEqual([]);
+  await name.press("Enter");
+  await expect.poll(() => made.length).toBe(1);
+  expect(JSON.parse(made[0])).toMatchObject({ name: "Website relaunch" });
+});

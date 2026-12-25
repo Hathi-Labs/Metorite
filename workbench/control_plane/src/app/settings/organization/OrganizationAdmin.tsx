@@ -87,6 +87,7 @@ import type {
 } from "@/app/settings/members/types";
 import { AppTopBar } from "@/components/AppTopBar";
 import InviteForm from "@/components/InviteForm";
+import { parseAddresses } from "@/components/inviteAddresses";
 
 const STATUS_STYLES: Record<Member["status"], string> = {
   active: "text-success",
@@ -299,6 +300,12 @@ export default function OrganizationAdmin() {
   }, [search]);
   const [filter, setFilter] = useState("all");
   const [inviting, setInviting] = useState(false);
+  // OB-5: what the chat filled in. It only starts the form, and the admin presses Invite.
+  const [inviteFill, setInviteFill] = useState<InviteFill>(NO_FILL);
+  const closeInvite = () => {
+    setInviting(false);
+    setInviteFill(NO_FILL);
+  };
   // ORG-USAGE-1: for a holder of `admin:audit:read` only, the page asks the
   // check of the report, and draws the Usage tab only on its 200 (§12.7). The
   // report itself reads only when the tab opens. A link to `?tab=usage` waits
@@ -571,8 +578,9 @@ export default function OrganizationAdmin() {
       <ShellJob
         id="invite"
         ready={access.is_admin && !loading}
-        onOpen={() => {
+        onOpen={(f) => {
           setTab("members");
+          setInviteFill({ emails: f.emails ?? "", name: f.name ?? "" });
           setInviting(true);
         }}
       />
@@ -797,10 +805,12 @@ export default function OrganizationAdmin() {
 
       {inviting && (
         <InviteDialog
+          key={`${inviteFill.emails}|${inviteFill.name}`}
           roles={roles}
-          onClose={() => setInviting(false)}
-          onDone={async () => {
-            setInviting(false);
+          fill={inviteFill}
+          onClose={closeInvite}
+          onDone={async (keepOpen) => {
+            if (!keepOpen) closeInvite();
             await load();
           }}
         />
@@ -1400,15 +1410,26 @@ function RequestRow({
  * Invite a member (`launch_surface.md` §6.3). The dialog is the frame. The form
  * is the shared `InviteForm`, which the Get started card draws as well (OB-1c).
  */
+interface InviteFill {
+  /** One address or more, as text. */
+  emails: string;
+  name: string;
+}
+const NO_FILL: InviteFill = { emails: "", name: "" };
+
 function InviteDialog({
   roles,
+  fill,
   onClose,
   onDone,
 }: {
   roles: Role[];
+  fill: InviteFill;
   onClose: () => void;
-  onDone: () => Promise<void>;
+  onDone: (keepOpen: boolean) => Promise<void>;
 }) {
+  // Two addresses or more take the field for many, as the Get started card does.
+  const many = parseAddresses(fill.emails).valid.length > 1;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
@@ -1431,7 +1452,15 @@ function InviteDialog({
             <Icon name="X" size={15} />
           </button>
         </div>
-        <InviteForm roles={roles} onSent={onDone} onClose={onClose} />
+        <InviteForm
+          roles={roles}
+          multi={many}
+          initialText={fill.emails}
+          initialName={fill.name}
+          // With many addresses, a refused one stays on the form for the admin to read.
+          onSent={({ clean }) => onDone(many && !clean)}
+          onClose={onClose}
+        />
       </div>
     </div>
   );
