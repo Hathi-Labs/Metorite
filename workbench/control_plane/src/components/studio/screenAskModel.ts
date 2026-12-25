@@ -128,14 +128,15 @@ export interface CoreLeft { kind: "refused" | "unknown"; sentence: string; frame
  *
  * A call with no answer can still be on its way when the request reads `approved`, and then it writes later. So that
  * end is `lost`, and nobody says that the change did not run. `before` is true when an earlier call of this request was
- * lost: an answer that {@link saysNothing} about that call is then no refusal.
+ * lost. Then no refusal says what that call did (a paused app gives 423 before it reads the request), so the state of the
+ * request decides.
  */
 export async function coreEnd(spent: DoorAnswer, state: () => Promise<AppRequestState | null>, before = false): Promise<CoreEnd> {
   if (spent.ok) return { kind: "ran", answer: spent };
   const unknown: CoreEnd = { kind: "unknown", sentence: UNSURE_SENTENCE, frame: UNSURE_SENTENCE };
   if (spent.code === "result_unknown") return unknown;
   const again = retryable(spent) || spent.code === "request_spent";
-  if (!again && !(before && saysNothing(spent))) {
+  if (!again && !before) {
     const frame = askRefusalSentence(spent);
     return { kind: "refused", sentence: hostSentence(spent) ?? frame, frame };
   }

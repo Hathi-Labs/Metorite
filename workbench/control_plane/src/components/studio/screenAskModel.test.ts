@@ -743,7 +743,7 @@ describe("the spend of a core write (BRAIN-8c)", () => {
   });
 
   it("stays unsure after a lost call, when the next answer says nothing about it", async () => {
-    for (const [next, words] of [[503, LOST_SENTENCE], [429, LOST_SENTENCE], [403, null], [401, null]] as [number, string | null][]) {
+    for (const [next, words] of [[503, LOST_SENTENCE], [429, LOST_SENTENCE], [403, null], [401, null], [423, null], [409, null]] as [number, string | null][]) {
       let n = 0;
       const { w, p } = await approved(async () => (++n === 1 ? LOST : { ok: false, message: "No.", status: next }), "approved", "approved");
       await vi.waitFor(() => expect(w.card()).toMatchObject({ error: LOST_SENTENCE, retrying: false }));

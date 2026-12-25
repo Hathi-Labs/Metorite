@@ -40,6 +40,7 @@ gives the status and the sentence of the app, and never its body: the 412 of
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import uuid
@@ -67,7 +68,7 @@ from gateway.routes.studio import door_op
 from pydantic import BaseModel, ValidationError
 
 __all__ = ["DONE", "REFUSED", "UNKNOWN", "Card", "Sent", "args_of", "call_of",
-           "prepare", "send"]
+           "place_moved", "prepare", "send"]
 
 _log = get_logger("gateway.studio.core_write")
 
@@ -144,10 +145,17 @@ MAX_PARENTS = 6
 PREPARE_S = 20.0
 
 
+#: The start of the stamp of a new task: a hash of the place on its card. No
+#: ``updated_at`` starts so, and no call sends it to an app.
+PLACE_STAMP = "place:"
+
+
 @dataclass(frozen=True)
 class Card:
     """What the ask read for the card: the server title, the app that holds the
-    record, the change, and the ``updated_at`` that the write sends back."""
+    record, the change, and the *stamp*. For a deal the stamp is the
+    ``updated_at`` that the write sends back. For a new task it is the hash of
+    the place on the card (:data:`PLACE_STAMP`)."""
 
     title: str
     undo_in: str
@@ -259,7 +267,7 @@ def call_of(door: DoorOp, args: Any, stamp: str | None) -> Call:
     checks the keys again, so a stored request of an older build that holds a
     key which left the list runs nothing. The ONE builder is ``build_call``."""
     given = dict(_checked(door, args))
-    if stamp is not None:
+    if stamp is not None and not stamp.startswith(PLACE_STAMP):
         given[VERSION_ARG] = stamp
     try:
         return build_call(door.app, door.name, given)
@@ -475,9 +483,11 @@ async def _task_card(request: Request, door: DoorOp, args: dict[str, Any]) -> Ca
     project = await _node(request, args["project_id"])
     _takes_tasks(project)
     rows = [_row(k, args[k], change=False) for k in LABELS if k in args]
+    place = await _place(request, project)
+    seen = hashlib.sha256(json.dumps(place, sort_keys=True, default=str).encode()).hexdigest()
     return Card(f"{door.route.title}.", "Projects",
-                {"kind": "create", "place": await _place(request, project), "rows": rows,
-                 "notes": [NEW_TASK_LINE]}, class_line=DELETE_LINE)
+                {"kind": "create", "place": place, "rows": rows, "notes": [NEW_TASK_LINE]},
+                stamp=PLACE_STAMP + seen, class_line=DELETE_LINE)
 
 
 #: The card of each op. A new write op needs an entry here, and the unit fence
@@ -498,6 +508,23 @@ async def prepare(request: Request, door: DoorOp, args: dict[str, Any]) -> Card:
         _log.warning("studio.core_write.prepare_timeout", op=door.name)
         raise Unavailable from None
     return replace(card, change=app_requests.clean_change(card.change))
+
+
+async def place_moved(request: Request, door: DoorOp, args: Any, stamp: Any) -> bool:
+    """True when the place on the card of a new task is not the place of the
+    project now: the project moved, or it has another name or lead. The member
+    approved the old place, so the write must not run. The caller holds no
+    session, and it spends nothing before this read.
+
+    A stamp of a deal is False with no read, because the CRM checks it at the
+    write. A refusal of the read is False too: Projects gives the same refusal
+    at the write. No answer raises :class:`Unavailable`."""
+    if not isinstance(stamp, str) or not stamp.startswith(PLACE_STAMP):
+        return False
+    try:
+        return (await prepare(request, door, _checked(door, args))).stamp != stamp
+    except (HTTPException, door_op.BadArgs):
+        return False
 
 
 # ── The send ───────────────────────────────────────────────────────────────

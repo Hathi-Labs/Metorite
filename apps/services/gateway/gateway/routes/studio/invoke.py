@@ -264,7 +264,8 @@ reads the core saves no record in its OWN store for a viewer stays as it is
   the stored call one time, with no session open, and records the answer. The
   app commits in its own session, so one SAVEPOINT cannot hold both. A 4xx gives
   the state ``refused``. A timeout, a 5xx and a crash give ``unknown`` and 409
-  ``result_unknown``. No state after a write that did not run is ``done``.
+  ``result_unknown``. Before the spend of a new task it reads the place of the
+  project again, and a place that is not the one of the card spends nothing. No state after a write that did not run is ``done``.
 * Two audit rows: ``sent`` commits with the spend, and the second one holds the
   answer. Neither holds a value.
 
@@ -3790,8 +3791,7 @@ async def _ask_core_write(request: Request, user: UserContext, pid: str, action:
             out.door_status = exc.status_code
             out.fail = _Fail("refused", APP_REFUSED, exc)
         except core_write.Unavailable:
-            out.fail = _Fail("failed", APP_UNAVAILABLE, HTTPException(status_code=503, detail={
-                "code": APP_UNAVAILABLE, "message": APP_DOWN}))
+            out.fail = _app_down()
         if out.fail is not None:
             return
     async with _tenant_session() as db:
@@ -3855,6 +3855,34 @@ async def _spend_core_call(db: Any, org: str, member: str, package: _App, door: 
     return call
 
 
+def _app_down() -> _Fail:
+    """The 503 of an app that did not answer a read. Nothing was sent."""
+    return _Fail("failed", APP_UNAVAILABLE, HTTPException(status_code=503, detail={
+        "code": APP_UNAVAILABLE, "message": APP_DOWN}))
+
+
+async def _approved_call(db: Any, org: str, member: str, request_id: str) -> dict[str, Any] | None:
+    """The stored call of a request that is approved and not spent, or None."""
+    found = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
+    return (found.get("call") or {}) if found and found.get("state") == "approved" else None
+
+
+async def _place_refusal(request: Request, org: str, member: str, door: DoorOp,
+                         request_id: str) -> _Fail | None:
+    """The refusal of a new task whose project is not where its card said, or
+    None. The read is a call to Projects, so no session is open, and the
+    approval is not spent. No answer of Projects gives the 503 of the ask."""
+    async with _tenant_session() as db:
+        call = await _approved_call(db, org, member, request_id)
+    if call is None:
+        return None
+    try:
+        moved = await core_write.place_moved(request, door, call.get("body"), call.get("if_match"))
+    except core_write.Unavailable:
+        return _app_down()
+    return _spend_refused("mismatch") if moved else None
+
+
 async def _spend_core_write(request: Request, user: UserContext, pid: str, action: str,
                             door: DoorOp, request_id: str, out: _Outcome) -> None:
     """Run the STORED call of an approved core write (BRAIN-8c).
@@ -3868,10 +3896,15 @@ async def _spend_core_write(request: Request, user: UserContext, pid: str, actio
         if not admitted:
             out.fail, out.audited = _busy(), True
             return
+        moved = await _place_refusal(request, org, member, door, request_id)
         async with _tenant_session() as db:
             package = await _check_core_write(db, user, pid, action, uses, out)
             call = None
-            if out.refusal is None:
+            # A spent request keeps its own refusal: the task can be there already.
+            if out.refusal is None and moved is not None \
+                    and await _approved_call(db, org, member, request_id) is not None:
+                out.fail, out.request_id = moved, _uuid_or_none(request_id)
+            elif out.refusal is None:
                 call = await _spend_core_call(db, org, member, package, door, request_id, out)
             out.core_sent = call is not None
             await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
