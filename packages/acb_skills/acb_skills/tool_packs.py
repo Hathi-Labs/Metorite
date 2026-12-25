@@ -4698,8 +4698,9 @@ def specialists_retired_on(org: object) -> bool:
     ``orchestrator._tool_injection._apply_tool_packs`` and
     ``gateway.routes.agent._refuse_retired_agent`` and ``_stamp_retired`` there
     (RSA-3 rows H and M), and ``agent_dispatch.run_check`` and
-    ``assignees._agent_rows`` of the Projects routes (row I), and
-    :func:`batch_acts` (row E). Any value other than
+    ``assignees._agent_rows`` of the Projects routes (row I), the thread consult
+    of ``drafting`` (row A), the lookup of ``copilot_context`` (row B), and
+    :func:`batch_acts` and ``whatsapp_acts.busy_line`` (row E). Any value other than
     empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
     ``tests/unit/test_specialists_retired.py``.
     """
