@@ -473,7 +473,7 @@ def test_r8_the_card_says_that_a_role_by_name_goes(chat, monkeypatch) -> None:
         f"Person 1: «Ana Diaz», «{ANA_LOW}». Loses the app. Loses the role app editor. A new share gives "
         "the role app editor again, because the app gives it to everyone or to a team of this person.",
         f"Person 2: «Ben Ito», «{BEN}». Keeps the app through the team «Sales». {st._PPL_NAMED_ROLE}. "
-        "Keeps the role app editor, and cannot add, edit or delete records.",
+        "Keeps the role app editor, but this app lets them add, edit or delete no records.",
         f"Person 3: «{SUE}». This account is not active now. Your share goes. {st._PPL_NAMED_ROLE}.",
         st._PPL_LATER):
         assert line in card.splitlines(), card
