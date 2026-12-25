@@ -445,6 +445,23 @@ async def test_a_publish_before_the_confirm_asks_again(env: _Env, live: _Live) -
     assert any("Version 4 runs once now" in t for t in _texts(env))
 
 
+async def test_whatsapp_shows_the_whole_input_at_the_limit(env: _Env, live: _Live) -> None:
+    """The longest title and the longest input still reach the phone whole. One
+    more character parks nothing."""
+    live.name = "N" * 300
+    head = f"Workflow: {live.name}\nVersion: 3\nInput:\n- body: \nEnd of the input."
+    body = "b" * (wacts.EGRESS_VIEW_ROOM - len(head))
+    env.world.agent = agent = _RunAgent(mark=False)
+    agent.calls = [{"workflow": WF_ID, "payload_json": json.dumps({"body": body + "b"})}]
+    await _post_and_run(_message("Run it"))
+    assert agent.outputs == [workflow_tools.INPUT_TOO_LONG] and env.prov.buttons == []
+    agent.calls = [{"workflow": WF_ID, "payload_json": json.dumps({"body": body})}]
+    await _post_and_run(_message("Run it"))
+    summary = next(t for t in _texts(env) if t.startswith("*Run NNN"))
+    assert f"- body: {body}\nEnd of the input." in summary and live.name in summary
+    assert env.prov.buttons == [["Confirm", "Cancel"]] and live.started == []
+
+
 @pytest.mark.parametrize("mark", [False, True], ids=["clear", "marked"])
 async def test_with_writes_off_whatsapp_starts_nothing(
     env: _Env, live: _Live, monkeypatch: pytest.MonkeyPatch, mark: bool,
@@ -570,6 +587,25 @@ def test_the_card_holds_in_each_mode(
     fn = workflow_tools.run_workflow if mode == "approve_all" else _gated()
     _out, cards = _chat(answer=answer, fn=fn)
     assert len(cards) == 1
+    assert len(live.started) == (1 if answer == "APPROVE" else 0)
+
+
+@pytest.mark.parametrize("flags", ["", "*"], ids=["flags-off", "flags-on"])
+@pytest.mark.parametrize("mode", ["enforce", "audit", "approve_all"])
+@pytest.mark.parametrize("answer", ["APPROVE", "REJECT"])
+def test_a_marked_chat_shows_one_card_in_each_mode(
+    live: _Live, monkeypatch: pytest.MonkeyPatch, mode: str, answer: str, flags: str,
+) -> None:
+    """The mark of the gate is a real yes of the member, or no mark. So no mode
+    and no read grant gives a run with no card."""
+    from acb_common import get_settings
+
+    monkeypatch.setenv("AGENT_PERMISSION_MODE", mode)
+    monkeypatch.setattr(get_settings(), "held_card_writes_orgs", flags)
+    monkeypatch.setattr(get_settings(), "perm_read_grant_orgs", flags)
+    fn = workflow_tools.run_workflow if mode == "approve_all" else _gated()
+    _out, cards = _chat(answer=answer, fn=fn, marked=True)
+    assert len(cards) == 1, [c["title"] for c in cards]
     assert len(live.started) == (1 if answer == "APPROVE" else 0)
 
 
