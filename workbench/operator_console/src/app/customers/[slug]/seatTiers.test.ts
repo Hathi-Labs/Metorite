@@ -498,3 +498,108 @@ describe("the other acts", () => {
     expect(button([row("cara")], "Cancel change")!.props.disabled).toBe(false);
   });
 });
+
+describe("one write at a time", () => {
+  const summaryPath = "/api/operator/seats/summary?org_slug=kite";
+  const working = () => buttons(show()).filter((b) => !b.props.disabled).map((b) => words(b.kids));
+  const field = (hint: string) =>
+    flat(show()).find((n) => n.type === "input" && String(n.props.placeholder).startsWith(hint))!;
+  const type = (hint: string, value: string) =>
+    (field(hint).props.onChange as (e: object) => void)({ target: { value } });
+  /** Make both forms ready, so only the lock can hold their buttons. */
+  const fillForms = () => {
+    type("e.g. 10", "12");
+    type("e.g. pilot", "pilot of Standard");
+    type("person@", at("dev"));
+    expect(working()).toEqual(expect.arrayContaining(["Set seat count", "Assign seat", "Release seat"]));
+  };
+  /** Hold a write open. It gives back the way to end it. */
+  const hold = (path: string, body: unknown = {}) => {
+    let end = () => {};
+    const wait = new Promise<void>((done) => (end = done));
+    const plain = fetch;
+    vi.stubGlobal("fetch", async (to: string, init?: { body?: string }) => {
+      const answer = await plain(to, init);
+      if (to === path) await wait;
+      return answer;
+    });
+    answers[path] = () => ({ status: 200, body });
+    return end;
+  };
+  const step = () => flat(show()).find((n) => n.props.className === "confirmrow")!;
+
+  it.each([
+    ["Remove", () => {}, "Remove now"],
+    ["Delete permanently", () => type(at("ana"), at("ana")), "Delete for good"],
+    ["Make owner", () => {}, "Make owner now"],
+  ])("holds the open %s step while a write of another row runs", async (open, ready, go) => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const members = [person("zed", ["core"], { role: "owner" }), ...PICTURE.members];
+    props = { ...props, members, picture: { ...PICTURE, members } };
+    fillForms();
+    await press(button([row("ana")], open));
+    ready();
+    const old = button([step()], go)!;
+    expect(old.props.disabled).toBe(false);
+    const end = hold("/api/operator/seats/tier/cancel", { cancelled: true });
+    const write = press(button([row("cara")], "Cancel change"));
+    expect(working()).toEqual([]);
+    // Its words stay: this step is not the write that runs.
+    expect(button([step()], go)).toBeDefined();
+    // A press on the page as it was before starts nothing, and frees nothing.
+    await (old.props.onClick as () => unknown)();
+    expect(sent.map((s) => s.path)).toEqual(["/api/operator/seats/tier/cancel"]);
+    expect(working()).toEqual([]);
+    end();
+    await write;
+    expect(button([step()], go)!.props.disabled).toBe(false);
+    vi.unstubAllEnvs();
+  });
+  it("holds every control while a form writes, and while a step writes", async () => {
+    fillForms();
+    await press(button([row("ana")], "Remove"));
+    let end = hold("/api/operator/seats", { assigned: true, seat: "allocated" });
+    const form = flat(show()).find((n) => n.type === "form" && words(n.kids).startsWith("Seat a person"))!;
+    let write = press(button([form], "Assign seat"));
+    expect(working()).toEqual([]);
+    end();
+    await write;
+    end = hold("/api/operator/members/remove");
+    write = press(button([step()], "Remove now"));
+    expect(working()).toEqual([]);
+    expect(button([step()], "…")).toBeDefined();
+    end();
+    await write;
+    expect(reload).toHaveBeenCalledOnce();
+  });
+  it("holds every control while the seat count writes", async () => {
+    fillForms();
+    const end = hold("/api/operator/seats/count", { changed: true });
+    const form = flat(show()).find((n) => n.type === "form" && words(n.kids).startsWith("Seat count"))!;
+    const write = (form.props.onSubmit as (e: object) => Promise<void>)({ preventDefault() {} });
+    expect(working()).toEqual([]);
+    end();
+    await write;
+  });
+  it("clears the result of the last act before the next one", async () => {
+    answers["/api/operator/seats/tier/cancel"] = () => ({ status: 200, body: { cancelled: true } });
+    await press(button([row("cara")], "Cancel change"));
+    expect(said().status).toContain("The change is cancelled");
+    answers["/api/operator/seats/release"] = () => ({ status: 200, body: { released: true } });
+    const end = hold("/api/operator/seats/release", { released: true });
+    const write = press(button([row("bo")], "Release"));
+    expect(said()).toEqual({ status: "", alert: "" });
+    end();
+    await write;
+    expect(said().status).toContain("holds no Pro seat now");
+    await press(button([row("ana")], "Change tier"));
+    expect(said()).toEqual({ status: "", alert: "" });
+    expect(sent.filter((s) => s.path === summaryPath)).toHaveLength(2);
+  });
+  it.each(["Remove", "Delete permanently"])("%s closes the tier step", async (open) => {
+    await press(button([row("ana")], "Change tier"));
+    await press(button([row("bo")], open));
+    expect(flat(show()).filter((n) => n.props.className === "confirmrow")).toHaveLength(1);
+    expect(flat(show()).some((n) => n.props["data-seat-step"] !== undefined)).toBe(false);
+  });
+});

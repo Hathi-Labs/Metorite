@@ -187,6 +187,22 @@ export function PeopleActions({
   // The one write that runs on this tab: the email of a row, or the name of a
   // form. While it is set, no control of the tab starts another one.
   const [busy, setBusy] = useState("");
+  // The same lock, for a press that comes before the page drew again.
+  const lock = useRef(false);
+  /** Run one write. False means that another one runs, and `work` did not start.
+   *  So only the write that took the lock can clear it. */
+  const run: RunWrite = async (who, work) => {
+    if (lock.current) return false;
+    lock.current = true;
+    setBusy(who);
+    try {
+      await work();
+    } finally {
+      lock.current = false;
+      setBusy("");
+    }
+    return true;
+  };
   const tiers = brandTiers(live?.picture.tiers ?? [], brand().key, productName());
   const grid = live?.picture.seats ?? seats;
 
@@ -209,7 +225,7 @@ export function PeopleActions({
         tiers={tiers}
         live={live}
         busy={busy}
-        setBusy={setBusy}
+        run={run}
         refresh={refresh}
       />
       <div className="row">
@@ -218,7 +234,7 @@ export function PeopleActions({
           plans={countPlans(plans, picture?.offers ?? [], tiers, productName())}
           seats={grid}
           writing={busy}
-          setWriting={setBusy}
+          run={run}
         />
         <SeatsPanel
           slug={slug}
@@ -228,12 +244,15 @@ export function PeopleActions({
           members={live?.picture.members ?? members}
           refresh={live ? refresh : null}
           writing={busy}
-          setWriting={setBusy}
+          run={run}
         />
       </div>
     </>
   );
 }
+
+/** Take the lock of the tab, do one write, and free it. False when it is taken. */
+type RunWrite = (who: string, work: () => Promise<void>) => Promise<boolean>;
 
 /** "Access & keys": the name, account state, API keys, and the purge. */
 export function AccessActions({
@@ -310,7 +329,7 @@ function MembersPanel({
   tiers,
   live,
   busy,
-  setBusy,
+  run,
   refresh,
 }: {
   slug: string;
@@ -322,7 +341,7 @@ function MembersPanel({
   live: SeatPlane | null;
   /** The write that runs on the tab: the email of a row, or a form. */
   busy: string;
-  setBusy: (who: string) => void;
+  run: RunWrite;
   /** Read the seats again. It never throws, and a failed read keeps the rows. */
   refresh: () => Promise<unknown>;
 }) {
@@ -374,27 +393,33 @@ function MembersPanel({
   const [splitOwner, setSplitOwner] = useState<string[]>([]);
   const brandKey = brand().key;
 
-  async function act(email: string, path: string) {
-    setBusy(email);
-    const r = await post(path, { org_slug: slug, plan_slug: plan, email });
-    setResult(r);
-    setBusy("");
-    if (r?.ok) reload();
+  function act(email: string, path: string) {
+    return run(email, async () => {
+      clearLines();
+      const r = await post(path, { org_slug: slug, plan_slug: plan, email });
+      setResult(r);
+      if (r?.ok) reload();
+    });
   }
 
   /** One seat write of a tiered org: post, say what came back, read again. */
   async function seatAct(m: MemberRow, act: SeatAct) {
     const before = changeFor(m, live?.picture.changes ?? []);
     const { path, body } = seatRequest(act, slug, m, tiers, plan);
-    setBusy(m.email);
-    clearLines();
-    setMoving(null);
-    setSaid(seatWords(act, m, await post(path, body), tiers, before));
-    // Also after a refusal: a write that failed is when an old row misleads.
-    await refresh();
-    setBusy("");
-    setAim({ email: m.email });
+    const ran = await run(m.email, async () => {
+      clearLines();
+      setMoving(null);
+      setSaid(seatWords(act, m, await post(path, body), tiers, before));
+      // Also after a refusal: a write that failed is when an old row misleads.
+      await refresh();
+    });
+    if (ran) setAim({ email: m.email });
   }
+
+  // The names of the two writes that a confirm step starts. A step says that it
+  // works only for its own write, and never for a seat write of the same row.
+  const removing = (email: string) => `remove ${email}`;
+  const owningWrite = (email: string) => `make owner ${email}`;
 
   function clearLines() {
     setResult(null);
@@ -410,21 +435,22 @@ function MembersPanel({
     setAim("step");
   }
 
-  async function removeMember(email: string, mode: MemberRemoveMode) {
-    setBusy(email);
-    const r = await post("/api/operator/members/remove", {
-      org_slug: slug,
-      email,
-      mode,
-      confirm: email,
-      ...(newOwner ? { new_owner_email: newOwner } : {}),
+  function removeMember(email: string, mode: MemberRemoveMode) {
+    return run(removing(email), async () => {
+      clearLines();
+      const r = await post("/api/operator/members/remove", {
+        org_slug: slug,
+        email,
+        mode,
+        confirm: email,
+        ...(newOwner ? { new_owner_email: newOwner } : {}),
+      });
+      setResult(r);
+      setConfirming(null);
+      setTyped("");
+      setNewOwner("");
+      if (r?.ok) reload();
     });
-    setResult(r);
-    setBusy("");
-    setConfirming(null);
-    setTyped("");
-    setNewOwner("");
-    if (r?.ok) reload();
   }
 
   function ask(email: string, mode: MemberRemoveMode) {
@@ -443,28 +469,27 @@ function MembersPanel({
     setOwning(email);
   }
 
-  async function makeOwner(email: string) {
-    setBusy(email);
-    const r = await post("/api/operator/members/make-owner", {
-      org_slug: slug,
-      email,
-      confirm: email,
-    });
-    setBusy("");
-    setOwning(null);
-    if (r?.ok) {
-      // No reload: a reload would drop the line that names both results.
-      setResult(null);
-      setMadeOwner((done) => [...done, email]);
-      setSplitOwner((split) => split.filter((e) => e !== email));
-      setOwnerLine(makeOwnerSummary(email, r.text));
-    } else {
-      setOwnerLine(null);
-      setResult(r);
-      if (r !== null && isSplitAnswer(r.text)) {
-        setSplitOwner((split) => (split.includes(email) ? split : [...split, email]));
+  function makeOwner(email: string) {
+    return run(owningWrite(email), async () => {
+      clearLines();
+      const r = await post("/api/operator/members/make-owner", {
+        org_slug: slug,
+        email,
+        confirm: email,
+      });
+      setOwning(null);
+      if (r?.ok) {
+        // No reload: a reload would drop the line that names both results.
+        setMadeOwner((done) => [...done, email]);
+        setSplitOwner((split) => split.filter((e) => e !== email));
+        setOwnerLine(makeOwnerSummary(email, r.text));
+      } else {
+        setResult(r);
+        if (r !== null && isSplitAnswer(r.text)) {
+          setSplitOwner((split) => (split.includes(email) ? split : [...split, email]));
+        }
       }
-    }
+    });
   }
 
   return (
@@ -495,6 +520,7 @@ function MembersPanel({
                   const holds = tierMember(m, tiers);
                   const seated = isSeated(holds);
                   const seat = seatControl(holds);
+                  const working = [m.email, removing(m.email), owningWrite(m.email)].includes(busy);
                   const label = removeLabel(m.status);
                   const open = confirming?.email === m.email ? confirming : null;
                   const role = madeOwner.includes(m.email) ? "owner" : m.role;
@@ -547,7 +573,7 @@ function MembersPanel({
                                 className={seated ? "secondary" : undefined}
                                 data-seat-act={seat}
                                 title={
-                                  busy === m.email
+                                  working
                                     ? "Working on this person now."
                                     : seated
                                       ? "Take this person's seat back. They " +
@@ -567,7 +593,7 @@ function MembersPanel({
                                       )
                                 }
                               >
-                                {busy === m.email
+                                {working
                                   ? "…"
                                   : seated
                                     ? "Release"
@@ -666,7 +692,8 @@ function MembersPanel({
                           <td colSpan={5}>
                             <ConfirmMakeOwner
                               prompt={makeOwnerPrompt(m.email, slug)}
-                              busy={busy === m.email}
+                              busy={busy !== ""}
+                              running={busy === owningWrite(m.email)}
                               onConfirm={() => makeOwner(m.email)}
                               onCancel={() => setOwning(null)}
                             />
@@ -693,7 +720,8 @@ function MembersPanel({
                               }
                               newOwner={newOwner}
                               setNewOwner={setNewOwner}
-                              busy={busy === m.email}
+                              busy={busy !== ""}
+                              running={busy === removing(m.email)}
                               onConfirm={() => removeMember(m.email, open.mode)}
                               onCancel={() => setConfirming(null)}
                             />
@@ -723,11 +751,7 @@ function MembersPanel({
                   className="linklike"
                   title="Read the seats of this organization again."
                   disabled={busy !== ""}
-                  onClick={async () => {
-                    setBusy("read");
-                    await refresh();
-                    setBusy("");
-                  }}
+                  onClick={() => run("read", async () => void (await refresh()))}
                 >
                   Try again
                 </button>
@@ -758,11 +782,15 @@ function MembersPanel({
 function ConfirmMakeOwner({
   prompt,
   busy,
+  running,
   onConfirm,
   onCancel,
 }: {
   prompt: string;
+  /** A write runs somewhere on the tab. */
   busy: boolean;
+  /** The write of THIS step runs. */
+  running: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -771,7 +799,7 @@ function ConfirmMakeOwner({
       <div className="field-hint">{prompt}</div>
       <div className="rowactions">
         <button type="button" disabled={busy} onClick={onConfirm}>
-          {busy ? "…" : "Make owner now"}
+          {running ? "…" : "Make owner now"}
         </button>
         <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
           Cancel
@@ -804,6 +832,7 @@ function ConfirmRemove({
   newOwner,
   setNewOwner,
   busy,
+  running,
   onConfirm,
   onCancel,
 }: {
@@ -818,12 +847,15 @@ function ConfirmRemove({
   candidates: string[] | null;
   newOwner: string;
   setNewOwner: (v: string) => void;
+  /** A write runs somewhere on the tab. */
   busy: boolean;
+  /** The write of THIS step runs. */
+  running: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   const cancel = (
-    <button type="button" className="linklike" onClick={onCancel}>
+    <button type="button" className="linklike" disabled={busy} onClick={onCancel}>
       Cancel
     </button>
   );
@@ -895,7 +927,7 @@ function ConfirmRemove({
           }
           onClick={onConfirm}
         >
-          {busy
+          {running
             ? mode === "purge"
               ? "Deleting…"
               : "…"
@@ -1077,7 +1109,7 @@ function SeatCountPanel({
   plans,
   seats,
   writing,
-  setWriting,
+  run,
 }: {
   slug: string;
   /** The catalog, and each seat tier that it does not sell yet. */
@@ -1085,7 +1117,7 @@ function SeatCountPanel({
   seats: SeatRow[];
   /** The one write that runs on this tab, or "". */
   writing: string;
-  setWriting: (who: string) => void;
+  run: RunWrite;
 }) {
   const [plan, setPlan] = useState(plans[0]?.slug ?? "core");
   const picked = plans.find((p) => p.slug === plan);
@@ -1101,16 +1133,17 @@ function SeatCountPanel({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    setWriting("seat count");
-    const r = await post("/api/operator/seats/count", {
-      org_slug: slug,
-      plan_slug: plan,
-      seats: n,
-      reason: reason.trim(),
+    await run("seat count", async () => {
+      setResult(null);
+      const r = await post("/api/operator/seats/count", {
+        org_slug: slug,
+        plan_slug: plan,
+        seats: n,
+        reason: reason.trim(),
+      });
+      setResult(r);
+      if (r?.ok) reload();
     });
-    setResult(r);
-    setWriting("");
-    if (r?.ok) reload();
   }
 
   return (
@@ -1202,7 +1235,7 @@ function SeatsPanel({
   members,
   refresh,
   writing,
-  setWriting,
+  run,
 }: {
   slug: string;
   plans: CatalogPlan[];
@@ -1215,7 +1248,7 @@ function SeatsPanel({
   refresh: (() => Promise<SeatPicture | null>) | null;
   /** The one write that runs on this tab, or "". */
   writing: string;
-  setWriting: (who: string) => void;
+  run: RunWrite;
 }) {
   const offered = seatPlans(plans, seats);
   const [plan, setPlan] = useState(firstPlan(offered));
@@ -1224,30 +1257,28 @@ function SeatsPanel({
   const busy = writing !== "";
   const product = productName();
 
-  async function act(path: string) {
-    setWriting("seat by email");
-    setAnswer(null);
-    const typed = email.trim();
-    const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
-    // Also after a refusal, as a row does. The rows and the counts above follow.
-    const now = refresh ? await refresh() : null;
-    setWriting("");
-    if (r === null) return;
-    if (path.endsWith("/release")) {
-      const picked = offered.find((p) => p.slug === plan);
-      const name = picked ? planText(picked, tiers, product) : plan;
-      const person = (now?.members ?? members).find(
-        (m) => m.email.toLowerCase() === typed.toLowerCase(),
-      );
-      setAnswer(emailReleaseWords(typed, { slug: plan, name }, r, person ?? null, tiers));
-      return;
-    }
-    if (r.status === undefined) {
-      // `post` answered for a dropped network, with its own sentence.
-      setAnswer({ ok: false, text: r.text });
-      return;
-    }
-    setAnswer(seatAnswer(typed, r.status, r.text));
+  function act(path: string) {
+    return run("seat by email", async () => {
+      setAnswer(null);
+      const typed = email.trim();
+      const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
+      // Also after a refusal, as a row does. The rows and the counts above follow.
+      const now = refresh ? await refresh() : null;
+      if (r === null) return;
+      if (path.endsWith("/release")) {
+        const picked = offered.find((p) => p.slug === plan);
+        const name = picked ? planText(picked, tiers, product) : plan;
+        const person = (now?.members ?? members).find(
+          (m) => m.email.toLowerCase() === typed.toLowerCase(),
+        );
+        setAnswer(emailReleaseWords(typed, { slug: plan, name }, r, person ?? null, tiers));
+      } else if (r.status === undefined) {
+        // `post` answered for a dropped network, with its own sentence.
+        setAnswer({ ok: false, text: r.text });
+      } else {
+        setAnswer(seatAnswer(typed, r.status, r.text));
+      }
+    });
   }
 
   return (
@@ -1316,7 +1347,7 @@ function SeatsPanel({
               {" "}
               {/* No reload on its own: the sentence may carry a warning, and
                   a reload would erase it before the operator reads it. */}
-              <button type="button" className="linklike" onClick={reload}>
+              <button type="button" className="linklike" disabled={busy} onClick={reload}>
                 Reload the counts
               </button>
             </>

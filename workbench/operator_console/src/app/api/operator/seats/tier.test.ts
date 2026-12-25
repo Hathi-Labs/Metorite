@@ -46,6 +46,15 @@ const CALLS = [
   ["summary", () => summary(read("?org_slug=kite")), "GET", "/billing/summary?org_slug=kite"],
 ] as const;
 
+it("the summary route reads the org of the request, and no other", async () => {
+  await summary(read("?org_slug=other%26co"));
+  await summary(read(""));
+  expect(sent.mock.calls.map((c) => c[1])).toEqual([
+    "http://console.test/billing/summary?org_slug=other%26co",
+    "http://console.test/billing/summary?org_slug=",
+  ]);
+});
+
 describe.each(CALLS)("%s", (_name, call, method, path) => {
   it("calls its own door with the session of the operator", async () => {
     expect((await call()).status).toBe(200);
