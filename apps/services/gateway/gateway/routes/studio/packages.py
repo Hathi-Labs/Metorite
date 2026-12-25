@@ -552,6 +552,7 @@ from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import (
     account_approvals,
+    app_exports,
     app_index,
     data_backups,
     data_publish,
@@ -912,7 +913,8 @@ async def _catalog(user: UserContext) -> Mapping[str, str]:
     (SBX-5b3, §12.6 decision 18). STU-I11a-f1: the MCP rows hold only the
     servers that the member may use (``actions.MemberClasses``)."""
     try:
-        return await studio_catalog.load_catalog(may_use=actions.member_check(user))
+        return await studio_catalog.load_catalog(may_use=actions.member_check(user),
+                                                 exports_for=str(user.email))
     except studio_catalog.CatalogUnavailable:
         raise HTTPException(status_code=503, detail={
             "code": CATALOG_UNAVAILABLE, "message": CATALOG_DOWN}) from None
@@ -2396,6 +2398,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                 db, user, pid, migration, objects, live_version, version.version)
             result = await objects_store.sync_objects(
                 db, user.email, package_id=pid, objects=objects,
+                exports=version.manifest.get("exports"),
                 reads=field_reads(version.manifest.get("views"), version.manifest.get("actions")),
                 held=data_publish.held(plan))
             if result is None:
@@ -3478,7 +3481,9 @@ async def install_consent(
     takes, and ``widens``: what the live version adds to the installed one,
     or null when the scope holds no install. STU-CF-1a: ``files_sha256`` is
     the hash of the files of the live version, or null for a version with no
-    files. The install sends it back. A read: no audit row."""
+    files. The install sends it back. BRAIN-9a: ``apps`` gives the name and the
+    owner of each other app that the version reads, by its UUID, when the caller
+    can open that app. The hash does not bind it. A read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -3514,12 +3519,16 @@ async def install_consent(
                       else await host_store.read_run_as(db, install_id=installed.id))
         except host_store.InstallError as exc:
             raise _refused(user, exc) from None
+        asked = consent(version.manifest)
+        apps = await app_exports.app_names(
+            db, member=user.email, org=user.organization_id,
+            ids=frozenset(str(r["app"]) for r in asked.get("app_reads", ())))
     member = None if run_as is None else run_as.run_as
     return {"scope_kind": kind, "scope": subject, "version": version.version,
             "installed_version": None if installed is None else installed.version,
             "consent": consent(version.manifest, run_as=member),
             "consent_hash": consent_hash(version.manifest), "widens": lines,
-            "files_sha256": files_sha}
+            "files_sha256": files_sha, "apps": apps}
 
 
 # ── The org and group uninstall (WS-PKG PKG-8e) ────────────────────────────
@@ -4029,9 +4038,9 @@ async def check_share(
     those of the act. ``asked`` holds one row for each entry: the person, the
     people to choose from, or one text for nobody. It never repeats the entry.
     ``share_hash`` is a text only when each entry names one person. A share says
-    who has the app now (``shared``, ``opens``), and an unshare what each person
-    ``keeps``. ``roles`` and ``can_save`` hold after the act. A 422 of one entry
-    names its ``position``. The hash is no one-time approval (``share_check``).
+    who has the app now (``shared``, ``opens``) and how each person ``gets`` it after
+    the act. An unshare says what each person ``keeps``. ``roles``, ``can_save`` and
+    ``can_delete`` hold after the act. A 422 of one entry names its ``position``. The hash is no one-time approval (``share_check``).
 
     A read: no lock, no write, no audit row, no message and no log line about a
     person. The DELETE of the share takes no hash, because it only takes a
@@ -4193,7 +4202,12 @@ async def unshare_package(
     share row that the caller made for that person goes. A consent row and
     a share of another member stay. A pause never blocks it. 200 with
     ``{removed: bool}``: ``false`` when the person had no share row. An agent
-    gets 404 (SHARE-3a-3a)."""
+    gets 404 (SHARE-3a-3a).
+
+    SHARE-3a-3b: *email* can also be the ``user_id`` of the check of the unshare,
+    so a caller puts no address in a path that a server logs. An id that names no
+    member of the org answers ``removed: false``, as a person with no share does,
+    so it never says if the person exists."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -4204,8 +4218,9 @@ async def unshare_package(
     # D180.3: the share verb gates each share to others. Fail closed, before a session.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_UNSHARE_RIGHT)
+    member = _member_id(email)
     try:
-        person = promotion.person_address(email, user.email or "")
+        person = None if member else promotion.person_address(email, user.email or "")
     except host_store.InstallError as exc:
         raise _share_refused(user, exc) from None
     async with _tenant_session() as db:
@@ -4215,6 +4230,10 @@ async def unshare_package(
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        if member is not None:
+            person = await host_store.member_address(db, member)
+        if person is None:
+            return {"removed": False}
         try:
             removed = await promotion.unshare_person(
                 db, install_id=install_id, email=person, sharer=user.email or "")
@@ -4227,7 +4246,9 @@ async def unshare_package(
             db, app_id=pid, user_email=user.email, kind="action",
             app_version=target.live_version,
             detail={"op": "package.unshare", "install_id": install_id,
-                    "removed": removed, "person": person})
+                    "removed": removed,
+                    # An id that took nothing names no person: the caller never named one.
+                    **({"person": person} if removed or member is None else {})})
     _log.info("studio.packages.unshared", package_id=pid, removed=removed)
     return {"removed": removed}
 
@@ -4379,15 +4400,22 @@ BAD_PERSON_CURSOR = ("after is the next_after value of the page before. Send it 
                      "leave it out for the first page.")
 
 
+def _member_id(raw: str) -> str | None:
+    """*raw* as the id of a member, or None for any other text."""
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        return None
+
+
 def _person_cursor(raw: str | None) -> str | None:
     """The ``after`` cursor of the audience: the id of a member, or None."""
     if raw is None:
         return None
-    try:
-        return str(uuid.UUID(raw))
-    except ValueError:
+    if (found := _member_id(raw)) is None:
         raise _unprocessable(BAD_PERSON_CURSOR, [
-            {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+            {"path": "after", "message": BAD_PERSON_CURSOR}])
+    return found
 
 
 @router.get("/packages/{package_id}/audience")

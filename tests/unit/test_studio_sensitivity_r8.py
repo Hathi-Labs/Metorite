@@ -89,13 +89,14 @@ def w(promoted, monkeypatch):  # noqa: F811
         c.execute(text("DELETE FROM apps WHERE id = ANY(CAST(:ids AS uuid[]))"), ids)
 
 
-def _sync(w: Any, *objects: dict[str, Any], org: Any = None, views: Any = (), actions: Any = ()) -> Any:
+def _sync(w: Any, *objects: dict[str, Any], org: Any = None, views: Any = (), actions: Any = (),
+          exports: Any = None) -> Any:
     org = org or w.a
 
     async def go() -> Any:
         async with tenant_session(org) as db:
             return await store.sync_objects(db, OWNER, package_id=w.pkg[org], objects=objects,
-                                            reads=field_reads(views, actions))
+                                            reads=field_reads(views, actions), exports=exports)
     return _run(w.p, go)
 
 
@@ -372,9 +373,31 @@ def test_r8_a_target_below_its_source_is_refused(w) -> None:
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_r8_the_publish_refuses_each_case_of_the_shared_table(w, case) -> None:
     kinds = {k for k, _, _ in _refused(w, *case["objects"], views=case.get("views", ()),
-                                         actions=case.get("actions", ()))}
+                                         actions=case.get("actions", ()), exports=case.get("exports"))}
     assert kinds <= {KIND, store.FIELD_REFUSED, store.ACCESS_REFUSED}
     assert _specs(w) == {}
+
+
+def test_r8_a_stored_level_that_the_manifest_leaves_out_refuses_its_export(w) -> None:
+    """BRAIN-9a. Version 2 declares no level and exports ``a`` and the formula over it. The
+    stored level of ``a`` binds both. Mutation: drop ``export_problems`` of ``_plan_levels``."""
+    _sync(w, _pay("personal"))
+    gives = [{"object": "pay", "fields": ["a", "b", "total"]}]
+    assert _refused(w, _pay(rules=SUM), exports=gives) == [(KIND, "pay", "a"), (KIND, "pay", "total")]
+    _sync(w, _pay(rules=SUM), exports=[{"object": "pay", "fields": ["b"]}])
+
+
+def test_r8_one_publish_that_lowers_a_level_and_exports_the_field_names_the_lower_level(w) -> None:
+    """BRAIN-9a. The sync takes the export only because the level goes down, and the answer says so.
+    With a record, the level stays and so does the refusal. Mutation: drop ``exports`` of ``_plan_sync``."""
+    gives = [{"object": "pay", "fields": ["a"]}]
+    _sync(w, _pay("personal"))
+    assert _refused(w, _pay("personal"), exports=gives) == [(KIND, "pay", "a")]
+    done = _sync(w, _pay("normal"), exports=gives)
+    assert done.lowered == (("pay", "a", "personal", "normal"),) and _levels(w) == {}
+    _sync(w, _pay("personal"))
+    _record(w)
+    assert (KIND, "pay", "a") in _refused(w, _pay("normal"), exports=gives)
 
 
 def test_r8_the_direct_calls_of_the_store_refuse_too(w) -> None:

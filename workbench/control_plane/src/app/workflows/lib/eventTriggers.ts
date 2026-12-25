@@ -8,6 +8,8 @@
  * gateway/routes/workflows/triggers.py), so the panel writes only these.
  */
 
+import { PackageReadError, STUDIO_OFF, StudioOff } from "@/lib/studio/realDoor";
+
 import type { TriggerSpec } from "./types";
 
 /** Sources the picker offers. A stored source that is not here shows as retired. */
@@ -339,6 +341,89 @@ export function setFilterKey(
   if (Object.keys(filter).length === 0) delete config.filter;
   else config.filter = filter;
   return patchAt(triggers, index, { config });
+}
+
+/**
+ * Pick the app of a Studio trigger (BRAIN-5c). A kind of record belongs to one
+ * app, so another app drops it. A pick of the same app changes nothing.
+ */
+export function setStudioApp(triggers: TriggerSpec[], index: number, packageId: string): TriggerSpec[] {
+  const t = triggers[index];
+  if (!t || filterOf(t).package_id === packageId) return triggers;
+  return setFilterKey(setFilterKey(triggers, index, "package_id", packageId), index, "object", "");
+}
+
+/** What the panel says while a Studio trigger names an app and no kind of record. */
+export const EVERY_KIND_NOTE =
+  "No kind of record is chosen, so each kind in this app starts the workflow. Pick a kind to narrow it.";
+
+/** What the member reads when a read of the app picker failed, and whether a retry can help. */
+export interface PickerProblem {
+  text: string;
+  retry: boolean;
+}
+
+/**
+ * One read of the picker. A 403 becomes the error of a 404, because
+ * `useCachedResource` keeps only the message of an error, and no status.
+ */
+export async function pickerRead<T>(read: Promise<T>): Promise<T> {
+  return read.catch((e: unknown) => {
+    throw e instanceof PackageReadError && e.status === 403 ? new StudioOff() : e;
+  });
+}
+
+/**
+ * The words of a failed read, from its message. A 404 or a 403 is an answer,
+ * so a retry never helps. Each other fault can pass.
+ */
+export function pickerProblem(what: "list" | "app", message: string): PickerProblem {
+  if (message !== STUDIO_OFF) return { text: "Could not load your apps. Check the connection, then try again.", retry: true };
+  return {
+    text: what === "app"
+      ? "This app is gone, or you cannot open it, so it starts nothing. Pick another app, or ask its owner to share it."
+      : "You cannot open Studio apps. Ask an administrator of your organization for access.",
+    retry: false,
+  };
+}
+
+type PickOption = { value: string; label: string; hint?: string };
+
+/** *options*, with a stored value that they do not hold, so the picker never hides it. */
+function withStored(options: PickOption[], stored: string): PickOption[] {
+  return stored && !options.some((o) => o.value === stored)
+    ? [...options, { value: stored, label: `${stored} (not in your list)` }]
+    : options;
+}
+
+/**
+ * The options of the app picker of a Studio trigger. *storedLabel* names a
+ * stored app that the list does not hold. The picker never shows an id.
+ */
+export function studioAppOptions(
+  apps: readonly { id: string; name: string; mine?: boolean }[] | undefined,
+  stored: string,
+  storedLabel = "Your app",
+): PickOption[] {
+  const options: PickOption[] = [
+    { value: "", label: "Any app" },
+    ...(apps ?? []).map((a) => ({
+      value: a.id, label: a.name || "App with no name", ...(a.mine === false ? { hint: "Installed" } : {}),
+    })),
+  ];
+  return stored && !options.some((o) => o.value === stored)
+    ? [...options, { value: stored, label: storedLabel }]
+    : options;
+}
+
+/** The options of the picker of the kind of record: the objects of the app, by their labels. */
+export function studioRecordOptions(
+  objects: readonly { name: string; label?: string | null }[] | undefined,
+  stored: string,
+): PickOption[] {
+  const any = { value: "", label: "Any kind of record" };
+  if (!objects) return stored ? [any, { value: stored, label: stored }] : [any];
+  return withStored([any, ...objects.map((o) => ({ value: o.name, label: o.label || o.name }))], stored);
 }
 
 /**

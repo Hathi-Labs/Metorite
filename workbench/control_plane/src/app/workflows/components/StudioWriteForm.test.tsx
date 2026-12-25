@@ -26,7 +26,7 @@ import { createRealDoor, readActions, type PackageDetail } from "@/lib/studio/re
 
 import NodeInspector, { type StudioWriteContext } from "./NodeInspector";
 import { recordGetSource, recordListSource, type WriterRole } from "../lib/studioWrite";
-import type { WorkflowGraphNode } from "../lib/types";
+import type { Catalog, WorkflowGraphNode } from "../lib/types";
 
 beforeEach(() => clearAll());
 
@@ -52,11 +52,11 @@ const ctx = (role: WriterRole, withApproval = true): StudioWriteContext => ({
   edges: withApproval ? [{ source: "a", target: "w" }] : [{ source: "x", target: "w" }],
 });
 
-const draw = (n: WorkflowGraphNode, studioWrite?: StudioWriteContext) =>
+const draw = (n: WorkflowGraphNode, studioWrite?: StudioWriteContext, catalog: Catalog | null = null) =>
   renderToStaticMarkup(
     createElement(NodeInspector, {
       node: n,
-      catalog: null,
+      catalog,
       upstreamIds: [],
       issues: [],
       triggerKinds: [],
@@ -300,9 +300,10 @@ describe("the source of the form", () => {
   const src = readFileSync(new URL("./StudioWriteForm.tsx", import.meta.url), "utf8");
 
   it("writes only through the rules", () => {
-    expect(src.match(/onConfig\(/g) ?? []).toHaveLength(4);
-    expect(src).toContain("onConfig(packagePatch(value))");
-    expect(src).toContain("onConfig(actionPatch(value))");
+    expect(src.match(/onConfig\(/g) ?? []).toHaveLength(3);
+    expect(src).toContain("const patch = pickPatch(config, key, value);");
+    expect(src).toContain('pickValue("package_id", value)');
+    expect(src).toContain('pickValue("action", value)');
     expect(src).toContain("onConfig(recordPatch(value))");
     expect(src).toContain("const apply = (patch: Record<string, unknown>) => onConfig(patch);");
     expect(src.match(/onApply\(result\.patch\)/g) ?? []).toHaveLength(2);
@@ -326,5 +327,140 @@ describe("the source of the form", () => {
   it("takes no free text and no JSON", () => {
     expect(src).not.toMatch(/<(input|select|textarea|button)\b/);
     expect(src).not.toContain("JSON.parse");
+  });
+});
+
+/**
+ * BRAIN-5c. With `record_write` in the catalog, the form says that a record
+ * change starts the step, why it cannot run yet, and that a value is fixed.
+ *
+ * Mutations (each was run, and each turned this block red):
+ * M5. Draw `STUDIO_WRITE_NOTES` in each case: "says what starts the step".
+ * M6. Drop `refErrors` from the first state: "names a stored reference at its field".
+ */
+describe("a record change can start the step (BRAIN-5c)", () => {
+  const on = (blocked: string | null = null): Catalog => ({
+    node_types: [], condition_ops: [], agents: [], integrations: [], tools: [], modules: [],
+    record_write: { open_cards_max: 5, blocked },
+  });
+  const off: Catalog = { ...on(), record_write: undefined };
+  const CARDS = "Approval cards of workflows are off for this organization, so the owner of the workflow cannot approve the write.";
+
+  it("changes nothing without the key", () => {
+    seed();
+    const context = { ...ctx("owner"), started: false };
+    expect(draw(write(stored), context, off)).toBe(draw(write(stored), ctx("owner")));
+    const ref = { ...stored, data: { title: "Fix {{trigger.door}}" } };
+    expect(draw(write(ref), context, off)).not.toContain("remove the {{ marks");
+  });
+
+  it("says what starts the step, who approves, and the five cards", () => {
+    seed();
+    const html = draw(write(stored), { ...ctx("owner"), started: true }, on());
+    expect(html).toContain("A record change or a schedule can start this step. You approve each write on a card.");
+    expect(html).toContain("For record changes, at most 5 cards wait at a time.");
+    expect(html).toContain("The step cannot copy a value from the record that changed.");
+    expect(html).not.toContain("only when a schedule");
+    expect(html).not.toContain("cannot run yet");
+    expect(html).not.toContain("Nothing starts this step yet");
+  });
+
+  it("says why it cannot run yet, and that no trigger starts it", () => {
+    seed();
+    const html = draw(write(stored), { ...ctx("owner"), started: false }, on(CARDS));
+    expect(html).toContain(`This step cannot run yet. ${CARDS}`);
+    expect(html).toContain("Nothing starts this step yet.");
+    expect(html).toContain("Use these values");
+  });
+
+  it("names a stored reference at its field", () => {
+    seed();
+    const ref = { ...stored, data: { title: "Fix {{trigger.door}}" } };
+    const html = draw(write(ref), ctx("owner"), on());
+    expect(html).toContain("remove the {{ marks");
+    expect(html).toContain('aria-invalid="true"');
+    seedRecords();
+    const edit = { ...change, data: { title: "Fix {{trigger.door}}" } };
+    expect(draw(write(edit), ctx("owner"), on())).toContain("remove the {{ marks");
+  });
+
+  // Mutation: drop `pick` from `relations`. The id box of before comes back.
+  it("picks a linked record by name, and shows no id", () => {
+    const objects = [
+      { ...detail().objects[0], fields: [
+        ...detail().objects[0].fields,
+        { key: "at", type: "relation", label: "Visit", required: false, many: false, options: null, to: "visit", hot: false },
+      ] },
+      detail().objects[1],
+    ];
+    const actions = [...ACTIONS, { id: "visits", uses: "object:visit.list" }, { id: "visit", uses: "object:visit.get" }];
+    seed({ objects, actions, objectNames: ["ticket", "visit"] } as Partial<PackageDetail>);
+    put(`studio-write-links:${PID}:visit/${RID}`, { [RID]: "Plant 4" });
+    const linked = write({ ...stored, data: { title: "Fix", at: { id: RID } } });
+    const html = draw(linked, ctx("owner"), on());
+    expect(html).toContain("Plant 4");
+    expect(html).toContain("Change Visit");
+    expect(html).not.toContain(RID);
+    expect(html).not.toContain("The id of the linked record");
+    // Without the flag, the box of before.
+    expect(draw(linked, ctx("owner"), off)).toContain("The id of the linked record");
+    expect(draw(write(stored), ctx("owner"), on())).toContain("Search by name");
+  });
+
+  // Mutation: drop `hiddenErrors` from either form.
+  it("warns at a field that a card never shows, before the publish", () => {
+    const base = detail().objects[0];
+    const field = (key: string, more: object) => ({ ...base.fields[0], key, label: key, required: false, ...more });
+    seed({ objects: [{ ...base, fields: [...base.fields, field("door_pin", {}), field("salary", { sensitivity: "personal" })] }, detail().objects[1]] });
+    seedRecords();
+    const names = { parts: ["pin"], pairs: [] };
+    const cat = { ...on(), record_write: { open_cards_max: 5, blocked: null, secret_names: names } } as Catalog;
+    const said = (n: WorkflowGraphNode, c: Catalog | null = cat) => draw(n, ctx("owner"), c).split("never shows this one").length - 1;
+    expect(said(write(stored))).toBe(0);
+    const both = { door_pin: "1234", salary: "10" };
+    expect(said(write({ ...stored, data: { title: "Fix", ...both } }))).toBe(2);
+    expect(draw(write({ ...stored, data: { title: "Fix", ...both } }), ctx("owner"), cat)).toContain("Leave the field empty.");
+    expect(said(write({ ...change, data: both }))).toBe(2);
+    expect(draw(write({ ...change, data: both }), ctx("owner"), cat)).toContain("Remove the field from this step.");
+    expect(said(write({ ...stored, data: { title: "Fix", ...both } }), off)).toBe(0);
+  });
+
+  it("gives another member the reason and no form", () => {
+    seed();
+    const html = draw(write(stored), ctx("other"), on());
+    expect(html).toContain("Only the owner of this workflow can set this step");
+    expect(html).toContain("The owner approves each write on a card.");
+    expect(html).not.toContain("Use these values");
+  });
+
+  // Mutation: draw the text of the owner for each reader.
+  it("speaks to the reader: you for the owner, the owner for another member", () => {
+    seed();
+    const read = (role: WriterRole) => draw(write(stored), { ...ctx(role), started: false }, on(CARDS));
+    for (const role of ["other", "loading"] as const) {
+      const html = read(role);
+      expect(html).toContain("The owner approves each write");
+      expect(html).toContain("so the owner approves each record");
+      expect(html).toContain("The owner of the workflow can add a schedule");
+      expect(html).not.toMatch(/[Yy]ou approve|You can still build|Open the trigger/);
+    }
+    const mine = read("owner");
+    expect(mine).toContain("You approve each write");
+    expect(mine).toContain("so you approve each record");
+    expect(mine).toContain("You can still build and save it");
+    expect(mine).not.toMatch(/[Tt]he owner approves/);
+    expect(draw(write(stored), ctx("owner"), off)).toContain("so the owner approves each record");
+  });
+
+  it("tells the owner where the card of the approval is", () => {
+    const gate: WorkflowGraphNode = {
+      id: "a", type: "approval", position: { x: 0, y: 0 }, data: { label: "Approve", config: { message: "OK?" } },
+    };
+    const html = draw(gate, ctx("owner"), on());
+    expect(html).toContain("you get a card in My Tasks");
+    expect(html).not.toContain("Approvals inbox");
+    // An approval that clears no write, and an org with the flag off, keep the old text.
+    expect(draw(gate, ctx("owner", false), on())).toContain("appears in the Approvals inbox");
+    expect(draw(gate, ctx("owner"), off)).toBe(draw(gate, ctx("owner")));
   });
 });

@@ -16,7 +16,7 @@ describe("offeredAgents (RSA-3 row M)", () => {
   });
 
   it("returns each entry when no entry has the mark, so the flag off changes nothing", () => {
-    const list = [{ name: "a" }, { name: "b" }];
+    const list: { name: string; retired?: boolean }[] = [{ name: "a" }, { name: "b" }];
     expect(offeredAgents(list)).toEqual(list);
   });
 });
