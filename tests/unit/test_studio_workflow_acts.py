@@ -651,7 +651,7 @@ def test_a_held_chat_and_a_no_egress_run_do_not_hold_the_tool(
 
 async def test_a_run_with_no_person_starts_no_safe_test(gw: Gateway, card: Card) -> None:
     """It reads text of strangers, and no card stops it. Mutation: drop the read
-    of ``no_person_present`` -> red."""
+    of ``cards_refused`` -> red."""
     with no_person_scope():
         out = await st.studio_workflow_run(gw.add(_workflow()), safe=True)
     assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_SAFE_NO_PERSON

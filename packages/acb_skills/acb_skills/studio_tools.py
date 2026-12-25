@@ -11417,7 +11417,7 @@ _WFA_BAD_PAYLOAD = ("The input must be one JSON object of at most {limit} charac
                     "nothing. Nothing ran.")
 _WFA_BAD_DRAFT = "Send draft as true for a test run of the draft, or false. Nothing ran."
 _WFA_BAD_SAFE = "Send safe as true for a safe test, or false. Nothing ran."
-_WFA_SAFE_NO_PERSON = "This run has no person present, so it starts no safe test. Nothing ran."
+_WFA_SAFE_NO_PERSON = "This run cannot ask a person, so it starts no safe test. Nothing ran."
 _WFA_SAFE_IS_DRAFT = ("A safe test always runs the draft and sends nothing. Send safe true with no "
                       "draft for it, or draft true with no safe for a real test. Nothing ran.")
 _WFA_PAST_NEEDS_SAFE = ("Only a safe test can take the input of a past run. Send safe true with it. "
@@ -11700,9 +11700,9 @@ async def _safe_test(workflow_id: Any, payload_json: Any, draft: Any,
 
     A run with no person present refuses (AUTO-7a). It reads text of strangers,
     and there is no card here to stop it. The card stops a real run there."""
-    from acb_common.no_person import no_person_present
+    from acb_skills.ask_tools import cards_refused
 
-    if no_person_present():
+    if cards_refused():
         return _refusal(_WFA_SAFE_NO_PERSON)
     if _live_arg(draft) is not False:
         return _refusal(_WFA_SAFE_IS_DRAFT)
