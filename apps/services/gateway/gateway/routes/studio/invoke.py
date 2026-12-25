@@ -3694,6 +3694,13 @@ WORKFLOW_NO_FEATURE = "no_feature"
 #: Fix round 1. The write is not the write that the owner approved: the node
 #: config or the ``uses`` of the action changed after the park.
 WORKFLOW_MISMATCH = "write_mismatch"
+#: BRAIN-5d. The same compare, for a write that takes values of the record: one
+#: of them is not the value of the card now.
+WORKFLOW_VALUES_CHANGED = "record_values_changed"
+#: BRAIN-5d. A fault in a write that takes values of the record. No text of it.
+WORKFLOW_WRITE_FAILED = "write_failed"
+#: BRAIN-5d. An update whose values are all empty in the record changes nothing.
+NOTHING_TO_WRITE = "nothing_to_write"
 #: BRAIN-5b. The app has another published version than the card named.
 WORKFLOW_NEW_VERSION = "new_app_version"
 #: The verb of each object write, as the parked question names it.
@@ -3846,8 +3853,14 @@ async def workflow_files(db: Any, *, member: str, package_id: str, obj: Any, dat
     return asked.entries, None, None
 
 
+#: BRAIN-5d. ``(db, object name)`` gives the data of a write with the values of the
+#: record in it, or raises ``park.ParkRefused`` (``workflows/record_values.py``).
+_ResolveValues = Callable[[Any, str], Awaitable[Any]]
+
+
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
-                              data: Any, record_id: Any) -> WorkflowWritePlan | None:
+                              data: Any, record_id: Any, resolve: _ResolveValues | None = None,
+                              ) -> WorkflowWritePlan | None:
     """The plan of a write of a workflow node, read at the park, or None.
     Raises :class:`WorkflowPlanRefused` when the verb and the record id
     disagree.
@@ -3861,7 +3874,10 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
     id, and each delete raise :class:`WorkflowPlanRefused` with the reason of
     :func:`_verb_refusal`. An update reads the title of its record as
     *member* (:func:`_plan_title`). A record that the member cannot read sets
-    ``record_gone``, and the park then refuses."""
+    ``record_gone``, and the park then refuses.
+
+    BRAIN-5d: *resolve* gives the data with the values of the record, one time.
+    The declared set merges after it, so no text of a manifest is a reference."""
     pid = _uuid_or_none(str(package_id or ""))
     if pid is None or not _ACTION_ID.fullmatch(str(action or "")):
         return None
@@ -3877,7 +3893,7 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         raise WorkflowPlanRefused(verb_refusal)
     # F10b-2a: the park merges the declared set as the write merges it, so the
     # two digests agree. A key in both refuses the park.
-    data, clash = _merge_set(data, out.set_values)
+    data, clash = await _resolve_and_set(db, data, ref, out, resolve)
     if clash:
         return None
     title, hidden, gone = None, False, False
@@ -3933,9 +3949,25 @@ def _workflow_result(out: _Outcome) -> dict[str, Any]:
             "record_id": out.record_id, "deleted": out.deleted is not None}
 
 
+async def _resolve_and_set(db: Any, data: Any, ref: UsesRef, out: _Outcome,
+                           resolve: _ResolveValues | None) -> tuple[Any, list[str]]:
+    """:func:`_merge_set`, with the values of the record read first (BRAIN-5d). A
+    key that the action sets too is a clash before any read, also when its value
+    in the record is empty."""
+    merged, clash = _merge_set(data, out.set_values)
+    if resolve is None or clash:
+        return merged, clash
+    merged, clash = _merge_set(await resolve(db, str(ref.object)), out.set_values)
+    if ref.op == "update" and not merged:
+        from gateway.routes.workflows.park import ParkRefused
+
+        raise ParkRefused(NOTHING_TO_WRITE)
+    return merged, clash
+
+
 async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out: _Outcome, *,
                                pid: str, action: str, data: Any, record_id: Any, expected_digest: str,
-                               expected_version: int | None,
+                               expected_version: int | None, resolve: _ResolveValues | None,
                                still_allowed: Callable[[Any], Awaitable[str | None]] | None,
                                ) -> Any:
     """The checks of :func:`run_workflow_write` between :func:`_check` and the
@@ -3949,14 +3981,20 @@ async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out:
         out.refusal = WORKFLOW_NEW_VERSION
     # F10b-2a: merge the declared set of THIS manifest, as the park merged it,
     # before the digest and the write.
-    if out.refusal is None:
-        data, clash = _merge_set(data, out.set_values)
-        if clash:
-            out.fail = _set_conflict(clash)
+    if out.refusal is None and ref is not None:
+        from gateway.routes.workflows.park import ParkRefused
+
+        try:
+            data, clash = await _resolve_and_set(db, data, ref, out, resolve)
+        except ParkRefused as exc:
+            out.fail = _refused(exc.reason, STORE_REFUSED, field=exc.field)
+        else:
+            if clash:
+                out.fail = _set_conflict(clash)
     if out.refusal is None and out.fail is None and workflow_write_digest(
             package_id=pid, action=action, uses=str(out.uses),
             record_id=record_id, data=data) != str(expected_digest or ""):
-        out.refusal = WORKFLOW_MISMATCH
+        out.refusal = WORKFLOW_MISMATCH if resolve is None else WORKFLOW_VALUES_CHANGED
     # WFC-4a-2b-2: the engine never deletes, even for a park that an older
     # build approved. After the digest, so a changed manifest still reads as
     # write_mismatch.
@@ -3980,6 +4018,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                              node_id: str, expected_digest: str,
                              decision_id: str, expected_version: int | None = None,
                              still_allowed: Callable[[Any], Awaitable[str | None]] | None = None,
+                             resolve: _ResolveValues | None = None,
                              ) -> dict[str, Any]:
     """Run ONE object write of a workflow node, with no second card (B2c-2d).
 
@@ -4010,6 +4049,9 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
     transaction, and its code refuses the write. The answer then names the
     field of a refusal in ``field``, never a value. A schedule run passes
     neither, so nothing changes for it.
+
+    BRAIN-5d: *resolve* reads the values of the record again, in this same
+    transaction. A digest that differs is then ``record_values_changed``.
     """
     org = str(organization_id or "").strip()
     out = _Outcome(action=action)
@@ -4035,7 +4077,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                 data = await _bind_workflow_write(
                     db, package, ref, out, pid=pid, action=action, data=data, record_id=record_id,
                     expected_digest=expected_digest, expected_version=expected_version,
-                    still_allowed=still_allowed)
+                    resolve=resolve, still_allowed=still_allowed)
                 if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
@@ -4051,6 +4093,13 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
         except objects_store.StoreBusy:
             # BRAIN-5b: the lock of the package waited too long. Nothing was written.
             return {"ok": False, "outcome": "failed", "code": STORE_BUSY}
+        except Exception as exc:
+            if resolve is None:
+                raise
+            # BRAIN-5d: the text of a database error can hold the values of the
+            # record, and the runner stores it. So only the type goes on.
+            _log.warning("studio.invoke.workflow_write_failed", error=type(exc).__name__)
+            return {"ok": False, "outcome": "failed", "code": WORKFLOW_WRITE_FAILED}
     # C3: after the commit of the write, so no event names a rolled back change.
     await _emit_record_event(out, org)
     result = _workflow_result(out)

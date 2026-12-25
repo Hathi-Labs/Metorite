@@ -3216,9 +3216,12 @@ asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
 `WORKFLOW_STUDIO_WRITE_ORGS` is the switch of a workflow that writes to a
-Studio app (`ai_studio_rows/BRAIN-5.md`, tasks 6686 and 6687). For each listed
-org, a run that a record change started may write one record, after the yes of
-the owner of the workflow. One workflow holds at most 5 open cards. One workflow
+Studio app (`ai_studio_rows/BRAIN-5.md`, tasks 6686, 6687 and 6689). For each
+listed org, a run that a record change started may write one record, after the yes
+of the owner of the workflow. The write can take values of the record that
+changed (5d).
+
+One workflow holds at most 5 open cards. One workflow
 also starts at most 20 runs in 60 seconds from Studio record events, and at most
 500 in a day. `*` lists every org, and the default is empty. Empty writes
 nothing from an event run, and sets no limit on record events.
@@ -3231,7 +3234,8 @@ The scheduler process reads the answers, so `WORKFLOW_SCHEDULER_ENABLED` stays o
 
 The one reader of `WORKFLOW_STUDIO_WRITE_ORGS` is
 `gateway.routes.workflows.core.studio_write_on`. Each record event, each card and
-each write asks it. So a flip to off also stops a write that waits on its card. A
+each write asks it. The catalog of the workflow editor asks it too, and then the
+editor says what starts the step, and which other list stops it. So a flip to off also stops a write that waits on its card. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books
