@@ -105,6 +105,54 @@ async def test_a_plain_word_finds_the_letter_as_near(
     assert {(n["as"], n["hits"]) for n in answer["near"]} == {(spelling, 1)}
 
 
+#: The typed name, the first name and the family name of a contact, and the
+#: words before the "@" of the mail address of the same person.
+PEOPLE = (
+    ("Lukasz Nowicki", "Łukasz", "Nowicki", "lukasz.nowicki"),
+    ("Soren Dahl", "Søren", "Dahl", "soren.dahl"),
+    ("Pawel Zielony", "Paweł", "Zielony", "pawel.zielony"),
+    ("Michal Lis", "Michał", "Lis", "michal.lis"),
+    ("Bjorn Aas", "Bjørn", "Aas", "bjorn.aas"),
+    ("Ostergaarden Lund", "Østergaarden", "Lund", "ostergaarden.lund"),
+    ("Kjaer Toft", "Kjær", "Toft", "kjaer.toft"),
+    ("Inanli Acar", "\u0130nanl\u0131", "Acar", "inanli.acar"),
+    ("Lukaszewski", "Jan", "Łukaszewski", "jan.lukaszewski"),
+)
+
+
+async def test_a_mail_that_matches_never_hides_the_contact(
+        world, flags, roomy) -> None:  # noqa: F811
+    """The mail matches the plain spelling and shows the name with its letter.
+    So its text holds every word after the fold, and that must not stop the
+    near step and the words alone, which find the contact (review round 2)."""
+    p = world["p"]
+    flags("*")
+    box = _account(p.admin_engine, org=p.org_a, owner=A)
+    lost = []
+    for typed, first, last, local in PEOPLE:
+        contact = await _make(p, p.org_a, "/crm/contacts", {"first_name": first, "last_name": last})
+        mail = _mail(p.admin_engine, org=p.org_a, account=box, name=f"{first} {last}",
+                     address=f"{local}@acme-{TAG}.test", subject="Offer",
+                     body="Please see the offer.")
+        answer = await _ask(p, _member(A, p.org_a, *ALL), typed)
+        assert answer["skipped"] == [], typed
+        assert mail in _ids(answer), typed
+        if contact not in _ids(answer):
+            lost.append(typed)
+    assert lost == []
+
+
+async def test_a_name_with_no_such_letter_runs_no_more_pass(
+        world, flags, roomy) -> None:  # noqa: F811
+    p = world["p"]
+    flags("*")
+    for first, last in (("Dieter", "M\u00fcller"), ("Oyvind", "Berg")):
+        contact = await _make(p, p.org_a, "/crm/contacts", {"first_name": first, "last_name": last})
+        answer = await _ask(p, _member(A, p.org_a, *ALL), f"{first} {last}")
+        assert contact in _ids(answer)
+        assert "near" not in answer and "broadened" not in answer, last
+
+
 async def test_the_crm_list_finds_both_spellings(world) -> None:
     p = world["p"]
     for q, key in (("Lukasz", "lukasz"), ("Ostergaarden", "ostergaarden")):

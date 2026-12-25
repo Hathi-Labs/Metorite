@@ -486,7 +486,9 @@ folds ı, ø, ł, đ, æ, œ and þ, so "Øyvind" and "Oyvind" are one word to
 coverage. The SQL of each app reads them as two words. So a word typed with
 such a letter goes to the apps as typed (`find.searchable`). The words-alone
 pass asks both forms in the share of that word. «Øyvind» is a near spelling of
-"Oyvind", and never of "Øyvind" (`name_match.spelt_alike`).
+"Oyvind", and never of "Øyvind" (`name_match.spelt_alike`). A hit that shows a
+word only with the other letter still counts as a miss (`find.as_typed`). So a
+mail from «Łukasz» does not stop the search for the contact «Łukasz».
 
 ### 3.4 The order of hits
 

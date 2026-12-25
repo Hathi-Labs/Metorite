@@ -144,22 +144,48 @@ def rung_of(matched_by: str | None) -> int:
     return RUNGS.get(matched_by or "", len(RUNGS) + 1)
 
 
-def missed(found: dict[str, list[Any]], words: list[str]) -> bool:
+def as_typed(query: str, word: str, text: str) -> bool:
+    """True when *text* holds *word* as the member typed it in *query*, with
+    the letters of ``name_match.LETTERS`` kept (task 5427). With no such letter
+    in *query* or *text*, it says what :func:`coverage` says of the word.
+
+    :func:`coverage` decides what a hit HOLDS. This decides whether a pass may
+    stop. A mail from «Łukasz» that "Lukasz" found by its address holds the
+    word, and the raw search of the CRM still never saw «Łukasz». Pure."""
+    held = {_stem(w) for w in name_match.bare_words(text)}
+    return all(_stem(bare) in held for bare, folded in zip(
+        name_match.bare_words(query), name_match.words(query), strict=True) if folded == word)
+
+
+def missed(found: dict[str, list[Any]], words: list[str], query: str | None = None) -> bool:
     """True when a pass is a miss (§3.3, D-FIND-4): its best hit holds fewer
     than all the content words. Zero hits is one kind of miss. Each hit is
-    stamped already, so ``covers`` counts its words. Pure."""
+    stamped already, so ``covers`` counts its words.
+
+    With *query*, the full hit must also spell each word :func:`as_typed`, so
+    the later passes still ask for the other spelling (task 5427). Pure."""
     best = max((h.covers or 0 for hits in found.values() for h in hits), default=0)
-    return best < len(words)
+    if best < len(words):
+        return True
+    if query is None or not words:
+        return False
+    return not any(
+        (h.covers or 0) >= len(words) and all(as_typed(query, w, text) for w in words)
+        for hits in found.values() for h in hits
+        for text in (f"{h.title} {h.hint} {h.snippet}",))
 
 
-def held(found: dict[str, list[Any]], words: list[str]) -> set[str]:
+def held(found: dict[str, list[Any]], words: list[str], query: str = "") -> set[str]:
     """The content words that some hit of *found* holds, in its title, hint
-    or snippet, as :func:`coverage` counts them (§3.3). Pure."""
+    or snippet, as :func:`coverage` counts them (§3.3), and :func:`as_typed`
+    in *query*. So a word that shows only with another letter keeps its place
+    in the near lookup (task 5427). Pure."""
     out: set[str] = set()
     for hits in found.values():
         for hit in hits:
             text = f"{hit.title} {hit.hint} {hit.snippet}"
-            out |= {w for w in words if w not in out and coverage([w], text)}
+            out |= {w for w in words if w not in out and coverage([w], text)
+                    and as_typed(query, w, text)}
     return out
 
 

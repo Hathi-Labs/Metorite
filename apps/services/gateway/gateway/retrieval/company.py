@@ -1108,19 +1108,20 @@ def near_asks(
     return out
 
 
-def _missed(found: dict[str, list[Hit]], words_of: list[str] | None) -> bool:
+def _missed(found: dict[str, list[Hit]], words_of: list[str] | None, query: str) -> bool:
     """True when the first pass missed, so the second pass may run.
 
     Off (*words_of* is None), the rule of KR-ZERO: an app answered, and every
     app that answered found nothing. On (``FIND_ORGS``), the rule of D-FIND-4
     (``find_engine.md`` §3.3): the best hit holds fewer than all the content
-    words. Zero hits is one kind of miss. Pure.
+    words, each spelt as in *query* (``find.as_typed``, task 5427). Zero hits
+    is one kind of miss. Pure.
     """
     if not found:
         return False
     if words_of is None:
         return not any(found.values())
-    return find.missed(found, words_of)
+    return find.missed(found, words_of, query)
 
 
 def _keep_first(found: dict[str, list[Hit]], wide: dict[str, list[Hit]],
@@ -1225,7 +1226,7 @@ async def _near_step(
     started = loop.time()
     if after_asks:
         until = started + (until - started) * NEAR_SHARE
-    chosen = find.near_words(words, words_of, find.held(found, words_of))
+    chosen = find.near_words(words, words_of, find.held(found, words_of, words))
     answered: set[str] = set()
     names = await _near_lookup(user, chosen, order, until, notes, answered) if chosen else {}
     if weighed is not None:
@@ -1908,7 +1909,7 @@ async def company_search(
     #: The apps that answered the first pass (FIND-4).
     answered = list(found)
     # FIND-4: the explain mode runs each rung, with no early stop.
-    miss = _missed(found, words_of) or ladder.explain
+    miss = _missed(found, words_of, words) or ladder.explain
     alone = alone_words(words) if miss else []
     if words_of is not None and alone:
         # The fold of §3.3: "Sharath's" is searched as "sharath".

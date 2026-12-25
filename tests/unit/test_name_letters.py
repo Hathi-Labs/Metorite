@@ -112,6 +112,28 @@ class TestTheCompanySearch:
         assert find.weighed(["oyvind"], found, "Oyvind printer") == [
             {"word": "Oyvind", "as": "Øyvind", "over_floor": True}]
 
+    def test_a_hit_with_the_other_letter_is_still_a_miss(self) -> None:
+        """The raw search of another app never saw «Łukasz», so the later
+        passes must run. The hit still counts both words."""
+        def found(title: str) -> dict[str, list[Any]]:
+            hit = sources.Hit(app="email", kind="mail", id="1", title=title, hint="Mail",
+                              href="/x")
+            return {"email": [find.stamped(hit, words, "exact")]}
+
+        words = find.content_words("Lukasz printers")
+        other, same = found("Łukasz: the printer"), found("Lukasz: the printer")
+        assert other["email"][0].covers == 2
+        assert find.missed(other, words, "Lukasz printers") is True
+        assert find.held(other, words, "Lukasz printers") == {"printers"}
+        assert find.missed(same, words, "Lukasz printers") is False
+        assert find.held(same, words, "Lukasz printers") == set(words)
+        # The query as typed, and the final answer (no query), are no miss.
+        assert find.missed(other, words, "Łukasz printers") is False
+        assert find.missed(other, words) is False
+        # No such letter anywhere: an accent alone starts no pass.
+        words = find.content_words("Muller printers")
+        assert find.missed(found("Müller's printer"), words, "Muller printers") is False
+
     async def test_the_words_alone_ask_both_forms(self, monkeypatch) -> None:
         asked: list[str] = []
 
