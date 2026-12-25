@@ -3771,7 +3771,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/packSwi
 
 ## 10. Retire the specialist assistants (RSA, owner 2026-11-30)
 
-**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749), RSA-2a (CRM, task 4564) and RSA-2d (`task-manager` and `apis-config`, task 6759) are BUILT, dark (2026-12-24). RSA-3 (task 4551) has rows H and M BUILT, dark, and its other rows and RSA-4 are DESIGN.
+**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749), RSA-2a (CRM, task 4564) and RSA-2d (`task-manager` and `apis-config`, task 6759) are BUILT, dark (2026-12-24). RSA-3 (task 4551) has rows H, I and M BUILT, dark, and its other rows and RSA-4 are DESIGN.
 
 The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
 
@@ -3862,10 +3862,10 @@ A batch run with no org and no `source` in its payload logs `run_missing_org` wi
 | F | The Email rail and the Projects rail | `cp/app/email/components/EmailAssistantChat.tsx:48`, `cp/app/projects/components/AssistantRail.tsx:58-59` and `:387`, `cp/lib/projectsAgent.ts:13` | Email and Projects | A new rail chat goes to the one assistant, with the pack of its app pinned (OA-10 item 3) |
 | G | An old chat with a specialist | `/agent/run/stream` (`gateway/routes/agent.py:3216`), `cp/app/chat/page.tsx:669-721` and `:1307-1326` | Each owner of `RETIRED_OWNERS` | RSA-Q2 is decided: the next turn runs on the one assistant, with the pack of its app pinned. An old WhatsApp chat has no pack to pin. RSA-4 builds it |
 | H | `/agent/run` and `/agent/run/async` | `_refuse_retired_agent` in `gateway/routes/agent.py` | Any | BUILT, dark (RSA-3, 2026-12-24). Each route answers 410 for a name of `RETIRED_OWNERS`, behind the flag, before it checks the access and before it writes a row. A covered org gets the 410 too, because no caller of the product sends these names and §10.8 allows no flip for such an org. The stream route stays for row G |
-| I | The Projects assignment dispatch | `gateway/routes/projects/agent_dispatch.py:478-525`, flag `PROJECTS_AGENT_DISPATCH` (`:118`, default off) | Any `agent:<name>` assignee | Refuse each name of `RETIRED_OWNERS` as an assignee, or move the run to the orchestrator with the Projects packs |
+| I | The Projects assignment dispatch | `gateway/routes/projects/agent_dispatch.py:478-525`, flag `PROJECTS_AGENT_DISPATCH` (`:118`, default off) | Any `agent:<name>` assignee | BUILT (task 4551). `run_check` refuses each name of `RETIRED_OWNERS` for the organization of the event, before the access check and again at the start of the run. The task gets one row, "The run did not start", which names the assistant in Chat. The assignee stays on the task. The assignee picker offers no retired agent |
 | J | The agent step of a workflow | `gateway/routes/workflows/service.py:319-345`, `gateway/routes/workflows/engine/handlers.py:185`, payload `source=workflow` | Any | Removed by WFC-5 (task 4591, owner 2026-11-30): validate, publish and the run refuse a retired name. Production held no such step on 2026-11-30 |
 | K | A covered org (H-236) | `_drop_pack_covered` (`orchestrator/_tool_injection.py:4025-4042`) builds an empty Projects pack | Projects | Keep the specialist, because the sandbox pins its tool list (`tests/unit/test_delegation_no_egress.py:882`) |
-| L | The rail of My Tasks | `cp/app/tasks/components/AssistantRail.tsx:32`, `cp/lib/nav.ts:307`, `cp/app/tasks/components/TaskSettingsModal.tsx:93` | `task-manager` | A new rail chat goes to the one assistant, with the `projects` pack pinned, as in row F. First close the open gaps of RSA-2d (§10.7): the Next, Waiting, Someday and Reference lists |
+| L | The rail of My Tasks | `cp/app/tasks/components/AssistantRail.tsx:32`, `cp/lib/nav.ts:307`, `cp/app/tasks/components/TaskSettingsModal.tsx:93` | `task-manager` | A new rail chat goes to the one assistant, with the `projects` pack pinned, as in row F. RSA-2e closed the open gaps that blocked this row |
 | M | The chat pickers | `_stamp_retired` in `gateway/routes/agent.py`, `cp/lib/offeredAgents.ts` | Each owner of `RETIRED_OWNERS` | BUILT, dark (RSA-3, 2026-12-25). `GET /agent` marks each retired entry for a member of an org on the flag. The picker of `/chat`, the agent switch and the room panel leave a marked entry out, and `/agents` shows no Chat link for it. The entry stays in the list, because an old chat reads its name and its tier there until row G. A picker that repairs an old conversation with no known agent still draws each one. The list for a gateway that is down names the one assistant only |
 
 **A kept row blocks RSA-4.** RSA-4 refuses each run of a retired owner, so a row that keeps a specialist blocks RSA-4 for that owner. The owner decided each keep on 2026-11-30. RSA-3 gives WhatsApp the pack writes that park today, and that ends row E (RSA-Q3). WFC-5 (task 4591) ends row J. Row K stays until the owner decides the sandbox scope (RSA-Q5).
@@ -4039,18 +4039,18 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 
 | Acts of `task-manager` | Where each act goes |
 |---|---|
-| Read one task or its subtasks: `my_tasks_detail`, `my_tasks_subtasks` | `task_detail` of `projects` |
-| List my tasks: `my_tasks_list` | **Open gap.** `my_work` of `projects` gives the inbox and the tasks assigned to me. No tool gives the Next, Waiting, Someday or Reference list, or a filter by context. So the chat cannot answer "What am I waiting on?" after a member delegated a task. This gap blocks row L of §10.4 |
+| Read one task or its subtasks: `my_tasks_detail`, `my_tasks_subtasks` | `task_detail` of `projects`. `my_task` of `projects` gives my own overlay of the task: the energy, the context and my time block |
+| List my tasks: `my_tasks_list` | `my_work` of `projects`. RSA-2e (task 6762) gave it the Next, Waiting, Someday and Reference lists, and a filter by context. The Waiting list says who each task waits on, and since when. `list_tasks` finds a word in the title or the description |
 | List projects: `my_tasks_list_projects` | `projects_tree` of `projects` for the company projects, and `my_areas` of `projects-reminders` for my private Areas |
 | Find a person: `my_tasks_people` | `people_for` of `projects`, by name, address or title, 8 rows at most. `people_directory` of `people` searches by title, department and team, and by skill with the HR right. `fit_for_task` of `projects-plan` ranks people for one task by skill |
 | Capture: `my_tasks_capture`, `my_tasks_capture_many` | `create_personal_task` of `projects`, one call for each task. The model splits a paragraph itself. Nothing skips a duplicate |
 | Triage: `my_tasks_clarify`, `my_tasks_organize`, `my_tasks_move` | `set_my_overlay`, `update_task`, `move_task` and `defer` of `projects`. The model proposes the next step itself |
-| Change: `my_tasks_update`, `my_tasks_complete`, `my_tasks_set_stage`, `my_tasks_delegate`, `my_tasks_add_subtasks` | `update_task`, `complete`, `assign` and `add_subtasks` of `projects` |
+| Change: `my_tasks_update`, `my_tasks_complete`, `my_tasks_set_stage`, `my_tasks_delegate`, `my_tasks_add_subtasks` | `update_task`, `complete`, `assign` and `add_subtasks` of `projects`. `set_my_overlay` and `defer` hold my context, energy, deep work and snooze date. A delegation is `assign` and then `set_my_overlay` with the list WAITING and the person |
 | Archive: `my_tasks_archive` | `archive_task` and `unarchive_task` of `projects-bulk` |
 | Plan a project: `my_tasks_plan_project` | `propose_plan` and `create_project` of `projects-plan` |
 | The day: `my_tasks_schedule`, `my_tasks_unschedule`, `my_tasks_list_schedule`, `my_tasks_plan_day`, `my_tasks_replan_day`, `my_tasks_rollover`, `my_tasks_day_digest`, `my_tasks_set_one_thing` | The same tools, in the `calendar-day` pack |
 | No connector: `my_tasks_accounts`, `my_tasks_sync` | No home, by choice. Each one only answers that no outside tool exists (D52) |
-| The health of my lists: `my_tasks_inbox_insights` | **Open gap.** No tool counts each list, or gives the oldest capture, the old waiting tasks and the projects with no next action. It closes with the gap of `my_tasks_list` |
+| The health of my lists: `my_tasks_inbox_insights` | `my_work` of `projects` with `view="health"`. It reads `GET /projects/my/health`, which gives the answer of the old route from the one function (RSA-2e) |
 | My estimates: `my_tasks_estimate_stats` | `my_tasks_day_digest` of `calendar-day` says how far my tasks run over the estimate. The End of day screen also gives the number of timed tasks |
 
 | Tools of `apis-config` | Where each act goes |

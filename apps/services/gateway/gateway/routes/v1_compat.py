@@ -685,6 +685,31 @@ def _router_outbound(body: dict[str, Any]) -> dict[str, Any]:
     return outbound
 
 
+def _log_router_refusal(
+    request: Request, outbound: dict[str, Any], status: int, body: Any, *, stream: bool,
+) -> dict[str, str]:
+    """Log why the Router refused this call (task 6818). Both hops call it.
+
+    It returns ``{"ref": <the reference on the chat card>}``. The ref comes from
+    ``X-CC-Run``, the run id that the executor also gives to
+    ``run_errors.run_error_event``. With no run id there is no ref.
+
+    🔴 The line holds no text of the caller. ``known_refusal`` keeps only fixed
+    texts, and a model name that is no tier of ours becomes ``other``.
+    """
+    from acb_llm.routed import log_refusal
+    from acb_llm.run_errors import known_refusal, run_ref
+
+    run_id = (request.headers.get("x-cc-run") or "").strip()
+    ref = {"ref": run_ref(run_id)} if run_id else {}
+    tier = outbound.get("model")
+    log_refusal(
+        tier if isinstance(tier, str) and tier in _TIER_NAME_TO_ID else "other",
+        status, known_refusal(status, body), stream=stream, **ref,
+    )
+    return ref
+
+
 async def _serve_via_router_stream(
     request: Request, body: dict[str, Any]
 ) -> Any:
@@ -755,6 +780,8 @@ async def _serve_via_router_stream(
         _log.info(
             "v1.router_stream_refused", status=verdict.status,
             elapsed_ms=round((time.monotonic() - started) * 1000),
+            **_log_router_refusal(
+                request, outbound, verdict.status, verdict.body, stream=True),
         )
         return JSONResponse(status_code=verdict.status, content=verdict.body)
     except ConsoleRouterUnavailable as exc:
@@ -849,6 +876,7 @@ async def _serve_via_router(
         # unknown tier, 403 the circuit breaker. Each must arrive as ITSELF.
         # Flattened into one 502 they all read as "the AI is down", which sends
         # a customer to support instead of to the top-up they need.
+        _log_router_refusal(request, outbound, status, payload, stream=False)
         return JSONResponse(status_code=status, content=payload)
     return payload
 

@@ -1108,17 +1108,42 @@ class MembersView(BaseModel):
     members: list[MemberView]
 
 
+class SeatTierView(BaseModel):
+    """One seat tier: its plan slug, its name for a person, and its rank (1 is lowest)."""
+
+    plan_slug: str
+    display_name: str
+    rank: int
+
+
+class TierChangeView(BaseModel):
+    """A tier change that waits for one member (PLN-3b, ``seat_plans.md`` §5.4).
+
+    ``blocked`` says that the time has come and ``to_tier`` is full. ``to_name``
+    is here because ``tiers`` leaves out a tier that the org holds no seat of.
+    """
+
+    member_email: str
+    to_tier: str
+    to_name: str
+    effective_at: datetime
+    blocked: bool
+
+
 class SeatOverviewView(BaseModel):
     """The seat surface's whole answer, under the DEPLOYMENT-key door (CP-2h).
 
-    ⚠️ **Two existing views, composed — never a third shape.** ``plans`` is
-    exactly :class:`SeatsView`'s list (``_seat_grid`` → ``seat_counts``, the ONE
-    seat vocabulary, §3.3 / D32.5) and ``members`` is exactly
+    ⚠️ **``plans`` and ``members`` are two existing views, composed.** ``plans``
+    is exactly :class:`SeatsView`'s list (``_seat_grid`` → ``seat_counts``, the
+    ONE seat vocabulary, §3.3 / D32.5) and ``members`` is exactly
     :class:`MembersView`'s (``store.org_members`` zipped with
-    ``store.live_seats_by_email``). Nothing here adds a field, renames one, or
-    computes a count: an admin reading this and an admin reading
+    ``store.live_seats_by_email``). An admin reading this and an admin reading
     ``GET /me/seats`` + ``GET /me/members`` must never be shown two answers, and
     the way to guarantee that is to hand back the same two models.
+
+    **PLN-5a adds two lists beside them, and changes neither model.** ``tiers``
+    names the seat tiers of the grid, and ``tier_changes`` holds the changes that
+    wait. Neither list carries a count. An older client ignores both.
 
     It exists because the two customer-key reads it mirrors are unreachable on a
     SHARED deployment (**D-SEAT-4**): a ``cc_live_`` organization key is
@@ -1130,6 +1155,10 @@ class SeatOverviewView(BaseModel):
 
     plans: list[SeatPlanView]
     members: list[MemberView]
+    #: The seat tiers that ``plans`` has a row for, the lowest first.
+    tiers: list[SeatTierView]
+    #: One row per member whose tier change waits. A stale change is absent.
+    tier_changes: list[TierChangeView]
 
 
 class OrgSummaryView(BaseModel):
@@ -9020,8 +9049,8 @@ def seat_overview_admin(
     ``my_seats`` / ``billing_catalog`` reasoning (§9.3(5)), and the reason no
     ``can_write_seats`` gate appears on a read.
 
-    Both queries plus the grid run in ONE transaction, so the counts and the
-    roster are a consistent snapshot — ``my_members``'s argument, extended to the
+    Every query plus the grid runs in ONE transaction, so the counts, the roster
+    and the waiting changes are a consistent snapshot — ``my_members``'s argument, extended to the
     grid: a seat released between two connections would otherwise surface as a
     member holding a seat the counts no longer show.
     """
@@ -9029,9 +9058,17 @@ def seat_overview_admin(
         org_id, _actor = _admin_scheme_context(
             conn, req, caller, roles=_SEAT_ADMIN_ROLES, request=request
         )
+        plans = _seat_grid(conn, org_id)
+        held = {p.plan_slug for p in plans}
         return SeatOverviewView(
-            plans=_seat_grid(conn, org_id),
+            plans=plans,
             members=_member_rows(conn, org_id),
+            tiers=[
+                SeatTierView(**t) for t in store.seat_tier_names(conn) if t["plan_slug"] in held
+            ],
+            tier_changes=[
+                TierChangeView(**c) for c in store.waiting_tier_changes(conn, org_id=org_id)
+            ],
         )
 
 

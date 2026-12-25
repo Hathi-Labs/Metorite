@@ -967,6 +967,9 @@ def _caller_for_member(
         # 403 and NOT a message naming the member or the box. Telling "no such
         # member" apart from "not on this deployment" reads out the membership
         # of every tenant placed here.
+        # Task 6818: one line, so an operator can find this refusal. It names no
+        # member and no organization.
+        _log.warning("deployment_key.no_organization", extra={"key_prefix": prefix})
         raise HTTPException(status_code=403, detail="no organization for this member")
     if len(visible) > 1:
         raise HTTPException(
