@@ -1199,7 +1199,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Ask for the approval of an app version for the organization, list the versions "
             "that wait, approve or reject one, install an app for the organization or a group, "
-            "and ask an admin to connect what an app needs."
+            "answer an app that asks to run as you, and ask an admin to connect what an app needs."
         ),
         "description": (
             "A tool pack: the approval and install tools of AI Studio, for the main assistant "
@@ -1964,6 +1964,147 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "crm_change_price",
             "crm_list_prices",
             "crm_list_products",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # RSA-2a (task 4564, one_assistant_context.md §10.7): the tools of the CRM assistant
+    # that no other pack holds. Four dark packs: ``tool_packs.packs_on`` adds them only for
+    # an org on SPECIALISTS_RETIRED_ORGS that already has ``crm-records``. Fence:
+    # test_crm_setup_packs.py.
+    "crm-setup": {
+        "label": "CRM set-up",
+        "summary": (
+            "The set-up of the CRM: stages, lost reasons, the fields of a form, business "
+            "rules and settings."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's own tools for the set-up of the CRM. It holds "
+            "the tools to set up the pipelines, to change the stages and the lost reasons, to "
+            "change the fields of a record form, and to read and change the business rules. "
+            "Each write asks the member first, and most need a CRM admin. A run loads a pack "
+            "only where tool packs are on, and this one only for a company whose chat has no "
+            "CRM Assistant."
+        ),
+        "tools": (
+            "crm_apply_setup",
+            "crm_conversion_mapping",
+            "crm_delete_field_section",
+            "crm_delete_lost_reason",
+            "crm_delete_rule",
+            "crm_delete_status",
+            "crm_edit_field",
+            "crm_edit_field_section",
+            "crm_edit_lost_reason",
+            "crm_edit_rule",
+            "crm_edit_status",
+            "crm_field_layout",
+            "crm_list_rules",
+            "crm_map_conversion_field",
+            "crm_order_fields",
+            "crm_order_statuses",
+            "crm_retire_field",
+            "crm_settings",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    "crm-mapping": {
+        "label": "CRM field map",
+        "summary": (
+            "The map of the Zoho fields, the AI analysis, the mapping plans and the set-up "
+            "questions of a CRM that mirrors Zoho."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's own tools for a CRM that mirrors Zoho. It holds "
+            "the tools to read and change the field map, the mapping plans and the AI "
+            "analysis, and to answer the set-up questions. Each write asks the member first. "
+            "A run loads a pack only where tool packs are on, and this one only for a company "
+            "whose chat has no CRM Assistant."
+        ),
+        "tools": (
+            "crm_accept_best_guesses",
+            "crm_analysis_status",
+            "crm_answer_setup_question",
+            "crm_approve_mapping_plan",
+            "crm_change_setup_answer",
+            "crm_check_question_sum",
+            "crm_clear_my_question_pick",
+            "crm_decide_suggestion",
+            "crm_dismiss_question",
+            "crm_draft_mapping_plan",
+            "crm_edit_field_rule",
+            "crm_field_map",
+            "crm_list_mapping_plans",
+            "crm_list_questions",
+            "crm_mapping_suggestions",
+            "crm_my_question_picks",
+            "crm_preview_suggestion",
+            "crm_rerun_analysis",
+            "crm_restore_mapping_plan",
+            "crm_undo_dismissal",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    "crm-sync": {
+        "label": "CRM Zoho sync",
+        "summary": (
+            branded("The Zoho connection of the CRM, its sync, and the move from Zoho to the CRM of "
+                    "Metorite.")
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's own tools for the Zoho sync. Five read the "
+            "connection, the last run, its health and the move away from Zoho. One starts a "
+            "sync, and one turns the sync of a module on or off. Each write asks the member "
+            "first. A run loads a pack only where tool packs are on, and this one only for a "
+            "company whose chat has no CRM Assistant."
+        ),
+        "tools": (
+            "crm_cutover_preview",
+            "crm_cutover_status",
+            "crm_set_module_sync",
+            "crm_sync_health",
+            "crm_sync_now",
+            "crm_sync_status",
+            "crm_zoho_connection",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    "crm-more": {
+        "label": "CRM views and records",
+        "summary": (
+            "The saved views, the weekly digests, a record delete, the contacts of a deal and "
+            "the records of a module."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's other tools. It holds the saved views of a CRM "
+            "list, the weekly digests, the delete of a record, the contacts of a deal, the "
+            "change of a module record, the record counts and the names of the record types. "
+            "Each write asks the member first. A run loads a pack only where tool packs are "
+            "on, and this one only for a company whose chat has no CRM Assistant."
+        ),
+        "tools": (
+            "crm_add_deal_contact",
+            "crm_delete_record",
+            "crm_delete_view",
+            "crm_edit_view",
+            "crm_list_digests",
+            "crm_list_views",
+            "crm_module_timeline",
+            "crm_record_counts",
+            "crm_remove_deal_contact",
+            "crm_rename_records",
+            "crm_update_module_record",
         ),
         "owner": "crm-assistant",
         "core": False,

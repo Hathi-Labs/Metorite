@@ -49,6 +49,7 @@ import {
   nextStep,
   resumeGuide,
   startGuide,
+  stepAlso,
   TOUR_GUIDE_ID,
   tourChips,
   useGuide,
@@ -58,7 +59,7 @@ import {
 import { assistantState, closeAssistant, onChatLink, openAssistant, setAssistantMode } from "./assistant";
 import { chatFirstOn } from "./chatFlag";
 import GuideSpotlight, { GuideDim, TourCard, bindEscape, type Rect } from "./GuideSpotlight";
-import { useAnchorDialogRect, useDockRect } from "./guideDock";
+import { useAnchorDialogRect, useAnchorShown, useDockRect } from "./guideDock";
 import { bindDialogEscape, dialogOpen, popupOpenInDialog } from "./guideAnchor";
 import { starrableHeld } from "./presets";
 import { markTourSeen } from "./shellPrefs";
@@ -103,6 +104,10 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
   const view = active ? guideView() : null;
   const anchor = view?.anchor ?? null;
   const missing = g.phase === "missing";
+  // Stop 4 names the Get started steps only while they are on the page (GD-5b).
+  const also = missing ? null : stepAlso(view?.step);
+  const alsoShown = useAnchorShown(also?.anchor ?? null);
+  const say = view ? (also && alsoShown ? `${view.say} ${also.say}` : view.say) : "";
 
   // The route first, so a start from the address knows where the page is.
   useEffect(() => {
@@ -205,7 +210,7 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
   };
   const card = view
     ? {
-        say: view.say,
+        say,
         step: { index: view.index, total: view.total },
         onBack: g.step > 0 ? backStep : undefined,
         onNext: nextStep,
@@ -225,7 +230,7 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
       <GuideSpotlight
         key={`${view.guide.id}:${g.step}`}
         anchor={view.anchor}
-        say={view.say}
+        say={say}
         onEnd={() => endGuide("end")}
         onAnchorClick={nextStep}
         onMissing={guideAnchorMissing}
@@ -266,7 +271,7 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
           shell would go silent while the tour points into the Modal. */}
       {createPortal(
         <div role="status" aria-live="polite" data-guide-live="" className="sr-only">
-          {view ? view.say : ""}
+          {say}
         </div>,
         document.body,
       )}

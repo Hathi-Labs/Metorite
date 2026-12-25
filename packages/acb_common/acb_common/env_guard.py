@@ -424,6 +424,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # server for 300 s. It changes what each turn sends to the server, so only
     # the operator writes it.
     "MCP_LIST_CACHE_ORGS",
+    # Task 6214: the orgs whose vector read of a large mailbox reads the bits
+    # table and not the HNSW index. It moves a tenant read, so only the
+    # operator writes it.
+    "MAIL_SEARCH_BITS_ORGS",
     # FS-5b (task 5873, D264): the orgs whose keyword mail read takes its
     # candidates from the GIN index, through the one SECURITY DEFINER
     # function of migration 670. It moves a tenant read, so only the
@@ -629,6 +633,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # TC-8b (task 6464): TEAM_CHATS_VOICE_ORGS sends the voice notes of a group
     # to a speech service, and the org pays. Only the owner writes it.
     "TEAM_CHATS_VOICE_ORGS",
+    # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
+    # group of real people. Only the owner writes it.
+    "TEAM_CHATS_REPLY_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
     # FO-70d: the other three names of the link service. The env fence reads

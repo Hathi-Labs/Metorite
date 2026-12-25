@@ -179,6 +179,18 @@ async def test_the_row_keeps_nothing_of_the_old_mail(box, kind) -> None:
     assert row.rules_processed_at == before.rules_processed_at is not None
 
 
+async def test_an_id_in_other_letters_is_another_mail(box) -> None:
+    """Upper and lower case make two ids. The job uses the same rule (MIQ-9m)."""
+    b = box()
+    await b.sync(_parsed(_old(), internet_message_id="<a1b2@test>"))
+    b.use()
+    await b.sync(_parsed(_new("text-only"), internet_message_id="<A1B2@test>"))
+    row = b.row()
+    assert row.internet_message_id == "<A1B2@test>" and row.insights_at is None
+    assert "salar" not in row.everything.lower(), row.everything
+    assert b.count("email_attachments") == b.count("email_insights") == 0
+
+
 async def test_an_old_rule_run_never_acts_on_the_new_mail(box) -> None:
     """The approve and the undo of a run act on the provider id that it holds.
     A run that waits for an answer is closed, and no run names the new mail."""

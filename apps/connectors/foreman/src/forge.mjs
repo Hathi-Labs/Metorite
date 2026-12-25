@@ -27,13 +27,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { allAdapters, getAdapter } from './adapters.mjs';
 import { loadToken, mcpConfig, redact } from './connection.mjs';
-import { FINAL, agentsReport, listJobs, loadJob, requestStop, runningCount, startJob } from './jobs.mjs';
-import { createSyncer, MetoriteError } from './metorite.mjs';
-import { closeSessionsOf, sessionWorks } from './reach.mjs';
+import { FINAL, agentsReport, listJobs, loadJob, holdsSlot, requestStop, runningCount, startJob, stopSessionOf } from './jobs.mjs';
+import { createReader, createSyncer, MetoriteError } from './metorite.mjs';
+import { wantClose } from './bg.mjs';
+import { closeOrders, closeSessionsOf, rememberRun, sessionWorks } from './reach.mjs';
 import { findProgram } from './resolve.mjs';
-import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, writeFileAtomic } from './store.mjs';
+import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, updateRuns, writeFileAtomic } from './store.mjs';
 import { adminCheck, matchProcess, procStart } from './tree.mjs';
-import { floorMb, freeMb, placeFor, promptFor, uuid } from './watch.mjs';
+import { floorMb, freeMb, placeFor, promptFor, titleOf, uuid } from './watch.mjs';
 import { reportedAccounts } from './accountreport.mjs';
 import { busy, isProject, worksIn } from './worktree.mjs';
 
@@ -84,6 +85,9 @@ const MAX_LOG = 256 * 1024;
 const ONCE_MORE = 2;
 /** The CLIs of the machine are read again after this long: their versions, and if each one is signed in. */
 export const AGENTS_EVERY_MS = 5 * 60 * 1000;
+
+/** The most that a start waits for the title of its task. */
+export const TITLE_TIMEOUT_MS = 10000;
 
 /** A folder label of the wire: 1 to 80 characters, no control character, and never a path. @param {unknown} v */
 export const LABEL_OK = (v) => typeof v === 'string' && v.length >= 1 && v.length <= WIRE.FOLDER_LABEL_MAX && !/[/\\]/.test(v) && !/[\p{C}]/u.test(v);
@@ -180,7 +184,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   sleep:(ms:number,signal?:AbortSignal,changed?:()=>boolean)=>Promise<void>,say:(t:string)=>void,sys:any,
  *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   org:string|null,readFolders:(()=>Folder[])|null,readAgents:(()=>AgentRow[])|null,agentsAt:number,
- *   mayStart:()=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
+ *   reader:()=>any,mayStart:()=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
  *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null}} Foreman
  */
 
@@ -234,10 +238,11 @@ const goodFolders = (list) => list.filter((x) => LABEL_OK(x.label) && uuid(x.pro
  * A Foreman for this machine. `readFolders` is asked before each report, and
  * `readAgents` every 5 minutes. `mayStart` is asked right before each start:
  * false starts nothing. `changed` ends a wait early. `org` marks the journal, so
- * one organization never gets the jobs of another one.
+ * one organization never gets the jobs of another one. `reader` gives a reader for
+ * the first token of this machine, because the runner token reads nothing.
  * @param {{machine:string,folders:Folder[],agents?:AgentRow[],instance?:string,syncer?:Foreman['syncer'],token?:()=>string,
  *   now?:()=>number,random?:()=>number,accounts?:Foreman['accounts'],accountsTimeoutMs?:number,sleep?:Foreman['sleep'],say?:(t:string)=>void,sys?:any,
- *   org?:string,readFolders?:()=>Folder[],readAgents?:()=>AgentRow[],mayStart?:()=>boolean,changed?:()=>boolean}} o
+ *   org?:string,readFolders?:()=>Folder[],readAgents?:()=>AgentRow[],reader?:()=>any,mayStart?:()=>boolean,changed?:()=>boolean}} o
  * @returns {Foreman}
  */
 export function newForeman(o) {
@@ -249,7 +254,7 @@ export function newForeman(o) {
   return {
     instance, machine: o.machine, folders, agents: o.agents ?? (readAgents ? readAgents() : []),
     org: o.org ?? null, readFolders: o.readFolders ?? null, readAgents, agentsAt: (o.now ?? Date.now)(),
-    mayStart: o.mayStart ?? (() => true), changed: o.changed ?? (() => false), started: [],
+    reader: o.reader ?? (() => createReader(loadToken())), mayStart: o.mayStart ?? (() => true), changed: o.changed ?? (() => false), started: [],
     syncer: o.syncer ?? createSyncer, token: o.token ?? (() => loadToken()), now: o.now ?? Date.now, random: o.random ?? Math.random,
     sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, accounts: o.accounts === undefined ? reportedAccounts : o.accounts, accountsTimeoutMs: o.accountsTimeoutMs ?? ACCOUNTS_TIMEOUT_MS, fails: 0, revoked: 0, saidFull: false,
   };
@@ -281,8 +286,12 @@ function lives(f, e) {
   return job.status === 'running' || job.status === 'starting' || job.status === 'not answering';
 }
 
+/** True only when the supervisor of a job is known to be gone, so nothing else closes its session. @param {Foreman} f @param {Entry} e */
+const supervisorGone = (f, e) => matchProcess(/** @type {number} */ (e.pid), e.procStart, f.sys) === 'different' && fs.existsSync(jobDir(/** @type {string} */ (e.jobId)));
+
 /**
- * Read the state of each job of the journal again, and save each change.
+ * Read the state of each job of the journal again, and save each change. A session
+ * that has no supervisor, or that a stop missed, is marked here. `tidy` closes it.
  * @param {Foreman} f @param {Entry[]} entries @returns {Entry[]}
  */
 export function refresh(f, entries) {
@@ -292,6 +301,7 @@ export function refresh(f, entries) {
     if (e.state === 'running') {
       let result = e.jobId ? resultOf(e.jobId) : 'lost';
       if (result === null && !lives(f, e)) result = (e.jobId && resultOf(e.jobId)) || 'lost';
+      if (e.jobId && (result === 'lost' ? supervisorGone(f, e) : result !== null && e.stopAskedAt)) wantClose(jobDir(e.jobId));
       if (result !== null) next = { ...e, state: 'ended', result, endedAt: new Date(now).toISOString(), sentAt: null };
     } else if (e.state === 'checking' && now - Date.parse(e.takenAt) > CUT_MS) {
       next = { ...e, state: 'ended', result: 'lost', endedAt: new Date(now).toISOString(), sentAt: null };
@@ -384,11 +394,24 @@ export function checkStart(f, order) {
 }
 
 const NO_ROOM = 'this machine has no room for it now, or its folder has a job';
+const UPDATING = 'Claude Code is being updated on this machine';
+/** A start of Claude Code waits while its update runs (§20.7 C6). @param {any} order */
+const updating = (order) => order.agent === 'claude' && updateRuns();
 /** An entry with a last state, which a report can say. @param {any} e */
 const isFinal = (e) => Boolean(e) && (e.state === 'ended' || e.state === 'refused');
 
 /** May a job start at this moment? No when watching is off, when the sign-in changed, and when another loop holds the lock. No also when it was no at the report: the report then named no folder, and a start would get a final `no_folder`. @param {Foreman} f */
 const open = (f) => f.able !== false && f.mayStart() && (f.holds ? f.holds() : true);
+
+/** The name of the session of a task. A slow or a failed read gives the plain name. @param {Foreman} f @param {string} taskId @returns {Promise<string>} */
+async function sessionTitle(f, taskId) {
+  const plainName = `task ${taskId.slice(0, 8)}`;
+  /** @type {any} */
+  let timer;
+  try {
+    return await Promise.race([titleOf(f.reader(), taskId), new Promise((r) => { timer = setTimeout(r, TITLE_TIMEOUT_MS, plainName); })]);
+  } catch { return plainName; } finally { clearTimeout(timer); }
+}
 
 /**
  * One start order. Returns what happened: `known` (the journal had it), `refused`, `failed`, `started`,
@@ -403,6 +426,8 @@ export async function handleStart(f, order) {
   if (!sid || typeof order.start_id !== 'string' || order.start_id !== sid) { f.say('A start order with no valid id started nothing.'); return 'dropped'; }
   if (!open(f)) { f.say(`Start ${sid} did not start: nothing may start here now.`); return 'held'; }
   if (full(f)) return 'dropped';
+  // No journal file, so Metorite offers the start again. A start that has a file goes on below.
+  if (updating(order) && !fs.existsSync(journalFile(sid))) { f.say(`Start ${sid} waits: ${UPDATING}.`); return 'held'; }
   const at = new Date(f.now()).toISOString();
   /** @type {Entry} */
   const entry = { v: 1, startId: sid, state: 'checking', ...(f.org ? { org: f.org } : {}), takenAt: at, sentAt: null };
@@ -427,14 +452,19 @@ export async function handleStart(f, order) {
   let job;
   try {
     const place = await placeFor({ folder: check.real, say: f.say }, { taskId: /** @type {string} */ (facts.taskId) });
+    // FORGE-7c: with `remoteControl` on, the job starts so that a person can open its session, as the read starts one.
+    const title = settings().remoteControl && getAdapter(order.agent).bg ? await sessionTitle(f, /** @type {string} */ (facts.taskId)) : null;
     // A copy of a big project can take minutes, and a person can turn watching off in them.
     if (!open(f)) return hold('nothing may start here now');
     if (fullMachine()) return hold(NO_ROOM);
     // A live job is in this copy, or a person works on in the session of an earlier job of this task.
     if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return hold(NO_ROOM);
-    closeSessionsOf(/** @type {string} */ (facts.taskId)); // one copy has one writer
+    // One copy has one writer. A session that did not close can still write, whatever its job says.
+    if (!closeSessionsOf(/** @type {string} */ (facts.taskId))) return hold('an earlier session of its task did not close');
+    if (updating(order)) return hold(UPDATING); // it began while the copy was made
     const prompt = promptFor({ id: /** @type {string} */ (facts.runId), taskId: /** @type {string} */ (facts.taskId), kind: order.kind === 'answer' ? 'answered' : 'queued', startOrder: sid }, place);
-    job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs() });
+    job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs(), ...(title ? { background: true, title } : {}) });
+    if (title) rememberRun(job.id, { run: /** @type {string} */ (facts.runId), task: /** @type {string} */ (facts.taskId), title, org: f.org, order: sid });
   } catch (e) {
     save({ ...entry, ...facts, state: 'ended', result: 'failed', endedAt: new Date(f.now()).toISOString() });
     f.say(`Start ${sid} did not start. ${String(e && /** @type {any} */ (e).message).split('\n')[0]}`);
@@ -456,15 +486,24 @@ function full(f) {
   return true;
 }
 
+/** Close the open session of a job that has no turn at work. A failure is tried again by `tidy`. @param {string|undefined} id */
+function closeSession(id) {
+  try {
+    const job = id ? loadJob(id) : null;
+    if (job && !holdsSlot(job.status)) stopSessionOf(job);
+  } catch { /* the job folder is gone, and its session with it */ }
+}
+
 /** Ask one job of the journal to stop. @param {Entry} e @param {Foreman} f */
 function askStop(f, e) {
-  try { if (e.jobId) requestStop(e.jobId); } catch { /* the job folder is gone: the next refresh reads it */ }
+  try { if (e.jobId && !requestStop(e.jobId)) closeSession(e.jobId); } catch { /* the job folder is gone: the next refresh reads it */ }
   save({ ...e, stopAskedAt: e.stopAskedAt ?? new Date(f.now()).toISOString() });
 }
 
 /**
  * One stop order. A Foreman answers each stop with `ended`, also for a job that
- * it does not know (FORGE-4a). An unknown id gets a journal file, so it never starts.
+ * it does not know (FORGE-4a). A job that ended can hold an open session, and the
+ * stop closes it. An unknown id gets a journal file, so it never starts.
  * @param {Foreman} f @param {any} order
  */
 export function handleStop(f, order) {
@@ -475,8 +514,9 @@ export function handleStop(f, order) {
   if (claimStart({ v: 1, startId: sid, state: 'ended', result: 'stopped', stub: true, ...(f.org ? { org: f.org } : {}), takenAt: at, endedAt: at, sentAt: null })) return 'unknown';
   const e = readJson(journalFile(sid), null);
   if (!e || e.startId !== sid) return 'dropped';
+  if (e.org && f.org && e.org !== f.org) { f.say(`A stop for start ${sid} stopped nothing: the job is of another organization.`); return 'dropped'; }
   if (e.state === 'running') { askStop(f, e); return 'stopping'; }
-  if (e.state === 'ended' || e.state === 'refused') { save({ ...e, sentAt: null }); return 'ended'; }
+  if (e.state === 'ended' || e.state === 'refused') { save({ ...e, sentAt: null }); closeSession(e.jobId); return 'ended'; }
   return 'dropped';
 }
 
@@ -522,6 +562,7 @@ export async function cycle(f) {
       if (f.revoked >= REVOKED_IN_A_ROW) {
         const live = entries.filter((x) => x.state === 'running');
         for (const x of live) askStop(f, x);
+        closeOrders(f.org); // the sessions that stay open after their turn
         f.say(`Metorite said two times that the token is revoked. Foreman stopped ${live.length} jobs.`);
         return { waitMs: backoffMs(f, e), error: 'revoked', acted: 0, stopped: live.length };
       }
@@ -541,7 +582,9 @@ export async function cycle(f) {
   const list = (v) => (Array.isArray(v) ? v.slice(0, WIRE.ORDERS_MAX) : []);
   let stopped = 0;
   let acted = 0;
-  for (const o of list(answer.stop)) if (handleStop(f, o) === 'stopping') stopped += 1;
+  // A job that works gets its stop first, because the close of an idle session can take 20 seconds.
+  const works = (o) => { const sid = uuid(o && o.start_id); return Boolean(sid) && readJson(journalFile(/** @type {string} */ (sid)), null)?.state === 'running'; };
+  for (const o of list(answer.stop).sort((a, b) => Number(works(b)) - Number(works(a)))) if (handleStop(f, o) === 'stopping') stopped += 1;
   for (const o of list(answer.start)) if (['started', 'failed'].includes(await handleStart(f, o))) acted += 1;
   f.untold = list(answer.start).some((o) => {
     const sid = uuid(o && o.start_id);
