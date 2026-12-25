@@ -9,6 +9,7 @@
  */
 
 import Button from "@/components/ui/Button";
+import { Textarea } from "@/components/ui/Input";
 import { readSample, sampleExample } from "../lib/sampleData";
 import type { NodeType } from "../lib/types";
 
@@ -41,8 +42,9 @@ export default function SampleDataField({
           </Button>
         )}
       </div>
-      <textarea
+      <Textarea
         id="step-sample-data"
+        inputSize="sm"
         value={text}
         onChange={(e) => onChange(e.target.value)}
         rows={4}
@@ -50,14 +52,14 @@ export default function SampleDataField({
         placeholder={sampleExample(type)}
         aria-invalid={problem !== null}
         aria-describedby="step-sample-data-help"
-        className="mt-1 w-full rounded-lg border border-input bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+        className="mt-1 w-full font-mono"
       />
       <span
         id="step-sample-data-help"
         className={`mt-1 block text-[10px] ${problem ? "text-destructive" : "text-muted-foreground"}`}
       >
         {problem ??
-          `A safe test does not run this step. It gives this data to the next step in its place. A real run ignores it. Write it as JSON, such as ${sampleExample(type)}.`}
+          `A safe test does not run this step. It gives this data to the next step in its place. A real run ignores it. Write it like this example: ${sampleExample(type)}`}
       </span>
     </div>
   );

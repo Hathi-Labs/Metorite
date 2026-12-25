@@ -222,6 +222,18 @@ def test_a_save_refuses_a_bad_pin_in_plain_words(pin: Any, words: str) -> None:
     assert words in err.value.detail and "Step step" in err.value.detail
 
 
+def test_the_editor_and_the_gateway_count_the_same_bytes() -> None:
+    """``sampleData.test.ts`` reads the same file (FO-61b, repair round 1)."""
+    sizes = json.loads((ROOT.parents[3] / "workbench/control_plane/src/app/workflows/lib/sampleSizes.json")
+                       .read_text(encoding="utf-8"))
+    assert len(sizes) > 10
+    for case in sizes:
+        room = "x" * (MAX_PIN_BYTES - case["bytes"] - 5)
+        value = json.loads(case["json"])
+        assert pin_problem(_draft(_out(), pin=[value, room])) is None, case
+        assert "64 KiB" in str(pin_problem(_draft(_out(), pin=[value, room + "x"]))), case
+
+
 def test_the_limits_of_a_pin() -> None:
     assert pin_problem(_draft(_out(), pin="x" * (MAX_PIN_BYTES - 2))) is None  # the two quotes
     assert pin_problem(_draft(_out(), pin="é" * (MAX_PIN_BYTES // 2 - 1))) is None

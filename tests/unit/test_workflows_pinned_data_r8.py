@@ -7,7 +7,9 @@ the real ``resolve_access`` and FORCE RLS. The hermetic half is
 
 Mutations that these tests catch (R7): take ``without_pins`` out of Publish, a
 rollback or Duplicate. Drop ``refuse_bad_pins`` from the Save. Drop ``add_pins``
-from the safe test.
+from the safe test. Give
+the output or the error of a safe run in ``run_summary``. Drop the mark from the
+stored replay of ``stream_run``.
 
 ⚠️ A skip is not a pass. The gate is ``TENANT_LADDER_DATABASE_URL``.
 """
@@ -150,3 +152,55 @@ def test_a_bad_pin_saves_nothing(world, flow) -> None:  # noqa: F811
     assert [r.status_code for r in got] == [422] * len(cases)
     assert all(r.json()["detail"].startswith("The sample data of the step") for r in got)
     assert _pins(stored) == {"hold": {"said": "first"}}
+
+
+def test_the_chat_tool_never_reads_the_result_of_a_safe_test(world, flow) -> None:  # noqa: F811
+    """The real ``get_workflow_run``, the real ``run_summary`` and FORCE RLS."""
+    from acb_common.db import bind_tenant, release_tenant
+    from orchestrator import workflow_tools
+
+    def put(run_id: str, sets: str) -> None:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text(f"UPDATE workflow_runs SET {sets} WHERE id = CAST(:r AS uuid)"),
+                      {"r": run_id, "e": f"It broke on {SECRET}"})
+
+    async def fn(call: Any) -> Any:
+        put_ = await call("member", "PUT", f"/workflows/{flow}",
+                          {"graph": _graph({"said": SECRET}, None)})
+        assert put_.status_code == 200, put_.text
+        run_id = (await call("member", "POST", f"/workflows/{flow}/safe-test", {})).json()["run_id"]
+        assert SECRET in json.dumps((await _ended(call, run_id))["output"])
+        token = bind_tenant(str(world.a))
+        try:
+            said = [await workflow_tools.get_workflow_run(run_id)]
+            put(run_id, "status = 'failed', error = :e")
+            said.append(await workflow_tools.get_workflow_run(run_id))
+            said.append(await workflow_tools._wait_and_report(run_id, 5, str(world.a)))
+            put(run_id, "run_mode = NULL, error = :e")
+            return said, await workflow_tools.get_workflow_run(run_id)
+        finally:
+            release_tenant(token)
+
+    safe, real = _run(world, fn)
+    for words, status in zip(safe, ["succeeded", "failed", "failed"], strict=True):
+        assert SECRET not in words and "Output" not in words and "Error" not in words
+        assert status in words and "safe test" in words and "workflow editor" in words
+    # Any other run still gives both.
+    assert f"Error: It broke on {SECRET}" in real and "Output" in real and "safe test" not in real
+
+
+def test_the_stored_replay_of_the_stream_sends_the_mark(world, flow, monkeypatch) -> None:  # noqa: F811
+    from gateway.routes.workflows import runs
+
+    async def fn(call: Any) -> Any:
+        await call("member", "PUT", f"/workflows/{flow}", {"graph": _graph({"said": SECRET}, None)})
+        run_id = (await call("member", "POST", f"/workflows/{flow}/safe-test", {})).json()["run_id"]
+        await _ended(call, run_id)
+        monkeypatch.setattr(runs, "hub_for", lambda _id: None)
+        return await call("member", "GET", f"/workflows/runs/{run_id}/stream")
+
+    res = _run(world, fn)
+    assert res.status_code == 200, res.text
+    events = [json.loads(line[5:]) for line in res.text.splitlines() if line.startswith("data:")]
+    marks = {e["node_id"]: e.get("sample_data") for e in events if e["event"] == "node"}
+    assert marks == {"start": None, "hold": True, "ask": True, "done": None}

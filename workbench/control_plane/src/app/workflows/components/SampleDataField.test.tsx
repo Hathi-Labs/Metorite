@@ -37,6 +37,8 @@ describe("the sample data box", () => {
     const html = draw(type);
     expect(html).toContain("Sample data for a safe test");
     expect(html).toContain("A real run ignores it.");
+    expect(html).toContain("Write it like this example: {");
+    expect(html).toContain("cc-control"); // the shared Textarea
     expect(html).not.toContain("Clear the sample data");
   });
 

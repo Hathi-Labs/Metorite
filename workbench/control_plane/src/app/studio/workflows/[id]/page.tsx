@@ -375,7 +375,8 @@ function EditorInner({ id }: { id: string }) {
   // truncates `notice`, so they show in full on the notice line under it.
   const [refusal, setRefusal] = useState<string | null>(null);
   const [leftTab, setLeftTab] = useState<"palette" | "copilot">("palette");
-  const [undoGraph, setUndoGraph] = useState<WorkflowGraph | null>(null);
+  // `steps` keeps the text of each sample data box, because `graph` holds no wrong text (FO-61b).
+  const [undoState, setUndoState] = useState<{ graph: WorkflowGraph; steps: Node[] } | null>(null);
   /** Edge armed by its "+": the next block picked is spliced into it. */
   const [insertEdgeId, setInsertEdgeId] = useState<string | null>(null);
   /** Text handed from the canvas prompt bar to the Copilot, once. */
@@ -479,7 +480,9 @@ function EditorInner({ id }: { id: string }) {
       setDirty(false);
       return true;
     } catch (e) {
-      setNotice(String(e instanceof Error ? e.message : e));
+      // The gateway refused the steps: the toolbar cuts its words, the line under it does not.
+      if (e instanceof ApiError && (e.status === 422 || e.status === 413)) setRefusal(refusalNotice(e));
+      else setNotice(String(e instanceof Error ? e.message : e));
       setSaveError(String(e instanceof Error ? e.message : e));
       return false;
     } finally {
@@ -821,24 +824,24 @@ function EditorInner({ id }: { id: string }) {
   // ── Copilot: apply / undo / catalog refresh ─────────────────────────────
   const applyCopilotGraph = useCallback(
     (graph: WorkflowGraph) => {
-      setUndoGraph(toGraph()); // snapshot for one-click undo
+      setUndoState({ graph: toGraph(), steps: nodes }); // snapshot for one-click undo
       const flow = flowFromGraph(graph, catalog);
       setNodes((ns) => keepSampleText(flow.nodes, ns));
       setEdges(flow.edges);
       setSelectedId(null);
       setDirty(true);
     },
-    [toGraph, catalog],
+    [toGraph, nodes, catalog],
   );
 
   const undoCopilot = useCallback(() => {
-    if (!undoGraph) return;
-    const flow = flowFromGraph(undoGraph, catalog);
-    setNodes((ns) => keepSampleText(flow.nodes, ns));
+    if (!undoState) return;
+    const flow = flowFromGraph(undoState.graph, catalog);
+    setNodes((ns) => keepSampleText(flow.nodes, [...undoState.steps, ...ns]));
     setEdges(flow.edges);
-    setUndoGraph(null);
+    setUndoState(null);
     setDirty(true);
-  }, [undoGraph, catalog]);
+  }, [undoState, catalog]);
 
   const refreshCatalog = useCallback(async () => {
     try {
@@ -1544,7 +1547,7 @@ function EditorInner({ id }: { id: string }) {
                 seed={copilotSeed}
                 onApplyGraph={applyCopilotGraph}
                 onUndo={undoCopilot}
-                canUndo={undoGraph !== null}
+                canUndo={undoState !== null}
                 onModulesCreated={refreshCatalog}
                 fill={phone}
               />

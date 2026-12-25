@@ -787,15 +787,18 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
     - **The mark is beside the output.** The result of the step holds `sample_data: true`, and the stream carries it. So no key of the member's own data can look like a mark. The console says "did not run in this safe test, and gave its sample data".
     - **A pin is data only.** A `branch` key in a pin steers no edge. A step with a pin has data, so `no_data_from` never names it, also when a reference finds no value in the pin.
     - **A real run ignores a pin.** `compile_graph` never reads it. Only `safe_test.py` calls `graph.add_pins`, and the runner reads a pin only in the mode `safe`.
-    - **A Save refuses a bad pin with a 422 in plain words.** The causes are the size, more than 40 levels, NaN, an infinite number, a NUL, half of a character pair, and a step that runs. The size is the compact JSON in UTF-8, and the editor measures the same.
+    - **A Save refuses a bad pin with a 422 in plain words.** The causes are the size, more than 40 levels, NaN, an infinite number, a NUL, half of a character pair, and a step that runs. The size is the compact JSON in UTF-8, and the editor measures the same. `lib/sampleSizes.json` holds the cases that both test files read.
 11. **A pin stays in the draft.** Publish, a rollback, Duplicate and the prompt of the Copilot never carry a pin. Neither `workflow_versions.serialized` nor `workflow_versions.graph` holds one.
     - **One helper strips it**, `graph.without_pins`, at each of these doors. The fence lists each function that reads a stored graph, so a new door fails until a person decides. An enable copies no graph.
     - **The answer of the Copilot gets the pins back.** `graph.keep_pins` puts them on each step that keeps its id and its type, after the last prompt. A pin that the model wrote itself is dropped. So a change of the steps in the chat keeps the pins too.
-    - **The chat never shows a pin.** The read of a safe test that used sample data hides the output and each error, because they can repeat it. The list of runs hides the error of each safe test, and it points to the read of that run.
+    - **The chat never shows a pin.** The read of a safe test that used sample data hides the output and each error, because they can repeat it. The list of runs hides the error of each safe test, and it points to the read of that run. The tool `get_workflow_run` gives no output and no error of a safe test. It says that the result shows in the workflow editor. The cut is in `service.run_summary`, so each later caller has it.
 12. **The editor keeps it.** The form of the step has the box "Sample data for a safe test", with a Clear button. The card of the step says "sample data".
     - **The canvas holds the text of the box and no second copy.** A text that is not JSON stays in the box, also when the member opens another step.
     - **Nothing is saved while a box holds a wrong text.** Save, Validate, Test, Safe test and Publish stop, and the words name the step.
-    - **The canvas wins over the answer of the Copilot**, because it can hold a text that is not saved yet.
+    - **The canvas wins over the answer of the Copilot**, because it can hold a text that is not saved yet. An undo gives back the text of each box, also a wrong text and also for a step that the answer removed.
+    - **A refused Save shows its words in full**, on the line under the toolbar. This holds for a 422 and a 413, from each button that saves first.
+    - **A whole number above 2^53 is refused in the box.** The browser rounds it, so the words say to put it in quotes.
+    - **A known gap.** An editor tab from before the release drops the sample data on Save.
 
     Fences: `tests/unit/test_workflows_pinned_data.py`, `tests/unit/test_workflows_pinned_data_r8.py`, `lib/sampleData.test.ts`, `components/SampleDataField.test.tsx` and `e2e/workflow-sample-data.spec.ts`.
 

@@ -10,6 +10,8 @@
  * - a wrong text is saved, or it is lost when another step opens;
  * - a save goes on with a wrong text, and the button then says "Saved";
  * - an answer of the Copilot takes the box of the canvas away (`keepSampleText`);
+ * - an undo loses the text of a step that the answer removed;
+ * - a refused save shows only in the toolbar, which cuts its words;
  * - the console reads a mark in the data of the member (`safeStep`).
  *
  * `CAPTURE_DIR=<folder>` writes the captures.
@@ -29,7 +31,7 @@ const NODES: GraphNode[] = ([
 const TYPES = ["agent", "approval", "tool", "wait"];
 const frame = (e: object) => `data: ${JSON.stringify(e)}\n\n`;
 
-interface Server { graph: { nodes: GraphNode[]; edges: object[] }; saves: number; tests: number; }
+interface Server { graph: { nodes: GraphNode[]; edges: object[] }; saves: number; tests: number; refuse?: [number, string]; drop?: string; }
 
 async function open(page: Page): Promise<Server> {
   const server: Server = {
@@ -53,6 +55,7 @@ async function open(page: Page): Promise<Server> {
     const path = new URL(req.url()).pathname;
     if (path === "/api/workflows/wf1") {
       if (req.method() === "PUT") {
+        if (server.refuse) return route.fulfill({ status: server.refuse[0], json: { detail: server.refuse[1] } });
         server.saves += 1;
         server.graph = req.postDataJSON().graph;
       }
@@ -72,8 +75,8 @@ async function open(page: Page): Promise<Server> {
       return route.fulfill({ json: { ...workflow(), id: "run-1", run_mode: "safe", status: "succeeded", node_results: results() } });
     }
     if (path === "/api/workflows/wf1/copilot") {
-      const nodes = structuredClone(server.graph.nodes);
-      nodes[1].data.label = "Read each request";
+      const nodes = structuredClone(server.graph.nodes.filter((n) => n.id !== server.drop));
+      nodes[1].data.label = server.drop ? "Send it" : "Read each request";
       return route.fulfill({ json: { reply: "Renamed.", graph: { ...server.graph, nodes }, created_modules: [], issues: [], problems: [], shortlist: [] } });
     }
     if (path === "/api/workflows/catalog") {
@@ -208,4 +211,44 @@ test("an answer of the Copilot keeps the box of the canvas", async ({ page }) =>
   await expect(box(page)).toHaveValue('"not saved yet"');
   await save(page).click();
   await expect.poll(() => server.graph.nodes[1].data.pin).toBe("not saved yet");
+});
+
+test("an undo of the Copilot gives back the wrong text of a removed step", async ({ page }) => {
+  test.setTimeout(150_000);
+  const server = await open(page);
+  server.drop = "agent";
+  await pick(page, "agent");
+  await box(page).fill('{"result": "half');
+  await page.getByPlaceholder("Describe an automation to generate", { exact: false }).fill("Remove the first step");
+  await page.getByRole("button", { name: "Generate" }).click();
+  await expect(card(page, "agent")).toHaveCount(0);
+  await page.getByRole("button", { name: /undo/i }).first().click();
+  await expect(card(page, "agent")).toHaveCount(1);
+  await pick(page, "agent");
+  await expect(box(page)).toHaveValue('{"result": "half');
+  await save(page).click();
+  await expect(page.getByRole("status").getByText("Nothing is saved.", { exact: false })).toBeVisible();
+  expect(server.saves).toBe(0);
+});
+
+test("each button that saves first shows the full words of a refused save", async ({ page }) => {
+  test.setTimeout(200_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const server = await open(page);
+  const refusals: Record<string, [number, string]> = {
+    Save: [422, 'The sample data of the step "Read the request" has too many levels. The limit is 40.'],
+    Validate: [422, "The words of a refused check, in full."],
+    Test: [413, "Graph too large"],
+    "Safe test": [422, "The words of a refused safe test, in full."],
+    Publish: [413, "The words of a refused publish, in full."],
+  };
+  await pick(page, "agent");
+  await box(page).fill("1");
+  for (const [name, refuse] of Object.entries(refusals)) {
+    server.refuse = refuse;
+    await page.getByRole("button", { name, exact: true }).first().click();
+    await expect(page.getByRole("status").getByText(refuse[1])).toBeVisible();
+    if (name === "Save") await shoot(page, "refused");
+  }
+  expect([server.saves, server.tests]).toEqual([0, 0]);
 });
