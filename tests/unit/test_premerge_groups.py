@@ -29,19 +29,20 @@ def _pick(repo: Path, paths: list[str], first: int) -> None:  # noqa: F811
     _advance_main(repo, "other.py")
 
 
-def _fake(repo: Path, exits: dict[str, int]) -> str:  # noqa: F811
-    """A pytest that logs its files, one line for a call. A file of `exits` sets the exit code."""
+def _fake(repo: Path, exits: dict[str, int | str]) -> str:  # noqa: F811
+    """A pytest that logs its files, one line for a call. A file of `exits` sets the exit code
+    (a 1 also names a red test), or it runs a line of shell."""
     path = repo.parent / "fake.sh"
     cases = "".join(
         f"  *{name}*) echo 'FAILED tests/{name}.py::test_x'; exit {code};;\n" if code == 1
-        else f"  *{name}*) exit {code};;\n" for name, code in exits.items())
+        else f"  *{name}*) {code if isinstance(code, str) else f'exit {code}'};;\n" for name, code in exits.items())
     path.write_text(
         'files="$(tr "\\n" " " < "${1#@}")"; echo "$files" >> "$(dirname "$0")/calls"\n'
         f'case "$files" in\n{cases}esac\nexit 0\n', encoding="utf-8")
     return f"bash {path.as_posix()}"
 
 
-def _go(repo: Path, n: int, exits: dict[str, int], first: int = 1, **env: str):  # noqa: F811
+def _go(repo: Path, n: int, exits: dict[str, int | str], first: int = 1, **env: str):  # noqa: F811
     paths = [f"tests/t{i}x.py" for i in range(n)]
     _pick(repo, paths, first)
     res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
@@ -71,8 +72,13 @@ def test_a_red_group_is_red_and_the_groups_after_it_still_run(repo):  # noqa: F8
     assert [f for c in calls for f in c] == paths
 
 
-@pytest.mark.parametrize("code", [3, 4, 124, 137, 139, 143])
-def test_a_group_with_no_verdict_is_never_a_pass(repo, code):  # noqa: F811
+@pytest.mark.parametrize(("code", "why"), [
+    *[(c, f"exit {c} in args2.") for c in (3, 4, 124, 137, 139, 143)],
+    # `uv run` exits 2 when it cannot start, and a lane wrapper can exit 1 after a kill.
+    ("exit 1", "exit 1 with no test named in args2."),
+    ("echo 'error: Failed to spawn'; exit 2", "exit 2 with no test named in args2."),
+])
+def test_a_group_with_no_verdict_is_never_a_pass(repo, code, why):  # noqa: F811
     """A red test of another group must not hide it. Here that test is red on main
     too, so on its own it would not stop the merge."""
     from tests.unit.test_premerge import _commit, _git
@@ -88,8 +94,20 @@ def test_a_group_with_no_verdict_is_never_a_pass(repo, code):  # noqa: F811
     res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
                PREMERGE_PYTEST_CMD=_fake(repo, {"t1x": 1, "t4x": code}), PREMERGE_RERUN_CMD=red)
     assert res.returncode == 1, res.stdout
-    assert f"gave no verdict on the merge result (exit {code} in args2." in res.stderr
+    assert f"gave no verdict on the merge result ({why}" in res.stderr
     assert "failed in the other groups: tests/t1x.py::test_x" in res.stderr
+
+
+@pytest.mark.timeout(200)
+def test_a_killed_group_stays_a_fail_when_a_later_group_hits_the_cap(repo):  # noqa: F811
+    """At the cap alone the script says UNPROVEN and passes, as before."""
+    res, _, _ = _go(repo, 6, {"t5x": "sleep 60"}, PREMERGE_TEST_TIMEOUT="4")
+    assert res.returncode == 0 and "UNPROVEN. The affected tests passed no verdict in 4s" in res.stdout
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
+               PREMERGE_TEST_TIMEOUT="4",
+               PREMERGE_PYTEST_CMD=_fake(repo, {"t1x": 137, "t5x": "sleep 60"}))
+    assert res.returncode == 1, res.stdout
+    assert "gave no verdict on the merge result (exit 137 in args2." in res.stderr
 
 
 def test_a_group_that_collects_nothing_is_red_only_when_no_group_ran_a_test(repo):  # noqa: F811

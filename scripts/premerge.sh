@@ -561,11 +561,44 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   argslogs="$(cygpath -m "$logs" 2>/dev/null || echo "$logs")"
   # Each phase runs in groups of $GROUP_SIZE files, and each group is a new pytest. A pytest
   # worker never gives memory back: on 2026-12-25 five workers of one long run held 18.7 GB,
-  # and no other merge test could start (task 6824). Exit 5 (no test collected) is red only
-  # when it is the answer of every group. An exit that is not a verdict (3 and up, but not 5)
-  # goes to $logs/no_verdict, because a red test of another group must not hide it.
+  # and no other merge test could start (task 6824). A start costs about 8 s of the cap.
+  # A group must give a verdict of its own, or its name goes to $logs/no_verdict and the merge
+  # FAILs. A red test of another group must not hide it. A verdict is exit 0, exit 5 (no test
+  # collected: red only when every group says it), or exit 1 or 2 with a red test named.
   # Fence: test_premerge_groups.py.
-  AFFECTED_CMD="rc=0; ran=0; groups() { split -l $GROUP_SIZE -a 4 $logs/args\$1.txt $logs/args\$1.; for g in $logs/args\$1.????; do r=0; $PYT @$argslogs/\${g##*/} || r=\$?; [ \$r = 5 ] || ran=1; case \$r in 0|5) ;; 1|2) rc=1 ;; *) rc=1; echo \"exit \$r in \${g##*/}\" >> $logs/no_verdict ;; esac; done; }; n=\$(cat $logs/first.txt 2>/dev/null || echo 0); total=\$(grep -c . $logs/sel.txt || true); if [ \"\$total\" -eq 0 ]; then echo 'nothing to run'; exit 0; fi; if [ \"\$n\" -gt 0 ]; then head -\$n $logs/sel.txt > $logs/args1.txt; groups 1; fi; if [ \"\$total\" -gt \"\$n\" ]; then tail -n +\$((n+1)) $logs/sel.txt > $logs/args2.txt; groups 2; fi; [ \$ran = 1 ] || rc=1; exit \$rc"
+  cat > "$logs/groups.sh" <<GROUPS
+logs='$logs'; argslogs='$argslogs'; size=$GROUP_SIZE
+pytest_group() {
+$PYT "\$@"
+}
+GROUPS
+  cat >> "$logs/groups.sh" <<'GROUPS'
+rc=0; ran=0
+none() { rc=1; echo "$*" >> "$logs/no_verdict"; }
+phase() {
+  split -l "$size" -a 4 "$logs/args$1.txt" "$logs/args$1." || none "split failed in phase $1"
+  for g in "$logs/args$1."????; do
+    # stdout is affected.log, so what this group writes starts after $from bytes.
+    from=$(wc -c < "$logs/affected.log"); r=0
+    pytest_group "@$argslogs/${g##*/}" || r=$?
+    [ "$r" = 5 ] || ran=1
+    case $r in
+      0|5) ;;
+      1|2) rc=1
+        tail -c "+$((from + 1))" "$logs/affected.log" | grep -aE '^(FAILED|ERROR) ' > /dev/null \
+          || none "exit $r with no test named in ${g##*/}" ;;
+      *) none "exit $r in ${g##*/}" ;;
+    esac
+  done
+}
+n=$(cat "$logs/first.txt" 2>/dev/null || echo 0); total=$(grep -c . "$logs/sel.txt" || true)
+if [ "$total" -eq 0 ]; then echo 'nothing to run'; exit 0; fi
+if [ "$n" -gt 0 ]; then head -"$n" "$logs/sel.txt" > "$logs/args1.txt"; phase 1; fi
+if [ "$total" -gt "$n" ]; then tail -n +"$((n + 1))" "$logs/sel.txt" > "$logs/args2.txt"; phase 2; fi
+[ "$ran" = 1 ] || none "no group collected a test"
+exit $rc
+GROUPS
+  AFFECTED_CMD="exec bash '$logs/groups.sh'"
 else
   AFFECTED_CMD="$PREMERGE_AFFECTED_CMD"
 fi
@@ -724,12 +757,13 @@ else
     stage "tests"
     killed "the affected test run" "$test_t" "$TEST_TIMEOUT"
   fi
-  if [ -s "$logs/no_verdict" ] && ! hit_cap "$rc" "$test_t" "$TEST_TIMEOUT"; then
+  # Before the cap: a group that was killed stays a FAIL when a later group used up the time.
+  if [ -s "$logs/no_verdict" ]; then
     # shellcheck disable=SC2086
     [ -z "$merged_fail" ] || printf '  failed in the other groups: %s\n' $merged_fail >&2
     tail -20 "$logs/affected.log" >&2
     stage "tests"
-    fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ' ' "$logs/no_verdict")). Its tests are not proven. Exit 137 is a kill, often for memory. Run premerge again."
+    fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ',' "$logs/no_verdict" | cut -c1-300)). Its tests are not proven. Exit 137 is a kill, often for memory. Run premerge again."
   fi
   if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ]; then
     say "UNPROVEN. The affected tests passed no verdict in ${TEST_TIMEOUT}s. The merge is not shown to be red, and not shown to be green. Raise PREMERGE_TEST_TIMEOUT, or read pr-check."
