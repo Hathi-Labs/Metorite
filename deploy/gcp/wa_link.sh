@@ -3,7 +3,7 @@
 # The WhatsApp link service on an Aroh VM (AROH-WA, task 6398).
 #
 # The service is apps/services/wa_group_trial: one linked device for each org,
-# and it only listens (project-docs/specs/team_chats.md section 7.12). The
+# and it posts only the answer to a tag (project-docs/specs/team_chats.md section 7.12). The
 # shared script deploy/hostinger/wa_group_trial.sh builds it and makes its
 # user, its store key, its env file and its unit. This file is the Aroh part
 # only: the switch, the start, the stop and the evidence. Root runs it from

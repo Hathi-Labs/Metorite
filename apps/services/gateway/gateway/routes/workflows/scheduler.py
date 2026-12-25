@@ -1046,8 +1046,8 @@ async def scan_channel_acts() -> int:
     :func:`scan_decided_pauses`, and not inside ``answer_decision`` (Q-B of
     ``whatsapp_assistant_channel.md`` §19.3 FO-43c-2). It loops over the
     orgs of ``_organization_ids()``, and it skips an org that
-    ``settle.settle_allowed`` does not open (``TEAM_CHANNELS_ORGS`` AND
-    ``DECISIONS_ORGS``) BEFORE it reads an act. ``WORKFLOW_UNATTENDED_ORGS``
+    ``settle.settle_allowed`` does not open (``DECISIONS_ORGS``
+    and one of the two channel flags) BEFORE it reads an act. ``WORKFLOW_UNATTENDED_ORGS``
     never decides. ``team_channel_settle_pass.settle_pass`` binds the org as
     the context tenant and opens one tenant session of the org. This module
     binds no tenant (H-328 (c)), and the package opens no connection (R5).

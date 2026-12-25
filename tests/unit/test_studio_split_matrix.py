@@ -303,7 +303,7 @@ def _allowed(workflows: bool) -> frozenset[str]:
     ``whatsapp-groups`` (TC-WA-3b) is out because ``TEAM_CHATS_CONNECT_ORGS`` is empty."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK,
-                                          tp.WA_GROUPS_PACK,
+                                          tp.WA_GROUPS_PACK, tp.WA_ANSWERS_PACK,
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",

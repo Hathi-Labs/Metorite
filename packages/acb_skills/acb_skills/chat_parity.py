@@ -257,8 +257,8 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # so they cover three of the six rows. No task pays the change and the remove of a group, and
     # no task pays the read of What happened (TC-5b). TC-WA-3b (task 6231) pays the groups, the
     # link and the unlink of Connect WhatsApp (TC-WA-3, task 6218). TC-9b (task 6321) adds
-    # the day of the groups, a fourth read.
-    "P-10": ("Team chats", ("team_chats",), (6037, 6231, 6321)),
+    # the day of the groups, a fourth read. Task 6764 paid the eight rows of Mira's answers.
+    "P-10": ("Team chats", ("team_chats",), (6037, 6231, 6321, 6764)),
 }
 
 #: The kinds of a request that is not a member's act. An exemption names one.
@@ -348,6 +348,8 @@ TOOL_SOURCES: tuple[str, ...] = (
     "packages/acb_skills/acb_skills/team_chat_tools.py",
     # TC-WA-3b (task 6231): the whatsapp-groups pack lists, links and unlinks a group.
     "packages/acb_skills/acb_skills/whatsapp_group_tools.py",
+    # Task 6764: the whatsapp-answers pack holds the settings of Mira's answers and the people.
+    "packages/acb_skills/acb_skills/whatsapp_answer_tools.py",
     # STU-MAPS MAPS-1b-i (task 6256): the maps pack reads the points of named CRM records.
     "packages/acb_skills/acb_skills/map_tools.py",
 )
@@ -368,6 +370,17 @@ COVERED: dict[str, str | tuple[str, str]] = {
         "link_whatsapp_group", "POST /team-chats/whatsapp/link"),
     "POST /api/team-chats/whatsapp/unlink": (
         "unlink_whatsapp_group", "POST /team-chats/whatsapp/unlink"),
+    # Task 6764: Mira's answers in a linked group, in the dark pack whatsapp-answers.
+    "GET /api/team-chats/{}/answers": ("whatsapp_answers", "GET /team-chats/{}/answers"),
+    "POST /api/team-chats/{}/answers": ("set_whatsapp_answers", "POST /team-chats/{}/answers"),
+    "POST /api/team-chats/{}/answers/pause": (
+        "pause_whatsapp_answers", "POST /team-chats/{}/answers/pause"),
+    "GET /api/team-chats/people": ("whatsapp_people", "GET /team-chats/people"),
+    "POST /api/team-chats/people/refresh": (
+        "whatsapp_people", "POST /team-chats/people/refresh"),
+    "POST /api/team-chats/people/match": ("say_who_is", "POST /team-chats/people/match"),
+    "POST /api/team-chats/people/unmatch": ("say_who_is", "POST /team-chats/people/unmatch"),
+    "POST /api/team-chats/people/guest": ("say_who_is", "POST /team-chats/people/guest"),
     # ── Maps ── STU-MAPS MAPS-2 slice B (task 6297): a screen asks one road route (`fetchRoute`), and the chat tool
     # `map_route` asks the same gateway action as the member.
     "POST /api/maps/route": ("map_route", "POST /maps/route"),
@@ -2057,7 +2070,7 @@ DEBT_CEILING: dict[str, int] = {
     "admin": 14,  # ORG-USAGE-3a (task 6261) added the read of the member's own usage counts (13 to 14). No task of P-8 pays it yet. ORG-USAGE-1 (task 6259) added the read of the usage report (12 to 13). No task of P-8 pays it yet. ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
     "integrations": 13,  # INT-SHAPE (task 6557) removed the Plugins view, and the plugin install with it (14 to 13). SEM-16a (task 3746) added the read, the verdict, Approve and Read it again of the model panel (10 to 14), below the P-0 baseline of 19. No task of P-8 pays them yet. CSY-9 (task 3409) added the brief read and the use read of the MCP side panel (8 to 10). No task of P-8 pays them yet. MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932). MIR-2a (task 4710) added the read, Sync and Delete of the Salesforce copy (4 to 7), paid by task 3932. MIR-2c (task 4908) added the PUT of the include list (7 to 8), paid by task 3932.
     "studio": 10,  # STU-ART-4 (task 6547) added the delete of a graphic (9 to 10), paid by task 6705. BRAIN-4c (task 6719) paid the run-as consent read and write (11 to 9). BRAIN-4a (task 6662) paid the revisions read and the restore with studio_revisions (13 to 11). STU-ONE-1c (task 5294) added the revisions read and the restore of the History list (11 to 13), paid by P-9. LOOK-4c-2 (task 5183) added the layout report PUT of the preview page (10 to 11). SBX-6d (task 4802) added the read of one pending tool version (9 to 10), paid by task 3115. STU-G16c-2 (task 5162) added the check PUT of the screen preview (10 to 11), and paid the files read and save with studio_files and studio_file_save (11 to 9). STU-B6c-3 (task 5025) added the run-as consent read and write (8 to 10), paid by P-9. J7-UI (task 4868) added the read, the save, the pause and the resume of the code right (4 to 8). A chat write waits for the owner. B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4). G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). The chat tools are G16a (task 4787), which pays both rows. J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0). PAR-9b (task 4816) paid the install POST with studio_install_package, counted from the rows (1 to 0).
-    "team_chats": 6,  # TC-WA-3b (task 6231) paid the groups, the link and the unlink with the three tools of the pack whatsapp-groups (9 to 6). TC-WA-3 (task 6218) added the groups, the link and the unlink of Connect WhatsApp (6 to 9), paid by task 6231 (TC-WA-3b). The four pairing routes are EXEMPT member-only. TC-6 (task 6078) added the three calls of My Day (3 to 6). No task pays them yet. TC-5b (task 6077) added the read of What happened (2 to 3). No task pays it yet: no chat tool reads an insight (team_chats.md section 6.2). TC-4 (task 6038) added the page: the list, the messages, the search, the change and the remove of a group (0 to 5). Paid by task 6037 (TC-3b): the three reads (5 to 2). The change and the remove stay: one is an access write, and the other erases.
+    "team_chats": 6,  # FO-71b part 5 (task 6753) added the settings of Mira's answers and the people of a linked group (6 to 14). Paid by task 6764, with the five tools of the pack whatsapp-answers (14 to 6). TC-WA-3b (task 6231) paid the groups, the link and the unlink with the three tools of the pack whatsapp-groups (9 to 6). TC-WA-3 (task 6218) added the groups, the link and the unlink of Connect WhatsApp (6 to 9), paid by task 6231 (TC-WA-3b). The four pairing routes are EXEMPT member-only. TC-6 (task 6078) added the three calls of My Day (3 to 6). No task pays them yet. TC-5b (task 6077) added the read of What happened (2 to 3). No task pays it yet: no chat tool reads an insight (team_chats.md section 6.2). TC-4 (task 6038) added the page: the list, the messages, the search, the change and the remove of a group (0 to 5). Paid by task 6037 (TC-3b): the three reads (5 to 2). The change and the remove stay: one is an access write, and the other erases.
 }
 
 #: A UI file -> the most requests in it that the fence cannot read. A new

@@ -415,7 +415,7 @@ def test_the_categories_are_the_pack_families_and_other() -> None:
         *(s for s in SKILL_FAMILIES
           if s not in ("projects-agents", "crm-modules", "team-chats", "crm-funnel", "crm-form-drafts",
                        "crm-prices", "crm-setup", "crm-mapping", "crm-sync", "crm-more",
-                       "maps", "whatsapp-groups")), "other")
+                       "maps", "whatsapp-groups", "whatsapp-answers")), "other")
     shape = re.compile(r"[a-z0-9-]{1,40}")
     assert all(shape.fullmatch(c) for c in tgp.categories())
     assert "CHECK (category ~ '^[a-z0-9-]{1,40}$')" in _migration()

@@ -23,6 +23,14 @@
  * - POST   /api/team-chats/whatsapp/link            link one group (JSON)
  * - POST   /api/team-chats/whatsapp/unlink          stop the new messages of one group (JSON)
  * - POST   /api/team-chats/whatsapp/disconnect      log the number out
+ * - GET    /api/team-chats/{id}/answers             the settings of Mira's answers (FO-71b)
+ * - POST   /api/team-chats/{id}/answers             save them, on or off (JSON)
+ * - POST   /api/team-chats/{id}/answers/pause       pause this group or every group (JSON)
+ * - GET    /api/team-chats/people                   who is in the linked groups
+ * - POST   /api/team-chats/people/refresh           ask WhatsApp again for one group (JSON)
+ * - POST   /api/team-chats/people/match             match a person to a member (JSON)
+ * - POST   /api/team-chats/people/unmatch           take that match away (JSON)
+ * - POST   /api/team-chats/people/guest             approve a guest, or end that (JSON)
  *
  * The gateway decides every rule: the flag, the right, who reads and the size.
  * A refusal is `{ detail: { code, message } }`, and this route passes it on.
