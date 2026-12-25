@@ -60,7 +60,7 @@ Paths: `studio_tools.py::studio_app_people`, the pack `studio-people` in `tool_p
 - **Not kept.** The tool says "Keep the app first". It never keeps the app.
 - **Untrusted text.** `hidden_text.py` is the one rule. A legal joiner of Persian, Hindi or an emoji passes, and the card shows it. A person name and a team name take the strict mode, which refuses a joiner beside a Latin letter. A share with a hidden character in the app name, a person name or a team name shows no card. A card that is too long is not shown.
 - ⚠️ **The unshare shows a card for a hidden character too.** It gives a plain note in place of the name. Without this rule, a person could keep a share with a bad name.
-- **The unshare card** says who loses the app, who keeps it and how, and which roles go. It says which of these roles a new share gives again, because the app gives them to everyone or to a team of the person. For an account that is not active, it says "This account is not active now. Your share goes." When the role map of the share names a person, the card says that this entry goes. It adds that the role can still come from a team or the company only when `named_stays` is true. It says so for an account that is not active, for a person who keeps the app through a team, and in a pause. A role on the map of a team or of the company stays. After the approval, the tool checks again and compares the hash. Then it sends one `DELETE` for each person, and it reads the audience again.
+- **The unshare card** says who loses the app, who keeps it and how, and which roles go. It says which of these roles a new share gives again, because the app gives them to everyone or to a team of the person. For an account that is not active, it says "This account is not active now. Your share goes." When the role map of the share names a person, the card says that this entry in the role list of the share goes. It promises no role from a team or the company, because a team install in front can stop it. It says so for an account that is not active, for a person who keeps the app through a team, and in a pause. A role on the map of a team or of the company stays. After the approval, the tool checks again and compares the hash. Then it sends one `DELETE` for each person, and it reads the audience again.
 - ⚠️ **The `DELETE` for each person is its own transaction.** When one fails, the tool stops. The answer counts the shares that came back.
 - **No address in a log line.** The `DELETE` also takes the `user_id` of the check, because a server logs each path. An id that names no member of the org answers `removed: false`. An id that took nothing writes an audit row with no person. A share whose person has no member row goes by the address, as before.
 
@@ -68,7 +68,7 @@ Paths: `studio_tools.py::studio_app_people`, the pack `studio-people` in `tool_p
 
 - `can_delete` stands beside `can_save`, from the same answer of `viewer.can_do`. It is null for a paused app, and the hash covers it. ⚠️ `can_save: false` does not mean read only.
 - `gets` says how each person gets the app after the share. When its `through` is not `share`, another copy still wins.
-- `user_id`, `active`, `roles_back`, `named_role` and `named_stays` stand on each person of an unshare. The hash covers each one.
+- `user_id`, `active`, `roles_back` and `named_role` stand on each person of an unshare. The hash covers each one.
 
 **No parity row.** No screen sends the check, the share or the unshare yet, so `chat_parity.py` can name none of them. SHARE-3a-2 adds the rows with its screen.
 

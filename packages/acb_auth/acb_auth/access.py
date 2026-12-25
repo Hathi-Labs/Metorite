@@ -1997,17 +1997,17 @@ async def members_with_feature(
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 #: What decides the access of each ACTIVE member of the bound org: the ids of the
-#: roles and the overrides, as two texts with U+001F between two items. Each part is one pass over a table, so
+#: roles and the overrides, as two ``text[]``, a type that asyncpg knows. Each part is one pass over a table, so
 #: 5,000 members cost no 15,000 lookups.
 _ACCESS_PARTS_SQL = f"""
     SELECT lower(u.email) AS email, held.roles, own.overrides
       FROM app_user u
       LEFT JOIN (SELECT ur.user_id,
-                        string_agg(ur.role_id::text, chr(31) ORDER BY ur.role_id) AS roles
+                        array_agg(ur.role_id::text ORDER BY ur.role_id) AS roles
                    FROM user_role ur GROUP BY ur.user_id) held ON held.user_id = u.id
       LEFT JOIN (SELECT o.user_id,
-                        string_agg(o.permission || '=' || o.effect, chr(31)
-                                   ORDER BY o.permission, o.effect) AS overrides
+                        array_agg(o.permission || '=' || o.effect
+                                  ORDER BY o.permission, o.effect) AS overrides
                    FROM user_permission_override o GROUP BY o.user_id) own ON own.user_id = u.id
      WHERE u.organization_id = {_BOUND_ORG}
        AND u.status = 'active'
@@ -2038,15 +2038,15 @@ async def org_with_feature(session: object, slug: str) -> frozenset[str]:
     roles = {r["id"]: r for r in (
         await session.execute(text(_ROLES_HELD_SQL))  # type: ignore[attr-defined]
     ).mappings().all()}
-    opens: dict[tuple[str, str], bool] = {}
+    opens: dict[tuple[tuple[str, ...], tuple[str, ...]], bool] = {}
     found = set()
     for row in (
         await session.execute(text(_ACCESS_PARTS_SQL))  # type: ignore[attr-defined]
     ).mappings().all():
-        parts = (row["roles"] or "", row["overrides"] or "")
+        parts = (tuple(row["roles"] or ()), tuple(row["overrides"] or ()))
         if parts not in opens:
-            held = [roles[i] for i in parts[0].split("\x1f") if i in roles]
-            split = [entry.rpartition("=") for entry in parts[1].split("\x1f")]
+            held = [roles[i] for i in parts[0] if i in roles]
+            split = [entry.rpartition("=") for entry in parts[1]]
             opens[parts] = build_access(
                 [p for r in held for p in r["permissions"] if p],
                 [(perm, effect) for perm, _, effect in split

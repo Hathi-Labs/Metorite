@@ -51,7 +51,6 @@ def _person(name: str, act: str = "share", **over: Any) -> dict[str, Any]:
                 "gets": {"through": "share", "team": None, "version": 3}}
     else:
         out |= {"user_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, name)), "active": True, "named_role": False,
-                "named_stays": False,
                 "keeps": None,
                 "roles_lost": [], "roles_back": []}
     return out | over
@@ -245,7 +244,7 @@ async def test_a_person_with_a_missing_fact_shows_no_card(gw, card, key: str) ->
     assert out["errors"][0]["message"] == st._PPL_SHAPE and card.shown == []
 
 
-@pytest.mark.parametrize("key", ["active", "named_role", "named_stays", "keeps", "user_id", "roles_back"])
+@pytest.mark.parametrize("key", ["active", "named_role", "keeps", "user_id", "roles_back"])
 async def test_a_missing_unshare_fact_shows_no_card(gw, card, key: str) -> None:
     gw.people = [_person("Ana", "unshare")]
     del gw.people[0][key]
@@ -310,7 +309,7 @@ async def test_the_unshare_card_says_which_role_comes_back(gw, card) -> None:
             "share gives the role «clerk» again, because the app gives it to everyone or to a team of this "
             "person.") in both
     assert st._PPL_NAMED_ROLE not in card.shown[0]["context"], "the lost role «chief» tells it"
-    assert st._PPL_LATER + st._PPL_LATER_STAYS in both and not [x for x in ben if x.startswith("Later")]
+    assert st._PPL_LATER in both and not [x for x in ben if x.startswith("Later")]
 
 
 # ── The writes ─────────────────────────────────────────────────────────────
@@ -399,7 +398,7 @@ _FOUR: dict[str, tuple[str, list[dict[str, Any]], dict[str, Any]]] = {
                {"paused": True}),
     "unshare": ("unshare", [
         _person("Ana", "unshare", roles_lost=["clerk"], roles_back=["clerk"]),
-        _person("Ben", "unshare", keeps=TEAM, roles=[EDITOR], named_role=True, named_stays=True),
+        _person("Ben", "unshare", keeps=TEAM, roles=[EDITOR], named_role=True),
         {**_person("Sue", "unshare", active=False, has_studio=False, named_role=True), "name": None}], {}),
 }
 

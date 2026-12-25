@@ -40,7 +40,7 @@ from acb_common.studio_access import EDITOR
 from acb_skills import ask_tools, egress
 from acb_skills import studio_tools as st
 from fastapi import FastAPI, Request
-from gateway.package_host import share_check
+from gateway.package_host import resolve, share_check
 from gateway.routes.studio import router as studio_router
 from gateway.studio import packages_store
 from sqlalchemy import text
@@ -473,40 +473,58 @@ def test_r8_the_card_says_that_a_role_by_name_goes(chat, monkeypatch) -> None:
         f"Person 1: «Ana Diaz», «{ANA_LOW}». Loses the app. Loses the role app editor. A new share gives "
         "the role app editor again, because the app gives it to everyone or to a team of this person.",
         f"Person 2: «Ben Ito», «{BEN}». Keeps the app through the team «Sales». {st._PPL_NAMED_ROLE}. "
-        f"{st._PPL_NAMED_STAYS}. "
         "Keeps the role app editor, but this app lets them add, edit or delete no records.",
-        f"Person 3: «{SUE}». This account is not active now. Your share goes. {st._PPL_NAMED_ROLE}. "
-        f"{st._PPL_NAMED_STAYS}.",
-        st._PPL_LATER + st._PPL_LATER_STAYS):
+        f"Person 3: «{SUE}». This account is not active now. Your share goes. {st._PPL_NAMED_ROLE}.",
+        st._PPL_LATER):
         assert line in card.splitlines(), card
     assert _named(chat) == [CAT, "org"]
     _admin(w, "UPDATE apps SET paused_at = now() WHERE id = CAST(:p AS uuid)")
     assert _do(chat, "unshare", CAT)["ok"] is True
-    assert (f"Person 1: «Cat Moss», «{CAT}». {st._PPL_NAMED_ROLE}. {st._PPL_NAMED_STAYS}."
-            in chat.cards[-1].splitlines())
-    assert st._PPL_LATER + st._PPL_LATER_STAYS in chat.cards[-1].splitlines()
+    assert f"Person 1: «Cat Moss», «{CAT}». {st._PPL_NAMED_ROLE}." in chat.cards[-1].splitlines()
+    assert st._PPL_LATER in chat.cards[-1].splitlines()
     assert st._PPL_PAUSED_BACK.format(other="other ") in chat.cards[-1].splitlines()
     assert _named(chat) == ["org"]
     _admin(w, "UPDATE apps SET paused_at = NULL WHERE id = CAST(:p AS uuid)")
 
 
-def test_r8_the_role_stays_only_when_the_map_or_the_other_install_gives_it(chat, monkeypatch) -> None:
-    """Ben keeps the app through Sales in each case. The map of Sales gives the role, then
-    no role, and then only the map of the share gives it to his team."""
+async def _real(w: Any, email: str) -> tuple[bool, list[str]]:
+    """If *email* sees the app, and the roles that the door gives there."""
+    async with tenant_session(w.a) as db:
+        found = [i for i in await resolve.visible_installs(db, viewer=email.lower())
+                 if i.app_id == w.pid]
+    return bool(found), sorted(found[0].roles) if found else []
+
+
+@pytest.mark.parametrize("state", ["team in front", "no team", "pause", "suspended"])
+def test_r8_the_unshare_card_promises_no_role_that_a_team_install_stops(
+    chat, monkeypatch, state: str) -> None:
+    """The case of the verifier. The map of the share gives the role to Ben by name and to
+    everyone. The install of Sales has no map, and Ben is in Sales. A real unshare and a
+    real second share prove each word: he keeps the app and gets no role. With no team
+    install, the card says that a new share gives the role again, and it does."""
     w = chat.w
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.a)
-    _run(w, lambda: _install(w, SALES))
-    stays = f"{st._PPL_NAMED_ROLE}. {st._PPL_NAMED_STAYS}."
-    for sales, mine, want in (({EDITOR: [SALES]}, {EDITOR: [BEN]}, True),
-                              ({EDITOR: [GUS]}, {EDITOR: [BEN]}, False),
-                              ({EDITOR: [GUS]}, {EDITOR: [BEN, SALES]}, True)):
-        _map(w, SALES, sales)
-        assert _do(chat, "share", BEN)["ok"] is True
-        _map(w, OWEN, mine)
-        assert _do(chat, "unshare", BEN)["ok"] is True
-        card = chat.cards[-1]
-        assert st._PPL_NAMED_ROLE in card and (stays in card) is want, (sales, mine, card)
-        assert (st._PPL_LATER_STAYS in card) is want
+    if state != "no team":
+        _run(w, lambda: _install(w, SALES))
+    assert _do(chat, "share", BEN)["ok"] is True
+    _map(w, OWEN, {EDITOR: [BEN, "org"]})
+    if state == "pause":
+        _admin(w, "UPDATE apps SET paused_at = now() WHERE id = CAST(:p AS uuid)")
+    if state == "suspended":
+        _status(w, BEN, "suspended")
+    assert _do(chat, "unshare", BEN)["ok"] is True
+    card = chat.cards[-1]
+    assert _named(chat) == ["org"] and _grants(w) == []
+    again = "A new share gives the role app editor again"
+    assert (again in card) is (state == "no team")
+    assert st._PPL_NAMED_ROLE in card and st._PPL_LATER in card.splitlines()
+    assert "can still come" not in card
+    # The state ends, and the owner shares again.
+    _admin(w, "UPDATE apps SET paused_at = NULL WHERE id = CAST(:p AS uuid)")
+    _status(w, BEN, "active")
+    assert _run(w, lambda: _real(w, BEN)) == (state != "no team", [])
+    assert _do(chat, "share", BEN)["ok"] is True
+    assert _run(w, lambda: _real(w, BEN)) == (True, [EDITOR] if state == "no team" else [])
 
 
 def test_r8_a_new_role_by_name_behind_the_unshare_card_stops_it(chat) -> None:

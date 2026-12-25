@@ -25,6 +25,8 @@ Gate: AGENT-SAFE. After SHARE-1f-2 and SHARE-3a-3a
 
 The dialog can then say "3 of 12 people". At zero, the reason is the one of the most people. `no_studio` comes first, because then the install reaches somebody.
 
+⚠️ A team or `org` with `gets` at zero has one reason, the one of the most people. The other people can have another.
+
 | Reason | What it says |
 |---|---|
 | `no_share` | The map is of the private install, and the subject has no share |
@@ -47,7 +49,9 @@ The dialog can then say "3 of 12 people". At zero, the reason is the one of the 
 **The locks and the time.** The GET takes no lock. The PUT reads its facts after the commit, so no lock waits for them. When that read fails, the save stands. The answer is then 200 with the map and its `map_hash`. `can`, `core`, `changed` and `reach` are null, and one log line names the kind of the error.
 
 - The org of the test has 5,000 people in 40 teams. The map names 160 people and 40 teams.
-- The GET took 310 ms to 490 ms on a busy box, and the PUT held the org lock for at most 30 ms.
+- The GET took 140 ms to 1,050 ms, by the load of the box.
+- With 200 teams and a million memberships, the GET took up to 2.3 s.
+- The PUT held the org lock for at most 100 ms.
 - An app at each cap (50 objects, 60 fields, 16 roles) gives an answer of 700 KB, and `can` takes 230 ms.
 - The page of `store.read_audience` holds each named person, because only a person on the page has each team.
 
