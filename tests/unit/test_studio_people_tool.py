@@ -244,6 +244,20 @@ async def test_a_person_with_a_missing_fact_shows_no_card(gw, card, key: str) ->
     assert out["errors"][0]["message"] == st._PPL_SHAPE and card.shown == []
 
 
+@pytest.mark.parametrize("key", ["active", "named_role", "keeps", "user_id", "roles_back"])
+async def test_a_missing_unshare_fact_shows_no_card(gw, card, key: str) -> None:
+    gw.people = [_person("Ana", "unshare")]
+    del gw.people[0][key]
+    out = await st.studio_app_people(PID, "unshare", ["Ana"])
+    assert out["errors"][0]["message"] == st._PPL_SHAPE and card.shown == []
+
+
+async def test_the_app_name_takes_the_wider_rule(gw, card) -> None:
+    """The owner wrote it, so a joiner beside a Latin letter is no other person."""
+    gw.over = {"app_name": "A\u200dpp"}
+    assert (await st.studio_app_people(PID, "share", ["Ana"]))["ok"] is True
+
+
 @pytest.mark.parametrize("over", [{"app_name": "Site\u200b visits"}, {"team": "Sa\u202eles"}])
 async def test_a_hidden_character_of_the_app_or_a_team_stops_a_share(gw, card, over: Any) -> None:
     if "team" in over:
