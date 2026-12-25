@@ -461,8 +461,8 @@ def test_r8_over_the_half_a_child_never_tells_the_size(world, at, real_cap) -> N
 # ── Two members, and a hidden roll-up ───────────────────────────────────────
 
 
-#: The stored hidden values that nobody may tell apart. ``a`` is a long text, so it holds two
-#: sizes of ONE step (4,097 to 5,120 bytes).
+#: The stored hidden values that nobody may tell apart. ``a`` is a long text, so it holds
+#: sizes of ONE step (4,097 to 5,120 bytes, or up to 1,024). Its size 0 is no value.
 _LONG = 5_000
 _SECRETS: dict[str, list[dict[str, Any]]] = {
     "the checkbox": [{"flag": True}, {"flag": False}, {}],
@@ -470,6 +470,7 @@ _SECRETS: dict[str, list[dict[str, Any]]] = {
     "the date": [{"day": "2026-01-01"}, {"day": "1999-12-31"}, {}],
     "the option": [{"pick": "no"}, {"pick": "yes" * 9}, {}],
     "a long text in one step": [{"a": 4_097}, {"a": 5_120}],
+    "an empty long text": [{"a": 0}, {"a": 12}, {"a": 1_024}],
 }
 
 
@@ -477,8 +478,10 @@ def _duo(w: Any, at: Any, hidden: dict[str, Any]) -> tuple[int, list[str]]:
     """The attack. The clerk moves the length of `b`, and after each save the guest makes
     `note` longer. Answers the last length of `b` that the guest saves beside, and each answer
     of both members. A binary search gets the edge to the byte."""
-    data = {"a": _LONG, **hidden}
-    _plant(w, at.ids["duo"], {"note": "n", **data, "a": _sized("a", data["a"])})
+    data = {"note": "n", **hidden}
+    if size := data.pop("a", _LONG):
+        data["a"] = _sized("a", size)
+    _plant(w, at.ids["duo"], data)
 
     async def go() -> tuple[int, list[str]]:
         said: list[str] = []
@@ -500,7 +503,8 @@ def test_r8_two_members_together_read_no_exact_hidden_value(world, at, real_cap,
     """Before, 45 saves gave the exact size of the rest: a checkbox, the digits of a salary.
     Mutation: ``return real, bound`` in ``_kept_bytes``, for a small field or for a large one."""
     got = [_duo(world, at, hidden) for hidden in _SECRETS[what]]
-    assert {edge for edge, _ in got} == {26_624}, [edge for edge, _ in got]
+    want = 30_720 if what == "an empty long text" else 26_624
+    assert {edge for edge, _ in got} == {want}, [edge for edge, _ in got]
     assert len({json.dumps(said) for _, said in got}) == 1
     assert any('[422' in one for one in got[0][1]) and real_cap == []
 
