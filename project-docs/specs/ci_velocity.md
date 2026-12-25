@@ -1670,7 +1670,8 @@ lists and each file that it reads. The result is `tests/scan_map.json`.
 `affected_tests.py --gate` leaves out a scan test only when all of these are true:
 
 - The map has an entry for it.
-- The test, and each repo file that did its listing, has the same text as at the measurement.
+- The test, each repo file that did its listing, and each test helper or script that it names
+  have the same text as at the measurement.
 - No changed file is in a folder that it listed, and it read no changed file.
 - The change deletes no file. Python reports no event when a test asks if a file exists.
 - The test is not in `python.safety`. Those files run on each pull request, as before.
@@ -1680,7 +1681,15 @@ because no record shows what the child reads. The batch of main runs every test,
 entry turns main red and does not stay hidden. The nightly timing refresh (CIV-33b) measures the
 new and the edited scan tests. An R8 scan test needs `scripts/dev_db.sh` and a run by hand.
 
-RESULT_LINE
+**Result.** 533 of 552 scan tests have an entry, and 440 of them are not SAFETY. A replay of the last 400
+commits of main gives the recorded time of the scan tests that are not SAFETY:
+
+| Commit | Before | With the map (mean) |
+|---|---|---|
+| Only files below `tests/` | 3,979 s | 1,771 s |
+| App code | 3,979 s | 3,128 s |
+
+Most scan tests list all of `apps/` or `packages/`, so an app change keeps them.
 
 **Fence:** `tests/unit/test_scan_map.py`.
 

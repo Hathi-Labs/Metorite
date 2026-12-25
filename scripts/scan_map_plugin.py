@@ -4,7 +4,7 @@
 sees each folder listing and each file that opens, whatever library does it. An import is
 left out, because ``affected_tests.select`` follows imports.
 
-Environment: SCAN_MAP_ROOT (the repo) and SCAN_MAP_OUT (the JSON file to write).
+Start pytest in the root of the repo, with ``--scan-map-out=<the JSON file to write>``.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import os
 import re
 import sys
 
-_ROOT = os.path.realpath(os.environ.get("SCAN_MAP_ROOT", ".")).rstrip("/") + "/"
+_ROOT = os.getcwd().rstrip("/") + "/"
 _LIST = ("os.scandir", "os.listdir")
 # A child process can read the tree, and no hook sees it there.
 _CHILD = ("subprocess.Popen", "os.fork", "os.forkpty", "os.posix_spawn", "os.exec", "os.system")
@@ -23,6 +23,7 @@ _OUTSIDE = (".git/", ".venv/", "node_modules/")
 
 folders: set[str] = set()
 files: set[str] = set()
+written: set[str] = set()
 sources: set[str] = set()
 child = False
 outcomes: dict[str, int] = {}
@@ -76,7 +77,14 @@ def _hook(event: str, args: tuple) -> None:
     elif event == "open":
         # An int here is a descriptor that is open already. Its own open was seen.
         rel = _inside(args[0]) if isinstance(args[0], str | bytes | os.PathLike) else None
-        seen = files
+        if rel is not None and os.path.isdir(_ROOT + rel):
+            # os.open(name, dir_fd=folder) reports only the bare name, so an open folder counts
+            # as a listed one: the test can read each file below it.
+            seen = folders
+        elif args[2] & os.O_DIRECTORY:
+            return  # A folder of another place, by its bare name. Its parent is on record.
+        else:
+            seen = written if args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT) else files
     elif event in _CHILD:
         child = True
         return
@@ -87,7 +95,9 @@ def _hook(event: str, args: tuple) -> None:
     who = _callers()
     if who is not None:
         seen.add(rel)
-        sources.update(who)
+        # An app module that lists a folder decides what the test sees. One that only opens a
+        # file (the settings do, in each test) does not, and its next edit must not age the map.
+        sources.update(w for w in who if seen is folders or w.startswith(("tests/", "scripts/")))
 
 
 def pytest_runtest_logreport(report) -> None:
@@ -100,13 +110,17 @@ def pytest_collectreport(report) -> None:
         outcomes[f"collect-{report.outcome}"] = outcomes.get(f"collect-{report.outcome}", 0) + 1
 
 
-def pytest_unconfigure() -> None:
+def pytest_addoption(parser) -> None:
+    parser.addoption("--scan-map-out", default="")
+
+
+def pytest_unconfigure(config) -> None:
     global _done
     _done = True
-    out = os.environ.get("SCAN_MAP_OUT")
+    out = config.getoption("--scan-map-out")
     if out:
         with open(out, "w", encoding="utf-8") as f:
-            json.dump({"folders": sorted(folders), "files": sorted(files), "sources": sorted(sources),
+            json.dump({"folders": sorted(folders), "files": sorted(files), "written": sorted(written), "sources": sorted(sources),
                        "child": child, "outcomes": outcomes}, f)
 
 

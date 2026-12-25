@@ -453,7 +453,7 @@ def scan_map(root: Path = ROOT) -> dict[str, dict]:
 
 
 def scan_signature(sources: list[str], root: Path = ROOT) -> str:
-    """One hash over the text of the test and of each repo file that did its listing."""
+    """One hash over the test, each repo file that did its listing, and each helper it names."""
     h = hashlib.sha256()
     for s in sources:
         # splitlines: a checkout with CRLF gives the same hash.

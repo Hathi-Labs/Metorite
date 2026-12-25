@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,13 +48,34 @@ def tops(folders: list[str]) -> list[str]:
     return sorted(f for f in have if not any(f[:i] in have for i, c in enumerate(f) if c == "/"))
 
 
+def named_helpers(test: str, root: Path = ROOT) -> set[str]:
+    """The test helpers and scripts that the test imports or names, and those of each of them.
+
+    Such a file can hold the list of folders and do no listing itself, so the recorder does not
+    see it. ``x.py`` in the text counts too, for a script that a test loads by its path."""
+    paths = [*(root / "tests/unit").glob("_*.py"), *(root / "scripts").rglob("*.py")]
+    files = {p.relative_to(root).as_posix(): p.stem for p in paths if p.stem != "__init__"}
+    out: set[str] = set()
+    todo = [test]
+    while todo:
+        body = (root / todo.pop()).read_text(encoding="utf-8", errors="replace")
+        names = affected_tests.imports(body) | set(re.findall(r"[\w-]+(?=\.py\b)", body))
+        new = {f for f, stem in files.items() if stem in names or f[:-3].replace("/", ".") in names} - out
+        out |= new
+        todo += new
+    return out
+
+
 def entry(test: str, seen: dict, root: Path = ROOT) -> dict | None:
     """The map entry of one measured test file, or None when the run proves too little."""
     if set(seen["outcomes"]) != {"passed"}:
         return None
     scan = ["."] if seen["child"] else tops(seen["folders"])
-    below = [f for f in seen["files"] if not affected_tests.scan_hits({"scan": scan, "files": []}, [f])]
-    sources = sorted({test, *seen["sources"]})
+    # A file that the test made and removed again is no part of the repo. A file that it only
+    # looked for stays in the list, because a change can add it.
+    own = {f for f in seen["written"] if not (root / f).exists()}
+    below = [f for f in seen["files"] if f not in own and not affected_tests.scan_hits({"scan": scan, "files": []}, [f])]
+    sources = sorted({test, *seen["sources"], *named_helpers(test, root)})
     return {"scan": scan, "files": below, "sources": sources,
             "sig": affected_tests.scan_signature(sources, root)}
 
@@ -62,10 +84,9 @@ def measure(test: str, limit: int) -> tuple[str, dict | None, str]:
     """Run one test file alone. Returns (test, entry or None, why there is no entry)."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "seen.json"
-        env = {**os.environ, "SCAN_MAP_ROOT": str(ROOT), "SCAN_MAP_OUT": str(out),
-               "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))}
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))}
         cmd = [sys.executable, "-m", "pytest", "-q", "-p", "scan_map_plugin", "-p", "no:cacheprovider",
-               "-p", "no:xdist", test]
+               "-p", "no:xdist", f"--scan-map-out={out}", test]
         try:
             subprocess.run(cmd, cwd=ROOT, env=env, timeout=limit, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=False)

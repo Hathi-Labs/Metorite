@@ -151,12 +151,31 @@ def test_the_gate_uses_the_map_and_keeps_each_safety_fence(repo, monkeypatch):
 
 
 def _seen(**over) -> dict:
-    return {"folders": ["src", "src/deep"], "files": ["src/a.py", "lib/one.py"], "sources": [],
+    return {"folders": ["src", "src/deep"], "files": ["src/a.py", "lib/one.py"], "sources": [], "written": [],
             "child": False, "outcomes": {"passed": 1}, **over}
 
 
 def test_an_entry_keeps_the_top_folders_and_the_files_outside_them(repo):
     assert scan_map.entry(SCANNER, _seen(), repo) == _entry(repo)
+
+
+def test_an_entry_goes_old_when_a_helper_with_the_folder_list_changes(repo):
+    """The helper only holds the list, and another helper names it. Neither lists a folder."""
+    _write(repo, "tests/unit/_roots.py", 'ROOTS = ["src"]\n')
+    _write(repo, "tests/unit/_helper.py", "from _roots import ROOTS\n")
+    _write(repo, SCANNER, SCANNER_BODY + "import _helper\n")
+    got = scan_map.entry(SCANNER, _seen(), repo)
+    assert got is not None and got["sources"] == ["tests/unit/_helper.py", "tests/unit/_roots.py", SCANNER]
+    _save(repo, {SCANNER: got})
+    assert _left_out(repo, "lib/two.py")
+    _write(repo, "tests/unit/_roots.py", 'ROOTS = ["src", "lib"]\n')
+    assert not _left_out(repo, "lib/two.py")
+
+
+def test_a_file_that_the_test_made_and_removed_is_left_out(repo):
+    seen = _seen(files=["lib/one.py", "lib/soon.json", "x.tmp"], written=["x.tmp", "lib/one.py"])
+    got = scan_map.entry(SCANNER, seen, repo)
+    assert got is not None and got["files"] == ["lib/one.py", "lib/soon.json"]
 
 
 @pytest.mark.parametrize("over", [
@@ -182,7 +201,7 @@ def tool(repo, monkeypatch):
     """The command on the small repo, with a measurement that only notes its calls."""
     calls: list[str] = []
     other = "tests/unit/test_scan_db.py"
-    _write(repo, other, SCANNER_BODY + "_DB_GATE = 1\n")
+    _write(repo, other, SCANNER_BODY + "_DB" + "_GATE = 1\n")
     new = _entry(repo, scan=["lib"])
     monkeypatch.setattr(scan_map, "ROOT", repo)
     monkeypatch.setattr(sel, "scanning_tests", lambda tests: {SCANNER, other})
@@ -232,12 +251,11 @@ def test_the_nightly_refresh_saves_the_map_and_survives_a_failure(monkeypatch):
 def _record(root: Path, body: str) -> dict:
     _write(root, "tests/unit/test_probe.py", body)
     out = root.parent / "seen.json"
-    env = {**os.environ, "SCAN_MAP_ROOT": str(root), "SCAN_MAP_OUT": str(out),
-           "PYTHONPATH": str(_ROOT / "scripts")}
+    env = {**os.environ, "PYTHONPATH": str(_ROOT / "scripts")}
     env.pop("PYTEST_ADDOPTS", None)
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "scan_map_plugin", "-p", "no:cacheprovider",
-         "--rootdir", str(root), "-c", os.devnull, "tests/unit/test_probe.py"],
+         "--rootdir", str(root), "-c", os.devnull, f"--scan-map-out={out}", "tests/unit/test_probe.py"],
         cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=240)
     assert out.is_file(), done.stdout + done.stderr
     return json.loads(out.read_text(encoding="utf-8"))
@@ -250,13 +268,18 @@ def test_the_recorder_sees_a_listing_and_a_read_through_a_helper(tmp_path):
     _write(root, "tests/unit/_look.py",
            'import os\nfrom pathlib import Path\n\ndef look():\n    list(os.walk("src"))\n'
            '    Path("lib/one.py").read_text()\n    Path("data/x.json").read_text()\n'
-           '    fd = os.open("fdir", os.O_RDONLY)\n    os.listdir(fd)\n    os.close(fd)\n')
+           '    Path("data/made.txt").write_text("")\n'
+           '    fd = os.open("fdir", os.O_RDONLY)\n    os.listdir(fd)\n    os.close(fd)\n'
+           '    fd = os.open("only_open", os.O_RDONLY)\n    os.close(os.open("in.txt", os.O_RDONLY, dir_fd=fd))\n')
     (root / "fdir").mkdir()
+    _write(root, "only_open/in.txt")
     seen = _record(root, 'import sys\nsys.path[:0] = ["tests/unit", "."]\nimport _look\nimport pkg.mod\n\n'
                          'def test_a():\n    _look.look()\n')
     assert seen["outcomes"] == {"passed": 1} and seen["child"] is False
-    assert seen["folders"] == ["fdir", "src", "src/deep"], "one of them by its descriptor"
-    assert set(seen["files"]) - {"fdir"} == {"data/x.json", "lib/one.py"}, "an import is not a read, and lib/two.py was not opened"
+    assert seen["written"] == ["data/made.txt"]
+    assert seen["folders"] == ["fdir", "only_open", "src", "src/deep"], "two of them by a descriptor"
+    # An import is not a read, and lib/two.py was not opened. in.txt comes with its folder.
+    assert seen["files"] == ["data/x.json", "in.txt", "lib/one.py"]
     assert seen["sources"] == ["tests/unit/_look.py", "tests/unit/test_probe.py"]
 
 

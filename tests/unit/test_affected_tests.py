@@ -1524,7 +1524,11 @@ def test_the_real_tree_scanners_follow_a_python_change_and_not_a_doc() -> None:
     for path in ("apps/services/gateway/gateway/routes/crm/auto_lead.py", "scripts/gen_artifact_kit.py"):
         out = sel.gate([path])
         for t in scanners:
-            assert out["full"] or f"tests/unit/{t}" in out["files"], (path, t)
+            name = f"tests/unit/{t}"
+            # CIV-33f: the map shows that some of them read nothing below scripts/.
+            left_out = name in sel.scanners_not_reached({name}, [path])
+            assert not left_out or path.startswith("scripts/"), (path, t)
+            assert out["full"] or left_out or name in out["files"], (path, t)
     docs = sel.gate(["project-docs/specs/" + "ci_velocity" + ".md"])
     for t in scanners:
         assert f"tests/unit/{t}" not in docs["files"], t
