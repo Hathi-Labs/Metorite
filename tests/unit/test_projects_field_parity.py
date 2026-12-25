@@ -629,6 +629,9 @@ _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
     ("GET", "/projects/needs-attention", "mine"): {"mine": True},
     ("GET", "/projects/my/inbox", "page"): {"view": "inbox", "page": 2},
     ("GET", "/projects/my/inbox", "page_size"): {"view": "inbox"},
+    # RSA-2e: the four lists of My tasks, and the filter by context.
+    ("GET", "/projects/my/inbox", "disposition"): {"view": "waiting"},
+    ("GET", "/projects/my/inbox", "context"): {"view": "next", "context": "@calls"},
     ("GET", "/projects/my/calendar", "start"): {
         "start": "2026-09-22",
         "end": "2026-09-29",
