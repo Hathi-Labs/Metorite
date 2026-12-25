@@ -12,8 +12,8 @@ reads is the host that httpx would call.
 
 Mutations that these tests catch (R7), each run on 2026-12-25:
 
-* M1: ``_tool_runner`` passes no org, or takes it from the arguments.
-* M2: ``_http_request`` skips the check, so a direct ``execute_tool`` calls out.
+* M1: ``_tool_runner`` passes no org, or the bound tenant wins.
+* M2: a call with no org skips the check, so a direct ``execute_tool`` calls out.
 * M3: ``check_call`` compares the end of the name, or the raw text.
 * M4: a failed read allows the call.
 * M5: the list check replaces ``_assert_public_host``.
@@ -22,6 +22,8 @@ Mutations that these tests catch (R7), each run on 2026-12-25:
 * M8: the guard reads ``parsed.host`` (the Unicode form) for a listed org.
 * M9: the PUT drops ``admin:settings:manage``, or the GET drops the admin gate.
 * M10: a Host header goes through.
+* M11: the PUT takes no lock.
+* M12: the flag reader answers False.
 
 ⚠️ A skip is not a pass. The gate is ``TENANT_LADDER_DATABASE_URL``.
 """
