@@ -55,6 +55,15 @@ export function oneWelcome(a: { navOn: boolean; myDay: boolean; card: boolean })
   return a.navOn && a.myDay && a.card;
 }
 
+/**
+ * Whether the one dialog offers "Show me around" (GD-5b, `assistant_guide.md`
+ * §4.1): the guide's switch is on for the org, and this is the greeting of a
+ * first visit. Where the founder's own step follows, that step holds the button.
+ */
+export function offersTour(a: { tourOn: boolean; greets: boolean; founderNext: boolean }): boolean {
+  return a.tourOn && a.greets && !a.founderNext;
+}
+
 /** The title of the one dialog. With no company name it says the product. */
 export function welcomeTitle(org: string | null | undefined, product: string): string {
   return `Welcome to ${org?.trim() || product}`;

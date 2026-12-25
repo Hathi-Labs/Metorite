@@ -53,6 +53,16 @@ def test_a_timed_out_everywhere_read_says_nothing_changed(monkeypatch) -> None:
     assert out == agents.SLOW_SEARCH_TEXT
 
 
+def test_a_timed_out_count_says_nothing_changed(monkeypatch) -> None:
+    async def slow_get(path, params=None):
+        _slow()
+
+    monkeypatch.setattr(agents, "_get", slow_get)
+    out = asyncio.run(agents.query_inbox(counts=True))
+    assert out == agents.SLOW_COUNTS_TEXT
+    assert "Nothing changed" in out and "account_id" in out
+
+
 def test_another_failure_still_raises(monkeypatch) -> None:
     async def broken_get(path, params=None):
         raise RuntimeError("boom")

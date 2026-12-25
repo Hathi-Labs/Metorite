@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from functools import cache
 from pathlib import Path
 
@@ -522,7 +523,38 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: 27 → 16: task 566 S1 (2026-12-24). The four app action sites and the publish
 #: approval in routes/apps moved to `tenant_session(<bound org>)` (-5). The count
 #: was 21 and not 27, so six new sites could pass. This figure is exact.
-H2_BASELINE_ELSEWHERE = 16
+#: 16 → 11: task 566 S0 (2026-12-24). Task 6760 moved the broadcast handler
+#: (-1). Four reads of the tenant catalog are discovery sites (-4). The number
+#: is gone: ``H2_OPEN_SITES`` names each site, so a new one cannot take the
+#: place of an old one.
+H2_OPEN_SITES: dict[tuple[str, str], str] = {
+    ("apps/services/gateway/gateway/routes/notes/copilot_context.py", "_local_context"):
+        "S5: the branch for a call with no `db`. No production caller takes it",
+    ("apps/services/gateway/gateway/routes/notes/copilot_agenda.py", "get_agenda"):
+        "S5: the branch for a call with no `db`. No production caller takes it",
+    ("apps/services/gateway/gateway/routes/notes/dispatch.py", "_dispatch_session"):
+        "S5: the `bound=False` path. No production caller takes it",
+    ("apps/services/gateway/gateway/routes/notes/live.py", "live_wanted"):
+        "S5: the branch for a call with no `db`. No route takes it",
+    ("apps/services/gateway/gateway/routes/workflows/service.py", "_resolve_workflow_organization"):
+        "S4: the tenant of a run that carries no organization. Each door "
+        "passes one since H-328 part (c)",
+    ("apps/services/gateway/gateway/routes/workflows/service.py", "_run_session"):
+        "S4: the session of a run with no organization. No door reaches it "
+        "since H-328 part (c)",
+    ("apps/services/gateway/gateway/routes/whatsapp/scheduler.py", "_live_account_ids"):
+        "S3: the enrichment loop, off while `WHATSAPP_ENRICHMENT` is off. It "
+        "must go per organization before that flag goes on",
+    ("apps/services/gateway/gateway/routes/whatsapp/scheduler.py", "_embed_account"):
+        "S3: the enrichment loop, as `_live_account_ids`",
+    ("apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py", "transcribe_pending"):
+        "S3: the enrichment loop, as `_live_account_ids`",
+    ("apps/services/gateway/gateway/routes/whatsapp/automation/groups.py", "summarize_stale_groups"):
+        "S3: the enrichment loop, as `_live_account_ids`",
+    ("apps/services/gateway/gateway/routes/crm/sync_zoho.py", "_run_cycle_locked"):
+        "the old Zoho engine. No loop and no route starts it. CRM-Z11 deletes it",
+}
+H2_BASELINE_ELSEWHERE = len(H2_OPEN_SITES)
 
 #: routes/apps holds no unbound site since task 566 S1 (2026-12-24). The app
 #: actions and the publish approval take the bound tenant. Fence:
@@ -738,6 +770,20 @@ def test_exempt_call_edge_allowlist_has_no_stale_entries() -> None:
 #: it with a 400. It never bills a guessed member. H-152 records the move to
 #: an RLS-EXEMPT read before FORCE RLS lands on these tables.
 H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
+    ("apps/services/email_ingestion/email_ingestion/scheduler.py",
+     "_list_organizations"):
+        "which organizations the mail scheduler sweeps. It lists the "
+        "RLS-EXEMPT `organization` table, and each sweep binds one of them",
+    ("apps/services/gateway/gateway/routes/tasks/calendar.py",
+     "_run_rollover_sweep"):
+        "which organizations the day rollover sweeps. It lists the RLS-EXEMPT "
+        "`organization` table, and each later read binds one of them",
+    ("packages/acb_auth/acb_auth/agent_operator.py", "read_first_party"):
+        "is this organization the operator? It reads `first_party` of the "
+        "RLS-EXEMPT `organization` table by id, and no tenant row",
+    ("packages/acb_common/acb_common/placement.py", "resolve_placement"):
+        "which database holds this organization? It reads the RLS-EXEMPT "
+        "`tenant_placement`, so it runs before a tenant session can open",
     ("apps/services/gateway/gateway/routes/workflows/service.py",
      "_workflow_billing_member"):
         "H-152: who pays for a workflow's model calls — the workflow owner, "
@@ -945,22 +991,40 @@ def test_tenant_discovery_sites_hold_exactly_one_read() -> None:
     )
 
 
+def _site_functions(rel: str) -> list[tuple[str, str]]:
+    """One (file, innermost function) for each `await get_db()` of a file."""
+    source = (_REPO / rel).read_text(encoding="utf-8-sig")
+    spans = [
+        (node.lineno, node.end_lineno or node.lineno, node.name)
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    out = []
+    for call in _GET_DB_CALL.finditer(source):
+        line = source.count("\n", 0, call.start()) + 1
+        inside = [s for s in spans if s[0] <= line <= s[1]]
+        out.append((rel, max(inside)[2] if inside else "<module>"))
+    return out
+
+
 def test_get_db_sites_elsewhere_only_ratchet_down() -> None:
-    total = sum(
-        n for f, n in _get_db_sites().items()
-        if not f.startswith("apps/services/gateway/gateway/routes/projects/")
-    ) - len(H2_TENANT_DISCOVERY_SITES)
-    assert total <= H2_BASELINE_ELSEWHERE, (
-        f"{total} unbound get_db() sites outside routes/projects — above the "
-        f"frozen H2 baseline of {H2_BASELINE_ELSEWHERE}. New code must use "
+    """Each unbound site outside routes/projects has a name and a reason.
+
+    ⚠️ Keyed on (file, function), never on a count. Until task 566 S0 this was
+    one number. It stood 6 above the real count, so new sites could pass."""
+    found = Counter(
+        site for rel in _get_db_sites()
+        if not rel.startswith("apps/services/gateway/gateway/routes/projects/")
+        for site in _site_functions(rel)
+    )
+    named = Counter([*H2_OPEN_SITES, *H2_TENANT_DISCOVERY_SITES])
+    assert not found - named, (
+        f"unbound get_db() with no name here: {dict(found - named)}. Use "
         f"tenant_session(); see saas_multitenancy_handover.md H2."
     )
-    if total < H2_BASELINE_ELSEWHERE:
-        # Progress must be BANKED, or the headroom becomes new-debt budget.
-        assert total > H2_BASELINE_ELSEWHERE - 25, (
-            f"H2 progress: {total} sites remain — lower H2_BASELINE_ELSEWHERE "
-            f"to {total} in this PR to bank it"
-        )
+    assert not named - found, (
+        f"sites that left the code: {dict(named - found)}. Remove each entry"
+    )
 
 
 # ── H6 ratchet — direct `get_session_factory()` opens are reviewed ──────────

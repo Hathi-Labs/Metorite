@@ -197,7 +197,7 @@ def test_only_the_composer_save_passes_exact_to() -> None:
     # The rule REPLY passes exact_to only for a To that the member typed into
     # the rule (EM-T10 review round 1). Its FORWARD makes a new draft.
     actions = _create_draft_calls(_GATEWAY / "email" / "automation" / "actions.py")
-    rule_calls = actions.pop("_apply_rule_actions")
+    rule_calls = actions.pop("_reply_draft") + actions.pop("_apply_rule_actions")
     rule_reply = [c for c in rule_calls
                   if any(kw.arg == "reply_to_message_id" for kw in c.keywords)]
     assert len(rule_calls) == 2 and len(rule_reply) == 1

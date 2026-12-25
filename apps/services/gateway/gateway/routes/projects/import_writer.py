@@ -63,6 +63,7 @@ from gateway.routes.projects.core import (
     record_activity,
     reserve_task_numbers,
     resolve_visibility_for,
+    seed_order_board,
     status_order_sql,
     status_owner_id,
     update_row,
@@ -521,6 +522,9 @@ async def _write_nodes(
             node_ids[spec.ref] = node_id
             created_nodes.append(node_id)
             root_of[spec.ref] = root_of[spec.parent_ref] if spec.parent_ref else node_id
+            if spec.kind != "space":
+                # A space gets its board from `_seed_root`.
+                await seed_order_board(db, node_id, admin)
             if spec.kind == "space":
                 counts["spaces"] += 1
                 await _seed_root(db, node_id, admin)

@@ -15,10 +15,14 @@ main.go
 memory_test.go
 messages.go
 messages_test.go
+people.go
+people_test.go
 relay.go
 relay_test.go
 seal.go
 seal_test.go
+send.go
+send_test.go
 state.go
 store.go
 store_test.go

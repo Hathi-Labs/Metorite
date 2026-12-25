@@ -354,7 +354,9 @@ feed's own cache key, so no route and no `starter` flag exist.
 
 `starterPills` in `src/lib/starterPills.ts` is the one rule, and it is pure.
 With no feed, the pills fall back to the fixed list. No model writes a
-starter pill.
+starter pill. With `NEXT_PUBLIC_GET_STARTED_CARD` on, the fixed list of a member
+who answered the welcome question is the three asks of that answer
+(`onboarding.md` §12.2, OB-10).
 
 **CF-4b replaces the headline rule** (D-CF-8). A pill is now an action
 prompt. Only a card of the groups `now`, `needs_you` and `ready` fills a
