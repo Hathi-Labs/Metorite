@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -255,7 +256,8 @@ async def app_names(db: Any, *, member: str, org: str | None,
     an install card. An app that the member cannot open is not in the answer, so
     the card says "another app" and does not say that the app exists.
 
-    The name of an app comes from its author, so the owner always goes with it."""
+    The name of an app comes from its author, so the owner always goes with it, and the
+    name holds no quote and no bracket (task 6835)."""
     if not ids:
         return {}
     out: dict[str, dict[str, str]] = {}
@@ -274,8 +276,14 @@ async def app_names(db: Any, *, member: str, org: str | None,
     return out
 
 
+#: The quote signs that Unicode does not class as an opening or closing sign.
+_QUOTE_SIGNS = frozenset("\"`\u02ba\u02dd\u02ee\u05f4\u2033\u2036\u3003\uff02\uff40")
+
+
 def _plain(manifest: Mapping[str, Any]) -> str:
-    """The name of the version, or nothing when it holds a hidden character."""
+    """The name of the version, or nothing when it holds a hidden character. A card shows
+    the name in quotes. So each quote and each bracket goes, because the name could seem to
+    end at one, with false words after it (task 6835). An apostrophe stays."""
     from acb_skills import skill_packs
 
     found = manifest.get("name")
@@ -283,4 +291,7 @@ def _plain(manifest: Mapping[str, Any]) -> str:
         skill_packs.check_viewer_name(found if isinstance(found, str) else "")
     except ValueError:
         return ""
-    return found.strip() if isinstance(found, str) else ""
+    text = found if isinstance(found, str) else ""
+    text = text.replace("\u2018", "'").replace("\u2019", "'")
+    return "".join(c for c in text if c not in _QUOTE_SIGNS
+                   and unicodedata.category(c) not in ("Pi", "Pf", "Ps", "Pe")).strip()

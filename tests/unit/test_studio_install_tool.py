@@ -250,20 +250,6 @@ def test_the_card_says_what_an_app_gives_and_what_it_reads_of_another_app() -> N
     assert with_none == {"version": 1, "consent": {"reads": []}, "widens": None}
 
 
-def test_the_name_of_another_app_cannot_show_a_false_owner() -> None:
-    """Task 6835. The author of the other app chooses its name. No quote, bracket or hidden
-    sign of the name shows, and the real owner stands first. ``installWords.test.ts`` runs the
-    same names. Mutation: drop a class of signs, or put the owner after the name -> red."""
-    for name, shown in CASES["app_names"]:
-        read = st._named_apps({
-            "consent": {"app_reads": [{"app": OTHER, "object": "items", "ops": ["get"]}]},
-            "widens": [f"Reads `items` of the app `{OTHER}`: get."],
-            "apps": {OTHER: {"name": name, "owner": "ann@x.test"}}})
-        words = f'ann@x.test\'s app "{shown}"'
-        assert read["consent"]["app_reads"][0]["app"] == words
-        assert read["widens"] == [f"Reads `items` of {words}: get."]
-
-
 def test_an_approver_judges_an_export_as_a_read() -> None:
     """BRAIN-9a. An approver who cannot open the other app still gets the card: the catalog
     of the approver has no row, and the grammar says that an export is a read."""

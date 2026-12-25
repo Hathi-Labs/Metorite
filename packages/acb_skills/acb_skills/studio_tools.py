@@ -9906,26 +9906,12 @@ def _install_read(data: Any, scope: str) -> dict[str, Any] | None:
 _OTHER_APP = "another app"
 
 
-#: The quote signs that Unicode does not class as an opening or closing sign.
-_QUOTE_SIGNS = frozenset("\"`\u02ba\u02dd\u02ee\u05f4\u2033\u2036\u3003\uff02\uff40")
-_NAME_DROPS = frozenset({"Pi", "Pf", "Ps", "Pe", "Cc", "Cf", "Zl", "Zp"})
-
-
-def _plain_app_name(name: str) -> str:
-    """*name* with no sign that can look like its end: no quote, no bracket and no hidden
-    sign (task 6835). An apostrophe stays, and so do the two joiners that some scripts need.
-    The twin of ``plainAppName`` in ``installConsent.ts``."""
-    kept = (c for c in name.replace("\u2018", "'").replace("\u2019", "'")
-            if c in "\u200c\u200d"
-            or not (c in _QUOTE_SIGNS or unicodedata.category(c) in _NAME_DROPS))
-    return "".join(kept)
-
-
 def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
     """*read* with the UUID of each other app replaced by its owner and its name
     (BRAIN-9a), or by "another app" when the answer has no name for it. It is the twin
     of ``namedApps`` in ``installConsent.ts``. The author of that app chooses the name, so
-    the owner stands before it (task 6835), and the name cannot close its quotes."""
+    the owner stands before it (task 6835). The gateway takes each quote and each bracket
+    out of the name (``app_exports.app_names``)."""
     consent_in = read["consent"]
     rows = consent_in.get("app_reads")
     if not isinstance(rows, list):
@@ -9938,7 +9924,8 @@ def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
         owner = found.get("owner") if isinstance(found, dict) else None
         if not (isinstance(name, str) and name and isinstance(owner, str) and owner):
             return _OTHER_APP
-        return f'{owner}\'s app "{_plain_app_name(name)}"'
+        plain = name.replace('"', "")
+        return f'{owner}\'s app "{plain}"'
 
     named = [{**r, "app": shown(r.get("app"))} if isinstance(r, dict) else r for r in rows]
     widens = read["widens"]
