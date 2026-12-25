@@ -231,7 +231,8 @@ async def _refuse_changed(db: Any, draft_id: str, expect: DraftExpect) -> None:
 async def list_scheduled(
     user: UserContext = Depends(get_current_user),
 ) -> list[ScheduleRow]:
-    """The caller's open schedules, and those that failed in the last week."""
+    """The caller's open schedules, and those of the last week that failed or
+    that hold a note: the mail went, and its draft still shows (task 6779)."""
     _off()
     owner = (user.email or "").strip()
     async with _tenant_session() as db:
@@ -239,7 +240,8 @@ async def list_scheduled(
             "SELECT s.id, s.account_id, s.draft_id, s.send_at, s.status, s.expect, "
             "s.error, s.subject FROM email_scheduled_sends s "
             "WHERE lower(s.owner_email) = lower(:owner) AND (s.status IN ('queued', 'sending') "
-            "OR (s.status = 'failed' AND s.updated_at > now() - interval '7 days')) "
+            "OR ((s.status = 'failed' OR (s.status = 'sent' AND s.error IS NOT NULL)) "
+            "AND s.updated_at > now() - interval '7 days')) "
             "ORDER BY s.send_at LIMIT 100"), {"owner": owner})).fetchall()
     return [_row(r) for r in rows]
 
@@ -316,11 +318,13 @@ async def _claim(org: str) -> list[Any]:
 
 async def _finish(org: str, schedule_id: str, *, error: str | None) -> None:
     """Mark a row sent or failed. The send drops the draft row, and SET NULL
-    keeps this row, so a sent row keeps its history."""
+    keeps this row, so a sent row keeps its history. A sent row keeps the note
+    of ``_note_stays`` too."""
     async with tenant_session(org) as db:
         await db.execute(text(
             "UPDATE email_scheduled_sends SET status = CAST(:st AS text), "
-            "error = CAST(:err AS text), updated_at = now(), "
+            "error = CASE WHEN CAST(:st AS text) = 'sent' THEN error "
+            "ELSE CAST(:err AS text) END, updated_at = now(), "
             "sent_at = CASE WHEN CAST(:st AS text) = 'sent' THEN now() END "
             "WHERE id = CAST(:id AS uuid)"),
             {"st": "failed" if error else "sent", "err": (error or None) and error[:500],
@@ -407,6 +411,25 @@ async def _member(owner: str, org: str) -> UserContext | str:
         access, user_id=user_id, organization_id=org)
 
 
+#: The note of a scheduled mail that went out while its draft stays (task 6779).
+SENT_DRAFT_STAYS = ("The email was sent, but its draft still shows in Drafts. "
+                    "Do not send it again.")
+
+
+async def _note_stays(org: str, schedule_id: str) -> None:
+    """Put the note on the row that sends now. ``_finish`` keeps it on a sent row,
+    and the list shows it. It never raises: the mail went, so no fault here may
+    make the row ``failed``."""
+    try:
+        async with tenant_session(org) as db:
+            await db.execute(text(
+                "UPDATE email_scheduled_sends SET error = CAST(:note AS text) "
+                "WHERE id = CAST(:id AS uuid) AND status = 'sending'"),
+                {"note": SENT_DRAFT_STAYS, "id": schedule_id})
+    except Exception as exc:  # noqa: BLE001 - see above
+        _log.warning("email.send_later_note_lost", error=type(exc).__name__)
+
+
 async def _send_one(org: str, row: Any) -> tuple[str | None, BackgroundTasks | None]:
     """Send one claimed row as its owner. ``(None, tasks)`` when it went, else
     ``(why, None)``. The caller records the result, and only then runs the
@@ -420,12 +443,14 @@ async def _send_one(org: str, row: Any) -> tuple[str | None, BackgroundTasks | N
         # WS-PZ MM-1: the job sends, and the member pressed nothing now. So
         # the act record takes no row for this send (personalization.md §19.4).
         with member_actions.job_acts():
-            await send_draft_endpoint(
+            out = await send_draft_endpoint(
                 DraftSendRequest(account_id=str(row.account_id), draft_id=str(row.draft_id),
                                  expect=DraftExpect(**exp)),
                 background, member)
     except Exception as exc:  # noqa: BLE001 - each row reports its own failure
         return _why(exc), None
+    if isinstance(out, dict) and out.get("recorded") is False:
+        await _note_stays(org, str(row.id))
     return None, background
 
 
