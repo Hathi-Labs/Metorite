@@ -1,11 +1,11 @@
 -- ============================================================================
--- 843_email_signature_earlier_renders.sql - the last three signatures of a
+-- 845_email_signature_earlier_renders.sql - the last three signatures of a
 -- mailbox from before an edit (WS-17 SG-3d, Metorite task 2498)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §23.3.10 (SG-3d), SG-Q4
 --   · R1 · R5 · R6.
 --
--- R1: on 2026-12-25 main ends at 837, and open branches hold 838 to 842.
+-- R1: on 2026-12-25 main ends at 837, and open branches hold 838 to 844.
 --   Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: the signature stands in the text of a draft. After an edit of the
