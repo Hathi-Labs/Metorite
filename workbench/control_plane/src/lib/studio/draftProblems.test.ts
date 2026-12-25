@@ -389,7 +389,7 @@ describe("a notes object (D22b-1)", () => {
 describe("the sensitivity table that both twins read (SHARE-2a)", () => {
   // Mutation: drop the `checkSensitivity` call in `checkDraft`. Each case with a path turns red.
   const table = JSON.parse(readFileSync(new URL("../../../../../tests/fixtures/studio_sensitivity_cases.json", import.meta.url), "utf8")) as {
-    cases: { name: string; at: string[]; objects: Record<string, unknown>[]; actions?: unknown[]; views?: unknown[] }[];
+    cases: { name: string; at: string[]; objects: Record<string, unknown>[]; actions?: unknown[]; views?: unknown[]; exports?: unknown[] }[];
   };
   const head = { studio: 1, id: "pay_app", name: "Pay", purpose: "Pay runs.", roles: ["hr"], actions: [], views: [] };
 

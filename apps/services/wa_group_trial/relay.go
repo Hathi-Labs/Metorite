@@ -48,6 +48,9 @@ type relay struct {
 	// can give the LID later than the pairing, so each message asks again.
 	mine func() []types.JID
 
+	heard     heardList  // the messages that Mira can answer (send.go)
+	answering sync.Mutex // one answer at a time
+
 	who     sync.Mutex
 	jid     string // the device JID, as "<phone>:<device>@s.whatsapp.net"
 	name    string
@@ -398,6 +401,7 @@ func (r *relay) settleAway(from time.Time) {
 // away ends that time in the state file.
 func (r *relay) took(b batch, answer verdict, said stored) {
 	r.count(answer)
+	r.remember(b, said)
 	r.onAnswer(b, said)
 	if b.Gap != nil && b.Gap.Reason == "offline" {
 		r.mu.Lock()
