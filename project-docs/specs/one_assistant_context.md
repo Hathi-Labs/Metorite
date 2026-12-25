@@ -6,6 +6,8 @@ built, dark behind `CHAT_CONSTRAINTS` (2026-10-25, "As built" below). OA-5
 is BUILT (2026-10-25): the report is `docs/one_assistant_measure_2026-10-25.md`.
 TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `search` arm, scripted only, in `evals/one_assistant_measure`. TS-5b is BUILT (2026-11-15, task 3289, stacked on TS-2a PR 3): the `find_tools` plans, the scripted pass of the `search` arm and the cap chat `stu_cap`. No live run, no spend.
 
+**Task 6857 is BUILT (2026-12-25, not merged).** `create_project` is in `projects-bulk`. A named pack comes back after the cap loop, and leave order 6 lets one Projects pack replace its sibling (§11.5.4).
+
 **CAPS-2 is BUILT (2026-12-06, task 5429, owner order).** It raises the spawn caps of §6.2 and the store caps of §7.1. The new values are in §6.2 and §7.1. The older "As built" notes keep the values of their date.
 
 **RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
@@ -4268,8 +4270,9 @@ When a needed pack does not fit, held packs leave in this order until it fits:
 3. Packs that came in only by the words of the member, the last one first (step 2, D169 item 8 as amended).
 4. **New.** A pack of the surface, or a pack whose calls all returned, that the words of this turn do not name. The least recently called leaves first.
 5. **New.** A pack that this turn names and whose calls all returned, when the words of this turn name the pack that comes in too. The least recently called leaves first.
+6. **New (task 6857).** A pack of the same family as the pack that comes in, whose calls all returned, also when the words of this turn name it. A family is a core pack and the packs that name it in `replaces_core`. The least recently called leaves first. A sibling that does not make the room stays.
 
-**Never.** A pack with a call in flight, or with a card that waits (D169 item 8). A pack that a loaded skill needs (`PackRun.needs`).
+**Never.** A pack with a call in flight, or with a card that waits (D169 item 8). A pack that a loaded skill needs (`PackRun.needs`). For orders 4 to 6, a pack that another load call of the same step added (`PackRun.loads`).
 
 - **The room rule has its own switch.** With `SEAMLESS_TOOLS_ORGS` on, `spare` and `_leave_order` act also where `HELD_CARD_WRITES_ORGS` is off. The held writes of D169 keep their own switch.
 - **G1 (rung 0).** In the cap loop of `choose`, packs leave in this order, until the count guard holds:
@@ -4278,6 +4281,8 @@ When a needed pack does not fit, held packs leave in this order until it fits:
   3. a sticky pack that this turn names, least recently used first
 
   This order keeps D169 item 8: a new need never loses to an old sticky pack. It agrees with steps 2 and 3 of the list above. Among the new packs, STL-1 keeps the rule of task 1573. A pack of the surface only leaves before a pack of the words.
+
+  **Task 6857.** After the loop, a named specific pack comes back when it fits then (`_bring_back`). This acts only when the loop moved out two or more named specific packs of one family. `projects-bulk` comes first, then the pack with the fewest tools. When a new core pack is alone and no specific pack fits beside it, the first one that fits takes its place.
 
   Named packs can remain over the guard. Then the pack that came in last by the words of this turn stays out of the request. Its load fails closed, and the model-only note says: finish this part first, then load it. This is a real limit (L6), and no text names a tool or a later message.
 - **The terms in code (the STL-4 audit).**

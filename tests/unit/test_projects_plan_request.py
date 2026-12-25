@@ -16,6 +16,7 @@ Run: ``uv run pytest tests/unit/test_projects_plan_request.py -q``.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ pytest.importorskip("agent_framework", reason="MAF not installed")
 from acb_common import get_settings
 from acb_skills import skill_families as sf
 from acb_skills import tool_packs as tp
+from orchestrator import _tool_injection as ti
 
 from tests.unit._egress_mark_store import install_memory_mark_store
 from tests.unit.test_load_skill_tools import (
@@ -104,6 +106,28 @@ def test_the_words_of_the_plan_request_name_their_packs(
     assert _layers(words) == want
 
 
+@pytest.mark.parametrize("words", [
+    "create the project status report", "add the project update for this week",
+    "add the project to the weekly report", "set up the project statuses",
+    "add the project tag to these tasks", "create the project milestones",
+    "what new projects did we win?",
+])
+def test_the_project_as_a_part_of_a_name_names_no_new_project(words: str) -> None:
+    """F2 of the review. Mutation: put a bare "create the project" back in the
+    bulk words -> red."""
+    assert tp.matched_layer(BULK, words) is None and tp.matched_layer(PLAN, words) is None
+
+
+@pytest.mark.parametrize("words", [
+    "create the project status report", "add the project update for this week",
+    "add the project to the weekly report",
+])
+def test_a_project_report_on_the_email_page_keeps_the_mail_pack(words: str) -> None:
+    """F2 of the review: the bulk pack pushed ``email`` out. Mutation: as above."""
+    choice = tp.choose(_turn(words, "email"), allowed=EVERY, base_tools=80)
+    assert "email" in choice.slugs, choice
+
+
 def test_the_repository_words_name_the_planning_pack() -> None:
     """``set_project_github_repo`` is a setting of a project, so it is in
     ``projects-plan``. Mutation: leave its words in the bulk pack -> red."""
@@ -143,6 +167,188 @@ async def test_past_the_room_the_two_packs_swap(store) -> None:
             answer = await _call_with(loader, {"packs": [incoming]}, live)
             assert answer.startswith("Loaded the Projects"), answer
             assert run.holds() == (incoming,) and len(live) <= tp.SEAMLESS_REQUEST_TOOLS
+
+
+#: F1 of the review: the words name the core, the planning and the bulk pack.
+THREE = (
+    "Create the GTM project plan with 11 sub-projects and 53 tasks",
+    "Set up a project plan with tasks",
+    "create a new project with tasks and set a project deadline",
+)
+
+
+@pytest.mark.parametrize("surface", ["", "projects"])
+@pytest.mark.parametrize("words", THREE)
+@pytest.mark.parametrize(("base", "want"), [(80, (CORE, BULK)), (85, (BULK,)), (90, (BULK,))])
+def test_a_request_that_names_three_packs_holds_create_project(
+    words: str, surface: str, base: int, want: tuple[str, ...],
+) -> None:
+    """The cap loop moved the bulk pack out, then the planning pack, and left the
+    core pack alone. Mutation: drop ``_bring_back`` -> red."""
+    choice = tp.choose(_turn(words, surface), allowed=EVERY, base_tools=base)
+    assert {CORE, PLAN, BULK} <= {s for s in EVERY if tp.matched_layer(s, words)}
+    assert choice.slugs == want, choice
+    assert set(choice.layers) == set(want) and choice.evicted == ()
+    assert set(choice.skipped) == {CORE, PLAN, BULK} - set(want), choice
+
+
+@pytest.mark.parametrize("base", [80, 85, 90])
+def test_an_answer_to_an_agent_never_loads_the_planning_pack_alone(base: int) -> None:
+    """The words name the planning and the authority pack, and only the authority
+    pack holds ``answer_agent_question``. Mutation: put the pack that the cap loop
+    moved out last first -> the planning pack alone at 90 -> red."""
+    words = "give my answer to the agent on the extruder task: use the staging box"
+    choice = tp.choose(_turn(words), allowed=EVERY, base_tools=base)
+    assert "projects-authority" in choice.slugs, choice
+
+
+@pytest.mark.parametrize("base", [85, 90])
+def test_one_named_specific_pack_is_no_case_of_the_bring_back(base: int) -> None:
+    """On the Email page the words "archive this task" name one specific pack, so
+    the choice is the one of before. Mutation: drop the count of two -> red."""
+    choice = tp.choose(_turn("archive this task", "email"), allowed=EVERY, base_tools=base)
+    assert choice.slugs == (CORE,), choice
+
+
+def test_a_sticky_pack_that_the_words_name_comes_back_too() -> None:
+    """A sticky pack that comes back leaves ``evicted``, else its state would
+    drop. Mutation: leave it in ``evicted`` -> red."""
+    order, skipped, evicted = [CORE], [], [PLAN, BULK]
+    turn = _turn(THREE[0], sticky=(tp.Sticky(BULK, (1, 0), 1),), turn=2)
+    tp._bring_back(turn, order, [PLAN, BULK], {BULK: turn.sticky[0]}, skipped, evicted,
+                   lambda slugs: len(slugs) > 2)
+    assert order == [CORE, BULK] and evicted == [PLAN] and skipped == []
+
+
+# ── 2b. The loader goes from one Projects pack to its sibling (F3) ──────────
+
+
+def _held(words: str, base: int, slug: str) -> tp.PackRun:
+    choice = tp.choose(_turn(words), allowed=EVERY, base_tools=base)
+    assert choice.slugs == (slug,), choice
+    return _run(_turn(words), choice)
+
+
+SIBLINGS = [
+    ("Create a new project called Aroh GTM with a target date of 30 January", BULK),
+    ("Create a new project called Aroh GTM and block task two on task one", BULK),
+    ("Make a new project for the website and link the repository acme/web", BULK),
+    ("show my tasks in the Website project", CORE),
+]
+
+
+@pytest.mark.parametrize("base", [80, 85, 90])
+@pytest.mark.parametrize(("words", "held"), SIBLINGS)
+async def test_a_sibling_pack_loads_after_a_tool_of_the_held_pack_ran(
+    words: str, held: str, base: int, store,
+) -> None:
+    """The root cause: a Projects pack that ran never left for its sibling, so
+    the planning pack refused. Mutation: drop order 6 of ``spare`` -> red."""
+    turn = _turn(words)
+    choice = tp.choose(turn, allowed=EVERY, base_tools=base)
+    assert held in choice.slugs and PLAN not in choice.slugs, choice
+    run = _run(turn, choice)
+    for slug in choice.slugs:
+        _ran(run, slug)
+    live = await _pack_live(choice.slugs, base)
+    loader = _set_loader(run, (PLAN,))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": [PLAN]}, live)
+    assert answer.startswith("Loaded the Projects planning tools"), answer
+    assert PLAN in run.holds() and len(live) <= tp.SEAMLESS_REQUEST_TOOLS
+
+
+async def test_a_tool_in_flight_or_an_open_card_blocks_the_move(store, monkeypatch) -> None:
+    """The real ``_pack_call`` waits on its card, so the call is in flight. The
+    load says to finish it. After the answer the same load moves the pack out.
+    Mutation: drop the test of ``flight`` for order 6 -> red."""
+    words = SIBLINGS[0][0]
+    run = _held(words, 80, BULK)
+    live = await _pack_live((BULK,), 80)
+    loader = _set_loader(run, (PLAN,))
+    answered = asyncio.Event()
+
+    async def waits_on_a_card() -> str:
+        await answered.wait()
+        return "made"
+
+    monkeypatch.setattr(ti, "_gate_injected_tool", lambda fn: fn)
+    call = ti._pack_call(waits_on_a_card, "projects-assistant", False, loader.run_key, BULK)
+    with _in_run(loader):
+        task = asyncio.create_task(call())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert run.flight == {BULK: 1}, run.flight
+        answer = await _call_with(loader, {"packs": [PLAN]}, live)
+        assert answer == tp.LOAD_PAST_CAP_WAIT.format(
+            label=tp._label(PLAN), slug=PLAN), answer
+        assert run.holds() == (BULK,)
+        answered.set()
+        assert await task == "made"
+        answer = await _call_with(loader, {"packs": [PLAN]}, live)
+    assert answer.startswith("Loaded the Projects planning tools"), answer
+    assert run.holds() == (PLAN,)
+
+
+async def test_a_pack_that_the_same_step_loaded_never_leaves(store) -> None:
+    """Two load calls of one step. The second never moves out the pack of the
+    first. A load of a later step may. Mutation: drop the test of ``arrived``
+    -> the second load wins -> red."""
+    run = _held("show my tasks in the Website project", 90, CORE)
+    _ran(run, CORE)
+    live = await _pack_live((CORE,), 90)
+    loader = _set_loader(run, (PLAN, BULK))
+    with _in_run(loader):
+        one, two = await asyncio.gather(
+            _call_with(loader, {"packs": [PLAN]}, live),
+            _call_with(loader, {"packs": [BULK]}, live))
+        assert one.startswith("Loaded the Projects planning tools"), one
+        assert not two.startswith("Loaded") and run.holds() == (PLAN,), two
+        assert run.arrived == []
+        later = await _call_with(loader, {"packs": [BULK]}, live)
+    assert later.startswith("Loaded the Projects bulk") and run.holds() == (BULK,), later
+
+
+async def test_two_siblings_do_not_swap_without_end(store) -> None:
+    """``SWAP_LIMIT`` holds for the family too: each pack leaves twice at most.
+    Mutation: drop its test for order 6 -> red."""
+    run = _held("show my tasks in the Website project", 90, CORE)
+    live = await _pack_live((CORE,), 90)
+    loader = _set_loader(run, (PLAN,))
+    with _in_run(loader):
+        for held, incoming in ((CORE, PLAN), (PLAN, CORE)) * tp.SWAP_LIMIT:
+            _ran(run, held)
+            assert (await _call_with(loader, {"packs": [incoming]}, live)).startswith("Loaded")
+        _ran(run, CORE)
+        last = await _call_with(loader, {"packs": [PLAN]}, live)
+    assert last == tp.LOAD_PAST_CAP_PLAIN.format(label=tp._label(PLAN)), last
+    assert run.holds() == (CORE,)
+
+
+async def test_the_core_pack_leaves_only_when_that_makes_the_room(store) -> None:
+    """The core and the bulk pack ran, the core pack first. The core pack leaves
+    when that makes the room. When only the larger bulk pack makes it, the core
+    pack stays. Mutation: move both out -> red."""
+    turn = _turn(FIRST)
+    run = _run(turn, tp.choose(turn, allowed=EVERY, base_tools=76))
+    _ran(run, CORE)
+    _ran(run, BULK)
+    live = await _pack_live((CORE, BULK), 76)
+    # 76 + 23 + 26 = 125: one of the two leaves, the one that ran longest ago.
+    assert tp._room_for(run, live, 26, run.spare(PLAN), slug=PLAN) == (CORE,)
+    # A larger pack: the core pack would not make the room, the bulk pack would.
+    small = [t for t in live if tp._pack_of(t) != CORE or t is live[76]]
+    assert tp._room_for(run, small, 40, (CORE, BULK), slug=PLAN) == (BULK,)
+
+
+def test_another_family_never_leaves_by_the_family_rule() -> None:
+    """``email`` ran and the words name it, so it stays for a Projects pack.
+    Mutation: give order 6 to every pack -> red."""
+    turn = _turn("read the email from Ravi and show my tasks")
+    run = _run(turn, tp.Choice(("email", CORE), {"email": "words", CORE: "words"}, {}))
+    _ran(run, "email")
+    _ran(run, CORE)
+    assert run.spare(PLAN) == (CORE,)
 
 
 # ── 3. The follow-up turns ──────────────────────────────────────────────────
@@ -215,6 +421,6 @@ def test_the_core_rules_send_a_new_project_to_the_bulk_pack() -> None:
     """The chat said "I cannot create a project" while a pack held the tool.
     Mutation: drop a sentence -> red."""
     rules = _flat(tp.rules_for(CORE))
-    assert ("Never say that you cannot do work that an offered pack holds. "
-            "Load it first.") in rules
-    assert "projects-bulk holds many tasks at once, new projects and subprojects," in rules
+    assert "Never say that you cannot do work of an offered pack. Load it first." in rules
+    assert "projects-bulk holds many tasks at once, new projects, subprojects," in rules
+    assert "projects-plan holds analytics, capacity, plans, links, settings, GitHub link." in rules

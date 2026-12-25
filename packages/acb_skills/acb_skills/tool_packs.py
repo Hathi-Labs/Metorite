@@ -840,12 +840,12 @@ No Projects agent exists to hand a task to.
   mail, a call or a chat. Call it at once there. Do not ask which project. The
   member's own triage is set_my_overlay, and it never touches the team's
   board.
-- Never say that you cannot do work that an offered pack holds. Load it first.
+- Never say that you cannot do work of an offered pack. Load it first.
 - Work that these tools cannot do: projects-plan holds analytics, capacity,
-  plans and links. projects-reports holds reports. projects-structure holds
-  statuses, tags, fields, access and views. projects-reminders holds
+  plans, links, settings, GitHub link. projects-reports holds reports.
+  projects-structure holds statuses, tags, fields, access, views. projects-reminders holds
   reminders, areas and notifications. projects-bulk holds many tasks at once,
-  new projects and subprojects, archive, delete and edit forms. projects-authority holds authority pages.
+  new projects, subprojects, archive, delete and edit forms. projects-authority holds authority pages.
   projects-cycles holds cycles (sprints). projects-waiting holds asks. When
   load_skill_tools offers one, load it. Else
   call call_agent with agent_name "projects-assistant" and the task.
@@ -1402,11 +1402,14 @@ _PROJECTS_BULK_WORDS = (
     "delete the done", "delete all done", "delete the completed",
     "rest of the done", "rest of the completed",
     # Task 6857: create_project is in this pack. A bare "project" stays out.
-    "create a project", "create a new project", "create the project",
-    "create project", "create projects", "new project", "new projects",
-    "add a project", "add a new project", "add the project", "make a project",
-    "make the project", "set up a project", "set up the project",
-    "start a project", "sub-project", "sub-projects", "subproject", "subprojects",
+    # "create the project" alone is out: "create the project status report" is a
+    # mail or a report turn. So "the project" needs a word that ends the name.
+    "create a project", "create a new project", "create project", "new project",
+    "add a project", "add a new project", "make a project", "set up a project",
+    "start a project",
+    *(f"{verb} the project {tail}" for verb in ("create", "make", "set up")
+      for tail in ("and", "with", "for", "called", "named")),
+    "sub-project", "sub-projects", "subproject", "subprojects",
 )
 #: The words of the reminders pack. A reminder is its own object (D114), not a
 #: task. A bare "alert" or "ping" is out: a mail or a CRM turn uses them.
@@ -5414,6 +5417,15 @@ class PackRun:
     #: STL-4. The packs that :meth:`spare` gave by order 4 or 5. For such a
     #: pack, :meth:`can_leave` reads :attr:`flight`, not :attr:`ran`.
     late: set[str] = field(default_factory=set, compare=False, repr=False)
+    #: Task 6857. For each pack that a load added, the number of that load.
+    #: Only :meth:`add` writes it.
+    loads: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
+    #: Task 6857. While a load runs, it holds one number: the last number of
+    #: :attr:`loads` when its call arrived. Else it is empty. A pack with a
+    #: higher number came in by a sibling call of the same step, so
+    #: :meth:`spare` never gives it. Only :meth:`LoadSkillTools.process` writes
+    #: it, under :attr:`lock`.
+    arrived: list[int] = field(default_factory=list, compare=False, repr=False)
     #: RSA-2. The owners of :data:`RETIRED_OWNERS` that this run retires. Their
     #: specialist tool, persona text and registry entry left the run, and each
     #: hand-off to them answers :data:`LOAD_RETIRED_PLAIN`. They are in
@@ -5526,8 +5538,13 @@ class PackRun:
         5. A pack that the words name and whose calls all returned, only when
            the words name *incoming* too.
 
+        6. Task 6857: a pack of the family of *incoming* (:func:`_family_core`)
+           with no call in flight, also when it ran and the words name it. The
+           member's work goes from one Projects pack to its sibling, and a
+           refusal there read as "I cannot create a project".
+
         Each sorts by its last call, the least recent first, then by its first
-        load. A pack with a call in flight never leaves, and a pack that left
+        load. A pack that a sibling call of the same step loaded never leaves. A pack with a call in flight never leaves, and a pack that left
         :data:`SWAP_LIMIT` times is not spare. With the flag off, the answer
         is the answer of orders 1 and 2, as before."""
         return self._spare(incoming)
@@ -5555,6 +5572,7 @@ class PackRun:
 
         def _late(slug: str) -> bool:
             return (slug not in early and slug not in self.needs
+                    and not (self.arrived and self.loads.get(slug, 0) > self.arrived[-1])
                     and self.leaves_n.get(slug, 0) < SWAP_LIMIT
                     and (settled or self.flight.get(slug, 0) <= 0))
 
@@ -5568,8 +5586,12 @@ class PackRun:
                and _late(slug)}, key=_key)
         fives = sorted((slug for slug in returned if slug in self.named),
                        key=_key) if incoming in self.named else []
-        self.late.update(fours, fives)
-        return (*olds, *news, *fours, *fives)
+        core = _family_core(incoming)
+        kin = sorted((slug for slug in now if core and _family_core(slug) == core
+                      and slug != incoming and slug not in fours and slug not in fives
+                      and _late(slug)), key=_key)
+        self.late.update(fours, fives, kin)
+        return (*olds, *news, *fours, *fives, *kin)
 
     def waiting(self, incoming: str = "") -> tuple[str, ...]:
         """STL-4. The held packs with a call in flight that :meth:`spare` would
@@ -5582,8 +5604,8 @@ class PackRun:
     def can_leave(self, slug: str) -> bool:
         """True when pack *slug* of :meth:`spare` may still leave, after an
         await. Orders 1 to 3 keep the test of :attr:`ran`: a tool that started
-        keeps its pack. Orders 4 and 5 (STL-4) test :attr:`flight`, because
-        their packs ran already."""
+        keeps its pack. Orders 4 to 6 (STL-4, task 6857) test :attr:`flight`,
+        because their packs can have run already."""
         if slug in self.late:
             return self.flight.get(slug, 0) <= 0
         return slug not in self.ran
@@ -5783,6 +5805,7 @@ class PackRun:
         when no tool of the pack ran, so a pack that ran keeps it."""
         if slug not in self.slugs:
             self.later.setdefault(slug, bool(held))
+        self.loads[slug] = max(self.loads.values(), default=0) + 1
         if slug in self.left and seamless_on(self.org):
             self.left.discard(slug)
             self.noted.discard(slug)
@@ -5954,6 +5977,18 @@ def _asked_now(turn: PackTurn, slug: str) -> str | None:
     if hit is None and found is not None and slug in turn.named:
         return "words"  # TC-3b: a title. :func:`choose` takes it only when no pack leaves
     return hit
+
+
+def _family_core(slug: str) -> str:
+    """The core pack of the family of pack *slug*, or "" for a pack with none.
+    A family is a core pack and the packs that name it in
+    :attr:`Pack.replaces_core`, such as the Projects packs (task 6857)."""
+    found = pack(slug)
+    if found is None:
+        return ""
+    if found.replaces_core:
+        return found.replaces_core
+    return slug if any(p.replaces_core == slug for p in PACKS.values()) else ""
 
 
 def _tool_count(slug: str) -> int:
@@ -6233,6 +6268,46 @@ def _g1_victim(
     return _follower_first(min(olds, key=key), olds, key).slug
 
 
+#: Task 6857. The specific pack of a family that comes back first when the words
+#: name two or more and one fits (:func:`_bring_back`). A new project is work that
+#: only this pack does, and "project plan" names the planning pack too.
+COMES_BACK_FIRST: frozenset[str] = frozenset({"projects-bulk"})
+
+
+def _bring_back(
+    turn: PackTurn, order: list[str], cut: Sequence[str], sticky: Mapping[str, Sticky],
+    skipped: list[str], evicted: list[str], over: Callable[[Sequence[str]], bool],
+) -> None:
+    """Put back into *order* each pack of *cut* that this turn names and that
+    fits now (task 6857). *cut* holds the packs that the cap loop of
+    :func:`choose` moved out, in order. That loop moves one pack out at a time,
+    so a pack can leave although it fits once a larger one left.
+
+    It acts only when *cut* holds two or more named specific packs of one family.
+    One specific pack has its own rule, ``replaces_core``.
+
+    A pack of :data:`COMES_BACK_FIRST` comes first, then the pack with the fewest
+    tools, which leaves the most room. When only a new core pack is left and no named specific pack
+    of its family fits beside it, the first one that fits alone takes its place,
+    as ``replaces_core`` does for one specific pack. *skipped* and *evicted*
+    follow each change. With an empty *cut* nothing changes."""
+    names = [s for s in reversed(cut) if _family_core(s) not in ("", s)
+             and _asked_now(turn, s) is not None]
+    names = [s for s in names if sum(_family_core(o) == _family_core(s) for o in names) > 1]
+    names.sort(key=lambda s: (s not in COMES_BACK_FIRST, _tool_count(s)))
+    for slug in names:
+        if not over([*order, slug]):
+            order.append(slug)
+    core = order[0] if len(order) == 1 and order[0] not in sticky else ""
+    alone = [s for s in names if core and s != core and _family_core(s) == core
+             and not over([s])]
+    if alone:
+        order[:] = alone[:1]
+        skipped.append(core)
+    skipped[:] = [s for s in skipped if s not in order]
+    evicted[:] = [s for s in evicted if s not in order]
+
+
 def _past_room(
     order: Sequence[str], total: Callable[[Sequence[str]], int], seamless: bool,
     packs_max: int, tools_max: int,
@@ -6302,7 +6377,9 @@ def _choose(
        leaves first, because the specialist then stays and covers its tools.
        So when both email packs match and only one fits, ``email-setup``
        stays, and ``email_assistant`` still reads the mail (fix round 1,
-       P1-A). Else the last new pack leaves.
+       P1-A). Else the last new pack leaves. Task 6857: after the loop, a pack
+       that this turn names and that left comes back when it fits now
+       (:func:`_bring_back`).
     5. The step-aside (PJP-2): after the cap, the packs of an owner of
        :data:`SPECIALIST_STAYS_UNTIL_REACHED` step aside while two or more of
        them keep the loader from reaching the owner. Task 1747: when the
@@ -6404,12 +6481,13 @@ def _choose(
             layers.pop(core, None)
             skipped.append(core)
 
-    def _over() -> bool:
-        return _past_room(order, _total, seamless, packs_max, tools_max)
+    def _over(slugs: Sequence[str]) -> bool:
+        return _past_room(slugs, _total, seamless, packs_max, tools_max)
 
     _sticky_key = _leave_order(turn, room_rule)
     kept, gives = _turn_kept(turn, order, sticky)  # WF-6a: last out, first out
-    while order and _over():
+    was, cut = dict(layers), []
+    while order and _over(order):
         free = _free_to_leave(turn, order, kept, gives)
         olds = [sticky[slug] for slug in free if slug in sticky]
         if seamless:
@@ -6426,7 +6504,11 @@ def _choose(
             victim = _new_pack_victim(free, layers, turn.words)
             skipped.append(victim)
         order.remove(victim)
-        layers.pop(victim, None)
+        cut.append(victim)
+        layers = {slug: was[slug] for slug in order}
+    # Task 6857: a pack that this turn names comes back when it fits now.
+    _bring_back(turn, order, cut, sticky, skipped, evicted, _over)
+    layers = {slug: was[slug] for slug in order}
 
     # PJP-2: the step-aside runs AFTER the cap (fix round 2, P1-2). Task 1747:
     # a pack that this turn names, or that the last member turn used, stays.
@@ -8305,6 +8387,16 @@ def _token_room(
         gone.append(leaving)
         held = [s for s in held if s != leaving]
         tools -= sum(1 for item in live if _pack_of(item) == leaving)
+    # Task 6857: a sibling pack leaves only when that makes the room. So the core
+    # pack stays when a specific pack of its family had to leave anyway.
+    core = _family_core(slug)
+    for name in [s for s in gone[:-1] if core and _family_core(s) == core]:
+        size = sum(1 for item in live if _pack_of(item) == name)
+        back = [*held, name]
+        if room_ok(back, run.found_beside([*back, slug]), cost, seamless=True,
+                   tools=tools + size + adding):
+            gone.remove(name)
+            held, tools = back, tools + size
     return tuple(gone)
 
 
@@ -8428,8 +8520,16 @@ class LoadSkillTools(FunctionMiddleware):
         if not self.takes(getattr(context, "function", None)):
             await call_next()
             return
+        run = self.record if isinstance(self.record, PackRun) else None
+        seen = max(run.loads.values(), default=0) if run is not None else 0
         async with self._lock:
-            context.result = await self._load(context)
+            if run is not None:
+                run.arrived.append(seen)
+            try:
+                context.result = await self._load(context)
+            finally:
+                if run is not None:
+                    run.arrived.clear()
 
     async def _admit(
         self, found: Pack, ctx: dict[str, Any], live: Sequence[Any], run: PackRun,
