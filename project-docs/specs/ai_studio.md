@@ -2005,7 +2005,10 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | open, PR 4850 waits for a check on production | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
 | **SHARE-1f** | 🔨 **BUILT, dark** (2026-12-24, PR 5001) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
-| **SHARE-1g** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
+| **SHARE-1g** | open, 1g-2 is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
+| **SHARE-1g-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-25, task 6601) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g-1.md) |
+| **SHARE-1g-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g-2.md) |
+| **SHARE-1h** | 🔨 BUILT, no flag (2026-12-25, task 6780) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1h.md) |
 | **SHARE-2** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
 | **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
 | **SHARE-2b** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
@@ -2284,7 +2287,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a, 5b and 5c built, dark behind `WORKFLOW_STUDIO_WRITE_ORGS`, 2026-12-24, task 6688) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a, 5b, 5c and 5d built, dark behind `WORKFLOW_STUDIO_WRITE_ORGS`, 2026-12-24, task 6689) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |

@@ -263,7 +263,7 @@ describe("no Studio step shows a raw tool name", () => {
     "studio_workflow_live", "studio_workflow_run", "studio_workflow_runs", "studio_workflow_check",
     "studio_workflow_catalog", "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
     "studio_workflow_post_level", "studio_view_manage", "studio_files", "studio_file_save", "studio_check_screen", "studio_check_look",
-    "studio_logo", "studio_image", "studio_app_people",
+    "studio_logo", "studio_image", "studio_image_delete", "studio_app_people",
   ];
   it.each(names)("%s", (name) => {
     for (const status of ["running", "done"] as const) {
@@ -429,7 +429,7 @@ describe("a Stop reads Did not, for every tool, and is never failed", () => {
     expect(s.status).toBe("done");
     expect(s.kind).toBe("other");
   });
-  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_image", "studio_draft", "studio_publish"])(
+  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_image", "studio_image_delete", "studio_draft", "studio_publish"])(
     "%s: a stopped card is Did not, and done", (name) => {
       const s = done(name, {}, stopped);
       expect(s.label).toMatch(/^Did not (?!make this change)/);

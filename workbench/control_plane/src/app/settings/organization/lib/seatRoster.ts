@@ -37,6 +37,25 @@ import type { Member } from "@/app/settings/members/types";
 import type { Member as BillingMember } from "@/app/settings/billing/lib/manage";
 import type { SeatPlan } from "@/app/settings/billing/lib/seats";
 
+/** One seat tier that the organization holds, the lowest rank first (`SeatTierView`). */
+export interface SeatTier {
+  plan_slug: string;
+  /** The name for a person: "Standard", not `core`. */
+  display_name: string;
+  rank: number;
+}
+
+/** A tier change that waits for one member (`TierChangeView`). */
+export interface TierChange {
+  member_email: string;
+  to_tier: string;
+  /** The name of `to_tier`. `tiers` can leave that tier out. */
+  to_name: string;
+  effective_at: string;
+  /** The time has come, and `to_tier` has no free seat. */
+  blocked: boolean;
+}
+
 /**
  * `GET /api/org/seats` — the Console's `SeatOverviewView`, as the wire sends it
  * (CP-2h slice 1, D-SEAT-4).
@@ -50,6 +69,9 @@ import type { SeatPlan } from "@/app/settings/billing/lib/seats";
 export interface SeatOverviewPayload {
   plans?: SeatPlan[];
   members?: BillingMember[];
+  /** PLN-5a. A Console older than this tab sends neither. See `seatTiers.ts`. */
+  tiers?: SeatTier[];
+  tier_changes?: TierChange[];
 }
 
 /**
