@@ -144,22 +144,48 @@ def rung_of(matched_by: str | None) -> int:
     return RUNGS.get(matched_by or "", len(RUNGS) + 1)
 
 
-def missed(found: dict[str, list[Any]], words: list[str]) -> bool:
+def as_typed(query: str, word: str, text: str) -> bool:
+    """True when *text* holds *word* as the member typed it in *query*, with
+    the letters of ``name_match.LETTERS`` kept (task 5427). With no such letter
+    in *query* or *text*, it says what :func:`coverage` says of the word.
+
+    :func:`coverage` decides what a hit HOLDS. This decides whether a pass may
+    stop. A mail from «Łukasz» that "Lukasz" found by its address holds the
+    word, and the raw search of the CRM still never saw «Łukasz». Pure."""
+    held = {_stem(w) for w in name_match.bare_words(text)}
+    return all(_stem(bare) in held for bare, folded in zip(
+        name_match.bare_words(query), name_match.words(query), strict=True) if folded == word)
+
+
+def missed(found: dict[str, list[Any]], words: list[str], query: str | None = None) -> bool:
     """True when a pass is a miss (§3.3, D-FIND-4): its best hit holds fewer
     than all the content words. Zero hits is one kind of miss. Each hit is
-    stamped already, so ``covers`` counts its words. Pure."""
+    stamped already, so ``covers`` counts its words.
+
+    With *query*, the full hit must also spell each word :func:`as_typed`, so
+    the later passes still ask for the other spelling (task 5427). Pure."""
     best = max((h.covers or 0 for hits in found.values() for h in hits), default=0)
-    return best < len(words)
+    if best < len(words):
+        return True
+    if query is None or not words:
+        return False
+    return not any(
+        (h.covers or 0) >= len(words) and all(as_typed(query, w, text) for w in words)
+        for hits in found.values() for h in hits
+        for text in (f"{h.title} {h.hint} {h.snippet}",))
 
 
-def held(found: dict[str, list[Any]], words: list[str]) -> set[str]:
+def held(found: dict[str, list[Any]], words: list[str], query: str = "") -> set[str]:
     """The content words that some hit of *found* holds, in its title, hint
-    or snippet, as :func:`coverage` counts them (§3.3). Pure."""
+    or snippet, as :func:`coverage` counts them (§3.3), and :func:`as_typed`
+    in *query*. So a word that shows only with another letter keeps its place
+    in the near lookup (task 5427). Pure."""
     out: set[str] = set()
     for hits in found.values():
         for hit in hits:
             text = f"{hit.title} {hit.hint} {hit.snippet}"
-            out |= {w for w in words if w not in out and coverage([w], text)}
+            out |= {w for w in words if w not in out and coverage([w], text)
+                    and as_typed(query, w, text)}
     return out
 
 
@@ -411,11 +437,22 @@ def stamped(hit: Any, words: list[str], matched_by: str, **extra: Any) -> Any:
 
 def asked_form(query: str, word: str) -> str:
     """*word*, a content word of *query*, as the member typed it: "Sharath"
-    for ``sharath`` in "Sharath's printer". Pure."""
-    for token in _TOKEN.findall(query or ""):
-        if name_match.words(token) == [word]:
-            return token[:name_match.NEAR_MAX_CHARS]
-    return word
+    for ``sharath`` in "Sharath's printer". Two tokens can fold to one word.
+    Then the token with a letter of ``name_match.LETTERS`` wins, because the
+    folded word stands for the other one: "Oyvind Øyvind" gives "Øyvind". Pure."""
+    same = [t for t in _TOKEN.findall(query or "") if name_match.words(t) == [word]]
+    if not same:
+        return word
+    return next((t for t in same if name_match.holds_letter(t)), same[0])[
+        :name_match.NEAR_MAX_CHARS]
+
+
+def searchable(typed: str, word: str) -> str:
+    """The form of *word* that a raw search takes: *typed*, the token that
+    folds to it, when it holds a letter of ``name_match.LETTERS``, else *word*
+    (task 5427). No app folds those letters in its SQL, so "oyvind" never
+    finds «Øyvind» there. Pure."""
+    return typed if name_match.holds_letter(typed) else word
 
 
 def near_words(query: str, words: list[str], held: set[str]) -> list[str]:
@@ -783,7 +820,30 @@ def _edge_class() -> str:
     ) + "]"
 
 
-def whole_word_pattern(word: str) -> str:
+def _typed_lower(typed: str) -> str:
+    """*typed* in lower case, as ``lower()`` of Postgres gives it, or ``""``
+    when that is no single token. Python turns "\u0130" (a capital I with a
+    dot) into "i" and a combining dot, and Postgres gives a plain "i". It never
+    raises, because *typed* is member input. Pure."""
+    low = typed.replace("\u0130", "i").lower()
+    return low if _TOKEN.fullmatch(low) else ""
+
+
+def stem_filter(word: str, typed: str = "") -> str:
+    """The ``LIKE`` pattern of the cheap test before
+    :func:`whole_word_pattern`, with the same arguments. Each text that the
+    pattern matches passes it. With *typed*, it is the longest run of plain
+    letters that the stem and *typed* share, because no one stem starts both
+    "oyvind" and "øyvind". Pure."""
+    stem = word_stem(word)
+    raw = _typed_lower(typed)
+    if not raw or raw == word:
+        return f"%{stem}%"
+    shared = [run for run in _FORM.findall(raw) if run in stem]
+    return f"%{max(shared, key=len)}%" if shared else "%"
+
+
+def whole_word_pattern(word: str, typed: str = "") -> str:
     """The pattern that a lower-case text matches when it holds *word* as
     :func:`coverage` counts it: one form of :func:`stem_forms`, with a word
     edge or an end of the text on each side (review P2-1). Postgres (``~``)
@@ -791,10 +851,18 @@ def whole_word_pattern(word: str) -> str:
 
     A text of letters and digits in ASCII matches it exactly when
     :func:`coverage` counts the word. A text with other letters can only
-    match less. The caller must make the end of a CUT text no edge."""
+    match less. The caller must make the end of a CUT text no edge.
+
+    *typed* is one more form: the word as the member typed it, from
+    :func:`searchable`. So "Øyvind" finds the chat that says «Øyvind», and the
+    chat that says «Oyvind» (task 5427). A *typed* that is no single token
+    adds no form (:func:`_typed_lower`)."""
     forms = stem_forms(word)
     if not forms or not all(_FORM.fullmatch(f) for f in forms):
         raise ValueError("a word of the chat search is letters and digits only")
+    raw = _typed_lower(typed)
+    if raw and raw not in forms:
+        forms = (raw, *forms)
     edge = _edge_class()
     return f"(^|{edge})({'|'.join(forms)})({edge}|$)"
 
@@ -937,23 +1005,24 @@ def weighed(chosen: list[str], names: dict[str, dict[str, list[Any]]],
 
     For each word of *chosen*, at most :data:`TRACE_SPELLINGS` spellings over
     every source, the nearest first. The word is as the member typed it
-    (:func:`asked_form`). A spelling that ``name_match.same_word`` calls the
+    (:func:`asked_form`). A spelling that ``name_match.spelt_alike`` calls the
     word itself is no near spelling. ``over_floor`` is true when the score
     reaches ``name_match.NEAR_SCORE``. Each value is one token of letters and
     digits from a name that the member can open. Pure.
     """
     out: list[dict[str, Any]] = []
     for word in chosen:
+        typed = asked_form(query, word)
         best: dict[str, Any] = {}
         for by_word in names.values():
             for item in by_word.get(word, []):
                 spelt = name_match.words(item.spelling)
-                if len(spelt) != 1 or name_match.same_word(word, spelt[0]):
+                if len(spelt) != 1 or name_match.spelt_alike(typed, item.spelling):
                     continue
                 if spelt[0] not in best or item.score > best[spelt[0]].score:
                     best[spelt[0]] = item
         ranked = sorted(best.values(), key=lambda n: (-n.score, n.spelling))
-        out += [{"word": asked_form(query, word), "as": item.spelling,
+        out += [{"word": typed, "as": item.spelling,
                  "over_floor": item.score >= name_match.NEAR_SCORE}
                 for item in ranked[:TRACE_SPELLINGS]]
     return out

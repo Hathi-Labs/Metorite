@@ -1589,21 +1589,26 @@ _B1_JOBS = {
     "backfill": lambda: replyzero_mod._maybe_classify_threads(_DC_ACC),
 }
 
-#: The writes of Block W, in each job. The backfill writes no stamp.
+#: The writes of Block W, in each job. The backfill writes no stamp. The label
+#: step follows in a block of its own (EM-T4a-3 PR 5, item 3).
 _B1_WRITES = {
     "runner": ("resolve_classification", "_apply_matches",
-               "project_reply_status_from_matches", "_reconcile_thread_labels",
+               "project_reply_status_from_matches",
                "_stamp_processed_watermark"),
-    "backfill": ("resolve_classification", "project_reply_status_from_matches",
-                 "_reconcile_thread_labels"),
+    "backfill": ("resolve_classification", "project_reply_status_from_matches"),
 }
+
+
+def _assert_labels_after(blocks: dict, last: tuple) -> None:
+    """The mirror of the labels opens the block right after the *last* one."""
+    assert blocks["_reconcile_thread_labels"] == (last[0] + 1, 1), blocks
 
 
 def _assert_writes_with_an_act(job: str, blocks: dict, block_w: tuple) -> None:
     """The writes of a mail that a rule acts on. The backfill holds them in
     Block W. In the rules job, Block W is the plan block (EM-T4a-3 PR 4a): the
     acts follow with NO block open, and ONE final block then holds the
-    projection, the reconcile and the stamp."""
+    projection and the stamp. The labels follow it."""
     writes = _B1_WRITES["backfill" if job == "backfill" else "runner"]
     want = dict.fromkeys(writes, block_w)
     if job != "backfill":
@@ -1611,6 +1616,7 @@ def _assert_writes_with_an_act(job: str, blocks: dict, block_w: tuple) -> None:
             "resolve_classification": block_w, "_apply_matches": (block_w[0], 0)}
     assert {name: blocks.get(name) for name in writes} == want, (
         f"a write left its block: {blocks}")
+    _assert_labels_after(blocks, want["project_reply_status_from_matches"])
 
 
 def _rm_mode(monkeypatch, clear, mode: str) -> None:
@@ -1759,6 +1765,7 @@ async def test_the_match_ask_runs_with_no_session_open(
     writes = _B1_WRITES["backfill" if job == "backfill" else "runner"]
     assert {name: blocks.get(name) for name in writes} == dict.fromkeys(
         writes, block_w), f"Block W is not ONE block: {blocks}"
+    _assert_labels_after(blocks, block_w)
     assert state["open"] == 0
 
 
@@ -2059,12 +2066,14 @@ def test_both_jobs_call_the_split_form(rel, name):
 
 
 #: What Block W of each job runs after ``resolve_classification``: the apply,
-#: the projection, the label reconcile and the stamp. The single
+#: the projection, the label step and the stamp. The single
 #: ``except LLMUnavailable`` of each job (PR-B1, agent decision D16) covers
 #: them too. A raise there after a provider action would roll Block W back,
 #: leave the row unstamped and run the action again next cycle.
 _B1_APPLY_ROOTS = ("_apply_matches", "_stamp_processed_watermark",
-                   "project_reply_status_from_matches", "_reconcile_thread_labels")
+                   "project_reply_status_from_matches", "_reconcile_thread_labels",
+                   # EM-T4a-3 PR 5: these run between and after the blocks.
+                   "restore_moved_out", "settle_step")
 
 #: The four functions that raise ``LLMUnavailable`` today (measured
 #: 2026-10-05). Each one is an ask, before Block W writes.
@@ -3356,15 +3365,15 @@ async def test_a_failed_determined_match_runs_no_per_message_action(
     """F5 and D2. ``_determined_matches`` raises, so ``_resolve_on`` keeps
     the per-message matches, and on a skip those are none. The real
     ``_apply_matches`` then runs no action, writes no "No rule matched"
-    line, and never calls ``_maybe_block_cold``, with the cold blocker on.
+    line, and never asks for the cold check, with the cold blocker on.
     The skip writes no line of its own, and the row is stamped."""
     real_apply = runner_mod._apply_matches
     _state, tagged, calls, db = _pb_env(
         monkeypatch, decide_env, job=job, cold="LABEL")
-    monkeypatch.setattr(replyzero_mod, "_restore_conversation_messages",
-                        AsyncMock(side_effect=RuntimeError("Graph is down")))
+    monkeypatch.setattr(replyzero_mod, "_determined_matches",
+                        AsyncMock(side_effect=RuntimeError("it failed")))
     cold = AsyncMock()
-    monkeypatch.setattr(runner_mod, "_maybe_block_cold", cold)
+    monkeypatch.setattr(runner_mod, "read_cold_check", cold)
 
     async def _apply(*a, **kw):
         calls.append(("_apply_matches", 0, 0, a))
