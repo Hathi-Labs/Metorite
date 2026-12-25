@@ -1114,7 +1114,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
    - The state and the type come from the row of the message, before the fetch.
    - The tool writes no copy and no cache. `EXEMPT_TOOLS` of `tool_result_spill.py` names it, so no result store keeps its answer. The chat keeps the answer as it keeps a message (§6.1): the first 2,000 characters and the stored session.
    - A new `_pin._send_bytes` sends the two identity headers of `_send`. It streams, and it stops above 16 MB. It has 30 s for the first byte and 130 s in total. A body that ends early is a failure and never a file.
-   - `no_file`, `no_bytes`, `busy` and `store_failed` each get their own words.
+   - `no_file`, `no_bytes`, `busy` and `store_failed` each get their own words. A read by OCR that found no words says so, and it never says that the file is empty.
 6. **Text.** With no `question`, it calls `parse_bounded`, the reader of mail files. That reads a PDF, a scan, an Office file, a text file and the words in a picture. Its limits hold: the confined child, the caps of a zip, and 15 pages and 50 million pixels of OCR.
    - The suffix comes from the stored `mime` through one closed table, and never from the name. The table holds PDF, the new and the old Office types, ZIP, text, CSV, and the four picture types of `sniff_image_mime`.
    - A page holds 16,000 characters. `offset` fetches and reads the file again. The count and the line "read on" stand outside the frame.
@@ -1130,7 +1130,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 13. **A shared working folder.** `save_chat_input` does not ask `team_chat_write_refusal` today. FILES-3c adds that call before the write, and it binds the save of a mail file too. Promote (`POST /agent/workspace/{sid}/promote`) then answers 409 in a chat that read a team chat. So a file of a group never lands in a folder that other members read.
 14. **A saved copy is the member's.** It stays after a delete, a Forget and the end of `keep_days`. It also stays after an unlink, a Disconnect and the loss of the group. The answer of a save says so. FILES-3c does not start before the owner decides whether this holds.
 15. **An answer stays too.** What the tool gave and what Mira said of a file stays in that chat, as for a message (§6.1).
-16. **No log line** holds a name, a text, a person, a group or an id.
+16. **No log line of the tool** holds a name, a text, a person, a group or an id. The access log of the gateway holds the path of a request, with the ids of the group and the file (§7.15.6).
 
 **Done when:**
 

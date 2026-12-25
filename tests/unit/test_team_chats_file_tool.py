@@ -169,6 +169,24 @@ async def test_a_picture_with_no_question_calls_no_model(share, monkeypatch) -> 
     assert "  | INVOICE 77" in _blocks(text) and "so a word can be wrong" in text
 
 
+@pytest.mark.parametrize(("mime", "kind", "data", "got", "looks"), [
+    ("image/jpeg", "image", JPG, ("", "image", "image", 1, 1, False), True),
+    ("application/pdf", "document", b"%PDF-1.4",
+     ("[Page 1]\n\n[Page 2]", "pdf", "page", 2, 2, False), False),
+])
+async def test_a_read_that_found_no_words_is_no_empty_file(
+        share, monkeypatch, mime, kind, data, got, looks) -> None:
+    async def parse(_data: bytes, _suffix: str) -> Any:
+        return readers.Extracted(*got, ocr=True)
+
+    monkeypatch.setattr(readers, "parse_bounded", parse)
+    share(data, mime, kind, name="")
+    text = await _open()
+    assert "no words" in text and "[Page 1]" not in text
+    assert "holds no text" not in text and "characters 0" not in text
+    assert ("call this tool again with a question" in text) is looks
+
+
 # ── A look at a picture ─────────────────────────────────────────────────────
 
 async def test_a_question_looks_at_a_picture_once(share, monkeypatch) -> None:
@@ -287,7 +305,7 @@ def _says(status: int, code: str) -> Any:
 
 
 @pytest.mark.parametrize(("answer", "code"), [
-    (_says(503, "busy"), "busy"), (_says(503, "store_failed"), "busy"),
+    (_says(503, "busy"), "busy"), (_says(503, "store_failed"), "store_failed"),
     (_says(404, "no_file"), "no_file"), (_says(409, "no_bytes"), "no_bytes"),
     (_says(404, "no_chat"), "unknown_group"),
     (lambda _r: httpx.Response(200, headers={"content-length": "8"}, stream=_Cut()), "no_answer"),

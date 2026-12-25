@@ -152,6 +152,8 @@ REFUSALS: dict[str, str] = {
                 "it is from before the group kept its files. It can be in WhatsApp."),
     "no_bytes": ("The file of that message is not kept here: it is too large, or it could not "
                  "be fetched, or the space for group files is full. It can be in WhatsApp."),
+    "store_failed": ("The place that keeps the files did not answer. Do not call the tool again "
+                     "now. Say that the file did not open, and that a later try can work."),
     "no_reader": ("No tool reads this kind of file. A video, a sound file and a file of an "
                   "unknown type cannot be read. Say so, and give the link of the message."),
     # The arguments.
@@ -170,7 +172,7 @@ _ROUTE_CODES = {
     "no_message": "no_message", "search_timeout": "search_timeout", "db_busy": "busy",
     "no_words": "no_words", "bad_search": "too_long", "bad_time": "bad_day",
     "bad_window": "bad_day", "no_file": "no_file", "no_bytes": "no_bytes",
-    "busy": "busy", "store_failed": "busy",
+    "busy": "busy", "store_failed": "store_failed",
 }
 
 _ID = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
@@ -1090,6 +1092,12 @@ async def _open(message: str, question: str, offset: int) -> str:
     if isinstance(got, str):
         return _answer("The file was found, and its text could not be read.", [head],
                        [got, note, _FILE_HOW])
+    if got.ocr and readers.text_state(got) != "words":
+        # OCR found no words. That is no empty file, so it never reads as one.
+        look = ("To see what is in the picture, call this tool again with a question."
+                if picture else "")
+        return _answer("The file was found, and no words were read from it.", [head],
+                       [readers.attachment_ocr.no_words_sentence(got), look, note, _FILE_HOW])
     return _file_answer(head, got, offset, note)
 
 
