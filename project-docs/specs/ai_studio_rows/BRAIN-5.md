@@ -1,6 +1,6 @@
 # BRAIN-5
 
-**5a, 5b, 5c and 5d are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, tasks 6686, 6687, 6688 and 6689).** The default is empty, and the four slices have no migration. 5d is the server part. 5d-2 and 5e are open.
+**5a to 5e are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686 to 6690).** The default is empty, and the five slices have no migration. 5d is the server part. 5d-2 is open.
 
 Tier: HIGH
 
@@ -10,7 +10,7 @@ Task: 6538
 
 ## What
 
-**A workflow writes a record in a Studio app.** So a record change in one app writes a record in another app. The `studio_write` node exists. The editor offers the step to the owner of a workflow (`NodePalette.tsx`). The workflow helper hides it, through `UNOFFERED_NODE_TYPES` in `routes/workflows/catalog.py`. The palette search hides it too, until 5c.
+**A workflow writes a record in a Studio app.** So a record change in one app writes a record in another app. The `studio_write` node exists. The editor offers the step to the owner of a workflow (`NodePalette.tsx`). The search hides it, through `UNOFFERED_NODE_TYPES` in `routes/workflows/catalog.py`. 5c offers it to the search of the owner, and 5e to the workflow helper.
 
 **The owner decided on 2026-12-23.**
 
@@ -33,7 +33,7 @@ Task: 6538
 | **5c** | 6688 | STANDARD, UI | 🔨 BUILT, dark. The editor offers the step to the owner of the workflow for a record change |
 | **5d** | 6689 | HIGH | 🔨 BUILT, dark. The step takes values of the record. The card shows the final values, and the approval binds them. Server only |
 | **5d-2** | 6774 | STANDARD, UI | The editor lets the owner pick a value of the record |
-| **5e** | 6690 | HIGH | The workflow helper of Mira can add the step. It adds create actions only, never a delete |
+| **5e** | 6690 | HIGH | 🔨 BUILT, dark. The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 
 ## 5a, the stop limit
 
@@ -123,7 +123,7 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 
 1. **How the browser learns the flag.** `GET /workflows/catalog` carries `record_write` for an org on the flag, and the key is absent for each other org. It holds the cap of open cards. It also holds the sentence of the first other switch that is off. `record_write.py` owns both.
 2. **The search.** The editor of the owner sends `record_write=true` to `GET /workflows/catalog/search`. The answer then holds "Add a record" and "Change a record". Each one drops the approval and the write.
-3. **The workflow helper of Mira.** Its offer does not change. The chat tool and the Copilot send no `record_write`, and `node_types` holds no Studio write. 5e owns that offer.
+3. **The workflow helper of Mira.** The chat tool and the Copilot send no `record_write`, and `node_types` holds no Studio write. The helper has its own offer (5e).
 4. **The step.** The form says that a record change or a schedule starts it. It says that the owner approves each write, and that at most 5 cards of record changes wait. With another flag off, it says that the step cannot run yet, and why. It names no flag.
 5. **No start.** With no schedule and no Studio record event, the form says that nothing starts the step.
 6. **A value of the record.** A `{{` shows its message at the field at once. A stored one shows when the form opens. The server takes the one form of 5d, and 5d-2 changes the editor.
@@ -178,8 +178,42 @@ The offer is no security boundary. The save, the publish and the run keep their 
 - The card shows no old value of an update.
 - The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it.
 - An installed app follows its installed version. When a newer version computes a field from a sensitive one, the store withholds the value. The card then says "(empty, not set)", and no value leaks.
-- The editor shows a message at a value until 5d-2. The workflow helper calls such a step wrong until 5e, so it cannot finish an edit of that workflow.
+- The editor shows a message at a value until 5d-2.
 - A value of another record, a value of a deleted record and a value of an AI step are not built.
+
+## 5e, the workflow helper
+
+`routes/workflows/record_offer.py` builds the offer and checks the answer. `copilot.py` calls it. The palette search, `UNOFFERED_NODE_TYPES` and the chat tool do not change.
+
+**What a person does.** The owner of the workflow writes "add an order for each request" to the workflow helper, in the editor or in the chat. The helper adds the approval and the step with the values. The reply says which trigger the owner must add, and that the owner approves each write.
+
+1. **Who gets it.** The offer exists for an org on the flag, and for the owner of the workflow only. For each other person, the prompt has the bytes of `main`.
+2. **What it holds.** The lists of the live apps that the owner owns, each with its first plain create action. A draft, a paused app, an archived app and an installed app stay out. A list that only a logic module writes stays out. The offer has no update and no delete.
+3. **The fields.** The code drops each field that a card hides, and each field that the store fills or computes. It drops each type that a step cannot copy. A list with such a field that is required is not offered.
+4. **The names are data.** Each name goes through `record_write.shown` into one `UntrustedFrame` block. The offer holds no record, no app of another member and no name of a hidden field.
+5. **The caps.** At most 10 apps, 20 lists, 30 fields of one list and 8,000 characters for the whole message. A list that does not fit is left out whole. The message then says that some are missing. Of a list with more fields, each required field stays.
+6. **The check.** The code checks each new or changed write against the offer:
+   - The app, the action and each field are in the offer, and each required field has a value.
+   - The source app, its list and its fields are in the offer. The two fields have the same type and the same `many`.
+   - Each fixed value passes `check_value`. The step has no `record_id`.
+   - One approval stands directly above the step, and it clears this step only.
+7. **A stored write.** A write with an equal `studio_write_prints` entry stays, for each member. Each member may take it out through the helper.
+8. **A bad write.** The model gets one repair round. A write that is still bad gives no graph, and a plain reply replaces the words of the model. The chat tool saves a graph that has issues, so an issue is not enough.
+9. **The values of the record.** The check of the helper takes them for an org on the flag. So the helper can finish an edit of a workflow of 5d.
+10. **No condition on the record.** The event of a record change names the record and holds no value. So "only when the status is approved" is not built. The helper says that each change of a request asks the owner. A new condition on `{{trigger.record.…}}` in a workflow with a Studio write is a bad answer.
+11. **The shape.** The code gives the pair the labels, the approval message and the keys of `studioWritePair` in `studioWrite.ts`. A blank value goes out, and so does a `source` that no value uses.
+12. **The trigger.** The graph cannot hold it, so the code adds the words to the reply. They name the app and the kind of record.
+
+The offer is no security boundary. The save, the publish, the card and the write keep their checks.
+
+**The limits that stay.**
+
+- An installed app gives values in 5d, and the helper does not offer it. The owner picks it in the editor.
+- A list with no create action, or with a required person, file or linked record, is not offered as a source either.
+- The helper never changes a stored write. The owner opens the step in the editor, or asks the helper to remove it.
+- The apps with the newest change come first. With many apps, the helper cannot see the list that the owner names.
+- The reply names the trigger also when the workflow has it. The helper does not read the triggers.
+- The reply does not say that another switch of 5b is off. The form of the step says it.
 
 ## Done when
 
@@ -190,5 +224,7 @@ A record change in app A writes one record in app B through a published workflow
 **5b.** Fences: `test_studio_workflow_write_r8.py` (R8) and `test_auto_park.py`.
 
 **5d.** Fence: `test_studio_workflow_write_values_r8.py` (R8 and hermetic).
+
+**5e.** Fences: `test_workflows_record_offer.py` and `test_workflows_record_offer_r8.py` (R8).
 
 **5c.** Fences: `test_workflows_node_offer.py`, `NodePalette.test.tsx`, `StudioWriteForm.test.tsx`, `studioWrite.test.ts` and `eventTriggers.test.ts`.

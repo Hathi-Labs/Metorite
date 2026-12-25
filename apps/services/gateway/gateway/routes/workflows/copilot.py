@@ -41,6 +41,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common.brand import branded
 from acb_llm.voice import voice_prompt
 from fastapi import Depends, HTTPException
+from gateway.routes.workflows import record_offer
 from gateway.routes.workflows.core import (
     AUTHOR_GATE,
     _log,
@@ -333,6 +334,7 @@ async def workflow_copilot(
         row = await load_workflow_or_404(db, workflow_id)
         graph = parse_jsonb(row.graph, {"nodes": [], "edges": []})
         context = await _capability_context(body.message, db)
+        offer = await record_offer.load(db, row, user)  # BRAIN-5e
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": COPILOT_SYSTEM_PROMPT + "\n\n" + voice_prompt("chat", json=True)},
@@ -354,6 +356,7 @@ async def workflow_copilot(
             ),
         },
     ]
+    messages.extend(record_offer.messages(offer))
     for turn in body.history:
         role = str(turn.get("role") or "")
         content = str(turn.get("content") or "")
@@ -368,6 +371,7 @@ async def workflow_copilot(
         body.message,
         _uid(user),
         current_graph=graph,
+        offer=offer,
     )
 
     # One named-issue repair round when the emitted graph doesn't validate.
@@ -398,9 +402,11 @@ async def workflow_copilot(
             body.message,
             _uid(user),
             current_graph=graph,
+            offer=offer,
         )
         created = {**created, **created_2}
 
+    record_offer.settle(offer, result, graph)
     return {
         "reply": str(result.get("reply") or ""),
         "graph": result.get("graph") if isinstance(result.get("graph"), dict) else None,
@@ -468,6 +474,7 @@ async def _apply_round(
     user_email: str,
     *,
     current_graph: dict[str, Any] | None = None,
+    offer: record_offer.Offer | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Validate + persist one copilot response round.
 
@@ -476,7 +483,8 @@ async def _apply_round(
     the name→id map of modules created this round. ``current_graph`` is the
     stored graph under edit: an agent node it already holds may keep an
     agent of the org, and a new one may not (``retired_agent_issues``). A
-    retired assistant gets ``retired_agent`` stored or new (WFC-5).
+    retired assistant gets ``retired_agent`` stored or new (WFC-5). ``offer`` is
+    None with the org of the row off ``WORKFLOW_STUDIO_WRITE_ORGS`` (BRAIN-5e).
     """
     problems: list[str] = []
     created: dict[str, str] = {}
@@ -532,6 +540,7 @@ async def _apply_round(
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
                 retired_agents=retired,
+                record_values=offer is not None,
             )
             issues += retired_agent_issues(graph, current_graph, known_agents, retired)
             problems.extend(
@@ -540,6 +549,6 @@ async def _apply_round(
             )
             result["_issues"] = [i.as_dict() for i in issues]
 
-    result["_problems"] = problems
+    result["_problems"] = problems + record_offer.problems(offer, graph, current_graph)
     result["graph"] = graph
     return result, created
