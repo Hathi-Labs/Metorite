@@ -205,14 +205,15 @@ async def test_a_call_with_other_arguments_at_confirm_is_not_approved(env: _Env)
 
 async def test_the_yes_lets_one_call_run_and_no_second(env: _Env) -> None:
     await _ask(env)
-    env.world.agent.script.append([{"url": URL}, {"url": URL}])
+    env.world.agent.script.append([{"url": URL}, {"url": URL}, {"url": URL}])
     await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
 
     assert REACHED == [{"url": URL}]
     # Task 6852: the call started once, so no text says that it did not run. The
     # member reads the same on the new summary. Mutation: answer_egress gives
     # EGRESS_PARKED, or the summary leaves EGRESS_REPEAT_NOTE out -> red.
-    assert env.world.agent.outputs[-1] == wacts.EGRESS_REPEAT_PARKED_TEXT
+    # A third call reads the same text, because the repeat waits for the member.
+    assert env.world.agent.outputs[-2:] == [wacts.EGRESS_REPEAT_PARKED_TEXT] * 2
     summaries = [t for t in _texts(env) if t.startswith("*Run fetch_page?")]
     assert [wacts.EGRESS_REPEAT_NOTE in t for t in summaries] == [False, True]
     assert URL in summaries[1]
@@ -244,6 +245,7 @@ def test_the_repeat_texts_claim_no_outcome(text: str) -> None:
     """Mutation: start a text with "Not done yet" -> red."""
     assert call_outcome(text, tool="send_email") == UNKNOWN
     assert "Not done" not in text and "did not run a second time" in text
+    assert "If you saw the result" in text, "a result that the model holds stays true"
 
 
 async def test_a_yes_never_reaches_a_run_with_no_whatsapp_profile() -> None:

@@ -425,16 +425,16 @@ EGRESS_REPEAT = "repeat"
 #: that the outcome is unknown. A repeated read is normal, so a new Confirm can run it.
 EGRESS_REPEAT_PARKED_TEXT = (
     "The member approved this exact call, and it already started once in this turn. "
-    "Its result can be lost, so you do not know if it went through. It did not run "
-    "a second time. After your reply, the member gets a new summary with Confirm and "
-    "Cancel buttons, and Confirm runs the call again. Tell the member in one line that "
-    "the first run can have gone through, and that they can check it before they "
-    "confirm. Add no buttons of your own, and stop.")
+    "It did not run a second time. After your reply, the member gets a new summary with "
+    "Confirm and Cancel buttons, and Confirm runs the call again. If you saw the result "
+    "of the first run, use it. If you did not, you do not know if it went through: tell "
+    "the member in one line that they can check it before they confirm. Add no buttons "
+    "of your own, and stop.")
 EGRESS_REPEAT_TEXT = (
     "The member approved this exact call, and it already started once in this turn. "
-    "Its result can be lost, so you do not know if it went through. It did not run "
-    "a second time. Do not call it again. If you did not see a result, tell the "
-    "member that you do not know, and ask them to check it.")
+    "It did not run a second time. Do not call it again. If you saw the result of the "
+    "first run, use it. If you did not, tell the member that you do not know if it went "
+    "through, and ask them to check it.")
 #: The line that the member reads on the summary of such a call.
 EGRESS_REPEAT_NOTE = (
     "You approved this same call a moment ago, and it already started. "
@@ -584,6 +584,8 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
               and egress_card_text(tool, stored) == state.card)
     name = egress_act_name(str(tool or ""))
     if not run.writes or run.parked is not None or stored is None or name is None:
+        if repeat and run.parked is not None and run.parked.card == state.card:
+            return EGRESS_REPEAT_PARKED  # the repeat waits already: a third call
         return EGRESS_REPEAT if repeat else None
     # Review P1-1: the recipients, the subject and the attachments come
     # first and whole. A model's argument order never hides them. Task
