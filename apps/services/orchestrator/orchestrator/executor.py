@@ -7038,8 +7038,9 @@ def _close_consult_run(
 ) -> None:
     """RSA-3 row A: write the end row of a consult run that gives no answer.
 
-    A failure, a refusal inside the run and a timeout each come here, so no consult
-    leaves an ``agent_run_start`` row with no end. Fence: ``test_consult_run.py``."""
+    A failure, a refusal inside the run and a timeout each come here, so none of them
+    leaves an ``agent_run_start`` row with no end. A load fault keeps the rows of each
+    batch run. Fence: ``test_consult_run.py``."""
     record(
         AuditEvent(
             actor=f"agent:{agent_name}",
