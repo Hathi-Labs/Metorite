@@ -1222,6 +1222,8 @@ async def my_work(
         head, ident = _task_line(row, names.get(str(row.get("status_id")), ""))
         overlay: list[str] = []
         for key in ("disposition", "context", "energy", "assigned_by"):
+            if key == "disposition" and which in _MY_LISTS:
+                continue  # The title of the list says it.
             if row.get(key):
                 overlay.append(f"{key} {data(row[key])}")
         if _day(row.get("defer_until")):

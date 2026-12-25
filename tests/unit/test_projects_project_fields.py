@@ -792,6 +792,7 @@ async def test_each_list_asks_the_filter_of_the_screen(
 ) -> None:
     """Mutation: drop a list, its context or ``include_deferred`` -> red."""
     row = {"id": TASK, "task_number": 9, "title": "Send the drawing",
+           "disposition": disposition, "context": "@calls",
            "defer_until": "2027-01-04T00:00:00+00:00"}
     calls = fake_gateway(monkeypatch, _gateway({
         ("GET", "/projects/my/inbox"): {"rows": [row], "total": 1},
@@ -802,6 +803,8 @@ async def test_each_list_asks_the_filter_of_the_screen(
     assert asked[0]["disposition"] == disposition and asked[0]["include_deferred"] is True
     assert asked[0]["context"] == "@calls"
     assert f"{title} (1 total" in out and "deferred until 2027-01-04" in out
+    assert "disposition" not in out, "the title says the list, so a row does not repeat it"
+    assert "context «@calls»" in out
 
 
 async def test_the_waiting_list_says_who_and_since_when(monkeypatch) -> None:
