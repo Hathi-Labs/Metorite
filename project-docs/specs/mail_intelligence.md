@@ -996,6 +996,8 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - ⚠️ Too low (MIQ-9p): two vendors in one mail, or in the headers of one mail. The vendor is then not known.
 - ⚠️ Too low (MIQ-9p): a colleague quotes an old mail of vendor A and attaches a new bill of vendor B with no header of B. The headers then name A only. When the bill also gives no name, and vendor A sent the same number, amount and direction, the bill of B gets no row.
 - Too low (MIQ-9p): one company with one domain and two units that each send INV-1 for one amount. One unit sends it to the member, and a colleague forwards the other one. The two now count once. Two such mails from the company itself did before too.
+- Too low (MIQ-9p): the member dismissed the invoice of the vendor, and a colleague forwards it. It joins the dismissed row, as an equal mail of the vendor did before.
+- Too low (MIQ-9p): a standing PO that comes from the customer and also through a colleague. Its months now join across the two senders too.
 - Too low (MIQ-9p): the orders that were lost before stay lost. Only a second read of the mail brings them back. That reset is OWNER-GATE, and it costs credits.
 - ⚠️ Too high (MIQ-9p, task 6571): a forward by a person OUTSIDE the own domains, such as an accountant or a second company. The code reads no header of such a mail, so the invoice counts twice. Put a second company domain in `org_domains`.
 - Too high (MIQ-9p): the vendor sends an invoice with no number, and a colleague forwards it.
