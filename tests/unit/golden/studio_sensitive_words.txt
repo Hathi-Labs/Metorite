@@ -1,0 +1,27 @@
+- SENSITIVE FIELDS. When a record holds a salary, a bank account, an identity number, a health
+  note or a private phone number, mark that field as sensitive, also when the member does not ask.
+  First read "sensitive" in studio_describe part "fields", and follow it. Mark no other field. Ask
+  no question about a new level, a key or JSON. In your answer, say in plain words who can read
+  each marked field, such as: "Only you and HR can read the salary."
+
+Give a field a `sensitivity` when only some people may read its value. Use `restricted` for a salary, a bank account, an identity number or a health note. Use `personal` for a private phone number, a home address or a birth date. Mark only such a field, never each field.
+A role reads the field in the app only when its grant in `access` names the field in `reveal`. The owner of the app always reads it. With no `access` on the object, each member who can use the app reads a `personal` field.
+A `restricted` field needs `access` on its object, and it cannot be `hot`. A role with no grant there reads no record. So give a grant to each role that uses the records, and a `reveal` only to a role that the member named.
+A field that a formula, a roll-up or a lookup fills takes the highest level of its inputs. A role reads it only when it can read each input too.
+No title of a card or a record may come from a sensitive field. Put a normal field first, such as a name or a number.
+A sensitive value can be absent from a row, or it can be `[restricted]`. Show that as hidden, never as empty. Never send it back in a write.
+A `restricted` field takes no filter, sort, group or measure in a view, and a publish refuses one. No member can save a view that filters on a sensitive field.
+Each viewer and the chat can read a limit or a constant of a rule. Put no sensitive value there.
+A level goes down only when a person decides it, so ask the member before you lower one. A publish refuses a lower level when the object holds records.
+
+{
+  "fields": [
+    {"key": "name", "type": "text"},
+    {"key": "salary", "type": "number", "sensitivity": "restricted"},
+    {"key": "home_phone", "type": "phone", "sensitivity": "personal"}
+  ],
+  "access": [
+    {"role": "hr", "read": "all", "write": "all", "reveal": ["salary", "home_phone"]},
+    {"role": "team_lead", "read": "all"}
+  ]
+}

@@ -628,7 +628,7 @@ NOT_EACH = f"only some roles, not {EACH}, an app editor needs a role to change r
 ])
 def test_a_changed_access_names_each_sensitive_field(level, now, after, opens, closes) -> None:
     """Mutations: ``whole`` names no field in ``_rev_field_words`` -> row 1 is red. The chat
-    counts as the app in ``studio_access.reach_by_role`` -> rows 5 and 7 are red."""
+    counts as the app in ``studio_sensitivity.reach`` -> rows 5 and 7 are red."""
     want = [(st.REV_OPENS, f"Record type «visit», access opens: {opens}")] if opens else []
     want += [(st.REV_GUARDS, f"Record type «visit», access closes: {closes}")] if closes else []
     assert st._rev_app_lines(_visit(level, access=now), _visit(level, access=after)) == want
@@ -642,6 +642,48 @@ def test_a_lower_level_tells_who_now_reads_the_value_in_the_chat() -> None:
         (st.REV_OPENS, "Record type «visit», field «ssn»: level restricted now, personal after")]
     assert [at for at, _ in st._rev_app_lines(
         _visit("personal", access=grants), _visit("restricted", access=grants))] == [st.REV_GUARDS]
+
+
+def _paid(*reveal: str, level: str = "personal", access: bool = True) -> dict[str, Any]:
+    """``pay.net`` adds ``base`` and ``bonus``. ``team.cost`` adds up ``pay.net``, and each member opens a team."""
+    net = {"name": "net", "kind": "formula", "target": "net", "rounding": "half_up",
+           "expr": {"fn": "add", "args": [{"ref": "base"}, {"ref": "bonus"}]}}
+    cost = {"name": "cost", "kind": "rollup", "target": "cost", "source": "pay", "via": "team", "agg": "sum",
+            "field": "net"}
+    pay = {"name": "pay", "rules": [net], "fields": [
+        {"key": "base", "type": "number", "sensitivity": level}, {"key": "bonus", "type": "number"},
+        {"key": "net", "type": "number", "hot": True},
+        {"key": "team", "type": "relation", "to": "team", "hot": True}]}
+    if access:
+        pay["access"] = [{"role": "hr", "read": "all", "reveal": list(reveal)}]
+    return {**_manifest("Claims now"), "roles": ["hr"], "objects": [
+        pay, {"name": "team", "fields": [{"key": "cost", "type": "number"}], "rules": [cost]}]}
+
+
+def test_a_computed_field_follows_its_hidden_inputs_on_the_restore_card() -> None:
+    """SHARE-2c-2c (b). The card has the one rule of the publish card (``studio_sensitivity._seen``). Mutations:
+    drop ``with_formulas`` or ``rollup_hidden`` there, or read no equal record type -> red."""
+    def opens(now: Any, back: Any) -> list[str]:
+        return [line for at, line in st._rev_app_lines(now, back) if at == st.REV_OPENS]
+    pay = "Record type «pay», access opens: role «hr» sees "
+    # ``net`` is in the reveal, and the role still reads no ``base``. So the restore opens nothing.
+    assert opens(_paid(), _paid("net")) == []
+    assert opens(_paid("net"), _paid("net", "base")) == [
+        f"{pay}«base» (personal), «net» (personal)",
+        # The team did not change, and the sum of a closed record type now shows there.
+        "Record type «team», access opens: role «hr» sees «cost» (personal)"]
+    assert opens(_paid("net", "base"), _paid("net", "base")) == []
+    assert [line for at, line in st._rev_app_lines(_paid("net", "base"), _paid("net")) if at == st.REV_GUARDS] == [
+        "Record type «pay», access closes: role «hr» no longer sees «base» (personal), «net» (personal)",
+        "Record type «team», access closes: role «hr» no longer sees «cost» (personal)"]
+    # A record type that turns open shows the computed field to each person, also in the open team.
+    said = " ".join(opens(_paid("net"), _paid(access=False)))
+    assert said.count(f"{EACH} sees «base» (personal), «net» (personal)") == 1
+    assert f"Record type «team», access opens: {EACH} sees «cost» (personal)" in said
+    # A type that comes back names only what the role reads.
+    none = {**_paid(), "objects": []}
+    assert "role «hr» reads all records, role" not in " ".join(opens(none, _paid("net")))
+    assert "role «hr» sees «base» (personal), «net» (personal) also" not in " ".join(opens(none, _paid("net")))
 
 
 TOTAL = {"name": "total", "kind": "range", "field": "site", "min": 0}

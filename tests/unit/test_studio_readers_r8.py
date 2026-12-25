@@ -23,7 +23,14 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
-from acb_common.studio_sensitivity import levels_over, rank, raw_joined, raw_levels, raw_reach, with_levels
+from acb_common.studio_sensitivity import (
+    levels_over,
+    rank,
+    raw_joined,
+    raw_levels,
+    raw_reach,
+    with_levels,
+)
 from gateway.studio import objects_store as store
 from sqlalchemy import text
 

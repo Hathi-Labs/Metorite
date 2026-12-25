@@ -10,6 +10,7 @@ that a manifest alone can show. ``draftProblems.test.ts`` reads the same table.
 from __future__ import annotations
 
 import ast
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,10 +28,14 @@ from acb_common.studio_fields import (
 from acb_common.studio_manifest import validate_manifest
 from acb_common.studio_rules import parse_rules
 from acb_common.studio_sensitivity import (
+    MORE_ROLES,
     LevelObject,
     field_reads,
     level_problems,
+    levels_over,
     package_levels,
+    raw_joined,
+    raw_levels,
     raw_readers,
     with_levels,
 )
@@ -523,6 +528,81 @@ def test_a_field_opens_with_no_new_reveal_too() -> None:
 def test_the_readers_of_the_shared_table(case: dict[str, Any]) -> None:
     """The twin of ``readersOf``. ``test_studio_readers_r8.py`` proves that ``readers`` equals the door."""
     assert [list(x) for x in raw_readers(case)] == case["readers"]
+    assert sorted(list(x) for x in raw_joined(case)) == case["joined"]
+
+
+def _pair(*extra: Any, a: str = "hr", b: str = "boss", total_to: str = "hr") -> dict[str, Any]:
+    """``total`` adds ``a`` and ``b``. One role reads each input, and only two roles together read ``total``."""
+    rule = {"name": "t", "kind": "formula", "target": "total", "rounding": "half_up",
+            "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "b"}]}}
+    shown = {r: [k for k, to in (("a", a), ("b", b), ("total", total_to)) if to == r] for r in ("hr", "boss")}
+    fields = [{"key": k, "label": k.title(), "type": "number", **({} if k == "total" else {"sensitivity": "personal"})}
+              for k in ("a", "b", "total")]
+    return {**HEAD, "roles": ["hr", "boss", "lead"], "objects": [{
+        "name": "pay", "label": "Pay slip", "fields": fields, "rules": [rule],
+        "access": [_hr(*keys, role=r) for r, keys in shown.items()] + list(extra)}]}
+
+
+def test_a_card_says_that_two_roles_together_read_more() -> None:
+    """SHARE-2c-2c. Mutations: drop the line from ``widens`` or from the outline, count one role, or show it
+    for an equal app -> red."""
+    from acb_skills import studio_publish_card as card
+    from acb_skills.studio_tools import outline_text
+
+    assert validate_manifest(_pair()) == []
+    none, both = _pair(total_to="nobody"), _pair()
+    assert MORE_ROLES == "A member with more than one role can read more."
+    for old, new, says in ((None, both, True), (none, both, True), (both, both, False), (both, none, False),
+                           (None, none, False), (None, _pair(b="hr"), False),  # hr alone reads it
+                           # Another role gets the second input, so another pair of roles reads the field.
+                           (both, _pair(_hr("b", role="lead")), True)):
+        assert (MORE_ROLES in widens(old, new)) is says, (old, new)
+        assert not any("pay.total" in x for x in widens(old, new) if x.startswith("Shows")) or not says
+    one = _pair()
+    del one["objects"][0]["access"][1]
+    assert raw_joined(one) == set()  # one role
+    data = card.publish_card_data(none, both, {}, {}, version=2, replaces=1)
+    [access] = [g for g in data["groups"] if g["id"] == "access"]
+    assert "A member with more than one role can read more" in [r["text"] for r in access["rows"]]
+    assert MORE_ROLES in outline_text(both).splitlines() and MORE_ROLES not in outline_text(none)
+
+
+def _valid_manifests() -> list[dict[str, Any]]:
+    """The apps of the gallery, the shared tables, and the apps of this file."""
+    found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(
+        (ROOT / "packages/acb_common/acb_common/studio_templates").rglob("*.json"))]
+    found = [m for m in found if isinstance(m, dict) and "objects" in m]
+    found += [{**HEAD, "roles": ["hr", "boss"], "objects": c["objects"]} for c in READERS]
+    found += [_pair(), _doc(None), _doc([_hr("iban")]), _opens("restricted", "iban"), _opens("personal")]
+    return [m for m in found if validate_manifest(m) == []]
+
+
+def test_an_equal_version_asks_for_nothing_whatever_level_is_stored() -> None:
+    """SHARE-2c-2c (a). The stored levels, and the levels of the versions, on both sides. Mutations: give
+    ``levels_over`` no levels of the version before, or no rules of it -> red."""
+    found = _valid_manifests()
+    assert len(found) > 25 and sum(bool(raw_joined(m)) for m in found) > 2
+    for m in found:
+        with_rules = copy.deepcopy(m)
+        for o in m["objects"]:
+            o["rules"] = [r for r in o.get("rules", []) if r["kind"] not in ("formula", "rollup", "lookup")]
+        for version in (with_rules, m):
+            stored = levels_over([with_rules, version])
+            assert stored == raw_levels(with_rules)  # the level of a dropped rule stays
+            assert widens(version, version, stored, stored) == []
+            assert widens(version, version, levels_over([with_rules, version, version]), stored) == []
+
+
+def test_the_levels_of_the_versions_go_one_on_top_of_the_other() -> None:
+    def one(level: str | None, *keys: str) -> dict[str, Any]:
+        return {"objects": [{"name": "pay", "fields": [
+            {"key": k, "type": "text", **({"sensitivity": level} if level else {})} for k in keys]}]}
+    assert levels_over([]) == {}
+    assert levels_over([one("restricted", "iban"), one(None, "iban")]) == {"pay": {"iban": "restricted"}}
+    assert levels_over([one("restricted", "iban"), one("personal", "iban")]) == {"pay": {"iban": "personal"}}
+    # A field that leaves keeps its level, and a version of another shape changes nothing.
+    assert levels_over([one("personal", "iban"), one(None, "note"), 3, None, one(None, "iban")]) == {
+        "pay": {"iban": "personal", "note": "normal"}}
 
 
 def test_a_computed_field_opens_when_the_hide_of_its_input_goes() -> None:
@@ -615,6 +695,7 @@ async def test_the_plan_reads_the_levels_of_the_app_each_time(monkeypatch: pytes
     levels = await st._app_levels(pid, doc)
     assert "(1): every member reads pay.iban" in st.outline_text(doc, levels=levels)
     assert asked == [f"{st.PACKAGES_PATH}/{pid}"]
+    monkeypatch.setattr(st, "_bound_package", lambda: ("", "", None))
     assert await st._app_levels(None, doc) == {}  # a new app
     rows += [3, {"id": "x", "manifest_id": "other"}, {"id": pid, "manifest_id": doc["id"]}]
     assert await st._app_levels(None, doc) == levels == {"pay": {"iban": "personal"}}
@@ -625,6 +706,38 @@ async def test_the_plan_reads_the_levels_of_the_app_each_time(monkeypatch: pytes
                 continue
             with pytest.raises(st._Refused):
                 await st._app_levels(at, doc)
+
+
+async def test_the_plan_card_reads_the_app_of_the_chat_and_never_guesses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SHARE-2c-2c (d). A manifest id is not unique. Mutations: read the first app of the list, or ask the list
+    before the app of the chat -> red."""
+    from acb_skills import studio_tools as st
+    doc = _doc(None, None)
+    first, mine, other = (f"00000000-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+    apps = {first: (doc["id"], "note"), mine: (doc["id"], "iban"), other: ("other", "a")}
+    bound, fault = mine, 200
+
+    async def read(path: str) -> Any:
+        if path == st.PACKAGES_PATH:
+            return st._Reply(200, {"packages": [{"id": p, "manifest_id": m} for p, (m, _k) in apps.items()]})
+        mid, key = apps[path.rpartition("/")[2]]
+        return st._Reply(fault, {"package": {"manifest": {"id": mid}}, "objects": [
+            {"name": "pay", "fields": [{"key": key, "sensitivity": "personal"}]}]})
+    monkeypatch.setattr(st, "_pkg_get", read)
+    monkeypatch.setattr(st, "_bound_package", lambda: (bound, "", None))
+    assert await st._app_levels(None, doc) == {"pay": {"iban": "personal"}}
+    assert await st._app_levels(first, doc) == {"pay": {"note": "personal"}}  # the caller names the app
+    for at in ("", other):  # no app of the chat, or the chat of another app
+        bound = at
+        with pytest.raises(st._Refused, match="more than one app"):
+            await st._app_levels(None, doc)
+        assert await st._app_of_plan(None, doc) == (None, False, None)
+    del apps[first]
+    assert await st._app_levels(None, doc) == {"pay": {"iban": "personal"}}
+    bound, fault = mine, 503
+    with pytest.raises(st._Refused, match="could not read"):
+        await st._app_levels(None, doc)
+    assert "ask the member" in st._PLAN_TWO_APPS.lower() and "package_id" in st._PLAN_TWO_APPS
 
 
 def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:

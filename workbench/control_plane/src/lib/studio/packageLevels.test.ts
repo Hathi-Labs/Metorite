@@ -1,16 +1,16 @@
 /**
  * SHARE-2c-2. `readersOf` against the table that `studio_sensitivity.readers` reads too, and the names that each
- * JavaScript object has already. Mutations: drop `closed`, the roll-up check or the `hide` in `readersOf`; use `{}`
+ * JavaScript object has already. Mutations: drop `closed`, the roll-up check or the `hide` in `hiddenFrom`; use `{}`
  * for a map of `packageLevels`, or read `stored` with no `Object.hasOwn` -> red.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkDraft } from "./draftProblems";
-import { diffLines, diffManifests } from "./manifestDiff";
-import { EVERY, packageLevels, readersOf, type Levels } from "./packageLevels";
+import { diffLines, diffManifests, MORE_ROLES } from "./manifestDiff";
+import { EVERY, joinedOf, packageLevels, readersOf, type Levels } from "./packageLevels";
 
-const CASES: { objects: unknown; readers: string[][] }[] = JSON.parse(
+const CASES: { objects: unknown; readers: string[][]; joined: string[][] }[] = JSON.parse(
   readFileSync(resolve(__dirname, "../../../../../tests/fixtures/studio_readers_cases.json"), "utf-8"),
 ).cases;
 const rights = (objects: unknown) => [...readersOf(objects, packageLevels(objects))]
@@ -19,10 +19,37 @@ const rights = (objects: unknown) => [...readersOf(objects, packageLevels(object
 describe("who reads a sensitive field", () => {
   it.each(CASES.map((c, i) => [i, c] as const))("equals the server, case %i", (_i, c) => {
     expect(rights(c.objects)).toEqual(c.readers.map((r) => r.join(" ")).sort());
+    expect([...joinedOf(c.objects, packageLevels(c.objects))].sort()).toEqual(c.joined.map((r) => JSON.stringify(r)).sort());
+  });
+  it("reads no grant of an app with no level", () => {
+    // SHARE-2c-2c. Mutation: drop the early return of `readersOf` -> red.
+    const access = [{ get role() { throw new Error("read"); } }];
+    const objects = [{ name: "pay", fields: [{ key: "note", type: "text" }], access }];
+    expect([...readersOf(objects, packageLevels(objects))]).toEqual([["pay", []]]);
   });
   it("holds a case with a computed field that stays hidden and one that shows", () => {
     expect(CASES.length).toBeGreaterThan(8);
     expect(CASES.some((c) => c.readers.some((r) => r[2] === "total"))).toBe(true);
+    expect(CASES.filter((c) => c.joined.length > 0).length).toBeGreaterThan(5);
+  });
+});
+
+describe("a member with more than one role", () => {
+  const app = (reveal: Record<string, string[]>) => ({ views: [], actions: [], objects: [{
+    name: "pay", fields: [{ key: "a", type: "number", sensitivity: "personal" }, { key: "b", type: "number", sensitivity: "personal" },
+      { key: "total", type: "number" }],
+    rules: [{ name: "t", kind: "formula", target: "total", expr: { fn: "add", args: [{ ref: "a" }, { ref: "b" }] } }],
+    access: Object.entries(reveal).map(([role, keys]) => ({ role, read: "all", reveal: keys })) }] });
+  const both = app({ hr: ["a", "total"], boss: ["b"] });
+  const lines = (before: unknown, after: unknown) => diffLines(diffManifests(before, after), 99);
+
+  it("gets one honest line in the publish dialog, for a new right only", () => {
+    expect(MORE_ROLES).toBe("A member with more than one role can read more.");
+    // Mutations: no `more` in `diffOpened`, or no `joint.has` -> red.
+    expect(lines(app({ hr: ["a"], boss: ["b"] }), both).filter((l) => l === MORE_ROLES)).toHaveLength(1);
+    expect(lines(null, both)).toContain(MORE_ROLES);
+    for (const [before, after] of [[both, both], [both, app({ hr: ["a"], boss: ["b"] })], [null, app({ hr: ["a", "b", "total"], boss: [] })],
+      [null, app({ hr: ["a", "total"] })]]) expect(lines(before, after)).not.toContain(MORE_ROLES);
   });
 });
 

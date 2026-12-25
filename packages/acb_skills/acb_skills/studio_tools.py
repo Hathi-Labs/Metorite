@@ -151,6 +151,7 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_patch import PatchError, apply_patch
 from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
+from acb_common.studio_sensitive_rules import SENSITIVE_EXAMPLE, SENSITIVE_RULES
 from acb_common.studio_sensitivity import (
     EVERY,
     MORE_ROLES,
@@ -1591,7 +1592,21 @@ def _describe_fields() -> dict[str, Any]:
         },
         "computed": _describe_computed(),
         "notes": _NOTES_RULE,
+        # SHARE-2c-2c. Off the flag a publish refuses the key, so this part says nothing of it.
+        **({"sensitive": {"rules": list(SENSITIVE_RULES), "example": json.loads(SENSITIVE_EXAMPLE)}}
+           if _sensitive_fields_on() else {}),
     }
+
+
+def _sensitive_fields_on() -> bool:
+    """True when the org of the run is on ``STUDIO_FIELD_SENSITIVITY_ORGS``. The org is :func:`_run_org`,
+    never an argument (R5). It fails closed."""
+    try:
+        from acb_common.studio_flags import field_sensitivity_on
+
+        return field_sensitivity_on(_run_org() or None)
+    except Exception:  # never teach a key that the publish refuses
+        return False
 
 
 #: D22b-2. The one rule line of the comments of a record (D22b-1). It names
@@ -4890,9 +4905,10 @@ _PLAN_TWO_APPS = ("The member has more than one app with this manifest id, so no
 async def _app_levels(pid: str | None, doc: dict[str, Any]) -> dict[str, dict[str, str]]:
     """The stored levels of the app *pid* of a plan, else of the app of this build (:func:`_bound_package`),
     else of the app of the member with the manifest id of *doc*. That id is not unique, so with two such
-    apps no card shows and Mira asks for the app. A plan that leaves out a level and the ``access`` opens a field and names neither, so each plan
-    asks. An app that is not there has none. Raise :class:`_Refused` for another failed read: this card can
-    be the only one that the member approves, so it does not show without the levels."""
+    apps no card shows and Mira asks for the app. A plan that leaves out a level and the ``access`` opens
+    a field and names neither, so each plan asks. An app that is not there has none. Raise
+    :class:`_Refused` for another failed read: this card can be the only one that the member approves, so
+    it does not show without the levels."""
     if not pid and (bound := _bound_package()[0]):
         reply = await _pkg_get(f"{PACKAGES_PATH}/{bound}")
         if not reply.ok and reply.status != 404:
@@ -15468,9 +15484,9 @@ def _rev_access_lines(label: str, name: str, now: Any, back: Any, seen: _RevPair
         old, new = ({k: levels[k] for k in told} for levels in (old, new))
     each_was, each_will = before.get("", {}), after.get("", {})
     was, will = {g.role: g for g in a or ()}, {g.role: g for g in b or ()}
-    more: list[str] = [f"{_REV_ALL}, not only some roles", _REV_EDITORS] if b is None else []
+    more: list[str] = [f"{_REV_ALL}, not only some roles", _REV_EDITORS] if b is None and a is not None else []
     less: list[str] = ([f"only some roles, not {_REV_ALL}",
-                        "an app editor needs a role to change records"] if a is None else [])
+                        "an app editor needs a role to change records"] if a is None and b is not None else [])
     for role in [*after, *(x for x in before if x and x not in after)]:
         who = f"role {_shown(role)}" if role else _REV_ALL
         if b is not None and role not in will:
