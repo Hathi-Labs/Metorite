@@ -3398,6 +3398,18 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
     studio_core_reads_orgs: str = ""
 
+    # STU BRAIN-8c (task 6612): STUDIO_CORE_WRITES_ORGS lists the org ids where
+    # a Studio app asks to change a CRM deal or to add a project task
+    # (`crm.update_deal`, `projects.create_task`), as the member who uses it.
+    # The member approves a card each time. `*` opens every org. Empty, the
+    # default, opens none, and the catalog and the door answer as before. Its
+    # reader also needs STUDIO_CORE_READS_ORGS, STUDIO_DOOR_OPS_ORGS and
+    # APP_REQUESTS_ORGS. Reader: `gateway.routes.studio.flags.core_writes_allowed`.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). The OWNER approves
+    # the flip, and reads the accepted risk of ai_studio_rows/BRAIN-8c.md first.
+    # Fences: tests/unit/test_studio_core_writes.py and its R8 half.
+    studio_core_writes_orgs: str = ""
+
     # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
     # the owner of a Studio app may back up its records and files, and where an
     # outside agent of that owner reads the records with `studio_export_data`.
