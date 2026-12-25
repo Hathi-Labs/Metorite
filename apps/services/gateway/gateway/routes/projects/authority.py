@@ -533,6 +533,57 @@ async def assign_scope(db: Any, user: Any, project_id: Any) -> AssignScope | Non
     )
 
 
+#: The 422 of a new role for a person who is removed. (Rule 13.)
+REMOVED_REFUSED = "Removed from the organization: {who}. Invite them again first."
+
+ACCOUNTS_SQL = """
+SELECT lower(email) AS email, status FROM app_user
+WHERE organization_id = CAST(:org AS uuid) AND lower(email) = ANY(:who)
+ORDER BY id
+"""
+
+
+async def removed_among(
+    db: Any, organization_id: Any, people: Iterable[Any], *, hold: bool = True,
+) -> list[str]:
+    """Which of *people* an admin removed from the organization. (Rule 13.)
+
+    With *hold*, the account rows stay locked to the end of the transaction. So
+    a removal waits for the new role and then ends it, or the new role waits
+    for the removal and is refused. A removal locks the account and then the
+    projects, so a door calls this BEFORE it locks a project. An address with
+    no account keeps its rule of before. A purge deletes the account, so an
+    account that vanished during the wait counts as removed.
+    """
+    who = sorted({str(p or "").strip().lower() for p in people} - {""})
+    if not who:
+        return []
+    params = {"org": str(organization_id), "who": who}
+    before = (await db.execute(text(ACCOUNTS_SQL), params)).fetchall()
+    if not before:
+        return []
+    rows = before if not hold else (
+        await db.execute(text(ACCOUNTS_SQL + " FOR SHARE"), params)).fetchall()
+    vanished = {str(r.email) for r in before} - {str(r.email) for r in rows}
+    return sorted(vanished | {str(r.email) for r in rows if r.status == "removed"})
+
+
+async def removed_people(db: Any, organization_id: Any) -> list[str]:
+    """Each address that an admin removed, for a list that leaves them out."""
+    rows = (await db.execute(
+        text("SELECT lower(email) AS email FROM app_user"
+             " WHERE organization_id = CAST(:org AS uuid) AND status = 'removed'"),
+        {"org": str(organization_id)},
+    )).fetchall()
+    return [str(r.email) for r in rows]
+
+
+def refuse_removed(gone: list[str]) -> None:
+    if gone:
+        raise HTTPException(
+            status_code=422, detail=REMOVED_REFUSED.format(who=", ".join(gone)))
+
+
 async def admit_assignees(
     db: Any, user: Any, project_id: Any, added: Iterable[str], *, write: bool = True,
 ) -> list[dict[str, str]]:
@@ -566,6 +617,12 @@ async def admit_assignees(
     from gateway.routes.projects.core import record_activity, validate_grant_subject
 
     subjects = [validate_grant_subject(who) for who in joiners]
+    # The create and the move hold the project already. A removal locks only the
+    # projects where the person has a role, and a joiner has none here. So two
+    # acts cannot deadlock. A chain of three can, and Postgres then stops one.
+    # The first check of the bulk door holds too. The second can still fail when a
+    # removal ends a membership between them, and then nothing is written.
+    refuse_removed(await removed_among(db, user.organization_id, subjects))
     if not write:
         return []
     # No `lock_grants` here. The insert only adds a `member`, so it can never
@@ -1289,6 +1346,7 @@ async def assert_may_change_lead(
             status_code=403,
             detail=LEAD_WRITE_REFUSED_MEMBERS if members_on(user) else LEAD_WRITE_REFUSED,
         )
+    refuse_removed(await removed_among(db, user.organization_id, [values["lead"]]))
 
 
 async def assert_may_name_lead(
