@@ -195,7 +195,8 @@ jobs:
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
 
       - name: Post results as PR comment
-        if: always() && github.event_name == 'pull_request' && steps.gate.outputs.live == 'true'
+        # Not always(): a run that a newer push cancels has no result to post.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.gate.outputs.live == 'true' }}
         uses: actions/github-script@v7
         with:
           script: |

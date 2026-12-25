@@ -104,6 +104,18 @@ def test_a_new_push_cancels_the_older_run_of_the_same_pr() -> None:
     assert "github.event.pull_request.number" in concurrency["group"]
 
 
+#: The end of the group. The PR number, so a newer commit of the PR cancels the
+#: older run. The run id for a run with no PR, so nothing cancels that run.
+_PR_OR_OWN = "${{ github.event.pull_request.number || github.run_id }}"
+
+#: Older rules that group on the ref. On a PR, the ref is `refs/pull/N/merge`.
+#: Neither workflow has a schedule. Do not add a name here: use `_PR_OR_OWN`.
+_REF_GROUPS = {
+    "pr-check": "pr-check-${{ github.event.pull_request.number || github.ref }}",
+    "tally-bridge-windows": "tally-bridge-windows-${{ github.ref }}",
+}
+
+
 def _stale_run_faults(name: str, doc: dict) -> list[str]:
     """Why an older commit of a PR keeps its run in this workflow. Empty = it does not."""
     on = doc.get("on", doc.get(True))
@@ -112,45 +124,58 @@ def _stale_run_faults(name: str, doc: dict) -> list[str]:
     rule = doc.get("concurrency")
     if not isinstance(rule, dict):
         return [f"{name}: no concurrency block"]
-    group = str(rule.get("group", ""))
     faults = []
     if rule.get("cancel-in-progress") is not True:
         faults.append(f"{name}: cancel-in-progress is not true")
-    if not group.startswith(f"{name}-$"):
-        # Two workflows with one group cancel each other.
-        faults.append(f"{name}: the group must start with the name of the workflow file")
-    if "github.event.pull_request.number" not in group and "github.ref " not in group:
-        faults.append(f"{name}: the group does not name the PR")
-    if "schedule" in on and "|| github.run_id" not in group:
+    # The name of the file comes first: two workflows with one group cancel each other.
+    wanted = _REF_GROUPS.get(name, f"{name}-{_PR_OR_OWN}")
+    if rule.get("group") != wanted:
+        faults.append(f"{name}: the group is {rule.get('group')!r}, not {wanted!r}")
+    if name in _REF_GROUPS and "schedule" in on:
         faults.append(f"{name}: a run on a schedule needs a group of its own")
     return faults
 
 
 def test_each_workflow_on_a_pr_cancels_the_run_of_an_older_commit() -> None:
-    """Task 6809. 49 of 100 sandbox-docker runs tested a commit that a newer
-    push had replaced, while 120 jobs waited for one of the 20 slots."""
+    """Task 6809. 21 of 100 sandbox-docker runs had not ended when a newer push
+    replaced their commit, and 120 jobs waited for one of the 20 slots."""
     docs = {p.stem: _doc(p) for p in sorted(_WORKFLOWS.glob("*.y*ml"))}
     on_pr = {n for n, d in docs.items() if "pull_request" in d.get("on", d.get(True))}
-    assert {"pr-check", "sandbox-docker", "skill-eval"} <= on_pr
+    assert {"pr-check", "sandbox-docker", "skill-eval", *_REF_GROUPS} <= on_pr
     assert [f for n, d in docs.items() for f in _stale_run_faults(n, d)] == []
 
 
-_GROUP = "x-${{ github.event.pull_request.number || github.run_id }}"
-
-
 @pytest.mark.parametrize(
-    ("rule", "fault"),
+    "group",
     [
-        (None, "no concurrency block"),
-        ({"group": _GROUP}, "cancel-in-progress is not true"),
-        ({"group": _GROUP[2:], "cancel-in-progress": True}, "must start with the name"),
-        ({"group": "x-${{ github.actor || github.run_id }}", "cancel-in-progress": True}, "does not name the PR"),
-        ({"group": "x-${{ github.ref }}", "cancel-in-progress": True}, "needs a group of its own"),
+        pytest.param(_PR_OR_OWN, id="no-workflow-name"),
+        pytest.param("x-${{ github.event.pull_request.number }}", id="manual-runs-share-a-group"),
+        pytest.param("x-${{ github.run_id }}", id="never-cancels"),
+        pytest.param(
+            "x-${{ github.run_id || github.event.pull_request.number }}", id="run-id-first"
+        ),
+        pytest.param(f"x-{_PR_OR_OWN}-${{{{ github.sha }}}}", id="one-group-per-commit"),
+        pytest.param("x-${{ github.ref }}", id="scheduled-runs-share-a-group"),
+        pytest.param(None, id="no-group"),
     ],
 )
-def test_the_stale_run_check_can_fail(rule: dict | None, fault: str) -> None:
-    good = {"on": {"pull_request": None, "schedule": []},
-            "concurrency": {"group": _GROUP, "cancel-in-progress": True}}
+def test_a_wrong_group_is_a_fault(group: str | None) -> None:
+    on = {"pull_request": None, "schedule": []}
+    good = {"on": on, "concurrency": {"group": f"x-{_PR_OR_OWN}", "cancel-in-progress": True}}
     assert _stale_run_faults("x", good) == []
-    [found] = _stale_run_faults("x", {**good, "concurrency": rule})
-    assert fault in found
+    [found] = _stale_run_faults(
+        "x", {"on": on, "concurrency": {"group": group, "cancel-in-progress": True}}
+    )
+    assert "the group is" in found
+
+
+def test_a_missing_or_soft_rule_is_a_fault() -> None:
+    on = {"pull_request": None}
+    assert _stale_run_faults("x", {"on": on}) == ["x: no concurrency block"]
+    soft = {"on": on, "concurrency": {"group": f"x-{_PR_OR_OWN}"}}
+    assert _stale_run_faults("x", soft) == ["x: cancel-in-progress is not true"]
+    old = {"on": {**on, "schedule": []},
+           "concurrency": {"group": _REF_GROUPS["pr-check"], "cancel-in-progress": True}}
+    assert _stale_run_faults("pr-check", old) == [
+        "pr-check: a run on a schedule needs a group of its own"
+    ]
