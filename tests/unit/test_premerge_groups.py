@@ -1,0 +1,109 @@
+"""premerge.sh runs a long list of test files in groups (task 6824).
+
+A pytest worker never gives memory back. Five workers of one long run held 18.7 GB
+on the shared box, so no other merge test could start. Each group is a new pytest.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.unit.test_premerge import (  # noqa: F401
+    _advance_main,
+    _run,
+    _stub_picker,
+    pytestmark,
+    repo,
+)
+
+
+def _pick(repo: Path, paths: list[str], first: int) -> None:  # noqa: F811
+    _stub_picker(repo, (
+        "import sys\n"
+        "a = sys.argv\n"
+        "out = lambda flag: a[a.index(flag) + 1]\n"
+        f"open(out('--first-out'), 'w').write('{first}\\n')\n"
+        "open(out('--note-out'), 'w').write('\\n')\n"
+        f"print('\\n'.join({paths!r}))\n"))
+    _advance_main(repo, "other.py")
+
+
+def _fake(repo: Path, exits: dict[str, int]) -> str:  # noqa: F811
+    """A pytest that logs its files, one line for a call. A file of `exits` sets the exit code."""
+    path = repo.parent / "fake.sh"
+    cases = "".join(
+        f"  *{name}*) echo 'FAILED tests/{name}.py::test_x'; exit {code};;\n" if code == 1
+        else f"  *{name}*) exit {code};;\n" for name, code in exits.items())
+    path.write_text(
+        'files="$(tr "\\n" " " < "${1#@}")"; echo "$files" >> "$(dirname "$0")/calls"\n'
+        f'case "$files" in\n{cases}esac\nexit 0\n', encoding="utf-8")
+    return f"bash {path.as_posix()}"
+
+
+def _go(repo: Path, n: int, exits: dict[str, int], first: int = 1, **env: str):  # noqa: F811
+    paths = [f"tests/t{i}x.py" for i in range(n)]
+    _pick(repo, paths, first)
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
+               PREMERGE_PYTEST_CMD=_fake(repo, exits), **env)
+    calls = repo.parent / "calls"
+    return res, paths, [c.split() for c in calls.read_text().splitlines()] if calls.exists() else []
+
+
+def test_each_file_runs_once_in_groups_and_the_first_phase_stays_first(repo):  # noqa: F811
+    res, paths, calls = _go(repo, 8, {}, first=3)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert [f for c in calls for f in c] == paths
+    assert [len(c) for c in calls] == [2, 1, 2, 2, 1]
+
+
+def test_a_short_list_is_one_call(repo):  # noqa: F811
+    _pick(repo, ["tests/a.py", "tests/b.py"], 2)
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PYTEST_CMD=_fake(repo, {}))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (repo.parent / "calls").read_text().splitlines() == ["tests/a.py tests/b.py "]
+
+
+def test_a_red_group_is_red_and_the_groups_after_it_still_run(repo):  # noqa: F811
+    res, paths, calls = _go(repo, 6, {"t1x": 1})
+    assert res.returncode == 1, res.stdout
+    assert "tests/t1x.py::test_x" in res.stderr
+    assert [f for c in calls for f in c] == paths
+
+
+@pytest.mark.parametrize("code", [3, 4, 124, 137, 139, 143])
+def test_a_group_with_no_verdict_is_never_a_pass(repo, code):  # noqa: F811
+    """A red test of another group must not hide it. Here that test is red on main
+    too, so on its own it would not stop the merge."""
+    from tests.unit.test_premerge import _commit, _git
+
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "tests/t1x.py", "def test_x():\n    assert False\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", "feat")
+    red = "echo 'FAILED tests/t1x.py::test_x'; exit 1; #"
+    res, _, _ = _go(repo, 6, {"t1x": 1}, PREMERGE_RERUN_CMD=red)
+    assert res.returncode == 0, "the control: red on main alone does not stop the merge"
+    (repo.parent / "calls").unlink()
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
+               PREMERGE_PYTEST_CMD=_fake(repo, {"t1x": 1, "t4x": code}), PREMERGE_RERUN_CMD=red)
+    assert res.returncode == 1, res.stdout
+    assert f"gave no verdict on the merge result (exit {code} in args2." in res.stderr
+    assert "failed in the other groups: tests/t1x.py::test_x" in res.stderr
+
+
+def test_a_group_that_collects_nothing_is_red_only_when_no_group_ran_a_test(repo):  # noqa: F811
+    res, _, _ = _go(repo, 5, {"t4x": 5})
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_a_run_that_collects_nothing_at_all_is_red(repo):  # noqa: F811
+    res, _, calls = _go(repo, 4, {"t": 5})
+    assert len(calls) == 3 and res.returncode == 1, res.stdout
+
+
+@pytest.mark.parametrize("size", ["0", "x", "-1"])
+def test_a_wrong_group_size_stops(repo, size):  # noqa: F811
+    _pick(repo, ["tests/a.py"], 1)
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_GROUP_SIZE=size)
+    assert res.returncode == 1 and "PREMERGE_GROUP_SIZE must be a number" in res.stderr

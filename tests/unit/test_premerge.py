@@ -341,7 +341,7 @@ def test_a_long_selection_goes_through_an_argsfile_not_argv(repo):
                PREMERGE_PYTEST_CMD=f"bash {stub.as_posix()}")
     assert res.returncode == 0, res.stdout + res.stderr
     seen = []
-    for k in (1, 2):
+    for k in range(1, int((repo.parent / "calls").read_text()) + 1):
         assert int((repo.parent / f"argc-{k}").read_text().strip()) == 1, "argv holds only the @file"
         seen += (repo.parent / f"argsfile-{k}").read_text(encoding="utf-8").split()
     assert seen == paths

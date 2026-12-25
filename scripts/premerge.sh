@@ -44,6 +44,9 @@
 #      at the cap that main's version gives is not a red: the script says UNPROVEN and still
 #      exits 0. A cap that the budget cut below it, and a picker with no verdict, FAIL. It prints
 #      the seconds each stage took (the lines `stage <name>: N s`);
+#      The list runs in groups of PREMERGE_GROUP_SIZE files (default 100), each in a new
+#      pytest, so the workers give their memory back (task 6824). A group that ends with no
+#      verdict, such as a kill, is a FAIL;
 #   5. aborts the merge, so the worktree is as it was.
 # `gh pr merge --squash` lands the same tree that step 2 built. So a pass
 # tests what lands, with no second CI run.
@@ -491,6 +494,8 @@ sel() {
 }
 : > "$logs/sel.txt"; : > "$logs/note.txt"; echo 0 > "$logs/first.txt"
 no_picker=0
+GROUP_SIZE="${PREMERGE_GROUP_SIZE:-100}"
+case "$GROUP_SIZE" in ''|*[!0-9]*|0*) fail "PREMERGE_GROUP_SIZE must be a number of files, 1 or more." ;; esac
 PYT="${PREMERGE_PYTEST_CMD:-env -u VIRTUAL_ENV uv run pytest -q -p no:cacheprovider --continue-on-collection-errors -rfE}"
 # main_cap: the test cap of main's version, which counts no picker time (it sets the cap before
 # the picker). The tests get exactly this cap (review of PR 2407 at d874c32dfc, P2).
@@ -554,7 +559,13 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   # "Argument list too long" (task 5875). Fence: test_premerge.py, test_a_long_selection_*.
   # A Windows Python cannot read an MSYS path, so the file name goes through cygpath -m.
   argslogs="$(cygpath -m "$logs" 2>/dev/null || echo "$logs")"
-  AFFECTED_CMD="rc=0; n=\$(cat $logs/first.txt 2>/dev/null || echo 0); total=\$(grep -c . $logs/sel.txt || true); if [ \"\$total\" -eq 0 ]; then echo 'nothing to run'; exit 0; fi; if [ \"\$n\" -gt 0 ]; then head -\$n $logs/sel.txt > $logs/args1.txt; $PYT @$argslogs/args1.txt || rc=1; fi; if [ \"\$total\" -gt \"\$n\" ]; then tail -n +\$((n+1)) $logs/sel.txt > $logs/args2.txt; $PYT @$argslogs/args2.txt || rc=1; fi; exit \$rc"
+  # Each phase runs in groups of $GROUP_SIZE files, and each group is a new pytest. A pytest
+  # worker never gives memory back: on 2026-12-25 five workers of one long run held 18.7 GB,
+  # and no other merge test could start (task 6824). Exit 5 (no test collected) is red only
+  # when it is the answer of every group. An exit that is not a verdict (3 and up, but not 5)
+  # goes to $logs/no_verdict, because a red test of another group must not hide it.
+  # Fence: test_premerge_groups.py.
+  AFFECTED_CMD="rc=0; ran=0; groups() { split -l $GROUP_SIZE -a 4 $logs/args\$1.txt $logs/args\$1.; for g in $logs/args\$1.????; do r=0; $PYT @$argslogs/\${g##*/} || r=\$?; [ \$r = 5 ] || ran=1; case \$r in 0|5) ;; 1|2) rc=1 ;; *) rc=1; echo \"exit \$r in \${g##*/}\" >> $logs/no_verdict ;; esac; done; }; n=\$(cat $logs/first.txt 2>/dev/null || echo 0); total=\$(grep -c . $logs/sel.txt || true); if [ \"\$total\" -eq 0 ]; then echo 'nothing to run'; exit 0; fi; if [ \"\$n\" -gt 0 ]; then head -\$n $logs/sel.txt > $logs/args1.txt; groups 1; fi; if [ \"\$total\" -gt \"\$n\" ]; then tail -n +\$((n+1)) $logs/sel.txt > $logs/args2.txt; groups 2; fi; [ \$ran = 1 ] || rc=1; exit \$rc"
 else
   AFFECTED_CMD="$PREMERGE_AFFECTED_CMD"
 fi
@@ -712,6 +723,13 @@ else
     [ -z "$merged_fail" ] || printf '  failed before the kill: %s\n' $merged_fail >&2
     stage "tests"
     killed "the affected test run" "$test_t" "$TEST_TIMEOUT"
+  fi
+  if [ -s "$logs/no_verdict" ] && ! hit_cap "$rc" "$test_t" "$TEST_TIMEOUT"; then
+    # shellcheck disable=SC2086
+    [ -z "$merged_fail" ] || printf '  failed in the other groups: %s\n' $merged_fail >&2
+    tail -20 "$logs/affected.log" >&2
+    stage "tests"
+    fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ' ' "$logs/no_verdict")). Its tests are not proven. Exit 137 is a kill, often for memory. Run premerge again."
   fi
   if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ]; then
     say "UNPROVEN. The affected tests passed no verdict in ${TEST_TIMEOUT}s. The merge is not shown to be red, and not shown to be green. Raise PREMERGE_TEST_TIMEOUT, or read pr-check."
