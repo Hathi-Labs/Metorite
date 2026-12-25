@@ -411,7 +411,9 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **FILES-3c** | 3 | Mira saves files to the chat (§7.15.7) | HIGH, owner answer first | FILES-3b | 6785 |
 | **FILES-4a** | 3 | The page shows the picture and the file in the message (§7.15.8) | STANDARD, UI, owner preview | FILES-2 | 6748 |
 | **FILES-4b** | 3 | The tab "Files" shows all files of the group (§7.15.8) | STANDARD, UI, owner preview | FILES-4a | 6748 |
-| **FILES-6** | 3 | An export with media brings its files (§7.15) | HIGH | FILES-1a | 6748 |
+| **FILES-6a** | 3 | The gateway takes the files of an export with media (§7.15.9) | HIGH | FILES-1a | 6839 |
+| **FILES-6b** | 3 | The page opens the zip and sends its files (§7.15.9) | STANDARD, UI | FILES-6a, FILES-4 | 6840 |
+| **FILES-6c** | 3 | Names for older imports, and the documents of an iPhone (§7.15.9) | HIGH | FILES-6a, two real zips | 6841 |
 
 FILES-5 is the bot number. `whatsapp_assistant_channel.md` §5.4 and §5.7 own it.
 
@@ -1233,40 +1235,53 @@ FILES-6 is in §7.15.9.
 
 #### 7.15.9 An export brings its files (FILES-6)
 
-**Not built. The design waits for its audit.** The slice is HIGH, dark behind `TEAM_CHATS_FILES_ORGS`, and it needs FILES-1a and FILES-4 on `main`.
+**Not built. Audited on 2026-12-25: GO-NARROWED.** FILES-6a is the gateway, and FILES-6b is the page. FILES-6c waits for one real zip of an Android phone and one of an iPhone. Each part is dark behind `TEAM_CHATS_FILES_ORGS`, and needs FILES-1a and FILES-4 on `main`.
 
-**The demo.** An admin exports a group from the phone with "Include media" and picks the zip. The messages come in, and then a line counts the files. A named reader opens a photo of last month in its message, and asks Mira about it.
+**The demo.** An admin who reads the group exports it from the phone with "Include media" and picks the zip. The messages come in, and then a line counts the files. A named reader opens a photo of last month in its message, and asks Mira about it.
 
 **Why.** The live number brings only the files from after the switch-on. The old photos and offers of a group are in the export only.
 
-1. **The page opens the zip.** An import holds about 380 MB in the gateway and takes 30 MB at most. A zip with media can be larger. So the page reads the zip on the phone or the computer, with the one zip reader `src/lib/zipRead.ts`. It sends the text of the chat first, through the import route of today. Then it sends the files, one request for each file. The gateway never opens a zip with media.
-2. **The limits of the page.** A zip of 256 MB and 20,000 entries at most. The page reads the zip in parts and holds one file at a time. A zip with no media goes the way of today. Off the flag, the page sends the chat text only. One line then says that the files do not come in.
-3. **The gateway says which files it wants.** The answer of an import gains `files`, a list of `{message_id, name}`. It holds each media message of this export that has a name and no file yet. It holds 1,000 entries at most, the newest first. It is empty off the flag. It names only names that the admin just sent.
-4. **An older import with no names.** An export without media gives a message no name, and a later export with media has the same key. So an import fills `media_name` of its own rows of `source = 'export'` where the name is null. It changes no other column and no other source.
-5. **The door.** `POST /team-chats/{id}/files/{message_id}` takes one file in the form of `read_form`, with a cap of 16 MB. It asks for the right of an import (`MANAGE`), and the flag. The name of the file must equal the `media_name` of the message. The message must be of the source `export` and must have no file. Each other case gives one 404 with `no_file`. The caller gets no byte and no text back, so an admin who is no reader reads nothing.
-6. **The store.** The steps after the check are the ones of `group_files.take`. They are the bytes of the org, the type in a thread, and the object with no session open. The lock of the group and the row come last. The two paths share one function. The link and the device play no part, because the file comes from a person.
-7. **Two files of one name.** A name that two messages of the import hold, or two entries of the zip, brings no file. The page counts them in "could not be placed".
-8. **What does not come.** A sticker, a contact card and a file over 16 MB. The zip holds no view-once message. A name with a path counts by its last part, and nothing is written to a disk.
-9. **The caps.** 1,000 files a day for each org through this door, apart from the 300 of the live number. The bytes count in the one cap of the org (§7.15.1 item 5). At a full org, the page stops and says so.
-10. **The places.** The door takes 1 file at a time for each org and 2 in total. The next one gets 503 `busy`, and the page waits and tries again, three times. An upload that stops halfway loses nothing: the same zip a second time sends only what is missing.
-11. **The page.** The dialog shows "Files: 12 of 80", and a button "Stop". At the end one line says how many came in and how many did not, with the cause. The dialog closes at any time after the messages are in, and the files that came in stay.
-12. **How it goes away.** Each rule of §7.15.4 holds with no new code, because the row is the same row.
+1. **The page opens the zip (6b).** An import holds about 380 MB in the gateway and takes 30 MB at most. A zip with media can be larger. So the page sends the text of the chat first, through the import route of today. Then it sends one request for each file. The gateway never opens a zip with media. The chat in the zip is the only `.txt`, else `_chat.txt`, else the one with the name of the zip. Else the page refuses with `zip_many_chats`, because a person can share a `.txt` file too.
+2. **The reader of the zip (6b).** A zip has 256 MB and 20,000 entries at most, and it is no zip64. `src/lib/zipRead.ts` gains a reader of a `Blob`. It reads the list at the end of the zip, then one entry at a time with `slice`. It never reads the whole zip. It counts the real bytes and stops at 16 MB. `GET /team-chats` tells an admin if the flag is on. Off the flag, the page behaves as today.
+3. **The gateway says which files it wants (6a).** On the flag, the answer of an import gains `files` and `files_more`. The caller must also read the group. Else both keys are absent, because the list says which messages the group holds.
+   - `files` holds `{message_id, name}` for a stored message of the source `export` with no file. Its key AND its `media_name` equal those of this export.
+   - The list comes from the rows of the store. So it never names a forgotten sender, or a message that is too old. For a new group, it is read after the readers are set.
+   - It leaves out a name that ends in `.webp`, `.opus` or `.vcf`, and a name that two messages hold.
+   - It leaves out a message when the live number holds a stored file or a deleted message of the same minute. Else each photo after the switch-on shows two times, and a deleted photo comes back.
+   - It holds 1,000 entries at most, the newest first.
+4. **A key alone never places a file.** The key is the minute, the kind, the caption and a repeat number. That number is not stable. An export can start in the middle of a minute, or a person can delete a photo before it. So 6a changes no message, and it asks for an equal name too. A group that came in without media has no names. Its files wait for 6c, and the page says that they could not be placed.
+5. **The door (6a).** `POST /team-chats/{id}/files/{message_id}` takes one file. It asks for `MANAGE`, the flag and `readable`. It checks the message before it reads the body, and the name after it. `read_form` takes the cap and the refusal as arguments. The message must be of the source `export`, with the same name and no file. Each other case gives one 404 `no_file`.
+6. **The store (6a).** The steps after the check are the ones of `group_files.take`, and the two paths share one function. The link and the device play no part, because the file comes from a person. This door writes a row for `stored` only, so a later run can bring each other file. The last session is `write_session(turn=False)`. When the lock does not come in 5 seconds, the door deletes the object at once and answers `busy`. Else a few busy uploads stop the sweep at its brake.
+7. **Two files of one name.** A name that two entries of the zip hold brings no file. The page counts them in "could not be placed".
+8. **What does not come.** A sticker, a contact card, a voice note and a file over 16 MB. The zip holds no view-once message. A name with a path counts by its last part, and nothing is written to a disk.
+9. **The caps.** This door takes 1,000 files a day for each org, apart from the 300 of the live number. With the bytes in Postgres, it stops at 400 MB of the 500 MB. So the live number keeps its room. The codes are `too_large` (413), `org_full` (409) and `daily_cap` (429).
+10. **The places.** The door takes 1 file at a time for each org and 2 in total. The next one waits 10 seconds, and then it gets a 503 `busy`, as in §7.15.6. The page tries again with a longer wait each time, until the person presses Stop. The same zip a second time sends only what is missing.
+11. **The page (6b).** The dialog shows "Files: 12 of 80", and a button "Stop". At the end one line says how many came in and how many did not, with the cause. The dialog closes at any time after the messages are in, and the files that came in stay.
+    - Under a photo of an export, the page shows the caption only, and never the line of the phone.
+    - The steps, the notice of the group and the end line of the tab change with the flag.
+    - The proxy passes the new POST as an upload, with a cap and words of its own. `chat_parity.py` gets its row.
+12. **How it goes away.** The cascades of §7.15.4 hold: a forget, `keep_days` and the removal of the group. A delete by the sender in WhatsApp does not reach the copy of an export. Its text and its file both stay.
 13. **No log line** holds a name, a person, a group or a key.
 
-**Known limit.** The export and the live number each hold a copy of one photo, and both show (§7.15.6 item 7). The two rows have the same `sha256` when the bytes are equal. Nobody measured how often WhatsApp gives equal bytes. So this slice hides no copy.
+⚠️ **One question for the owner.** An admin unlinks a group, or disconnects the number. Do the files that came from an export stay? The code of today deletes each file of the group. The recommendation is that they stay, because their messages stay and a person brought them. 6a can start before the answer.
 
-**Done when** (a real database, `tests/unit/test_team_chats_files_export_r8.py`, and `lib/exportFiles.test.ts`):
+**FILES-6c, after two real zips.** It gives a name to a message of an older import. Three things must hold. The minute is not the first one of the file. The store and the file hold the same count of equal messages in it. Their senders are equal, in the same order.
 
-1. An export with a photo and a PDF comes in through the real parser and both routes. A reader opens both. A second run of the same zip adds nothing.
-2. An import without media comes first, and then one with media. The message gets its name and its file. A message of the live number does not change.
-3. No row comes from a wrong name, or from a member with no right. The same holds for a message of the live number, of another group or of another org, and for one that has a file. Each such message gives one equal refusal.
-4. Off the flag, `files` is empty and the door refuses. The import of today gives the same answer as before.
-5. Four cases get their own code, and the page says each one: a file over 16 MB, a full org, the cap of the day, and a second file at one time.
-6. A name that comes two times brings no file. A name with `../` finds its last part only.
-7. A forget, `keep_days` and the removal of the group take the file, with its object.
-8. The page holds one file in memory at a time. A zip that lies about a size is refused with the words of today.
+FILES-6c also reads the documents of an iPhone. The iPhone writes the name before `<attached: ...>`, as far as we know, and `_classify` then reads a text. Such a fix changes the kind and so the key, and it must not double an old row.
 
-**Open point for the audit.** An Android share (§7.14) keeps the zip in the browser until the admin presses the button. Its limit is 30 MB today, and this slice raises it only for a zip with media.
+**Done when** (6a: a real database, `tests/unit/test_team_chats_files_export_r8.py`. 6b: `lib/exportFiles.test.ts` and `src/lib/zipRead.test.ts`):
+
+1. (6a) An export with a photo and a PDF comes in through the real parser and both routes. A reader opens both. A second run of the same zip adds nothing.
+2. (6a) No row comes from a wrong name. A member with no right and an admin who is no reader get none. A message of the live number, of another group or of another org gets none. A message that has a file gets no second one. All these messages give one equal refusal.
+3. (6a) Off the flag, `files` is absent, the door refuses, and the import gives the answer of today.
+4. (6a) Four cases get their own code. They are a file over 16 MB, a full org, the cap of the day, and a second file at one time.
+5. (6a) After a full org, a failed put and a `busy`, the same zip brings the file. An import that holds the group gives `busy` and leaves no object.
+6. (6a) A forgotten sender, an old message and a photo that the live number deleted are not in `files`.
+7. (6a) An export that starts in the middle of a minute places no file on another message. A photo that a person deleted between two exports does not either.
+8. (6a) A forget, `keep_days` and the removal of the group take the file, with its object.
+9. (6b) A name that comes two times brings no file. A name with `../` finds its last part only.
+10. (6b) A test counts the bytes that the reader takes from a zip of 256 MB. It holds the list and one entry at most. A zip that lies about a size is refused.
+11. (6b) Off the flag, the page behaves as today.
 
 ## 8. The page and the Shell manifest (R9)
 
