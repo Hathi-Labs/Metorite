@@ -71,7 +71,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from gateway.db import tenant_session
 from gateway.routes.team_chats import group_files, voice
 from gateway.routes.team_chats.upload import read_capped
-from gateway.team_channels import ingest, tags, wa_link, wa_wire
+from gateway.team_channels import answers, ingest, tags, wa_link, wa_wire
 from gateway.team_channels.flags import (
     team_chats_connect_allowed,
     team_chats_files_allowed,
@@ -220,7 +220,13 @@ async def _ingest(db: Any, body: dict[str, Any], org: str
                 tagged += await tags.record(db, cid, "trial", news)
             news.clear()
 
+    # FO-71b: a person can send a message with the id of an answer of Mira. The
+    # store then holds the words of that person as hers.
+    fresh = [m["id"] for m in messages if m["op"] == "new"]
+    taken = await answers.mine(db, cid, fresh) if fresh else set()
     for m in messages:
+        if m["op"] == "new" and m["id"] in taken:
+            continue
         if m["op"] == "new":
             news.append(tags.Heard(_source(m), bool(m.get("mentions_me"))))
             continue
@@ -235,21 +241,21 @@ async def _ingest(db: Any, body: dict[str, Any], org: str
         await ingest.close_gaps(db, cid, stored)
         await wa_link.touch(db, body["device"])
     ids = list(dict.fromkeys(m["id"] for m in messages if m["id"] in stored))
-    answer: dict[str, Any] = {"stored": ids}
+    asks = await _asks(db, org, cid, [m for m in messages if m["id"] in stored])
+    counts = {"messages": len(messages), "stored": len(stored), "tags": tagged,
+              "voice": len(asks.get("voice", ())), "files": len(asks.get("files", ()))}
+    return {"stored": ids, **asks}, "stored", counts
 
+
+async def _asks(db: Any, org: str, cid: str, stored: list[dict[str, Any]]) -> dict[str, Any]:
+    """The voice notes and the files whose bytes the gateway wants. No empty list."""
     def sent(kind: str) -> list[tuple[str, str, str | None]]:
-        return [(m["id"], m["sender_id"], m["sender_phone"] or None) for m in messages
-                if m["op"] == "new" and m["kind"] == kind and m["id"] in stored]
+        return [(m["id"], m["sender_id"], m["sender_phone"] or None) for m in stored
+                if m["op"] == "new" and m["kind"] == kind]
 
-    ask = await voice.asked(db, org, cid, sent("voice"))
-    if ask:
-        answer["voice"] = ask
-    ask_files = await group_files.asked(db, org, cid, sent("media"))
-    if ask_files:
-        answer["files"] = ask_files
-    return answer, "stored", {"messages": len(messages), "stored": len(stored),
-                              "voice": len(ask), "files": len(ask_files),
-                              "tags": tagged}
+    asks = {"voice": await voice.asked(db, org, cid, sent("voice")),
+            "files": await group_files.asked(db, org, cid, sent("media"))}
+    return {name: ask for name, ask in asks.items() if ask}
 
 
 async def _gap(db: Any, body: dict[str, Any], _org: str

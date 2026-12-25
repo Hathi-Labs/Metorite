@@ -2392,6 +2392,18 @@ asks it at the start of each run, so a reload applies to the next run. The route
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3). Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
+Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
+`app:<package uuid>.<object>.list` or `.get` reads the exported fields as the
+member who uses the app. `*` lists every org, and the default is empty. Empty
+means the catalog lists no export, and the door answers `not_in_catalog`. Its one
+reader is `gateway.routes.studio.flags.app_exports_allowed`, and each request
+asks it.
+
+The door also needs `STUDIO_ORGS`, and a member who does not own the
+other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
+approves the flip.
+
 `STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
 (`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
 owns and the apps installed for them. `GET /studio/packages?scope=seen` then

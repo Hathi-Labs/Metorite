@@ -107,14 +107,16 @@ def test_it_writes_no_wa_table() -> None:
     for name, text in SOURCES.items():
         tables = re.findall(r"\bwa_(?!group_trial\b)[a-z_]+", text)
         assert not tables, f"{name} names {tables}"
-    # It has two tables of its own, in its own file: the stopped groups, and
-    # the org that the store records (TC-WA-2). whatsmeow makes the others.
+    # It has three tables of its own, in its own file: the stopped groups, the
+    # org that the store records (TC-WA-2), and the messages that Mira answered
+    # (FO-71b part 3). whatsmeow makes the others.
     statement = re.compile(
         r"\b(?:INSERT INTO|UPDATE|DELETE FROM|FROM|TABLE IF NOT EXISTS|TABLE)\s+(\w+)"
     )
     assert {t for text in RUNS.values() for t in statement.findall(text)} == {
         "stopped_groups",
         "device_org",
+        "answered",
     }
     assert not re.search(r"postgres|pgx|lib/pq", GO_MOD + "".join(RUNS.values()), re.IGNORECASE)
 
@@ -151,9 +153,29 @@ SENDS = re.compile(
 )
 
 
-def test_the_source_sends_nothing() -> None:
+#: The one send (FO-71b part 3): the answer of Mira to a message that tagged her.
+ONE_SEND = "device.SendMessage(ctx, a.group, &waE2E.Message{ExtendedTextMessage:"
+
+
+def test_the_source_sends_one_answer_and_nothing_else() -> None:
+    assert {n: t.count(ONE_SEND) for n, t in RUNS.items() if ONE_SEND in t} == {"whatsapp.go": 1}
     for name, text in RUNS.items():
-        assert not SENDS.search(text), f"{name}: {SENDS.search(text)}"
+        rest = re.sub(r"whatsmeow\.Send(?:RequestExtra|Response)\b", "", text.replace(ONE_SEND, ""))
+        assert not SENDS.search(rest), f"{name}: {SENDS.search(rest)}"
+
+
+def test_one_call_reaches_the_send_and_the_rules_come_first() -> None:
+    """``send.go`` holds its own rules, so the gateway cannot make it post freely."""
+    assert {n: len(re.findall(r"(?<!func )postAnswer\(", t)) for n, t in RUNS.items()
+            if re.search(r"(?<!func )postAnswer\(", t)} == {"send.go": 1}
+    body = RUNS["send.go"].split("func (f *fleet) answer(", 1)[1]
+    order = ["answering.TryLock()", "heard.find(", "heardFor", "GetJoinedGroups(", "facts.timer",
+             "markAnswered(", "postAnswer("]
+    at = [body.index(step) for step in order]
+    assert at == sorted(at)
+    # No list of the mentioned people, so "@all" in a text is only text.
+    for name, text in RUNS.items():
+        assert not re.search(r"MentionedJID:|NonJIDMentions:|GroupMentions:", text), name
 
 
 def test_only_the_voice_path_downloads() -> None:
@@ -181,7 +203,7 @@ def test_the_limits_of_a_note_are_the_ones_of_the_gateway() -> None:
 
 def test_the_logout_is_the_only_new_act() -> None:
     """TC-WA-2 (D272): the pairing and the logout are the only acts of the
-    service at WhatsApp. One call of ``Logout`` stands in ``devices.go``, the
+    service at WhatsApp, beside the one answer of FO-71b. One call of ``Logout`` stands in ``devices.go``, the
     control path of ``/v2/logout``, and ``listen_test.go`` allows that one
     name beside the pairing."""
     calls = {name: len(re.findall(r"\.Logout\(", text)) for name, text in RUNS.items()}
@@ -189,7 +211,8 @@ def test_the_logout_is_the_only_new_act() -> None:
     allowed = re.search(r"var allowed = \[\]string\{(.*?)\}", SOURCES["listen_test.go"], re.DOTALL)
     assert allowed and set(re.findall(r'"(\w+)"', allowed.group(1))) == {
         "AddEventHandlerWithSuccessStatus", "Connect", "DecryptSecretEncryptedMessage",
-        "Disconnect", "Download", "GetJoinedGroups", "GetQRChannel", "Logout", "SetMediaHTTPClient",
+        "Disconnect", "Download", "GetJoinedGroups", "GetQRChannel", "Logout", "SendMessage",
+        "SetMediaHTTPClient",
     }
 
 

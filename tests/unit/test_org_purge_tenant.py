@@ -575,7 +575,8 @@ _CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers"
                 "team_channel_insight_marks", "team_channel_forgotten_senders",
                 "team_chat_wa_devices", "team_chat_wa_links", "team_channel_gaps",
                 "team_channel_files", "team_channel_file_drops",
-                "team_channel_tags", "team_channel_participants", "team_chat_member_matches")
+                "team_channel_tags", "team_channel_answers",
+                "team_channel_participants", "team_chat_member_matches")
 
 
 def _seed_team_chat(conn, org: str) -> None:
@@ -615,6 +616,12 @@ def _seed_team_chat(conn, org: str) -> None:
         "INSERT INTO team_channel_tags (organization_id, channel_id, message_id, how) "
         "SELECT organization_id, channel_id, id, 'mention' FROM team_channel_messages "
         "WHERE channel_id = CAST(:c AS uuid)"), {"c": cid})
+    # FO-71b part 3 (task 6751): Mira answered it.
+    conn.execute(text(
+        "INSERT INTO team_channel_answers (organization_id, channel_id, message_id, "
+        "message_key, answer_key) SELECT organization_id, channel_id, id, source_key, "
+        "'3EB00123456789ABCDEF01' FROM team_channel_messages "
+        "WHERE channel_id = CAST(:c AS uuid) LIMIT 1"), {"c": cid})
     # FO-77 (task 5110): a person of the group, a guest that the owner approved,
     # and a person that the owner matched.
     conn.execute(text(

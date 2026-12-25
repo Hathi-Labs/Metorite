@@ -651,6 +651,7 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
                                    "team_chat_wa_devices", "team_chat_wa_links",
                                    "team_channel_gaps", "team_channel_files",
                                    "team_channel_file_drops", "team_channel_tags",
+                                   "team_channel_answers",
                                    "team_chat_member_matches"])
 def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
     """TC-2a (task 6036, ``team_chats.md`` §3). A message of a work group, the
