@@ -32,6 +32,8 @@ export interface Rights {
   can?: MemberCan;
   /** For a code screen: `<object>.<lines key>` to the object of its lines ({@link linesOf}). */
   childOf?: Readonly<Record<string, string>>;
+  /** BRAIN-8c. The app declares a core write, so a card can open for this member too. The CRM or Projects decides. */
+  cards?: boolean;
 }
 
 /** The words for a member with a write role, on a change that the role does not make. */

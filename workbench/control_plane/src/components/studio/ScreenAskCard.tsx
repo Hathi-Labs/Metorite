@@ -14,6 +14,9 @@
  * STU-L1d D3: the card passes `asker="app"`, because the request came from the screen of the
  * cell. Only `CodeScreenCell` uses this hook, so no other host of the card passes it.
  *
+ * BRAIN-8c: a core write that was refused, or whose result nobody knows, keeps the card with its state and one
+ * sentence until the member closes it (`OpenAskCard.end`).
+ *
  * STU-L1e (task 6191): when the dispatcher says that a real click started the call (`clicked`), the
  * handler stores the create or the update at once (`runClickWrite`), and no card draws.
  */
@@ -58,8 +61,8 @@ export function useScreenAsk(door: StudioDataDoor): ScreenAsk {
   const card = open ? (
     <div data-screen-ask="" className="mt-2">
       <AppRequestCard key={open.request.request_id} request={open.request} onDecide={open.decide}
-        busy={open.busy} error={open.retry ? null : open.error} note={open.retry ? open.error : null}
-        act={open.retry ? { label: open.retrying ? "Trying again…" : "Try again", icon: "RefreshCw", onClick: open.retry } : null}
+        busy={open.busy} error={open.retry ? null : open.error} note={open.end ? open.end.sentence : open.retry ? open.error : null}
+        act={open.end ? { label: "Close", icon: "X", onClick: open.end.close } : open.retry ? { label: open.retrying ? "Trying again…" : "Try again", icon: "RefreshCw", onClick: open.retry } : null}
         asker="app" />
     </div>
   ) : null;
