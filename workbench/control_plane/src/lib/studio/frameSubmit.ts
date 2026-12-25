@@ -75,6 +75,17 @@ export function isSubmitControl(el: ControlLike | null | undefined): boolean {
   return false;
 }
 
+/**
+ * True when the browser's implicit submission has a button to click. `querySelector` sees only the buttons
+ * INSIDE the form, so `elements` is read too: it holds a button that `form="<id>"` ties to the form from
+ * outside (task 6677). An image input is in no `elements` list, so the selector stays for it.
+ */
+function hasSubmitButton(form: FormLike): boolean {
+  if (form.querySelector?.(SUBMIT_BUTTONS)) return true;
+  return Array.from(form.elements ?? []).some((c) =>
+    isSubmitControl(c) || (c.tagName.toUpperCase() === "BUTTON" && !c.getAttribute?.("type")));
+}
+
 /** The fields of a form for which Enter submits: more than one, and the browser submits nothing. */
 function enterFields(form: FormLike): number {
   const all = form.elements ? Array.from(form.elements) : [];
@@ -116,7 +127,7 @@ export function submitOfEnter(ev: KeyLike, el: ControlLike | null | undefined): 
   const form = el.form ?? null;
   if (!form) return null;
   // With a button, the browser clicks it, and the click rule sends the submit when it is an explicit one.
-  if (form.querySelector?.(SUBMIT_BUTTONS)) return null;
+  if (hasSubmitButton(form)) return null;
   // With two or more such fields and no button, the browser submits nothing (implicit submission).
   if (form.elements && enterFields(form) > 1) return null;
   return { form, validate: !form.noValidate };
