@@ -318,9 +318,9 @@ export function fileLabel(value: unknown): string {
   return n === 0 ? "" : n === 1 ? "File attached" : `${n} files`;
 }
 
-/** What "New" on a related table does: `hidden` for a viewer, `off` with no declared create, else `on`. */
-export function newButtonState(owner: boolean, createDeclared: boolean): "hidden" | "off" | "on" {
-  return !owner ? "hidden" : createDeclared ? "on" : "off";
+/** What "New" on a related table does: `hidden` for a member who may not create, `off` with no declared create, else `on`. */
+export function newButtonState(mayCreate: boolean, createDeclared: boolean): "hidden" | "off" | "on" {
+  return !mayCreate ? "hidden" : createDeclared ? "on" : "off";
 }
 
 /** The most facts in the header of a record (spec `studio_layouts.md` L6: 3 to 5). */
