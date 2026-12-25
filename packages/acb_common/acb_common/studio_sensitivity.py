@@ -277,7 +277,8 @@ def read_problems(reads: Iterable[FieldRead],
 Levels = Mapping[str, Mapping[str, str]]
 #: The role of a right that each member who reaches the app holds. No role takes this name.
 EVERY = "*"
-#: The line of a card for a new right of :func:`more_roles`. The TypeScript twin is in ``manifestDiff.ts``.
+#: The line of a card for a new right of :func:`more_roles`. The publish dialog
+#: writes it as an item of its list, with no capital and no full stop (``manifestDiff.ts``).
 MORE_ROLES = "A member with more than one role can read more."
 #: The words of a card for an object of :func:`closed_objects`, after its name. The twin is there too.
 NO_ROLE_LOSES = "a person with no role for it no longer sees its records"

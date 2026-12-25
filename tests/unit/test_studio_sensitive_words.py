@@ -105,7 +105,7 @@ def test_mira_marks_each_kind_with_no_question_and_says_who_reads_it() -> None:
     for kind in ("salary", "bank account", "identity number", "health note", "private phone number"):
         assert kind in line and kind in first, kind
     for words in ("Ask no question about a key or JSON", "Mark no other field", "plain words who can read",
-                  "which step is left", "Give HR its role in Who can use this app"):
+                  "which step is left", "Give HR its role in the sharing of the app"):
         assert words in line, words
     assert "never each field" in first and len(line.split()) <= 95
     # The names of the keys are in the part of the tool, so the prompt holds no second rule of one.
@@ -113,13 +113,23 @@ def test_mira_marks_each_kind_with_no_question_and_says_who_reads_it() -> None:
 
 
 def test_mira_never_closes_an_open_list_in_silence() -> None:
-    [rule] = [r for r in SENSITIVE_RULES if r.startswith("Never add `access` to an open object")]
-    for words in ("published app before you ask", "one plain question with two ways", "loses its records",
-                  "The way to recommend keeps the list open", "a new object with its own `access`",
-                  "A new app needs no question"):
-        assert words in rule, words
-    # The way to recommend is safe at the door: ``test_studio_readers_r8.py``, the separate object.
-    assert any("no role there then reads no record" in r and "Who can use this app" in r for r in SENSITIVE_RULES)
+    at = next(n for n, r in enumerate(SENSITIVE_RULES) if r.startswith("Never add `access` to an open object"))
+    ask, new, held = SENSITIVE_RULES[at:at + 3]
+    for rule, said in (
+            (ask, ("published app before you ask", "one plain question with two ways", "loses its records",
+                   "no part of the interview", "A new app needs no question")),
+            (new, ("For a new field, recommend the separate object", "keeps the list open",
+                   "a new object with its own `access`", "`unique` rule on that relation")),
+            # Round 3, P1: the values of a field that the list already holds stay there.
+            (held, ("already holds keeps its values", "each member still reads them",
+                    "A new object does not hide them", "Only the closed list does, so say that before you ask",
+                    "never say that only a role reads the field", "copy from before the close keeps the old"))):
+        for words in said:
+            assert words in rule, words
+    # Each way is proved at the door: ``test_studio_readers_r8.py``, the two tests of the separate object.
+    assert any("no role there then reads no record" in r and "in the sharing of the app" in r for r in SENSITIVE_RULES)
+    # The guide has no flag, so it names no window that a later release gives.
+    assert "Who can use this app" not in _golden()
 
 
 def test_each_limit_that_the_rules_name_is_a_refusal_of_the_validator() -> None:

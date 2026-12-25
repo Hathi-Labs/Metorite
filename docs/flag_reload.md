@@ -2678,7 +2678,8 @@ reload applies to the next one.
 
 ⚠️ **It depends on `STUDIO_APP_ROLES_ORGS`.** With no roles, no grant gives a value to a
 person, and only the owner reads it. So open the roles first, for the same orgs. The window
-"Who can use this app" (SHARE-1g-2) must be on each box too, because Mira sends the owner there.
+"Who can use this app" (SHARE-1g-2) must be on each box too, because Mira sends the owner to
+"the sharing of the app", and that window is the place.
 
 A stored level binds with the flag on or off, and no publish without the flag
 changes it. When you close the flag, each stored level stays. The flip stays

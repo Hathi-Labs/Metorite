@@ -269,8 +269,8 @@ export function diffManifests(before: unknown, after: unknown, levels?: Levels):
 }
 
 const q = (s: string) => `«${s}»`;
-/** The words of `MORE_ROLES` of `studio_sensitivity.py`: a new right that only two roles together give. */
-export const MORE_ROLES = "A member with more than one role can read more.";
+/** `MORE_ROLES` of `studio_sensitivity.py` as an item of the list: a new right that only two roles together give. */
+export const MORE_ROLES = "a member with more than one role can read more";
 
 /** The words of `NO_ROLE_LOSES` of `studio_sensitivity.py`, after the name of a record type that closes. */
 export const NO_ROLE_LOSES = "a person with no role for it no longer sees its records";

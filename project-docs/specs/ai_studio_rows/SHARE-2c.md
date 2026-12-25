@@ -18,7 +18,9 @@ This row has five parts. **The flag goes on only when all five are on each box.*
 
 **One rule of who sees a field (2c-2c).** `studio_sensitivity._needs` holds it. The publish cards, the sync, the install consent and the restore card (`reach`, BRAIN-4b) read it. So the restore card counts the hidden inputs of a computed field too.
 
-**A member with two roles (2c-2c).** One role can show a part of the inputs of a computed field, and another role the rest. Then no line names the new right. So four places add one sentence: "A member with more than one role can read more." They are the publish dialog, the publish cards, the plan card and the install consent. `more_roles` decides when it shows:
+**A member with two roles (2c-2c).** One role can show a part of the inputs of a computed field, and another role the rest. Then no line names the new right. So four places add one sentence: "A member with more than one role can read more." They are the publish dialog, the publish cards, the plan card and the install consent. In a list, the sentence takes the form of its neighbours.
+
+`more_roles` decides when it shows:
 
 - A field has needs. Some role must show the field, and some role each field that its formula reads. ONE role must read the whole source of each roll-up or lookup.
 - A member did not read the field before when one old need holds none of the roles of that member.
@@ -31,7 +33,14 @@ More roles never show less, so no smaller set of roles can escape the rule. The 
 
 The line shows only for an app with a level, so each other card stays the same. The install consent does not have it, because a loss asks for no new consent. The restore card said it before this slice.
 
-**An open list and a salary (2c-2c).** Mira never closes a published open object in silence. She asks one question with two ways. The one that she recommends keeps the list open and puts the salary in a separate object. That object has its own `access` and a relation to the person. The R8 test proves both ways at the door.
+**The limit of that line.** `closed_objects` matches an object by its name. A publish that migrates can move the records to an object with a new name. When that object has `access` and the old one was open, the line does not show. The change list still names the removed and the new record type.
+
+**An open list and a salary (2c-2c).** Mira never closes a published open object in silence. She asks one question with two ways, also after the interview.
+
+- **A new field.** She recommends a separate object, so the list stays open. That object has its own `access` and a relation to the person. A `unique` rule on the relation gives each person one record.
+- **A field that the list already holds.** Its values stay in the list, and each member still reads them. A plain publish cannot drop the field. Only the close hides the values, and Mira says so before she asks.
+
+**What the close hides.** For a person with no role, the store gives no record, no list, no filter and no history, on each surface. A role with no `reveal` reads the record with no salary, and its history has none. A chat, a PDF or another copy from before the close keeps the old value. Two R8 tests prove these ways at the door.
 
 **What has no flag (2c-2c).** Two repairs reach each organization:
 

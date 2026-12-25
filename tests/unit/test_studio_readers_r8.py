@@ -24,8 +24,9 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import SURFACES, Viewer
 from acb_common.studio_manifest import validate_manifest
+from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import (
     levels_over,
     rank,
@@ -40,7 +41,7 @@ from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import _DB_GATE, app_engine, promoted  # noqa: F401
 from tests.unit.test_studio_row_rules_r8 import _run
-from tests.unit.test_studio_sensitivity_r8 import _sync, w  # noqa: F401
+from tests.unit.test_studio_sensitivity_r8 import AS_OWNER, OWNER, _sync, w  # noqa: F401
 
 pytestmark = _DB_GATE
 ROLES = ("hr", "boss", "lead", "clerk")
@@ -218,6 +219,8 @@ def test_r8_a_separate_object_keeps_the_open_list_open_and_closes_the_salary(w) 
         _f("name", None, "text", required=True), _f("team", None, "text")]}
     pay = {"name": "staff_pay", "label": "Staff pay", "fields": [
         _f("person", None, "relation", to="staff", required=True, hot=True), _f("salary", "restricted")],
+        # A person has one pay record, as the words say.
+        "rules": [{"name": "one_pay", "kind": "unique", "fields": ["person"]}],
         "access": [{"role": "hr", "read": "all", "write": "all", "reveal": ["salary"]}]}
     doc = {"studio": 1, "id": "staff", "name": "Staff", "purpose": "Keep the staff list.", "roles": ["hr", "boss"],
            "objects": [staff, pay]}
@@ -235,5 +238,84 @@ def test_r8_a_separate_object_keeps_the_open_list_open_and_closes_the_salary(w) 
     assert _sync(w, staff, pay).revealed == (("staff_pay", "hr", "salary"),)
     assert reads("staff") == {"name", "team"} and reads("staff_pay") == reads("staff_pay", "boss") == set()
     assert reads("staff_pay", "hr") == {"person", "salary"}
+
+    async def pay_twice() -> None:
+        async with tenant_session(w.a) as db:
+            async def add(name: str, /, **data: Any) -> str:
+                obj = await store.get_object_by_name(db, name, package_id=w.pkg[w.a])
+                [made] = await store.apply_writes(db, OWNER, package_id=w.pkg[w.a], viewer=AS_OWNER, writes=[
+                    store.Write("create", obj.id, data=data)])
+                return made.id
+            ana = await add("staff", name="Ana")
+            await add("staff_pay", person={"id": ana}, salary=1)
+            with pytest.raises(store.BatchError, match="one_pay"):
+                await add("staff_pay", person={"id": ana}, salary=2)
+    _run(w.p, pay_twice)
     _sync(w, {**staff, "access": [{"role": "hr", "read": "all"}]}, pay)
     assert reads("staff") == set() and reads("staff", "hr") == {"name", "team"}
+
+
+def test_r8_a_separate_object_hides_no_value_that_the_open_list_already_holds(w) -> None:  # noqa: F811
+    """SHARE-2c-2c, round 3. ``staff.salary`` is normal and holds a value. A new ``staff_pay`` leaves it open, and
+    a publish cannot drop it. The close hides it on each surface, in the record, the list, a filter and the
+    history. Mutation: keep ``salary`` normal in ``closed`` -> red."""
+    secret = 918273645
+    pay_was = _f("salary", None, hot=True)
+    staff = {"name": "staff", "fields": [_f("name", None, "text", required=True), pay_was]}
+    pay = {"name": "staff_pay", "fields": [
+        _f("person", None, "relation", to="staff", required=True, hot=True), _f("salary", "restricted")],
+        "rules": [{"name": "one_pay", "kind": "unique", "fields": ["person"]}],
+        "access": [{"role": "hr", "read": "all", "write": "all", "reveal": ["salary"]}]}
+    closed = {"name": "staff", "fields": [staff["fields"][0], _f("salary", "restricted")],
+              "access": [{"role": "hr", "read": "all", "reveal": ["salary"]}, {"role": "lead", "read": "all"}]}
+    pid = w.pkg[w.a]
+    ids: dict[str, str] = {}
+
+    def at(act: Any) -> Any:
+        async def go() -> Any:
+            async with tenant_session(w.a) as db:
+                return await act(db)
+        return _run(w.p, go)
+
+    async def fill(db: Any) -> None:
+        ids["o"] = (await store.get_object_by_name(db, "staff", package_id=pid)).id
+        [made] = await store.apply_writes(db, OWNER, package_id=pid, viewer=AS_OWNER, writes=[
+            store.Write("create", ids["o"], data={"name": "Ana", "salary": secret})])
+        ids["r"] = made.id
+
+    def answers(surface: str, *roles: str) -> dict[str, str]:
+        who = Viewer("ana@readers.test", frozenset(roles), surface=surface)
+
+        async def go(db: Any) -> dict[str, str]:
+            read = {"package_id": pid, "viewer": who}
+            out = {"get": repr(await store.get_record(db, ids["o"], ids["r"], **read)),
+                   "list": repr(await store.query_records(db, object_id=ids["o"], **read)),
+                   "history": repr(await store.list_record_changes(db, ids["o"], ids["r"], **read))}
+            try:
+                out["filter"] = repr(await store.query_records(db, object_id=ids["o"], filter=[
+                    {"field": "salary", "op": "eq", "value": secret}], **read))
+            except (store.ObjectStoreError, QueryError) as exc:
+                out["filter"] = repr(exc)
+            return out
+        return at(go)
+
+    _sync(w, staff)
+    at(fill)
+    _sync(w, staff, pay)
+    # The new object hides nothing of the old field, and a publish cannot take the field away.
+    for surface in SURFACES:
+        assert all(str(secret) in said for said in answers(surface).values()), surface
+    with pytest.raises(store.ObjectsOutOfSync):
+        _sync(w, {**staff, "fields": staff["fields"][:1]}, pay)
+    _sync(w, closed, pay)
+    for surface in SURFACES:
+        assert not [k for k, said in answers(surface).items() if str(secret) in said or "Ana" in said], surface
+        # A role that reads the list and has no `reveal` gets the name and not the salary.
+        lead = answers(surface, "lead")
+        assert "Ana" in lead["get"] and not [k for k, said in lead.items() if str(secret) in said], surface
+        hr = answers(surface, "hr")
+        assert (str(secret) in hr["get"]) is (str(secret) in hr["history"]) is (surface == "app"), surface
+    with w.p.admin_engine.connect() as c:
+        left = c.execute(text("SELECT count(*) FROM studio_record_hot WHERE object_id = CAST(:o AS uuid) "
+                              "AND field_key = 'salary'"), {"o": ids["o"]}).scalar_one()
+    assert left == 0

@@ -47,7 +47,7 @@ describe("a member with more than one role", () => {
   const lines = (before: unknown, after: unknown) => diffLines(diffManifests(before, after), 99);
 
   it("gets one honest line in the publish dialog, for a new right only", () => {
-    expect(MORE_ROLES).toBe("A member with more than one role can read more.");
+    expect(MORE_ROLES).toBe("a member with more than one role can read more");
     // Mutations: no `more` in `diffOpened`, or no `had` in `moreRolesOf` -> red.
     expect(lines(app({ hr: ["a"], boss: ["b"] }), both).filter((l) => l === MORE_ROLES)).toHaveLength(1);
     expect(lines(null, both)).toContain(MORE_ROLES);
