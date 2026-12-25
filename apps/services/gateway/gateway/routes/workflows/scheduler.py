@@ -1075,7 +1075,8 @@ async def scan_channel_acts() -> int:
 
 async def scan_idle_conversations() -> int:
     """End the WhatsApp conversation runs that nobody can continue (WB-46b-1,
-    ``whatsapp_bots.md`` §14.3). It loops over EACH org of
+    ``whatsapp_bots.md`` §14.3), and each run whose approval is over (task
+    6756, ``workflows_app.md`` F11). It loops over EACH org of
     ``_organization_ids()`` and reads no list and no flag, because it only
     ends runs: an org that leaves a list must keep no run that waits. It
     starts and resumes nothing. One fault never stops the other orgs."""

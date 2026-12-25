@@ -28,6 +28,7 @@ import type {
 import { readOnlyNote } from "../lib/humanStep";
 import type { ShapeEdge, ShapeNode, WriterRole } from "../lib/studioWrite";
 import HumanStepForm from "./HumanStepForm";
+import StepTimeoutField, { STEP_TIMEOUT_KEY } from "./StepTimeoutField";
 import StudioWriteForm from "./StudioWriteForm";
 
 /** What the Studio write form needs from the editor (WFC-4a-2a). */
@@ -687,6 +688,12 @@ export default function NodeInspector({
             />
           </Field>
         )}
+
+        <StepTimeoutField
+          value={cfg[STEP_TIMEOUT_KEY]}
+          max={catalog?.step_timeouts?.[type]}
+          onChange={(v) => set(STEP_TIMEOUT_KEY, v)}
+        />
 
         {/* WFC-4a-1: a human step takes fixed words only, so it shows no
             {{ref}} hint. A node type with no form shows one plain note. */}

@@ -37,9 +37,27 @@ export function layoutQuestionOpen(a: {
  * chat-first flag on the answer to step 1 writes the preset's default stars
  * and the dialog closes. Step 1 stays: it picks the brief's order too. A
  * desktop, or the flag off, keeps step 2 as before.
+ *
+ * OB-4 (D-OB-1): with ONE welcome dialog, a first visit skips step 2 on each
+ * screen. "Change my layout" (`again`) keeps it.
  */
-export function skipsAppsStep(a: { chatFirst: boolean; phone: boolean }): boolean {
-  return a.chatFirst && a.phone;
+export function skipsAppsStep(a: { chatFirst: boolean; phone: boolean; one?: boolean; again?: boolean }): boolean {
+  return (a.chatFirst && a.phone) || (!!a.one && !a.again);
+}
+
+/**
+ * Whether the first visit has ONE dialog (OB-4, `onboarding.md` §4 F2 and §5
+ * M2). It needs My Day with the Get started card, because the card holds the
+ * invite that leaves the dialog (D-OB-2). It needs the shell nav, because
+ * without it there is no question.
+ */
+export function oneWelcome(a: { navOn: boolean; myDay: boolean; card: boolean }): boolean {
+  return a.navOn && a.myDay && a.card;
+}
+
+/** The title of the one dialog. With no company name it says the product. */
+export function welcomeTitle(org: string | null | undefined, product: string): string {
+  return `Welcome to ${org?.trim() || product}`;
 }
 
 /**
