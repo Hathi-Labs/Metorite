@@ -51,7 +51,7 @@ The dialog can then say "3 of 12 people". At zero, the reason is the one of the 
 - The org of the test has 5,000 people in 40 teams. The map names 160 people and 40 teams.
 - The GET took 140 ms to 1,050 ms, by the load of the box.
 - With 200 teams and a million memberships, the GET took up to 2.3 s.
-- The PUT held the org lock for at most 100 ms.
+- The PUT held the org lock for about 100 ms at most.
 - An app at each cap (50 objects, 60 fields, 16 roles) gives an answer of 700 KB, and `can` takes 230 ms.
 - The page of `store.read_audience` holds each named person, because only a person on the page has each team.
 
