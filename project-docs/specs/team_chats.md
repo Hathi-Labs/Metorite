@@ -870,7 +870,7 @@ TC-9b (task 6321) adds a fourth tool to the pack `team-chats`. Its fences are th
    - `apps/agents/agent-org-admin/config.json` and `instructions.md`.
    - `tests/unit/test_pack_requests.py`, the `NAMES` of `test_team_chats_pack.py` and `test_team_chats_pack_r8.py`, `test_tool_packs_registry.py`, and `tests/fences.json` for the new R8 file.
    - The docstrings that say "three tools".
-10. **The words that load the pack.** `gateway/team_chat_words.py` adds "my groups", "daily brief", "WhatsApp summary" and "group summary". "What happened today" alone loads nothing new, because My Day owns it.
+10. **The words that load the pack.** `gateway/team_chat_words.py` adds "my groups", "daily brief", "WhatsApp summary" and "group summary". FO-75 (task 5108) adds "happened on WhatsApp" and "happened in WhatsApp". "What happened today" alone loads nothing new, because My Day owns it.
 11. **No model call in the tool.** The turn of Mira costs as any chat turn.
 
 #### 7.13.3 TC-9c, done when

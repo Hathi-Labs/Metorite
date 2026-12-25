@@ -3280,6 +3280,15 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
   - The summary stays only in the chat thread of the asker. Memory, Knowledge and a profile still get no group message and no summary.
   - A channel run still reads only its own group (D250).
   - Done-when 7 now reads: a structural test fails when a writer of memory, Knowledge or a profile reads the events or a summary. The summary tool of FO-75 may read the events.
+  - **Built as TC-9b (checked 2026-12-25, task 5108).** The chat tool `team_chats_day` (task 6321, `team_chats.md` §7.13.2) gives this summary, so FO-75 adds no second tool. Two lines above changed with D271:
+    - The reader list of the group decides who reads it, and not the bound `group:<slug>`.
+    - The tool runs in the member's own web chat only. The 1:1 chat with the bot gets the refusal `own_chat_only`. My Day shows three open items of the groups at most (TC-6), and not this summary.
+    - FO-75 added the words "happened on WhatsApp" to the pack `team-chats`. Before that, the question above did not load the tool. Fence: `test_the_words_load_the_pack` in `test_team_chats_pack.py`.
+  - The tests of its four done-whens:
+    1. Two of three groups: `test_dw3_a_reader_of_one_group_hears_nothing_of_another` in `test_team_chats_pack_r8.py`, and `test_only_a_named_reader_gets_a_group` in `test_team_chats_day_r8.py`.
+    2. The links: `test_dw2_each_row_holds_a_link_that_opens_its_message` in `test_team_chats_pack_r8.py`.
+    3. A second org and an outsider: `test_the_tool_never_sends_a_message_of_another_org` and `test_a_stranger_gets_no_day_and_no_mark` in `test_team_chats_day_r8.py`.
+    4. No copy in memory, Knowledge or a profile: `test_team_chats_guards.py` and `test_team_chats_guards_r8.py`.
 - **Item 8 (the confirm card, FO-43c-2 and FO-76).** A write that a tag asks for parks as a My Day decision of the asker (FO-43c-2). FO-76 adds the push and the group link. The asker gets a push. The bot answers in the group with one line and a link to the card. Only the asker sees the card and confirms it. On the trial transport the card is the one confirm path, because TR8 allows no button. On a Meta transport the 1:1 chat of §14 and §18 stays as a second path for the forward only. A group write never confirms in the 1:1 chat.
 - **The unmatched list (FO-77).** The admin sees, for each bound group, the participants who map to no member. Rule 7 of `front_office_apps.md` §2.7 stays unchanged.
 - **The spike (FO-73).** Before FO-71 and FO-74 promise them, the spike proves what the trial client sees: history, sender identity, tags, replies and the participant list. On the official Groups API, no Meta page that §19.2 cites gives history from before the join.
@@ -3401,7 +3410,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **Gate of Part 5.** The owner approves the page before the merge.
 
-**Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task. Before FO-75 starts, its builder checks its done-when against `team_chats_day` (task 6321).
+**Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task. FO-75 is built: `team_chats_day` (task 6321) meets its done-whens. The amended item 5 of CH-TEAM-4 names each test.
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group.
 
