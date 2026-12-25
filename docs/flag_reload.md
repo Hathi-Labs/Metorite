@@ -2392,7 +2392,8 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. The routes
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
-Email and the lookups of the notes copilot run the one assistant with read tools only. Any
+Email and the lookups of the notes copilot run the one assistant with read tools only. In a
+WhatsApp turn with writes on, the assistant calls the three acts that park behind Confirm itself. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira

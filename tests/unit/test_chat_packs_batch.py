@@ -471,6 +471,109 @@ async def test_a_write_tool_answers_the_whatsapp_refusal(
         assert await write() == "create_task done"
 
 
+# ── 6b. RSA-3 row E: the acts that park behind Confirm ──────────────────────
+
+
+@contextlib.contextmanager
+def _wa_writes(monkeypatch: pytest.MonkeyPatch, *, retired: str = ORG,
+               writes: bool = True) -> Iterator[Any]:
+    from acb_skills import whatsapp_ui as wui
+
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", retired, raising=False)
+    with wui.whatsapp_run("orchestrator", writes=writes) as run:
+        yield run
+
+
+async def test_the_parking_acts_join_the_read_tools(
+    store: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the retirement flag on, a WhatsApp turn with writes on holds the
+    three acts of ``ALLOWED_ACTS`` beside its read tools, and no other write.
+    The rules name them. The specialists stay for each other change. Mutation:
+    add ``update_task`` to the acts, or drop the acts from the build -> red."""
+    from acb_skills.whatsapp_acts import ALLOWED_ACTS
+
+    with _wa_writes(monkeypatch):
+        applied, agent = await _apply(monkeypatch, read_only=True)
+    assert applied is not None and applied.record.acts == frozenset(ALLOWED_ACTS)
+    names = set(_names(agent))
+    assert names & _writes() == set(ALLOWED_ACTS)
+    assert "projects_assistant" in names and not applied.record.replaced
+    text = agent.default_options["instructions"]
+    assert tp.batch_rules(applied.record.slugs, ALLOWED_ACTS) in text
+    assert "create_task" in text and "taps Confirm" in text
+
+
+@pytest.mark.parametrize("over", [{"retired": ""}, {"retired": ORG_B}, {"writes": False}])
+async def test_no_act_joins_without_the_flag_or_the_writes(
+    store: Any, monkeypatch: pytest.MonkeyPatch, over: dict[str, Any],
+) -> None:
+    """The flag off, the flag of another org, and an org with WhatsApp writes
+    off each keep the turn of G2, byte for byte. Mutation: drop either test of
+    ``batch_acts`` -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", "", raising=False)
+    base, plain = await _apply(monkeypatch, read_only=True)
+    with _wa_writes(monkeypatch, **over):
+        applied, agent = await _apply(monkeypatch, read_only=True)
+    assert applied is not None and base is not None and applied.record.acts == frozenset()
+    assert _names(agent) == _names(plain) and not set(_names(agent)) & _writes()
+    assert agent.default_options["instructions"] == plain.default_options["instructions"]
+
+
+def test_a_web_turn_holds_no_act_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run outside WhatsApp gets no act, and a web record drops them."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    assert tp.batch_acts(ORG) == frozenset()
+    turn = tp.PackTurn(ORG, THREAD, tp._member_part(MEMBER), 3, (), "", stored=True)
+    record = tp.PackRun.of(turn, tp.Choice((), {}, {}), [], acts=("create_task",))
+    assert record.acts == frozenset()
+
+
+async def test_a_pack_act_parks_and_writes_nothing(
+    store: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The REAL ``create_task`` of the pack, through the REAL pack call and the
+    REAL gate. Its card parks for Confirm under the module that Confirm runs,
+    and no create leaves. Another write of the same pack still refuses.
+    Mutation: drop the act test of ``batch_write_refusal`` -> red."""
+    import skill_projects.client as client
+    from acb_skills import ask_tools
+    from acb_skills import whatsapp_acts as wacts
+    from acb_skills.memory_tools import _bind_memory_user_id, _unbind_memory_user_id
+
+    from tests.unit._projects_agent_fakes import FakeClient
+    from tests.unit.test_projects_agent_writes import UUID, responder
+
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(client, "httpx", types.SimpleNamespace(
+        AsyncClient=lambda **_kw: FakeClient(calls, responder)))
+    built = {ti._tool_name(t): t for t in tp.owner_tools(
+        "projects", ti._pack_owner_module(PA))}
+    key = "rk-g2"
+    choice = tp.Choice(slugs=("projects",), layers={"projects": "words"}, first={})
+    turn = tp.PackTurn(ORG, THREAD, tp._member_part(MEMBER), 3, (), "", stored=True,
+                       namespace=tp.BATCH_NAMESPACE)
+    record = tp.PackRun.of(turn, choice, [("projects", False)], read_only=True,
+                           acts=wacts.ALLOWED_ACTS)
+
+    def call(name: str) -> Any:
+        fn = ti._pack_call(built[name], PA, False, key, "projects")
+        return getattr(fn, "func", fn)
+
+    with _wa_writes(monkeypatch) as run, ask_tools.refuse_cards(), _frame(record, key):
+        assert await call("update_task")(task_id=UUID, title="x") == tp.BATCH_WRITE_REFUSED
+        assert run.parked is None and calls == []
+        token = _bind_memory_user_id(MEMBER)
+        try:
+            said = await call("create_task")(project_id=UUID, title="Call the vendor")
+        finally:
+            _unbind_memory_user_id(token)
+    assert said == wacts.PARKED_TEXT
+    assert run.parked is not None and run.parked.tool == "create_task"
+    assert run.parked.arguments["title"] == "Call the vendor"
+    assert not [c for c in calls if c.get("method", "GET").upper() == "POST"], calls
+
+
 # ── 7. The sticky state ──────────────────────────────────────────────────────
 
 

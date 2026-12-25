@@ -6165,28 +6165,31 @@ def _pack_base_names(
     return names | (injected - withheld)
 
 
-def _read_only_build(build: PackBuild | None) -> PackBuild | None:
+def _read_only_build(
+    build: PackBuild | None, acts: frozenset[str] = frozenset(),
+) -> PackBuild | None:
     """G2 (task 3494): *build* with its read tools only
-    (``tool_packs.batch_read_tools``, which fails closed), or None."""
+    (``tool_packs.batch_read_tools``, which fails closed), or None. RSA-3 row
+    E: it keeps the tools of *acts* too (``tool_packs.batch_acts``)."""
     if build is None:
         return None
     from acb_skills import tool_packs
 
-    return dataclasses.replace(build, tools=tuple(tool_packs.batch_read_tools(build.tools)))
+    return dataclasses.replace(build, tools=tuple(tool_packs.batch_read_tools(build.tools, acts)))
 
 
 def _turn_persona(
     persona: str, loaded: Sequence[tuple[str, bool]], bullets: Mapping[str, str],
     via: Iterable[str], build_ctx: Mapping[str, Any], *, skills: Sequence[Any],
     builds: Sequence[PackBuild], read_only: bool, retired: frozenset[str] = frozenset(),
-    offered: Sequence[str] = (),
+    offered: Sequence[str] = (), acts: frozenset[str] = frozenset(),
 ) -> str | None:
     """The persona of a pack turn, or None when the swap fails.
 
     ``tool_packs.persona_for`` for the web chat. G2 (task 3494): a WhatsApp
     turn (*read_only*) swaps out no delegation text, so the persona keeps
     its bytes, and ``tool_packs.batch_rules`` follows it. That one line names
-    the packs and no write tool.
+    the packs and no write tool, except an act of *acts* (RSA-3 row E).
 
     RSA-2: each owner of *retired* loses its delegation text too, and the
     other persona lines that name it (``agents.RETIRED_PERSONA_SWAPS``). A
@@ -6196,7 +6199,8 @@ def _turn_persona(
     from acb_skills import tool_packs
 
     if read_only:
-        rules = tool_packs.batch_rules(b.slug for b in builds)
+        held = {_tool_name(t) for b in builds for t in b.tools}
+        rules = tool_packs.batch_rules((b.slug for b in builds), acts & held)
         return f"{persona.rstrip(chr(10))}\n\n{rules}\n" if rules else persona
     try:
         text = tool_packs.persona_for(persona, loaded, bullets, via, build_ctx, skills=skills,
@@ -6395,6 +6399,8 @@ async def _apply_tool_packs(
     # tenant. Nothing changes on the agent until the last exit with None is
     # behind (B9), so such an exit keeps every specialist.
     retired = _retired_owners(org, read_only=read_only)
+    # RSA-3 row E: the acts that this WhatsApp turn may hold.
+    acts = tool_packs.batch_acts(org) if read_only else frozenset()
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
     # its parent off, as it is on where the pack flag names its parent. STU-LAND:
     # with the org, a code-first pack follows its parent too (CODE_FIRST_FOLLOWS).
@@ -6522,7 +6528,7 @@ async def _apply_tool_packs(
         build = await _pack_tools(slug, build_ctx, holds=holds)
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
-        build = _read_only_build(build) if read_only else build
+        build = _read_only_build(build, acts) if read_only else build
         if _asked_for(choice, slug, turn.words):
             _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
@@ -6552,7 +6558,7 @@ async def _apply_tool_packs(
     named = {name for s in skills for name in s.tools}
     needs = [b.slug for b in builds if named & {_tool_name(t) for t in b.tools}]
     draft = tool_packs.PackRun.of(turn, choice, loaded, skills=skill_slugs, needs=needs,
-                                  read_only=read_only, retired=retired)
+                                  read_only=read_only, retired=retired, acts=acts)
     kept = [t for t in pool if _delegates_to(t) not in draft.replaced]
     current = base + len(added) - (len(pool) - len(kept))
     plan = tool_packs.LoaderPlan()
@@ -6588,7 +6594,7 @@ async def _apply_tool_packs(
     persona = _turn_persona(
         str(opts.get("instructions") or ""), loaded, bullets, via, build_ctx,
         skills=skills, builds=builds, read_only=read_only, retired=retired,
-        offered=plan.offered)
+        offered=plan.offered, acts=acts)
     # RSA-2: the copy of ``delegate_to_agent`` with no retired name. A failed
     # swap takes the same exit as a failed persona swap.
     tool_swaps = _retired_tool_swaps(pool, retired) if persona is not None else None
@@ -6601,7 +6607,7 @@ async def _apply_tool_packs(
     # off too (``tool_packs.retired_off_line``).
     record = tool_packs.PackRun.of(
         turn, choice, loaded, via, offered=plan.offered, skills=skill_slugs, needs=needs,
-        read_only=read_only, retired=retired,
+        read_only=read_only, retired=retired, acts=acts,
         retired_off=tool_packs.retired_off_slugs(flag_on, disabled, retired))
     replaced = frozenset(record.replaced)
     # OA-8f: the count that the run sends once this apply is done: the base
