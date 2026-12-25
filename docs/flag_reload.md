@@ -1686,8 +1686,10 @@ gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through
 `POST /projects/tasks/{task_id}/starts`, and reads the orders of a task
-through the GET of the same path. `*` lists every org, and the default is
-empty. Empty means both routes answer 404 before any read. Its one reader is
+through the GET of the same path. A member also starts the lost jobs of an own
+machine again, through `/projects/agent-seats/{connection_id}/lost-jobs`
+(FORGE-10a). `*` lists every org, and the default is empty. Empty means each of
+these routes answers 404 before any read. Its one reader is
 `gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), and FORGE-11 is the flip task.
