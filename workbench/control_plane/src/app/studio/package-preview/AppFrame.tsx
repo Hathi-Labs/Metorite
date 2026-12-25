@@ -94,7 +94,7 @@ import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, 
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, readableDetail, recordName } from "@/lib/studio/packagePreview";
 import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
-import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
+import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
@@ -349,7 +349,20 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // An unknown page id gives the first page, and never an error (`buildPage`).
   // STU-LAND review P0c of PR 4156: a code view takes the full row only on the code-first fact.
   const codeFirst = useStudioCodeFirstOn();
-  const built = useMemo(() => buildPage(manifest, pageParam, null, codeFirst), [manifest, pageParam, codeFirst]);
+  const asked = useMemo(() => buildPage(manifest, pageParam, null, codeFirst), [manifest, pageParam, codeFirst]);
+  // The rail hides a page whose object the viewer cannot read (rule 5), then counts the rows that remain (rule 6).
+  const sections = useMemo(() => {
+    const objectOf = (page: string) => {
+      const p = asked.pages.find((x) => x.id === page);
+      return p ? pageObject(p, detail.views, controls.actions) : null;
+    };
+    const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
+    return visibleRail(railFor(asked.pages, detail.nav), { owner: controls.owner, objects, objectOf });
+  }, [asked.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls.actions, controls.owner]);
+  // Task 6781: with no page in the address, the app opens on the first row of its menu (`landingPage`).
+  const landing = landingPage(asked.pages, detail.nav, sections, pageParam);
+  const built = useMemo(() => (landing === null || landing === asked.page.id ? asked : buildPage(manifest, landing, null, codeFirst)),
+    [asked, manifest, landing, codeFirst]);
   // SHARE-2c-2: a typed value of a sensitive field never goes into the page address.
   const secrets = useMemo(() => secretsOf(detail.objects), [detail.objects]);
   const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page, secrets);
@@ -361,15 +374,6 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // The rail replaces the page picker. An app with one page draws neither (nothing to pick).
   // The floor view draws no rail, and only there the picker comes back (`floorPages`, STU-D23a-2).
   const railed = hasRail(built.pages);
-  // The rail hides a page whose object the viewer cannot read (rule 5), then counts the rows that remain (rule 6).
-  const sections = useMemo(() => {
-    const objectOf = (page: string) => {
-      const p = built.pages.find((x) => x.id === page);
-      return p ? pageObject(p, detail.views, controls.actions) : null;
-    };
-    const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
-    return visibleRail(railFor(built.pages, detail.nav), { owner: controls.owner, objects, objectOf });
-  }, [built.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls.actions, controls.owner]);
 
   // The period of a dashboard (STU-LY-7b), by the strict rules of `periodModel.ts`: one date field must fit
   // every tile and the worklist, or no control shows and a `period` key in the URL filters nothing.

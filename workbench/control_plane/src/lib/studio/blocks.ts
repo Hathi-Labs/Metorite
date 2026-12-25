@@ -263,6 +263,15 @@ export function plainMarkdown(md: string): string {
     .trim();
 }
 
+/**
+ * The words for a file value: `{ id }` of a stored file, or a list of them. The member reads that a file is there, or
+ * how many, and never an id. Empty when there is no file.
+ */
+export function fileLabel(value: unknown): string {
+  const n = (Array.isArray(value) ? value : [value]).filter((v) => isObject(v) && typeof v.id === "string").length;
+  return n === 0 ? "" : n === 1 ? "File attached" : `${n} files`;
+}
+
 function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
   if (v === null || v === undefined) return "";
   switch (f.type) {
@@ -293,7 +302,7 @@ function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
     case "relation":
       return isObject(v) && typeof v.id === "string" && v.id ? relationText(f, v.id, names) : "";
     case "file":
-      return isObject(v) && typeof v.id === "string" ? v.id : "";
+      return fileLabel(v);
     case "number":
       return typeof v === "number" ? new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 6 }).format(v) : "";
     case "richText":
@@ -324,6 +333,7 @@ function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
 export function displayValue(f: FieldSpec, v: unknown, names?: RelationNames): string {
   const kept = withheldWord(f, v);
   if (kept !== null) return kept;
+  if (f.type === "file") return fileLabel(v);
   if (Array.isArray(v)) return v.map((x) => scalarText(f, x, names)).filter(Boolean).join(", ");
   return scalarText(f, v, names);
 }

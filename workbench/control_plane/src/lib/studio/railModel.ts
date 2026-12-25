@@ -73,6 +73,18 @@ export function railFor(
   return out;
 }
 
+/**
+ * The page that an app opens on (task 6781). With a declared menu it is the first row of `rail`, so the member lands
+ * where the menu starts. The rail holds only the pages that the member reads. With no menu, or with no row left, it
+ * is null: the first page of the manifest. A `page` that the address names always wins.
+ */
+export function landingPage(
+  pages: readonly RailPage[], nav: readonly NavSection[] | null | undefined, rail: readonly RailSectionModel[], asked: string | null,
+): string | null {
+  if (asked !== null && pages.some((p) => p.id === asked)) return asked;
+  return Array.isArray(nav) && nav.length > 0 ? rail[0]?.rows[0]?.page ?? null : null;
+}
+
 /** What `visibleRail` needs to decide who reads a page. */
 export interface RailReadContext {
   /** The member owns the app. The owner reads every installed object. */

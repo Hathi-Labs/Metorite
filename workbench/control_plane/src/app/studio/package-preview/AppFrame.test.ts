@@ -157,6 +157,20 @@ beforeEach(() => {
   nodes.length = 0;
 });
 
+describe("the landing page (task 6781)", () => {
+  const menu = { ...DETAIL, nav: [{ title: "", rows: [{ page: "done", label: "Done" }, { page: "today", label: "Today" }] }] } as PackageDetail;
+  const page = (html: string) => /aria-current="page"[^>]*>(?:<[^>]*>)*([^<]+)/.exec(html)?.[1];
+  // Mutation: use `asked` in place of `built` in `AppFrame.tsx`. "opens on the first menu row" turns red.
+  it("opens on the first menu row, and not on the first page file", () => {
+    expect(page(draw("pkg=p1", true, menu))).toBe("Done");
+    expect(page(draw("pkg=p1", false, menu))).toBe("Done");
+  });
+  it("keeps the page of the address, and opens the first page of an app with no menu", () => {
+    expect(page(draw("pkg=p1&page=today", true, menu))).toBe("Today");
+    expect(page(draw("pkg=p1"))).toBe("Today");
+  });
+});
+
 describe("the usual view", () => {
   it("draws the rail, the owner verbs, the end-date bar, the setup card and the list bar", () => {
     const html = draw("pkg=p1");
