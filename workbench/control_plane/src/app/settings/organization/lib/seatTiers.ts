@@ -19,6 +19,7 @@ import {
 } from "@/app/settings/billing/lib/manage";
 
 import type { SeatPlan } from "@/app/settings/billing/lib/seats";
+import { brandFor } from "@/lib/brand";
 
 import {
   isCorePlan,
@@ -73,7 +74,7 @@ export function seatBadge(row: SeatRow, tiers: readonly SeatTier[]): string {
   const tier = tierOf(row, tiers);
   const more = row.seats
     .filter((s) => s !== tier?.plan_slug)
-    .map((s) => (s === "aroh" ? "Aroh" : s));
+    .map((s) => (s === "aroh" ? brandFor("aroh").product_name : s));
   return [tier?.display_name ?? "Unassigned", ...more].join(" · ");
 }
 
