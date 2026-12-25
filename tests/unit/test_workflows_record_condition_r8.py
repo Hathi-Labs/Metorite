@@ -115,8 +115,8 @@ def _write(v: Any, app: tuple, obj: str, data: dict[str, Any], rec: str | None =
 
 
 def _emit(v: Any, app: tuple, obj: str, wrote: tuple[str, str, int | None], *,  # noqa: F811
-          org: str = "", linked: bool = True) -> None:
-    """The event of the write *wrote*, as the action door sends it."""
+          org: str = "", linked: bool = True, actor: str = OWNER_A) -> None:
+    """The event of the write *wrote* of *actor*, as the action door sends it."""
     from acb_common.db import bind_tenant, release_tenant
 
     op, rec, change_id = wrote
@@ -126,7 +126,7 @@ def _emit(v: Any, app: tuple, obj: str, wrote: tuple[str, str, int | None], *,  
         try:
             await v.emit(_WORDS[op], {
                 "package_id": app[0], "object": obj, "record_id": rec, "op": op,
-                "actor": OWNER_A, "changed": []}, link=(app[0], rec, change_id) if linked else None)
+                "actor": actor, "changed": []}, link=(app[0], rec, change_id) if linked else None)
             await _drain_runs()
         finally:
             release_tenant(token)
@@ -138,7 +138,7 @@ def _save(v: Any, app: tuple, obj: str, data: dict[str, Any], rec: str | None = 
           *, who: str = OWNER_A) -> str:
     """One write and its event. Answers the record."""
     wrote = _write(v, app, obj, data, rec, who=who)
-    _emit(v, app, obj, wrote)
+    _emit(v, app, obj, wrote, actor=who)
     return wrote[1]
 
 
@@ -351,6 +351,34 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         code, said = _put(v, _hear(v), _config(v.intake[v.org_a], value, key))
         assert code == 422 and key in said and "Marker" not in said
 
+    @pytest.mark.parametrize("role", ["clerk", "worker"])
+    def test_a_writer_who_may_read_more_than_the_owner_starts_nothing(self, v, role):  # noqa: F811
+        """The publisher writes and reads all. The owner of the workflow does not see the
+        field (a clerk) or the record (a worker). The door reads as the owner."""
+        app = v.slips
+        _on_app_role(v, lambda: _roles(v, {role: [OWNER_A]}))
+        key, value = ("wage", 100) if role == "clerk" else ("need", "Bolts")
+        wid = _hear(v, _config(app, value, key, obj="slip"))
+        rec = _write(v, app, "slip", {"who": PUBLISHER, "need": "x"}, who=PUBLISHER)[1]
+        _save(v, app, "slip", {key: value}, rec, who=PUBLISHER)
+        assert [r.status for r in _runs_of(v, wid) if r.status != "cancelled"] == []
+        assert len(_skips(v, wid)) == (1 if role == "clerk" else 0)
+
+    def test_a_writer_who_may_read_less_than_the_owner_starts_the_run(self, v):  # noqa: F811
+        """The actor of the event cannot open the app. The owner can, so one run starts,
+        and the write after the yes reads as the owner too."""
+        app = v.intake[v.org_a]
+        wid = _hear(v, _config(app))
+        rec = _write(v, app, "request", {"state": "Open"})[1]
+        _emit(v, app, "request", _write(v, app, "request", {"state": "Shut"}, rec),
+              actor=PUBLISHER)
+        [run] = _runs_of(v, wid)
+        assert run.status == "paused"
+        [made] = _decisions_of(v, run.id)
+        got = self._yes(v, run.id, made)
+        assert got.status == "succeeded", got.error
+        assert _written(v) == [{"title": "Order it"}]
+
     def test_the_role_of_the_owner_decides_at_the_save_and_at_the_door(self, v):  # noqa: F811
         app = v.slips
         wage = _config(app, 100, "wage", obj="slip")
@@ -479,6 +507,25 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         assert _statuses(v, plain) == ["paused"]
         assert record_condition.BUDGET_S == 1.0
 
+    def test_the_database_stops_the_reads_at_the_deadline_too(self, v, monkeypatch):  # noqa: F811
+        """Each session of the reads has a ``statement_timeout`` of the time that is left."""
+        app, seen = v.intake[v.org_a], []
+        wid = _hear(v, _config(app))
+        real = record_condition._read
+
+        async def read(db: Any, **k: Any) -> Any:
+            if k["change_id"] is not None and not seen:
+                seen.append(int((await db.execute(text(
+                    "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'"
+                ))).scalar()))
+            return await real(db, **k)
+
+        monkeypatch.setattr(record_condition, "_read", read)
+        _save(v, app, "request", {"state": "Shut"}, _write(
+            v, app, "request", {"state": "Open"})[1])
+        assert _statuses(v, wid) == ["paused"]
+        assert len(seen) == 1 and 0 < seen[0] <= record_condition.BUDGET_S * 1000
+
     def test_a_trigger_with_no_condition_costs_no_statement_more(self, v, monkeypatch):  # noqa: F811
         """The event, the card and the write, with the calls of 5f and without them."""
         app = v.intake[v.org_a]
@@ -535,6 +582,29 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
                          "record_id": rec, "change_id": wrote[2]})
         assert [(s.error, s.payload) for s in _skips(v, wid)] == [
             (record_write.CAP_REASON, x) for x in lost]
+
+    def test_a_match_that_meets_the_cap_at_the_gate_names_the_change(self, v, monkeypatch):  # noqa: F811
+        """Two events at one time can pass the door together. The gate then ends the run,
+        and its row holds the three ids and no value."""
+        app = v.intake[v.org_a]
+        wid = _hear(v, _config(app))
+        recs = [_write(v, app, "request", {"state": "Open"})[1] for _ in range(6)]
+        for rec in recs[:5]:
+            _save(v, app, "request", {"state": "Shut"}, rec)
+
+        async def not_yet(*_a: Any) -> None:
+            return None
+
+        monkeypatch.setattr(triggers, "cap_reason", not_yet)
+        wrote = _write(v, app, "request", {"state": "Shut"}, recs[5])
+        _emit(v, app, "request", wrote)
+        assert _open(v, wid) == 5 and _skips(v, wid) == []
+        [row] = base._all(v, "SELECT * FROM workflow_runs WHERE workflow_id = CAST(:wid AS uuid) "
+                             "AND status = 'cancelled'", wid=wid)
+        assert record_write.CAP_REASON in row.error
+        assert (str(row.package_id), str(row.record_id), row.change_id) == (
+            app[0], recs[5], wrote[2])
+        assert "Shut" not in json.dumps(dict(row._mapping), default=str)
 
     def test_a_rush_and_the_limit_write_the_ids_too(self, v, monkeypatch):  # noqa: F811
         from gateway.routes.workflows import service

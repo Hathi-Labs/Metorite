@@ -300,9 +300,10 @@ def test_one_deadline_covers_every_read(monkeypatch, sessions) -> None:
 
     monkeypatch.setattr(record_condition, "_read", read)
     clock = record_condition._clock()
-    got = _starts([(f"w{i}", f"o{i}", [_cfg()]) for i in range(6)])
-    assert set(got.values()) == {"unread"} and len(got) == 6
-    assert record_condition._clock() - clock < 2
+    got = _starts([(f"w{i}", f"o{i}", [_cfg()]) for i in range(40)])
+    assert set(got.values()) == {"unread"} and len(got) == 40
+    # A deadline for each read takes 40 times 0.2 s, so 8 s. The one deadline takes 0.2 s.
+    assert record_condition._clock() - clock < 4
 
 
 @pytest.mark.parametrize(("reason", "answer"), [
