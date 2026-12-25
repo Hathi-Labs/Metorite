@@ -94,9 +94,12 @@ IN_FRONT_OF_ALL = "because everyone in the company who has AI Studio has the app
 
 def _name(raw: str | None) -> str | None:
     """*raw* on one line and at most :data:`MAX_NAME_CHARS` long. None for an
-    empty name and for a name that holds an address."""
+    empty name and for a name that holds an address. A cut ends before a joiner
+    (U+200C, U+200D), because a joiner at an end is a hidden character."""
     clean = " ".join((raw or "").split())
-    return clean[:MAX_NAME_CHARS] if clean and "@" not in clean else None
+    if not clean or "@" in clean:
+        return None
+    return clean if len(clean) <= MAX_NAME_CHARS else clean[:MAX_NAME_CHARS].rstrip(" \u200c\u200d")
 
 
 def _cap(sentence: str) -> str:
