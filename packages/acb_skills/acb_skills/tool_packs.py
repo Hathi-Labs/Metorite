@@ -4554,8 +4554,12 @@ def seamless_any() -> bool:
 # run and keeps it in :attr:`PackRun.retired`. :func:`packs_on` reads the flag too,
 # for :data:`CRM_SETUP_PACKS`. A run with no record (a shared room, a delegated
 # run, a run with no card, a batch run, an exit of the apply with None) keeps
-# each specialist, until RSA-3 moves those callers. Row H is built: the routes
-# ``/agent/run`` and ``/agent/run/async`` refuse a run of a retired owner. Fence: ``tests/unit/test_specialists_retired.py``.
+# each specialist, until RSA-3 moves those callers. Fence:
+# ``tests/unit/test_specialists_retired.py``.
+#
+# RSA-3 built two rows. Row H: ``/agent/run`` and ``/agent/run/async`` refuse a run
+# of a retired owner. Row M: ``GET /agent`` marks it, so no picker offers it. Fence:
+# ``tests/unit/test_specialists_retired_callers.py``.
 
 #: The owners whose specialist the chat path retires (RSA-2). CRM joined with
 #: RSA-2a (task 4564): :data:`CRM_SETUP_PACKS` hold the 56 tools that no pack held,
@@ -4626,8 +4630,8 @@ def specialists_retired_on(org: object) -> bool:
     empty list, an empty *org*, an org that the list does not name and a
     fault in the settings read each give False.
 
-    The caller passes the bound tenant of the run (``current_tenant()``),
-    never a value from request input (R5). The callers are :func:`packs_on` and
+    The caller passes the bound tenant (``current_tenant()``, or the
+    ``organization_id`` that auth put on the user of the request), never a value from request input (R5). The callers are :func:`packs_on` and
     :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
     ``orchestrator._tool_injection._apply_tool_packs`` and
     ``gateway.routes.agent._refuse_retired_agent`` and ``_stamp_retired`` there
