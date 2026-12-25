@@ -36,7 +36,12 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
-from gateway.routes.projects.authority import AssignScope, assign_scope, members_on
+from gateway.routes.projects.authority import (
+    AssignScope,
+    assign_scope,
+    members_on,
+    removed_people,
+)
 from gateway.routes.projects.core import (
     _tenant_session,
     load_visible_project,
@@ -259,6 +264,9 @@ async def suggest_assignees(
             # would not be in it.
             order = "(lower(btrim(email)) = ANY(:members)) DESC NULLS LAST, name"
             params["members"] = sorted(scope.people)
+            # PJM-7: a removed person cannot join, so the list leaves them out.
+            clauses.append("lower(btrim(coalesce(email, ''))) <> ALL(:gone)")
+            params["gone"] = await removed_people(db, user.organization_id)
         rows = (await db.execute(text(
             "SELECT id, name, email, title, department, avatar, end_date, "
             "       working_hours, skills "

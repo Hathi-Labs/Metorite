@@ -154,3 +154,47 @@ async def test_row_h_refuses_in_a_covered_org_too(route: str, ran, monkeypatch) 
     with pytest.raises(HTTPException) as err:
         await _call(route, "projects-assistant", ORG)
     assert err.value.status_code == 410 and ran == []
+
+
+# ── Row M: the list that the chat pickers read ──────────────────────────────
+
+
+async def _listed(monkeypatch: pytest.MonkeyPatch, org: str | None, *, manager: bool = False
+                  ) -> dict[str, dict[str, Any]]:
+    monkeypatch.setattr(ga, "_load_dynamic_agents", lambda: [])
+    monkeypatch.setattr(ga, "_load_agent_aliases", lambda: {})
+    user = SimpleNamespace(
+        email="jane@acme.test", organization_id=org,
+        has_permission=lambda _p: manager, can_run_agent=lambda _n: True)
+    return {a["name"]: a for a in await ga.list_agents(user=user)}  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("manager", [True, False])
+async def test_row_m_marks_each_retired_agent(manager: bool, monkeypatch) -> None:
+    """The entry stays with a mark, because an open chat reads its name from the list.
+    Mutation: drop the stamp, or stamp before a trim that loses the key -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    listed = await _listed(monkeypatch, ORG, manager=manager)
+    marked = {n for n, a in listed.items() if a.get("retired")}
+    assert marked == set(tp.RETIRED_OWNERS) & {a["name"] for a in ga._AGENT_REGISTRY}
+    assert "task-manager" in marked and "orchestrator" in listed
+    assert "retired" not in listed["orchestrator"]
+
+
+@pytest.mark.parametrize(("flag", "org"), [("", ORG), (OTHER, ORG), (ORG, None)])
+async def test_row_m_marks_nothing_off_the_flag(flag: str, org: str | None, monkeypatch) -> None:
+    """The caller's own org decides, and no org reads as off (R5). Mutation: stamp
+    without the flag -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", flag, raising=False)
+    listed = await _listed(monkeypatch, org)
+    assert "task-manager" in listed and not any("retired" in a for a in listed.values())
+
+
+async def test_row_m_never_writes_the_shared_registry(monkeypatch) -> None:
+    """A mark in the shared dict would reach each other organization. Mutation: list the
+    registry entries without a copy -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    await _listed(monkeypatch, ORG)
+    assert not any("retired" in a for a in ga._AGENT_REGISTRY)
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    assert not any("retired" in a for a in (await _listed(monkeypatch, OTHER)).values())

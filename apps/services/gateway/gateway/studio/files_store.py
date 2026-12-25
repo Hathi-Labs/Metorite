@@ -163,6 +163,15 @@ _HELD_NAMES_SQL = (
     f"AND id = ANY(CAST(:fids AS uuid[])) AND {_PAIRS}"
 )
 
+#: Task 6781. The metadata of the files that the records of one page hold. It reads
+#: no bytes. ``id = ANY`` reads the primary key.
+_SHOWN_SQL = (
+    "SELECT record_id::text, field_key, id::text, name, mime, source FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = ANY(CAST(:rids AS uuid[])) "
+    "AND id = ANY(CAST(:fids AS uuid[])) AND released_at IS NULL"
+)
+
 #: D13c. The file of a render. ``source`` is the literal ``'render'``.
 _INSERT_SQL = (
     "INSERT INTO studio_record_files "
@@ -442,6 +451,39 @@ async def held_names(db: Any, *, package_id: str, object_id: str, record_id: str
         **_place(package_id, object_id), "rid": _id(record_id, "record_id"),
         **_pairs(wanted)})).all()
     return {(str(r[0]), str(r[1])): str(r[2]) for r in rows}
+
+
+@dataclass(frozen=True)
+class ShownFile:
+    """The metadata of one file that a record holds (task 6781)."""
+
+    id: str
+    name: str
+    mime: str
+    upload: bool
+
+
+async def shown_files(db: Any, *, package_id: str, object_id: str,
+                      wanted: Sequence[tuple[str, str, str]]) -> list[ShownFile]:
+    """Task 6781. The metadata of each file of *wanted*, as ``(record id, field
+    key, file id)``, that this record holds in this field, in the bound org. The
+    ids of the package, the object, the record and the field all bind, as in
+    :func:`read_file`. So a value that names a file of another record gives none.
+    A released row gives none. An entry with a bad id is skipped, because one bad
+    value must not close a page. No entry runs no statement."""
+    good: set[tuple[str, str, str]] = set()
+    for rid, key, fid in wanted:
+        try:
+            good.add((_id(rid, "record_id"), _key(key), _id(fid, "file_id")))
+        except FileStoreError:
+            continue
+    if not good:
+        return []
+    rows = (await db.execute(text(_SHOWN_SQL), {
+        **_place(package_id, object_id), "rids": sorted({r for r, _, _ in good}),
+        "fids": sorted({f for _, _, f in good})})).all()
+    return [ShownFile(id=str(r[2]), name=str(r[3]), mime=str(r[4]), upload=r[5] == SOURCE_UPLOAD)
+            for r in rows if (str(r[0]), str(r[1]), str(r[2])) in good]
 
 
 async def put_file(db: Any, member: str, *, package_id: str, object_id: str,

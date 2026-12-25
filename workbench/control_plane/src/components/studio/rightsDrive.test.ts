@@ -152,6 +152,8 @@ describe("the comment box", () => {
 });
 
 describe("an open form", () => {
+  // Task 6781: the form gives its files in a context, so the FormView is inside it.
+  const viewOf = (el: ReactElement) => all(el as never).find((e) => "onDraft" in e.props)!.props as unknown as Parameters<typeof FormView>[0];
   const TEAM = { ...JOB, fields: [f("title"), f("vip", "checkbox"), f("grade", "number")] } as unknown as ObjectRow;
   const of = (closed: string[]) => fieldSpecs(readableDetail({ access: "viewer" as const, objects: [TEAM],
     can: parseCan({ job: { verbs: ["update"], closed, unread: closed } }) }).objects[0]);
@@ -159,8 +161,8 @@ describe("an open form", () => {
     start();
     const run = vi.fn(async (..._a: unknown[]) => ({ ok: true }));
     const id = initial ? { extraArgs: { id: "r1" }, initial } : {};
-    const draw = (fields: ReturnType<typeof of>) => render(StudioForm, { fields, door: { scope: "t", run } as never,
-      action: `object:job.${initial ? "update" : "create"}`, ...id }).props as unknown as Parameters<typeof FormView>[0];
+    const draw = (fields: ReturnType<typeof of>) => viewOf(render(StudioForm, { fields, door: { scope: "t", run } as never,
+      action: `object:job.${initial ? "update" : "create"}`, ...id }) as never);
     return { run, draw };
   };
   it.each([["an edit", { id: "r1", title: "Roof" }], ["a new record", undefined]])(
@@ -181,7 +183,7 @@ describe("an open form", () => {
     const save = async (who: Rights, initial?: Record<string, unknown>) => {
       start();
       const run = vi.fn(async (..._a: unknown[]) => ({ ok: true }));
-      const draw = () => render(StudioForm, { fields: specs(who), door: { scope: "t", run } as never, action: "object:job.create", initial }).props as unknown as Parameters<typeof FormView>[0];
+      const draw = () => viewOf(render(StudioForm, { fields: specs(who), door: { scope: "t", run } as never, action: "object:job.create", initial }) as never);
       expect(draw().drafts.paid).toBe(false);
       draw().onDraft("title", "new");
       draw().onSubmit();

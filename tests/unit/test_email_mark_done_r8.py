@@ -636,11 +636,16 @@ async def test_a_held_thread_asks_no_model_and_runs_no_rule(
             s, box, message, [reply_rule], provider=provider)
         assert [m["suppressed"] for m in resolved] == ["held"]
         assert await replyzero.read_job_status(s, box, message) is None
+        # The rules job then opens no run, for a rule or for the cold check.
+        for got in ([reply_rule], []):
+            assert await runner._plan_split(
+                s, provider, box, message, {"from": THEM}, got, apply=True,
+                cold_blocker="LABEL") is None
         # The raw match, as Process past gives it.
         await runner._apply_matches(
             s, provider, message, {"email": THEM}, {}, [reply_rule],
             apply=True, dry_run=False, about="", forms=runner.SignatureForms("", ""),
-            account_user=ME, account_id=box, cold_blocker="LABEL")
+            account_user=ME, account_id=box)
 
     assert provider.calls == []
     assert "Needs Reply" not in _labels(db, first)
@@ -1113,7 +1118,7 @@ async def test_a_hold_that_begins_during_a_rule_apply_ends_done(
             await runner._apply_matches(
                 s, provider, row, {"email": THEM}, {"subject": "s", "from": THEM},
                 [rule], apply=True, dry_run=False, about="", forms=runner.SignatureForms("", ""),
-                account_user=ME, account_id=box, cold_blocker="OFF")
+                account_user=ME, account_id=box)
 
     async with _as_member(db, db.org_b):
         job = asyncio.create_task(_block_w())

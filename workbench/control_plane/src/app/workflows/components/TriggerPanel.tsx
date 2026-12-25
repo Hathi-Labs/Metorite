@@ -39,9 +39,11 @@ import {
   setEventType,
   setFilterKey,
   setSource,
+  setStudioApp,
   sourceOf,
 } from "../lib/eventTriggers";
 import type { TriggerSpec } from "../lib/types";
+import StudioEventPicker from "./StudioEventPicker";
 
 const inputCls =
   "w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
@@ -71,6 +73,7 @@ export default function TriggerPanel({
   crmForms,
   whatsappEvents = false,
   crmEvents = false,
+  studioPicker = false,
 }: {
   triggers: TriggerSpec[];
   /** Absolute gateway URL from the server; "" when the origin is unset. */
@@ -104,6 +107,12 @@ export default function TriggerPanel({
    * the panel also reads the mode. A stored row always shows.
    */
   crmEvents?: boolean;
+  /**
+   * BRAIN-5c: true for the owner of the workflow, in an org where a record
+   * change can start a Studio write. The app and the kind of record are then
+   * pickers. Left out, the panel keeps its text fields.
+   */
+  studioPicker?: boolean;
 }) {
   const webhook = useMemo(
     () => triggers.find((t) => t.kind === "webhook"),
@@ -430,31 +439,46 @@ export default function TriggerPanel({
                       options={[{ value: "", label: "Any record event" }, ...STUDIO_EVENT_TYPES]}
                       onChange={(v) => onChange(setEventType(triggers, index, v))}
                     />
-                    <Input
-                      inputSize="sm"
-                      placeholder="App (blank = any app)"
-                      aria-label="Studio app"
-                      value={filter.package_id}
-                      onChange={(e) =>
-                        onChange(setFilterKey(triggers, index, "package_id", e.target.value))
-                      }
-                    />
-                    <Input
-                      inputSize="sm"
-                      placeholder="Object (blank = any object)"
-                      aria-label="Studio object"
-                      value={filter.object}
-                      onChange={(e) =>
-                        onChange(setFilterKey(triggers, index, "object", e.target.value))
-                      }
-                    />
-                    <SelectButton
-                      label="Studio operation"
-                      value={filter.op}
-                      defaultValue=""
-                      options={[{ value: "", label: "Any operation" }, ...STUDIO_OPS]}
-                      onChange={(v) => onChange(setFilterKey(triggers, index, "op", v))}
-                    />
+                    {studioPicker ? (
+                      <StudioEventPicker
+                        packageId={filter.package_id}
+                        object={filter.object}
+                        onApp={(v) => onChange(setStudioApp(triggers, index, v))}
+                        onObject={(v) => onChange(setFilterKey(triggers, index, "object", v))}
+                      />
+                    ) : (
+                      <>
+                        <Input
+                          inputSize="sm"
+                          placeholder="App (blank = any app)"
+                          aria-label="Studio app"
+                          value={filter.package_id}
+                          onChange={(e) =>
+                            onChange(setFilterKey(triggers, index, "package_id", e.target.value))
+                          }
+                        />
+                        <Input
+                          inputSize="sm"
+                          placeholder="Object (blank = any object)"
+                          aria-label="Studio object"
+                          value={filter.object}
+                          onChange={(e) =>
+                            onChange(setFilterKey(triggers, index, "object", e.target.value))
+                          }
+                        />
+                      </>
+                    )}
+                    {/* The event above names the same three operations. So the
+                        pickers leave this control out, unless a stored row uses it. */}
+                    {(!studioPicker || filter.op !== "") && (
+                      <SelectButton
+                        label="Studio operation"
+                        value={filter.op}
+                        defaultValue=""
+                        options={[{ value: "", label: "Any operation" }, ...STUDIO_OPS]}
+                        onChange={(v) => onChange(setFilterKey(triggers, index, "op", v))}
+                      />
+                    )}
                     <p className="text-[10px] text-muted-foreground">
                       Starts the workflow when a Studio record changes. Only
                       the author of this workflow can add or change a Studio

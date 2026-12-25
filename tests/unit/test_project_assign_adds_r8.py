@@ -113,6 +113,7 @@ class TestTheAssign:
         r = await m._as(on, m.PADMIN, "POST", f"/tasks/{task}/move",
                         {"project_id": t.sub, "assignees": [OUT]})
         assert r.status_code == 200, r.text
+        assert [g["subject"] for g in r.json()["members_added"]] == [OUT]
         assert m._rows(on, t.sub)[OUT] == "member" and OUT not in m._rows(on, src.sub)
 
     async def test_a_plain_member_adds_nobody(self, on):

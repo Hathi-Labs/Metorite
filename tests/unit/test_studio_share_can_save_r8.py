@@ -1,12 +1,15 @@
-"""WS-STU SHARE-3a-3a: ``can_save`` of the card is what the real door saves (R8).
+"""WS-STU SHARE-3a-3: ``can_save`` and ``can_delete`` of the card are what the real door does (R8).
 
 Spec: ``project-docs/specs/ai_studio_rows/SHARE-3a-3.md`` (task 6701). Code:
 ``gateway/package_host/share_check.py``.
 
 Each turn publishes a random app with a random role map on the private install
-and on the team install. The owner checks, shares with Ana, and Ana creates and
-updates through the real door. The same runs for the unshare. The test copies no
+and on the team install. The owner checks, shares with Ana, and Ana creates,
+updates and deletes through the real door. The same runs for the unshare. The test copies no
 rule: it only calls the door.
+
+Mutations: ``DELETES`` with the verb ``update``, or ``can_delete`` as
+``can_save``. Each one makes the test red.
 
 Without the database every test here SKIPS. A skip is not a pass::
 
@@ -89,6 +92,15 @@ async def _saves(w: Any, pid: str, verbs: dict[str, tuple[str, ...]]) -> bool:
     return False
 
 
+async def _deletes(w: Any, pid: str, verbs: dict[str, tuple[str, ...]]) -> bool:
+    """True when the real door takes one delete of Ana."""
+    for name in verbs:
+        rid = await vr._seed(w, pid, name)
+        if (await vr._write_door(w.a, vr.ANA, pid, f"{name}_delete", {"id": rid}))[0] == 200:
+            return True
+    return False
+
+
 def _turns() -> list[tuple[dict[str, tuple[str, ...]], list[str], list[str] | None, bool]]:
     """The objects with their verbs, the roles by the share, the roles by the team
     or None for no team install, and if the app reads CRM records."""
@@ -105,9 +117,9 @@ def _turns() -> list[tuple[dict[str, tuple[str, ...]], list[str], list[str] | No
     return out
 
 
-def test_r8_can_save_is_what_the_door_saves(cworld) -> None:  # noqa: F811
+def test_r8_can_save_and_can_delete_are_what_the_door_does(cworld) -> None:  # noqa: F811
     w = cworld
-    seen: set[tuple[str, bool]] = set()
+    seen: set[tuple[str, bool, bool]] = set()
 
     async def turn(verbs: Any, private: list[str], team: list[str] | None, core: bool) -> bool:
         status, got = await vr._call("create_package", w.a, vr.OWEN, payload=_app(verbs, core=core))
@@ -135,9 +147,12 @@ def test_r8_can_save_is_what_the_door_saves(cworld) -> None:  # noqa: F811
                     "share_hash": card["share_hash"]})
             else:
                 await _route(w, "unshare_package", pid, email=vr.ANA)
-            said, real = card["people"][0]["can_save"], await _saves(w, pid, verbs)
+            [person] = card["people"]
+            said, real = person["can_save"], await _saves(w, pid, verbs)
             assert said is real, (act, verbs, private, team, core)
-            seen.add((act, said))
+            assert person["can_delete"] is await _deletes(w, pid, verbs), (
+                act, verbs, private, team, core)
+            seen.add((act, said, person["can_delete"]))
             out.append(said)
         return out[0]
 
@@ -147,4 +162,8 @@ def test_r8_can_save_is_what_the_door_saves(cworld) -> None:  # noqa: F811
     got = vr._run(w, go)
     assert got[:len(_FIXED)] == [want for *_x, want in _FIXED]
     assert got[len(_FIXED):len(_FIXED) + 2] == [False, True]
-    assert seen == {(a, v) for a in ("share", "unshare") for v in (True, False)}
+    # Each right stands alone: one says yes while the other says no, in both ways.
+    assert {(s, d) for a, s, d in seen if a == "share"} == {
+        (s, d) for s in (True, False) for d in (True, False)}
+    assert {(a, d) for a, _s, d in seen} == {
+        (a, d) for a in ("share", "unshare") for d in (True, False)}

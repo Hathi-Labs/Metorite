@@ -520,6 +520,8 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/memberCan.ts", "who.owner || Object.keys(who.can ?? {})", RULE],
     ["lib/studio/memberCan.ts", "return who.owner || !!one &&", RULE],
     ["lib/studio/memberCan.ts", "const who: Rights = { owner: false, can };", RULE],
+    ["lib/studio/installConsent.ts", "const owner = isObject(found) ? text(found.owner) : null;", "the address of the owner of another app, on the install card"],
+    ["lib/studio/installConsent.ts", "return name && owner ?", "the address of the owner of another app, on the install card"],
     ["lib/studio/packageDraft.ts", 'if (packageAccess(pkg) !== "owner") throw', "a draft has its owner only"],
     ["lib/studio/packageLibrary.ts", "owner: string;", "the address in the gallery"],
     ["lib/studio/packageLibrary.ts", "owner: p.owner_email,", "the address in the gallery"],

@@ -127,3 +127,16 @@ def test_check4_name_and_evidence_are_honest() -> None:
     c = _run("check4_pass")[1].checks[3]
     assert c.name == "At most 2 actions on a page"
     assert "not measured from the manifest" in c.evidence
+
+
+def test_the_landing_page_is_the_first_menu_row_that_names_a_page() -> None:
+    """Task 6781. The look check, the plan card and the frame use one rule. Mutation: read
+    only the first row, and the case with an unknown page goes red."""
+    from acb_common.studio_look import landing_page
+
+    a, b = {"id": "a"}, {"id": "b"}
+    assert landing_page({"pages": [a, b]}) == a
+    assert landing_page({"pages": [a, b], "nav": [{"rows": [{"page": "b"}]}]}) == b
+    assert landing_page({"pages": [a, b], "nav": [{"rows": []}, {"rows": [{"page": "gone"}, {"page": "b"}]}]}) == b
+    assert landing_page({"pages": [a], "nav": [{"rows": [{"page": "gone"}]}]}) == a
+    assert landing_page({"pages": []}) is None

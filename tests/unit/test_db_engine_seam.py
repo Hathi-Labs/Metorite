@@ -46,6 +46,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._word_check import may_hold
+
 _REPO = Path(__file__).resolve().parents[2]
 
 #: Every file allowed to call ``create_async_engine``, and why.
@@ -148,8 +150,17 @@ def _called_names(path: Path) -> frozenset[str]:
     return frozenset(names)
 
 
+@cache
+def _called_engine_names(path: Path) -> frozenset[str]:
+    """:func:`_called_names`, with no parse of a file that names no constructor."""
+    text = path.read_text(encoding="utf-8-sig")
+    if not may_hold(text, ("create_async_engine", "create_engine")):
+        return frozenset()
+    return _called_names(path)
+
+
 def _calls_create_async_engine(path: Path) -> bool:
-    return "create_async_engine" in _called_names(path)
+    return "create_async_engine" in _called_engine_names(path)
 
 
 def _calls_create_engine(path: Path) -> bool:
@@ -158,7 +169,7 @@ def _calls_create_engine(path: Path) -> bool:
     Exact-match on the identifier, so ``create_async_engine`` — a different
     name, checked by its own allow-list above — never lands here.
     """
-    return "create_engine" in _called_names(path)
+    return "create_engine" in _called_engine_names(path)
 
 
 def test_no_new_async_engines() -> None:
@@ -526,16 +537,8 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: 16 → 11: task 566 S0 (2026-12-24). Task 6760 moved the broadcast handler
 #: (-1). Four reads of the tenant catalog are discovery sites (-4). The number
 #: is gone: ``H2_OPEN_SITES`` names each site, so a new one cannot take the
-#: place of an old one.
+#: place of an old one. S5 (2026-12-25) removed the four of routes/notes.
 H2_OPEN_SITES: dict[tuple[str, str], str] = {
-    ("apps/services/gateway/gateway/routes/notes/copilot_context.py", "_local_context"):
-        "S5: the branch for a call with no `db`. No production caller takes it",
-    ("apps/services/gateway/gateway/routes/notes/copilot_agenda.py", "get_agenda"):
-        "S5: the branch for a call with no `db`. No production caller takes it",
-    ("apps/services/gateway/gateway/routes/notes/dispatch.py", "_dispatch_session"):
-        "S5: the `bound=False` path. No production caller takes it",
-    ("apps/services/gateway/gateway/routes/notes/live.py", "live_wanted"):
-        "S5: the branch for a call with no `db`. No route takes it",
     ("apps/services/gateway/gateway/routes/workflows/service.py", "_resolve_workflow_organization"):
         "S4: the tenant of a run that carries no organization. Each door "
         "passes one since H-328 part (c)",
@@ -1179,7 +1182,10 @@ def _factory_open_count(path: Path) -> int:
     would see only the first. AST, not text, so a module that merely NAMES the
     function in prose (as this one does) is never miscounted.
     """
-    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    text = path.read_text(encoding="utf-8-sig")
+    if not may_hold(text, _FACTORY_GETTERS):
+        return 0
+    tree = ast.parse(text, filename=str(path))
     n = 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):

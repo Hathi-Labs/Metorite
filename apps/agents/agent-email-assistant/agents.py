@@ -3173,6 +3173,16 @@ SLOW_SEARCH_TEXT = (
     "not repeat the same search."
 )
 
+#: What query_inbox answers when the folder count passes its time limit (task
+#: 4543). A count takes only account_id and folder, so SLOW_SEARCH_TEXT, which
+#: names filters, does not apply to it.
+SLOW_COUNTS_TEXT = (
+    "Nothing read: the count of this folder took too long and was stopped. "
+    "Nothing changed. Next: count one mailbox with account_id, or list the mail "
+    "with counts=false and a narrow filter such as days or unread_only. Do not "
+    "repeat the same call."
+)
+
 
 #: The time budget that query_inbox gives the route for a word search, in ms
 #: (FS-2, task 5829). The route reads the mail in windows of time, newest
@@ -3301,7 +3311,10 @@ async def query_inbox(
             return (f"Nothing read. counts=true cannot apply {', '.join(bad)}: it counts a "
                     "whole folder only. Call query_inbox again with counts=false and "
                     "the same filters, and read the total of that list.")
-        return await _folder_counts(account_id, folder)
+        try:
+            return await _folder_counts(account_id, folder)
+        except _READ_TIMEOUT:
+            return SLOW_COUNTS_TEXT
     start, size = _page_start(offset, max(1, min(int(limit or 25), 100)))
     params: dict[str, Any] = {
         "folder": folder, "sort": sort,

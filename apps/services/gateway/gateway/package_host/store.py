@@ -1299,6 +1299,21 @@ def _audience_sql(named: bool = False) -> str:
     )
 
 
+#: The address of one member of the bound org, in any status.
+_MEMBER_ADDRESS_SQL = (
+    "SELECT lower(email) AS email FROM app_user "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid)"
+)
+
+
+async def member_address(db: Any, user_id: str) -> str | None:
+    """The folded address of the member *user_id* of the bound org, or None.
+
+    The status does not matter, because an unshare takes a right from a
+    suspended person too (SHARE-3a-3b). *db* is a tenant session."""
+    return (await db.execute(text(_MEMBER_ADDRESS_SQL), {"id": user_id})).scalar()
+
+
 async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None = None,
                         only: Sequence[str] | None = None) -> AudienceRows | None:
     """Who the installs of *app_id* reach, for its owner (WS-STU SHARE-3a-1).

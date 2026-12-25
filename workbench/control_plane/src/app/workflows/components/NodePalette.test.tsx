@@ -139,3 +139,48 @@ describe("the source", () => {
     expect(src).not.toContain('r.key === "studio_write"');
   });
 });
+
+/**
+ * BRAIN-5c. With `record_write` in the catalog, the search finds the two
+ * record steps for the owner, and the palette says when they cannot run yet.
+ * Without it, the markup is the old one.
+ *
+ * Mutations (each was run, and each turned this block red):
+ * M1. Drop the owner from `recordSteps`: "asks the gateway for them only with the flag".
+ * M2. Drop `record_write` from `recordSteps`: the same case.
+ */
+describe("the record steps of a record change (BRAIN-5c)", () => {
+  const on = (blocked: string | null = null): Catalog => ({ ...catalog, record_write: { open_cards_max: 5, blocked } });
+  const markup = (cat: Catalog, owner: boolean) =>
+    renderToStaticMarkup(createElement(NodePalette, { catalog: cat, onAdd: () => {}, studioWriteOffered: owner }));
+
+  it("maps the two search rows to the pairs, only for the owner", () => {
+    const add = nodeResult("studio_write.create", "Add a record");
+    const change = nodeResult("studio_write.update", "Change a record");
+    expect(dropForResult(add, on(), true)).toEqual(studioWriteDrop());
+    expect(dropForResult(change, on(), true)).toEqual(studioWriteChangeDrop());
+    for (const row of [add, change]) {
+      expect(dropForResult(row, on())).toBeNull();
+      expect(dropForResult(row, on(), false)).toBeNull();
+    }
+  });
+
+  it("draws the same palette when the step can run, and nothing for another member", () => {
+    expect(markup(on(), true)).toBe(markup(catalog, true));
+    expect(markup(on("Off."), false)).toBe(markup(catalog, false));
+  });
+
+  it("says on both items that they cannot run yet", () => {
+    const html = markup(on("Approval cards are off."), true);
+    // The words stand in the row and in its tip.
+    expect(html.match(/cannot run yet, open it to see why/g)).toHaveLength(4);
+    expect(markup(catalog, true)).not.toContain("cannot run yet");
+  });
+
+  it("asks the gateway for them only with the flag and for the owner", () => {
+    const src = readFileSync(new URL("./NodePalette.tsx", import.meta.url), "utf8");
+    expect(src).toContain("const recordSteps = Boolean(catalog?.record_write) && studioWriteOffered;");
+    expect(src).toContain("recordSteps ? await searchCatalog(q, undefined, true) : await searchCatalog(q)");
+    expect(src).toContain("res.results.filter((r) => recordSteps || !isRecordStep(r))");
+  });
+});
