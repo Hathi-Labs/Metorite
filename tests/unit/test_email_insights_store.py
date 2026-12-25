@@ -2292,6 +2292,36 @@ class TestSentAgainOrOrderedAgain:
             await f.write(mid, bill, version=version)
             assert [(r["id"], r["dedupe_key"]) for r in f.rows()] == before
 
+    @pytest.mark.parametrize("held", [False, True], ids=["exact-key", "key-with-the-vendor"])
+    @pytest.mark.parametrize("header", [True, False])
+    @pytest.mark.parametrize("again", [
+        "the-same", "no-name", "another-spelling", "text-then-pdf", "pdf-then-text"])
+    async def test_a_number_two_times_in_one_mail_takes_the_plain_fact(self, f, again, header, held):
+        """The summary and the table both give INV-1. The first fact makes the row, so the
+        second one finds it, and that row was NOT there before. With two sources, the first
+        write took the plain bill already, so the second one has none to take."""
+        if held:  # INV-1 of another vendor has the exact key, in another thread.
+            await f.write(f.fwd("b"), f.bill("b"))
+        body = {} if header or held else {"body": "Please pay."}
+        await f.write(f.fwd("a", 1, thread="t", **body), f.bill("a", None))
+        mid, one = f.fwd("a", 2, thread="t", **body), f.bill("a")
+        two = {"no-name": f.bill("a", counterpart=None),
+               "another-spelling": f.bill("a", "INV 1")}.get(again, one)
+        steps = {"text-then-pdf": [(None, [one]), (f.pdf(mid), [two])],
+                 "pdf-then-text": [(f.pdf(mid), [one]), (None, [two])],
+                 }.get(again, [(None, [one, two])])
+        for version in ("fin-1", "fin-1", "fin-2"):
+            for att, facts in steps:
+                await f.write(mid, *facts, att=att, version=version)
+            assert f.shape() == [*self.BOTH][:1 + held]
+
+    @pytest.mark.parametrize("names", [("Acme Pvt Ltd", None), (None, "Acme Pvt Ltd")])
+    async def test_a_number_two_times_uses_the_proof_of_each_fact(self, f, names):
+        """One of the two facts gives no name. It is no reason to take the bill of Brown."""
+        await f.write(f.fwd("b", thread="t"), f.bill("b", None))
+        await f.write(f.fwd("a", 1, thread="t"), *(f.bill("a", counterpart=n) for n in names))
+        assert sorted(r["ref"] or "" for r in f.rows()) == ["", "INV-1"]
+
     async def test_a_new_number_takes_not_the_one_plain_fact_of_another_vendor(self, f):
         """No second plain fact is there, so only the proof against the number keeps it."""
         await f.write(f.fwd("b", thread="t"), f.bill("b", None))

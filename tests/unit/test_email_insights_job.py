@@ -70,6 +70,7 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -2722,7 +2723,9 @@ class TestTheStoredText:
           can take it. The mail and the row of the number are both not proven to be of the
           other vendor, and one number never takes two vendors.
 
-        A second read can lose the name. The model keeps the name of the first read."""
+        * In an even seed, a number takes the plain bill of its own vendor.
+
+        One source can give its fact two times. A second read can lose the name. The model keeps the name of the first read."""
         rng = random.Random(seed)
         Model(monkeypatch)
         given: dict[str, Any] = {}
@@ -2732,10 +2735,16 @@ class TestTheStoredText:
 
         async def _facts_of(source, _domains, _stats):
             ref, kind, amount = given[re.search(r"#[0-9a-f]+#", source.text)[0]]
-            return [store.Fact(
+            fact = store.Fact(
                 fact_type=kind, title="Bill", quote=f"{ref} {amount}", confidence=0.9, ref=ref,
                 direction="payable", counterpart=given["name"], amount=Decimal(amount),
-                currency="INR")]
+                currency="INR")
+            if rng.random() < 0.6:
+                return [fact]
+            # A summary and a table: one order two times, and one of them can lose the name.
+            again = replace(fact, ref=ref and rng.choice([ref, ref.replace("-", " ")]),
+                            counterpart=rng.choice([given["name"], None]))
+            return rng.sample([fact, again], 2)
         monkeypatch.setattr(job, "_read_file", _file)
         monkeypatch.setattr(job, "_extract", _facts_of)
 
@@ -2795,6 +2804,8 @@ class TestTheStoredText:
                 async with _as_app(w.p, w.p.org_a):
                     await job._one_message(w.box.aid, row, files, None, job.BatchStats())
                 before, rows = rows, stored()
+                if read == 1 and seed % 2 == 0 and mid == pair[1]:
+                    assert not any(r.mid == pair[0] and r.no is None for r in rows.values())
                 now = SimpleNamespace(**{**vars(me), "name": given["name"]})
                 assert any(r.mid == mid or (
                     r.kind == me.kind and me.no in (None, r.no) and not apart(now, r)

@@ -1005,6 +1005,8 @@ class _Parties:
         #: The keys of the rows of another sender that :meth:`together` proved.
         self.across: set[str] = set()
         #: The keys that a row of a colleague, or for a colleague, held before this write.
+        #: Another source of this mail counts too: it took the plain facts already. One
+        #: write has one fact for each order (:func:`_one_spelling`), never its own row.
         self.held_before: set[str] = set()
         self.party = None if self.forwarded else _party(joins["sender"])
 
@@ -1166,21 +1168,22 @@ async def _rows_of_number(
 
 
 def _one_spelling(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The numbered facts of ONE source, with no second spelling of one order (MIQ-9o).
+    """The numbered facts of ONE source: one fact for one order (MIQ-9o), also when a
+    summary and a table give the same number two times (MIQ-9p).
 
     ⚠️ Both spellings meet one key, and the upsert of one source replaces the fields of
     the row. "77" with no due date then takes the due date of "INV-77" away. The fact
     with a due date stays, or the overdue answer loses the order. Then the one with more
-    fields stays, and else the first. No field moves to it, because its quote does not
-    hold that field (D-EM-41)."""
+    fields stays, and else the first. A second fact would also find the row of the first
+    one, as a row that was there before this write (``held_before``). No field moves to it,
+    because its quote does not hold that field (D-EM-41)."""
     best: dict[tuple[Money, str], dict[str, Any]] = {}
     for row in rows:
         if row["amount"] is not None:
             order = _money(row), number_form(row["fact_type"], row["ref"])
             if order not in best or _filled(row) > _filled(best[order]):
                 best[order] = row
-    stay = {(money, row["ref"].lower()) for (money, _form), row in best.items()}
-    return [r for r in rows if r["amount"] is None or (_money(r), r["ref"].lower()) in stay]
+    return [r for r in rows if r["amount"] is None or any(r is b for b in best.values())]
 
 
 def _filled(row: dict[str, Any]) -> tuple[bool, int]:
