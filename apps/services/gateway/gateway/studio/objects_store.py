@@ -6317,7 +6317,9 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     member write that does not grow the visible data always fits.
 
     ⚠️ What a member can still learn. One member learns one fact at any time:
-    "over half or not". Two members whose roles hide different keys can together
+    "over half or not". Beside a hidden roll-up target, whose own save and
+    whose child write count differently, the fact is also "in the last 1 KB
+    under half". Two members whose roles hide different keys can together
     learn the size of a hidden text or list, to a step of 1 KB. They learn no
     checkbox, choice, number or date of a field with one value.
 

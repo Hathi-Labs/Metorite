@@ -22,13 +22,15 @@ Gate: AGENT-SAFE. After SHARE-1f-2 (PR 5001). It must be on production before `S
 
 **What a member can still learn. The owner decides if this is acceptable before the flag goes on.**
 
-- One member learns one fact at any time: the hidden values take more than half of the record, or not.
+- One member learns one fact at any time: the hidden values take more than half of the record, or not. Beside a hidden sum over lines, the member can also learn if they lie in the last 1 KB below the half.
 - Two members whose roles hide different keys can work together. They can learn the size of a hidden text to a step of 1 KB. The same holds for a hidden web address, a barcode and a list. So they can see that a hidden text went from about 3 KB to about 9 KB.
 - They learn no word of a hidden text. They learn no hidden checkbox, choice, number or date, and not if one is empty. This holds for a field with one value.
 
 ⚠️ A member who has a hidden field can grow the visible data to 32,768 bytes, and no further. A small hidden field, such as a number, leaves more room. An equal or a shorter text always saves.
 
-⚠️ Each hidden text or list takes 1,024 bytes of the half at least, also when it is empty. So six hidden texts of 5,120 bytes each leave the visible data free, and six of 5,121 do not. A role that hides more than 32 such fields keeps the rule of before.
+⚠️ Each hidden text or list takes 1,024 bytes of the half at least, also when it is empty. So six hidden texts of 5,120 bytes each leave the visible data free, and six of 5,121 do not. A role that hides more than 32 such fields keeps the rule of before. A choice list with a bound of 1,024 to 4,096 bytes takes its full bound, also when it is empty.
+
+⚠️ **A gap of the create path, older than this slice.** A create counts the real size of a hidden automatic number. So a member with a visible text near 64 KB can count the digits of the next number. That shows roughly how many records there are.
 
 ⚠️ Over 32,768 counted bytes, the visible data cannot grow. This holds for a parent too. So a child save that gives such a parent a longer number is refused.
 
