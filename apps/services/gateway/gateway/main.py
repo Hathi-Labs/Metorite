@@ -420,6 +420,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
 
+    # FO-71b part 4: Mira answers a tag in a linked WhatsApp group. It reads
+    # TEAM_CHATS_REPLY_ORGS on each look, so a flip needs no restart.
+    try:
+        from gateway.routes.team_chats.tag_run import start_tags
+        await start_tags()
+    except Exception as exc:
+        _log.warning("gateway.team_chats_tags_skipped", error=str(exc))
+
     # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
     # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
     # the flag empty, a pass reads nothing.
@@ -981,6 +989,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.routes.team_chats.sweep import stop_sweep as stop_team_chats_sweep
         await stop_team_chats_sweep()
+    except Exception:
+        pass
+
+    try:
+        from gateway.routes.team_chats.tag_run import stop_tags
+        await stop_tags()
     except Exception:
         pass
 
