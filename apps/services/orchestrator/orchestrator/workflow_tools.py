@@ -92,13 +92,13 @@ async def list_workflows(offset: int = 0) -> str:
 
 
 async def run_workflow(workflow: str, payload_json: str = "{}", wait_seconds: int = 0) -> str:
-    """Trigger a published workflow by name (or id) with a JSON payload.
+    """Run a published workflow for real, by name or id. It can send messages.
 
-    The payload becomes the workflow's {{trigger.*}} data. With
-    wait_seconds > 0 (max 120) this waits for the run to finish and returns
-    its output; otherwise it returns the run_id immediately — check progress
-    later with get_workflow_run. A run that pauses for human approval cannot
-    be approved by you; it waits in the operators' approvals inbox.
+    Never use it for a test: a test is studio_workflow_run with safe.
+    payload_json becomes the workflow's {{trigger.*}} data. With
+    wait_seconds > 0 (max 120) it waits and returns the output; otherwise it
+    returns the run_id, for get_workflow_run. You cannot approve a run that
+    pauses; it waits in the approvals inbox.
     """
     from gateway.routes.workflows.service import run_published_workflow
 

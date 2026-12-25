@@ -850,3 +850,40 @@ def guard(fn: Any, *, name: str, shapes: bool = False) -> Any:
     if shapes:
         install_annotations(guarded, name)
     return guarded
+
+
+# ── A tool that refuses an argument it does not declare (task 6794) ─────────
+
+
+def strict_tool(fn: Any) -> Any:
+    """*fn* as a MAF tool that answers an unknown argument by name and runs nothing.
+
+    MAF drops an argument that a tool does not declare, in silence. For a tool
+    whose one argument makes the call safe, a wrong name for it (``safe_test`` for
+    ``safe``) then gives the unsafe act. The input model forbids an extra key, as
+    the ``_StrictTool`` of ``agent-projects`` does, so MAF keeps the raw arguments
+    for :meth:`invoke`. The function, its name and its description stay as they are.
+    Fence: ``tests/unit/test_studio_workflow_acts.py``."""
+    from agent_framework import SKIP_PARSING, Content, FunctionTool
+    from pydantic import ConfigDict
+
+    class _Strict(FunctionTool):
+        async def invoke(self, *, arguments: Any = None, context: Any = None,
+                         skip_parsing: bool = False, **kwargs: Any) -> Any:
+            given = arguments if arguments is not None else getattr(context, "arguments", None)
+            known = list(self.input_model.model_fields)
+            extra = sorted(str(k) for k in given if k not in known) if isinstance(
+                given, Mapping) else []
+            if extra:
+                text = (f"{self.name} has no argument {', '.join(extra)[:200]}. It has: "
+                        f"{', '.join(known)}. Nothing ran.")
+                skip = skip_parsing or self.result_parser is SKIP_PARSING
+                return text if skip else [Content.from_text(text)]
+            return await super().invoke(arguments=arguments, context=context,
+                                        skip_parsing=skip_parsing, **kwargs)
+
+    name, about = fn.__name__, fn.__doc__ or ""
+    base = FunctionTool(name=name, description=about, func=fn).input_model
+    model = type(base.__name__, (base,), {"model_config": ConfigDict(extra="forbid"),
+                                         "__module__": base.__module__})
+    return _Strict(name=name, description=about, func=fn, input_model=model)

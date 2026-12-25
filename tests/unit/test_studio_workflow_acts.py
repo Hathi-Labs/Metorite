@@ -428,8 +428,8 @@ async def test_a_test_run_of_the_draft_names_the_draft_and_its_steps(
     out = await st.studio_workflow_run(wid, draft=True)
     assert out["ok"] and out["draft"] is True
     ctx = card.shown[0]["context"]
-    assert card.shown[0]["title"] == "Test run «Chase invoices»?"
-    assert "Version: the draft, as a test run." in ctx
+    assert card.shown[0]["title"] == "Run the draft of «Chase invoices» for real?"
+    assert "Version: the draft, as a real run." in ctx
     assert "Steps of the draft: 2 steps (1 agent, 1 trigger)." in ctx
     assert "Input: none." in ctx
     assert gw.calls[-1]["body"] == {"payload": {}, "draft": True}
@@ -526,6 +526,72 @@ async def test_a_network_fault_on_the_run_may_have_worked(gw: Gateway, card: Car
     gw.request = flaky  # type: ignore[method-assign]
     out = await st.studio_workflow_run(wid)
     assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_MAYBE.format(act="run")
+
+
+@pytest.mark.parametrize("draft", [False, True])
+async def test_the_card_of_a_real_run_says_that_it_is_real(
+    gw: Gateway, card: Card, draft: bool,
+) -> None:
+    """A model that wanted a safe test can land here. Mutation: drop the words from
+    the note or from the detail -> red."""
+    await st.studio_workflow_run(gw.add(_workflow()), draft=draft)
+    [shown] = card.shown
+    for text in (shown["context"].split("\n")[0], shown["detail"]):
+        assert "not a safe test" in text and " real" in text
+    assert "can send messages" in shown["context"].split("\n")[0]
+
+
+def _run_tool(monkeypatch, packed: bool) -> Any:
+    """The tool as the owner builds it, or as a run holds it (``_pack_call``)."""
+    from orchestrator import _tool_injection as ti
+
+    from tests.unit._native_maf_harness import load_agent_module
+
+    module = load_agent_module("apps/agents/agent-studio-builder")
+    [tool] = [t for t in module._agent_tools() if getattr(t, "name", "") == "studio_workflow_run"]
+    return ti._pack_call(tool, "studio-builder", False, "run-1", PACK) if packed else tool
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("piped", [False, True])
+@pytest.mark.parametrize("wrong", ["safe_test", "mode", "Safe"])
+async def test_an_argument_that_the_tool_does_not_declare_is_refused(
+    gw: Gateway, card: Card, monkeypatch, packed: bool, piped: bool, wrong: str,
+) -> None:
+    """MAF drops an unknown argument in silence, and the call then is a real run.
+    *piped* is the path with a function middleware, as production has. Mutation:
+    build the plain function in ``_agent_tools`` -> red. Mutation: no ``forbid`` on
+    the input model -> red with *piped*."""
+    from agent_framework import Content, FunctionMiddleware
+    from agent_framework._middleware import FunctionMiddlewarePipeline
+    from agent_framework._tools import (
+        _auto_invoke_function,
+        normalize_function_invocation_configuration,
+    )
+
+    class Pass(FunctionMiddleware):
+        async def process(self, context: Any, call_next: Any) -> None:
+            await call_next()
+
+    tool = _run_tool(monkeypatch, packed)
+    args = {"workflow_id": gw.add(_workflow()), wrong: True}
+    out = await _auto_invoke_function(
+        Content.from_function_call(call_id="c1", name=tool.name, arguments=json.dumps(args)),
+        config=normalize_function_invocation_configuration(None), tool_map={tool.name: tool},
+        middleware_pipeline=FunctionMiddlewarePipeline(Pass()) if piped else None)
+    assert f"has no argument {wrong}. It has: workflow_id" in str(out.result), out.result
+    assert "Nothing ran." in str(out.result)
+    assert gw.calls == [] and card.shown == []
+
+
+async def test_the_strict_tool_still_starts_a_safe_test(
+    gw: Gateway, card: Card, monkeypatch,
+) -> None:
+    tool = _run_tool(monkeypatch, False)
+    out = await tool.invoke(arguments={"workflow_id": gw.add(_workflow()), "safe": True})
+    assert '"safe_test": true' in out[0].text and card.shown == []
+    assert gw.handlers() == ["safe_test_workflow"]
+    assert tool.func is st.studio_workflow_run
 
 
 # -- 2b. The safe test (FO-61a, task 6794) -----------------------------------------
@@ -658,6 +724,22 @@ async def test_a_run_with_no_person_starts_no_safe_test(gw: Gateway, card: Card)
     assert gw.calls == [] and card.shown == []
 
 
+async def test_a_run_with_its_cards_closed_starts_no_safe_test(gw: Gateway, card: Card) -> None:
+    """Mutation: read only the mark of a run with no person -> red."""
+    with ask_tools.refuse_cards():
+        out = await st.studio_workflow_run(gw.add(_workflow()), safe=True)
+    assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_SAFE_NO_PERSON
+    assert gw.calls == [] and card.shown == []
+
+
+async def test_a_step_id_of_a_mark_is_one_line_with_no_hidden_character(gw: Gateway) -> None:
+    """Mutation: put the raw ids, or only cut them -> red."""
+    gw.force["get_run"] = _safe_run({"check": {
+        "status": "ok", "output": 1, "no_data_from": ["a\n b" + TAGS]}})
+    out = await st.studio_workflow_runs(run_id=str(uuid.uuid4()))
+    assert json.loads(_block(out["run"])[2])["steps"][0]["no_data_from"] == ["a b"]
+
+
 def _safe_run(results: dict[str, Any], **over: Any) -> tuple[int, dict[str, Any]]:
     return (200, {"id": str(uuid.uuid4()), "workflow_id": str(uuid.uuid4()),
                   "workflow_name": "Booking", "version": 0, "trigger_kind": "manual",
@@ -672,17 +754,19 @@ async def test_the_read_of_a_safe_run_names_the_steps_with_no_data(gw: Gateway) 
     gw.force["get_run"] = _safe_run({
         "start": {"status": "ok", "output": {}},
         PLANTED: {"status": "ok", "output": {"approved": True, **stub}},
+        "wait": {"status": "ok", "output": stub},
         "mail": {"status": "ok", "output": {"task_id": TASK_ID}, safe_engine.SAMPLE_KEY: True},
         "check": {"status": "ok", "output": {"branch": "no"}, safe_engine.NO_DATA_KEY: [PLANTED]},
         "late": {"status": "skipped"}})
     out = await st.studio_workflow_runs(run_id=str(uuid.uuid4()))
     assert out["ok"] and out["safe_test"] is True and out["no_data_steps"] == 1
-    assert out["step_states"] == {st.SAFE_NOT_RUN: 2, "ok": 2, "skipped": 1}
+    assert out["step_states"] == {st.SAFE_NOT_RUN: 3, "ok": 2, "skipped": 1}
     token, _label, body = _block(out["run"])
     framed = json.loads(body)
     assert framed["steps"] == [
         {"step": "start", "state": "ok"},
-        {"step": PLANTED, "state": st.SAFE_NOT_RUN, "gave": "no data"},
+        {"step": PLANTED, "state": st.SAFE_NOT_RUN, "gave": "an automatic yes"},
+        {"step": "wait", "state": st.SAFE_NOT_RUN, "gave": "no data"},
         {"step": "mail", "state": st.SAFE_NOT_RUN, "gave": "sample data"},
         {"step": "check", "state": "ok", "no_data_from": [PLANTED]},
         {"step": "late", "state": "skipped"}]

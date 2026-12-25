@@ -11365,7 +11365,7 @@ STUDIO_WORKFLOW_WRITE_TOOLS = (studio_workflow_publish, studio_workflow_live)
 #   A safe test (task 6794) shows no card. It sends nothing and writes only its
 #   own run row. A run with no person present gets a refusal. The tool stays
 #   ``open_world=True``, so a held chat and a ``no_egress`` run, a covered one
-#   too, do not hold it (``egress.is_egress_tool``).
+#   too, do not get it (``egress.is_egress_tool``).
 #   Only ``approved`` sends the write. A tool that reads a record before its
 #   card reads it again after ``approved``, and sends nothing when it changed.
 # * A change by the helper that adds a NEW AI step that is not Ask Mira gets
@@ -11460,7 +11460,8 @@ _WFA_RUN_NOTE = ("The block below holds one workflow run: its name, its error, e
                  "text. The input of the run is not shown.")
 #: After :data:`_WFA_RUN_NOTE` for a safe test (FO-61a, task 6794).
 _WFA_SAFE_NOTE = (" This run was a safe test, and it sent nothing. A step in the state did_not_run "
-                  "never runs in a safe test. It gave sample data, or no data. A step with "
+                  "never runs in a safe test. It gave sample data, no data, or an automatic yes for an "
+                  "approval. A step with "
                   "no_data_from read those steps and found no value, so a real run can go another "
                   "way there. Tell the member the steps of both kinds.")
 _WFA_CHECK_NOTE = "The block lists the problems that the check found in the draft."
@@ -11484,8 +11485,9 @@ _WFA_RETIRED_STEP = ("The helper added an AI step that does not use Ask Mira. A 
                      "an Ask Mira step.")
 #: The first line of each card. ``card_body`` puts it first.
 _WFA_NOTE = {
-    "run": ("Approve to start one run now. Each step of the workflow runs, and a step can "
-            "reach other apps. Reject to start nothing."),
+    "run": ("Approve to start one real run now. This is not a safe test. Each step of the "
+            "workflow runs, and a step can send messages and change other apps. Reject to "
+            "start nothing."),
     "create": "Approve to make a new workflow as a draft. Reject to make nothing.",
     "update": "Approve to save the new name or description. Reject to keep it as it is.",
     "duplicate": "Approve to make a copy of this workflow as a new draft. Reject to make nothing.",
@@ -11637,7 +11639,7 @@ def _run_card_rows(data: dict[str, Any], draft: bool,
     latest = _version_no(data.get("latest_version")) or 0
     rows = _wfa_name_rows("Workflow", data.get("name"), token)
     if draft:
-        rows.append(("version", "Version: the draft, as a test run."))
+        rows.append(("version", "Version: the draft, as a real run."))
         rows.append(("steps", f"Steps of the draft: {_wfa_counts_line(data.get('graph'))}."))
     else:
         rows.append(("version", f"Version: {latest}, the live version."))
@@ -11752,9 +11754,9 @@ async def _run_after_card(wid: str, payload: dict[str, Any], draft: bool) -> dic
     token = data.get("hook_token")
     name = _title_name(_no_token(data.get("name"), token))
     latest = _version_no(data.get("latest_version")) or 0
-    title = f"Test run {name}?" if draft else f"Run {name}?"
-    detail = ("The draft runs once now, as a test." if draft
-              else f"Version {latest} runs once now.")
+    title = f"Run the draft of {name} for real?" if draft else f"Run {name}?"
+    detail = ("The draft runs once now, for real. This is not a safe test." if draft
+              else f"Version {latest} runs once now, for real. This is not a safe test.")
     decision, context = await _wfa_ask("run", title, detail, _run_card_rows(data, draft, payload),
                                        {"body": "payload_json"})
     if decision != "approved":
@@ -11843,7 +11845,9 @@ def _safe_marks(res: dict[str, Any]) -> dict[str, Any]:
     if res.get("sample_data") is True:
         marks = {"state": SAFE_NOT_RUN, "gave": "sample data"}
     elif isinstance(output, dict) and output.get("test_stub") is True:
-        marks = {"state": SAFE_NOT_RUN, "gave": "no data"}
+        # An approval passes as "yes", so the test walks on.
+        gave = "an automatic yes" if output.get("approved") is True else "no data"
+        marks = {"state": SAFE_NOT_RUN, "gave": gave}
     missing = res.get("no_data_from")
     if isinstance(missing, list) and missing:
         names, more = first_names(missing, MAX_NO_DATA_STEPS)

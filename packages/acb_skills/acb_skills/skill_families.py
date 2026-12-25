@@ -1242,9 +1242,10 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         ),
         "description": (
             "A tool pack: the acts of the Workflows app, for the main assistant to "
-            "load when a turn asks to run, change, publish or pause a workflow. A "
-            "run, a delete, a change of the draft by the workflow helper and a save "
-            "of a code module each show one card. A move of a post step to Act and report "
+            "load when a turn asks to test, run, change, publish or pause a workflow. "
+            "A real run, a delete, a change of the draft by the workflow helper and a save "
+            "of a code module each show one card. A safe test sends nothing and shows no "
+            "card. A move of a post step to Act and report "
             "shows one card with the whole post text. A publish, a roll back and a turn "
             "on need the right to publish workflows, and show one card with the "
             "version, the triggers that are on and whether the organization runs "

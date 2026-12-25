@@ -84,7 +84,7 @@ WHEN = {
     # STB-6b: the small pack of the workflow writes, of the studio owner.
     # PAR-8a: the pack holds each act of the Workflows app.
     "studio-workflows": (
-        "Load to run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it."),
+        "Load to safe test or run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it."),
     # STU-AF10b-3 (task 3292): the one-tool pack of the saved views, of the studio owner.
     "studio-views": (
         "Load to list, save, rename, share or delete the saved views of a Studio app."),

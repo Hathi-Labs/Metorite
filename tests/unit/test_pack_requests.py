@@ -469,7 +469,14 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                                 "list the workflow modules"),
     "studio_workflow_run": ("run the workflow that chases invoices",
                             "test run the workflow with this lead",
-                            "do a safe test of my workflow"),
+                            "do a safe test of my workflow",
+                            "test my workflow", "test this workflow", "test my flow",
+                            "safe test my workflow", "safely test the booking workflow",
+                            "run a safe test of the Booking workflow",
+                            "safe test the Booking workflow",
+                            "can you test my New patient intake workflow please?",
+                            "do a dry run of my workflow",
+                            "I want to test if my booking workflow works"),
     "studio_workflow_save": ("create a workflow called Weekly digest",
                              "delete the workflow that chases invoices"),
     "studio_workflow_build": ("change the workflow so it also sends a summary",),
@@ -925,6 +932,38 @@ def test_a_turn_about_a_seat_elsewhere_does_not_load_org_admin(words: str) -> No
     "seat" or "seats" to ``_ORG_ADMIN_WORDS`` -> red."""
     assert tp.matched_layer("org-admin", words) is None, words
     assert "org-admin" not in _chosen(words)
+
+
+@pytest.mark.parametrize("words", [
+    "test the email rule", "test the email rule in the workflow", "load test the website",
+    "load test my workflow", "the flow of the test", "test the flow rate", "test my flow meter",
+    "test the ci workflow on github", "fix the test workflow in the repo",
+    "send the test results to my workflow team", "show the latest workflow news",
+    "who passed the test for the workflow course", "test the contact form",
+])
+def test_a_test_of_another_thing_does_not_load_the_workflows(words: str) -> None:
+    """Task 6794. Mutation: let any word stand between "test" and "workflow", or let a
+    bare "flow" match -> red."""
+    assert "studio-workflows" not in _chosen(words), words
+
+
+def test_the_older_run_tool_sends_a_test_to_the_studio_tool() -> None:
+    """Task 6794. A turn that loads no pack holds only ``run_workflow``, which runs the live
+    version with no card. Mutation: drop the line from its docstring -> red."""
+    from orchestrator.workflow_tools import run_workflow
+
+    text = " ".join((run_workflow.__doc__ or "").split())
+    assert "for real" in text.split(".")[0] and "It can send messages." in text
+    assert "Never use it for a test: a test is studio_workflow_run with safe." in text
+
+
+def test_a_plain_test_is_a_safe_test_in_the_rules() -> None:
+    """Task 6794. Mutation: drop the rule -> red."""
+    rules = " ".join(tp.PACKS["studio-workflows"].rules.split())
+    assert "When the member asks to test, send safe" in rules
+    assert "Send draft only when the member asks for a real test that sends." in rules
+    assert "A safe test sends nothing and shows no card." in (
+        sf.SKILL_FAMILIES["studio-workflows"]["description"])
 
 
 @pytest.mark.parametrize("words", SETTINGS_NOT_ASKED)

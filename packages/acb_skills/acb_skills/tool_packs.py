@@ -1835,11 +1835,11 @@ _STUDIO_WORKFLOWS_RULES = """STUDIO WORKFLOW TOOLS. You hold the tools that make
   studio_workflow_check checks the draft and lists its problems.
   studio_workflow_catalog lists the parts that a step can use, searches them,
   lists the code modules, or reads one module. These three only read.
-- RUN. studio_workflow_run runs a workflow once. For a safe test, send safe. It
-  runs the draft, sends nothing and shows no card. Else it runs the live version,
-  or the draft for real, and shows ONE card. Send an input only when the member
-  gives one. Then read the run for its state. Use it, and not the older tool that
-  runs a workflow by name.
+- RUN. studio_workflow_run runs a workflow once. When the member asks to test, send
+  safe: it runs the draft, sends nothing and shows no card. Send draft only when the
+  member asks for a real test that sends. Else it runs the live version. A real run
+  shows ONE card. Send an input only when the member gives one. Then read the run for
+  its state. Never use run_workflow for this.
 - CHANGES. studio_workflow_save makes, renames, copies or deletes a workflow. A
   delete always shows ONE card. studio_workflow_build sends the words of the
   member to the workflow helper of the editor. When the helper gives new steps,
@@ -2338,6 +2338,19 @@ _STUDIO_APPS_WORDS = (
     "app checkpoints", "stored data of the app", "app template",
 )
 
+#: Task 6794: a test of a workflow, with its name between: "safely test the booking
+#: workflow", "a dry run of my workflow". ⚠️ A miss is not harmless. The run then holds only the
+#: older ``run_workflow``, which runs the live version for real. A name holds no joining word, so
+#: "test the email rule in the workflow" is out, and no word of a code pipeline. A bare "flow"
+#: counts only with no name and no noun after it. Fence: ``test_pack_requests.py``.
+_WORKFLOW_TEST = re.compile(
+    r"(?i)(?<![\w-])(?<!load )(?<!unit )(?<!stress )(?:test(?:ing)?(?:[\s-]+run)?|dry[\s-]+run)\s+"
+    r"(?:(?:out|of|on|if|whether|that)\s+)?(?:the|my|this|that|our|a|an)\s+"
+    r"(?:(?:(?!(?:in|on|of|for|from|to|with|and|or|about|by|then|before|after|into|is|are|"
+    r"github|gitlab|ci|actions?|rules?)\b)[\w&'\u2019-]+\s+){0,5}?workflows?(?![\w-])"
+    r"|flow(?=\s*(?:[.,!?;:]|$)|\s+(?:first|now|again|please|safely|before|with|and|so|for\s+me)\b))"
+)
+
 #: The words of the ``studio-workflows`` pack (STB-6b, PAR-8a). Each names a
 #: workflow and an act on it. A bare "publish", "pause" or "run" is out: a
 #: skill, a package and a task use them too.
@@ -2352,7 +2365,6 @@ _STUDIO_WORKFLOWS_WORDS = (
     # PAR-8a: the other acts of the Workflows app.
     "run the workflow", "run this workflow", "run my workflow", "run workflow",
     "test run the workflow", "test the workflow", "start the workflow",
-    "safe test of the workflow", "safe test of this workflow", "safe test of my workflow",
     "workflow runs", "workflow run", "runs of the workflow", "last run of the workflow",
     "check the workflow", "validate the workflow", "new workflow", "create a workflow",
     "make a workflow", "rename the workflow", "duplicate the workflow", "copy the workflow",
@@ -3417,9 +3429,10 @@ PACKS: dict[str, Pack] = {
     # it ships dark, and it is on only where TOOL_PACKS names it (owner-only).
     "studio-workflows": Pack(
         slug="studio-workflows",
-        when="Load to run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it.",
+        when="Load to safe test or run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it.",
         rules=_STUDIO_WORKFLOWS_RULES,
         words=_STUDIO_WORKFLOWS_WORDS,
+        references=(_WORKFLOW_TEST,),
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
     # WS-TOF TOF-3a F12c: the repair of a skill and its undo. As
