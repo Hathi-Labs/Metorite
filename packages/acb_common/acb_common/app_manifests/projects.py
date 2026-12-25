@@ -702,6 +702,8 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/my/tasks/{task_id}", "my_task", "A", off_door=LATER),
         # WS-64 OP-11 — the Overview of My tasks: counts over the one "mine".
         Route("GET", "/projects/my/summary", "", "X", reason=_MY_SUMMARY),
+        # RSA-2e: the counts, the oldest capture and the old waiting tasks.
+        Route("GET", "/projects/my/health", "my_work", "A", off_door=LATER),
         # WS-39 S6g — My Tasks' purge: the hard delete that finalises a soft
         # delete, and only for a task in the caller's personal tree. A delete is
         # never a chat act, for the reason `DELETE /projects/tasks/{id}` gives.
