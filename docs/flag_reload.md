@@ -2400,7 +2400,9 @@ member who uses the app. `*` lists every org, and the default is empty. Empty
 means the catalog lists no export, and the door answers `not_in_catalog`. Its one
 reader is `acb_auth.agent_oauth.studio_exports_allowed`, and each request asks
 it. The gateway calls it through `routes.studio.flags.app_exports_allowed`. The
-agent edge asks it too, so set the flag for both units (BRAIN-9d).
+agent edge asks it too, so set the flag for both units (BRAIN-9d). Before the
+flip, list each live version that holds `exports` for the owner. The flip opens
+those exports at once, and an outside publish named none of them before it.
 
 The door also needs `STUDIO_ORGS`, and a member who does not own the
 other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner

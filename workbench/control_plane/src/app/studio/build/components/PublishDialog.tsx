@@ -6,7 +6,7 @@
  * words. Publish sends the stored draft with its hash (`based_on`) and the hash of the code files that the member saw (`files_based_on`), so a draft that changed after the
  * dialog opened gets 409 and nothing is published. The honest line says what a publish makes.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
@@ -76,7 +76,9 @@ export default function PublishDialog(p: PublishDialogProps) {
   const done = result?.kind === "published" ? result : null;
   const next = done ? done.version : (seenLive ?? 0) + 1;
   const first = seenLive === null;
-  const changes = live.state === "ready" ? diffManifests(live.manifest, seen.manifest, live.levels) : [];
+  // A large app takes some time to compare, and each key press in the notes renders this box again.
+  const draft = seen.manifest;
+  const changes = useMemo(() => (live.state === "ready" ? diffManifests(live.manifest, draft, live.levels) : []), [live, draft]);
   const cut = shownCount(changes, 12);
   const lines = diffLines(changes, all ? 100 : 12, first);
   const codeLine = codeFilesLine(seen.files.paths);
@@ -101,7 +103,8 @@ export default function PublishDialog(p: PublishDialogProps) {
 
   return (
     <Modal open={open} onClose={() => guardedClose(busy, p.onClose)} title={`Publish «${cleanName(p.name) || "this app"}» as version ${next}`} icon="Rocket" size="md">
-      <div className="space-y-3 px-3 py-3 text-xs" data-publish-dialog>
+      {/* The list has no fixed length, so it scrolls here, and the buttons stay in view. */}
+      <div className="min-h-0 space-y-3 overflow-y-auto px-3 py-3 text-xs" data-publish-dialog>
         {!done ? (
           <section aria-label="What changes in the live app">
             <h3 className="mb-1 font-medium text-foreground">What changes in the live app</h3>

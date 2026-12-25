@@ -41,7 +41,7 @@ describe("what other apps read (BRAIN-9d)", () => {
   // Review of PR 5104. Mutations: `shown` reads the raw label, or `told` answers `shown`.
   const phones = (...fields: Record<string, string>[]) => ({ ...base(), objects: [{ name: "pay", label: "Pay", fields }], exports: [{ object: "pay", fields: fields.map((f) => f.key) }] });
   it("names the key for a label that shows nothing, and both for a label that two fields share", () => {
-    expect(lines(null, phones({ key: "salary", label: "\u200b" }, { key: "iban", label: "«»" }))[0]).toBe("lets other apps read «salary», «iban» in «Pay»");
+    expect(lines(null, phones({ key: "salary", label: "\u200b\uFE0F" }, { key: "iban", label: "«»" }))[0]).toBe("lets other apps read «salary», «iban» in «Pay»");
     expect(lines(null, phones({ key: "home", label: "Phone" }, { key: "work", label: "phone" }))[0]).toBe("lets other apps read «Phone (home)», «phone (work)» in «Pay»");
     expect(lines(null, phones({ key: "salary", label: "iban" }, { key: "iban", label: "Bank" }))[0]).toBe("lets other apps read «iban (salary)», «Bank» in «Pay»");
     const two = phones({ key: "a" });

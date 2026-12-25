@@ -43,7 +43,7 @@ export interface Change {
 }
 
 export const MAX_NAME = 36;
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}­͏ᅟᅠㅤﾠ⠀]/gu;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}­͏ᅟᅠㅤﾠ⠀\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu;
 
 /** A name for a line: no hidden characters, no « or », one line, at most 36 characters. One parameter: callers map it. */
 export const cleanName = (raw: unknown): string => cutName(raw, MAX_NAME);

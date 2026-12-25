@@ -18,7 +18,8 @@ Task: 6777
 The outside agent gets the names in the answer, so after the publish. A repeat of a publish (`created` false) names nothing, and the schema says so.
 
 ⚠️ **Before the flip.** An outside publish that adds an export while the flag is off gives no name in its answer, and the flip then opens that export. So list the live versions with `exports` for the owner before the flip.
- The levels that go down in that answer are SHARE-2c-2d (lane `stu-share`).
+
+The levels that go down in that answer are SHARE-2c-2d (lane `stu-share`).
 
 ## Done when
 
