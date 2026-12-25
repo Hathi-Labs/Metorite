@@ -129,6 +129,7 @@ __all__ = [
     "seat_grid_plans",
     "seat_label",
     "seat_rows",
+    "seat_tier_names",
     "seat_tier_ranks",
     "set_deployment_app",
     "set_order_status",
@@ -138,6 +139,7 @@ __all__ = [
     "try_assign_seat",
     "upsert_org_app",
     "usage_billed",
+    "waiting_tier_changes",
     "write_redemption",
 ]
 
@@ -454,6 +456,16 @@ def seat_tier_ranks(conn: Connection) -> dict[str, int]:
     }
 
 
+def seat_tier_names(conn: Connection) -> list[dict[str, Any]]:
+    """Each seat tier with its name for a person to read, the lowest first."""
+    return [
+        dict(r)
+        for r in conn.execute(
+            text("SELECT plan_slug, display_name, rank FROM seat_tier ORDER BY rank")
+        ).mappings()
+    ]
+
+
 def live_seat_tier(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
     """The tier of the member's live seat, or None. Migration 042 allows only one."""
     return conn.execute(
@@ -538,6 +550,17 @@ def scheduled_tier_change(
     return None if row is None else dict(row)
 
 
+#: The one rule of a CURRENT change: it starts at the seat that the member holds
+#: now, and that seat was there when the admin asked. ``tier_change_is_current``
+#: says why.
+_CURRENT_TIER_CHANGE = (
+    "FROM seat_tier_change c JOIN seat_assignment a "
+    "ON a.organization_id = c.organization_id "
+    "AND a.user_identity_id = c.user_identity_id AND a.plan_slug = c.from_tier "
+    "AND a.released_at IS NULL AND a.assigned_at <= c.created_at "
+)
+
+
 def tier_change_is_current(conn: Connection, *, org_id: str, identity_id: str) -> bool:
     """False when the member took the present seat AFTER the change was asked.
 
@@ -546,14 +569,30 @@ def tier_change_is_current(conn: Connection, *, org_id: str, identity_id: str) -
     """
     return conn.execute(
         text(
-            "SELECT 1 FROM seat_tier_change c JOIN seat_assignment a "
-            "ON a.organization_id = c.organization_id "
-            "AND a.user_identity_id = c.user_identity_id AND a.plan_slug = c.from_tier "
-            "WHERE c.organization_id = :org AND c.user_identity_id = :i "
-            "AND a.released_at IS NULL AND a.assigned_at <= c.created_at"
+            f"SELECT 1 {_CURRENT_TIER_CHANGE}"
+            "WHERE c.organization_id = :org AND c.user_identity_id = :i"
         ),
         {"org": org_id, "i": identity_id},
     ).first() is not None
+
+
+def waiting_tier_changes(conn: Connection, *, org_id: str) -> list[dict[str, Any]]:
+    """Each change of the org that waits and is current, in ONE query (PLN-5a).
+
+    A change that outlived its seat is left out. The sweep drops it later.
+    """
+    return [
+        dict(r)
+        for r in conn.execute(
+            text(
+                "SELECT u.email AS member_email, c.to_tier, c.effective_at, "
+                f"c.blocked_at IS NOT NULL AS blocked {_CURRENT_TIER_CHANGE}"
+                "JOIN user_identity u ON u.id = c.user_identity_id "
+                "WHERE c.organization_id = :org ORDER BY u.email"
+            ),
+            {"org": org_id},
+        ).mappings()
+    ]
 
 
 def cancel_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> str | None:

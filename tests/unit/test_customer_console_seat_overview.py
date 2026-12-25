@@ -49,12 +49,14 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("fastapi")
 
+from customer_console import store
 from customer_console.auth import (
     MEMBER_ADMIN_CAPABILITY,
     RESOLVE_CAPABILITY,
@@ -63,6 +65,7 @@ from customer_console.auth import (
 from customer_console.main import app
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Connection
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._customer_console_ladder import (
@@ -339,16 +342,16 @@ class TestOneSeatVocabulary:
         # Exactly the membership triple + seats, nothing invented on this wire.
         assert set(rows[0]) == {"email", "role", "status", "seats"}
 
-    def test_the_envelope_carries_those_two_keys_and_nothing_else(
+    def test_the_envelope_carries_these_four_keys_and_nothing_else(
         self, client, seat_key
     ):
         # A field nothing reads is a field somebody eventually reads —
         # `SeatPlanView`'s rule, applied to the envelope. In particular NO
         # organization id: echoing it back would name the one thing a customer
-        # must never be able to name (R11).
+        # must never be able to name (R11). PLN-5a added the last two keys.
         org = _new_org(client)
         body = _overview(client, seat_key, actor_email=org["owner"]).json()
-        assert set(body) == {"plans", "members"}
+        assert set(body) == {"plans", "members", "tiers", "tier_changes"}
 
     def test_an_unseated_member_is_present_with_an_empty_seat_list(
         self, client, seat_key
@@ -376,6 +379,150 @@ class TestOneSeatVocabulary:
         for _ in range(10):
             again = _overview(client, seat_key, actor_email=org["owner"]).json()
             assert again == first
+
+
+# ── The seat tiers, and the changes that wait (PLN-5a) ───────────────────────
+
+STANDARD = {"plan_slug": "core", "display_name": "Standard", "rank": 1}
+PRO = {"plan_slug": "pro", "display_name": "Pro", "rank": 2}
+
+
+def _grant(db, org: dict, plan: str, quantity: int) -> None:
+    with db.begin() as c:
+        store.grant_seats(
+            c, org_id=org["id"], plan_slug=plan, quantity=quantity, reason="test")
+
+
+def _seated(db, org: dict, name: str, tier: str = "pro") -> str:
+    """An active member of the org who holds a live seat of ``tier``."""
+    from sqlalchemy import text
+
+    email = f"{name}@{org['slug']}.example"
+    with db.begin() as c:
+        who = store.ensure_identity(c, email=email)
+        c.execute(text(
+            "INSERT INTO org_membership (organization_id, user_identity_id, status) "
+            "VALUES (:o, :i, 'active')"), {"o": org["id"], "i": who})
+        assert store.try_assign_seat(
+            c, org_id=org["id"], plan_slug=tier, identity_id=who, source="plan")
+    return email
+
+
+def _wait(db, org: dict, email: str, *, blocked: bool = False,
+          at: datetime = datetime(2031, 3, 1, tzinfo=UTC)) -> None:
+    """A change of this member from Pro to Standard that waits."""
+    with db.begin() as c:
+        who = store.identity_id_for_email(c, email=email)
+        assert store.schedule_tier_change(
+            c, org_id=org["id"], identity_id=who,
+            from_tier="pro", to_tier="core", effective_at=at) is not None
+        if blocked:
+            assert store.block_tier_change(c, org_id=org["id"], identity_id=who)
+
+
+class TestTheTiersAndTheWaitingChanges:
+    def test_only_the_tiers_of_the_org_come_lowest_first(self, client, db, seat_key):
+        org = _new_org(client)
+        assert _overview(
+            client, seat_key, actor_email=org["owner"]).json()["tiers"] == [STANDARD]
+        _grant(db, org, "pro", 2)
+        body = _overview(client, seat_key, actor_email=org["owner"]).json()
+        assert body["tiers"] == [STANDARD, PRO]
+        assert [p["plan_slug"] for p in body["plans"]] == ["core", "pro"]
+        assert body["tier_changes"] == []
+
+    def test_a_live_seat_with_no_grant_names_its_tier(self, client, db, seat_key):
+        org = _new_org(client)
+        _seated(db, org, "ana")
+        assert _overview(
+            client, seat_key, actor_email=org["owner"]).json()["tiers"] == [STANDARD, PRO]
+
+    def test_a_waiting_and_a_blocked_change_show_and_a_stale_one_does_not(
+        self, client, db, seat_key
+    ):
+        """The stale one: the seat was released and taken again AFTER the ask.
+
+        Mutation: a query with no ``assigned_at <= created_at`` lists ``cara``.
+        """
+        from sqlalchemy import text
+
+        org = _new_org(client)
+        _grant(db, org, "pro", 4)
+        ana, bo, cara = (_seated(db, org, n) for n in ("ana", "bo", "cara"))
+        _seated(db, org, "dev")
+        _wait(db, org, ana)
+        # A time ahead, so the sweep of another suite never applies it here.
+        _wait(db, org, bo, blocked=True)
+        _wait(db, org, cara)
+        with db.begin() as c:
+            c.execute(text(
+                "UPDATE seat_tier_change SET created_at = created_at - interval '1 day' "
+                "WHERE user_identity_id = :i"),
+                {"i": store.identity_id_for_email(c, email=cara)})
+
+        assert _overview(
+            client, seat_key, actor_email=org["owner"]).json()["tier_changes"] == [
+            {"member_email": ana, "to_tier": "core",
+             "effective_at": "2031-03-01T00:00:00Z", "blocked": False},
+            {"member_email": bo, "to_tier": "core",
+             "effective_at": "2031-03-01T00:00:00Z", "blocked": True},
+        ]
+
+    def test_one_query_reads_the_changes_of_any_number_of_members(
+        self, client, db, seat_key, monkeypatch
+    ):
+        """One query for the org, never one for each member."""
+        org = _new_org(client)
+        _grant(db, org, "pro", 3)
+
+        def statements() -> int:
+            seen: list[str] = []
+            real = Connection.execute
+
+            def count(self, statement, *a, **kw):
+                seen.append(str(statement))
+                return real(self, statement, *a, **kw)
+
+            with monkeypatch.context() as m:
+                m.setattr(Connection, "execute", count)
+                assert _overview(
+                    client, seat_key, actor_email=org["owner"]).status_code == 200
+            assert any("seat_tier_change" in q for q in seen)
+            return len(seen)
+
+        _wait(db, org, _seated(db, org, "ana"))
+        one = statements()
+        _wait(db, org, _seated(db, org, "bo"))
+        _wait(db, org, _seated(db, org, "cara"))
+        assert statements() == one
+
+    def test_org_A_never_reads_a_tier_or_a_change_of_org_B(self, client, db, seat_key):
+        """One person holds a seat in BOTH orgs, so an email alone tells nothing.
+
+        Mutation: a join on the identity with no org clause shows B's change to A.
+        """
+        from sqlalchemy import text
+
+        a, b = _new_org(client), _new_org(client)
+        for org in (a, b):
+            _grant(db, org, "pro", 2)
+        both = _seated(db, a, "both")
+        with db.begin() as c:
+            who = store.identity_id_for_email(c, email=both)
+            c.execute(text(
+                "INSERT INTO org_membership (organization_id, user_identity_id, status) "
+                "VALUES (:o, :i, 'active')"), {"o": b["id"], "i": who})
+            assert store.try_assign_seat(
+                c, org_id=b["id"], plan_slug="pro", identity_id=who, source="plan")
+        _grant(db, b, "max", 1)
+        _wait(db, b, both)
+
+        mine = _overview(client, seat_key, actor_email=a["owner"]).json()
+        assert mine["tier_changes"] == []
+        assert mine["tiers"] == [STANDARD, PRO]
+        theirs = _overview(client, seat_key, actor_email=b["owner"]).json()
+        assert [c["member_email"] for c in theirs["tier_changes"]] == [both]
+        assert [t["display_name"] for t in theirs["tiers"]] == ["Standard", "Pro", "Max"]
 
 
 # ── Org A can never read org B ───────────────────────────────────────────────

@@ -54,14 +54,26 @@
  * gateway route, and a second BFF file in front of it is a second way to say one
  * thing (CLAUDE.md §5). Retiring the `/api/billing/` NAME for these two is a
  * later slice's rename, not a reason to keep two implementations.
+ *
+ * ## Seat tiers (PLN-5a, `seat_plans.md` §5)
+ *
+ * With more than one tier, a row names its tier and offers a move to another
+ * one. `lib/seatTiers.ts` holds the rules and the words. The Console decides
+ * whether a move applies now or waits, and the tab shows its answer. With one
+ * tier the tab looks as it did before.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import { useAccess } from "@/components/AccessProvider";
 import { hasCapability } from "@/lib/access";
+import { whenText } from "@/lib/reminderClock";
+import { useMemberZone } from "@/lib/shell/memberZone";
+import { snoozeZone } from "@/lib/shell/reminderBand";
+import { statusAccent } from "@/lib/statusAccent";
 import type { Member } from "@/app/settings/members/types";
 import {
   assignBody,
@@ -82,7 +94,23 @@ import {
   type SeatOverviewPayload,
   type SeatPlaneRead,
   type SeatRow,
+  type SeatTier,
+  type TierChange,
 } from "./lib/seatRoster";
+import {
+  cancelTierBody,
+  cancelWriteWords,
+  changeFor,
+  isTiered,
+  planName,
+  readSeatTiers,
+  seatBadge,
+  tierBody,
+  tierOptions,
+  tierWriteWords,
+  waitingLine,
+  type TierWriteWords,
+} from "./lib/seatTiers";
 
 /**
  * How the seat plane answered, plus the one state that is not an answer.
@@ -110,6 +138,10 @@ export default function SeatsTab({
   const { access } = useAccess();
   const [plans, setPlans] = useState<SeatPlan[] | null>(null);
   const [billing, setBilling] = useState<BillingMember[] | null>(null);
+  const [tiers, setTiers] = useState<SeatTier[]>([]);
+  const [changes, setChanges] = useState<TierChange[]>([]);
+  /** When the read came back. A waiting change is due, or not, against this. */
+  const [readAt, setReadAt] = useState(0);
   const [plane, setPlane] = useState<PlaneState>("loading");
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
@@ -148,6 +180,10 @@ export default function SeatsTab({
       const overview = readSeatOverview(payload as SeatOverviewPayload | null);
       setPlans(overview.plans);
       setBilling(overview.members);
+      const seatTiers = readSeatTiers(payload as SeatOverviewPayload | null);
+      setTiers(seatTiers.tiers);
+      setChanges(seatTiers.changes);
+      setReadAt(Date.now());
       setPlane("ready");
     } catch {
       setPlans(null);
@@ -170,9 +206,9 @@ export default function SeatsTab({
   /**
    * The plan a seat is assigned ON: the first row of the grid.
    *
-   * One tier is on sale today, so "which plan" is not a question to put to an
-   * admin. The grid can also hold a tier that is not on sale (PLN-2). Its rows
-   * come in catalog order, so Standard stays first. PLN-5 adds the picker.
+   * The grid comes in catalog order, so Standard stays first. A member takes a
+   * seat tier at the first sign-in, so the tier control moves only a member who
+   * holds one (PLN-5a).
    */
   const plan = grid[0]?.plan_slug ?? "core";
 
@@ -219,6 +255,41 @@ export default function SeatsTab({
       }
     },
     [load, onChanged, plan],
+  );
+
+  // The member's saved zone, else the browser's: the zone of every date below.
+  const zone = snoozeZone(useMemberZone());
+  const when = useCallback((ms: number) => whenText(ms, zone), [zone]);
+
+  /** A tier write: post it, show what the Console said, then read it all again. */
+  const writeTier = useCallback(
+    async (
+      email: string,
+      path: "tier" | "tier/cancel",
+      body: unknown,
+      words: (status: number, payload: unknown) => TierWriteWords,
+    ) => {
+      setBusy(email);
+      setMessage("");
+      setProblem("");
+      try {
+        const res = await fetch(`/api/billing/seats/${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const said = words(res.status, await res.json().catch(() => null));
+        (said.kind === "done" ? setMessage : setProblem)(said.text);
+      } catch {
+        // The connection dropped, so the write may have happened or not.
+        setProblem(words(502, null).text);
+      } finally {
+        setBusy("");
+        await load();
+        await onChanged();
+      }
+    },
+    [load, onChanged],
   );
 
   if (plane === "unconfigured") {
@@ -290,13 +361,18 @@ export default function SeatsTab({
             more you need.
           </p>
         ) : (
-          <div className="mt-3 flex flex-wrap gap-6">
+          // One line for each tier, so the counts of two tiers never run together.
+          <div className={`mt-3 flex gap-6 ${isTiered(tiers) ? "flex-col gap-y-3" : "flex-wrap"}`}>
             {grid.map((p) => (
               <div key={p.plan_slug} className="flex gap-6">
                 {/* Two tiers would give two unnamed sets of counts. */}
                 {grid.length > 1 ? (
-                  <div className="self-center text-xs font-medium text-foreground">
-                    {p.plan_slug}
+                  <div
+                    className={`self-center text-xs font-medium text-foreground ${
+                      isTiered(tiers) ? "min-w-16 shrink-0" : ""
+                    }`}
+                  >
+                    {planName(p.plan_slug, tiers)}
                   </div>
                 ) : null}
                 {SEAT_COUNTS.map((c) => (
@@ -370,30 +446,54 @@ export default function SeatsTab({
         </p>
       ) : (
         <div className="flex flex-col gap-2">
-          {rows.map((row) => (
-            <SeatRowCard
-              key={row.email}
-              row={row}
-              canManage={canManage}
-              plan={plan}
-              busy={busy === row.email}
-              onAssign={() => void act(row, "assign")}
-              onRelease={() => void act(row, "release")}
-            />
-          ))}
+          {rows.map((row) => {
+            const change = changeFor(row, changes);
+            return (
+              <SeatRowCard
+                key={row.email}
+                row={row}
+                canManage={canManage}
+                plan={plan}
+                busy={busy === row.email}
+                onAssign={() => void act(row, "assign")}
+                onRelease={() => void act(row, "release")}
+                badge={seatBadge(row, tiers)}
+                waiting={change ? waitingLine(change, tiers, when, readAt) : null}
+                blocked={change?.blocked ?? false}
+                moves={tierOptions(row, tiers, change, canManage)}
+                onMove={(tier) =>
+                  void writeTier(row.email, "tier", tierBody(row.email, tier), (s, p) =>
+                    tierWriteWords(s, p, row.displayName, tiers, when),
+                  )
+                }
+                onCancelMove={() =>
+                  void writeTier(row.email, "tier/cancel", cancelTierBody(row.email), (s, p) =>
+                    cancelWriteWords(s, p, row.displayName),
+                  )
+                }
+              />
+            );
+          })}
         </div>
       )}
     </div>
   );
 }
 
-function SeatRowCard({
+/** Exported so that a test can draw a row in each state (`seatTiers.test.tsx`). */
+export function SeatRowCard({
   row,
   canManage,
   plan,
   busy,
   onAssign,
   onRelease,
+  badge,
+  waiting,
+  blocked,
+  moves,
+  onMove,
+  onCancelMove,
 }: {
   row: SeatRow;
   canManage: boolean;
@@ -401,10 +501,38 @@ function SeatRowCard({
   busy: boolean;
   onAssign: () => void;
   onRelease: () => void;
+  /** "Unassigned", "Seated" or the name of the tier. */
+  badge: string;
+  /** The line of the tier change that waits, or null. */
+  waiting: string | null;
+  /** The change is due and the lower tier is full. */
+  blocked: boolean;
+  /** The tiers that this member may move to. Empty draws no control. */
+  moves: SelectOption[];
+  onMove: (tier: string) => void;
+  onCancelMove: () => void;
 }) {
   const seated = isSeated(row);
+  const canCancel = canManage && waiting !== null;
+  // With no tier control, the row keeps the one-line layout it always had.
+  const wraps = moves.length > 0 || waiting !== null;
+  const seatButton =
+    canManage && canOfferSeat(row, plan) ? (
+      <Button
+        size="sm"
+        variant={seated ? "secondary" : "primary"}
+        disabled={busy}
+        onClick={seated ? onRelease : onAssign}
+      >
+        {busy ? "…" : seated ? "Release" : "Assign seat"}
+      </Button>
+    ) : null;
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-border bg-card/40 px-3 py-2.5">
+    <div
+      className={`flex items-center gap-3 rounded-lg border border-border bg-card/40 px-3 py-2.5 ${
+        wraps ? "flex-wrap sm:flex-nowrap" : ""
+      }`}
+    >
       <span
         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
           seated ? "bg-primary/10 text-primary" : "bg-secondary text-muted-foreground"
@@ -421,6 +549,21 @@ function SeatRowCard({
           {row.email}
           {row.status !== "active" ? ` · ${row.status}` : ""}
         </div>
+        {waiting ? (
+          <div
+            className={`mt-1 flex items-start gap-1 text-xs ${
+              blocked ? statusAccent({ color: "amber" }).text : "text-muted-foreground"
+            }`}
+          >
+            <Icon
+              name={blocked ? "AlertTriangle" : "Clock"}
+              size={12}
+              aria-hidden
+              className="mt-0.5 shrink-0"
+            />
+            <span className="min-w-0 break-words">{waiting}</span>
+          </div>
+        ) : null}
       </div>
 
       <span
@@ -429,21 +572,43 @@ function SeatRowCard({
             ? "border-primary/40 text-primary"
             : "border-border text-muted-foreground"
         }`}
-        title={seated ? row.seats.join(", ") : undefined}
+        title={seated && badge === "Seated" ? row.seats.join(", ") : undefined}
       >
-        {seated ? "Seated" : "Unassigned"}
+        {badge}
       </span>
 
-      {canManage && canOfferSeat(row, plan) ? (
-        <Button
-          size="sm"
-          variant={seated ? "secondary" : "primary"}
-          disabled={busy}
-          onClick={seated ? onRelease : onAssign}
-        >
-          {busy ? "…" : seated ? "Release" : "Assign seat"}
-        </Button>
-      ) : null}
+      {moves.length > 0 || canCancel ? (
+        <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
+          {canCancel ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              aria-label={`Cancel change for ${row.displayName}`}
+              onClick={onCancelMove}
+            >
+              Cancel change
+            </Button>
+          ) : null}
+          {moves.length > 0 ? (
+            <SelectButton
+              label={`Change tier of ${row.displayName}`}
+              prompt="Change tier"
+              value=""
+              options={moves}
+              onChange={onMove}
+              disabled={busy}
+              align="end"
+              containFocus
+              widthClass="w-[7.5rem]"
+            />
+          ) : null}
+          {seatButton}
+        </div>
+      ) : (
+        seatButton
+      )}
+
     </div>
   );
 }
