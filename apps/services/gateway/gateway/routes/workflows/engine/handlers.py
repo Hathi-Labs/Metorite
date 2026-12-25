@@ -146,6 +146,9 @@ class NodeServices:
     #: holds a ``conversation_key``. A ``wait_for_message`` node fails in any
     #: other run, because no message can reach it.
     conversation: bool = False
+    #: True for a safe test (FO-61a, ``engine/safe.py``): the runner gives a
+    #: stand-in output for each step that is not a data step.
+    safe: bool = False
     #: ``is_stopped()`` → True when the workflow of the run is disabled
     #: (STU-J3c-1). The runner calls it before each node that it does not
     #: replay, and before the gate check. The wiring
