@@ -728,7 +728,7 @@ def spies(monkeypatch: pytest.MonkeyPatch) -> _Spies:
 @pytest.mark.parametrize("name", [*LEGACY_NAMES, " CRM-Assistant "])
 def test_the_run_step_refuses_a_retired_assistant(name: str, spies: _Spies) -> None:
     """Mutation: drop the guard in ``_agent_runner`` -> the spy sees a call -> red."""
-    node = service_mod._agent_runner("wf-1")
+    node = service_mod._agent_runner("wf-1", None)
     with pytest.raises(NodeExecutionError) as err:
         asyncio.run(node(name, "Sort this lead", None))
     assert str(err.value) == RETIRED_WORDS
@@ -737,7 +737,7 @@ def test_the_run_step_refuses_a_retired_assistant(name: str, spies: _Spies) -> N
 
 def test_the_run_step_runs_ask_mira(spies: _Spies) -> None:
     """The control: the spy is wired, so the empty list above means something."""
-    node = service_mod._agent_runner("wf-1")
+    node = service_mod._agent_runner("wf-1", None)
     assert asyncio.run(node(ASK_MIRA, "Sort this lead", None)) == "sorted"
     assert spies.calls == [("member", "wf-1"), ("run_agent", ASK_MIRA)]
 
@@ -749,7 +749,7 @@ def test_the_run_step_fails_closed_when_the_registry_does_not_load(
         raise ImportError("registry")
 
     monkeypatch.setattr(catalog_mod, "retired_agent_names", _broken)
-    node = service_mod._agent_runner("wf-1")
+    node = service_mod._agent_runner("wf-1", None)
     with pytest.raises(NodeExecutionError):
         asyncio.run(node(ASK_MIRA, "Sort this lead", None))
     assert spies.calls == []
