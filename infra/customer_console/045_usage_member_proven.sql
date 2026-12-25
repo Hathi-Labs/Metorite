@@ -6,7 +6,10 @@
 -- each call. The Console used it to pick the org and then dropped it. A seat
 -- allowance must draw on a proven member only, so the usage row keeps it now.
 --
--- TRUE: the gateway verified the proof. FALSE: the call named nobody, or it
+-- TRUE: the holder of the API key said that it verified the proof. On a
+-- deployment key the Console also checks that the person is a member of the
+-- org. On an org key (cc_live) it does not, so there TRUE is a claim of that
+-- key holder. PLN-7 must check the membership before it reads the column. FALSE: the call named nobody, or it
 -- named a member with no proof. NULL: the row is older than this file, or its
 -- writer does not say. Read NULL as "not proved".
 --
@@ -25,5 +28,6 @@ ALTER TABLE usage_event
     ADD COLUMN IF NOT EXISTS member_proven BOOLEAN;
 
 COMMENT ON COLUMN usage_event.member_proven IS
-    'TRUE when the gateway verified the signed proof of user_email. NULL means '
-    'that the writer did not say. Only TRUE may draw a seat allowance.';
+    'TRUE when the holder of the API key says that it verified the signed proof '
+    'of user_email. NULL means that the writer did not say. Only TRUE may draw a '
+    'seat allowance, and only after a membership check on the org-key arm.';

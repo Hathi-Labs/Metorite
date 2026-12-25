@@ -387,7 +387,7 @@ Nothing here charges anybody, and it can start now.
 
 | Slice | Task | What | Risk | Gate | Blocked by | Done when | Fence |
 |---|---|---|---|---|---|---|---|
-| PLN-6a | 1285 | `usage_event.member_proven`, and the list of the paths to the Router | HIGH | AGENT-SAFE | None | A test lists the Router callers and fails on a new path with no proof. Each usage row says if the member was proved. | `test_member_paths_send_proof.py`, `test_customer_console_router.py::TestTheUsageRowKeepsTheProof` |
+| PLN-6a | 1285 | `usage_event.member_proven`, and the list of the paths to the Router | HIGH | AGENT-SAFE | None | A test lists the Router callers and fails on a new one. Each row of a served, refused or sandbox call says if the member was proved. | `test_member_paths_send_proof.py`, `test_customer_console_router.py::TestTheUsageRowKeepsTheProof` |
 | PLN-6b | 6800 | The three web chat calls name a proven member | STANDARD | AGENT-SAFE. The flag flip is OWNER-GATE. | None | The three web rows leave `KNOWN_GAPS`. | `test_member_paths_send_proof.py` |
 | PLN-6c | 6801 | The memory calls (the mem0 chat model and embedder, the graphiti embedder) and the capability embeddings name a proven member | STANDARD | AGENT-SAFE | None | The three rows leave `KNOWN_GAPS`. | `test_member_paths_send_proof.py` |
 | PLN-6d | 6802 | Read the unproven rows on production, and bind the member in each job that acts for one | STANDARD | AGENT-SAFE. The production read is metorite-78's. | PLN-6a | A live chat turn shows a proven member. Each unproven row that is left is system work. | `test_background_ai_member.py` |
@@ -422,7 +422,7 @@ The flag `SEAT_ALLOWANCE_ORGS` stays default OFF. With it off, nothing changes. 
 
 | Slice | Task | What | Risk | Gate | Blocked by | Done when | Fence |
 |---|---|---|---|---|---|---|---|
-| PLN-7 | 1286 | The allowance in the Router decision | HIGH | AGENT-SAFE | PLN-1, PLN-6a, PLN-6b, PLN-6c, PLN-6d, task 517, task 524 | The order of draw, the reset and the degrade pass on a real database. Included draws plus paid draws equal total usage. | `test_seat_allowance_r8.py` |
+| PLN-7 | 1286 | The allowance in the Router decision | HIGH | AGENT-SAFE | PLN-1, PLN-6a, PLN-6b, PLN-6c, PLN-6d, task 517, task 524 | The order of draw, the reset and the degrade pass on a real database. Included draws plus paid draws equal total usage. An org key (`cc_live`) that claims a proof for a person outside the org draws nothing. | `test_seat_allowance_r8.py` |
 | PLN-8 | 1287 | Extra usage, member caps, notices at 80 and 100 percent, through the shell bell (D89) with no app-local copy | HIGH | AGENT-SAFE | PLN-7, task 528 | Each policy passes on a real database. The settings screen has four captures. | `test_extra_usage_r8.py` |
 | PLN-10 | 1289 | The member's usage meter. Chat notices use the shell bell and the Ask bar (D89), with no app-local copy. | LOW | AGENT-SAFE | PLN-7 | Each state passes in vitest. No model name shows. Mira answers "how much AI do I have left?" | Meter tests |
 | PLN-11 | 1290 | Seat-fit suggestions | MEDIUM | AGENT-SAFE | PLN-3b, PLN-7 | The rules for up, down and no change pass. The admin applies a suggestion in one click. | `test_seat_fit.py` |

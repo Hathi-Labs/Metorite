@@ -581,8 +581,9 @@ def block_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> boo
 def due_tier_changes(conn: Connection) -> list[tuple[str, str, str]]:
     """``(org, identity, email)`` of each change whose time has come, oldest first.
 
-    The changes of one org share the end of its paid period. There the member on
-    the lowest tier goes first, because that move frees a seat for the next one.
+    The changes that one org asked in one paid period share its end. There the
+    member on the lowest tier goes first, because that move frees a seat for the
+    next one. A change left from an older period goes before them.
     """
     return [
         (str(r[0]), str(r[1]), str(r[2]))

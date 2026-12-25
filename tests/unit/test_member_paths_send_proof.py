@@ -11,8 +11,11 @@ allowance. So this file scans the source and finds each door to the Router:
 * a client that dials the gateway's ``/v1`` with the box key. It must be
   ``attributed_openai``, which stamps the signed proof on each request;
 * a provider dict of the Copilot SDK, which ``_copilot_session`` stamps;
-* a direct call of a vendor library;
-* a raw post to the chat or embeddings door, in Python or in the web app.
+* a direct call of a vendor library, and each OpenAI client;
+* a raw post to one of the five doors, in Python. In the web app it reads the
+  chat and embeddings doors.
+
+A call that says ``member_proven=True`` as a literal is on a list too.
 
 ⚠️ **A new door that nobody listed fails.** Do not add a row to make this
 green. Use a seam that stamps the member. A row in ``KNOWN_GAPS`` needs a task.
@@ -104,26 +107,49 @@ NOT_A_MEMBER_PATH: dict[tuple[str, str], tuple[int, str]] = {
     (f"{_GW}/routes/v1_compat.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
     ("packages/acb_llm/acb_llm/client.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
     ("packages/acb_llm/acb_llm/context.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
+    ("packages/acb_llm/acb_llm/routed.py", "raw post"): (1, "the picture arm of a dev box without the Router"),
     (f"{_GW}/routes/settings.py", "raw post"): (1, "the health ping"),
     (f"{_GW}/routes/v1_compat.py", "raw post"): (2, "the route itself"),
     (f"{_GW}/main.py", "raw post"): (3, "the route itself"),
 }
 
-#: A file that builds a Copilot SDK provider dict. `_copilot_session` stamps it.
-#: The mutation runner sets the headers that `mutation.py` hands in.
-COPILOT_PROVIDERS = {
-    "apps/agents/agent-app-builder/agents.py",
-    "apps/agents/agent-task-manager/agents.py",
-    f"{_ORCH}/_model_resolution.py",
-    f"{_ORCH}/executor.py",
-    "apps/services/orchestrator/mutation_runner.py",
+#: Each provider dict of the Copilot SDK. `_copilot_session` stamps the member
+#: when the session starts. The mutation runner sets the headers that
+#: `mutation.py` hands in. A person checked that each one goes that way.
+COPILOT_PROVIDERS: dict[tuple[str, str], int] = {
+    ("apps/agents/agent-apis-config/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-app-builder/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-crm/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-email-assistant/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-org-admin/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-projects/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-settings-keeper/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-studio-builder/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-task-manager/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-whatsapp-assistant/agents.py", "provider dict"): 1,
+    ("apps/agents/agent-worker/agents.py", "provider dict"): 1,
+    ("apps/services/orchestrator/mutation_runner.py", "provider dict"): 1,
+    (f"{_ORCH}/_model_resolution.py", "provider dict"): 1,
+    (f"{_ORCH}/code_session.py", "provider dict"): 1,
+    (f"{_ORCH}/executor.py", "provider dict"): 2,
+}
+
+#: A call that says "proved" as a literal. Each has its own check before it.
+SAYS_TRUE: dict[tuple[str, str], int] = {
+    # The stored author of the voice note, who signed in to post it.
+    (f"{_GW}/routes/team_chats/voice.py", "transcribe_on_console says True"): 1,
+    # A step exists only for a member whose proof the meter read.
+    ("packages/acb_skills/acb_skills/sandbox_meter.py", "sandbox_admit_on_console says True"): 1,
+    ("packages/acb_skills/acb_skills/sandbox_meter.py", "sandbox_record_on_console says True"): 1,
 }
 
 _VENDOR_CALLS = {
     "acompletion", "completion", "aembedding", "embedding", "atranscription",
     "transcription", "aimage_generation", "image_generation", "aspeech",
 }
-_DOOR = re.compile(r"/(?:chat/completions|embeddings)$")
+_OPENAI_CLIENTS = {"AsyncOpenAI", "OpenAI"}
+_DOOR = re.compile(
+    r"/(?:chat/completions|embeddings|images/generations|audio/transcriptions|v1/decide)$")
 _WEB_DOOR = re.compile(r"/(?:chat/completions|v1/embeddings)[`\"']")
 
 
@@ -232,21 +258,22 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
     tree = ast.parse(source.removeprefix("\ufeff"))
     doors: list[tuple[str, str]] = []
     wrong: list[str] = []
-    attributed = False
-    providers: list[int] = []
     docs, names = _docstrings(tree), None
     deciders = _decide_names(tree)
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             name, given = _name(n.func), {k.arg for k in n.keywords}
             if name == "attributed_openai":
-                attributed = True
+                pass  # it stamps the proof itself
             elif name in clients or _calls_decide(n.func, deciders):
                 name = name if name in clients else "decide"
                 doors.append((path, name))
                 if any(k.arg == "member_proven" and isinstance(k.value, ast.Constant)
                        and k.value.value is not True for k in n.keywords):
                     wrong.append(f"{path}:{n.lineno} {name} says that nobody is proved")
+                elif any(k.arg == "member_proven" and isinstance(k.value, ast.Constant)
+                         for k in n.keywords):
+                    doors.append((path, f"{name} says True"))
                 if names is None:
                     names = _names_by_call(tree)  # slow, so only when it is needed
                 if "member_proven" in given or _splats_attribution(n, names[id(n)]):
@@ -255,7 +282,7 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
                     doors.append((path, f"{name} with a parameter"))
                 else:
                     wrong.append(f"{path}:{n.lineno} {name} passes no member_proven")
-            elif name in _VENDOR_CALLS or (
+            elif name in _VENDOR_CALLS | _OPENAI_CLIENTS or (
                     given & {"base_url", "api_base"} and "api_key" in given):
                 doors.append((path, name))
         elif isinstance(n, ast.Dict):
@@ -266,14 +293,12 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
                 doors.append((path, "mem0 config"))
             elif ({"base_url", "api_key"} <= set(keys)
                     and isinstance(kind, ast.Constant) and kind.value == "openai"):
-                providers.append(n.lineno)
+                doors.append((path, "provider dict"))
         elif (isinstance(n, ast.Constant) and isinstance(n.value, str)
                 and id(n) not in docs and _DOOR.search(n.value)):
             doors.append((path, "raw post"))
     wrong += [f"{path}:{line} gives a Console client a second name"
               for line in _aliases(tree, clients)]
-    if providers and not attributed and path not in COPILOT_PROVIDERS:
-        wrong.append(f"{path}:{providers[0]} builds a provider that nothing stamps")
     return doors, wrong
 
 
@@ -293,10 +318,11 @@ def scanned() -> tuple[Counter, list[str]]:
     # A file with none of these words holds no door. Most files hold none, and
     # the parse is the slow part.
     words = re.compile("|".join(
-        sorted(clients | _VENDOR_CALLS | {"base_url", "api_base", "completions"})))
+        sorted(clients | _VENDOR_CALLS | _OPENAI_CLIENTS
+               | {"base_url", "api_base", "completions", "generations", "transcriptions"})))
     for p in _python_files():
         source = p.read_text(encoding="utf-8")
-        if not (words.search(source) or "/embeddings" in source
+        if not (words.search(source) or "/embeddings" in source or "/v1/decide" in source
                 or ("acb_llm" in source and "decide" in source)):
             continue
         found, bad = scan_python(p.relative_to(ROOT).as_posix(), source, clients)
@@ -325,6 +351,7 @@ def test_each_python_door_is_on_a_list_with_its_count(scanned):
     """A new door, a second door in a listed file, and a stale row all fail."""
     listed = {
         **CONSOLE_CALLS, **SPLATS_A_PARAMETER, **OUTSIDE_THE_ROUTER,
+        **COPILOT_PROVIDERS, **SAYS_TRUE,
         **{k: n for k, (n, _) in NOT_A_MEMBER_PATH.items()},
         **{k: n for k, (n, _) in KNOWN_GAPS.items() if k[1] != "web"},
     }
@@ -369,13 +396,24 @@ def test_the_copilot_session_stamps_its_provider():
     ("AsyncOpenAI(base_url=b, api_key=k)", "AsyncOpenAI", False),
     ("await litellm.acompletion(model=m)", "acompletion", False),
     ("await http.post(f'{base}/v1/chat/completions', json=b)", "raw post", False),
-    ("P = {'type': 'openai', 'base_url': b, 'api_key': k}", None, True),
+    ("P = {'type': 'openai', 'base_url': b, 'api_key': k}", "provider dict", False),
+    ("AsyncOpenAI(**kw)", "AsyncOpenAI", False),
+    ("OpenAI(base_url=b)", "OpenAI", False),
+    ("await http.post(f'{base}/v1/images/generations')", "raw post", False),
+    ("await http.post(f'{base}/v1/audio/transcriptions')", "raw post", False),
+    ("await http.post(f'{base}/v1/decide')", "raw post", False),
 ])
 def test_the_scan_sees_a_planted_door(source, door, is_wrong):
     """The control. Without it, a scan that finds nothing would read green."""
     doors, wrong = scan_python("apps/x/new.py", source, _console_clients())
     assert doors == ([("apps/x/new.py", door)] if door else [])
     assert bool(wrong) is is_wrong
+
+
+def test_a_literal_true_needs_its_own_row():
+    doors, wrong = scan_python(
+        "x.py", "await images_on_console(p, member=m, member_proven=True)", _console_clients())
+    assert ("x.py", "images_on_console says True") in doors and not wrong
 
 
 def test_a_splat_of_an_unknown_dict_needs_its_own_row():

@@ -681,7 +681,9 @@ def _build_id_of(raw: str | None) -> str | None:
 def _says_proven(x_cc_member: str | None, x_cc_member_proven: str | None) -> bool:
     """True when the call names a member AND says that the gateway proved it.
 
-    The key of the box vouches for the header. A browser never reaches this door.
+    ⚠️ It is a claim of the KEY HOLDER. The deployment arm checks the membership
+    too. The org-key arm does not, so there an allowance needs its own check
+    (PLN-7). A browser never reaches this door.
     """
     return bool((x_cc_member or "").strip()) and (x_cc_member_proven or "").strip() == "1"
 
