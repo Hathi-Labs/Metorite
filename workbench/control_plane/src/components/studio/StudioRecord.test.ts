@@ -58,10 +58,10 @@ describe("StudioRecord", () => {
     expect(page).toContain('data-record-page="full"');
   });
 
-  it("shows a file as a count, never as an id, in Files and in Details", () => {
-    expect(record).toContain("fileLabel(raw)");
+  it("shows a file by its name or as a count, never as an id, in Files and in Details", () => {
+    expect(record).toContain("<StudioRecordFiles");
     expect(record).not.toMatch(/font-mono|break-all/);
-    expect(read("./StudioDetail.tsx")).toContain('field.type === "file" ? fileLabel(value)');
+    expect(read("./StudioDetail.tsx")).toContain('field.type === "file" ? fileLabel(value, names)');
   });
 
   it("draws the Lines tab with the sheet of each lines field (STU-D17a)", () => {

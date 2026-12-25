@@ -345,7 +345,7 @@ function ReadOnlyRelation({ field, draft, id, errorId, onBlur, names, withheld }
 function Control(props: ControlProps) {
   const { field, draft, id, errorId, onChange, onBlur, links, pick } = props;
   const files = useFormFiles();
-  if (field.type === "file" && files) return <StudioFileControl field={field} draft={draft} id={id} errorId={errorId} files={files} onChange={onChange} />;
+  if (field.type === "file" && files) return <StudioFileControl field={field} draft={draft} id={id} errorId={errorId} files={files} stored={props.names} onChange={onChange} />;
   if (RELATIONS_READ_ONLY && field.type === "relation") return <ReadOnlyRelation {...props} />;
   const target = pick ? pickTarget(field, pick.targets, pick.declared) : null;
   if (pick && target) return <PickedControl {...props} door={pick.door} target={target} />;

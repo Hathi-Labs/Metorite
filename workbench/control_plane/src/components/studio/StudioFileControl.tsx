@@ -15,7 +15,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { useFormUploads } from "@/components/studio/formPicker";
-import { type Draft, labelOf } from "@/lib/studio/blocks";
+import { type Draft, type RelationNames, labelOf } from "@/lib/studio/blocks";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
@@ -39,10 +39,12 @@ export interface StudioFileControlProps {
   id: string;
   errorId?: string;
   files: FormFilesValue;
+  /** The names of the stored files, from the read of the record. */
+  stored?: RelationNames;
   onChange: (d: Draft) => void;
 }
 
-export default function StudioFileControl({ field, draft, id, errorId, files, onChange }: StudioFileControlProps) {
+export default function StudioFileControl({ field, draft, id, errorId, files, stored, onChange }: StudioFileControlProps) {
   const { door, object, pending } = files;
   const way = fileWay(door, useFormUploads());
   const input = useRef<HTMLInputElement | null>(null);
@@ -121,7 +123,7 @@ export default function StudioFileControl({ field, draft, id, errorId, files, on
       {ids.length > 0 ? (
         <ul aria-label={`Files of ${label}`} className="space-y-1">
           {ids.map((fid, i) => {
-            const name = fileWords(ids, i, names);
+            const name = fileWords(ids, i, { ...stored, ...names });
             return (
               <li key={fid} className="flex min-w-0 items-center gap-2 rounded-md bg-muted px-2 py-1.5">
                 {thumbs[fid] ? (

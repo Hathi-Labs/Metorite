@@ -76,6 +76,6 @@ export async function sendFiles<F extends Blob & { name: string }>(
 }
 
 /** The words of one file of a form. A stored file with no known name gets a number when there are more. Never an id. */
-export function fileWords(ids: readonly string[], index: number, names: Readonly<Record<string, string>>): string {
-  return names[ids[index]] ?? (ids.length > 1 ? `File ${index + 1}` : "File attached");
+export function fileWords(ids: readonly string[], index: number, names: Readonly<Record<string, string | null>>): string {
+  return names[ids[index]] || (ids.length > 1 ? `File ${index + 1}` : "File attached");
 }
