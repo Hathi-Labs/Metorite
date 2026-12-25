@@ -41,6 +41,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { fileWords } from "@/app/team-chats/lib/files";
 
 export const dynamic = "force-dynamic";
 
@@ -100,6 +101,17 @@ function fileAnswer(res: Response): NextResponse {
   return new NextResponse(res.body, { status: 200, headers });
 }
 
+/**
+ * A tab that opens a PDF shows a refusal as our words, and not as JSON. It
+ * passes no word of the gateway, so it says nothing of a group.
+ */
+function fileWordsAnswer(code: unknown, status: number): NextResponse {
+  return new NextResponse(fileWords(typeof code === "string" ? code : ""), {
+    status,
+    headers: { ...NO_STORE, "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+  });
+}
+
 /** The bytes of an upload, with its boundary, or a refusal. */
 async function upload(req: NextRequest): Promise<ArrayBuffer | NextResponse> {
   // With no Content-Length, `arrayBuffer()` would buffer a body of any size.
@@ -137,6 +149,7 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
   const isUpload =
     method === "POST" && (path.length === 0 || (path.length === 2 && path[1] === "import"));
   const isFile = isFilePath(method, path);
+  const inTab = isFile && req.headers.get("sec-fetch-dest") === "document";
   const extra: Record<string, string> = {};
   let body: BodyInit | undefined;
   if (isUpload) {
@@ -152,13 +165,16 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
     body = text;
   }
 
+  const wait = AbortSignal.timeout(isUpload ? UPLOAD_MS : isFile ? FILE_MS : CALL_MS);
   try {
     const init: RequestInit = {
       method,
       headers: await gatewayHeaders(extra),
       body,
       cache: "no-store",
-      signal: AbortSignal.timeout(isUpload ? UPLOAD_MS : isFile ? FILE_MS : CALL_MS),
+      // The page stops a photo that leaves the screen. The gateway call must
+      // stop with it, or it holds a place of the member for two minutes.
+      signal: isFile ? AbortSignal.any([req.signal, wait]) : wait,
     };
     // A search changes nothing, so a second try is harmless.
     const res = await gatewayFetch(upstreamUrl(path, req), init, isSearch ? { retry: true } : {});
@@ -167,6 +183,7 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
       return fileAnswer(res);
     }
     const answer = await res.json().catch(() => null);
+    if (inTab) return fileWordsAnswer(answer?.detail?.code, res.ok ? 502 : res.status);
     if (answer === null) {
       return refusal(res.ok ? 502 : res.status, "no_answer", "The server did not answer. Try again.");
     }
@@ -180,6 +197,7 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
         "The import did not finish in time. Look at the list before you try again.",
       );
     }
+    if (inTab) return fileWordsAnswer("store_failed", 502);
     return refusal(502, "no_answer", "The server did not answer. Try again.");
   }
 }

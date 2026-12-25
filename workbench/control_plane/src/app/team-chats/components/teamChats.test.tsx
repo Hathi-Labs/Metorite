@@ -16,6 +16,7 @@ import { CREDITS_LINE } from "../lib/words";
 import MessageFile, { type FileWorld } from "./MessageFile";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
 import { PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
+import { Hit } from "./SearchResults";
 import { Item } from "./WhatHappened";
 
 const read = (file: string) =>
@@ -133,6 +134,20 @@ describe("the file of a message (team_chats.md §7.15.8)", () => {
       expect(out).toContain("WhatsApp.");
       expect(out).not.toMatch(/<(?:button|a)\b/);
     }
+  });
+
+  it("a search result names a file that has no caption, and shows a caption alone", () => {
+    const hit = (media_name: string | null, body: string) => {
+      const file: ChatFile = { id: "f1", state: "stored", kind: "image", mime: "image/jpeg", size: 9 };
+      const message: ChatMessage = {
+        id: "m1", sent_at: "2026-12-09T12:00:00Z", kind: "media", sender: "Arun", body, media_name, edited: false, file,
+      };
+      return renderToStaticMarkup(<Hit message={message} words="zz" onPick={() => {}} />);
+    };
+    expect(hit("Offer.pdf", "")).toContain(">Offer.pdf<");
+    expect(hit(null, "")).toContain(">Photo<");
+    expect(hit("Offer.pdf", "sign this")).toContain(">sign this<");
+    expect(hit("Offer.pdf", "sign this")).not.toContain("Offer.pdf");
   });
 
   it("a message with no file keeps its label, and a hidden tab loads no photo", () => {

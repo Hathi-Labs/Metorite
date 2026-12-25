@@ -69,14 +69,19 @@ function givenName(m: Pick<ChatMessage, "media_name">): string {
 
 export function fileView(m: Pick<ChatMessage, "media_name">, file: ChatFile): FileView {
   if (file.state !== "stored") return { how: "lost", words: LOST[file.state] ?? LOST.failed };
-  const { word, icon } = KINDS[file.kind ?? "document"] ?? KINDS.document;
+  const { icon } = KINDS[file.kind ?? "document"] ?? KINDS.document;
   return {
     // The stored type decides, and never the name.
     how: PICTURES.has(file.mime ?? "") ? "picture" : file.mime === "application/pdf" ? "tab" : "download",
-    name: givenName(m) || word,
+    name: fileLabel(m, file),
     icon,
     size: readableSize(file.size),
   };
+}
+
+/** A file in one line of words, such as a search result: its name, or what it is. */
+export function fileLabel(m: Pick<ChatMessage, "media_name">, file: ChatFile): string {
+  return givenName(m) || (KINDS[file.kind ?? "document"] ?? KINDS.document).word;
 }
 
 /** The name of the file on the disk of the person. */
@@ -265,13 +270,6 @@ export class FileLoader {
   /** The picture is near the screen. It loads by itself, or it asks. */
   comesNear(id: string, size: number | null): void {
     this.near.add(id);
-    const held = this.held.get(id);
-    if (held) {
-      // The newest place in the order, so it goes last.
-      this.held.delete(id);
-      this.held.set(id, held);
-      return;
-    }
     if (this.state(id).is !== "waiting") return;
     if (size === null || size > AUTO_BYTES) this.set(id, { is: "ask", words: null });
     else {
@@ -282,6 +280,12 @@ export class FileLoader {
 
   /** The picture left the screen, so a load that nobody asked for stops. */
   goesAway(id: string): void {
+    const held = this.held.get(id);
+    if (held && this.near.has(id)) {
+      // It left the screen last, so it goes last.
+      this.held.delete(id);
+      this.held.set(id, held);
+    }
     this.near.delete(id);
     const job = this.find(id);
     if (job && !job.tapped) this.stop(job);
@@ -394,7 +398,7 @@ export class FileLoader {
   private hold(id: string, blob: Blob): void {
     this.held.set(id, { blob, url: this.world.makeUrl(blob) });
     this.set(id, { is: "shown", url: this.held.get(id)!.url });
-    // The one that was near the longest time ago goes first.
+    // The one that left the screen the longest time ago goes first.
     for (const [old, { url }] of this.held) {
       if (this.held.size <= HELD) break;
       if (old === id || this.near.has(old)) continue;

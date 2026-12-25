@@ -291,6 +291,21 @@ describe("the loader", () => {
     expect(loader.state(`p${HELD + 4}`).is).toBe("shown");
   });
 
+  it("the picture that left the screen last goes last, whenever it came", async () => {
+    const { loader, asks } = open();
+    for (let i = 0; i < HELD; i += 1) {
+      loader.comesNear(`p${i}`, 1000);
+      await asks[i].give();
+      if (i !== 0) loader.goesAway(`p${i}`);
+    }
+    // It came first, and it leaves after all of the others.
+    loader.goesAway("p0");
+    loader.comesNear("new", 1000);
+    await asks[HELD].give();
+    expect(loader.state("p0").is).toBe("shown");
+    expect(loader.state("p1").is).toBe("waiting");
+  });
+
   it("a download holds no bytes", async () => {
     const { loader, asks, live } = open();
     const bytes = loader.take("d");

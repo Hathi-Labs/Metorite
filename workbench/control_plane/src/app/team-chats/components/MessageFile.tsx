@@ -125,6 +125,9 @@ function Photo({ name, size, ...props }: Props & { name: string; size: string | 
   const { loader, root, shown } = world;
   const box = useRef<HTMLDivElement>(null);
   const [large, setLarge] = useState(false);
+  /** The person pressed "Show", so the focus and the words follow this photo. */
+  const [asked, setAsked] = useState(false);
+  const wantsFocus = useRef(false);
   const { busy, words, save } = useSave(props);
   const state = useSyncExternalStore(
     useCallback((tell: () => void) => loader.subscribe(file.id, tell), [loader, file.id]),
@@ -132,12 +135,22 @@ function Photo({ name, size, ...props }: Props & { name: string; size: string | 
     () => loader.state(file.id),
   );
 
+  // The dialog stands over the page, so another tab must close it.
+  if (large && !shown) setLarge(false);
+
+  useEffect(() => {
+    if (!wantsFocus.current || state.is !== "shown") return;
+    wantsFocus.current = false;
+    // "Show" went with its focus. Give it to the photo, if nobody took it.
+    if (document.activeElement === document.body) box.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [state.is]);
+
   useEffect(() => {
     const el = box.current;
     if (!el || !shown) return;
     const eye = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) loader.comesNear(file.id, file.size);
+      (entries) => {
+        if (entries.at(-1)!.isIntersecting) loader.comesNear(file.id, file.size);
         else loader.goesAway(file.id);
       },
       { root: root.current, rootMargin: NEAR },
@@ -168,17 +181,23 @@ function Photo({ name, size, ...props }: Props & { name: string; size: string | 
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={state.url} alt="" draggable={false} className="size-full object-contain" />
         </Button>
-      ) : state.is === "ask" ? (
+      ) : state.is === "ask" || (asked && state.is === "loading") ? (
         <div className="flex size-full flex-col items-center justify-center gap-2 rounded-md border border-border p-3 text-center text-xs text-muted-foreground">
           <Icon name="Image" size={20} aria-hidden />
-          {state.words ? <span role="status">{state.words}</span> : null}
+          {state.is === "ask" && state.words ? <span role={asked ? "alert" : "status"}>{state.words}</span> : null}
+          {/* The same button while the photo loads, so the focus stays on it. */}
           <Button
             variant="secondary"
             size="sm"
-            aria-label={`Show the photo from ${from}`}
-            onClick={() => loader.show(file.id)}
+            aria-busy={state.is === "loading"}
+            aria-label={`${state.is === "loading" ? "Loading" : "Show"} the photo from ${from}`}
+            onClick={() => {
+              setAsked(true);
+              wantsFocus.current = true;
+              loader.show(file.id);
+            }}
           >
-            {size ? `Show, ${size}` : "Show"}
+            {state.is === "loading" ? "Loading" : size ? `Show, ${size}` : "Show"}
           </Button>
         </div>
       ) : state.is === "gone" ? (

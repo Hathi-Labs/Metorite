@@ -93,7 +93,14 @@ export default function GroupFiles({
     } catch (err) {
       const error = asTeamChatError(err);
       if (closesGroup(error)) onGone();
-      else if (now.current === filter) setOlder("failed");
+      else if (now.current !== filter) return;
+      else if (error.code === "no_file") {
+        // The last file of the list went, so no page starts after it. Read the list again.
+        setPage(null);
+        setOlder("idle");
+        setAttempt((n) => n + 1);
+        box.current?.scrollTo(0, 0);
+      } else setOlder("failed");
     }
   };
 

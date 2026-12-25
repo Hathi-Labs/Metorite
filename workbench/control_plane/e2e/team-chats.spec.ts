@@ -605,8 +605,11 @@ test.describe("the files of a group", () => {
     });
     await open();
     await expect(page.getByText("This file did not open. Try again in a minute.")).toBeVisible();
-    await page.getByRole("button", { name: /^Show the photo from Meena/ }).click();
+    // The focus goes from "Show" to the photo, for a person with a keyboard.
+    await page.getByRole("button", { name: /^Show the photo from Meena/ }).focus();
+    await page.keyboard.press("Enter");
     await expect(photos(page)).toBeVisible();
+    await expect(photos(page)).toBeFocused();
   });
 });
 
@@ -678,6 +681,35 @@ test.describe("the tab Files", () => {
     await expect(page.getByText("Older photos and files are not here.")).toHaveCount(0);
     await page.getByRole("button", { name: "Video" }).click();
     await expect(page.getByText("No files of this kind.")).toBeVisible();
+  });
+
+  test("Back closes the large photo with its tab", async ({ page }) => {
+    await openWithFiles(page, ALL);
+    await tab(page).click();
+    await page.getByRole("button", { name: /^Open the photo from/ }).first().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("tab", { name: "Messages" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("when the last file of the list went, Older files reads the list again", async ({ page }) => {
+    const now = [...ALL];
+    await openWithFiles(page, now);
+    await page.route("**/api/team-chats/*/files?*before_id*", (route) => {
+      const id = new URL(route.request().url()).searchParams.get("before_id");
+      return now.some((f) => f.id === id)
+        ? route.fallback()
+        : route.fulfill({ status: 404, json: { detail: { code: "no_file", message: "x" } } });
+    });
+    await tab(page).click();
+    await expect(links(page)).toHaveCount(30);
+    now.splice(29, 1);
+    await page.getByRole("button", { name: "Older files" }).click();
+    await expect(page.getByText("Offer 31.pdf")).toHaveCount(0);
+    await expect(links(page)).toHaveCount(30);
+    await page.getByRole("button", { name: "Older files" }).click();
+    await expect(links(page)).toHaveCount(44);
   });
 
   test("Go to the message opens it, and Back finds the filter and the place", async ({ page }) => {

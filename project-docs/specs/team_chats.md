@@ -1170,7 +1170,7 @@ FILES-6 gets its "done when" here from its own audit, before its build.
 
 **The demo of 4b.** The reader opens the tab "Files" and sees all files of the group. "Go to the message" opens the message of one.
 
-1. **In a message (4a).** A PNG, a JPEG, a GIF and a WebP show as a picture, with the caption under it. The rule reads `mime`, never `kind` or the name. Each other stored file is one row: an icon, the name and the size. A voice note stays as it is.
+1. **In a message (4a).** A PNG, a JPEG, a GIF and a WebP show as a picture, with the whole caption under it. A caption that is only the name of the file does not show two times. The rule reads `mime`, never `kind` or the name. Each other stored file is one row: an icon, the name and the size. A voice note stays as it is.
 2. **The box of a picture (4a)** is always 240 by 240 px. The picture stands whole in it, with no crop. The loading box, the "Show" button and the failed box have the same size, so the thread never moves.
 3. **Names (4a).** The name is `media_name` of the message. A file with no name shows "Photo", "Video", "Audio" or "File". A null sender shows "Someone", and a null time shows no time. The page takes out of a name each mark that turns the direction of the text. The size comes from `readableSize`.
 4. **A file that did not come (4a)** has one quiet line and no button. The line replaces the label of today:
@@ -1182,7 +1182,7 @@ FILES-6 gets its "done when" here from its own audit, before its build.
    | `failed` | "This file did not arrive. Open it in WhatsApp." |
    | No `file` | The label of today, such as "Photo or file, not brought in" |
 
-5. **What a tap does (4a).** A photo opens in a dialog, with its name, its sender, its time and a Download button. A PDF opens in a new tab, through a link with `noopener noreferrer`. Each other type downloads, audio and video too. A download goes through the loader and `saveBlob`, so a refusal shows our words.
+5. **What a tap does (4a).** A photo opens in a dialog, with its name, its sender, its time and a Download button. A PDF opens in a new tab, through a link with `noopener noreferrer`. Each other type downloads, audio and video too. A download goes through the loader and `saveBlob`, so a refusal shows our words. A PDF that does not come shows the same words in its tab, as plain text and never as JSON. The dialog closes when another tab of the group shows.
 6. **The loader (4a).** One loader in `lib/files.ts` serves the thread, the tab and the dialog.
    - It uses `fetch` with `no-store`, and it makes a blob address. An `<img>` with the address of the route cannot show a refusal, and nothing can queue it.
    - One picture loads by itself at a time. The second place is for a tap, and a tap goes first. So the loader has two requests at most. The gateway gives a member two places (§7.15.6).
@@ -1190,7 +1190,7 @@ FILES-6 gets its "done when" here from its own audit, before its build.
    - A 503 `busy` gets one more try after 5 seconds, and then "Show".
    - The dialog uses the bytes that the message has, with no second request.
    - The page holds 40 pictures at most. The one that left the screen the longest time ago goes first, and its address goes with it.
-   - A picture that leaves the screen stops its request, if no person asked for it.
+   - A picture that leaves the screen stops its request, if no person asked for it. The browser proxy stops the call to the gateway too, so the place of the member is free again.
 7. **Words of a refusal (4a).** `lib/files.ts` holds them, because the words of the page are about other things:
 
    | Code | The words |
@@ -1201,10 +1201,10 @@ FILES-6 gets its "done when" here from its own audit, before its build.
    | `no_bytes` | The line of its state |
 
    An answer of `closesGroup` closes the group, as it does for a message.
-8. **The tab "Files" (4b)** stands after "Messages", at `?view=files`. It shows only when the group has a file. An open link is not enough, because each linked group would get an empty tab with the flag off. The page asks for the first page of the list one time when a group opens. That answer is also the first thing that the tab shows. The tab reads its first page again each time that it comes on the screen, so a deleted file goes. When the read fails, no tab shows. The address `?view=files` always shows the tab, with the shared empty state.
+8. **The tab "Files" (4b)** stands after "Messages", at `?view=files`. It shows only when the group has a file. An open link is not enough, because each linked group would get an empty tab with the flag off. The page asks for the first page of the list one time when a group opens. That answer is also the first thing that the tab shows. The tab reads its first page again each time that it comes on the screen, so a deleted file goes. When the last file of the list went, "Older files" reads the list again. When the read fails, no tab shows. The address `?view=files` always shows the tab, with the shared empty state.
 9. **The filter (4b)** holds All, Photos, Documents, Video and Audio. Each one is one `kind`. A filter shows stored files only. All also shows the files that did not come. Photos show as a grid of buttons, and the others as rows, by day, newest first.
 10. **The end of All (4b)**, when `more` is false, has one line: "Older photos and files are not here. Look for them in WhatsApp." It names no date. A delete and an unlink remove files too, so a date would be false.
-11. **Accessibility.** Each picture is a button with a name, such as "Open the photo from Arun, 9 Dec, 4:12 pm". The image in it has an empty `alt`. In the dialog, the `alt` is the name of the file, or that same text. Escape closes the dialog, and the focus returns to the picture. A PDF link says that it opens a new tab.
+11. **Accessibility.** Each picture is a button with a name, such as "Open the photo from Arun, 9 Dec, 4:12 pm". The image in it has an empty `alt`. In the dialog, the `alt` is the name of the file, or that same text. Escape closes the dialog, and the focus returns to the picture. After "Show", the focus goes to the photo. A PDF link says that it opens a new tab.
 12. **Privacy.** The bytes live in memory only, while the group is open. When the person loses the group, the pictures, the open dialog and the blob addresses go with it. An idle page learns it within one minute. A file that the person downloaded stays, and so does a PDF in another tab. No name of a file or a person goes in a URL, a store or a log line.
 13. **The shared parts.** The large picture is `components/ImageStage.tsx` inside `components/ui/Modal.tsx`. The tabs are `Tabs`, the filter is `FilterPills`, and the empty state is `EmptyState`. The slice adds no colour and no second viewer.
 14. **The parity list.** 4a adds the row of `GET /api/team-chats/{}/files/{}/content` to `chat_parity.py`, and 4b adds `GET /api/team-chats/{}/files`.
