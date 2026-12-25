@@ -7,7 +7,8 @@ over a grid of sizes, is ``test_studio_row_rules.py``.
 
 Each save goes through the REAL door (``invoke_action``) on a phase-4 promoted scratch
 database, as the app role with no BYPASSRLS. Org A and org B each hold one app, its owner
-and one member. The member has the role ``clerk``, which hides ``secret``.
+and two members. One has the role ``clerk``, which hides ``secret``. The other has the role
+``guest``, which hides one key more, for the attack of two members.
 
 A "same answer" case compares the status and the full body, for each visible length around
 each edge. Only the time of the save leaves the body, because it moves with the clock.
@@ -84,9 +85,19 @@ def _name(kind: str) -> str:
 _CLERK = {"role": "clerk", "read": "all", "write": "all"}
 
 
-def _object(name: str, fields: list[dict[str, Any]], *hide: str) -> dict[str, Any]:
+#: The object of two members. Both roles hide `_SHUT`, and only the guest hides `b`.
+_DUO: list[dict[str, Any]] = [
+    {"key": "b", "type": "longText"}, {"key": "a", "type": "longText"},
+    {"key": "pay", "type": "number"}, {"key": "flag", "type": "checkbox"},
+    {"key": "day", "type": "date"}, {"key": "pick", "type": "select", "options": ["no", "yes" * 9]}]
+_SHUT = ("a", "pay", "flag", "day", "pick")
+
+
+def _object(name: str, fields: list[dict[str, Any]], *hide: str,
+            guest: tuple[str, ...] = ()) -> dict[str, Any]:
     return {"name": name, "fields": [{"key": "note", "type": "longText"}, *fields],
-            "access": [{**_CLERK, "hide": list(hide)}]}
+            "access": [{**_CLERK, "hide": list(hide)},
+                       *([{**_CLERK, "role": "guest", "hide": list(guest)}] if guest else [])]}
 
 
 def _manifest(mid: str) -> dict[str, Any]:
@@ -101,14 +112,22 @@ def _manifest(mid: str) -> dict[str, Any]:
                               {"key": "total", "type": "number"}], "secret"),
          "rules": [{"name": "sum_of", "kind": "rollup", "target": "total", "source": "item",
                     "via": "folder", "agg": "sum", "field": "amount"}]},
+        _object("duo", _DUO, *_SHUT, guest=(*_SHUT, "b")),
+        {**_object("vault", [{"key": "secret", "type": "longText"},
+                             {"key": "total", "type": "number"}], "secret", "total"),
+         "rules": [{"name": "coins", "kind": "rollup", "target": "total", "source": "coin",
+                    "via": "vault", "agg": "sum", "field": "amount"}]},
+        {"name": "coin", "fields": [
+            {"key": "vault", "type": "relation", "to": "vault", "hot": True},
+            {"key": "amount", "type": "number", "hot": True}], "access": [_CLERK]},
         {"name": "item", "fields": [
             {"key": "folder", "type": "relation", "to": "folder", "hot": True},
             {"key": "amount", "type": "number", "hot": True}], "access": [_CLERK]},
     ]
     return {"studio": 1, "id": mid, "name": "Hidden sizes", "purpose": "The SHARE-1h suite.",
-            "roles": ["clerk"], "objects": objects,
+            "roles": ["clerk", "guest"], "objects": objects,
             "actions": [{"id": f"{o['name']}_{v}", "uses": f"object:{o['name']}.{v}"}
-                        for o in objects for v in ("create", "update")]}
+                        for o in objects for v in ("create", "update", "delete")]}
 
 
 def _run(w: Any, fn: Any) -> Any:
@@ -120,7 +139,7 @@ def _run(w: Any, fn: Any) -> Any:
 
 @pytest.fixture(scope="module")
 def world(promoted):  # noqa: F811
-    """One app in org A and one in org B, each with an owner and a clerk in one group."""
+    """One app in org A and one in org B, each with an owner, a clerk and a guest in one group."""
     p = promoted
     patch = pytest.MonkeyPatch()
     orgs = f"{p.org_a},{p.org_b}"
@@ -136,12 +155,13 @@ def world(promoted):  # noqa: F811
     with p.admin_engine.begin() as c:
         for side, org in (("a", p.org_a), ("b", p.org_b)):
             at = SimpleNamespace(org=org, owner=f"own{side}.{TAG}@s1h.test",
-                                 clerk=f"clerk{side}.{TAG}@s1h.test", group=f"s1h{side}{TAG}",
+                                 clerk=f"clerk{side}.{TAG}@s1h.test",
+                                 guest=f"guest{side}.{TAG}@s1h.test", group=f"s1h{side}{TAG}",
                                  slug=f"s1h{TAG}-{side}")
             gid = c.execute(text("INSERT INTO org_group (organization_id, slug, display_name) "
                                  "VALUES (:org, :s, :s) RETURNING id"),
                             {"org": org, "s": at.group}).scalar_one()
-            for email in (at.owner, at.clerk):
+            for email in (at.owner, at.clerk, at.guest):
                 uid = c.execute(text(
                     "INSERT INTO app_user (email, display_name, role, status, organization_id) "
                     "VALUES (:e, :e, 'employee', 'active', :org) RETURNING id"),
@@ -164,10 +184,11 @@ def world(promoted):  # noqa: F811
             async with tenant_session(at.org) as db:
                 found = await host_store.install_at_scope(
                     db, app_id=at.pid, scope_kind="group", scope_subject=scope)
-                await host_store.set_role_map(db, install_id=found.id, role_map={"clerk": [scope]})
+                await host_store.set_role_map(db, install_id=found.id, role_map={
+                    "clerk": [at.clerk], "guest": [at.guest]})
                 at.ids, at.oids = {}, {o.name: o.id for o in await store.list_objects(db, at.pid)}
                 for name, oid in at.oids.items():
-                    if name != "item":
+                    if name not in ("item", "coin"):
                         [rec] = await store.apply_writes(
                             db, at.owner, package_id=at.pid, viewer=Viewer(at.owner),
                             writes=[Write("create", oid, data={"note": "n"})])
@@ -365,16 +386,18 @@ def test_r8_a_large_visible_text_of_before_still_saves(world, at, real_cap) -> N
 
 
 def test_r8_no_grid_of_two_hidden_fields_lets_the_real_cap_decide(world, at, real_cap) -> None:
-    """The half is for the SUM of the hidden values, and not for each one."""
+    """The half is for the SUM of the hidden values, and not for each one. Each text counts
+    whole steps of 1,024 bytes. So six texts of 5,120 bytes each leave the half, and six of
+    5,121 do not. A text of 2,000 plain letters takes 2,008 bytes here, so six always do."""
     keys = [f"s{n}" for n in range(6)]
     want = {}
-    for each in (15, 5_461, 5_462, 10_000):
+    for each in (15, 2_008, 5_120, 5_121, 10_000):
         _plant(world, at.ids["six"], {"note": "hi", **{k: _sized(k, each) for k in keys}})
         want[each] = [_save(world, at, "six", {"note": _sized("note", n)})[0]
                       for n in (12, HALF, HALF + 1)]
         _stored(world, at.ids["six"])
-    assert want[15] == want[5_461] == [200, 200, 422]
-    assert want[5_462] == want[10_000] == [200, 422, 422]
+    assert want[15] == want[2_008] == want[5_120] == [200, 200, 422]
+    assert want[5_121] == want[10_000] == [200, 422, 422]
     assert real_cap == []
 
 
@@ -431,6 +454,99 @@ def test_r8_over_the_half_a_child_never_tells_the_size(world, at, real_cap) -> N
     assert real_cap == []
 
 
+# ── Two members, and a hidden roll-up ───────────────────────────────────────
+
+
+#: The stored hidden values that nobody may tell apart. ``a`` is a long text, so it holds two
+#: sizes of ONE step (4,097 to 5,120 bytes).
+_LONG = 5_000
+_SECRETS: dict[str, list[dict[str, Any]]] = {
+    "the checkbox": [{"flag": True}, {"flag": False}, {}],
+    "the salary": [{}, *({"pay": int("9" * n)} for n in range(1, 16))],
+    "the date": [{"day": "2026-01-01"}, {"day": "1999-12-31"}, {}],
+    "the option": [{"pick": "no"}, {"pick": "yes" * 9}, {}],
+    "a long text in one step": [{"a": 4_097}, {"a": 5_120}],
+}
+
+
+def _duo(w: Any, at: Any, hidden: dict[str, Any]) -> tuple[int, list[str]]:
+    """The attack. The clerk moves the length of `b`, and after each save the guest makes
+    `note` longer. Answers the last length of `b` that the guest saves beside, and each answer
+    of both members. A binary search gets the edge to the byte."""
+    data = {"a": _LONG, **hidden}
+    _plant(w, at.ids["duo"], {"note": "n", **data, "a": _sized("a", data["a"])})
+
+    async def go() -> tuple[int, list[str]]:
+        said: list[str] = []
+        lo, hi, turn = 12, HALF, 0
+        while lo < hi:
+            mid, turn = (lo + hi + 1) // 2, turn + 1
+            answers = [await _send(at, who, "duo_update", {"id": at.ids["duo"], "data": change})
+                       for who, change in ((at.clerk, {"b": _sized("b", mid)}),
+                                           (at.guest, {"note": "n" * (100 + turn)}))]
+            said += [_full(one) for one in answers]
+            lo, hi = (mid, hi) if [a[0] for a in answers] == [200, 200] else (lo, mid - 1)
+        return lo, said
+
+    return _run(w, go)
+
+
+@pytest.mark.parametrize("what", list(_SECRETS))
+def test_r8_two_members_together_read_no_exact_hidden_value(world, at, real_cap, what) -> None:
+    """Before, 45 saves gave the exact size of the rest: a checkbox, the digits of a salary.
+    Mutation: ``return real, bound`` in ``_kept_bytes``, for a small field or for a large one."""
+    got = [_duo(world, at, hidden) for hidden in _SECRETS[what]]
+    assert {edge for edge, _ in got} == {26_624}, [edge for edge, _ in got]
+    assert len({json.dumps(said) for _, said in got}) == 1
+    assert any('[422' in one for one in got[0][1]) and real_cap == []
+
+
+def test_r8_two_members_learn_a_hidden_long_text_to_a_step_of_1_kb(world, at) -> None:
+    """THE LIMIT that stays, and the row says it. The edge moves with the size of the hidden
+    long text, by whole steps only."""
+    edges = [_duo(world, at, {"a": size})[0] for size in (1_024, 1_025, 10_240, 20_000)]
+    assert edges == [30_720, 29_696, 21_504, 11_264]
+    assert all(edge % 1_024 == 0 for edge in edges)
+
+
+def test_r8_a_hidden_roll_up_that_the_member_moves_tells_no_size(world, at, real_cap) -> None:
+    """The member sets the digits of the hidden `total` through a child. Then the member saves
+    the parent, where `total` is a kept value. The answer follows no digit.
+    Mutation: ``return real, bound`` for a small field in ``_kept_bytes``."""
+    vault, by_size = at.ids["vault"], {}
+
+    async def go() -> list[int]:
+        out, rid = [], None
+        for turn, amount in enumerate((1, 10**5, 10**9, 10**14, 999_999_999_999_999)):
+            if rid is None:
+                made = await _send(at, at.clerk, "coin_create",
+                                   {"data": {"vault": {"id": vault}, "amount": amount}})
+                assert made[0] == 200, made
+                rid = made[1]["record"]["id"]
+            else:
+                assert (await _send(at, at.clerk, "coin_update",
+                                    {"id": rid, "data": {"amount": amount}}))[0] == 200
+            assert _stored(world, vault)[0]["total"] == amount
+            out.append((await _send(at, at.clerk, "vault_update", {
+                "id": vault, "data": {"note": "n" * (3 + turn)}}))[0])
+        assert (await _send(at, at.clerk, "coin_delete", {"id": rid}))[0] == 200
+        return out
+
+    # The last size of a step that leaves room, the first that does not, and the old window.
+    # Over the half no child moves the vault, so the last three start with no coin.
+    for hidden in (HALF - 1_024, HALF - 1_100):
+        _plant(world, vault, {"note": "n", "secret": _sized("secret", hidden), "total": 0})
+        by_size[hidden] = _run(world, go)
+    assert all(said == [200] * 5 for said in by_size.values()), by_size
+    for hidden in (HALF - 1_023, HALF - 30, HALF - 12):
+        said = set()
+        for total in (1, 10**9, 999_999_999_999_999):
+            _plant(world, vault, {"note": "n", "secret": _sized("secret", hidden), "total": total})
+            said.add(_full(_save(world, at, "vault", {"note": "nn"})))
+        assert len(said) == 1 and '[422' in said.pop(), hidden
+    assert real_cap == []
+
+
 # ── An older version of the hidden field ────────────────────────────────────
 
 
@@ -447,9 +563,12 @@ _OLDER = {
 @pytest.mark.parametrize("kind", list(_OLDER))
 def test_r8_a_value_of_an_older_spec_never_lets_the_real_cap_decide(
         world, at, real_cap, kind) -> None:
-    """The field row has a narrower spec than the stored value. The value check refuses each
-    save of such a record before the record cap, with one answer for each length. So the gap
-    of ``select`` and ``multiSelect`` reaches no save. A value of the new spec saves."""
+    """The field row has a narrower spec than the stored value. ⚠️ What this proves: the VALUE
+    check refuses each save of such a record, with one answer for each length, and no save gets
+    to the record cap. So the gap of ``select`` and ``multiSelect`` reaches no save. It does NOT
+    prove the rule of ``_record_text`` for such a value. The pure test
+    ``test_random_hidden_fields_never_let_the_real_cap_decide`` proves that one. A value of the
+    new spec saves."""
     narrow, (old, new) = _OLDER[kind]
     name = _name(kind)
     with world.p.admin_engine.begin() as c:

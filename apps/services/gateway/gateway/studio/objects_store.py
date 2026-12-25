@@ -2195,6 +2195,11 @@ _FILLS = (FORMULA, ROLLUP, LOOKUP)
 #: The most bytes that the kept hidden values of a record count for, in
 #: :func:`check_move_size` and in :func:`_record_text`: half of the record cap.
 _HIDDEN_ROOM = MAX_RECORD_BYTES // 2
+#: SHARE-1h. A hidden field with a bound of at most this counts at its bound, so
+#: its value and its absence never show. A larger one counts in steps
+#: (:func:`_kept_bytes`).
+_SMALL_FIELD = 4_096
+_HIDDEN_STEP = 1_024
 
 
 def _reads_hidden(name: str, rule: Rule, secret: Mapping[str, frozenset[str]]) -> bool:
@@ -6274,6 +6279,28 @@ _SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The sto
               "for the values that you cannot read. Keep the text that you can read shorter.")
 
 
+def _kept_bytes(field: FieldSpec | None, real: int) -> tuple[int, int]:
+    """SHARE-1h. What one kept hidden value of *field* counts for: its part of
+    the test against :data:`_HIDDEN_ROOM`, and the most bytes that it can take.
+    *real* is the stored size of its entry, or 0 with no value. Neither number is
+    ever less than *real*, and the first one never tells *real*.
+
+    A field with a bound of at most :data:`_SMALL_FIELD` bytes counts at the
+    bound. A larger one counts at *real*, rounded up to a step of
+    :data:`_HIDDEN_STEP`, and no value counts one step. ⚠️ An exact size here is
+    a leak: a second member, who reads another hidden key, moves the edge one
+    byte at a time. A value over its bound comes from an older version of the
+    field, so it counts as a whole record. A key with no field has the whole
+    record as its bound."""
+    bound = MAX_RECORD_BYTES if field is None else max_entry_bytes(field)
+    if real > bound:
+        return MAX_RECORD_BYTES, MAX_RECORD_BYTES
+    if bound <= _SMALL_FIELD:
+        return bound, bound
+    steps = max(1, -(-real // _HIDDEN_STEP))
+    return min(bound, steps * _HIDDEN_STEP), bound
+
+
 def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[str, Any],
                  fresh: Collection[str] = ()) -> str:
     """Fix round 4 (rule 18). The JSON of a change, under the record cap. For a
@@ -6285,10 +6312,14 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     The hidden values that the change keeps take the smallest of three rooms:
     the largest value of each field (``max_entry_bytes``), what the other values
     of the stored record leave, and half of the cap (SHARE-1h). ⚠️ The half
-    holds only while their stored size is at most that half. Above it, only the
-    first two hold, so the visible data cannot grow. So a viewer learns one
-    fact at most, "over half or not", and no size. A member write that does not
-    grow the visible data always fits.
+    holds only while their counted size (:func:`_kept_bytes`) is at most that
+    half. Above it, only the first two hold, so the visible data cannot grow. A
+    member write that does not grow the visible data always fits.
+
+    ⚠️ What a member can still learn. One member learns one fact at any time:
+    "over half or not". Two members whose roles hide different keys can together
+    learn the size of a hidden text or list, to a step of 1 KB. They learn no
+    checkbox, choice, number or date of a field with one value.
 
     A hidden roll-up target in *fresh*, which a derived write computes again,
     counts at its largest, outside these rooms. A hidden formula target that does
@@ -6306,16 +6337,16 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     new = hidden & set(fresh)
     same = hidden - again - new
 
-    def most(keys: Collection[str]) -> int:
-        return sum(max_entry_bytes(by_key[k]) if k in by_key else MAX_RECORD_BYTES for k in keys)
-
     known = sum(entry_bytes(k, v) for k, v in after.items() if k not in same and k not in new)
     seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in same and k not in new)
-    kept = sum(entry_bytes(k, v) for k, v in before.items() if k in same)
-    room = min(most(same), max(MAX_RECORD_BYTES - seen, 0))
-    if kept <= _HIDDEN_ROOM:
+    counts = [_kept_bytes(by_key.get(k), entry_bytes(k, before[k]) if k in before else 0)
+              for k in same]
+    room = min(sum(most for _, most in counts), max(MAX_RECORD_BYTES - seen, 0))
+    if sum(size for size, _ in counts) <= _HIDDEN_ROOM:
         room = min(room, _HIDDEN_ROOM)
-    if known + room + most(new) > MAX_RECORD_BYTES:
+    # A derived write computes these again, so each counts at its largest.
+    room += sum(_kept_bytes(by_key.get(k), 0)[1] for k in new)
+    if known + room > MAX_RECORD_BYTES:
         raise RecordError(_SIZE_TEXT)
     try:
         return record_json(after)

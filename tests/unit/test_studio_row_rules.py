@@ -39,6 +39,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import inspect
+import random
 import re
 from pathlib import Path
 from typing import Any
@@ -921,10 +922,12 @@ def real_cap(monkeypatch) -> list[int]:
 
 def test_the_real_cap_never_decides_on_hidden_data(real_cap) -> None:
     """The model of SHARE-1h over a grid of sizes. A text that does not grow always saves. The
-    answer follows the hidden size in ONE way: at most half of the cap, or more."""
+    answer follows the hidden size in ONE way: the counted size is at most half of the cap, or
+    more. `b` is short, so it counts one step of 1,024 bytes."""
     held, half, cap = _held_hiding("a", "b"), sf.MAX_RECORD_BYTES // 2, sf.MAX_RECORD_BYTES
     seen: dict[tuple[bool, int, int], set[str]] = {}
-    for hidden in (24, 100, 20_000, half - 1, half, half + 1, 40_000, 60_000, cap - 20):
+    edge = half - 1_024 + 12
+    for hidden in (24, 100, 20_000, edge - 1, edge, edge + 1, half, 40_000, 60_000, cap - 20):
         # The hidden size is the SUM of the two values.
         parts = {**_sized("a", hidden - 12), **_sized("b", 12)}
         for before in (12, 20, 5_000, half - 1, half, half + 1, 45_000):
@@ -936,16 +939,91 @@ def test_the_real_cap_never_decides_on_hidden_data(real_cap) -> None:
                     continue
                 said = _says(held, {**_sized("note", before), **parts},
                              {**_sized("note", after), **parts})
-                seen.setdefault((hidden > half, before, after), set()).add(said)
+                seen.setdefault((hidden > edge, before, after), set()).add(said)
                 if after <= before:
                     assert said == "ok", (hidden, before, after)
-                elif hidden <= half:
+                elif hidden <= edge:
                     assert (said == "ok") == (after <= half), (hidden, before, after)
                 else:
                     assert said != "ok", (hidden, before, after)
     # The hidden size changes no answer inside one half.
     assert len(seen) > 100 and all(len(s) == 1 for s in seen.values())
     assert real_cap == []
+
+
+def test_the_counted_size_is_never_less_than_the_real_one_and_moves_only_by_a_step() -> None:
+    """SHARE-1h, each type and each `many`. A small field counts one number for each value and
+    for none. A larger one counts a whole step, or its bound. A value over the bound counts as a
+    whole record. Mutations: drop the ``max(1``, round down, or return *real*."""
+    small = set()
+    for kind, (extra, _worst) in _LARGEST.items():
+        for many in ({}, {"many": True}):
+            if sf.validate_field_spec({"key": "secret", "type": kind, **many, **extra}):
+                continue
+            field = _of(kind, **many, **extra)
+            bound = sf.max_entry_bytes(field)
+            top = min(bound, sf.MAX_RECORD_BYTES)
+            counts = {n: store._kept_bytes(field, n) for n in (
+                0, 1, 12, *(e + d for e in range(1_024, top, 1_024) for d in (-1, 0, 1)), top)
+                if n <= top}
+            assert all(size >= n and most == bound >= n for n, (size, most) in counts.items()), kind
+            sizes = {size for size, _ in counts.values()}
+            if bound <= 4_096:
+                small.add((kind, bool(many)))
+                assert sizes == {bound}, kind
+            else:
+                assert all(size == bound or size % 1_024 == 0 for size in sizes), kind
+                assert counts[0] == counts[1] == counts[12], kind
+            if bound < sf.MAX_RECORD_BYTES:
+                assert store._kept_bytes(field, bound + 1) == (sf.MAX_RECORD_BYTES,) * 2, kind
+    # A key with no field: the whole record is its bound.
+    assert store._kept_bytes(None, 0) == store._kept_bytes(None, 99) == (1_024, sf.MAX_RECORD_BYTES)
+    # Each of these types shows nothing of ONE value. A list of them counts in steps.
+    one = {"number", "money", "date", "datetime", "checkbox", "select", "person", "relation", "file",
+           "email", "phone", "geo", "rating", "duration", "quantity", "percent", "autonumber", "coded"}
+    assert {kind for kind, many in small if not many} >= one
+    assert not {kind for kind, _ in small} & {"text", "longText", "richText", "url", "barcode"}
+
+
+def test_random_hidden_fields_never_let_the_real_cap_decide(real_cap) -> None:
+    """A property over 3,000 random objects, with a value of an older spec over its bound, a
+    missing value and a fresh target. The counted size never falls below the real one. Two
+    records with one counted size get one answer. An equal text always saves."""
+    rand, cap, half = random.Random(6780), sf.MAX_RECORD_BYTES, sf.MAX_RECORD_BYTES // 2
+    kinds, room, over = list(_LARGEST), 0, 0
+    for _ in range(3_000):
+        fields = [dataclasses.replace(_of(k := rand.choice(kinds), **_LARGEST[k][0]), key=f"h{i}")
+                  for i in range(rand.randint(1, 6))]
+        held = _held_hiding()
+        grants = sa.parse_access([{"role": "clerk", "read": "all", "write": "all",
+                                   "hide": [f.key for f in fields]}])
+        held = dataclasses.replace(held, fields=[*held.fields, *fields], scope=sa.scope_for(
+            grants, sa.Viewer(ME, frozenset({"clerk"})), owner=False))
+        fresh = tuple(f.key for f in fields if f.type == "number" and rand.random() < 0.5)
+        hidden: dict[str, Any] = {}
+        for f in fields:
+            bound = sf.max_entry_bytes(f)
+            size = rand.choice([0, 14, bound, bound + rand.randint(1, 900), rand.randint(14, 30_000)])
+            if f.key in fresh:
+                size = min(size, bound)
+            if size:
+                hidden.update(_sized(f.key, max(size, 14)))
+        real = sum(sf.entry_bytes(k, v) for k, v in hidden.items())
+        if real > cap - 20:
+            continue
+        start = rand.randint(12, cap - real)
+        size = rand.choice([start, 12, start + 1, half, half + 1, cap - real, cap - real + 1])
+        said = _says(held, {**_sized("note", start), **hidden},
+                     {**_sized("note", max(12, size)), **hidden}, fresh)
+        kept = sum(store._kept_bytes(f, sf.entry_bytes(f.key, hidden[f.key]) if f.key in hidden else 0)[0]
+                   for f in fields if f.key not in fresh)
+        assert kept >= sum(sf.entry_bytes(k, v) for k, v in hidden.items() if k not in fresh)
+        if not fresh:
+            assert said == "ok" or size > start
+            if size > start and kept <= half and size <= half:
+                assert said == "ok"
+        room, over = room + (kept <= half), over + (kept > half)
+    assert min(room, over) > 300 and real_cap == []
 
 
 def test_a_hidden_formula_over_visible_data_does_not_stop_an_equal_text(real_cap) -> None:
