@@ -4,7 +4,7 @@
 
 > **Status: ACTIVE, 2026-12-08.** Each slice builds dark. The owner asked for this spec and its tasks in chat: "yes write the spec and tasks for steps 2-4". The steps come from the agent's answer to an owner question. The owner asked for the best way to query a large inbox for insights, and whether we have it.
 
-> **Owner questions.** §10 holds five. The flips of MIQ-2, MIQ-8 and MIQ-10 wait on the first four. Q-MIQ-5 has a default, and it stops nothing.
+> **Owner questions.** §10 holds five. The flips of MIQ-2, MIQ-8 and MIQ-10 wait on the first four. Q-MIQ-5 has a default, so it stops no build. The flip of MIQ-2 waits for its answer too.
 
 > **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1, the MIQ-1 gain, Q-MIQ-5 and the RELEASE of tasks 6500 and 6595. MIQ-3 (task 5657) is built dark on 2026-12-22, behind the same flag. Its run on production waits for that flip.
 
@@ -27,6 +27,8 @@
 > **Merged, MIQ-9k** (task 6595, PR 5033, 2026-12-25): a scan that reads another amount or another number than the text of its mail stays outside the total, and the answer names it (§5.1, D-EM-78). It is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`, with no migration. One part is live where `EMAIL_INSIGHTS` is on: a total says how many of its facts need a check.
 
 > **Built, not merged, MIQ-9o** (task 6790, 2026-12-24): two forms of one number, such as "PO 77" and "PO-77", are one order (§6.2, D-EM-79). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. A second part is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`: a scan with the number of a good scan and another amount is in doubt (§5.1). The doubles that are stored today stay.
+
+> **Built, not merged, MIQ-9p** (tasks 6793 and 6571, 2026-12-25): the sender of a forward is not the vendor (§6.2, D-EM-80). Two vendors that one colleague forwards are two orders. An invoice that the vendor sends and a colleague forwards is one. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The orders that are lost today stay lost, and the doubles that are stored today stay.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -804,13 +806,54 @@ This table is for a PO:
 | PO/20267, PO-77² | `20267`, `77 2` | Two. A border never goes |
 
 - ⚠️ **A form alone never joins two orders.** The type, the amount, the currency and the mailbox must be equal too. The sender must be of the same company, or the same address at a free-mail host.
-- ⚠️ **Two vendors behind one sender.** A colleague forwards INV-001 of vendor A, and later INV-1 of vendor B, with one amount. The sender has one domain. In two threads the zeros are the only proof of the second order, so the two stay two.
+- ⚠️ **Two vendors behind one sender.** A colleague forwards INV-001 of vendor A, and later INV-1 of vendor B, with one amount. The sender has one domain. In two threads the zeros prove the second order, so the two stay two. MIQ-9p, below, gives another proof.
 - **Two forms in one source** are one fact. The one with a due date stays. Then the one with more of the direction and the counterpart stays, and else the first. It stays as one whole fact with its own quote. The other one gets no write, because a write of the same source replaces each field of the row.
 - ⚠️ **Money that moved.** Another form of the number joins a `payment_confirmation` or a `credit_note` only inside ONE mail. Two mails with "INV-9" and "INV 9" can be two equal parts of one invoice. The same spelling in two mails counts once, as before.
 - **The key does not change.** The write looks for a stored row of the same order, under the lock of the mailbox. A match keeps its row, its key, its quote and its mark. With no match, the new row gets the key of before. So a row of before takes a new form. A row with a number alone never adds to the fold of All inboxes, compared with the exact keys. A chase with no number can ("Wrong counts that stay").
 - **Which row.** First a row of the same company. In these, first the row of this source, so a new read keeps it. A row that the member dismissed goes last. Then the oldest. A row of ANOTHER person at a free-mail host is used only when the spelling is equal, as before.
 - The other rules of this section use the row that the write found. So "PO-77" in a second mail also takes the equal text of that mail.
 - **The cost** is one read for each fact with a number and an amount. SQL first compares the digits 1 to 9 of the two numbers. So one amount that comes 10,000 times does not make the read slow.
+
+**The vendor of a forward (MIQ-9p, tasks 6793 and 6571, D-EM-80).** The rules above read the sender as the vendor. For a mail that a colleague forwards, that is wrong in two ways. A colleague forwards two vendors with one amount, and the second order gets no row, with no trace. A vendor sends INV-1, and a colleague forwards it too, and the total counts it twice.
+
+**Who is the vendor.** The code calls no model for this. A person at an OWN domain is a colleague. The own domains are the domain of the mailbox and `org_domains`, with no free-mail host. For each other sender, the vendor is the sender. For a colleague, the code reads the headers in the first 8,000 characters of the stored text (`quoting.quoted_senders`):
+
+- A "From:" line counts when "Sent", "Date", "To", "Subject" or "Cc" starts one of the next 4 lines. ">", "*" and spaces can stand before each one.
+- A line that ends with "wrote:" counts too, also when the mail client broke it into two or three lines.
+- The code leaves out the own domains and the address of the mailbox. With exactly ONE outside party left, that party is the vendor.
+- With none, or with two, the vendor is NOT KNOWN. One header that names a person and no address makes it not known too, because that person can be the second vendor.
+
+A party is a domain, or the address at a free-mail host. "Vendor" is a short word here. For an order that a customer sent, the party is the customer.
+
+**The rule.** Two mails are compared, never two sources of one mail.
+
+1. **Two orders need TWO proofs.** The two parties are known and they differ. The two facts also name a counterpart, and the names do not agree. Then the two facts never join. This holds with a number and with none, and for each type.
+2. **One order needs an equal party.** The type, the form of the number, the amount and the currency are equal, and the two parties are known and equal. Then the two facts join, whatever the two senders are. Two facts that name two different companies do not join. Two facts with another direction do not join, because our PO-77 to a company and the PO-77 of that company to us are two orders.
+3. ⚠️ **Rule 2 is never for a `payment_confirmation` or a `credit_note`.** A second equal part must not go.
+4. **Each other case** is as before. With one proof missing, nothing changes.
+
+**Two names agree** when all the words of one are in the other. The code first removes the legal words, such as "Pvt", "Ltd", "LLP", "Inc", "GmbH" and "M/s". With no word left, a name is missing.
+
+| One name | The other name | Agree |
+|---|---|---|
+| Acme | Acme Pvt Ltd | Yes |
+| Tata | Tata Steel | Yes. A short name of one company is much more usual than two vendors with one number and one amount. So nothing changes for such a pair |
+| Sharma Traders | Sharma Steel | No. One common word is no proof |
+| Pvt Ltd | Acme | One name is missing, so there is no proof |
+
+| Case | Before | Now |
+|---|---|---|
+| Vendor A and vendor B, INV-1, one amount, forwarded by one or two colleagues | 1 | 2 |
+| The same with "INV-1" and "1" in two threads | 1 | 2 |
+| Two vendors, one colleague, one amount and no number, at most 21 days apart | 1 | 2 |
+| One invoice that two colleagues forward | 1 | 1 |
+| Vendor A sends INV-1, and a colleague forwards it, in each order | 2 | 1 |
+| A payment that the vendor sends and a colleague forwards | 2 | 2 |
+| A forward with no header that the code can read | As before | As before |
+
+- **The key.** A new key comes only on a proven collision. When rule 1 proves that the row of the exact key is of another party, the new row gets the exact key, "|" and a hash of its party. The hash needs only the party, so a new version and a second mailbox make the same one. No old key changes. A fact with no number needs no new form, because each new group has its own key.
+- ⚠️ **The party is private and it is no proof of identity.** A sender can write any text. So the code only compares two rows with it. It is in no log, in no answer, not in `counterpart_email` and in no CRM link. The key holds a hash of it and not the address. The colleague stays the sender of the row.
+- **The cost.** A mail of an outside sender sends the same number of statements as before. It reads one text more only when a colleague has a row of the same order. A mail of a colleague reads its own text, and the texts of at most 50 rows that match. All the reads are bound to the mailbox.
 
 ⚠️ **A new version can remove a mark.** A new version of the extractor can read the same source in another way. It can read a number that the old version missed, read another amount, or give no fact at all. `_DELETE_OLDER_SQL` then removes the old row of that source, also when the member marked it. The mark goes with it.
 
@@ -894,6 +937,25 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 13. "0077" and "77" are two orders in two threads, and INV-001 and "1" too. An empty thread id is no thread. In one mail and in one thread they are 1 row.
 14. One body gives "INV-77" with a due date, and "77" with none. The row keeps the due date and the direction.
 
+**Acceptance of MIQ-9p.**
+
+1. Two vendors with one number and one amount, forwarded by one or two colleagues, are 2 rows. This holds in each order, with a PDF or a body, and for "INV-1" and "1". The key of the first row does not change.
+2. The text of vendor B with no number adds no third row.
+3. One invoice that two colleagues forward is 1 row. "Acme" and "Acme Pvt Ltd" are 1 row too, also when the headers differ.
+4. The vendor sends INV-1 and a colleague forwards it, in each order, with a body that has the amount alone. That is 1 row.
+5. One proof alone changes nothing: no header, two vendors in the headers, a header with no address, no name, or equal names.
+6. Two vendors with no number, at most 21 days apart or in one thread, are 2 rows in each order. One vendor is 1 row.
+7. A payment or a credit that the vendor sends and a colleague forwards stays 2 rows.
+8. A second read, a third forward of vendor B, and a new version with a mark keep the 2 rows and the mark.
+9. A sender outside the own domains with the same header changes nothing. A mailbox at a free-mail host with no `org_domains` changes nothing too.
+10. The table of the headers holds. Random text never raises, and 500,000 characters read in time.
+11. The table of the names holds.
+12. Two vendors through the real job give both amounts in the total. `counterpart_email` is still the colleague.
+13. One forward in two pooled mailboxes counts once, also when one row is of before the release.
+14. Random mails with headers and two vendors lose no order.
+15. Our PO-77 to a company and the PO-77 of that company to us are 2 rows. Two facts that name two companies never join by rule 2.
+16. No log, no answer and no key holds the party. No read of a text leaves the mailbox.
+
 **Wrong counts that stay.**
 
 - Too high: a reminder with no number in a new thread, more than 21 days after the first mail of its group.
@@ -916,7 +978,7 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too low: the same two facts in a scan, after a body that gives the number. The number of the body comes first, so it takes the second fact of the scan, as before MIQ-9j.
 - ⚠️ Too low (MIQ-9j): a standing PO. The customer orders each month with the same number and the same amount. Each month is the same fact, so all the months count once, in the period of the mail that the job read first. Each other month or year shows zero. The job reads the mail of the last 24 hours before the backlog, so on a new mailbox the earlier months can show zero. Before, the text of a month in a new thread made its own row, when the last such row was more than 21 days old.
 - ⚠️ Too low (MIQ-9j): the job read a wrong number, such as a customer code, a quote number, or the PO number on an invoice, that two orders share. With the same amount, the two count once. So equal monthly invoices on one PO count once, when the text of each mail has no number.
-- ⚠️ Too low (MIQ-9j): an invoicing service sends INV-000001 for many vendors from one address. Two vendors with the same number and the same amount count once, because the key does not hold the vendor.
+- ⚠️ Too low (MIQ-9j): an invoicing service sends INV-000001 for many vendors from one address. Two vendors with the same number and the same amount count once, because the key does not hold the vendor. MIQ-9p does not help, because that sender is no colleague.
 - Too low (MIQ-9j): a request for each equal part of one invoice, with the number of the invoice in each mail. The requests count once.
 - Too low: equal payments or credits of one invoice, when each mail gives only the number, or when the mails are in one thread. They count once, as before. When the texts are at most 21 days apart, they join too.
 - Too low (MIQ-9j): the first mail of PO-77 loses its row, and the second mail left no trace. The removal of older mail by date does this. So does a new version that no longer reads the number in the first mail. Only a new read of the second mail brings the order back.
@@ -928,12 +990,25 @@ A mailbox that starts on day 15 reads day 15 first, then day 0, then day 30 when
 - Too high (MIQ-9o): a receipt that comes again in a new mail with another form of its number.
 - ⚠️ Too low (MIQ-9o): one company has two series, such as INV-7 and BILL-7, or PO-77 and Order 77. With one amount, the two orders count once.
 - Too low (MIQ-9o): two orders in one mail or one thread that differ only in their zeros, such as A00B1 and A0B1.
-- ⚠️ Too low (MIQ-9o): two vendors in ONE mail or ONE thread, with one amount and one form. "INV-001" of one vendor and "1" of the other count once.
-- ⚠️ Too low: two vendors behind one sender, with one exact number and one amount. Task 6793 owns the repair.
+- ⚠️ Too low (MIQ-9o): two vendors in ONE mail, with one amount and one form. "INV-001" of one vendor and "1" of the other count once. In two mails of one thread they count once when a proof of MIQ-9p is missing.
+- ⚠️ Too low (MIQ-9p): two vendors behind a colleague with one amount, when one of the two proofs is missing. Examples are a new mail with only the PDF, a header with no address, a header in another language, a mail stored as HTML only, and a header after 8,000 characters. A fact with no name, two facts that name our own company, and names such as "Tata" and "Tata Steel" are more.
+- ⚠️ Too low (MIQ-9p): two vendors in one mail, or in the headers of one mail. The vendor is then not known.
+- ⚠️ Too low (MIQ-9p): a colleague quotes an old mail of vendor A and attaches a new bill of vendor B with no header of B. The headers then name A only. When the bill also gives no name, and vendor A sent the same number, amount and direction, the bill of B gets no row.
+- Too low (MIQ-9p): one company with one domain and two units that each send INV-1 for one amount. One unit sends it to the member, and a colleague forwards the other one. The two now count once. Two such mails from the company itself did before too.
+- Too low (MIQ-9p): the orders that were lost before stay lost. Only a second read of the mail brings them back. That reset is OWNER-GATE, and it costs credits.
+- ⚠️ Too high (MIQ-9p, task 6571): a forward by a person OUTSIDE the own domains, such as an accountant or a second company. The code reads no header of such a mail, so the invoice counts twice. Put a second company domain in `org_domains`.
+- Too high (MIQ-9p): the vendor sends an invoice with no number, and a colleague forwards it.
+- Too high (MIQ-9p): the vendor sends an invoice and a colleague forwards it, but the forward has no readable header, names another company, or has another direction. When the code is not sure, it shows the double.
+- Too high (MIQ-9p): one invoice with two outside parties in its two headers, and two names that share too few words.
+- Too high (MIQ-9p): the doubles that are stored today. A merge of rows is a production data write.
+- Too high (MIQ-9p): the mail of the vendor in one pooled mailbox, and the forward in another one. As before.
+- Too high (MIQ-9p): two pooled mailboxes that each read the forwards of two vendors in another order. The fold gives 3 for 2 orders. Both mailboxes must hold both forwards, so this is very rare.
+- Too high (MIQ-9p): a chase of a colleague with the amount alone, in the thread of a forward that joined the row of the vendor. The forward left no trace in its thread.
+- Dark (MIQ-9p): two scans in doubt of two vendors, with one number and one amount. They make one key, so the answer names one of them.
 - Dark (MIQ-9o): a mail gives INV-001 for 5,000, and a scan in it gives INV-1 for 6,000. The scan is in doubt. When it is a real second order, it is outside the total, and the answer names it.
 - Too low (MIQ-9o): two orders that differ only in a symbol, such as "PO-77*" and "PO-77", with one company and one amount.
 - Too low (MIQ-9o): a company that starts its numbers again each year. "INV-1" of one year and "INV 1" of the next, with one amount, count once.
-- ⚠️ Too low (MIQ-9o): colleagues who forward the invoices of many vendors. "INV-1" of one vendor and "1" of another, with equal zeros and one amount, count once.
+- ⚠️ Too low (MIQ-9o): colleagues who forward the invoices of many vendors. "INV-1" of one vendor and "1" of another, with equal zeros and one amount, count once when a proof of MIQ-9p is missing.
 - Too high (MIQ-9o): one order in two threads that writes the zeros in two ways. A PDF with "PO-0077" and a body with "PO-77" that somebody sends again in a new thread gives a second row for the body.
 - Too high: two scans of one mail that give one payment, when one of them also gives it with no number. The scan that goes first owns the number. When that is the scan with both facts, the fact with no number stays as a second row. The order of the files is stable, so the total is too, but no order is right for each mail.
 - Too high (MIQ-9o): a chase with the amount alone, in a thread whose mail gave another form of the number. That mail joined the row of another thread and left no trace, so nothing in this thread takes the chase. Two colleagues who chase there make two more rows. Two pooled mailboxes can count one more too, when only one of them holds the first mail. An equal spelling had this limit before.
@@ -1124,6 +1199,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9l | 2 | All the facts of one mail in one transaction, with a savepoint for each source (§5.1) | HIGH (a money total, the write path) | **Merged 2026-12-24 (PR 4985).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py` | A failed second write leaves the mail unread, and the next batch gives each order once. A scan that fails 3 times keeps the facts of the text, and the mail counts in `gave_up`. A restart between two sources leaves no fact. Two runners on one mail do not stop each other | MIQ-9j | 6717 |
 | MIQ-9m | 2 | No write of the facts job lands on another mail that the sync put on the row (§5.1) | HIGH (private mail and a money total) | **Merged 2026-12-24 (PR 5027).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_row_of_another_mail_r8.py` | The real sync puts another mail on the row during a model call. No fact, no mark, no try and no clock of the old mail lands. The next batch gives the order of the new mail. The same holds for a mail with no finance and for a late file. The same mail with an id that comes later keeps its facts | MIQ-9l, MIQ-9i | 6731 |
 | MIQ-9o | 2 | Two forms of one number, such as "PO 77" and "PO-77", are one order (§6.2, D-EM-79). A scan with the number of a good scan and another amount is in doubt (§5.1) | HIGH (a money total over private mail, the write path) | **Built, not merged, 2026-12-24.** AGENT-SAFE, with no migration. No flip of its own. The scan part is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`. A repair of the stored doubles is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | "PO 77" in the text and "PO-77" in the PDF of one mail count once. The number in a later mail joins too, and it takes the equal text of that mail. Each row of the table of forms holds. Another amount, type, currency, company or mailbox makes a second row | MIQ-9k | 6790 |
+| MIQ-9p | 2 | The sender of a forward is not the vendor (§6.2, D-EM-80). Two vendors behind one colleague are two orders, and an invoice that the vendor sends and a colleague forwards is one | HIGH (a money total over private mail, the write path) | **Built, not merged, 2026-12-25.** AGENT-SAFE, with no migration. No flip of its own. A second read of the lost orders, and a repair of the stored doubles, are OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py`, `test_mail_text_linear.py` | A colleague forwards INV-1 of two vendors for one amount, and the total holds both. The vendor sends INV-1 and a colleague forwards it, and the total holds it once. With one proof missing, the count is the one of before. No old key changes. No log and no answer holds the vendor of a header | MIQ-9o | 6793, 6571 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
