@@ -1339,7 +1339,7 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
     share sends it (SHARE-3a-3a), and the reach of a role map (SHARE-1g-1)."""
     app = _app_id(app_id)
     await db.execute(text(_AUDIENCE_PLAN_SQL))
-    bind = {"app": app, "owner": (owner or "").strip().lower(), "after": after,
+    bind: dict[str, Any] = {"app": app, "owner": (owner or "").strip().lower(), "after": after,
             "page": AUDIENCE_PAGE}
     if only is not None:
         # Only a person on the page has each team, and a role map names 200 people.

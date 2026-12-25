@@ -48,6 +48,8 @@ Gate: AGENT-SAFE. After SHARE-1f-2 and SHARE-3a-3a
 
 **What `can` does not tell** is the list in the docstring of `viewer.can_do`.
 
+⚠️ `can` speaks of one role alone. A person in two roles reads the union of both.
+
 Verify: `uv run pytest tests/unit/test_studio_install_roles_r8.py tests/unit/test_studio_install_rights_r8.py tests/unit/test_studio_package_install_r8.py tests/unit/test_studio_package_viewer_r8.py tests/unit/test_studio_route_gate.py -q` on a database, then `ruff` and `mypy`.
 
 ## Done when
