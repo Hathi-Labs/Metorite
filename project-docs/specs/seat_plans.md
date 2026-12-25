@@ -146,7 +146,7 @@ The owner accepted these rules on 2026-11-01 (PLN-Q3).
 6. **Extra usage is OFF by default.** It draws prepaid credits only, so nobody is billed after the fact.
 7. **Work for a member draws that member's allowance.** That covers chat, triage of their mailbox, and their agents.
 8. **Work with no member draws an org pool.** Each plan includes a pool of 10% of the sum of the seat allowances. Past the pool, the work draws prepaid credits.
-9. **Only a proven member draws an allowance** (PLN-6). A call with no proof is system work.
+9. **Only a proven member draws an allowance** (PLN-6a to PLN-6d). A call with no proof is system work.
 10. **An optional ceiling per AI tier** is data on the tier row. The operator uses it if one feature eats the month.
 
 **What a member sees (D66):** a percent of this month's allowance and the reset date. **What an admin sees:** credits per member and per tier. Nobody sees a model name.
@@ -389,7 +389,7 @@ Nothing here charges anybody, and it can start now.
 |---|---|---|---|---|---|---|---|
 | PLN-6a | 1285 | `usage_event.member_proven`, and the list of the paths to the Router | HIGH | AGENT-SAFE | None | A test lists the Router callers and fails on a new path with no proof. Each usage row says if the member was proved. | `test_member_paths_send_proof.py`, `test_customer_console_router.py::TestTheUsageRowKeepsTheProof` |
 | PLN-6b | 6800 | The three web chat calls name a proven member | STANDARD | AGENT-SAFE. The flag flip is OWNER-GATE. | None | The three web rows leave `KNOWN_GAPS`. | `test_member_paths_send_proof.py` |
-| PLN-6c | 6801 | The memory and capability embeddings name a proven member | STANDARD | AGENT-SAFE | None | The three rows leave `KNOWN_GAPS`. | `test_member_paths_send_proof.py` |
+| PLN-6c | 6801 | The memory calls (the mem0 chat model and embedder, the graphiti embedder) and the capability embeddings name a proven member | STANDARD | AGENT-SAFE | None | The three rows leave `KNOWN_GAPS`. | `test_member_paths_send_proof.py` |
 | PLN-6d | 6802 | Read the unproven rows on production, and bind the member in each job that acts for one | STANDARD | AGENT-SAFE. The production read is metorite-78's. | PLN-6a | A live chat turn shows a proven member. Each unproven row that is left is system work. | `test_background_ai_member.py` |
 | PLN-20 | 1293 | The account kind, and one member for an individual | HIGH | AGENT-SAFE | Task 507 for production | The default, the invite refusal and the second-seat refusal pass on a real database. | `test_account_kind_r8.py` |
 | PLN-42 | 1321 | Country, currency and tax ID | HIGH | AGENT-SAFE | Task 507 for production | A new Indian org gets INR and Razorpay. A new foreign org gets USD and the global rail. An old org with a GSTIN keeps working. | `test_org_tax_identity_r8.py` |
@@ -410,8 +410,8 @@ The mask stays dark behind `SEAT_MASK_ORGS`, default OFF.
 | PLN-3b | 6788 | Schedule a downgrade for the end of the period, and cancel it | HIGH | AGENT-SAFE | PLN-3a | A scheduled downgrade applies once, also with two sweeps at the same time. | `test_customer_console_seat_tier_change.py` |
 | PLN-4 | 1283 | Default tier by role and group, and the invite picks a tier. It adds the `seat_tier` field to `POST /registry/members`, and a new invite can change the tier of a person who has not signed in | HIGH | AGENT-SAFE | PLN-2 | The picker and the full-tier case pass in vitest, with four captures. Mira does the same from chat. A member who may not buy seats cannot name a paid tier. A refused tier never loses the invite. | `InviteDialog` tests, and an R8 test of the door |
 | PLN-5 | 1284 | The seat tab shows tiers, and the operator page matches | MEDIUM | AGENT-SAFE. A grant on a live org is OWNER-GATE. | PLN-3 | Each state passes in vitest, with four captures. | Seat tab tests |
-| PLN-9 | 1288 | The seat mask in the one seam, and the Router 402 | HIGH | AGENT-SAFE | PLN-1, PLN-6, PKG-7 | A member's features never exceed the mask. The nav and the API agree. The Router refuses an AI tier the seat lacks. | `test_seat_entitlement_mask.py` |
-| PLN-14 | 1325 | Limits: agents at one time, automations, largest file | MEDIUM | AGENT-SAFE | PLN-1, PLN-6 | A Standard member cannot start a second agent. A downgrade lets three running agents finish. | `test_seat_limits.py` |
+| PLN-9 | 1288 | The seat mask in the one seam, and the Router 402 | HIGH | AGENT-SAFE | PLN-1, PLN-6a, PLN-6b, PKG-7 | A member's features never exceed the mask. The nav and the API agree. The Router refuses an AI tier the seat lacks. | `test_seat_entitlement_mask.py` |
+| PLN-14 | 1325 | Limits: agents at one time, automations, largest file | MEDIUM | AGENT-SAFE | PLN-1, PLN-6a | A Standard member cannot start a second agent. A downgrade lets three running agents finish. | `test_seat_limits.py` |
 | PLN-15 | 1326 | Storage numbers per tier, over the one object store | HIGH | AGENT-SAFE | PLN-1, task 701 | The quota of org A does not touch org B. A delete frees space at once. The nightly recount matches. | `test_storage_quota_r8.py` |
 | PLN-51 | 4483 | Storage packs on top of the tier allowance (D241.7, `front_office_apps.md` §2.8, FO-69). A pack raises the storage Limit of §6. It adds no fourth mechanism. It amends §6 ("Each mechanism reads the tier row"): a pack is per org, so the storage Limit reads the tier row plus the packs of the org. | HIGH | AGENT-SAFE with a test charge. OWNER-GATE: the first live charge. | PLN-1, PLN-1b, PLN-15, task 701 | A full org gets a 413 with a "buy more storage" step. A test sale of a pack raises that org's limit only. Nothing is deleted. | `test_storage_packs_r8.py` |
 
@@ -421,7 +421,7 @@ The flag `SEAT_ALLOWANCE_ORGS` stays default OFF. With it off, nothing changes. 
 
 | Slice | Task | What | Risk | Gate | Blocked by | Done when | Fence |
 |---|---|---|---|---|---|---|---|
-| PLN-7 | 1286 | The allowance in the Router decision | HIGH | AGENT-SAFE | PLN-1, PLN-6, task 517, task 524 | The order of draw, the reset and the degrade pass on a real database. Included draws plus paid draws equal total usage. | `test_seat_allowance_r8.py` |
+| PLN-7 | 1286 | The allowance in the Router decision | HIGH | AGENT-SAFE | PLN-1, PLN-6a, PLN-6b, PLN-6c, PLN-6d, task 517, task 524 | The order of draw, the reset and the degrade pass on a real database. Included draws plus paid draws equal total usage. | `test_seat_allowance_r8.py` |
 | PLN-8 | 1287 | Extra usage, member caps, notices at 80 and 100 percent, through the shell bell (D89) with no app-local copy | HIGH | AGENT-SAFE | PLN-7, task 528 | Each policy passes on a real database. The settings screen has four captures. | `test_extra_usage_r8.py` |
 | PLN-10 | 1289 | The member's usage meter. Chat notices use the shell bell and the Ask bar (D89), with no app-local copy. | LOW | AGENT-SAFE | PLN-7 | Each state passes in vitest. No model name shows. Mira answers "how much AI do I have left?" | Meter tests |
 | PLN-11 | 1290 | Seat-fit suggestions | MEDIUM | AGENT-SAFE | PLN-3, PLN-7 | The rules for up, down and no change pass. The admin applies a suggestion in one click. | `test_seat_fit.py` |
@@ -572,7 +572,7 @@ Survey of 2026-11-02. The notes are filed in full on epic 1273.
 
 - **The allowance is a guess until burn is measured.** Task 524 and Phase 3 replace the guess.
 - **A heavy Max member can cost more than the seat earns.** The allowance caps our cost, and extra usage is prepaid.
-- **An unproven call must never be free.** PLN-6 lands before any allowance binds.
+- **An unproven call must never be free.** PLN-6a, 6b, 6c and 6d all land before any allowance binds.
 - **Max may launch before video works.** §3.2 keeps the row off the page, so Max then sells on capacity, agents and code.
 - **The exchange rate moves.** An INR price is a dated row, so the operator can reprice new sales. Live subscriptions keep their price.
 - **A US or EU route can cost more than DeepSeek's own API.** PLN-Q7 weighs this, and the rate card uses the real cost.

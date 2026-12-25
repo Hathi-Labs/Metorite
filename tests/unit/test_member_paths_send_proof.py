@@ -19,7 +19,8 @@ green. Use a seam that stamps the member. A row in ``KNOWN_GAPS`` needs a task.
 
 ⚠️ **What this cannot see.** The seams take the member from the run context. A
 background job that binds nobody still goes through the right seam, and its
-usage row says ``member_proven = false``. Task 6802 reads that column.
+usage row says ``member_proven = false``. Task 6802 reads that column. Raw HTTP
+to a vendor, with no name of ours in it, is also invisible here.
 """
 from __future__ import annotations
 
@@ -39,16 +40,25 @@ WEB = "workbench/control_plane/src"
 _GW = "apps/services/gateway/gateway"
 _ORCH = "apps/services/orchestrator/orchestrator"
 
-#: A path that names no member today, with the task that closes it.
-KNOWN_GAPS: dict[tuple[str, str], int] = {
-    (f"{WEB}/app/api/agent/chat/route.ts", "web"): 6800,
-    (f"{WEB}/app/api/chat/suggestions/route.ts", "web"): 6800,
-    (f"{WEB}/app/api/chat/sessions/[sessionId]/compact/route.ts", "web"): 6800,
-    ("packages/acb_memory/acb_memory/mem0_client.py", "mem0 config"): 6801,
-    ("packages/acb_memory/acb_memory/graphiti_client.py", "OpenAIEmbedderConfig"): 6801,
-    (f"{_GW}/routes/tasks/capability.py", "aembedding"): 6801,
-    # Speech to text outside the Router. It writes no usage row at all.
-    ("packages/acb_stt/acb_stt/litellm_provider.py", "atranscription"): 517,
+#: A path to the Router that names no member today: how many calls the file
+#: holds, and the task that closes it.
+KNOWN_GAPS: dict[tuple[str, str], tuple[int, int]] = {
+    (f"{WEB}/app/api/agent/chat/route.ts", "web"): (1, 6800),
+    (f"{WEB}/app/api/chat/suggestions/route.ts", "web"): (1, 6800),
+    (f"{WEB}/app/api/chat/sessions/[sessionId]/compact/route.ts", "web"): (1, 6800),
+    ("packages/acb_memory/acb_memory/mem0_client.py", "mem0 config"): (2, 6801),
+    ("packages/acb_memory/acb_memory/graphiti_client.py", "OpenAIEmbedderConfig"): (1, 6801),
+    (f"{_GW}/routes/tasks/capability.py", "aembedding"): (1, 6801),
+}
+
+#: AI outside the Router: a vendor gets the call, and no usage row exists. Task
+#: 517 owns these. The scan finds the first one. The others are raw HTTP to a
+#: vendor, which no name gives away, so a person listed them by hand.
+OUTSIDE_THE_ROUTER = {("packages/acb_stt/acb_stt/litellm_provider.py", "atranscription"): 1}
+RAW_VENDOR_HTTP = {
+    "packages/acb_stt/acb_stt/assemblyai_provider.py": "assemblyai",
+    f"{_GW}/routes/notes/live.py": "deepgram",
+    f"{_GW}/routes/observability.py": "pixellab",
 }
 
 #: Each call of a Console AI client. The value is how many calls the file holds.
@@ -62,6 +72,11 @@ CONSOLE_CALLS: dict[tuple[str, str], int] = {
     ("packages/acb_llm/acb_llm/routed.py", "chat_completion_on_console"): 1,
     ("packages/acb_llm/acb_llm/routed.py", "images_on_console"): 1,
     ("packages/acb_llm/acb_llm/decide.py", "decide_on_console"): 1,
+    # `acb_llm.decide`, the function over that client.
+    (f"{_GW}/routes/shell/intent.py", "decide"): 1,
+    (f"{_GW}/decide_features.py", "decide"): 1,
+    ("packages/acb_skills/acb_skills/decide_tools.py", "decide"): 2,
+    ("packages/acb_skills/acb_skills/narrowing.py", "decide"): 1,
     ("packages/acb_skills/acb_skills/sandbox_meter.py", "sandbox_admit_on_console"): 1,
     ("packages/acb_skills/acb_skills/sandbox_meter.py", "sandbox_record_on_console"): 1,
 }
@@ -70,23 +85,25 @@ CONSOLE_CALLS: dict[tuple[str, str], int] = {
 #: `_router_call` returns the dict of `run_attribution` beside its payload.
 ATTRIBUTION = {"_attribution", "run_attribution", "_router_call"}
 
-#: A place that looks like a door and needs no proof, with the reason.
-NOT_A_MEMBER_PATH: dict[tuple[str, str], str] = {
-    ("packages/acb_llm/acb_llm/attribution.py", "AsyncOpenAI"):
-        "the body of attributed_openai itself",
-    ("packages/acb_memory/acb_memory/graphiti_client.py", "LLMConfig"):
-        "its client is the attributed_openai that the same file builds",
-    (f"{_GW}/main.py", "acompletion"):
-        "the cache prewarm: operator spend, and no member asked",
-    (f"{_GW}/routes/v1_compat.py", "acompletion"):
-        "the direct arm that a box without the Router uses. It writes no usage row",
-    ("packages/acb_llm/acb_llm/client.py", "acompletion"):
-        "the direct arm that a box without the Router uses. It writes no usage row",
-    ("packages/acb_llm/acb_llm/context.py", "acompletion"):
-        "the direct arm that a box without the Router uses. It writes no usage row",
-    (f"{_GW}/routes/settings.py", "raw post"): "the health ping",
-    (f"{_GW}/routes/v1_compat.py", "raw post"): "the route itself",
-    (f"{_GW}/main.py", "raw post"): "the route itself",
+#: A call that splats a parameter. Its own caller builds the dict with the proof,
+#: and this scan does not follow it.
+SPLATS_A_PARAMETER = {
+    (f"{_GW}/decide_features.py", "decide"),
+    ("packages/acb_skills/acb_skills/narrowing.py", "decide"),
+}
+
+#: A place that looks like a door and needs no proof: how many calls the file
+#: holds, and the reason.
+NOT_A_MEMBER_PATH: dict[tuple[str, str], tuple[int, str]] = {
+    ("packages/acb_llm/acb_llm/attribution.py", "AsyncOpenAI"): (1, "the body of attributed_openai itself"),
+    ("packages/acb_memory/acb_memory/graphiti_client.py", "LLMConfig"): (1, "its client is the attributed_openai that the same file builds"),
+    (f"{_GW}/main.py", "acompletion"): (1, "the cache prewarm: operator spend, and no member asked"),
+    (f"{_GW}/routes/v1_compat.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
+    ("packages/acb_llm/acb_llm/client.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
+    ("packages/acb_llm/acb_llm/context.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
+    (f"{_GW}/routes/settings.py", "raw post"): (1, "the health ping"),
+    (f"{_GW}/routes/v1_compat.py", "raw post"): (2, "the route itself"),
+    (f"{_GW}/main.py", "raw post"): (3, "the route itself"),
 }
 
 #: A file that builds a Copilot SDK provider dict. `_copilot_session` stamps it.
@@ -126,6 +143,44 @@ def _from_attribution(value: ast.expr | None) -> bool:
     return isinstance(value, ast.Call) and _name(value.func) in ATTRIBUTION
 
 
+def _decide_names(tree: ast.AST) -> set[str]:
+    """What the file calls ``acb_llm.decide``, as a function or as a module.
+
+    Its ``member_proven`` defaults to False, so a caller must pass it. Many
+    other functions are named ``decide``, so only an import of ours counts.
+    """
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("acb_llm"):
+            out |= {a.asname or a.name for a in n.names if a.name == "decide"}
+        elif isinstance(n, ast.Import):
+            out |= {a.asname or "acb_llm" for a in n.names if a.name == "acb_llm.decide"}
+    return out
+
+
+def _calls_decide(func: ast.expr, names: set[str]) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id in names
+    root = func
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    return _name(func) == "decide" and isinstance(root, ast.Name) and root.id in names
+
+
+def _aliases(tree: ast.AST, clients: set[str]) -> list[int]:
+    """Each line that gives a Console client a second name, which hides a call."""
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    return [
+        n.lineno for n in ast.walk(tree)
+        if isinstance(n, ast.Name | ast.Attribute) and _name(n) in clients
+        and id(n) not in called
+    ] + [
+        n.lineno for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+        for a in n.names
+        if a.name in clients and a.asname not in (None, a.name)
+    ]
+
+
 def _attribution_names(tree: ast.AST) -> set[str]:
     """Each variable of the file that holds the result of an attribution seam."""
     return {
@@ -158,14 +213,20 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
     attributed = False
     providers: list[int] = []
     docs, names = _docstrings(tree), _attribution_names(tree)
+    deciders = _decide_names(tree)
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             name, given = _name(n.func), {k.arg for k in n.keywords}
             if name == "attributed_openai":
                 attributed = True
-            elif name in clients:
+            elif name in clients or _calls_decide(n.func, deciders):
+                name = name if name in clients else "decide"
                 doors.append((path, name))
-                if "member_proven" not in given and not _splats_attribution(n, names):
+                if any(k.arg == "member_proven" and isinstance(k.value, ast.Constant)
+                       and k.value.value is not True for k in n.keywords):
+                    wrong.append(f"{path}:{n.lineno} {name} says that nobody is proved")
+                if ("member_proven" not in given and not _splats_attribution(n, names)
+                        and (path, name) not in SPLATS_A_PARAMETER):
                     wrong.append(f"{path}:{n.lineno} {name} passes no member_proven")
             elif name in _VENDOR_CALLS or (
                     given & {"base_url", "api_base"} and "api_key" in given):
@@ -182,6 +243,8 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
         elif (isinstance(n, ast.Constant) and isinstance(n.value, str)
                 and id(n) not in docs and _DOOR.search(n.value)):
             doors.append((path, "raw post"))
+    wrong += [f"{path}:{line} gives a Console client a second name"
+              for line in _aliases(tree, clients)]
     if providers and not attributed and path not in COPILOT_PROVIDERS:
         wrong.append(f"{path}:{providers[0]} builds a provider that nothing stamps")
     return doors, wrong
@@ -203,7 +266,7 @@ def scanned() -> tuple[Counter, list[str]]:
     # A file with none of these words holds no door. Most files hold none, and
     # the parse is the slow part.
     words = re.compile("|".join(
-        sorted(clients | _VENDOR_CALLS | {"base_url", "api_base", "completions"})))
+        sorted(clients | _VENDOR_CALLS | {"base_url", "api_base", "completions", "acb_llm"})))
     for p in _python_files():
         source = p.read_text(encoding="utf-8")
         if not words.search(source) and "/embeddings" not in source:
@@ -214,15 +277,15 @@ def scanned() -> tuple[Counter, list[str]]:
     return doors, wrong
 
 
-def _web_doors() -> set[tuple[str, str]]:
-    out = set()
+def _web_doors() -> dict[tuple[str, str], int]:
+    out = {}
     for p in (ROOT / WEB).rglob("*.ts*"):
         if ".test." in p.name:
             continue
         lines = [ln for ln in p.read_text(encoding="utf-8").splitlines()
                  if not ln.lstrip().startswith(("//", "*", "/*"))]
-        if any(_WEB_DOOR.search(ln) for ln in lines):
-            out.add((p.relative_to(ROOT).as_posix(), "web"))
+        if found := sum(len(_WEB_DOOR.findall(ln)) for ln in lines):
+            out[(p.relative_to(ROOT).as_posix(), "web")] = found
     return out
 
 
@@ -230,28 +293,30 @@ def test_each_door_passes_the_proof_or_is_stamped(scanned):
     assert scanned[1] == []
 
 
-def test_each_python_door_is_on_a_list(scanned):
-    doors, listed = scanned[0], {**CONSOLE_CALLS, **NOT_A_MEMBER_PATH, **KNOWN_GAPS}
-    new = sorted(set(doors) - set(listed))
-    assert not new, (
-        f"new paths to the AI Router: {new}. Use attributed_openai or a "
-        "completion of acb_llm, which carry the signed member")
-
-
-def test_a_console_client_gets_no_second_call_unseen(scanned):
-    clients = _console_clients()
-    assert {k: n for k, n in scanned[0].items() if k[1] in clients} == CONSOLE_CALLS
+def test_each_python_door_is_on_a_list_with_its_count(scanned):
+    """A new door, a second door in a listed file, and a stale row all fail."""
+    listed = {
+        **CONSOLE_CALLS, **OUTSIDE_THE_ROUTER,
+        **{k: n for k, (n, _) in NOT_A_MEMBER_PATH.items()},
+        **{k: n for k, (n, _) in KNOWN_GAPS.items() if k[1] != "web"},
+    }
+    found = dict(scanned[0])
+    wrong = {k: (found.get(k, 0), listed.get(k, 0))
+             for k in found.keys() | listed.keys() if found.get(k, 0) != listed.get(k, 0)}
+    assert not wrong, (
+        f"paths to the AI Router that the lists do not match (found, listed): {wrong}. "
+        "Use attributed_openai or a completion of acb_llm, which carry the signed "
+        "member. Lower or remove a row when you close a gap")
 
 
 def test_each_web_door_is_a_known_gap():
     """The browser app must call the gateway's own routes, which know the member."""
-    assert _web_doors() == {k for k in KNOWN_GAPS if k[1] == "web"}
+    assert _web_doors() == {k: n for k, (n, _) in KNOWN_GAPS.items() if k[1] == "web"}
 
 
-def test_no_row_of_the_lists_is_stale(scanned):
-    """A gap that somebody closed must leave the list, or it hides the next one."""
-    listed = {**NOT_A_MEMBER_PATH, **{k: v for k, v in KNOWN_GAPS.items() if k[1] != "web"}}
-    assert set(listed) <= set(scanned[0]), set(listed) - set(scanned[0])
+@pytest.mark.parametrize(("path", "vendor"), RAW_VENDOR_HTTP.items())
+def test_the_raw_vendor_calls_are_still_where_the_list_says(path, vendor):
+    assert vendor in (ROOT / path).read_text(encoding="utf-8").lower()
 
 
 def test_the_copilot_session_stamps_its_provider():
@@ -267,6 +332,13 @@ def test_the_copilot_session_stamps_its_provider():
      "chat_completion_on_console", False),
     ("p, who, n = _router_call(t)\nawait chat_completion_on_console(p, **who)",
      "chat_completion_on_console", False),
+    ("await chat_completion_on_console(p, member=m, member_proven=False)",
+     "chat_completion_on_console", True),
+    ("from acb_llm.decide import decide\nawait decide(s, q, member=m)", "decide", True),
+    ("from acb_llm import decide as d\nawait d.decide(s, q, member=m)", "decide", True),
+    ("from .policy import decide\ndecide(s)", None, False),
+    ("from acb_auth.console_resolve import images_on_console as c\nc(p)", None, True),
+    ("fn = console_resolve.images_on_console\nfn(p)", None, True),
     ("AsyncOpenAI(base_url=b, api_key=k)", "AsyncOpenAI", False),
     ("await litellm.acompletion(model=m)", "acompletion", False),
     ("await http.post(f'{base}/v1/chat/completions', json=b)", "raw post", False),
