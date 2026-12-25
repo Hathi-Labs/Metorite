@@ -30,7 +30,7 @@ def _write(root: Path, path: str, body: str = "X = 1\n") -> None:
 
 def _entry(root: Path, **over) -> dict:
     sources = over.pop("sources", [SCANNER])
-    return {"scan": ["src"], "files": ["lib/one.py"], "sources": sources,
+    return {"scan": ["src"], "files": ["lib/one.py"], "loads": ["mods"], "sources": sources,
             "sig": sel.scan_signature(sources, root), **over}
 
 
@@ -45,6 +45,10 @@ def repo(tmp_path: Path) -> Path:
     _write(tmp_path, "lib/one.py")
     _write(tmp_path, "lib/two.py")
     _write(tmp_path, "srcs/a.py")
+    _write(tmp_path, "mods/router.py")
+    _write(tmp_path, "mods/new.py")
+    _write(tmp_path, "mods/deep/x.py")
+    _write(tmp_path, "mods/notes.md")
     _write(tmp_path, "src/new/deep.py")
     _write(tmp_path, "scripts/scan_map.py")
     _write(tmp_path, "scripts/scan_map_plugin.py")
@@ -64,9 +68,11 @@ def _left_out(root: Path, *changed: str) -> bool:
 def test_a_scanner_that_reads_nothing_of_the_change_is_left_out(repo):
     assert _left_out(repo, "lib/two.py")
     assert _left_out(repo, "tests/unit/test_leaf.py", "srcs/a.py")
+    assert _left_out(repo, "mods/deep/x.py", "mods/notes.md"), "only the Python files beside a loaded module"
 
 
-@pytest.mark.parametrize("changed", ["src/a.py", "src/new/deep.py", "lib/one.py", SCANNER])
+@pytest.mark.parametrize("changed", [
+    "src/a.py", "src/new/deep.py", "lib/one.py", "mods/router.py", "mods/new.py", SCANNER])
 def test_a_scanner_runs_when_the_change_is_in_what_it_read(repo, changed):
     assert not _left_out(repo, "lib/two.py", changed)
 
@@ -118,7 +124,7 @@ def test_a_source_that_is_gone_runs(repo):
 
 
 @pytest.mark.parametrize("over", [
-    {"scan": None}, {"scan": "lib"}, {"files": None}, {"scan": [1]}, {"sig": None}, {"sources": []},
+    {"scan": None}, {"scan": "lib"}, {"files": None}, {"scan": [1]}, {"loads": None}, {"sig": None}, {"sources": []},
 ])
 def test_an_entry_of_another_shape_runs(repo, over):
     _save(repo, {SCANNER: _entry(repo, **over)})
@@ -152,7 +158,7 @@ def test_the_gate_uses_the_map_and_keeps_each_safety_fence(repo, monkeypatch):
 
 def _seen(**over) -> dict:
     return {"folders": ["src", "src/deep"], "files": ["src/a.py", "lib/one.py"], "sources": [], "written": [],
-            "child": False, "outcomes": {"passed": 1}, **over}
+            "loads": ["mods/router.py"], "child": False, "outcomes": {"passed": 1}, **over}
 
 
 def test_an_entry_keeps_the_top_folders_and_the_files_outside_them(repo):
@@ -170,6 +176,50 @@ def test_an_entry_goes_old_when_a_helper_with_the_folder_list_changes(repo):
     assert _left_out(repo, "lib/two.py")
     _write(repo, "tests/unit/_roots.py", 'ROOTS = ["src", "lib"]\n')
     assert not _left_out(repo, "lib/two.py")
+
+
+def test_a_module_that_only_the_test_loads_counts_as_read(repo):
+    """test_app_door_coverage.py loads a router by its name in a manifest and checks its routes.
+    No import rule sees that, and the test opens no file of the router (review of PR 5101)."""
+    seen = _seen(loads=["core/log.py", "mods/router.py", "tests/unit/_helper.py"])
+    got = scan_map.entry(SCANNER, seen, repo, {"loads": ["core/log.py"], "files": []})
+    assert got is not None and got["loads"] == ["mods"]
+    assert scan_map.entry(SCANNER, seen, repo)["loads"] == ["core", "mods"], "with no baseline, each load counts"
+
+
+def test_an_entry_goes_old_with_a_test_module_or_a_data_file_that_it_uses(repo):
+    """test_crm_mirror_readonly_scan.py takes its folders from test_crm_mirror_readonly.py."""
+    _write(repo, "lib/list.json", "[]")
+    seen = _seen(loads=["tests/unit/test_leaf.py"], files=["lib/list.json", "lib/gone.json", "lib/all.toml"])
+    _write(repo, "lib/all.toml", "")
+    base = {"loads": [], "files": ["lib/all.toml"]}
+    got = scan_map.entry(SCANNER, seen, repo, base)
+    assert got is not None and got["sources"] == ["lib/list.json", "tests/unit/test_leaf.py", SCANNER]
+    for source in ("lib/list.json", "tests/unit/test_leaf.py"):
+        _save(repo, {SCANNER: scan_map.entry(SCANNER, seen, repo, base)})
+        assert _left_out(repo, "lib/two.py")
+        _write(repo, source, "[1]\n")
+        assert not _left_out(repo, "lib/two.py")
+
+
+def test_the_baseline_only_shrinks_and_the_kept_entries_get_what_left_it(repo):
+    have = {SCANNER: _entry(repo), scan_map.BASELINE: {"loads": ["core/a.py", "old/b.py"], "files": []}}
+    other = "tests/unit/test_leaf.py"
+    got = scan_map.merged(have, {other: _seen(loads=["core/a.py", "mods/router.py"])}, repo)
+    assert got[scan_map.BASELINE]["loads"] == ["core/a.py"]
+    assert got[SCANNER]["loads"] == ["mods", "old"] and got[other]["loads"] == ["mods"]
+    # A test that did not finish loaded too little to say what every test loads.
+    bad = scan_map.merged(have, {other: _seen(loads=[], outcomes={"failed": 1})}, repo)
+    assert bad == have
+
+
+def test_a_few_records_make_no_baseline(repo, monkeypatch):
+    seen = _seen(loads=["core/a.py", "mods/router.py"])
+    few = scan_map.merged({SCANNER: _entry(repo)}, {SCANNER: seen}, repo)
+    assert few[SCANNER]["loads"] == ["core", "mods"] and few[scan_map.BASELINE]["loads"] == []
+    monkeypatch.setattr(scan_map, "MANY", 2)
+    two = {SCANNER: seen, "tests/unit/test_leaf.py": _seen(loads=["core/a.py"])}
+    assert scan_map.merged({}, two, repo)[SCANNER]["loads"] == ["mods"]
 
 
 def test_a_file_that_the_test_made_and_removed_is_left_out(repo):
@@ -202,18 +252,21 @@ def tool(repo, monkeypatch):
     calls: list[str] = []
     other = "tests/unit/test_scan_db.py"
     _write(repo, other, SCANNER_BODY + "_DB" + "_GATE = 1\n")
-    new = _entry(repo, scan=["lib"])
+    _save(repo, {SCANNER: _entry(repo), scan_map.BASELINE: {"loads": [], "files": []}})
+    new = _seen(folders=["lib"], files=[])
     monkeypatch.setattr(scan_map, "ROOT", repo)
     monkeypatch.setattr(sel, "scanning_tests", lambda tests: {SCANNER, other})
     monkeypatch.setattr(scan_map.affected_tests, "scan_map", lambda root: json.loads((repo / sel.SCAN_MAP).read_text()))
-    monkeypatch.setattr(scan_map, "measure", lambda t, limit: (calls.append(t), (t, new, ""))[1])
+    monkeypatch.setattr(scan_map, "measure", lambda t, limit: (calls.append(t), new)[1])
     for v in scan_map.DB_VARS:
         monkeypatch.delenv(v, raising=False)
 
     def run(*argv: str) -> tuple[list[str], dict]:
         calls.clear()
         assert scan_map.main(list(argv)) == 0
-        return list(calls), json.loads((repo / sel.SCAN_MAP).read_text(encoding="utf-8"))
+        saved = json.loads((repo / sel.SCAN_MAP).read_text(encoding="utf-8"))
+        assert saved.pop(scan_map.BASELINE) == {"loads": [], "files": []}
+        return list(calls), saved
 
     return run, other
 
@@ -281,6 +334,7 @@ def test_the_recorder_sees_a_listing_and_a_read_through_a_helper(tmp_path):
     # An import is not a read, and lib/two.py was not opened. in.txt comes with its folder.
     assert seen["files"] == ["data/x.json", "in.txt", "lib/one.py"]
     assert seen["sources"] == ["tests/unit/_look.py", "tests/unit/test_probe.py"]
+    assert {"pkg/mod.py", "tests/unit/_look.py"} <= set(seen["loads"]), "but it is a load"
 
 
 def test_the_recorder_reports_a_child_process(tmp_path):
@@ -295,7 +349,8 @@ def test_the_recorder_reports_a_child_process(tmp_path):
 def test_the_committed_map_has_the_known_shape():
     entries = sel.scan_map()
     assert entries, "tests/scan_map.json is empty or does not parse, so each scanner runs on each PR"
+    assert set(entries.pop(scan_map.BASELINE)) == {"loads", "files"}
     for test, e in entries.items():
         assert test.startswith("tests/unit/test_") and test in e["sources"], test
-        assert set(e) == {"scan", "files", "sources", "sig"}, test
+        assert set(e) == {"scan", "files", "loads", "sources", "sig"}, test
         assert all(isinstance(s, str) and s and not s.startswith("/") for k in ("scan", "files") for s in e[k]), test

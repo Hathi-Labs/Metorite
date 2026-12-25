@@ -1,8 +1,8 @@
 """pytest plugin: which part of the repo does ONE test file look at? (CIV-33f, task 6838)
 
 ``scripts/scan_map.py`` runs one test file in one process with this plugin. An audit hook
-sees each folder listing and each file that opens, whatever library does it. An import is
-left out, because ``affected_tests.select`` follows imports.
+sees each folder listing and each file that opens, whatever library does it. The open of an
+import is left out there. Each repo module that is loaded at the end is a list of its own.
 
 Start pytest in the root of the repo, with ``--scan-map-out=<the JSON file to write>``.
 """
@@ -117,10 +117,13 @@ def pytest_addoption(parser) -> None:
 def pytest_unconfigure(config) -> None:
     global _done
     _done = True
+    # A test can load a router by a name from a manifest. No import rule sees that.
+    loads = {_inside(f) for m in list(sys.modules.values()) if (f := getattr(m, "__file__", None))}
     out = config.getoption("--scan-map-out")
     if out:
         with open(out, "w", encoding="utf-8") as f:
-            json.dump({"folders": sorted(folders), "files": sorted(files), "written": sorted(written), "sources": sorted(sources),
+            json.dump({"folders": sorted(folders), "files": sorted(files), "written": sorted(written),
+                       "sources": sorted(sources), "loads": sorted(x for x in loads if x),
                        "child": child, "outcomes": outcomes}, f)
 
 

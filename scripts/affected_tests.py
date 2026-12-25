@@ -51,6 +51,7 @@ import ast
 import functools
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -465,18 +466,21 @@ def scan_signature(sources: list[str], root: Path = ROOT) -> str:
 def scan_entry_counts(entry: object, root: Path = ROOT) -> bool:
     """True when the entry has the known shape and none of its sources changed since."""
     try:
-        lists = [entry[k] for k in ("scan", "files", "sources")]  # type: ignore[index]
+        lists = [entry[k] for k in ("scan", "files", "loads", "sources")]  # type: ignore[index]
         if not all(isinstance(v, list) and all(isinstance(s, str) for s in v) for v in lists):
             return False
-        return bool(lists[2]) and scan_signature(lists[2], root) == entry["sig"]  # type: ignore[index]
+        return bool(lists[3]) and scan_signature(lists[3], root) == entry["sig"]  # type: ignore[index]
     except (KeyError, TypeError, OSError):
         return False
 
 
 def scan_hits(entry: dict, changed: list[str]) -> bool:
-    """True when a changed file is one that the test read, or is below a folder that it listed."""
+    """True when a changed file is one that the test read, or is below a folder that it listed,
+    or is a Python file in the folder of a module that it loaded."""
     return any(
-        c in entry["files"] or any(d == "." or c.startswith(f"{d}/") for d in entry["scan"])
+        c in entry["files"]
+        or (c.endswith(".py") and os.path.dirname(c) in entry["loads"])
+        or any(d == "." or c.startswith(f"{d}/") for d in entry["scan"])
         for c in changed
     )
 

@@ -1671,8 +1671,11 @@ lists and each file that it reads. The result is `tests/scan_map.json`.
 
 - The map has an entry for it.
 - The test, each repo file that did its listing, and each test helper or script that it names
-  have the same text as at the measurement.
+  have the same text as at the measurement. So have each test module that it imports and each
+  data file that it read.
 - No changed file is in a folder that it listed, and it read no changed file.
+- No changed Python file is beside a module that it loaded. A test can load a router by a name
+  from a manifest, and no import rule sees that. The modules that every test loads do not count.
 - The change deletes no file. Python reports no event when a test asks if a file exists.
 - The test is not in `python.safety`. Those files run on each pull request, as before.
 
