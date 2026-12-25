@@ -832,6 +832,22 @@ def test_the_workflow_channel_post_level_table_is_tenant_scoped() -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_workflow_http_hosts_table_is_tenant_scoped() -> None:
+    """FO-62a (task 4476, ``workflows_app.md`` §16.6). A row names a host that
+    the workflows of one organization may call. It may not be exempt, and the
+    committed policy phase must carry it (R5). Mutation: remove the table from
+    ``generated/04``, and this fails."""
+    table = "workflow_http_hosts"
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_crm_consents_table_is_tenant_scoped() -> None:
     """CRM-FORMS S4 (task 1439, ``crm_conversational.md`` S4 build notes,
     migration 622). A consent row holds what an outside person agreed to,

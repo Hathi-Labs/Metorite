@@ -701,7 +701,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ## 16. Workflow parity with n8n (WS-FO, D241, 2026-11-30)
 
-**Status: SPECIFIED, 2026-11-30 (FO-25, task 4440).** FO-W3 (§16.4) is built. Nothing else of this section is. The plan that orders it is `front_office_apps.md` §5 and its Rungs 5 and 9 (WS-FO, epic task 4425). That plan holds the full parity table against n8n. This section holds the rows that the table names as new, and the scope of tasks 4403, 4404 and 4405.
+**Status: SPECIFIED, 2026-11-30 (FO-25, task 4440).** FO-W3 (§16.4) is built. FO-61a (§16.5) and FO-62a (§16.6, dark) are built too. Nothing else of this section is. The plan that orders it is `front_office_apps.md` §5 and its Rungs 5 and 9 (WS-FO, epic task 4425). That plan holds the full parity table against n8n. This section holds the rows that the table names as new, and the scope of tasks 4403, 4404 and 4405.
 
 **Anchor.** `origin/main` at `adddd7cfbb`, read on 2026-11-30. Each path below exists on that commit, unless the text says "planned".
 
@@ -793,14 +793,16 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ### 16.6 FO-62: the host allow list of `http.request` (task 4476, HIGH, Rung 9)
 
+**Status: FO-62a BUILT, dark, 2026-12-25.** It is the server part: the table, the check and the two routes. FO-62b, the settings screen, is not built.
+
 **The decision.** D241.10 (Q4): keep `http.request`, and restrict it to an allow list of hosts for each org. An authenticated call goes through an API connection (D228).
 
 1. **Today.** `http.request` (`routes/workflows/tools.py`) calls any public host. `_assert_public_host` refuses a private, loopback, link-local or reserved address. It follows no redirect. Its handler gets no org.
 2. **The list.** A new table holds the hosts of each org, with FORCE RLS and the tenant DEFAULT (R5). Its columns are `organization_id`, `host`, `added_by` and `added_at`. A host is a lower-case DNS name with no port and no wildcard. An IP address is refused.
-3. **Who edits it.** An admin edits the list in the workflow settings of the Admin app. The routes are `GET` and `PUT /workflows/settings/http-hosts`. The read needs `require_admin_user` (`routes/admin/_common.py`). The write also needs `admin:settings:manage`.
+3. **Who edits it.** An admin edits the list on a page under `workbench/control_plane/src/app/settings/`. That screen is FO-62b. The routes are `GET` and `PUT /workflows/settings/http-hosts`. The read needs `require_admin_user` (`routes/admin/_common.py`). The write also needs `admin:settings:manage`.
 4. **The org reaches the handler.** `_tool_runner` (`service.py`) passes the run's org to `http.request`, as it does for `notify.activity`. A call with no org cannot read a per-org flag, so it is refused once the flag lists any org. Since H-328 part (c), each start door passes an org.
-5. **The check.** For an org on the flag, the handler refuses each host off the list, after the public-host check. An empty list refuses every host. The error names the host and says that an admin can add it.
-6. **The flag.** `WORKFLOW_HTTP_ALLOWLIST_ORGS`, a per-org flag in `packages/acb_common/acb_common/flag_registry.py`, default empty. An org off the flag keeps the behaviour of today. A flip is the `enforcement-flip` act.
+5. **The check.** For an org on the flag, the handler refuses each host off the list, after the public-host check. An empty list refuses every host. The error names the host and says that an admin can add it. The check reads the name that `httpx` puts on the wire. A step with a `Host` header is refused, because that header can reach another site on the same server. The port is not checked. The code of a `module` step does not use this tool, so the list does not bind it.
+6. **The flag.** `WORKFLOW_HTTP_ALLOWLIST_ORGS`, a per-org flag in `packages/acb_common/acb_common/flag_registry.py`, default empty. An org off the flag keeps the behaviour of today. The two routes work with the flag off, so an admin fills the list before the flip. A flip is the `enforcement-flip` act.
 7. **No stored credential.** The list holds hosts only. §13.4 still refuses a `call_api` node with stored headers.
 8. **The contract later.** When the flag is on for every org, a later release removes the flag.
 

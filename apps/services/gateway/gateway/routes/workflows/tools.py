@@ -124,9 +124,27 @@ def _assert_public_host(host: str) -> None:
             raise NodeExecutionError(f"host '{host}' resolves to a non-public address")
 
 
-async def _http_request(args: dict[str, Any], actor: str) -> dict[str, Any]:
+HTTP_REQUEST = "http.request"
+
+
+async def http_request(
+    args: dict[str, Any], actor: str, *, organization_id: str | None,
+) -> dict[str, Any]:
+    """Call a public host, for the org of the run (FO-62a, spec §16.6).
+
+    The run passes the org of its row (``service._tool_runner``), never a step
+    argument. For an org on ``WORKFLOW_HTTP_ALLOWLIST_ORGS``, the host must
+    also be on the list of the org. The arguments are checked here too,
+    because the run calls this without ``execute_tool``.
+    """
     import httpx
 
+    # A late import: the admin package of `http_hosts` imports this module.
+    from gateway.routes.workflows import http_hosts
+
+    problems = check_args(_TOOL_REGISTRY[HTTP_REQUEST].args_schema, args, action=HTTP_REQUEST)
+    if problems:
+        raise NodeExecutionError("; ".join(problems))
     url = str(args.get("url") or "").strip()
     method = str(args.get("method") or "GET").upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"):
@@ -134,9 +152,19 @@ async def _http_request(args: dict[str, Any], actor: str) -> dict[str, Any]:
     if not url.startswith(("http://", "https://")):
         raise NodeExecutionError("url must be http(s)")
     parsed = httpx.URL(url)
-    _assert_public_host(parsed.host)
     headers = args.get("headers") if isinstance(args.get("headers"), dict) else {}
     headers = {str(k): str(v) for k, v in headers.items()}
+    if http_hosts.restricts(organization_id):
+        # The name on the wire. `parsed.host` is the Unicode form, and DNS can
+        # read it in another way ("faß.de" and "fass.de" are two hosts).
+        called = parsed.raw_host.decode("ascii")
+        _assert_public_host(called)
+        await http_hosts.check_call(organization_id, called)
+        if any(k.strip().lower() == "host" for k in headers):
+            # A Host header can reach another site on the server of a listed host.
+            raise NodeExecutionError("http.request takes no Host header")
+    else:
+        _assert_public_host(parsed.host)
     headers.setdefault("User-Agent", "Metorite-Workflows/1.0")
     body = args.get("body")
     kwargs: dict[str, Any] = {}
@@ -150,7 +178,7 @@ async def _http_request(args: dict[str, Any], actor: str) -> dict[str, Any]:
         follow_redirects=False,
     ) as client:
         try:
-            resp = await client.request(method, url, headers=headers, **kwargs)
+            resp = await client.request(method, parsed, headers=headers, **kwargs)
         except httpx.HTTPError as exc:
             raise NodeExecutionError(f"HTTP request failed: {exc}") from exc
     raw = resp.content[:HTTP_MAX_RESPONSE_BYTES]
@@ -164,6 +192,12 @@ async def _http_request(args: dict[str, Any], actor: str) -> dict[str, Any]:
         "body": payload,
         "content_type": resp.headers.get("content-type", ""),
     }
+
+
+async def _http_request(args: dict[str, Any], actor: str) -> dict[str, Any]:
+    """``http.request`` outside a run. It has no org, so it is refused when
+    ``WORKFLOW_HTTP_ALLOWLIST_ORGS`` lists any org."""
+    return await http_request(args, actor, organization_id=None)
 
 
 # ── Broker-gated writes ──────────────────────────────────────────────────────
@@ -251,7 +285,7 @@ async def _notify(args: dict[str, Any], actor: str) -> dict[str, Any]:
 
 register_tool(
     WorkflowToolSpec(
-        action="http.request",
+        action=HTTP_REQUEST,
         label="HTTP request",
         description="Call an external HTTP API (public hosts only; no stored credentials).",
         integration=None,
