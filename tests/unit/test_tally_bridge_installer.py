@@ -427,8 +427,8 @@ def test_one_hand_started_workflow_builds_for_both_systems():
     assert {name: job["runs-on"] for name, job in jobs.items()} == {
         "windows": "windows-latest",
         "macos": "macos-15",
-        "checksums": "ubuntu-latest",
-        "publish": "ubuntu-latest",
+        "checksums": "ubuntu-26.04",
+        "publish": "ubuntu-26.04",
     }
     assert "installer/build.ps1" in _scripts(jobs["windows"])
     assert "installer/macos/build_macos.sh" in _scripts(jobs["macos"])
