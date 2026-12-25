@@ -83,13 +83,16 @@ CONSOLE_CALLS: dict[tuple[str, str], int] = {
 
 #: The functions whose result a Console call may splat. Each holds the proof:
 #: `_router_call` returns the dict of `run_attribution` beside its payload.
-ATTRIBUTION = {"_attribution", "run_attribution", "_router_call"}
+#: `_attribution` is not here: two files use that name, and only one adds a proof.
+ATTRIBUTION = {"run_attribution", "_router_call"}
 
-#: A call that splats a parameter. Its own caller builds the dict with the proof,
-#: and this scan does not follow it.
-SPLATS_A_PARAMETER = {
-    (f"{_GW}/decide_features.py", "decide"),
-    ("packages/acb_skills/acb_skills/narrowing.py", "decide"),
+#: A call that splats a dict which its own caller built, with the proof in it.
+#: The scan does not follow a parameter, so a person checked each row.
+SPLATS_A_PARAMETER: dict[tuple[str, str], int] = {
+    (f"{_GW}/kb_index/embed.py", "embeddings_on_console with a parameter"): 1,
+    (f"{_GW}/decide_features.py", "decide with a parameter"): 1,
+    ("packages/acb_skills/acb_skills/decide_tools.py", "decide with a parameter"): 1,
+    ("packages/acb_skills/acb_skills/narrowing.py", "decide with a parameter"): 1,
 }
 
 #: A place that looks like a door and needs no proof: how many calls the file
@@ -182,12 +185,31 @@ def _aliases(tree: ast.AST, clients: set[str]) -> list[int]:
 
 
 def _attribution_names(tree: ast.AST) -> set[str]:
-    """Each variable of the file that holds the result of an attribution seam."""
+    """Each variable under *tree* that holds the result of an attribution seam."""
     return {
         t.id for n in ast.walk(tree)
         if isinstance(n, ast.Assign) and _from_attribution(n.value)
         for target in n.targets for t in ast.walk(target) if isinstance(t, ast.Name)
     }
+
+
+def _names_by_call(tree: ast.AST) -> dict[int, set[str]]:
+    """For each call, the attribution variables of the functions around it.
+
+    A variable of ANOTHER function never counts, because a parameter with the
+    same name can hold anything.
+    """
+    out: dict[int, set[str]] = {}
+    for f in ast.walk(tree):
+        if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef | ast.Module):
+            here = _attribution_names(f) if not isinstance(f, ast.Module) else {
+                n for node in f.body if not isinstance(
+                    node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                for n in _attribution_names(node)}
+            for n in ast.walk(f):
+                if isinstance(n, ast.Call):
+                    out.setdefault(id(n), set()).update(here)
+    return out
 
 
 def _splats_attribution(call: ast.Call, names: set[str]) -> bool:
@@ -212,7 +234,7 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
     wrong: list[str] = []
     attributed = False
     providers: list[int] = []
-    docs, names = _docstrings(tree), _attribution_names(tree)
+    docs, names = _docstrings(tree), None
     deciders = _decide_names(tree)
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
@@ -225,8 +247,13 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
                 if any(k.arg == "member_proven" and isinstance(k.value, ast.Constant)
                        and k.value.value is not True for k in n.keywords):
                     wrong.append(f"{path}:{n.lineno} {name} says that nobody is proved")
-                if ("member_proven" not in given and not _splats_attribution(n, names)
-                        and (path, name) not in SPLATS_A_PARAMETER):
+                if names is None:
+                    names = _names_by_call(tree)  # slow, so only when it is needed
+                if "member_proven" in given or _splats_attribution(n, names[id(n)]):
+                    pass
+                elif None in given:
+                    doors.append((path, f"{name} with a parameter"))
+                else:
                     wrong.append(f"{path}:{n.lineno} {name} passes no member_proven")
             elif name in _VENDOR_CALLS or (
                     given & {"base_url", "api_base"} and "api_key" in given):
@@ -266,10 +293,11 @@ def scanned() -> tuple[Counter, list[str]]:
     # A file with none of these words holds no door. Most files hold none, and
     # the parse is the slow part.
     words = re.compile("|".join(
-        sorted(clients | _VENDOR_CALLS | {"base_url", "api_base", "completions", "acb_llm"})))
+        sorted(clients | _VENDOR_CALLS | {"base_url", "api_base", "completions"})))
     for p in _python_files():
         source = p.read_text(encoding="utf-8")
-        if not words.search(source) and "/embeddings" not in source:
+        if not (words.search(source) or "/embeddings" in source
+                or ("acb_llm" in source and "decide" in source)):
             continue
         found, bad = scan_python(p.relative_to(ROOT).as_posix(), source, clients)
         doors.update(found)
@@ -296,7 +324,7 @@ def test_each_door_passes_the_proof_or_is_stamped(scanned):
 def test_each_python_door_is_on_a_list_with_its_count(scanned):
     """A new door, a second door in a listed file, and a stale row all fail."""
     listed = {
-        **CONSOLE_CALLS, **OUTSIDE_THE_ROUTER,
+        **CONSOLE_CALLS, **SPLATS_A_PARAMETER, **OUTSIDE_THE_ROUTER,
         **{k: n for k, (n, _) in NOT_A_MEMBER_PATH.items()},
         **{k: n for k, (n, _) in KNOWN_GAPS.items() if k[1] != "web"},
     }
@@ -327,7 +355,6 @@ def test_the_copilot_session_stamps_its_provider():
 
 @pytest.mark.parametrize(("source", "door", "is_wrong"), [
     ("await chat_completion_on_console(p, member=m)", "chat_completion_on_console", True),
-    ("await chat_completion_on_console(p, **who)", "chat_completion_on_console", True),
     ("await chat_completion_on_console(p, **run_attribution())",
      "chat_completion_on_console", False),
     ("p, who, n = _router_call(t)\nawait chat_completion_on_console(p, **who)",
@@ -349,6 +376,17 @@ def test_the_scan_sees_a_planted_door(source, door, is_wrong):
     doors, wrong = scan_python("apps/x/new.py", source, _console_clients())
     assert doors == ([("apps/x/new.py", door)] if door else [])
     assert bool(wrong) is is_wrong
+
+
+def test_a_splat_of_an_unknown_dict_needs_its_own_row():
+    doors, _ = scan_python(
+        "x.py", "await images_on_console(p, **who)", _console_clients())
+    assert ("x.py", "images_on_console with a parameter") in doors
+    doors, _ = scan_python("x.py", (
+        "def a():\n    who = run_attribution()\n"
+        "async def b(who):\n    await images_on_console(p, **who)\n"
+    ), _console_clients())
+    assert ("x.py", "images_on_console with a parameter") in doors
 
 
 def test_attribution_of_an_unverified_member_is_not_proven():
