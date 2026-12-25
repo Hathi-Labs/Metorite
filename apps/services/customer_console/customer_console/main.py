@@ -10446,6 +10446,7 @@ def _record_completion(
                 client_ref=client_ref,
                 billed_credits=billed,
                 user_email=caller.member,
+                member_proven=caller.member_proven,
                 agent=caller.agent,
                 module_slug=caller.module_slug,
                 run_id=caller.run_id,
@@ -10685,6 +10686,7 @@ def _record_refusal(
                 billed_credits=Decimal(0),
                 refusal_reason=reason,
                 user_email=caller.member,
+                member_proven=caller.member_proven,
                 agent=caller.agent,
                 module_slug=caller.module_slug,
                 # A `run_ceiling_exceeded` row without its run is not
@@ -14836,6 +14838,8 @@ def sandbox_step_record(
                     request_id=req.request_id,
                     billed_credits=billed,
                     user_email=step.member,
+                    # The admit door refuses a step with no proven member.
+                    member_proven=True,
                     run_id=step.run_id,
                     tier=SANDBOX_TIER,
                     task=SANDBOX_TASK,

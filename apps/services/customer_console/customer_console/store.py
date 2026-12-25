@@ -1605,14 +1605,15 @@ def record_usage(
                  completion_tokens, cached_tokens, provider_cost_usd, run_id, client_ref,
                  task, quantity, unit, served_rank, byok_served, refusal_reason,
                  metering_fault, cache_convention, window_at_call, context_tier,
-                 cost_source, build_id)
+                 cost_source, build_id, member_proven)
             VALUES
                 (:org, :request_id, :billed, :user_email, :agent, :module_slug,
                  :model, :tier, :prompt_tokens, :completion_tokens,
                  :cached_tokens, :provider_cost_usd, :run_id, :client_ref,
                  :task, :quantity, :unit, :served_rank, :byok_served,
                  :refusal_reason, :metering_fault, :cache_convention,
-                 :window_at_call, :context_tier, :cost_source, :build_id)
+                 :window_at_call, :context_tier, :cost_source, :build_id,
+                 :member_proven)
             ON CONFLICT (organization_id, request_id) DO NOTHING
             RETURNING id
             """
@@ -1641,6 +1642,9 @@ def record_usage(
             # build, which `build_spend` sums. NULL from a caller that sends
             # no `X-CC-Build`, which is each call outside a Studio turn.
             "build_id": fields.get("build_id"),
+            # Migration 045 (PLN-6a). NULL from a caller that does not say, such
+            # as `/usage/record`. NULL is "unknown" and never "proved".
+            "member_proven": fields.get("member_proven"),
             "client_ref": fields.get("client_ref"),
             # CP-10 slice 2 columns. NULL on a row written before this
             # existed, and NULL from any caller that does not say — a
