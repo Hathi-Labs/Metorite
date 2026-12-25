@@ -24,6 +24,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | C11 | ``_shown_name`` gives the name as it is | ``test_the_line_takes_one_clean_name`` |
 | C12 | the run of a tag holds no task tool | ``test_a_tag_that_asks_for_a_task_makes_a_card`` |
 | C13 | a run with a card and no words is ``empty`` | ``test_a_tag_that_asks_for_a_task_makes_a_card`` |
+| C15 | a fault after the card ends the run | ``test_a_fault_after_the_card_still_posts_its_line`` |
 | C14 | the run holds the tool with no choice of the admin | ``test_a_group_with_no_task_choice_gives_the_run_no_task_tool`` |
 | C7 | the subject task is no private task | ``test_the_link_shows_another_member_nothing`` |
 
@@ -172,7 +173,7 @@ async def test_the_group_hears_that_it_waits(card) -> None:
 async def test_a_long_answer_keeps_its_link(card) -> None:
     run = await _run(card)
     await _ask(card, run)
-    assert await _post(card, _tag(card), "x" * answer.MAX_BODY, run) == ("sent", None)
+    assert await _post(card, _tag(card), "x" * (answer.MAX_BODY + 1), run) == ("sent", None)
     sent = card.svc.posts[-1][1]["text"]
     assert len(sent) <= answers.MAX_TEXT
     assert sent.endswith(f"{run.parked[0].subject_task_id}&org={card.a}")
@@ -224,6 +225,29 @@ async def test_a_tag_that_asks_for_a_task_makes_a_card(card, monkeypatch, tmp_pa
     assert sent["text"].startswith(text) and sent["text"].count("\n") == (2 if text else 0)
     assert sent["text"].endswith(f"task={subject}&org={card.a}")
     assert _made(card) == 0
+
+
+@_DB_GATE
+@pytest.mark.parametrize("fault", ["raises", "slow"])
+async def test_a_fault_after_the_card_still_posts_its_line(card, monkeypatch, fault) -> None:
+    async def runner(run: Any, _message: str, tools: Any, _run_id: str) -> str:
+        assert await next(f for f in tools if f.__name__ == ASK)(title="Call the hauler") == PARKED_TEXT
+        if fault == "slow":
+            await asyncio.sleep(60)
+        raise RuntimeError("no credits")
+
+    async def yes(asker: str, org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(tag_run, "_may_run", yes)
+    monkeypatch.setattr(tag_run, "RUN_CAP_S", 8.0)
+    before = _cards(card)
+    _tag(card)
+    async with tenant_engine_scope(card.dsn):
+        assert await tag_run.work_org(card.a, runner=runner) == 1
+    [subject] = _cards(card) - before
+    [(_org, sent)] = card.svc.posts
+    assert sent["text"].endswith(f"task={subject}&org={card.a}") and "credits" not in sent["text"]
 
 
 @_DB_GATE

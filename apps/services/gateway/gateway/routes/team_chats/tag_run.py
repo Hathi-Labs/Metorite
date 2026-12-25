@@ -197,11 +197,18 @@ async def answer_tag(org: str, tag: tags.Claimed, *, runner: Runner | None = Non
         window.note, window.text, "The question of the person who tagged you:",
         window.run.frame.wrap("GROUP MESSAGE", tag.body)))
     # It bills the asker, as their own chat does.
-    with job_member_scope(run.asker, app=APP, agent=AGENT), run.pinned():
-        # No model call for an answer that comes too late.
-        async with asyncio.timeout(min(RUN_CAP_S, tags.FRESH_S - _age(tag))):
-            said = await (runner or run_model)(
-                run, message, (*_read_tools(window), *_task_tools(run)), uuid.uuid4().hex)
+    try:
+        with job_member_scope(run.asker, app=APP, agent=AGENT), run.pinned():
+            # No model call for an answer that comes too late.
+            async with asyncio.timeout(min(RUN_CAP_S, tags.FRESH_S - _age(tag))):
+                said = await (runner or run_model)(
+                    run, message, (*_read_tools(window), *_task_tools(run)), uuid.uuid4().hex)
+    except Exception as exc:  # the type only: a text can hold an id
+        if not run.parked:
+            raise
+        # The card stands, so the group still hears that it waits.
+        _log.warning("team_chats.tag_card_only", tag_id=tag.id, error=type(exc).__name__)
+        said = ""
     if not said and not run.parked:  # a card alone posts its line (FO-76)
         return "empty"
     while _age(tag) < tags.FRESH_S:

@@ -3435,7 +3435,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 - `acts.park_act` and the settle ask the flag of the channel. A linked WhatsApp group asks `TEAM_CHATS_REPLY_ORGS`, and each other channel asks `TEAM_CHANNELS_ORGS`. Both also need `DECISIONS_ORGS`.
 - An admin lets people ask for a task on the page of the group ("What may people ask Mira to do?"). The start is off. The choice shares no project.
 - The bell row of the decision plans the push (`reach/interrupt_push.py`, `PUSH_INTERRUPTS_ORGS`). Part 6 adds no second path.
-- The run of a tag holds the task tool only when the admin lets people ask for a task (`tag_run._task_tools`). Its prompt then says that a card waits for a Yes, and that no task is made. A run that makes a card and writes no word still posts the line of the card.
+- The run of a tag holds the task tool only when the admin lets people ask for a task (`tag_run._task_tools`). Its prompt then says that a card waits for a Yes, and that no task is made. A run that makes a card still posts its line when it writes no word, fails or runs out of time.
 - The run keeps each card in `ChannelRun.parked`, 5 at most. `send_check` adds one line for each card after the check, and only for the answer to a tag. The line holds the name of the asker and the link, and no title. The words of Mira become shorter when the answer is too long.
 - The link opens a private task of the asker. Another member gets a 404, and so does an owner of the org.
 - A Yes counts also after an unlink, a remove, a pause, or a change of the settings. The task is private, and nothing more goes to the group. A removed group does not say its kind, so either flag settles its act.

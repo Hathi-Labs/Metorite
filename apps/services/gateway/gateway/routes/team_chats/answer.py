@@ -65,6 +65,8 @@ async def post(run: ChannelRun, message_id: Any, body: str) -> Outcome:
     # A card with no words still posts: the check writes its line (FO-76).
     if not body.strip() and not run.parked:
         return _refused(run, "empty")
+    if run.parked:  # the words give way to the line of the card
+        body = body[:MAX_BODY]
     if len(body) > MAX_BODY:
         return _refused(run, "too_long")
     if not await people_refresh.refresh(run.channel_id):
