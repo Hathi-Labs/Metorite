@@ -1279,7 +1279,7 @@ async def test_a_409_at_the_cap_after_the_card_is_plain_words_and_buys_nothing(s
     (503, {"detail": "Seat management is temporarily unavailable."},
      "Seats need the Customer Console, which is not connected here"),
     (409, {"detail": {"reason": "holds_another_tier", "buy_more": None}},
-     "already holds a seat of another tier"),
+     "An admin does it in Settings, on the Seat assignments tab of Organisation"),
 ], ids=["not-admin", "locked", "no-member", "core", "no-console", "other-tier"])
 async def test_a_console_refusal_after_the_card_is_plain_words(sgw, card, status, body,
                                                               words) -> None:

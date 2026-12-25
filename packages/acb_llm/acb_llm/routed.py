@@ -58,6 +58,7 @@ __all__ = [
     "completion_on_router",
     "direct_arm_allowed",
     "image_on_router",
+    "log_refusal",
     "refuse_direct_arm",
     "router_tier",
     "router_tier_windows",
@@ -560,6 +561,23 @@ def _router_call(
     return payload, attribution, max_tokens
 
 
+def log_refusal(
+    tier: str, status: int, detail: str, *, stream: bool = False, ref: str | None = None,
+) -> None:
+    """Write the ONE log line of a Router refusal, ``acb_llm.router_refused``.
+
+    The gateway's ``/v1`` relay calls it too (task 6818), with *ref*: the short
+    reference that the chat card shows. ``deploy/gcp/ops_logs.py`` turns
+    *detail* into its slug.
+    """
+    _log.warning(
+        "acb_llm.router_refused",
+        router_tier=tier, router_status=status, router_detail=detail[:200],
+        **({"stream": True} if stream else {}),
+        **({"ref": ref} if ref else {}),
+    )
+
+
 def _refusal(tier: str, status: int, body: Any, *, stream: bool = False) -> RoutedRefusal:
     """The :class:`RoutedRefusal` of a Router verdict, logged once.
 
@@ -571,11 +589,7 @@ def _refusal(tier: str, status: int, body: Any, *, stream: bool = False) -> Rout
     if isinstance(body, dict):
         raw = body.get("detail")
         detail = raw if isinstance(raw, str) else str(raw or "")
-    _log.warning(
-        "acb_llm.router_refused",
-        router_tier=tier, router_status=status, router_detail=detail[:200],
-        **({"stream": True} if stream else {}),
-    )
+    log_refusal(tier, status, detail, stream=stream)
     return RoutedRefusal(status, detail or "no reason given")
 
 

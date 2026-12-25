@@ -6,8 +6,9 @@ to serial port 2. Project VIEWERS read that port, so this filter keeps only:
 
 - a line whose event is on EVENTS (the events that the Metorite eval parsed,
   so the two products compare line for line), and of that line
-- each field with a number as its value, and
-- the fields of TEXT_FIELDS, when the value is a short plain word.
+- each field with a number as its value,
+- the fields of TEXT_FIELDS, when the value is a short plain word, and
+- the short reference of a refused chat (`ref`, see REF_EVENTS).
 
 Every other line and field goes: no message text, no prompt, no address, no
 id of a person or an organization. A line is printed as
@@ -94,6 +95,12 @@ ROUTER_ERRORS = (
     ("stream_empty", "stream_empty"),
     ("stream_never_opened", "stream_never_opened"),
 )
+# Task 6818: the short reference that a refused chat card shows. The gateway
+# writes it on these events (acb_llm.run_errors.run_ref). It leaves only when the
+# whole value is 8 lowercase hex characters, so no address, no org id and no
+# other number can leave as a ref. On each other event it goes.
+REF_EVENTS = frozenset({"run_error", "acb_llm.router_refused", "v1.router_stream_refused"})
+REF = re.compile(r"[0-9a-f]{8}")
 HTTP_ERROR = re.compile(r"HTTP ([1-5][0-9]{2})$")
 # Task 6420: the run line of a My Day feed provider (needs.py `_log_run`).
 # The gateway writes it through stdlib logging, so the journal holds the
@@ -166,7 +173,8 @@ ACCESS = re.compile(
 CONSOLE_WARNINGS = frozenset({
     "deployment_key.app_unseated", "deployment_key.member_unproven",
     "deployment_key.capability_refused", "router.run_ceiling_tripped",
-    "router.build_cap_tripped", "router.refusal_slug_unknown",
+    # Task 6818: the Router found no organization for the member.
+    "deployment_key.no_organization", "router.build_cap_tripped", "router.refusal_slug_unknown",
     "console.refusal_audit_failed",
 })
 # The console form quotes a value with a space: error='a b; model=x'. Each
@@ -244,7 +252,11 @@ def _count(key: str, value: object) -> list[str]:
     return []
 
 
-def _pairs(key: str, value: object) -> list[str]:
+def _pairs(key: str, value: object, event: str = "") -> list[str]:
+    if key == "ref":
+        ok = (event in REF_EVENTS and isinstance(value, (str, int))
+              and REF.fullmatch(str(value)))
+        return [f"ref={value}"] if ok else []
     if key == "refusal":
         return []  # only REFUSALS makes this field
     if key == "router_detail":
@@ -346,7 +358,7 @@ def parse(line: str) -> str | None:
         return None
     ts = ts.replace(" ", "T", 1) if isinstance(ts, str) else ts
     ts = ts if isinstance(ts, str) and re.fullmatch(r"[0-9T:.,+Z-]{8,40}", ts) else "-"
-    kept = [p for k, v in fields for p in _pairs(k, v)]
+    kept = [p for k, v in fields for p in _pairs(k, v, event)]
     return " ".join([ts, event, *kept])
 
 
