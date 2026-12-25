@@ -536,12 +536,6 @@ H2_OPEN_SITES: dict[tuple[str, str], str] = {
         "S5: the `bound=False` path. No production caller takes it",
     ("apps/services/gateway/gateway/routes/notes/live.py", "live_wanted"):
         "S5: the branch for a call with no `db`. No route takes it",
-    ("apps/services/gateway/gateway/routes/workflows/service.py", "_resolve_workflow_organization"):
-        "S4: the tenant of a run that carries no organization. Each door "
-        "passes one since H-328 part (c)",
-    ("apps/services/gateway/gateway/routes/workflows/service.py", "_run_session"):
-        "S4: the session of a run with no organization. No door reaches it "
-        "since H-328 part (c)",
     ("apps/services/gateway/gateway/routes/whatsapp/scheduler.py", "_live_account_ids"):
         "S3: the enrichment loop, off while `WHATSAPP_ENRICHMENT` is off. It "
         "must go per organization before that flag goes on",

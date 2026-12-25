@@ -125,6 +125,7 @@ def _evaluate(**kw: Any) -> bool:
     params: dict[str, Any] = {
         "trigger_kind": "schedule",
         "status": "failed",
+        "organization_id": "org-1",
         **kw,
     }
     return asyncio.run(
@@ -242,10 +243,10 @@ def test_losing_the_disable_race_reports_no_disable(monkeypatch, _quiet_activity
 def test_a_database_failure_never_breaks_the_run(monkeypatch) -> None:
     """Health is bookkeeping; it runs in the run's finally block."""
 
-    async def boom() -> Any:
+    def boom(_org: str) -> Any:
         raise RuntimeError("pool exhausted")
 
-    monkeypatch.setattr(service, "_get_db", boom)
+    monkeypatch.setattr(service, "_tenant_session", boom)
     assert _evaluate() is False
 
 
@@ -320,6 +321,7 @@ def test_start_run_hands_the_trigger_kind_to_the_executor(monkeypatch, _clean_ru
     async def go() -> None:
         await service.start_run(
             workflow_id="w1",
+            organization_id="org-1",
             workflow_name="Lead intake",
             version=1,
             serialized={},

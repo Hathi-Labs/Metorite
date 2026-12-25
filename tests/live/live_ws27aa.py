@@ -188,42 +188,11 @@ async def activities(task_id: str) -> list:
         await db.close()
 
 
-async def resolution_checks(orgs):
-    """The owner join, on a `workflows` table with no `organization_id`."""
-    db = await get_db()
-    try:
-        check("owner join resolves alpha",
-              await wf_service._workflow_organization(db, A_WF), orgs["alpha"])
-        check("owner join resolves beta",
-              await wf_service._workflow_organization(db, B_WF), orgs["beta"])
-        # No `organization_id` column on `workflows` — the reason the tenant
-        # comes from the owner at all. Asserted against the live catalog so
-        # this script fails LOUDLY the day H3 phase 1 adds it, which is the
-        # day `_workflow_organization` should become a column read.
-        present = (await db.execute(text(
-            "SELECT 1 FROM information_schema.columns WHERE table_name = "
-            "'workflows' AND column_name = 'organization_id'"))).fetchone()
-        check("workflows still has no organization_id column",
-              present is None, True)
-        for label, wid in (
-            ("owner with no organization", ORPHAN_WF),
-            ("workflow that does not exist", "dddddddd-0000-4000-8000-00000000000d"),
-        ):
-            try:
-                await wf_service._workflow_organization(db, wid)
-                check(f"refuses: {label}", "no exception", "NodeExecutionError")
-            except Exception as exc:
-                check(f"refuses: {label}", type(exc).__name__,
-                      "NodeExecutionError")
-    finally:
-        await db.close()
-
-
 async def sweep_checks(orgs):
     """Two orgs, identical policies, identically stale tasks."""
     # Alpha's scheduled workflow runs the REAL closure — resolution, binding
     # and sweep, exactly as the engine node reaches it.
-    result = await wf_service._pm_lifecycle_sweeper(A_WF, None)()
+    result = await wf_service._pm_lifecycle_sweeper(A_WF, orgs["alpha"])()
     check("alpha sweep touched one project", result["projects"], 1)
     check("alpha sweep archived one task", result["archived"], 1)
     check("alpha's stale task is archived", await archived(A_TASK), True)
@@ -232,7 +201,7 @@ async def sweep_checks(orgs):
 
     # The mirror — without it, a sweep matching NOTHING would pass the
     # isolation assertion for the wrong reason.
-    result = await wf_service._pm_lifecycle_sweeper(B_WF, None)()
+    result = await wf_service._pm_lifecycle_sweeper(B_WF, orgs["beta"])()
     check("beta sweep archived one task", result["archived"], 1)
     check("beta's stale task is archived", await archived(B_TASK), True)
 
@@ -316,7 +285,6 @@ async def dispatch_checks(orgs):
 
 async def main():
     orgs = await seed()
-    await resolution_checks(orgs)
     await sweep_checks(orgs)
     await dispatch_checks(orgs)
     print()

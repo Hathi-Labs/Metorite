@@ -183,11 +183,13 @@ def test_wait_pause_writes_reason_wait_and_files_no_proposal(monkeypatch) -> Non
     """A wait needs no human, so it must NOT land in the approvals inbox."""
     db = _CaptureDb()
 
-    async def fake_get_db() -> Any:
-        return db
+    @asynccontextmanager
+    async def fake_session(org: str) -> Any:
+        assert org == "org-1"
+        yield db
 
     proposed: list[str] = []
-    monkeypatch.setattr(service, "_get_db", fake_get_db)
+    monkeypatch.setattr(service, "_tenant_session", fake_session)
     monkeypatch.setattr(
         service, "publish_workflow_activity", lambda *a, **k: proposed.append("activity")
     )
@@ -196,6 +198,7 @@ def test_wait_pause_writes_reason_wait_and_files_no_proposal(monkeypatch) -> Non
     asyncio.run(
         service._hold_at_gate(
             run_id="r1",
+            organization_id="org-1",
             workflow_id="w1",
             workflow_name="Nudge",
             node_id="hold",
@@ -221,14 +224,16 @@ def test_approval_pause_still_files_a_proposal(monkeypatch) -> None:
     db = _CaptureDb()
     calls: list[str] = []
 
-    async def fake_get_db() -> Any:
-        return db
+    @asynccontextmanager
+    async def fake_session(org: str) -> Any:
+        assert org == "org-1"
+        yield db
 
     async def fake_submit(proposal: Any) -> dict:
         calls.append(getattr(proposal, "action", "?"))
         return {"action_id": "act-1"}
 
-    monkeypatch.setattr(service, "_get_db", fake_get_db)
+    monkeypatch.setattr(service, "_tenant_session", fake_session)
     import action_broker.broker as broker
 
     monkeypatch.setattr(broker, "submit", fake_submit)
@@ -236,6 +241,7 @@ def test_approval_pause_still_files_a_proposal(monkeypatch) -> None:
     asyncio.run(
         service._hold_at_gate(
             run_id="r2",
+            organization_id="org-1",
             workflow_id="w1",
             workflow_name="Nudge",
             node_id="gate",
