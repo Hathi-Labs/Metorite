@@ -243,6 +243,33 @@ describe("Seat a person by email", () => {
     expect(words([form()])).not.toContain("Reload");
     expect(reload).not.toHaveBeenCalled();
   });
+  it("shows the answer before the read ends, and a read that hangs ends", async () => {
+    type(at("bo"));
+    answers["/api/operator/seats/release"] = () => ({ status: 200, body: { released: false } });
+    const clock = new AbortController();
+    const limit = vi.spyOn(AbortSignal, "timeout").mockReturnValue(clock.signal);
+    const plain = fetch;
+    let reading = () => {};
+    const started = new Promise<void>((go) => (reading = go));
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path !== summaryPath) return plain(path, init);
+      reading();
+      return new Promise((_, fail) => init.signal?.addEventListener("abort", () => fail(new Error("too slow"))));
+    });
+    const write = press(button([form()], "Release seat"));
+    await started;
+    const first = `${at("bo")} held no Standard seat, so nothing changed.`;
+    expect(words([form()])).toContain(first);
+    expect(words([form()])).not.toContain("They hold");
+    expect(limit).toHaveBeenCalledWith(15_000);
+    clock.abort();
+    await write;
+    limit.mockRestore();
+    // The rows of before stay, and say what the person holds.
+    expect(words([form()])).toContain(`${first} They hold: Pro.`);
+    expect(words(show())).toContain("Could not refresh");
+    expect(button([form()], "Release seat")!.props.disabled).toBe(false);
+  });
   it("does not say that a seat is free when nothing was released", async () => {
     type("BO@kite.example");
     answers["/api/operator/seats/release"] = () => ({ status: 200, body: { released: false } });
@@ -377,6 +404,16 @@ describe("the focus after a write", () => {
     await press(button(show(), "Keep Standard"));
     settle();
     expect(focus).toBe(`move ${at("ana")}`);
+  });
+  it("moves to the step of the next row, with no Keep between", async () => {
+    props = { ...props, picture: { ...PICTURE, changes: [] } };
+    await press(button([row("ana")], "Change tier"));
+    settle();
+    expect(focus).toBe("step pro");
+    focus = "elsewhere";
+    await press(button([row("cara")], "Change tier"));
+    settle();
+    expect(focus).toBe("step core");
   });
   it("stays where the operator moved it", async () => {
     await cancel("cara");

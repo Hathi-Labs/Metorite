@@ -88,12 +88,16 @@ export async function post(path: string, body: unknown): Promise<Result> {
   }
 }
 
+/** A read of the seats that takes longer counts as a failed read. */
+const READ_LIMIT_MS = 15_000;
+
 /** Read the seats of the organization again, or null when no good answer came. */
 export async function readSeats(slug: string): Promise<SeatPicture | null> {
   try {
     const res = await fetch(
       `/api/operator/seats/summary?org_slug=${encodeURIComponent(slug)}`,
-      { cache: "no-store" },
+      // The tab is locked while it reads, so a read that hangs must end.
+      { cache: "no-store", signal: AbortSignal.timeout(READ_LIMIT_MS) },
     );
     return res.ok ? readSeatPicture(await res.json(), Date.now()) : null;
   } catch {
@@ -351,12 +355,12 @@ function MembersPanel({
   const [moving, setMoving] = useState<{ email: string; tier: string } | null>(null);
   // Where the focus goes next: a row whose write or step just ended, or the tier
   // step that just opened. A new object asks once.
-  const [aim, setAim] = useState<{ email: string } | "step" | null>(null);
+  const [aim, setAim] = useState<{ email: string; step?: boolean } | null>(null);
   const list = useRef<HTMLTableSectionElement | null>(null);
   // Each control is off while the write runs, so the browser drops the focus to
   // the page. Give it back to the row, unless the operator moved it.
   useEffect(() => {
-    if (aim === "step") {
+    if (aim?.step) {
       list.current?.querySelectorAll<HTMLElement>("[data-seat-step]")[0]?.focus();
       return;
     }
@@ -432,7 +436,7 @@ function MembersPanel({
     setConfirming(null);
     setOwning(null);
     setMoving({ email, tier: "" });
-    setAim("step");
+    setAim({ email, step: true });
   }
 
   function removeMember(email: string, mode: MemberRemoveMode) {
@@ -1262,22 +1266,26 @@ function SeatsPanel({
       setAnswer(null);
       const typed = email.trim();
       const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
+      const release = path.endsWith("/release");
+      const picked = offered.find((p) => p.slug === plan);
+      const name = picked ? planText(picked, tiers, product) : plan;
+      const released = (m: MemberRow | null) =>
+        emailReleaseWords(typed, { slug: plan, name }, r, m, tiers);
+      // The answer shows before the read, which can be slow or fail.
+      if (r !== null) {
+        if (release) setAnswer(released(null));
+        // `post` answered for a dropped network, with its own sentence.
+        else if (r.status === undefined) setAnswer({ ok: false, text: r.text });
+        else setAnswer(seatAnswer(typed, r.status, r.text));
+      }
       // Also after a refusal, as a row does. The rows and the counts above follow.
       const now = refresh ? await refresh() : null;
-      if (r === null) return;
-      if (path.endsWith("/release")) {
-        const picked = offered.find((p) => p.slug === plan);
-        const name = picked ? planText(picked, tiers, product) : plan;
-        const person = (now?.members ?? members).find(
-          (m) => m.email.toLowerCase() === typed.toLowerCase(),
-        );
-        setAnswer(emailReleaseWords(typed, { slug: plan, name }, r, person ?? null, tiers));
-      } else if (r.status === undefined) {
-        // `post` answered for a dropped network, with its own sentence.
-        setAnswer({ ok: false, text: r.text });
-      } else {
-        setAnswer(seatAnswer(typed, r.status, r.text));
-      }
+      if (r === null || !release) return;
+      // The roster now says which seat the person holds.
+      const person = (now?.members ?? members).find(
+        (m) => m.email.toLowerCase() === typed.toLowerCase(),
+      );
+      if (person) setAnswer(released(person));
     });
   }
 
