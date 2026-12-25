@@ -24,6 +24,7 @@ export type ChangeKind =
   | "page-add" | "page-remove" | "page-other"
   | "workflow-add" | "workflow-remove" | "workflow-other"
   | "order" | "other-parts"
+  | "export-add" | "export-remove"
   | "part";
 
 export interface Change {
@@ -37,6 +38,8 @@ export interface Change {
   to?: string;
   /** The record actions that one line folds: list, get, create, update, delete. */
   verbs?: string[];
+  /** The fields that one line of an export names. */
+  fields?: string[];
 }
 
 export const MAX_NAME = 36;
@@ -70,11 +73,10 @@ const shown = (item: Record<string, unknown>, key: string): string => cleanName(
 const viewShown = (v: Record<string, unknown>): string => cleanName(str(v.title) || str(v.id));
 const actionShown = (a: Record<string, unknown>): string => cleanName(str(a.title) || str(a.id));
 
-const HANDLED = new Set(["studio", "kind", "id", "name", "purpose", "objects", "actions", "views", "pages", "workflows"]);
+const HANDLED = new Set(["studio", "kind", "id", "name", "purpose", "objects", "actions", "views", "pages", "workflows", "exports"]);
 const PART_WORDS: Record<string, string> = {
   connections: "connections", team: "team", skill: "skill of the app", shell: "shell settings",
   contributes: "contributions", extends: "base app", slots: "slots", needs: "needs", overrides: "overrides", nav: "rail",
-  exports: "what other apps read",
 };
 
 /**
@@ -144,6 +146,43 @@ function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] 
       .map(([k, level]): Change => ({ kind: "level-down", name: word(k), in: shown(o, "name"), from: was[name][k], to: level }));
     return [...reveals, ...lower];
   });
+}
+
+/** The part line of an export that changed in another way than its fields. */
+const EXPORT_PART = "list of what other apps can read";
+
+/**
+ * BRAIN-9d. What the app gives to other apps: one line for each record type, with each field that comes or goes. These
+ * lines stand with the ones of `diffOpened`, before the rest, so no cut hides one. The twin on an install is
+ * `_export_lines` of `studio_consent.py`.
+ */
+function diffExports(before: Record<string, unknown> | null, after: Record<string, unknown>): Change[] {
+  const given = (m: Record<string, unknown> | null) => {
+    const out = new Map<string, Set<string>>();
+    for (const e of list(m?.exports)) {
+      const held = out.get(str(e.object)) ?? new Set<string>();
+      for (const k of Array.isArray(e.fields) ? e.fields : []) held.add(str(k));
+      out.set(str(e.object), held);
+    }
+    return out;
+  };
+  const was = given(before);
+  const now = given(after);
+  /** A line for the fields of `one` that `other` does not hold, with the labels of `m`. */
+  const lines = (kind: "export-add" | "export-remove", one: typeof was, other: typeof was, m: Record<string, unknown> | null): Change[] =>
+    [...one].flatMap(([object, keys]) => {
+      const fresh = [...keys].filter((k) => !other.get(object)?.has(k));
+      if (fresh.length === 0) return [];
+      const o = byKey(list(m?.objects), "name").get(object) ?? { name: object };
+      const fields = byKey(list(o.fields), "key");
+      return [{ kind, name: shown(o, "name"), fields: fresh.map((k) => shown(fields.get(k) ?? { key: k }, "key")) }];
+    });
+  const out = [...lines("export-add", now, was, after), ...lines("export-remove", was, now, before)];
+  // Another property of an export that both hold.
+  const rest = (m: Record<string, unknown> | null, held: typeof was) =>
+    list(m?.exports).filter((e) => held.has(str(e.object))).map((e) => ({ ...e, fields: 0 }));
+  if (before && !same(rest(before, now), rest(after, was))) out.push({ kind: "part", name: EXPORT_PART });
+  return out;
 }
 
 function diffObjects(out: Change[], before: unknown, after: unknown): void {
@@ -237,6 +276,7 @@ export function diffManifests(before: unknown, after: unknown, levels?: Levels):
   const a = isObject(after) ? after : {};
   const b = isObject(before) ? before : null;
   out.push(...diffOpened(b?.objects, a.objects, levels));
+  out.push(...diffExports(b, a));
   if (!b) {
     for (const o of list(a.objects)) out.push({ kind: "object-add", name: shown(o, "name") });
     for (const v of list(a.views)) out.push({ kind: "view-add", name: viewShown(v) });
@@ -307,6 +347,8 @@ export function changeLine(c: Change, first = false): string {
     case "record-actions-remove": return `removes the record actions of ${n} (${(c.verbs ?? []).map((v) => VERB_WORDS[v] ?? v).join(", ")})`;
     case "order": return `changes the order of ${c.name}`;
     case "other-parts": return "changes other parts of the app";
+    case "export-add": return `lets other apps read ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
+    case "export-remove": return `stops other apps from reading ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
     case "part": return `changes the ${c.name}`;
   }
 }

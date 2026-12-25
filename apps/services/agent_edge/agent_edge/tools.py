@@ -10625,6 +10625,11 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
 })
 
+# BRAIN-9d. Not required: an answer holds it only when the publish gives a new field.
+_STUDIO_PUBLISH_OUTPUT["properties"]["exported"] = {
+    "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
+    "description": "Each field that other Studio apps can read now. Tell the member about them."}
+
 # S3b-2. No one is required: an answer holds them only after a call with backup_id.
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
     "state": {"type": "string", "enum": ["running", "done", "refused"]},
@@ -10715,6 +10720,14 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
                          "name": untrusted(v.get("name")) or untrusted("")}
                         for v in _dicts(body.get("stale_views"))],
     }
+
+
+def _exported_out(sync: Mapping[str, Any]) -> dict[str, Any]:
+    """BRAIN-9d. ``exported`` of a publish, or no key when it gives nothing new."""
+    rows = [{"object": shaped(r[0], _OBJECT_NAME_RE), "field": shaped(r[1], _OBJECT_NAME_RE)}
+            for r in (sync.get("exported") if isinstance(sync.get("exported"), list) else [])
+            if isinstance(r, list) and len(r) == 2]
+    return {"exported": rows} if rows else {}
 
 
 def _migrate_sent(ctx: Context, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -10816,6 +10829,7 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                           "field": shaped(p[1], _OBJECT_NAME_RE)}
                          for p in added if isinstance(p, list) and len(p) == 2]
         if isinstance(added, list) else [],
+        **_exported_out(sync),
         **(_migrate_out("done", out) if move else {}),
     }
 
