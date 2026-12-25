@@ -126,7 +126,7 @@ export default function RunConsole({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [events]);
+  }, [events, note]);
 
   /* eslint-disable react-hooks/set-state-in-effect */
   // A new test takes over the console + canvas from its press — drop the

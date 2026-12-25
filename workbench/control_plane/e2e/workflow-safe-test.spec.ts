@@ -292,6 +292,33 @@ test("a safe test never saves a trigger, and the change stays to save", async ({
   expect(saves[1].triggers).toHaveLength(1);
 });
 
+test("a trigger that changes during the save stays to save", async ({ page }) => {
+  test.setTimeout(150_000);
+  let release = () => {};
+  const faults: Faults = { saves: [], save: new Promise<void>((r) => (release = r)) };
+  await open(page, faults);
+  await expect(page.locator(".react-flow__node")).toHaveCount(3, { timeout: 90_000 });
+  await page.getByTitle("Configure triggers").click();
+  await page.getByRole("button", { name: "Safe test", exact: true }).click();
+  await page.getByRole("button", { name: "Add event" }).click();
+  release();
+  await expect(page.getByText("Safe test done. Nothing was sent.")).toBeVisible();
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeEnabled();
+
+  // The same for a full save: the second event came after its press.
+  faults.save = new Promise<void>((r) => (release = r));
+  await save.click();
+  await expect.poll(() => faults.saves?.length).toBe(2);
+  await page.getByRole("button", { name: "Add event" }).click();
+  release();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(() => faults.saves?.length).toBe(3);
+  expect(faults.saves?.[2].triggers).toHaveLength(2);
+  await expect(page.getByRole("button", { name: "Saved", exact: true })).toBeDisabled();
+});
+
 test("a late answer of the history never covers a real run", async ({ page }) => {
   test.setTimeout(150_000);
   let release = () => {};

@@ -348,6 +348,9 @@ function EditorInner({ id }: { id: string }) {
   const [dirty, setDirty] = useState(false);
   /** A trigger changed and is not saved. A trigger goes live with its save, so a safe test leaves it out. */
   const [triggersDirty, setTriggersDirty] = useState(false);
+  /** The newest triggers. A save compares them with the ones that it sent. */
+  const triggersNow = useRef<TriggerSpec[] | null>(null);
+  const unsaved = dirty || triggersDirty;
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [showTriggers, setShowTriggers] = useState(false);
@@ -463,8 +466,9 @@ function EditorInner({ id }: { id: string }) {
       });
       // The save answer holds no versions or hook fields: keep what the page already has.
       setDetail((d) => (d ? { ...d, ...wf } : wf));
-      if (withTriggers) setTriggersDirty(false);
-      setDirty(!withTriggers && triggersDirty);
+      // A trigger that changed while this save ran is still to save.
+      if (withTriggers && (triggersNow.current ?? triggers) === triggers) setTriggersDirty(false);
+      setDirty(false);
       return true;
     } catch (e) {
       setNotice(String(e instanceof Error ? e.message : e));
@@ -473,7 +477,7 @@ function EditorInner({ id }: { id: string }) {
     } finally {
       setSaving(false);
     }
-  }, [id, name, toGraph, triggers, triggersDirty]);
+  }, [id, name, toGraph, triggers]);
 
   // ── Canvas callbacks ────────────────────────────────────────────────────
   const onNodesChange = useCallback((changes: NodeChange[]) => {
@@ -1283,8 +1287,8 @@ function EditorInner({ id }: { id: string }) {
           {/* On a phone, Save and Validate show their icon and keep their name for a screen reader. */}
           <button
             onClick={() => void save()}
-            disabled={saving || !dirty}
-            aria-label={phone ? (dirty ? "Save" : "Saved") : undefined}
+            disabled={saving || !unsaved}
+            aria-label={phone ? (unsaved ? "Save" : "Saved") : undefined}
             className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-foreground hover:bg-secondary tech-transition flex items-center gap-1 disabled:opacity-50"
           >
             {saving ? (
@@ -1292,7 +1296,7 @@ function EditorInner({ id }: { id: string }) {
             ) : (
               <Icon name="Save" className="w-3.5 h-3.5" />
             )}
-            {phone ? null : dirty ? "Save" : "Saved"}
+            {phone ? null : unsaved ? "Save" : "Saved"}
           </button>
           <button
             onClick={onValidate}
@@ -1423,8 +1427,8 @@ function EditorInner({ id }: { id: string }) {
           onChange={(next) => {
             setSaveError(null);
             setTriggers(next);
+            triggersNow.current = next;
             setTriggersDirty(true);
-            setDirty(true);
           }}
           onClose={() => setShowTriggers(false)}
           phone={phone}
