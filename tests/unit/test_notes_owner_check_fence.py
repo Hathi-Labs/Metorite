@@ -608,13 +608,13 @@ async def test_the_context_cache_keys_on_the_tenant(monkeypatch) -> None:
     mid = "00000000-0000-0000-0000-000000003966"
     token = bind_tenant("11111111-1111-1111-1111-111111111111")
     try:
-        first = await copilot_context.get(mid)
-        again = await copilot_context.get(mid)
+        first = await copilot_context.get(mid, db=object())
+        again = await copilot_context.get(mid, db=object())
     finally:
         release_tenant(token)
     token = bind_tenant("22222222-2222-2222-2222-222222222222")
     try:
-        other = await copilot_context.get(mid)
+        other = await copilot_context.get(mid, db=object())
         copilot_context.forget(mid)
     finally:
         release_tenant(token)
@@ -633,7 +633,7 @@ async def test_a_failed_build_leaves_no_pack_in_the_cache(monkeypatch) -> None:
 
     state = {"fail": True}
 
-    async def _local(meeting_id: str, db=None):
+    async def _local(db, meeting_id: str):
         if state["fail"]:
             raise RuntimeError("current transaction is aborted")
         return copilot_context.ContextPack(brief="the brief")

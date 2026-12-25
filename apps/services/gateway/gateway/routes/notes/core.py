@@ -31,8 +31,7 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 # context — bound once in `_with_resolved_access` — so no call site passes
 # one (H2). A call outside a bound request raises `TenantUnbound` rather than
 # defaulting: fail closed, never "the usual org". `_get_db` above remains for
-# the sites H2 cannot reach from a request: background jobs/pollers and the
-# meeting-bot worker's service-identity paths (H4 threads their tenant).
+# one site: `live._meeting_org`, which asks for the tenant of a meeting.
 from gateway.db import tenant_session as _tenant_session
 from pydantic import AwareDatetime, BaseModel
 from sqlalchemy import text
