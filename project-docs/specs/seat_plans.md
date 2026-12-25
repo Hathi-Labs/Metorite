@@ -1,7 +1,7 @@
 # Seat plans — one price per seat, AI included, sold worldwide (WS-PLN)
 
 - **Product:** Metorite · **Feature:** seat tiers, individual mode, many orgs per person and global sales · **Updated:** 2026-11-02 · **Owner:** vjvarada
-- **Status:** 📐 **SPECIFIED. PLN-1 is built** (`042_seat_tiers.sql`, task 1280): the tiers are rows in the Console. PLN-2 is built (`043_membership_seat_tier.sql`, task 1281): the counts, the cap and the sign-in read the tier. PLN-3a is built (task 1282): one door moves a member to a higher tier. PLN-3b is built (`044_seat_tier_change.sql`, task 6788): a lower tier waits for the end of the period, and an admin can cancel it. The price per currency of a credit pack is not in it: that is PLN-1b (task 6768). Each other slice is open. The owner answered PLN-Q1, Q3, Q4 and Q5 on 2026-11-01. The owner confirmed the offer of §3 (PLN-Q2 closed, 2026-11-11), and the tiers are final (D190.3, D204 point 9).
+- **Status:** 📐 **SPECIFIED. PLN-1 is built** (`042_seat_tiers.sql`, task 1280): the tiers are rows in the Console. PLN-2 is built (`043_membership_seat_tier.sql`, task 1281): the counts, the cap and the sign-in read the tier. PLN-3a is built (task 1282): one door moves a member to a higher tier. PLN-3b is built (`044_seat_tier_change.sql`, task 6788): a lower tier waits for the end of the period, and an admin can cancel it. PLN-5a is built (task 1284): the seat tab shows the tiers and moves a member. The price per currency of a credit pack is not in it: that is PLN-1b (task 6768). Each other slice is open. The owner answered PLN-Q1, Q3, Q4 and Q5 on 2026-11-01. The owner confirmed the offer of §3 (PLN-Q2 closed, 2026-11-11), and the tiers are final (D190.3, D204 point 9).
 - **Verified against code on 2026-11-02 at `2d15a28a1`.** Each path in §2 was read on that commit. Re-verify each anchor at dispatch.
 - **Board:** WS-PLN in `work_plan.md` §2.1. **Decision:** D152. §10 lists each decision that it amends or keeps.
 - **Metorite:** project "Billing & Accounts", epic 1273, this spec task 1274. §11 gives the task of each slice.
@@ -333,7 +333,7 @@ Many EU and US buyers refuse a subprocessor that handles their text in China. PL
 
 The owner accepted this on 2026-11-01 (PLN-Q4). Existing orgs stay on `core` at ₹500 until a date that the owner sets. After that date, `core` is Standard at its new price. During the pilots, the owner may grant Pro or Max to named members by hand, at no charge, to learn real burn per tier.
 
-⚠️ That grant writes a live org's seats, so it is OWNER-GATE (CLAUDE.md §3a rule 3). PLN-5 and PLN-13 build the write door. The owner uses it.
+⚠️ That grant writes a live org's seats, so it is OWNER-GATE (CLAUDE.md §3a rule 3). PLN-5b and PLN-13 build the write door. The owner uses it.
 
 ### 9.8 Abuse
 
@@ -406,7 +406,8 @@ The mask stays dark behind `SEAT_MASK_ORGS`, default OFF.
 | PLN-3a | 1282 | Move a member to a higher tier in one transaction, at once | HIGH | AGENT-SAFE | PLN-2 | No moment holds two live tiers or none. A full tier answers 409 and changes nothing. | `test_customer_console_seat_tier_change.py` |
 | PLN-3b | 6788 | Schedule a downgrade for the end of the period, and cancel it | HIGH | AGENT-SAFE | PLN-3a | A scheduled downgrade applies once, also with two sweeps at the same time. | `test_customer_console_seat_tier_change.py` |
 | PLN-4 | 1283 | Default tier by role and group, and the invite picks a tier. It adds the `seat_tier` field to `POST /registry/members`, and a new invite can change the tier of a person who has not signed in | HIGH | AGENT-SAFE | PLN-2 | The picker and the full-tier case pass in vitest, with four captures. Mira does the same from chat. A member who may not buy seats cannot name a paid tier. A refused tier never loses the invite. | `InviteDialog` tests, and an R8 test of the door |
-| PLN-5 | 1284 | The seat tab shows tiers, and the operator page matches | MEDIUM | AGENT-SAFE. A grant on a live org is OWNER-GATE. | PLN-3 | Each state passes in vitest, with four captures. | Seat tab tests |
+| PLN-5a | 1284 | The seat tab shows the tier of each member, the counts of each tier and a change that waits. An admin moves a member or cancels the change. The share of the monthly allowance is not here: it joins with PLN-7 | MEDIUM | AGENT-SAFE | PLN-3b | Each state passes in vitest, with captures in light and dark at 1440 and 390. Org A never reads a change of org B. | `seatTiers.test.tsx`, `e2e/seat-tiers.spec.ts`, `test_customer_console_seat_overview.py` |
+| PLN-5b | 6842 | The customer page of the operator matches the seat tab | MEDIUM | AGENT-SAFE. A grant on a live org is OWNER-GATE. | PLN-5a | Each state passes in vitest, with captures. | Operator page tests |
 | PLN-9 | 1288 | The seat mask in the one seam, and the Router 402 | HIGH | AGENT-SAFE | PLN-1, PLN-6, PKG-7 | A member's features never exceed the mask. The nav and the API agree. The Router refuses an AI tier the seat lacks. | `test_seat_entitlement_mask.py` |
 | PLN-14 | 1325 | Limits: agents at one time, automations, largest file | MEDIUM | AGENT-SAFE | PLN-1, PLN-6 | A Standard member cannot start a second agent. A downgrade lets three running agents finish. | `test_seat_limits.py` |
 | PLN-15 | 1326 | Storage numbers per tier, over the one object store | HIGH | AGENT-SAFE | PLN-1, task 701 | The quota of org A does not touch org B. A delete frees space at once. The nightly recount matches. | `test_storage_quota_r8.py` |

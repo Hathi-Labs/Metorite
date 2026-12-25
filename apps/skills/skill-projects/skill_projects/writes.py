@@ -2647,6 +2647,8 @@ async def assign(task_id: str, assignees: str) -> str:
     agent:<name>, or people's names (resolved through the picker, one match
     each). This REPLACES the set; pass every holder you want to keep. An
     empty string unassigns. The card shows the old set and the new one.
+    When the member then waits for that person, also call set_my_overlay with
+    disposition WAITING and waiting_on, so the task is in their Waiting list.
     Assigning agent:<name> starts an agent run on the task (§6.4)."""
     tid, task = await _task(task_id)
     who = [await _resolve_assignee(a) for a in _split(assignees)]

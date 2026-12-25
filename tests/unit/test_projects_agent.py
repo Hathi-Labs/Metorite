@@ -166,7 +166,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "list_tasks": [{"project_id": UUID, "status_category": "todo"}],
     "task_detail": [{"task_id": UUID}],
     # WS-46 P7: "what landed on my plate" reads the inbox with `untriaged`.
-    "my_work": [{"view": "inbox"}, {"view": "assigned"}, {"untriaged": True}],
+    "my_work": [{"view": "inbox"}, {"view": "assigned"}, {"untriaged": True},
+                {"view": "waiting"}, {"view": "health"}],
     "people_for": [{"query": "pri"}, {"emails": "a@x.io,b@x.io"}],
     # Task 3865: with a task_id, a 404 on the project reads the task's own lanes.
     "vocabulary": [{"project_id": UUID}, {"project_id": HIDDEN, "task_id": UUID}],

@@ -40,9 +40,10 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from acb_common.db import bind_tenant, release_tenant
-from gateway.routes.workflows import park, unattended
+from gateway.routes.workflows import park, record_values, unattended
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, studio_write_on
-from gateway.routes.workflows.engine.graph import _flatten_strings, runtime_gate_of
+from gateway.routes.workflows.engine import record_refs
+from gateway.routes.workflows.engine.graph import runtime_gate_of
 from gateway.routes.workflows.engine.handlers import NodeExecutionError
 from sqlalchemy import text
 
@@ -68,6 +69,7 @@ NOT_FIXED = "value_not_fixed"
 CARD_TOO_LONG = "card_too_long"
 CANNOT_SHOW = "value_not_shown"
 CARD_FAILED = "card_failed"
+WRITE_FAILED = "write_failed"
 WORKFLOW_GONE = "workflow_gone"
 WORKFLOW_OFF = "workflow_off"
 WORKFLOW_PAUSED = "workflow_paused"
@@ -75,7 +77,7 @@ STEP_CHANGED = "step_changed"
 NOT_APPROVED = "not_approved"
 SPENT = "spent"
 #: Codes of `invoke` and of the store that the card gives too.
-FIELD_INVALID = "field_invalid"
+FIELD_INVALID = record_values.FIELD_INVALID
 OBJECT_MISSING = "object_missing"
 COMPUTED = "computed_field"
 
@@ -93,12 +95,13 @@ WORDS: dict[str, str] = {
     OWNER_GONE: "The owner of the workflow is not an active member of this organization, so "
                 "nobody can approve the write.",
     BAD_STEP: "The write step has no approval step of its own directly above it.",
-    NOT_FIXED: "The write step takes a value of the record, and a workflow can write fixed "
-               "values only.",
+    NOT_FIXED: "The write step names a value in a form that a workflow cannot read. A value of "
+               "the record is the whole value of one field.",
     CARD_TOO_LONG: "The write holds too many values for one card, so the owner cannot check it.",
     CANNOT_SHOW: "The write sets a sensitive field, and a card must not show its value. So the "
                  "owner cannot check it.",
     CARD_FAILED: "The approval card could not be made.",
+    WRITE_FAILED: "The app could not save the record.",
     WORKFLOW_GONE: "The workflow was deleted.",
     WORKFLOW_OFF: "The workflow is switched off or not published.",
     WORKFLOW_PAUSED: "The workflow is paused, because a connection that it needs is missing.",
@@ -132,6 +135,9 @@ WORDS: dict[str, str] = {
     "bad_lines": "The lines of the record do not have the form that the app takes.",
     "too_many_lines": "The record has more lines than one write may hold.",
     "org_cap_reached": "The organization holds the most records that it may hold.",
+    "record_values_changed": "A value of the record that started this run changed after the card, "
+                             "so the yes does not cover this write.",
+    **record_values.WORDS,
 }
 
 #: The row of a run that the cap skipped. The same text at the door and at the
@@ -146,8 +152,8 @@ def is_refusal(code: str | None) -> bool:
     """True when the platform refused the write with a code of :data:`WORDS`.
     The run is then ``cancelled``, as a skipped run is, so it never counts for
     the auto-disable of ``service.evaluate_automation_health``. A card that
-    could not be made and an unknown code are faults, and the run is ``failed``."""
-    return code in WORDS and code != CARD_FAILED
+    could not be made, a write that broke and an unknown code are faults, and the run is ``failed``."""
+    return code in WORDS and code not in (CARD_FAILED, WRITE_FAILED)
 
 
 def _ended(code: str, field: str | None = None) -> tuple[str, str]:
@@ -381,12 +387,20 @@ _FILE_WORDS = {"add": "adds {}", "keep": "keeps a file that it holds now", "remo
 @dataclass(frozen=True)
 class _Card:
     """What each line of one card reads: the owner, the app, the files of the
-    write (``invoke.workflow_files``)."""
+    write (``invoke.workflow_files``), and the values that come from the record
+    that started the run (BRAIN-5d)."""
 
     db: Any
     member: str
     package_id: str
     files: list[dict[str, Any]]
+    values: record_values.Found | None = None
+
+    def origin(self, key: str) -> str:
+        """Where the value of the field *key* of the record comes from."""
+        if self.values is None or key not in self.values.fields:
+            return ""
+        return f", from {_quoted(self.values.fields[key])} of {_quoted(self.values.app)}"
 
 
 def title_or_none(title: str | None) -> str | None:
@@ -496,7 +510,9 @@ async def _value_lines(
         name = _quoted(field.label or key)
         if field.lines is None:
             said = await _said(card, field, value, where) if key in sent else "(no change)"
-            out.append(f"{indent}- {name}: {said}")
+            if card.values is not None and not indent and key in card.values.empty:
+                said = "(empty, not set)"
+            out.append(f"{indent}- {name}: {said}{'' if indent else card.origin(key)}")
             continue
         child = await objects_store.get_object_by_name(
             card.db, str(field.to), package_id=card.package_id)
@@ -512,10 +528,14 @@ async def _value_lines(
 
 async def card_detail(
     db: Any, *, member: str, workflow_name: str, package_id: str, plan: Any, record_id: Any,
+    values: record_values.Found | None = None,
 ) -> str:
     """The description of the card: the workflow, the app and its version, the
     action and EACH value that the write sets. Nothing is cut or hidden: a
-    write that a card cannot show in full raises :class:`park.ParkRefused`."""
+    write that a card cannot show in full raises :class:`park.ParkRefused`.
+
+    BRAIN-5d: *values* names the source of each value of the record, and the keys
+    that the write leaves out because their value is empty."""
     from gateway.routes.studio import invoke
     from gateway.studio import objects_store
 
@@ -537,14 +557,20 @@ async def card_detail(
         lines.append("Record: " + (park.HIDDEN if plan.title_hidden else
                                    _quoted(plan.title) if plan.title else NO_TITLE))
     data = plan.data if isinstance(plan.data, dict) else {}
-    lines.append(f"Values ({len(data)}):")
+    if values is not None:
+        lines.append(
+            f"Some values come from the record that changed, in {_quoted(values.listing)} of the "
+            f"app {_quoted(values.app)}. Each person who can read {what} in the app "
+            f"{_quoted(plan.package_name)} can then read them.")
+    lines.append(f"Values ({len(data) + (len(values.empty) if values else 0)}):")
     files, code, field = await invoke.workflow_files(
         db, member=member, package_id=package_id, obj=obj, data=data,
         record_id=record_id if change else None)
     if code is not None:
         raise park.ParkRefused(code, field)
-    card = _Card(db, member, package_id, files)
-    lines.extend(await _value_lines(card, obj, data, change=change))
+    card = _Card(db, member, package_id, files, values)
+    empty = dict.fromkeys(values.empty) if values else {}
+    lines.extend(await _value_lines(card, obj, {**data, **empty}, change=change))
     detail = "\n".join(lines)
     if len(detail) > CARD_MAX:
         raise park.ParkRefused(CARD_TOO_LONG)
@@ -552,6 +578,27 @@ async def card_detail(
 
 
 # ── The gate ────────────────────────────────────────────────────────────────
+
+
+async def _may_use_studio(owner: str, org: str) -> bool:
+    """True when *owner* holds ``feature:studio`` now (BRAIN-5d), as at the door. The
+    card shows values of a record, so the right is read before it. It opens its
+    own session, so the caller holds none."""
+    from gateway.studio.access import members_holding_studio
+
+    return bool((await members_holding_studio([owner], org)).get(owner.strip().lower()))
+
+
+def schedule_refusal(serialized: Any, gate: str) -> tuple[str, str] | None:
+    """The end of a schedule run whose write takes values of a record, or None
+    (BRAIN-5d). A schedule has no record. Without this, the plan would hold the
+    text of the reference, with the flag on or off. A publish refused each
+    ``{{`` before 5d, so no other run changes."""
+    blocks = _blocks(serialized)
+    for nid in _below(serialized, gate):
+        if _is_write(blocks.get(nid)) and record_refs.holds_mark(blocks[nid].get("config")):
+            return _ended(record_values.NO_RECORD_VALUES)
+    return None
 
 
 class _Full(Exception):
@@ -595,12 +642,14 @@ async def hold(
         config, gate = _step(serialized, write)
         if gate != node_id:
             return _ended(BAD_STEP)
-        if any("{{" in s for s in _flatten_strings(config)):
+        if record_refs.problem(config) is not None:
             return _ended(NOT_FIXED)
         try:
             _, owner = await owner_of(workflow_id, organization_id)
         except NodeExecutionError:  # no row, so no owner
             return _ended(WORKFLOW_GONE)
+        if record_refs.references(config) and not await _may_use_studio(owner, org):
+            return _ended("no_feature")
         if await _paused(org, workflow_id):
             return _ended(WORKFLOW_PAUSED)
         token = bind_tenant(org)
@@ -696,7 +745,12 @@ async def before_write(
             db, org=org, run_id=run_id, workflow_id=workflow_id, node_id=node_id,
             serialized=serialized, owner=owner, pause_id=pause_id)
 
-    return None, {"expected_version": version, "still_allowed": still}
+    config = _step(serialized, node_id)[0]
+    if record_refs.problem(config) is not None:
+        return NOT_FIXED, {}
+    values = record_values.of(config, org=org, run_id=run_id, member=owner)
+    return None, {"expected_version": version, "still_allowed": still,
+                  **({"resolve": values} if values is not None else {})}
 
 
 # ── The restart ─────────────────────────────────────────────────────────────
