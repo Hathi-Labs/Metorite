@@ -62,6 +62,23 @@ export async function until(fn, ms = 15000, step = 100) {
   }
 }
 
+/** The processes that still have `root`, the folder of one sandbox, in their environment. Linux only. @param {string} root @returns {number[]} */
+export function leftIn(root) {
+  if (process.platform !== 'linux') return [];
+  return fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n) && Number(n) !== process.pid).map(Number).filter((pid) => {
+    try { return fs.readFileSync(`/proc/${pid}/environ`, 'utf8').includes(root); } catch { return false; }
+  });
+}
+
+/** Prove that a sandbox left no process. One that stays is ended here, and the test fails. @param {string} root */
+export async function noneLeft(root, ms = 20000) {
+  let left = leftIn(root);
+  for (const end = Date.now() + ms; left.length && Date.now() < end; left = leftIn(root)) await sleep(100);
+  for (const pid of left) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); // one that ended late can make its home again
+  if (left.length) throw new Error(`${left.length} processes of this test did not end.`);
+}
+
 export function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }

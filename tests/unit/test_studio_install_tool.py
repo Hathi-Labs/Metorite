@@ -466,10 +466,10 @@ def test_the_lines_of_a_section_are_those_of_the_screen() -> None:
 # ── 2. No identity argument ───────────────────────────────────────────────
 
 
-def test_the_tool_takes_a_package_id_and_a_scope_only() -> None:
+def test_the_tool_takes_a_package_id_a_scope_and_an_act_only() -> None:
     """R5. Mutation: add a ``member`` or ``consent_hash`` argument -> red."""
     fn = st.studio_install_package
-    assert list(inspect.signature(fn).parameters) == ["package_id", "scope"]
+    assert list(inspect.signature(fn).parameters) == ["package_id", "scope", "act"]
     assert inspect.iscoroutinefunction(fn)
     assert fn.__tool_risk__["read_only"] is False
     assert fn.__tool_risk__["idempotent"] is False

@@ -35,6 +35,10 @@ that waits, and ``no_text`` counts the mail with nothing to read after 14 days.
 The estimate of the cost leaves both out, and the run ends. When mail waits,
 the last line says to run the script again.
 
+**The mail with a late file (task 6695).** A file row can come after the job read
+its mail. A run reads that file too. ``late`` is the count of such mail, and it is
+a part of ``rows`` and of ``candidates``.
+
 **A mailbox with Insights off.** A run reads none of its mail. The estimate
 counts it all the same, because the owner reads the cost before the opt-in. So
 the keys ``off_*`` name its part of the numbers, and the last lines leave it out.
@@ -77,10 +81,11 @@ async def _account_ids(org: str) -> list[str]:
     return [str(r.id) for r in rows]
 
 
-def _cost(candidates: int, files: int) -> dict[str, Any]:
-    """The calls and the USD of a backlog, by §13.6."""
+def _cost(candidates: int, files: int, late: int = 0) -> dict[str, Any]:
+    """The calls and the USD of a backlog, by §13.6. *late* is the part of
+    *candidates* with a late file, and no call reads its body again (MIQ-9i)."""
     screen = candidates
-    passed = candidates * PASS_RATE
+    passed = (candidates - late) * PASS_RATE
     extract = round(passed + (files * PASS_RATE))
     return {
         "screen_calls": screen,
@@ -102,7 +107,7 @@ async def _estimate(orgs: list[str]) -> dict[str, Any]:
     from gateway.routes.email.automation.insights_job import count_pending
 
     total = {"rows": 0, "skipped": 0, "waiting_text": 0, "no_text": 0,
-             "candidates": 0, "files": 0}
+             "candidates": 0, "files": 0, "late": 0}
     # The part of the numbers above that no run reads.
     parts = ("waiting_text", "no_text", "candidates")
     total |= {"off_mailboxes": 0, **{f"off_{k}": 0 for k in parts}}
@@ -112,17 +117,17 @@ async def _estimate(orgs: list[str]) -> dict[str, Any]:
             async with tenant_session(org) as db:
                 pending = await count_pending(db, acct)
                 on = await _is_on(db, acct)
-            for k in ("rows", "skipped", *parts, "files"):
+            for k in ("rows", "skipped", *parts, "files", "late"):
                 got[k] += getattr(pending, k)
             if not on:
                 got["off_mailboxes"] += 1
                 for k in parts:
                     got[f"off_{k}"] += getattr(pending, k)
-        got.update(_cost(got["candidates"], got["files"]))
+        got.update(_cost(got["candidates"], got["files"], got["late"]))
         print(f"{org}: " + " ".join(f"{k}={v}" for k, v in got.items()), flush=True)
         for k in total:
             total[k] += got[k]
-    total.update(_cost(total["candidates"], total["files"]))
+    total.update(_cost(total["candidates"], total["files"], total["late"]))
     return total
 
 

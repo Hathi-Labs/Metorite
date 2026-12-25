@@ -1156,12 +1156,26 @@ def _template_served(template_id: object, organization_id: str | None) -> bool:
     return flags.ops_apps_allowed(organization_id) and flags.logic_allowed(organization_id)
 
 
+def _publish_served(app_id: object, organization_id: str | None) -> bool:
+    """True when a draft with the manifest id *app_id* may publish (task 6770).
+
+    Only a listing of ``templates.OPS_TEMPLATE_IDS`` keeps its gate here. The id
+    of a reference app is no gate: a member chooses the id of their own app, and
+    ``expenses`` or ``visits`` is a plain word. An org off ``STUDIO_CODE_FIRST_ORGS``
+    still cannot see or install the reference app (:func:`_template_listed`), and a
+    draft with files still asks the code-right gate. The org comes from the
+    session (R5)."""
+    if isinstance(app_id, str) and app_id in templates.CODE_TEMPLATE_IDS:
+        return True
+    return _template_served(app_id, organization_id)
+
+
 def _template_listed(template_id: object, organization_id: str | None) -> bool:
     """True when the gallery shows *template_id* to the org, and the install
     takes it (task 6415). That is :func:`_template_served`, less a block
     template of ``templates.REPLACED_BY`` for an org on
     ``STUDIO_CODE_FIRST_ORGS``: that org sees the reference app in its place.
-    The publish asks :func:`_template_served` only, so a package that a member
+    The publish asks :func:`_publish_served` only, so a package that a member
     made from the block template before still publishes. The org comes from the
     session (R5)."""
     if not _template_served(template_id, organization_id):
@@ -2310,7 +2324,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     OPM-1: a draft whose manifest id is an Operations listing
     (``templates.OPS_TEMPLATE_IDS``) publishes only for an org on
     ``OPS_APPS_ORGS``. Else the answer is 422 :data:`TEMPLATE_OFF`, before
-    any write. So the publish route is no second door to the listing.
+    any write. So the publish route is no second door to the listing. The id
+    of a reference app is no gate here (:func:`_publish_served`, task 6770).
 
     G8b: the call asks ``members_holding_studio`` (``_studio_held``) BEFORE
     it opens its session, and the store asks the code-right gate only when
@@ -2338,7 +2353,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             if current is None:
                 raise _not_found()
             draft_id = current.manifest.get("id") if isinstance(current.manifest, dict) else None
-            if not _template_served(draft_id, user.organization_id):
+            if not _publish_served(draft_id, user.organization_id):
                 raise _unprocessable(TEMPLATE_OFF, [{"path": "$.id", "message": TEMPLATE_OFF}])
             if first_of is not None:
                 if current.live_version is not None:

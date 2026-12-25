@@ -103,6 +103,7 @@ EXPECTED_BLOCKS: dict[str, set[str]] = {
     "recruiting": {"code"},
     "spare-parts": {"code"},
     "shipments": {"code"},
+    "visits": {"code"},
     "field-visits": {"board", "form", "table", "detail", "stat", "chart"},
     "support-desk": {"board", "form", "table", "detail", "stat", "chart"},
     "purchase-requests": {"board", "form", "table", "detail", "stat", "chart"},
@@ -214,7 +215,7 @@ OWN_RAIL = ("shipment-tracker", "site-survey")
 #: The templates that still have no `nav`: the client draws the default rail for them (§5.5 rule 3).
 #: A reference app (task 5554) has no `nav` either: the `AppShell` of its screen is its rail.
 NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner", "purchasing", "expenses", "helpdesk", "recruiting",
-           "spare-parts", "shipments")
+           "spare-parts", "shipments", "visits")
 
 
 def test_a_template_has_a_rail_from_af9_or_k7_k8_or_none_on_purpose() -> None:
@@ -465,12 +466,13 @@ def test_the_back_field_of_each_lines_relation_is_hot() -> None:
                 if field.get("lines"):
                     seen.add(tid)
                     assert objects[field["to"]][field["lines"]].get("hot") is True, (tid, name, field["key"])
-    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder", "recruiting", "shipments", "spare-parts"}
+    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder", "recruiting", "shipments", "spare-parts", "visits"}
 
 
 def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:
-    """The list, the install and the publish ask `_template_served`. An org off
-    `STUDIO_CODE_FIRST_ORGS` gets no reference app, and each block template stays served."""
+    """The list and the install ask `_template_served`. An org off `STUDIO_CODE_FIRST_ORGS`
+    gets no reference app, and each block template stays served. The publish asks
+    `_publish_served`: the id of an own app is free, and only an Operations listing stays closed (task 6770)."""
     pytest.importorskip("sqlalchemy")
     from acb_common import get_settings
     from gateway.routes.studio import packages
@@ -480,7 +482,10 @@ def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None
         assert packages._template_served(tid, "acme"), tid
         assert not packages._template_served(tid, "globex"), tid
         assert not packages._template_served(tid, None), tid
+        assert packages._publish_served(tid, "globex"), tid
     assert packages._template_served("field-visits", "globex")
+    for tid in reg.OPS_TEMPLATE_IDS:
+        assert not packages._publish_served(tid, "globex"), tid
 
 
 def test_a_reference_app_with_no_files_is_refused_before_any_read(monkeypatch) -> None:
@@ -524,14 +529,15 @@ def test_a_reference_app_with_no_files_is_refused_before_any_read(monkeypatch) -
 # Fence (R7): `REPLACED_BY` names a block template and a reference app of the registry.
 # An org on `STUDIO_CODE_FIRST_ORGS` gets the reference app in the list and the install,
 # and not the block template. Each other org keeps the block template. The publish asks
-# `_template_served` only, so a package made from the block template still publishes.
+# `_publish_served` only, so a package made from the block template still publishes.
 # Mutation: drop the `code_first_on` test of `_template_listed`, and the flag-off case
 # goes red. Ask `_template_listed` in the publish, and the publish case goes red.
 
 
 def test_each_replaced_template_is_a_block_template_and_its_heir_a_reference_app() -> None:
     assert reg.REPLACED_BY == {"purchase-requests": "purchasing", "expense-claims": "expenses", "support-desk": "helpdesk",
-                               "hiring": "recruiting", "spares": "spare-parts", "shipment-tracker": "shipments"}
+                               "hiring": "recruiting", "spares": "spare-parts", "shipment-tracker": "shipments",
+                               "field-visits": "visits"}
     for old, new in reg.REPLACED_BY.items():
         assert old in IDS and old not in reg.CODE_TEMPLATE_IDS, old
         assert new in reg.CODE_TEMPLATE_IDS, new
@@ -553,4 +559,4 @@ def test_a_code_first_org_gets_the_reference_app_in_place_of_the_block_template(
         assert not packages._template_listed(new, None) and packages._template_listed(old, None)
         # The publish of a package made from the block template stays open for both orgs.
         assert packages._template_served(old, "acme") and packages._template_served(old, "globex")
-    assert packages._template_listed("field-visits", "acme")
+    assert packages._template_listed("site-survey", "acme")
