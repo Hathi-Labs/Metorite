@@ -41,7 +41,7 @@ import { type BulkStore, type BulkTarget, bulkStoreFor, parseBulkActions } from 
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { gridData, rowsMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
-import { idName, isSensitive, titleFieldOf } from "@/lib/studio/fieldLevel";
+import { idName, isSensitive, isWithheld, titleFieldOf } from "@/lib/studio/fieldLevel";
 import { cellId, computedKeys, createEditor, type EditState } from "@/lib/studio/inlineEdit";
 import { parseRowActions, rowActionSubject } from "@/lib/studio/rowAction";
 
@@ -61,13 +61,13 @@ export function updateOf(source: StudioSource | null): string | null {
  */
 export function rowSubject(fields: readonly FieldSpec[], row: Row): string | null {
   for (const f of fields) {
-    if (f.type === "text" && !f.many && isSensitive(f)) return row.id == null ? null : idName(f, row.id);
+    if (f.type === "text" && !f.many && (isSensitive(f) || isWithheld(f, row[f.key]))) return row.id == null ? null : idName(f, row.id);
     const v = row[f.key];
     if (f.type === "text" && !f.many && typeof v === "string" && v.trim()) return v.trim();
   }
   if (row.id === undefined || row.id === null) return null;
   const title = titleFieldOf(fields);
-  return isSensitive(title) ? idName(title, row.id) : String(row.id);
+  return isSensitive(title) || (title && isWithheld(title, row[title.key])) ? idName(title, row.id) : String(row.id);
 }
 
 export interface StudioTableProps {
