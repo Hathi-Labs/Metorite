@@ -18,7 +18,7 @@
 
 **FO-71b part 3 is built (2026-12-24, task 6751)**: the one answer to a tag, from the send check to the link service, with migration 841. Nothing calls it before Part 4, and it is dark behind the same flag.
 
-**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 838. It is dark behind the same flag.
+**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 845. It is dark behind the same flag.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -3403,7 +3403,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **How part 5 stores it** (task 6753).
 
-- `team_channel_policies.answers_on_at` (migration 838) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
+- `team_channel_policies.answers_on_at` (migration 845) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
 - `team_channels/answer_settings.answers_on` is the one reader. It is true only while the group has an open link that is not newer than the turn-on. For a linked group, the run open, the second read before the send and the claim of the send all ask it.
 - Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
 - Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.
