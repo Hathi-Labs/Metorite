@@ -15,7 +15,7 @@ import { OPEN_LIVE_APP } from "@/lib/studio/draftLive";
 import { cleanName } from "@/lib/studio/manifestDiff";
 import { previewHref } from "@/lib/studio/packagePreview";
 import {
-  PREPARED_FAILED, askApproval, blockedLine, installLine, moveLine, pressPrepared, readPrepared, scopeName, staleLine, type PreparedRead,
+  PREPARED_FAILED, askApproval, blockedLine, installLine, moveLine, pressPrepared, readPrepared, scopeName, sharedLine, staleLine, type PreparedRead,
 } from "@/lib/studio/preparedVersion";
 import { guardedClose } from "@/lib/studio/publish";
 
@@ -77,6 +77,7 @@ function PreparedVersionPanel({ state }: { state: PreparedState }) {
   if (done !== null) return null;
   if (!p) return <p role="status" className="text-muted-foreground">No version waits any more. It went live, or its backup is gone.</p>;
   const stale = staleLine(p);
+  const shared = sharedLine(p.sharedPeople);
   const waits = p.needsApproval && (state.asked || p.review === "pending");
   return (
     <div className="space-y-3" data-prepared-version>
@@ -116,6 +117,7 @@ function PreparedVersionPanel({ state }: { state: PreparedState }) {
               ) : null}
             </li>
           ))}
+          {shared ? <li className="break-words">{shared}</li> : null}
         </ul>
       </section>
       {stale ? <p className="break-words text-foreground">{stale}</p> : null}

@@ -578,7 +578,8 @@ async def read_prepared(package_id: str, backup_id: str,
             version = await store.get_version(db, user.email, pid, waits["version"])
             if version is None or version.manifest is None:
                 raise _not_found()
-            behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version.version)
+            behind, shared = await host_store.reach_of_publish(
+                db, app_id=pid, version=version.version)
             installs = []
             for scope, was in behind:
                 kind, subject = studio_app.install_scope(scope)
@@ -601,7 +602,8 @@ async def read_prepared(package_id: str, backup_id: str,
                 self_install=flags.self_install_allowed(user.organization_id))
     return {"backup_id": bid, "version": _version_out(version), "live_version": live,
             "files_sha256": files, "consent_hash": consent_hash(version.manifest),
-            "installs": installs, "removed_objects": waits["remove_objects"],
+            "installs": installs, "shared_people": shared,
+            "removed_objects": waits["remove_objects"],
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
             # SHARE-2c-2: what the press opens, as the answer of a publish names it.
             "sync": {k: v for k, v in waits["answer"]["sync"].items()

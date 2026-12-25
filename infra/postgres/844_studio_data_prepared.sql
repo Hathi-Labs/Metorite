@@ -5,12 +5,19 @@
 -- installed. This column holds what the owner reads before the press: the version, the
 -- tables that go and the counts. It holds no value of a record.
 --
--- R6: one nullable column, so the old code runs on the new schema.
+-- `app_versions.prepared` is TRUE for a version that was stored to wait for a person. No
+-- statement changes it. The rules that read each version of an app leave such a version
+-- out until its `publish` audit row exists.
+--
+-- R6: two nullable columns, so the old code runs on the new schema.
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE studio_data_backups
     ADD COLUMN IF NOT EXISTS prepared JSONB NULL;
+
+ALTER TABLE app_versions
+    ADD COLUMN IF NOT EXISTS prepared BOOLEAN NULL;
 
 COMMIT;

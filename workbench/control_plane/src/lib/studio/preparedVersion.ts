@@ -23,6 +23,8 @@ export interface PreparedVersion {
   filesSha: string | null;
   consentHash: string;
   installs: PreparedInstall[];
+  /** The people with a share of the app. They get the version at the press, with no install to update. */
+  sharedPeople: number;
   removedTables: string[];
   moves: TableMove[];
   /** The sensitive fields that the press opens, before anything is live. */
@@ -86,6 +88,7 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
       scope: text(i.scope) ?? "", version: typeof i.version === "number" ? i.version : null,
       widens: texts(i.widens).map(quoted),
     })),
+    sharedPeople: whole(raw.shared_people),
     removedTables: texts(raw.removed_objects).map(named),
     moves: Object.entries(isObject(raw.migrated) ? raw.migrated : {}).filter(([, n]) => isObject(n)).map(([table, n]) => {
       const c = n as Record<string, unknown>;
@@ -169,6 +172,9 @@ export const scopeName = (scope: string): string =>
 /** Who gets the version with the press. */
 export const installLine = (i: PreparedInstall, next: number): string =>
   `${scopeName(i.scope)} moves from ${i.version === null ? "an older version" : `version ${i.version}`} to version ${next}.`;
+
+export const sharedLine = (people: number): string | null =>
+  people > 0 ? `${people === 1 ? "1 person" : `${people.toLocaleString("en-US")} people`} you shared the app with ${people === 1 ? "gets" : "get"} this version too.` : null;
 
 export function staleLine(p: Pick<PreparedVersion, "staleViews" | "staleWorkflows" | "otherWorkflows">): string | null {
   const parts = [

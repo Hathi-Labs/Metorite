@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ASK_FAILED, DATA_CHANGED_LINE, NO_RIGHT_LINE, PRESS_UNKNOWN, askApproval, blockedLine, installLine, moveLine, parsePrepared, pressPrepared,
-  readPrepared, staleLine,
+  readPrepared, sharedLine, staleLine,
 } from "./preparedVersion";
 
 const RAW = {
@@ -41,6 +41,11 @@ describe("the read", () => {
     const twins = parsed({ labels: { client: "Clients", customer: "\u200bclients ", visit: "Visit" }, removed_objects: ["client", "visit"] });
     expect(twins.removedTables).toEqual(["Clients (client)", "Visit"]);
     expect(staleLine({ staleViews: [], staleWorkflows: [], otherWorkflows: 0 })).toBeNull();
+  });
+  it("counts the people with a share, who get the version at the press", () => {
+    expect(sharedLine(parsed().sharedPeople)).toBeNull();
+    expect(sharedLine(parsed({ shared_people: 1 }).sharedPeople)).toBe("1 person you shared the app with gets this version too.");
+    expect(sharedLine(parsed({ shared_people: 3 }).sharedPeople)).toBe("3 people you shared the app with get this version too.");
   });
   it("names each sensitive field that the press opens", () => {
     expect(parsed().opens).toEqual([]);

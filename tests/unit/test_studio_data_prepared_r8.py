@@ -136,6 +136,10 @@ async def _press(w: Any, bid: str, seen: dict[str, Any], *, member: str = OWEN,
 def test_r8_no_version_goes_live_before_a_person_presses(world) -> None:  # noqa: F811
     async def go() -> Any:
         await _install(world, "org", OPS)
+        # One person has a share, so the press reaches that person too.
+        _admin(world, "INSERT INTO app_grants (organization_id, app_id, subject, role, granted_by) "
+                      "SELECT organization_id, id, :s, 'use', owner_email FROM apps "
+                      "WHERE id = CAST(:p AS uuid)", p=world.pid, s=BEN)
         was, live, installs = _state(world), _live(world), _installs(world)
         bid, sha, got = await _prepare(world)
         assert _state(world) == was and (_live(world), _installs(world)) == (live, installs)
@@ -153,6 +157,7 @@ def test_r8_no_version_goes_live_before_a_person_presses(world) -> None:  # noqa
     assert seen["labels"]["invoice"] == "invoice"
     assert seen["migrated"] == got["migrated"] == done["migrated"]
     assert {i["scope"] for i in seen["installs"]} == {"org", OPS}
+    assert seen["shared_people"] == 1
     assert not seen["needs_approval"] and not seen["data_changed"] and seen["can_install"]
     assert (_live(world), _installs(world)) == (live + 1, {"org": live + 1, OPS: live + 1})
     assert done["installs_behind"] == []

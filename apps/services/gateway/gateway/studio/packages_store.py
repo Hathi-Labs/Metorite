@@ -538,6 +538,20 @@ _VERSION_INSERT_SQL = (
     f"RETURNING app_id::text, {_VERSION_FIELDS}"
 )
 
+#: STU-MCP S3d. The same INSERT for a prepared version, which no person made live yet.
+#: A version row never changes, so the press writes only its ``publish`` audit row.
+_VERSION_PREPARED_SQL = _VERSION_INSERT_SQL.replace(
+    "draft_revision) ", "draft_revision, prepared) ", 1).replace(
+    "CAST(:rev AS integer) ", "CAST(:rev AS integer), TRUE ", 1)
+
+#: False for a prepared version ``v`` that nobody made live. No tab ran it and no install
+#: agreed to it, so a rule about the older versions of an app leaves it out. The audit is
+#: read for a prepared version only, so a save of a viewer stays cheap.
+_VERSION_WAS_LIVE = (
+    "(v.prepared IS NOT TRUE OR EXISTS (SELECT 1 FROM app_audit p WHERE p.app_id = v.app_id "
+    "AND p.app_version = v.version AND p.kind = 'publish'))"
+)
+
 #: The INSERT of a rollback (SBX-5a). It copies ``files`` and
 #: ``files_sha256`` of version ``:from_v`` of the same package, in the
 #: statement itself. RLS binds the two reads as it binds the INSERT.
@@ -566,7 +580,7 @@ _VERSION_USES_SQL = (
     "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'actions') "
     "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
     f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
-    "AND jsonb_typeof(a.one -> 'uses') = 'string'"
+    f"AND jsonb_typeof(a.one -> 'uses') = 'string' AND {_VERSION_WAS_LIVE}"
 )
 
 #: The paths of the files of version ``:v`` of a package of the member, or
@@ -641,7 +655,7 @@ _DECLARED_LEVELS_SQL = (
     "LATERAL jsonb_path_query(o, '$.fields[*] ? (@.sensitivity != null)') f "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
-    "AND v.version <= :v ORDER BY 1, 2, v.version DESC"
+    f"AND v.version <= :v AND {_VERSION_WAS_LIVE} ORDER BY 1, 2, v.version DESC"
 )
 
 #: The live files of ONE package of the member (SBX-5b4, §12.6 decision 15).
@@ -1799,7 +1813,8 @@ async def lock_create(db: Any, member: str, manifest_id: str) -> None:
 
 async def ever_reads_core(db: Any, package_id: str) -> bool:
     """BRAIN-8b. True when some version of the package *package_id* of the
-    bound org declares a core read (``studio_manifest.reads_core``).
+    bound org declares a core read (``studio_manifest.reads_core``). A
+    prepared version counts from the press on (STU-MCP S3d).
 
     A tab can stay open on an old version after an upgrade, and the door gets
     no version from it that it can trust. So the no-save rule of a viewer asks
@@ -2560,11 +2575,13 @@ async def _check_restored_files(db: Any, m: str, pid: str, live_version: int | N
 async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *,
                           files: tuple[str, str] | None = None,
                           copy_from: int | None = None,
-                          revision: int | None = None) -> PackageVersion:
+                          revision: int | None = None,
+                          prepared: bool = False) -> PackageVersion:
     """Insert version N+1. *files* is the answer of :func:`check_files`, or
     None for no files. *copy_from* copies the files of that version (a
     rollback), and then *files* must be None. *revision* is the draft
-    revision that the version holds (G17), or None."""
+    revision that the version holds (G17), or None. *prepared* marks a version
+    that waits for a person (STU-MCP S3d)."""
     params: dict[str, Any] = {
         "id": pid, "manifest": encoded, "sha": _sha256(encoded), "notes": notes, "m": m,
         "rev": revision}
@@ -2574,7 +2591,7 @@ async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *
         sql = _VERSION_COPY_SQL
         params["from_v"] = copy_from
     else:
-        sql = _VERSION_INSERT_SQL
+        sql = _VERSION_PREPARED_SQL if prepared else _VERSION_INSERT_SQL
         params["files"], params["files_sha"] = files if files is not None else (None, None)
     row = (await db.execute(text(sql), params)).first()
     if row is None:  # pragma: no cover - the INSERT .. SELECT always answers a row
@@ -2708,7 +2725,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
         revision = await _revision_holding(db, m, pid, current.manifest, encoded,
                                            files=draft_files)
     version = await _append_version(db, m, pid, encoded, note, files=stored,
-                                    revision=revision)
+                                    revision=revision, prepared=not live)
     if live:
         await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     detail: dict[str, Any] = {
