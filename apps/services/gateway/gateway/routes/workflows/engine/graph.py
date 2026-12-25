@@ -37,6 +37,7 @@ from acb_common.studio_manifest import (
     connection_item,
     connection_scopes,
 )
+from gateway.routes.workflows.engine import record_refs
 from gateway.routes.workflows.engine.handlers import (
     MAX_WAIT_SECONDS,
     TIMEOUT_KEY,
@@ -323,6 +324,7 @@ def validate_graph(
     destructive_actions: set[str] | None = None,
     tool_schemas: dict[str, dict[str, str]] | None = None,
     retired_agents: Collection[str] | None = None,
+    record_values: bool = False,
 ) -> list[GraphIssue]:
     """Design-time validation. Returns ALL issues (empty list = publishable).
 
@@ -336,7 +338,8 @@ def validate_graph(
     declared arguments so a tool node missing a required one is caught here
     rather than at 3am inside a published run. The pure structural checks
     never need any of them (the editor calls this without context for live
-    badges).
+    badges). ``record_values`` (BRAIN-5d) is ``core.studio_write_on`` of the
+    org: a Studio write may then take values of the record (``record_refs``).
     """
     parsed, issues = _parse(graph)
     if issues:
@@ -363,6 +366,7 @@ def validate_graph(
             known_modules=known_modules,
             known_agents=known_agents,
             retired_agents=retired_agents,
+            record_values=record_values,
         )
         if tool_schemas is not None and _node_type(node) == "tool":
             _validate_tool_args(nid, node, tool_schemas, issues)
@@ -732,6 +736,21 @@ def _validate_studio_write_config(
         ))
 
 
+def _validate_record_write_config(
+    nid: str, config: dict[str, Any], issues: list[GraphIssue]
+) -> None:
+    """A Studio write that may take values of the record (BRAIN-5d), for an org
+    on ``WORKFLOW_STUDIO_WRITE_ORGS``. ``record_refs.problem`` holds the one
+    form of a reference. Each other rule is that of a literal write."""
+    why = record_refs.problem(config)
+    if why is not None:
+        issues.append(GraphIssue("templated_config", why, nid))
+    literal: list[GraphIssue] = []
+    _validate_studio_write_config(
+        nid, {k: v for k, v in config.items() if k != record_refs.SOURCE_KEY}, literal)
+    issues.extend(i for i in literal if i.code != "templated_config")
+
+
 def _validate_channel_post_config(
     nid: str, config: dict[str, Any], issues: list[GraphIssue]
 ) -> None:
@@ -837,6 +856,7 @@ def _validate_node(
     known_modules: set[str] | None,
     known_agents: set[str] | None,
     retired_agents: Collection[str] | None = None,
+    record_values: bool = False,
 ) -> None:
     """Per-node checks: type, {{ref}} roots, secrets, required config."""
     ntype = _node_type(node)
@@ -876,6 +896,7 @@ def _validate_node(
         known_modules=known_modules,
         known_agents=known_agents,
         retired_agents=retired_agents,
+        record_values=record_values,
     )
 
 
@@ -909,6 +930,7 @@ def _validate_node_config(
     known_modules: set[str] | None,
     known_agents: set[str] | None,
     retired_agents: Collection[str] | None = None,
+    record_values: bool = False,
 ) -> None:
     """Per-type required-config checks."""
     if ntype == "agent":
@@ -941,7 +963,7 @@ def _validate_node_config(
         _validate_wait_config(nid, config, issues)
     else:
         # The nodes of an internal app, one table (keeps this under the ceiling).
-        check = _INTERNAL_VALIDATORS.get(ntype)
+        check = (_RECORD_VALIDATORS if record_values else _INTERNAL_VALIDATORS).get(ntype)
         if check is not None:
             check(nid, config, issues)
 
@@ -1152,6 +1174,8 @@ _INTERNAL_VALIDATORS = {
     "human_step": _validate_human_step_config,
     "trigger": _validate_trigger_config,
 }
+#: The same checks for an org whose Studio writes may take values of the record.
+_RECORD_VALIDATORS = {**_INTERNAL_VALIDATORS, "studio_write": _validate_record_write_config}
 
 
 def compile_graph(
@@ -1162,12 +1186,13 @@ def compile_graph(
     destructive_actions: set[str] | None = None,
     tool_schemas: dict[str, dict[str, str]] | None = None,
     retired_agents: Collection[str] | None = None,
+    record_values: bool = False,
 ) -> dict[str, Any]:
     """Compile the edit-model to the serialized run-model, or raise.
 
     Raises :class:`GraphValidationError` carrying every issue when the graph
     is not publishable. ``retired_agents`` is the WFC-5 check of
-    :func:`validate_graph`.
+    :func:`validate_graph`, and ``record_values`` is its BRAIN-5d switch.
     """
     issues = validate_graph(
         graph,
@@ -1176,6 +1201,7 @@ def compile_graph(
         destructive_actions=destructive_actions,
         tool_schemas=tool_schemas,
         retired_agents=retired_agents,
+        record_values=record_values,
     )
     if issues:
         raise GraphValidationError(issues)
