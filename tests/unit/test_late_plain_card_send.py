@@ -42,7 +42,7 @@ from gateway.routes.email.automation import new_mail_card as nm
 from pydantic import ValidationError
 
 from tests.unit import _held_card_fakes as F
-from tests.unit.test_late_card_send import THREAD, Rows
+from tests.unit.test_late_card_send import THREAD, UNCOMPARED, Rows, break_twin_read
 
 #: Eight people in To and two in Cc, as in the production report. Synthetic.
 TO = [f"p{i}@contoso.test" for i in range(1, 9)]
@@ -411,7 +411,7 @@ async def test_a_bare_approve_never_sends_a_form_record(world, monkeypatch) -> N
 async def test_a_second_card_of_a_mail_sent_late_sends_nothing(world, same_text: bool) -> None:
     """Card A parks. The model draws card B of the same mail, and B parks too.
     A sends late. A press on B is refused: a twin of the same card text
-    (``twin_ran``), or the same subject and people (``answered_since``).
+    (``twin_state``), or the same subject and people (``answered_since``).
     Mutation: store a bare APPROVE in A's row, and B sends again."""
     a = await _parked_plain(world)
     b = await _parked_plain(world, detail="From Work · Plant visit"
@@ -424,6 +424,34 @@ async def test_a_second_card_of_a_mail_sent_late_sends_nothing(world, same_text:
         assert detail["outcome"] == late_card.NEWER_SENT
     assert len(world["sends"].mails) == 1
     assert world["rows"].rows[b]["state"] == "closed"
+
+
+@pytest.mark.parametrize("how", ["raise", "timeout"])
+async def test_a_fault_of_the_twin_read_keeps_the_plain_card(world, monkeypatch, how) -> None:
+    """Task 5668: a 503, the row and the record stay, and the next press sends
+    once. Mutation: ask ``twin_ran`` again, and the row closes."""
+    card_id = await _parked_plain(world)
+    with monkeypatch.context() as m:
+        break_twin_read(m, how)
+        with pytest.raises(HTTPException) as exc:
+            await _press(card_id)
+        assert exc.value.status_code == 503
+        assert world["rows"].rows[card_id]["state"] == "parked"
+        assert _record_keys(world, card_id) and world["sends"].mails == []
+    assert (await _press(card_id))["card"]["action"] == "send"
+    assert len(world["sends"].mails) == 1
+
+
+@pytest.mark.parametrize("payload", UNCOMPARED)
+async def test_a_plain_card_that_cannot_be_compared_sends_nothing(world, payload: Any) -> None:
+    """Task 5668. Mutation: refuse with ``NEWER_ANSWERED``, or let it send."""
+    card_id = await _parked_plain(world)
+    world["rows"].rows[card_id]["payload"] = payload
+    detail = await _refused(card_id)
+    assert detail["outcome"] == late_card.NOT_SENT
+    assert detail["message"] == late_card.UNCOMPARED
+    assert world["sends"].mails == []
+    assert world["rows"].rows[card_id]["state"] == "closed"
 
 
 # ── 6. The live Approve ─────────────────────────────────────────────────────

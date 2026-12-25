@@ -532,6 +532,35 @@ async def twin_ran(org: str, member: str, row: Mapping[str, Any]) -> bool:
         return True
 
 
+#: The answers of :func:`twin_state`.
+TWIN_RAN = "ran"
+TWIN_NONE = "none"
+TWIN_FAULT = "fault"
+TWIN_UNCOMPARED = "uncompared"
+
+
+async def twin_state(org: str, member: str, row: Mapping[str, Any]) -> str:
+    """What the twin read says of the parked *row*, with each cause apart
+    (task 5668): a twin ran, none ran, the read failed or timed out, or the
+    row has no text to compare. Only :data:`TWIN_NONE` lets the act go on.
+
+    The late Send of an email card asks it, because a fault there must keep
+    the card (``email_app_master_plan.md`` §18.9.2 rule 3a). :func:`twin_ran`
+    and the grant fold each unknown into True, and they stay so. Never raises."""
+    try:
+        from orchestrator import pending_ask
+
+        if not pending_ask.twin_comparable(row):
+            return TWIN_UNCOMPARED
+        ran = await asyncio.wait_for(
+            asyncio.to_thread(pending_ask.twin_approved_since, org, member, dict(row)),
+            _OP_TIMEOUT_S * 2)
+    except Exception as exc:  # the class only
+        _log.warning("late_approve.twin_read_failed", error_type=type(exc).__name__)
+        return TWIN_FAULT
+    return TWIN_RAN if ran else TWIN_NONE
+
+
 # ── Step 1: the offer (the run, at the park) ─────────────────────────────────
 
 async def record_offer(org: str, thread_id: str, request_id: str,
@@ -836,4 +865,5 @@ __all__ = [
     "spent_ttl_s",
     "take_grant",
     "twin_ran",
+    "twin_state",
 ]
