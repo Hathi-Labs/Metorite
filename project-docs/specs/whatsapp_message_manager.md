@@ -669,7 +669,9 @@ member account**. The limits of one cycle are per account: 20 group summaries, 2
 voice notes and 32 embeddings. No limit covers all organizations together. An
 account whose owner is not an active member of its organization gets no work
 (`my_day_loop.departed`), because the Console bills the organization of the owner.
-A group whose paid call gave no summary waits 6 hours. The pure
+A group whose call gave no summary, also after an outage, waits 6 hours.
+**Task 6836 comes before the flip:** speech-to-text has no lifecycle gate, so a voice
+note of a deleted organization still costs money. The pure
 gate (`enrichment_enabled`) + interval clamp (`resolve_interval`) + the
 single-cycle sweep (`run_enrichment_cycle`, with per-account error resilience)
 are unit-tested; the on-demand routes keep working regardless of the flag.
