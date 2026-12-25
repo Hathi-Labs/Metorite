@@ -865,6 +865,55 @@ def test_r8_share_2c2_the_route_names_a_reveal_and_checks_the_views_against_the_
     assert syncs[-1][2]["revealed"] == ["visit.lead.price"]
 
 
+def _consent_lines(world: Any, monkeypatch: Any) -> Any:
+    """What an install of *version* hears of the *live* manifest, on the real versions and levels."""
+    async def lines(pid: str, version: int, live_version: int, live: dict[str, Any]) -> list[str]:
+        async def at(db: Any, **_kw: Any) -> Any:
+            return SimpleNamespace(version=version)
+        monkeypatch.setattr(packages.host_store, "install_at_scope", at)
+        token = bind_tenant(world.a)
+        try:
+            async with packages._tenant_session() as db:
+                return (await packages._installed_consent(
+                    db, _user(world.a, ANA), pid, "org", "", live, live_version))[1]
+        finally:
+            release_tenant(token)
+    return lines
+
+
+def test_r8_share_2c2c_a_level_of_a_dropped_formula_asks_no_consent_again(world, monkeypatch) -> None:
+    """v1 fills ``total`` from a personal field, v2 drops the formula, and the level stays. Mutations: give
+    ``levels_over`` no levels of the version before, or read ``declared_levels`` as the manifest says -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", str(world.a))
+    mid = _mid()
+
+    def app(*rules: Any, label: str = "Visit") -> dict[str, Any]:
+        fields = [f if f["key"] != "price" else {**f, "sensitivity": "personal"} for f in _FIELDS]
+        return _manifest(mid, [{**_visit(fields, rules=list(rules)), "label": label}])
+    lines = _consent_lines(world, monkeypatch)
+
+    async def go() -> list[Any]:
+        pid = await _live(world.a, ANA, app(_TOTAL))
+        for doc in (app(), app(label="Site visit")):
+            assert (await _save(world.a, ANA, pid, doc))[0] == 200
+            status, got = await _publish(world.a, ANA, pid)
+            assert status == 200, got
+        levels = await _call("get_version", world.a, ANA, pid, version="3")
+        token = bind_tenant(world.a)
+        try:
+            async with packages._tenant_session() as db:
+                told = [await packages.store.declared_levels(db, ANA, pid, v) for v in (1, 2, 3)]
+        finally:
+            release_tenant(token)
+        return [levels[1]["levels"], told, *[await lines(pid, v, 3, app(label="Site visit")) for v in (1, 2, 3)]]
+
+    stored, told, first, second, same = _run(world, go)
+    assert stored == {"visit": {"price": "personal", "total": "personal"}}
+    assert all({k: v for k, v in one["visit"].items() if v != "normal"} == stored["visit"] for one in told), told
+    assert same == []
+    assert not any("total" in x or "price" in x for x in (*first, *second)), (first, second)
+
+
 def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_known(
         world, monkeypatch) -> None:
     """v1 ``restricted``, v2 names no level, v3 opens the object as ``personal``. The live read gives the
@@ -880,16 +929,7 @@ def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_kn
             obj["access"] = [{"role": "lead", "read": "all", "write": "all"}]
         return {**_manifest(mid, [obj]), "roles": ["lead"]}
 
-    async def lines(pid: str, version: int, live: dict[str, Any]) -> list[str]:
-        async def at(db: Any, **_kw: Any) -> Any:
-            return SimpleNamespace(version=version)
-        monkeypatch.setattr(packages.host_store, "install_at_scope", at)
-        token = bind_tenant(world.a)
-        try:
-            async with packages._tenant_session() as db:
-                return (await packages._installed_consent(db, _user(world.a, ANA), pid, "org", "", live))[1]
-        finally:
-            release_tenant(token)
+    lines = _consent_lines(world, monkeypatch)
 
     async def go() -> list[Any]:
         pid = await _live(world.a, ANA, app("restricted"))
@@ -906,8 +946,9 @@ def test_r8_share_2c2_an_open_object_opens_a_field_and_a_left_out_level_stays_kn
             c.execute(text("UPDATE studio_object_fields SET spec = spec || '{\"sensitivity\": \"personal\"}' "
                            "WHERE key = 'price' AND object_id IN (SELECT id FROM studio_objects "
                            "WHERE package_id = CAST(:p AS uuid))"), {"p": late})
-        return [live, old, done, await lines(pid, 2, app("personal", closed=False)), await lines(pid, 3, app(None, closed=False)),
-                await lines(late, 1, {**app(None, closed=False), "id": lid})]
+        return [live, old, done, await lines(pid, 2, 3, app("personal", closed=False)),
+                await lines(pid, 3, 3, app(None, closed=False)),
+                await lines(late, 1, 2, {**app(None, closed=False), "id": lid})]
 
     live, old, done, moved, same, later = _run(world, go)
     assert later[1:] == ["Adds the sensitive field `visit.price`.",

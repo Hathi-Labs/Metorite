@@ -365,7 +365,7 @@ from acb_common.studio_paths import (
     only_code_files,
     only_module_files,  # noqa: F401
 )
-from acb_common.studio_sensitivity import field_reads
+from acb_common.studio_sensitivity import field_reads, levels_over
 from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
@@ -631,16 +631,24 @@ _VERSION_FILES_SHA_SQL = (
     "AND v.version = :v"
 )
 
-#: SHARE-2c-2. The last level that a version up to ``:v`` declares for each field. A manifest can leave a
-#: level out, and the level stays. So one manifest alone does not say it.
-_DECLARED_LEVELS_SQL = (
-    "SELECT DISTINCT ON (o ->> 'name', f ->> 'key') o ->> 'name', f ->> 'key', f ->> 'sensitivity' "
-    "FROM app_versions v JOIN apps a ON a.id = v.app_id, "
-    "LATERAL jsonb_path_query(v.manifest, '$.objects[*]') o, "
-    "LATERAL jsonb_path_query(o, '$.fields[*] ? (@.sensitivity != null)') f "
+#: SHARE-2c-2. The objects of each version up to ``:v``, oldest first, with the parts that decide a level:
+#: the fields and the rules. A manifest can leave a level out, or drop the formula that gave it, and the
+#: level stays. So one manifest alone does not say it. The list starts one version before the first level,
+#: and a version with the same parts as the one before it gives no row.
+_LEVEL_PARTS_SQL = (
+    "WITH parts AS (SELECT v.version, (SELECT jsonb_agg(jsonb_build_object('name', o -> 'name', "
+    "'rules', o -> 'rules', 'fields', o -> 'fields') ORDER BY n) "
+    "FROM jsonb_path_query(v.manifest, '$.objects[*]') WITH ORDINALITY AS t(o, n)) AS objects "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
-    "AND v.version <= :v ORDER BY 1, 2, v.version DESC"
+    "AND v.version <= :v), "
+    "steps AS (SELECT version, objects, lag(objects) OVER (ORDER BY version) AS before FROM parts), "
+    "leveled AS (SELECT min(version) AS first FROM parts "
+    "WHERE jsonb_path_exists(objects, '$[*].fields[*] ? (@.sensitivity != null)')) "
+    "SELECT s.objects FROM steps s, leveled l "
+    "WHERE s.version >= COALESCE((SELECT max(version) FROM parts WHERE version < l.first), l.first) "
+    "AND s.objects IS NOT NULL AND s.objects IS DISTINCT FROM s.before ORDER BY s.version"
 )
 
 #: The live files of ONE package of the member (SBX-5b4, §12.6 decision 15).
@@ -3231,14 +3239,11 @@ async def get_version(db: Any, member: str, package_id: str,
 async def declared_levels(db: Any, member: str, package_id: str,
                           version: int) -> dict[str, dict[str, str]]:
     """The level of each field at one version of a package of *member*, by object and field, as the
-    versions up to it declared it. A read: no lock. An install can stay on an old version, and the
-    stored levels are those of the live one (SHARE-2c-2)."""
-    rows = (await db.execute(text(_DECLARED_LEVELS_SQL), {
+    versions up to it gave it, a computed field too (``studio_sensitivity.levels_over``). A read: no lock.
+    An install can stay on an old version, and the stored levels are those of the live one (SHARE-2c-2)."""
+    rows = (await db.execute(text(_LEVEL_PARTS_SQL), {
         "m": _member(member), "id": _package_id(package_id), "v": _version_number(version)})).all()
-    out: dict[str, dict[str, str]] = {}
-    for name, key, level in rows:
-        out.setdefault(str(name), {})[str(key)] = str(level)
-    return out
+    return levels_over({"objects": _jsonb(row[0])} for row in rows)
 
 
 async def version_files_sha256(db: Any, member: str, package_id: str,

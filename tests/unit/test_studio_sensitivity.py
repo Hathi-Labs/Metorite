@@ -197,12 +197,13 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
     ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
     **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
-    ("packages/acb_common/acb_common/studio_sensitivity.py", "readers"): ["SURFACE_APP"],
+    ("packages/acb_common/acb_common/studio_sensitivity.py", "_seen"): ["surface"],
     ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
     ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
 }
 #: The places that may name the surface `app`.
-APP_PLACES = {("packages/acb_common/acb_common/studio_sensitivity.py", "readers"),  # it reads no record
+APP_PLACES = {*(("packages/acb_common/acb_common/studio_sensitivity.py", f)  # they read no record
+                for f in ("readers", "reach", "joined")),
               ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk"),
               # SHARE-1f-2: it answers NAMES of keys for the screens of the app. It reads no record.
               ("studio/objects_store.py", "unread_keys")}

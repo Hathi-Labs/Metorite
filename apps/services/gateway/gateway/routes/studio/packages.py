@@ -3227,6 +3227,7 @@ def _consent_sent(raw: object) -> str | None:
 
 async def _installed_consent(
     db: Any, user: UserContext, pid: str, kind: str, subject: str, live: dict[str, Any],
+    live_version: int,
 ) -> tuple[host_store.Install | None, list[str] | None]:
     """The install of *pid* at the scope, and what the *live* manifest adds
     to the manifest of its version (J6b-1). The lines are None when the
@@ -3244,15 +3245,17 @@ async def _installed_consent(
     if old is None or old.manifest is None:
         return installed, None
     # SHARE-2c-2. A version can leave out a level. The installed one has the levels that the versions up to
-    # it declared, and the live one has the stored levels, also of a version between the two.
+    # it gave, and the live one has the stored levels, also of a version between the two. An install of the
+    # live version has the stored levels too.
     stored = _stored_levels(await objects_store.list_objects(db, pid))
-    levels = (await store.declared_levels(db, user.email, pid, installed.version)
+    levels = (stored if installed.version == live_version
+              else await store.declared_levels(db, user.email, pid, installed.version)
               if stored or names_level(live) else {})
     return installed, widens(old.manifest, live, levels, stored)
 
 
 async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,
-                         live: dict[str, Any], sent: str | None) -> str:
+                         live: dict[str, Any], live_version: int, sent: str | None) -> str:
     """The consent check of an install (J6b-1), in its session. Answers the
     hash of the live consent, which the audit row holds.
 
@@ -3261,7 +3264,7 @@ async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subjec
     ``consent_changed``. The 409 names what the live version adds, and no
     hash, so the caller reads the consent again with the GET."""
     try:
-        installed, lines = await _installed_consent(db, user, pid, kind, subject, live)
+        installed, lines = await _installed_consent(db, user, pid, kind, subject, live, live_version)
     except host_store.InstallError as exc:
         raise _refused(user, exc) from None
     agreed = consent_hash(live)
@@ -3435,7 +3438,7 @@ async def install_package(
                 raise _not_found()
         # J6b-1: the consent comes before the approval ask, so its 409 asks
         # for nothing and writes nothing.
-        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
+        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, version.version, sent)
         # STU-CF-1a: True only when the store made the self move in this call.
         self_approved = False
         if kind == "org":
@@ -3524,7 +3527,7 @@ async def install_consent(
             files_sha = await store.version_files_sha256(db, user.email, pid, version.version)
         try:
             installed, lines = await _installed_consent(
-                db, user, pid, kind, subject, version.manifest)
+                db, user, pid, kind, subject, version.manifest, version.version)
             run_as = (None if installed is None
                       else await host_store.read_run_as(db, install_id=installed.id))
         except host_store.InstallError as exc:

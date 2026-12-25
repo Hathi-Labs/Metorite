@@ -3,7 +3,11 @@
 Each round publishes a random package over the last one: other levels, grants, formulas, a
 roll-up and a lookup. The door (``objects_store.query_hidden_keys``) says what a member with each
 role reads, and the publish answer must name each right that is new, and no other. Mutations:
-drop ``with_formulas``, ``rollup_hidden`` or the ``hide`` in ``readers`` -> red.
+drop ``with_formulas``, ``rollup_hidden`` or the ``hide`` in ``_seen`` -> red.
+
+SHARE-2c-2c (task 6729) asks the door three more things in each round: what each role reads in the app
+and in the chat (``reach``, the card of a restore), what a member with both roles reads and no role alone
+(``joined``), and the levels that the store holds against the levels of the versions (``levels_over``).
 
 ``case(seed)`` also made ``tests/fixtures/studio_readers_cases.json``, which the TS twin reads. Without
 the database the R8 test SKIPS, and a skip is not a pass.
@@ -19,6 +23,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
+from acb_common.studio_sensitivity import levels_over, rank, raw_joined, raw_levels, raw_reach, with_levels
 from gateway.studio import objects_store as store
 from sqlalchemy import text
 
@@ -98,8 +103,27 @@ def test_r8_the_readers_of_random_publishes_equal_the_door(w) -> None:  # noqa: 
         got = _run(w.p, go)
         return {(o, r, k) for o, r, k in got if r == "*" or (o, "*", k) not in got}
 
+    def on_a_record(stored: dict[str, dict[str, str]]) -> dict[tuple[str, tuple[str, ...], str], set[str]]:
+        """What the door shows of a record that names the viewer, by object, roles and surface."""
+        async def go() -> Any:
+            out = {}
+            async with tenant_session(w.a) as db:
+                for obj in await store.list_objects(db, w.pkg[w.a]):
+                    stored[obj.name] = {f.key: f.level for f in obj.fields}
+                    for roles in ((), *((r,) for r in ROLES), ROLES):
+                        for surface in ("app", "chat"):
+                            who = Viewer("ana@readers.test", frozenset(roles), surface=surface)
+                            view = await store._view(db, obj.id, w.pkg[w.a], who)
+                            hidden = view.hidden({"who": who.email}) if view.scope.reads else set(stored[obj.name])
+                            out[obj.name, roles, surface] = set(stored[obj.name]) - hidden
+            return out
+        return _run(w.p, go)
+
+    history: list[dict[str, Any]] = []
+    two, exact = 0, 0
     for n in range(200):
         if n % 5 == 0:
+            history = []
             # A stored level stays, so the levels only go up. A new app gives more shapes.
             with w.p.admin_engine.begin() as c:
                 c.execute(text("DELETE FROM studio_objects WHERE package_id = CAST(:p AS uuid)"), {"p": w.pkg[w.a]})
@@ -110,9 +134,33 @@ def test_r8_the_readers_of_random_publishes_equal_the_door(w) -> None:  # noqa: 
         except store.ObjectsOutOfSync:
             continue
         after = door()
+        stored: dict[str, dict[str, str]] = {}
+        door_shows = on_a_record(stored)
+        doc = with_levels({"objects": objects}, stored)
+        assert raw_levels(doc) == stored
+        # The card of a restore: each role that has a row reads what the door shows.
+        for name, by_role in raw_reach(doc).items():
+            is_open = next(o for o in objects if o["name"] == name).get("access") is None
+            for role in ("", *ROLES):
+                key = (name, (role,) if role else ())
+                app, chat = (door_shows[*key, s] for s in ("app", "chat"))
+                row = by_role.get(role, by_role.get("", {}) if is_open else {})
+                assert row == {k: 2 if k in chat else 1 for k in app}, (n, name, role, objects)
+        # A member with both roles reads these fields, and no role alone does.
+        gap = {(o, k) for o in stored for k in door_shows[o, ROLES, "app"] - set().union(
+            *(door_shows[o, r, "app"] for r in ((), *((x,) for x in ROLES))))}
+        assert {(o, k) for o, k, _i, _r in raw_joined(doc)} == {x for x in gap if stored[x[0]][x[1]] != "normal"}
+        two += len(gap)
+        # The levels of the versions. No object holds a record here, so the store can be lower after a
+        # dropped rule, and never higher.
+        history.append({"objects": objects})
+        told = levels_over(history)
+        assert all(rank(told[o][k]) >= rank(level) for o, own in stored.items() for k, level in own.items())
+        exact += told == stored
         new = {(o, r, k) for o, r, k in after - before if (o, "*", k) not in before}
         assert said == new, (n, objects)
         went, opened, before = went + 1, opened + len(new), after
         computed += sum(k in ("sum", "cost", "total", "more", "price") for _, _, k in new)
     # The rounds test something.
     assert went > 80 and opened > 150 and computed > 80, (went, opened, computed)
+    assert two > 5 and exact > went * 0.7, (two, exact, went)
