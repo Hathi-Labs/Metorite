@@ -4133,14 +4133,19 @@ def _roles_gate(user: UserContext, package_id: str) -> str:
     return pid
 
 
-async def _roles_out(db: Any, user: UserContext, pid: str, found: host_store.RoleMap,
-                     scope: str) -> dict[str, Any]:
-    """The ONE answer of the two roles routes. *db* holds no lock."""
+async def _role_facts(db: Any, user: UserContext, pid: str,
+                      found: host_store.RoleMap) -> dict[str, Any]:
+    """The facts beside the map *found*. *db* holds no lock."""
+    return await role_facts.facts(db, app_id=pid, owner=user.email or "",
+                                  org=user.organization_id, found=found)
+
+
+def _roles_out(found: host_store.RoleMap, scope: str, facts: dict[str, Any]) -> dict[str, Any]:
+    """The ONE answer of the two roles routes."""
     return {"scope": scope, "version": found.version, "roles": list(found.roles),
             "role_map": {role: list(subjects) for role, subjects in found.role_map.items()},
             "map_hash": found.map_hash, "gone": list(found.gone),
-            **await role_facts.facts(db, app_id=pid, owner=user.email or "",
-                                     org=user.organization_id, found=found)}
+            **facts}
 
 
 @router.get("/packages/{package_id}/install/roles")
@@ -4160,7 +4165,8 @@ async def read_install_roles(
     does not have. ``can`` says what each role opens on each object, with the
     ``where`` field of its row rule. ``core`` true means that no role writes.
     ``changed`` names the objects whose roles a newer version changed. ``reach``
-    says for each subject of the map if the role counts, and why not.
+    says for each subject of the map if the role counts, and why not. For a team
+    and for ``org`` it counts the people.
 
     A read: no lock, no audit row and no log line. ⚠️ A name is text of another
     person, so show it as text. A dispatched run gets 404."""
@@ -4172,7 +4178,7 @@ async def read_install_roles(
         found = await host_store.read_role_map(db, install_id=install.id)
         if found is None:
             raise _not_found()
-        return await _roles_out(db, user, pid, found, name)
+        return _roles_out(found, name, await _role_facts(db, user, pid, found))
 
 
 @router.put("/packages/{package_id}/install/roles")
@@ -4194,7 +4200,9 @@ async def set_install_roles(
     store compares it under the row lock, before each other check. A difference is
     409 ``roles_changed`` with nothing written. A null counts as a bad value, so a
     broken caller never saves with no check. The answer reads its facts after the
-    commit, so no lock waits for them. A dispatched run gets 404."""
+    commit, so no lock waits for them. When that read fails, the answer is still 200
+    with the map and its ``map_hash``, and ``can``, ``core``, ``changed`` and
+    ``reach`` are null. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
@@ -4220,8 +4228,13 @@ async def set_install_roles(
     await _bump_my_day(user)
     _log.info("studio.packages.roles", package_id=pid, scope_kind=kind,
               roles=len(found.role_map))
-    async with _tenant_session() as db:
-        return await _roles_out(db, user, pid, found, name)
+    try:
+        async with _tenant_session() as db:
+            facts = await _role_facts(db, user, pid, found)
+    except Exception as exc:  # The save stands, so an error here would be a false one.
+        _log.warning("studio.packages.roles_facts_failed", package_id=pid, error=type(exc).__name__)
+        facts = dict.fromkeys(role_facts.KEYS)
+    return _roles_out(found, name, facts)
 
 
 # ── The per-person unshare (WS-STU J2b-5) ──────────────────────────────────

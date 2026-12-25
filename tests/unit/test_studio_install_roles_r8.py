@@ -250,14 +250,37 @@ async def _ids(w: Any) -> dict[str, str]:
     return {r[0]: r[1] for r in rows}
 
 
+def _members(w: Any, subject: str) -> set[str]:
+    """The active people of a team or of org A, and never the owner, as the superuser."""
+    of = ("AND u.id IN (SELECT m.user_id FROM org_group_member m JOIN org_group g ON "
+          "g.id = m.group_id WHERE g.organization_id = u.organization_id AND g.slug = :s)")
+    with w.p.admin_engine.connect() as c:
+        return {r[0] for r in c.execute(text(
+            "SELECT u.email FROM app_user u WHERE u.organization_id = CAST(:o AS uuid) AND "
+            f"u.status = 'active' AND u.email <> :w {'' if subject == 'org' else of}"),
+            {"o": w.a, "w": OWEN, **({} if subject == "org" else {
+                "s": subject.removeprefix("group:")})}).all()}
+
+
 async def _agrees(w: Any, scope: str) -> dict[str, Any]:
-    """The reach of the map at *scope*, after a compare with the real open route."""
+    """The reach of the map at *scope*, after a compare with the real open route: each
+    person, and the count of each team and of the org."""
     got, ids = await _get(w, w.pid, scope), await _ids(w)
+    crowd = {s: _members(w, s) for s in got["reach"] if "@" not in s}
+    gets = {e for e in set().union(*crowd.values()) if await _wins(w, e) == (ids[scope], True)}
+    for subject, some in crowd.items():
+        said = got["reach"][subject]
+        assert (said["gets"], said["people"]) == (len(some & gets), len(some)), (subject, said)
+        assert said["opens"] is bool(some & gets) is (said["reason"] is None), (subject, said)
+        assert "studio" not in said
     for email in PEOPLE:
         said = got["reach"][email.lower()]
         wins, opens = await _wins(w, email)
         assert said["opens"] is (opens and wins == ids[scope]), (scope, email, said, wins, opens)
         assert said["opens"] is (said["reason"] is None), said
+        # The right to AI Studio stands beside each reason.
+        assert said["studio"] is (None if said["reason"] == "not_active"
+                                  else email not in (GUS, DEB)), said
     return got["reach"]
 
 
@@ -293,13 +316,15 @@ def test_r8_the_reach_says_who_gets_the_role_and_why_not(aworld) -> None:
     alone, team, private, org, hidden, paused, free = _run(w, go)
     same = {"sue": "not_active", "owen": "owner"}
     assert alone == {"ana": None, "ben": "no_share", "cat": "no_share", "gus": "no_studio",
-                     "deb": "no_share", "sales": "no_share", "eng": "no_share", "org": None, **same}
+                     "deb": "no_share", "sales": "no_share", "eng": "no_people", "org": None, **same}
     assert team == {"ana": "not_in_team", "ben": None, "cat": "not_in_team", "gus": "not_in_team",
-                    "deb": "not_in_team", "sales": None, "eng": "not_in_team", "org": None, **same}
+                    "deb": "not_in_team", "sales": None, "eng": "no_people", "org": None, **same}
     # A share does not help Ben, because his team is in front.
-    assert private == {**alone, "ben": "another_install_in_front"}
-    assert org == {**dict.fromkeys(alone), "gus": "no_studio", "deb": "no_studio", **same}
-    assert set(hidden.values()) == {"another_install_in_front", "not_active", "owner"}
+    assert private == {**alone, "ben": "another_install_in_front",
+                       "sales": "another_install_in_front"}
+    assert org == {**dict.fromkeys(alone), "gus": "no_studio", "deb": "no_studio",
+                   "eng": "no_people", **same}
+    assert set(hidden.values()) == {"another_install_in_front", "not_active", "owner", "no_people"}
     assert set(paused.values()) == {"install_paused", "not_active", "owner"}
     assert free == team
 
@@ -341,6 +366,42 @@ def test_r8_the_reach_is_the_open_route_over_random_states(aworld) -> None:
                     "another_install_in_front", "install_paused", "ended", "app_paused"}
 
 
+def test_r8_a_team_whose_people_have_an_older_install_gets_no_role(aworld) -> None:
+    """The case of the verifier. Ben is the one member of Sales, and he is in Engineers
+    too, whose install is older. So nobody gets the app through the install of Sales.
+    Then Cat joins Sales, and Gus, who has no AI Studio."""
+    w = aworld
+    join = ("INSERT INTO org_group_member (group_id, user_id, organization_id) SELECT g.id, u.id, "
+            "g.organization_id FROM org_group g, app_user u WHERE g.organization_id = "
+            "u.organization_id AND g.slug = :s AND u.email = ANY(:e)")
+    eng, sales = ENG.removeprefix("group:"), SALES.removeprefix("group:")
+    _admin(w, join, s=eng, e=[BEN])
+
+    async def go() -> list[Any]:
+        await aud._install(w, ENG)
+        await aud._install(w, SALES)
+        await _map_all(w, SALES)
+        out = [await _agrees(w, SALES)]
+        _admin(w, join, s=sales, e=[GUS])
+        _admin(w, "DELETE FROM org_group_member WHERE user_id = (SELECT id FROM app_user WHERE "
+                  "email = :e) AND group_id = (SELECT id FROM org_group WHERE slug = :s AND "
+                  "organization_id = CAST(:o AS uuid))", e=BEN, s=sales, o=w.a)
+        out.append(await _agrees(w, SALES))
+        _admin(w, join, s=sales, e=[CAT, OWEN])
+        return [*out, await _agrees(w, SALES)]
+
+    front, no_studio, last = _run(w, go)
+    team = {"name": "Sales", "opens": False, "gets": 0, "people": 1}
+    assert front[SALES] == {**team, "reason": "another_install_in_front"}
+    assert front["org"] == {**team, "name": None, "reason": "not_in_team",
+                            "people": len(_members(w, "org"))}
+    assert no_studio[SALES] == {**team, "reason": "no_studio"} == {
+        **no_studio["org"], "name": "Sales", "people": 1}
+    # The owner is in no count.
+    assert last[SALES] == {**team, "opens": True, "reason": None, "gets": 1, "people": 2}
+    assert (last["org"]["gets"], last["org"]["people"]) == (1, len(_members(w, "org")))
+
+
 def test_r8_an_archived_install_and_a_lost_team_give_nobody_a_role(aworld) -> None:
     """The store clears a map when a team goes, so the row of the lost team is a seed."""
     w = aworld
@@ -357,9 +418,10 @@ def test_r8_an_archived_install_and_a_lost_team_give_nobody_a_role(aworld) -> No
 
     _admin(w, "UPDATE app_user SET status = 'removed' WHERE email = :e", e=ROB)
     lost, shut = _run(w, go)
-    assert lost["group:gone"] == {"name": None, "opens": False, "reason": "team_gone"}
+    assert lost["group:gone"] == {"name": None, "opens": False, "reason": "team_gone",
+                                  "gets": 0, "people": 0}
     # A removed person has no name.
-    assert lost[ROB] == {"name": None, "opens": False, "reason": "not_active"}
+    assert lost[ROB] == {"name": None, "opens": False, "reason": "not_active", "studio": None}
     assert lost[ANA_LOW]["opens"] is True
     assert (shut[ANA_LOW]["opens"], shut[ANA_LOW]["reason"]) == (False, "not_live")
 
@@ -525,7 +587,10 @@ def test_r8_200_subjects_in_an_org_of_5000_people(aworld, monkeypatch) -> None:
     assert {last[p]["reason"] for p in people} == {"another_install_in_front"}
     assert {private[p]["reason"] for p in people} == {"another_install_in_front"}
     assert first[people[7]]["name"] == "Person 8" and first[teams[3]]["name"] == "Team 4"
-    assert times["get"] < 3 and len(held) == 3 and max(held) < 1, (times, held)
+    # Each team has the 5,000 people, and the oldest team is the one of the first map.
+    assert {(first[t]["gets"], first[t]["people"]) for t in teams} == {(5000, 5000)}
+    assert {(last[t]["gets"], last[t]["reason"]) for t in teams} == {(0, "another_install_in_front")}
+    assert times["get"] < 2 and len(held) == 3 and max(held) < 1, (times, held)
 
 
 def test_r8_a_map_with_no_person_reads_its_teams(aworld) -> None:
@@ -538,7 +603,36 @@ def test_r8_a_map_with_no_person_reads_its_teams(aworld) -> None:
 
     private, org = _run(w, go)
     assert _why(private) == {"org": "another_install_in_front", "sales": "another_install_in_front"}
-    assert org == {"org": {"name": None, "opens": True, "reason": None}}
+    # Gus and Deb have no AI Studio, and the owner does not count.
+    assert org == {"org": {"name": None, "opens": True, "reason": None, "gets": 6,
+                           "people": len(_members(w, "org"))}}
+
+
+def test_r8_a_save_stands_when_its_facts_fail(aworld, monkeypatch) -> None:
+    """The answer is 200 with the map, so the next save has the right hash. A GET still
+    fails, because it has nothing else to say."""
+    w = aworld
+    real = role_facts.facts
+
+    async def broken(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError(f"no plan for {ANA_LOW} Ana Diaz")
+
+    async def go() -> Any:
+        read = await _get(w, w.pid)
+        monkeypatch.setattr(role_facts, "facts", broken)
+        saved = await _put(w, w.pid, {EDITOR: [ANA]}, based_on=read["map_hash"])
+        with pytest.raises(RuntimeError):
+            await _get(w, w.pid)
+        monkeypatch.setattr(role_facts, "facts", real)
+        return saved, await _get(w, w.pid), await _put(
+            w, w.pid, {EDITOR: [CAT]}, based_on=saved[1]["map_hash"])
+
+    with structlog.testing.capture_logs() as logs:
+        (status, saved), read, again = _run(w, go)
+    assert status == 200 and saved == {**read, **dict.fromkeys(("can", "core", "changed", "reach"))}
+    assert again[0] == 200 and _stored(w, w.pid) == {"private": {EDITOR: [CAT]}}
+    [line] = [x for x in logs if x["event"] == "studio.packages.roles_facts_failed"]
+    assert line["error"] == "RuntimeError" and "@" not in str(line) and "Ana" not in str(line)
 
 
 def test_r8_an_id_of_nobody_and_a_scope_with_no_install(aworld) -> None:

@@ -51,6 +51,10 @@ active again, so a card says neither "loses" nor "keeps".
 **A role by name.** ``named_role`` is true when the role map of the private install
 names the person. The unshare takes that entry too (``promotion.unshare_person``),
 also for an account that is not active, behind a team install and in a pause.
+``named_stays`` is true when each role of that entry still comes without it: from
+everyone or a group of the person in the same map, or from the install that the
+person then uses. In a pause and for an account that is not active, only a part of
+that is known, so false says nothing then.
 
 **The words of a card.** ``has_studio`` comes first, because ``opens``, ``gets``,
 ``keeps``, ``can_save`` and ``can_delete`` do not read it. ``opens`` and ``keeps`` with ``other`` say that
@@ -333,7 +337,10 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
     held = await _roles(
         db, app, org, {e: (w.now_id, w.after_id) for e, w in ways.items()}, groups)
     mine = None if act == SHARE else await read_role_map(db, install_id=install)
-    by_name = {s for subjects in mine.role_map.values() for s in subjects} if mine else set()
+    by_name: dict[str, set[str]] = {}
+    for role, subjects in (mine.role_map if mine else {}).items():
+        for subject in subjects:
+            by_name.setdefault(subject, set()).add(role)
     out: dict[str, dict[str, Any]] = {}
     for e in emails:
         way = ways[e]
@@ -348,9 +355,11 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
         else:
             before, _s, _d, wide = held.get((e, way.now_id or ""), _NO_ROLE)
             lost = set(before) - set(roles)
+            still = set(roles).union(*(by_name.get(s, ()) for s in ("org", *groups.get(e, ()))))
             # The DELETE of the share takes the id, so no address is in a path.
             out[e] |= {"user_id": shared[e], "active": e in active, "keeps": way.after,
                        "named_role": e in by_name,
+                       "named_stays": e in by_name and by_name[e] <= still,
                        "roles_lost": None if paused else sorted(lost),
                        "roles_back": None if paused else sorted(lost & wide)}
     return out

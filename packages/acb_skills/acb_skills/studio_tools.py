@@ -15698,12 +15698,12 @@ _PPL_UNSAFE_NAME = "a name that cannot be shown safely"
 _PPL_PAUSED = ("Paused: The app is paused, so nobody can use it now. Who has it now, and what each "
                "person may do in it after the pause, is not known.")
 _PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who keeps it after the "
-                    "pause, and which other roles go, is not known.")
+                    "pause, and which {other}roles go, is not known.")
 #: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
-_PPL_LATER = ("Later: A new share does not bring back your entry for a person by name. A role from a "
-              "team or the company can still come with it.")
-_PPL_NAMED_ROLE = ("Your entry for this person by name goes. The role can still come from a team or "
-                   "the company")
+_PPL_LATER = "Later: A new share does not bring back an entry in the list of roles."
+_PPL_LATER_STAYS = " A role from a team or the company can still come with it."
+_PPL_NAMED_ROLE = "Your entry in the list of roles goes"
+_PPL_NAMED_STAYS = "The role can still come from a team or the company"
 #: Why an install or a person does not get the app now (``audience.py``), in plain words.
 _PPL_WHY = {
     "app_paused": "the app is paused", "install_paused": "the install is paused",
@@ -15731,7 +15731,7 @@ def _ppl_person_ok(p: Any, act: str, paused: bool) -> bool:
         return False
     if not all(isinstance(p.get(k), bool) for k in ("has_studio", "guest")):
         return False
-    if act == "unshare" and not all(isinstance(p.get(k), bool) for k in ("active", "named_role")):
+    if act == "unshare" and not all(isinstance(p.get(k), bool) for k in ("active", "named_role", "named_stays")):
         return False
     roles = ("roles",) if act == "share" else ("roles", "roles_lost", "roles_back")
     if paused:
@@ -15893,12 +15893,20 @@ def _ppl_share_words(p: dict[str, Any], live: Any, paused: bool) -> str:
     return ". ".join(out) + "."
 
 
+def _ppl_named(p: dict[str, Any]) -> list[str]:
+    """What goes with the entry of a person in the role map. The second sentence shows
+    only when the server says that the role stays without the entry."""
+    if not p["named_role"]:
+        return []
+    return [_PPL_NAMED_ROLE, *([_PPL_NAMED_STAYS] if p["named_stays"] else [])]
+
+
 def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
     """One person of an unshare card, in one line. For an account that is not active,
     the server knows no name and no other way, so the line says only what goes."""
     if not p["active"]:
-        return (f"{_shown(p['email'])}. This account is not active now. Your share goes."
-                + (f" {_PPL_NAMED_ROLE}." if p["named_role"] else ""))
+        return ". ".join([_shown(p["email"]), "This account is not active now", "Your share goes",
+                          *_ppl_named(p)]) + "."
     out = _ppl_who(p, p["keeps"] is not None)
     if not paused:
         keeps = p["keeps"]
@@ -15909,8 +15917,8 @@ def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
             out.append(f"A new share gives {_ppl_roles(p['roles_back'])} again, because the app "
                        "gives it to everyone or to a team of this person")
     # The names of the roles that the person loses tell it already.
-    if p["named_role"] and not set(p["roles_lost"] or []) - set(p["roles_back"] or []):
-        out.append(_PPL_NAMED_ROLE)
+    if not set(p["roles_lost"] or []) - set(p["roles_back"] or []):
+        out += _ppl_named(p)
     if not paused and p["keeps"] is not None:
         out.append(f"Keeps {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
                    else f"Has no role then, {_ppl_rights(p)}")
@@ -15943,13 +15951,15 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
 def _ppl_unshare_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
     from acb_common.brand import product_name
 
-    live, paused = data["version"], data["paused"]
+    live, paused, people = data["version"], data["paused"], data["people"]
+    named = any(p["named_role"] for p in people)
+    stays = any(p["named_stays"] or p["roles_back"] for p in people)
     return [
         ("app", f"App: {_ppl_safe(data.get('app_name'), 'an app with no name', strict=False)}"),
-        *([("paused", _PPL_PAUSED_BACK)] if paused else []),
+        *([("paused", _PPL_PAUSED_BACK.format(other="other " if named else ""))] if paused else []),
         *((f"person{n}", f"Person {n}: {_ppl_unshare_words(p, live, paused)}")
-          for n, p in enumerate(data["people"], start=1)),
-        *([("later", _PPL_LATER)] if any(p["named_role"] for p in data["people"]) else []),
+          for n, p in enumerate(people, start=1)),
+        *([("later", _PPL_LATER + (_PPL_LATER_STAYS if stays else ""))] if named else []),
         ("message", f"Message: {product_name()} sends them no message."),
     ]
 

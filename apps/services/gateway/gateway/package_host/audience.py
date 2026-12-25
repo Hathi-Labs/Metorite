@@ -47,13 +47,18 @@ compares the answer with ``resolve.visible_installs`` and with the open route.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from gateway.package_host.resolve import InstallRow, order_key, widest_per_app
-from gateway.package_host.store import AudienceInstall, AudiencePerson, AudienceRows
+from gateway.package_host.store import (
+    AudienceInstall,
+    AudiencePerson,
+    AudienceRows,
+    RolePerson,
+)
 
 #: The most installs of one answer. A count holds the rest. The people come in
 #: pages of ``store.AUDIENCE_PAGE``.
@@ -389,6 +394,58 @@ NOT_ACTIVE = "not_active"
 NO_SHARE = "no_share"
 NOT_IN_TEAM = "not_in_team"
 IS_OWNER = "owner"
+NO_PEOPLE = "no_people"
+
+
+def in_front(
+    rows: AudienceRows | None, owner: str, install_id: str
+) -> tuple[AudienceInstall | None, list[AudienceInstall]]:
+    """The install *install_id* while it is open, and each open install that wins
+    against it for a person whom both reach, by ``resolve.order_key``. None and an
+    empty list when the install shows to nobody."""
+    if rows is None:
+        return None, []
+    who = _Audience(rows, owner.strip().lower(), ())
+    install = who.by_id.get(install_id)
+    if install is None or who.off(install):
+        return None, []
+    ahead = who.installs[: who.installs.index(install)]
+    return install, [i for i in ahead if i.id in who.open]
+
+
+@dataclass(frozen=True)
+class Crowd:
+    """The active people of a team or of the org, and never the owner (SHARE-1g-1).
+
+    ``gets`` counts the ones who open the app through the install of the map.
+    ``front`` counts the ones with another install in front, and ``shut`` the ones
+    whom the install reaches first and who have no AI Studio."""
+
+    people: int = 0
+    gets: int = 0
+    front: int = 0
+    shut: int = 0
+
+
+def crowds(
+    people: Iterable[RolePerson], teams: Sequence[str], studio: Collection[str]
+) -> dict[str, Crowd]:
+    """The :class:`Crowd` of each of *teams* and of ``org``. *people* is
+    ``store.read_role_people`` with the same *teams*. Pure. It counts each kind of
+    person once, so the cost follows the kinds."""
+    kinds = Counter(
+        (p.asked, p.front, p.mine and not p.front, p.email in studio) for p in people
+    )
+    found: dict[str, Counter[str]] = defaultdict(Counter)
+    for (asked, front, first, opens), n in kinds.items():
+        mine = {"org", *(teams[int(place) - 1] for place in asked.split())}
+        for subject in mine:
+            found[subject]["people"] += n
+            found[subject]["gets"] += n if first and opens else 0
+            found[subject]["shut"] += n if first and not opens else 0
+            found[subject]["front"] += n if front else 0
+    return {s: Crowd(**{k: found[s][k] for k in ("people", "gets", "front", "shut")})
+            for s in (*teams, "org")}
 
 
 def role_reach(
@@ -398,47 +455,49 @@ def role_reach(
     subjects: Iterable[str],
     teams: Mapping[str, str | None],
     studio: Collection[str],
+    crowd: Mapping[str, Crowd],
 ) -> dict[str, dict[str, Any]]:
     """If each of *subjects* gets its role from the install *install_id*
-    (SHARE-1g-1): ``{subject: {name, opens, reason}}``. Pure.
+    (SHARE-1g-1), as ``{subject: {name, opens, reason, ..}}``. Pure.
 
     *rows* is ``store.read_audience`` with ``only`` the people of *subjects*,
-    *teams* is ``store.group_names``, and *studio* holds the people with AI Studio.
-    :func:`reached` picks the install of each person, so this holds no rule of who
-    sees the app.
+    *teams* is ``store.group_names``, *studio* holds the people with AI Studio, and
+    *crowd* is :func:`crowds`. :func:`reached` picks the install of each person, so
+    this holds no rule of who sees the app.
 
     ``opens`` of a person is true when that person opens the app through THIS
     install, because no other install gives its roles. The owner opens it as the
     owner, so a role changes nothing (:data:`IS_OWNER`). A person with a wider or
     an older install in front gets :data:`IN_FRONT`, also when they have no share,
-    because a share does not help them.
+    because a share does not help them. ``studio`` stands beside the reason, because
+    a person without AI Studio needs that too, whatever the reason is. It is None for
+    a person with no active account.
 
-    ``opens`` of a team and of ``org`` says only if the install reaches it.
-    ⚠️ With :data:`NO_SHARE` or :data:`NOT_IN_TEAM`, a member of that team who also
-    has a share, or who is also in the team of the install, does get the role."""
+    A team and ``org`` have ``gets`` and ``people`` in place of ``studio``: how many
+    of the active ``people`` open the app through THIS install. The owner is in
+    neither. ``opens`` is true when ``gets`` is over zero. At zero, the reason is the
+    one of the most people. ``no_studio`` comes first, because then the install
+    reaches somebody."""
     me = owner.strip().lower()
     who = None if rows is None else _Audience(rows, me, studio)
     install = None if who is None else who.by_id.get(install_id)
     asked = sorted(subjects)
-    people = [s for s in asked if "@" in s]
-    ways = reached(rows, me, people, share=install_id)
+    ways = reached(rows, me, [s for s in asked if "@" in s], share=install_id)
     named = {} if rows is None else {p.email: p.name for p in rows.people}
     # An archived install is in no row of the audience.
     off = NOT_LIVE if who is None or install is None else who.off(install)
+    outside = NO_SHARE if install and install.scope_kind == "private" else NOT_IN_TEAM
 
-    def outside(kind: str) -> str:
-        return NO_SHARE if kind == "private" else NOT_IN_TEAM
-
-    def wide(subject: str) -> str | None:
+    def wide(subject: str, found: Crowd) -> str | None:
         if subject != "org" and subject not in teams:
             return TEAM_GONE
-        if off or who is None or install is None:
+        if off or found.gets:
             return off
-        if who.behind_org(install):
-            return IN_FRONT
-        if subject == "org" or install.scope_kind == "org" or subject == install.scope_subject:
-            return None
-        return outside(install.scope_kind)
+        if not found.people:
+            return NO_PEOPLE
+        if found.shut:
+            return NO_STUDIO
+        return IN_FRONT if 2 * found.front >= found.people else outside
 
     def person(email: str) -> str | None:
         if email == me:
@@ -451,17 +510,19 @@ def role_reach(
         if way.after_id != install.id:
             return IN_FRONT
         if way.now_id != install.id:
-            return outside(install.scope_kind)
+            return outside
         return None if email in studio else NO_STUDIO
 
-    out = {}
+    out: dict[str, dict[str, Any]] = {}
     for s in asked:
-        reason = person(s) if "@" in s else wide(s)
-        out[s] = {
-            "name": _name(named.get(s) if "@" in s else teams.get(s)),
-            "opens": reason is None,
-            "reason": reason,
-        }
+        if "@" in s:
+            reason, name = person(s), named.get(s)
+            more: dict[str, Any] = {"studio": None if reason == NOT_ACTIVE else s in studio}
+        else:
+            found = crowd.get(s, Crowd())
+            reason, name = wide(s, found), teams.get(s)
+            more = {"gets": 0 if reason else found.gets, "people": found.people}
+        out[s] = {"name": _name(name), "opens": reason is None, "reason": reason, **more}
     return out
 
 

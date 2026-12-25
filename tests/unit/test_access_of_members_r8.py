@@ -29,7 +29,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import FEATURES
-from acb_auth.access import members_with_feature, resolve_access_in_org
+from acb_auth.access import members_with_feature, org_with_feature, resolve_access_in_org
 from acb_common.db import get_session_factory, tenant_session
 from sqlalchemy import text
 
@@ -135,8 +135,13 @@ def world(promoted) -> Iterator[Any]:  # noqa: F811
 
 
 async def _batch(org: str | None, slug: str) -> frozenset[str]:
+    """The two batch forms. The one over the whole org names no address, so the other
+    members of the org are left out of the compare."""
+    mine = {e.lower() for e in MAIL.values()}
     async with tenant_session(org) as db:
-        return await members_with_feature(db, [*MAIL.values(), NOBODY], slug)
+        named = await members_with_feature(db, [*MAIL.values(), NOBODY], slug)
+        assert mine & await org_with_feature(db, slug) == named
+    return named
 
 
 async def _single(org: str) -> dict[str, frozenset[str]]:
@@ -210,7 +215,8 @@ def test_r8_the_org_of_the_session_binds_with_no_rls(world) -> None:
 
     async def unbound() -> frozenset[str]:
         async with get_session_factory()() as db:
-            return await members_with_feature(db, list(MAIL.values()), "studio")
+            return await org_with_feature(db, "studio") | await members_with_feature(
+                db, list(MAIL.values()), "studio")
 
     admin = world.p.admin_engine.url
     assert _run(world, lambda: _batch(world.b, "studio"), admin) == _who("otherorg")

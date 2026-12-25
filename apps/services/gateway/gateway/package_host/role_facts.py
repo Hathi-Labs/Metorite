@@ -10,7 +10,8 @@ This module holds no rule of its own:
   viewer that holds only that role, on the version that the install runs.
 * ``audience.role_reach`` says who gets the role, by the pick rule of the
   audience and so of the sidebar.
-* ``members_with_feature`` says who has AI Studio.
+* ``members_with_feature`` says who has AI Studio, and ``org_with_feature`` says it
+  for the count of a team.
 
 **The privacy rules.** The answer holds the names of people, so only the owner
 with ``studio:publish`` reads it. The route owns that check. This module writes no
@@ -29,10 +30,10 @@ Fence: ``tests/unit/test_studio_install_roles_r8.py``.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
-from acb_auth.access import MAX_MEMBERS_AT_ONCE, members_with_feature
+from acb_auth.access import MAX_MEMBERS_AT_ONCE, members_with_feature, org_with_feature
 from acb_common.studio_access import same_access
 from sqlalchemy import text
 
@@ -42,9 +43,13 @@ from gateway.package_host.store import (
     RoleMap,
     group_names,
     read_audience,
+    read_role_people,
 )
 from gateway.studio import packages_store
 from gateway.studio.objects_store import StudioObject, list_objects
+
+#: The keys of :func:`facts`. The PUT gives each one as null when the read fails.
+KEYS = ("can", "core", "changed", "reach")
 
 
 def role_rights(app: viewer.InstalledApp, roles: Iterable[str], rows: Sequence[StudioObject],
@@ -92,24 +97,38 @@ async def _rights(db: Any, *, app_id: str, owner: str, org: str | None,
 
 
 async def _reach(db: Any, *, app_id: str, owner: str, found: RoleMap) -> dict[str, Any]:
-    """``audience.role_reach`` of each subject of the stored map."""
+    """``audience.role_reach`` of each subject of the stored map.
+
+    A team and ``org`` need a count over their people. So a map with one of them
+    reads the right to AI Studio of the whole org, and no name of it."""
     subjects = {s for some in found.role_map.values() for s in some}
     if not subjects:
         return {}
     people = sorted(s for s in subjects if "@" in s)
-    teams = await group_names(db) if any(s.startswith("group:") for s in subjects) else {}
+    teams = sorted(s for s in subjects if s.startswith("group:"))
+    names = await group_names(db) if teams else {}
     rows = await read_audience(db, app_id=app_id, owner=owner, only=people)
+    crowd: dict[str, audience.Crowd] = {}
+    studio: Collection[str] = frozenset()
+    if teams or "org" in subjects:
+        # Before the end of the plan: one pass over the memberships.
+        install, front = audience.in_front(rows, owner, found.install_id)
+        some = await read_role_people(db, install=install, front=front, teams=teams,
+                                      everyone="org" in subjects, owner=owner)
+        studio = await org_with_feature(db, "studio")
+        crowd = audience.crowds(some, teams, studio)
     await db.execute(text(AUDIENCE_PLAN_END_SQL))
-    studio: set[str] = set()
-    for i in range(0, len(people), MAX_MEMBERS_AT_ONCE):
-        studio |= await members_with_feature(db, people[i:i + MAX_MEMBERS_AT_ONCE], "studio")
-    return audience.role_reach(rows, owner, found.install_id, subjects, teams, studio)
+    if not crowd:
+        for i in range(0, len(people), MAX_MEMBERS_AT_ONCE):
+            studio = {*studio, *await members_with_feature(
+                db, people[i:i + MAX_MEMBERS_AT_ONCE], "studio")}
+    return audience.role_reach(rows, owner, found.install_id, subjects, names, studio, crowd)
 
 
 async def facts(db: Any, *, app_id: str, owner: str, org: str | None,
                 found: RoleMap) -> dict[str, Any]:
     """The keys that the answer of the two routes adds to the map *found*:
-    ``can``, ``core``, ``changed`` and ``reach``.
+    ``can``, ``core``, ``changed`` and ``reach`` (:data:`KEYS`).
 
     *owner* is the session member, who owns *app_id*. *org* is the org of the
     session, and only the flag of the roles reads it."""

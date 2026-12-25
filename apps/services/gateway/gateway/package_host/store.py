@@ -1378,6 +1378,76 @@ async def group_names(db: Any) -> dict[str, str | None]:
     return {f"group:{str(r.slug).lower()}": r.display_name for r in rows}
 
 
+@dataclass(frozen=True)
+class RolePerson:
+    """One active person, for the count of a role map (SHARE-1g-1). ``mine`` says if
+    the install of the map reaches the person, and ``front`` if an install in front of
+    it does. ``asked`` holds the places of the teams of the person in the ``teams`` of
+    the read, in order. So people in the same teams have one text."""
+
+    email: str
+    asked: str
+    mine: bool
+    front: bool
+
+
+def _role_people_sql() -> str:
+    """The ONE statement of :func:`read_role_people`. The people of a team come from
+    :func:`_group_members_sql`, and the ones of a share from ``SHARE_ROW``. Each part
+    is one pass over a table, and only an install id or a slug tells the parts apart."""
+    mine = f"package_install.organization_id = {_BOUND_ORG} AND package_install.scope_kind = 'private'"
+    ids = "CAST(package_install.id AS text) = ANY(CAST(:privates AS text[]))"
+    return (
+        # The facts of a team stand in ``asked``, so a membership folds its slug once.
+        "WITH asked AS MATERIALIZED (SELECT a.subject, a.subject = :mine AS mine,"
+        " a.subject = ANY(CAST(:front AS text[])) AS front,"
+        " CASE WHEN a.subject = ANY(CAST(:teams AS text[])) THEN a.n END AS n"
+        " FROM unnest(CAST(:read AS text[])) WITH ORDINALITY AS a(subject, n)),"
+        " team AS (SELECT gm.user_id, string_agg(CAST(asked.n AS text), ' ' ORDER BY asked.n)"
+        " AS asked, bool_or(asked.mine) AS mine, bool_or(asked.front) AS front"
+        f" FROM ({_group_members_sql()}) AS gm"
+        " JOIN asked ON asked.subject = lower(gm.subject) GROUP BY gm.user_id),"
+        " private AS (SELECT p.email, bool_or(p.id = :mine) AS mine, bool_or(p.id <> :mine) AS front"
+        " FROM (SELECT CAST(package_install.id AS text) AS id, package_install.scope_subject AS email"
+        f" FROM package_install WHERE {mine} AND {ids}"
+        " UNION ALL SELECT CAST(package_install.id AS text), lower(g.subject)"
+        f" FROM package_install JOIN app_grants AS g ON g.organization_id = {_BOUND_ORG}"
+        f" AND {SHARE_ROW} WHERE {mine} AND {ids} AND package_install.version IS NOT NULL) AS p"
+        " GROUP BY p.email)"
+        " SELECT lower(u.email) AS email, team.asked,"
+        " COALESCE(team.mine, false) OR COALESCE(private.mine, false) AS mine,"
+        " COALESCE(team.front, false) OR COALESCE(private.front, false) AS front"
+        " FROM app_user AS u LEFT JOIN team ON team.user_id = u.id"
+        " LEFT JOIN private ON private.email = lower(u.email)"
+        f" WHERE u.organization_id = {_BOUND_ORG} AND u.status = 'active'"
+        " AND lower(u.email) <> :owner AND (CAST(:everyone AS boolean) OR team.asked IS NOT NULL)"
+    )
+
+
+async def read_role_people(db: Any, *, install: AudienceInstall | None,
+                           front: Sequence[AudienceInstall], teams: Sequence[str],
+                           everyone: bool, owner: str) -> list[RolePerson]:
+    """The active people of *teams*, or of the bound org with *everyone*, and never the
+    owner (SHARE-1g-1). One plain read.
+
+    *install* is the open install of the map, or None when it shows to nobody. *front*
+    holds the open installs that win against it, by ``resolve.order_key``
+    (``audience.in_front``), so this statement holds no order. Run it after
+    :data:`_AUDIENCE_PLAN_SQL`, so before :data:`AUDIENCE_PLAN_END_SQL`."""
+    kinds = {i.scope_kind for i in front}
+    ahead = [i.scope_subject for i in front if i.scope_kind == "group"]
+    mine = "" if install is None else (
+        install.scope_subject if install.scope_kind == "group" else install.id)
+    rows = (await db.execute(text(_role_people_sql()), {
+        "teams": list(teams), "mine": mine, "front": ahead, "read": list(dict.fromkeys([*teams, *ahead, mine])),
+        "privates": [i.id for i in (*front, *([install] if install else []))
+                     if i.scope_kind == "private"],
+        "everyone": everyone, "owner": owner})).all()
+    whole = install is not None and install.scope_kind == "org"
+    return [RolePerson(email=str(r.email), asked=r.asked or "", mine=whole or bool(r.mine),
+                       front="org" in kinds or bool(r.front)) for r in rows]
+
+
 async def read_groups_of(db: Any, emails: Sequence[str]) -> dict[str, frozenset[str]]:
     """The ``group:<slug>`` subjects of each active member of *emails* in the
     bound org, folded as ``crm/access.my_groups`` folds them (SHARE-3a-3a). One

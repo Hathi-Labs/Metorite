@@ -509,7 +509,7 @@ def test_r8_case_12_an_unshare_says_who_keeps_the_app(world) -> None:  # noqa: F
     [sue] = _rows(world, "SELECT CAST(id AS text) FROM app_user WHERE CAST(:p AS text) <> '' "
                          f"AND email = '{SUE}'")
     assert by_mail["people"] == [
-        {"email": SUE, "user_id": sue, "active": False, "named_role": False, "name": None, "has_studio": False, "guest": False,
+        {"email": SUE, "user_id": sue, "active": False, "named_role": False, "named_stays": False, "name": None, "has_studio": False, "guest": False,
          "roles": [], "can_save": False, "can_delete": False, "keeps": None, "roles_lost": [], "roles_back": []}]
     # The words are true: after the unshare, each person has what the card said.
     for person in (ANA, BEN, CAT, SUE):

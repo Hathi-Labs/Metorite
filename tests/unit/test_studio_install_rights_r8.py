@@ -123,7 +123,7 @@ def test_r8_a_role_with_a_where_and_a_hidden_field_reads_as_the_door(cworld) -> 
             status, got = await vr._write_door(w.a, vr.ANA, pid, "slip_list", {})
             assert status == 200, got
             rows[role] = [r["data"] for r in got["records"]]
-        status, no = await vr._write_door(w.a, vr.ANA, pid, "slip_create", {"data": {"salary": 9}})
+        status, _no = await vr._write_door(w.a, vr.ANA, pid, "slip_create", {"data": {"salary": 9}})
         return can, rows, status
 
     can, rows, status = vr._run(w, go)
