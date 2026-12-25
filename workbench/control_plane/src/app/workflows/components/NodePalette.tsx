@@ -47,8 +47,16 @@ export function dropForAgent(agent: CatalogAgent): PaletteDrop {
   };
 }
 
+/** The keys of `catalog.RECORD_WRITE_STEPS` in a search answer (BRAIN-5c). */
+export const ADD_RECORD_KEY = "studio_write.create";
+export const CHANGE_RECORD_KEY = "studio_write.update";
+const isRecordStep = (r: SearchResult): boolean =>
+  r.kind === "node" && (r.key === ADD_RECORD_KEY || r.key === CHANGE_RECORD_KEY);
+
 /** Map one search result onto a draggable drop, joined against the catalog. */
-export function dropForResult(r: SearchResult, catalog: Catalog | null): PaletteDrop | null {
+export function dropForResult(
+  r: SearchResult, catalog: Catalog | null, recordSteps = false,
+): PaletteDrop | null {
   if (r.kind === "agent")
     return { nodeType: "agent", label: r.label || r.key, config: { agent: r.key, message: "" } };
   if (r.kind === "tool")
@@ -72,6 +80,9 @@ export function dropForResult(r: SearchResult, catalog: Catalog | null): Palette
     if (type === "output")
       return { nodeType: type, label: r.label, config: { value: "" } };
     if (type === "human_step") return humanStepDrop(r.label);
+    // BRAIN-5c: the pairs, for the owner of the workflow only.
+    if (recordSteps && r.key === ADD_RECORD_KEY) return studioWriteDrop();
+    if (recordSteps && r.key === CHANGE_RECORD_KEY) return studioWriteChangeDrop();
   }
   // Integrations without actions, the trigger, and a node type that the
   // palette does not offer (pm_task, pm_lifecycle, studio_write, channel_post):
@@ -114,6 +125,11 @@ export default function NodePalette({
   const messageWaitOffered = Boolean(
     catalog?.node_types?.some((t) => t.type === "wait_for_message"),
   );
+  // BRAIN-5c: the search finds the two record steps for the owner of the
+  // workflow, in an org where a record change can start them.
+  const recordSteps = Boolean(catalog?.record_write) && studioWriteOffered;
+  const recordHint = (words: string) =>
+    recordSteps && catalog?.record_write?.blocked ? "cannot run yet, open it to see why" : words;
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -133,8 +149,8 @@ export default function NodePalette({
     setSearching(true);
     debounceRef.current = window.setTimeout(async () => {
       try {
-        const res = await searchCatalog(q);
-        setResults(res.results);
+        const res = recordSteps ? await searchCatalog(q, undefined, true) : await searchCatalog(q);
+        setResults(res.results.filter((r) => recordSteps || !isRecordStep(r)));
       } catch {
         setResults([]);
       } finally {
@@ -144,7 +160,7 @@ export default function NodePalette({
     return () => {
       if (debounceRef.current) window.clearTimeout(debounceRef.current);
     };
-  }, [query]);
+  }, [query, recordSteps]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const startDrag = (e: React.DragEvent, drop: PaletteDrop) => {
@@ -263,7 +279,7 @@ export default function NodePalette({
               : `${results.length} match${results.length === 1 ? "" : "es"}`}
           </div>
           {results.map((r) => {
-            const drop = dropForResult(r, catalog);
+            const drop = dropForResult(r, catalog, recordSteps);
             const category =
               r.kind === "node"
                 ? (r.category || "logic")
@@ -273,9 +289,10 @@ export default function NodePalette({
             return item(
               `s:${r.kind}:${r.key}`, drop,
               r.label,
-              `${kindWord} · ${r.description || "—"}`,
+              isRecordStep(r) ? recordHint(r.description) : `${kindWord} · ${r.description || "—"}`,
               category,
               r.kind === "integration",
+              isRecordStep(r) ? "studio_write" : undefined,
             );
           })}
           {!searching && results.length === 0 && (
@@ -398,13 +415,13 @@ export default function NodePalette({
               {studioWriteOffered &&
                 item(
                   "logic:add_record", studioWriteDrop(),
-                  "Add a record", "approval, then a new record in your app", "tool",
+                  "Add a record", recordHint("approval, then a new record in your app"), "tool",
                   false, "studio_write",
                 )}
               {studioWriteOffered &&
                 item(
                   "logic:change_record", studioWriteChangeDrop(),
-                  "Change a record", "approval, then a change to a record in your app", "tool",
+                  "Change a record", recordHint("approval, then a change to a record in your app"), "tool",
                   false, "studio_write",
                 )}
             </>,
