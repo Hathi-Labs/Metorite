@@ -761,7 +761,7 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 
 ### 16.5 FO-W4: a safe test, a run again and sample data (FO-61, task 4475, HIGH)
 
-**Status: FO-61a BUILT, 2026-12-25.** The server part is PR 5032, and the buttons are the PR after it. **FO-61b BUILT, 2026-12-25** (task 6791). FO-61c is not built.
+**Status: FO-61a BUILT, 2026-12-25.** The server part is PR 5032, and the buttons are the PR after it. **FO-61b BUILT, 2026-12-25** (task 6791). **The chat part BUILT, 2026-12-25** (task 6794, item 9). FO-61c is not built.
 
 **The need.** The clinic tests the whole flow before it goes live, with no message and no charge to a real person.
 
@@ -777,7 +777,12 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
 7. **Run again.** The body of the safe test may name `from_run_id`. The server reads the stored `trigger_payload` of that run in the tenant session, and only for the same workflow. Each other id gives a 404. The new run carries no delivery key, no record link and no conversation key. A run again from one step waits for the step inputs of U3 (§13.3).
 8. **The buttons.** The editor has "Safe test" beside "Test". A past run has "Run again safely", which sends only `from_run_id`. The console says "Nothing was sent" at the end. It marks each step that did not run, and each step that had no data. The history marks a safe test. The stream does not carry `no_data_from`, so the page reads the run detail at the end.
    **A safe test saves no trigger.** It saves the name and the steps before the run. A saved trigger of a published workflow goes live at once, so a changed trigger waits for Save. The page runs one test at a time, and a late answer of an older test or of the history changes nothing. If the page loses the run or its detail, the console says so. On a phone, the button is in the menu of the workflow. Fence: `e2e/workflow-safe-test.spec.ts`.
-9. **The chat.** The chat cannot start a safe test yet (task 6794).
+9. **The chat (task 6794, BUILT 2026-12-25).** The tool `studio_workflow_run` takes `safe`, and `from_run_id` for "Run again". It sends one `POST /workflows/{id}/safe-test`.
+   - **No card.** A safe test sends nothing, uses no model credit and writes only its own run row. A real run and a draft Test keep their card. The route keeps its author gate.
+   - **A safe test never becomes a real run.** The tool refuses a wrong value for `safe`, `safe` with `draft`, and a past run with no `safe`. No refusal and no fault of the safe path leads to `/run`.
+   - **No person present.** The tool keeps `open_world`. So a covered run and a chat that read outside mail do not hold it, for a safe test too.
+   - **The read of the run.** `studio_workflow_runs` gives the state `did_not_run` to each step that a safe test does not run, and says if it gave sample data. A step that found no data gets `no_data_from`, with at most 10 steps. The run result holds the id of a step and not its label, so the chat names the id.
+   - Fences: `tests/unit/test_studio_workflow_acts.py` and `tests/unit/test_workflows_safe_test_r8.py`.
 
 **The sample data (FO-61b, task 6791, STANDARD)**
 

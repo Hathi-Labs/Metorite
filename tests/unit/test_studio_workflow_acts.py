@@ -15,7 +15,10 @@ The fences (R7), each with its mutation:
 * no tool takes an org, a member or a confirm argument, and each request
   carries the member of the run and no org. Mutation: add an ``org``
   parameter -> red.
-* a run ALWAYS shows ONE card, in a clear chat too, and only ``approved``
+* a safe test (task 6794) shows no card, sends ONE ``POST .../safe-test`` and
+  never calls ``/run``, whatever goes wrong. Its read names the steps that did
+  not run and the steps that had no data. Mutations: in section 2b.
+* a real run ALWAYS shows ONE card, in a clear chat too, and only ``approved``
   sends ONE ``POST /workflows/{id}/run``. Mutation: skip the card in a clear
   chat -> red. Mutation: send the POST whatever the decision -> red.
 * a run, a delete, a change of the draft and a module write read again after
@@ -32,7 +35,7 @@ The fences (R7), each with its mutation:
 * WFC-2c (task 4373): a change by the helper that adds a NEW AI step that is
   not Ask Mira gets no card and no ``PUT``. A step that the draft holds keeps
   its agent. Mutation: drop the check -> the PUT goes -> red.
-* each of the 18 rows of the Workflows app is ``COVERED`` by the tool that
+* each of the 19 rows of the Workflows app is ``COVERED`` by the tool that
   sends its route, and the ceiling of the app is 0.
 
 Run: ``uv run pytest tests/unit/test_studio_workflow_acts.py -q``.
@@ -57,6 +60,7 @@ from acb_skills import studio_tools as st
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 from gateway.routes import workflows as _workflows  # noqa: F401  (registers each route)
 from gateway.routes.workflows import catalog, copilot, core, crud, modules, runs
+from gateway.routes.workflows.engine import safe as safe_engine
 
 from tests.unit.test_studio_workflow_write_tools import Card, Mark, _block, _Client, _outside
 
@@ -169,6 +173,10 @@ class Gateway:
 
     def _run_workflow(self, _path: str, _body: Any, _q: str) -> httpx.Response:
         return self._r(202, {"run_id": str(uuid.uuid4()), "status": "running", "version": 3})
+
+    def _safe_test_workflow(self, _path: str, _body: Any, _q: str) -> httpx.Response:
+        return self._r(202, {"run_id": str(uuid.uuid4()), "status": "running", "version": 0,
+                             "run_mode": "safe"})
 
     def _list_runs(self, _path: str, _body: Any, _q: str) -> httpx.Response:
         return self._r(200, [{"id": str(uuid.uuid4()), "version": 3, "trigger_kind": "manual",
@@ -517,6 +525,184 @@ async def test_a_network_fault_on_the_run_may_have_worked(gw: Gateway, card: Car
     gw.request = flaky  # type: ignore[method-assign]
     out = await st.studio_workflow_run(wid)
     assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_MAYBE.format(act="run")
+
+
+# -- 2b. The safe test (FO-61a, task 6794) -----------------------------------------
+#
+# ⚠️ A request for a safe test must never start a real run. The worst fault is
+# a wrong value of ``safe`` that falls through to the path of ``/run``.
+
+PAST = "0c0c0c0c-0000-4000-8000-00000000000c"
+
+
+@pytest.mark.parametrize("safe", [True, "true", " TRUE "])
+async def test_a_safe_test_shows_no_card_and_sends_one_post(
+    gw: Gateway, card: Card, mark: Mark, safe: Any,
+) -> None:
+    """Mutation: ask with a card first -> red. Mutation: post to ``/run`` -> red."""
+    wid = gw.add(_workflow())
+    out = await st.studio_workflow_run(wid, '{"lead": "Ravi"}', safe=safe)
+    assert out["ok"] and out["safe_test"] is True and out["status"] == "running", out
+    assert uuid.UUID(out["run_id"]) and "decision" not in out
+    assert card.shown == []
+    assert gw.handlers() == ["safe_test_workflow"]
+    assert gw.calls[0]["path"] == f"/workflows/{wid}/safe-test"
+    assert gw.calls[0]["body"] == {"payload": {"lead": "Ravi"}}
+    assert "did not run" in out["note"] and "had no data" in out["note"]
+
+
+async def test_a_run_again_names_only_the_past_run(gw: Gateway, card: Card) -> None:
+    """The route refuses a body with both. Mutation: drop ``from_run_id`` from the
+    body -> the test runs with no input -> red."""
+    out = await st.studio_workflow_run(str(uuid.uuid4()), safe=True, from_run_id=f" {PAST} ")
+    assert out["ok"] and card.shown == []
+    assert [c["body"] for c in gw.calls] == [{"from_run_id": PAST}]
+
+
+@pytest.mark.parametrize("kwargs,text", [
+    # A wrong value of ``safe`` refuses, with each kind of real run beside it.
+    ({"safe": "maybe"}, "_WFA_BAD_SAFE"), ({"safe": "safe"}, "_WFA_BAD_SAFE"),
+    ({"safe": None}, "_WFA_BAD_SAFE"), ({"safe": ""}, "_WFA_BAD_SAFE"),
+    ({"safe": 1}, "_WFA_BAD_SAFE"), ({"safe": "yes", "draft": True}, "_WFA_BAD_SAFE"),
+    ({"safe": True, "draft": True}, "_WFA_SAFE_IS_DRAFT"),
+    ({"safe": True, "draft": "maybe"}, "_WFA_SAFE_IS_DRAFT"),
+    ({"from_run_id": PAST}, "_WFA_PAST_NEEDS_SAFE"),
+    ({"from_run_id": PAST, "draft": True}, "_WFA_PAST_NEEDS_SAFE"),
+    ({"from_run_id": "x"}, "_WFA_PAST_NEEDS_SAFE"),
+    ({"safe": True, "from_run_id": "the last one"}, "_WFA_NO_ID"),
+    ({"safe": True, "from_run_id": PAST, "payload_json": '{"a": 1}'}, "_WFA_ONE_INPUT"),
+    ({"safe": True, "payload_json": "[1]"}, "_WFA_BAD_PAYLOAD"),
+])
+async def test_a_wrong_safe_test_is_a_plain_refusal_and_never_a_real_run(
+    gw: Gateway, card: Card, kwargs: dict[str, Any], text: str,
+) -> None:
+    """The workflow is live and each card would say yes, so a fall through runs it.
+    Mutation: read ``_BAD`` of ``safe`` as False -> red. Mutation: drop the
+    check of ``draft`` or of ``from_run_id`` -> red."""
+    out = await st.studio_workflow_run(gw.add(_workflow()), **kwargs)
+    want = getattr(st, text).format(limit=st.MAX_RUN_PAYLOAD_CHARS)
+    assert out["ok"] is False and out["errors"][0]["message"] == want
+    assert gw.calls == [] and card.shown == []
+
+
+async def test_a_safe_test_refuses_a_bad_id_and_a_hidden_text(gw: Gateway, card: Card) -> None:
+    out = await st.studio_workflow_run("my workflow", safe=True)
+    assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_NO_ID
+    out = await st.studio_workflow_run(
+        str(uuid.uuid4()), json.dumps({"a": "x" + chr(0xE0041)}), safe=True)
+    assert out["ok"] is False and gw.calls == [] and card.shown == []
+
+
+@pytest.mark.parametrize("status,detail", [
+    (404, "Run not found"), (404, "Workflow not found"), (409, "The workflow changed."),
+    (403, "Forbidden: missing permission 'feature:studio'."),
+    (422, "Send sample input or a past run, not both."),
+    (429, "Too many runs of this workflow."), (500, "boom"),
+])
+async def test_a_refusal_of_the_safe_test_route_stops_there(
+    gw: Gateway, card: Card, status: int, detail: str,
+) -> None:
+    """Mutation: go on to the card of the real run after a refusal -> red."""
+    gw.force["safe_test_workflow"] = (status, {"detail": detail})
+    out = await st.studio_workflow_run(gw.add(_workflow()), safe=True)
+    assert out["ok"] is False and out["status"] == status
+    assert out["errors"] == [{"path": "$", "message": detail}]
+    assert gw.handlers() == ["safe_test_workflow"] and card.shown == []
+
+
+async def test_a_draft_that_is_not_valid_gives_its_problems_in_the_frame(gw: Gateway) -> None:
+    gw.force["safe_test_workflow"] = (422, {"detail": {"error": "graph_invalid", "issues": [
+        {"code": "missing_config", "message": f"Step {PLANTED}", "node_id": "n2"}]}})
+    out = await st.studio_workflow_run(str(uuid.uuid4()), safe=True)
+    assert out["ok"] is False and out["status"] == 422
+    assert PLANTED in _block(out["problems"])[2] and PLANTED not in _outside(out, "problems")
+
+
+async def test_a_lost_answer_of_a_safe_test_is_not_sent_again(gw: Gateway, card: Card) -> None:
+    sent: list[str] = []
+
+    def down(_method: str, url: str, _headers: dict[str, str], _body: Any) -> httpx.Response:
+        sent.append(url)
+        raise httpx.ConnectError("down")
+
+    gw.request = down  # type: ignore[method-assign]
+    out = await st.studio_workflow_run(str(uuid.uuid4()), safe=True)
+    assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_SAFE_MAYBE
+    assert len(sent) == 1 and sent[0].endswith("/safe-test") and card.shown == []
+
+
+async def test_an_answer_with_no_run_id_reads_as_a_lost_answer(gw: Gateway) -> None:
+    gw.force["safe_test_workflow"] = (202, {"status": "running"})
+    out = await st.studio_workflow_run(str(uuid.uuid4()), safe=True)
+    assert out["ok"] is False and out["errors"][0]["message"] == st._WFA_SAFE_MAYBE
+
+
+def test_a_held_chat_and_a_covered_run_hold_no_safe_test(monkeypatch) -> None:
+    """The guards key on the tool and not on ``safe``. Mutation: the tool says
+    ``open_world=False`` for its safe test -> red."""
+    assert egress.is_held_chat_off(st.studio_workflow_run) is True
+    assert egress.is_held_run_off(st.studio_workflow_run) is True
+    monkeypatch.setattr(egress, "covered_chain", lambda: True)
+    assert egress.is_egress_tool(st.studio_workflow_run) is True
+
+
+def _safe_run(results: dict[str, Any], **over: Any) -> tuple[int, dict[str, Any]]:
+    return (200, {"id": str(uuid.uuid4()), "workflow_id": str(uuid.uuid4()),
+                  "workflow_name": "Booking", "version": 0, "trigger_kind": "manual",
+                  "run_mode": "safe", "status": "succeeded", "error": None,
+                  "node_results": results, "output": ["Hello"], **over})
+
+
+async def test_the_read_of_a_safe_run_names_the_steps_with_no_data(gw: Gateway) -> None:
+    """Mutation: leave out :func:`_safe_marks` -> red. Mutation: put a name of
+    ``no_data_from`` outside the frame -> red."""
+    stub = {safe_engine.STUB_KEY: True}
+    gw.force["get_run"] = _safe_run({
+        "start": {"status": "ok", "output": {}},
+        PLANTED: {"status": "ok", "output": {"approved": True, **stub}},
+        "mail": {"status": "ok", "output": {"task_id": TASK_ID}, safe_engine.SAMPLE_KEY: True},
+        "check": {"status": "ok", "output": {"branch": "no"}, safe_engine.NO_DATA_KEY: [PLANTED]},
+        "late": {"status": "skipped"}})
+    out = await st.studio_workflow_runs(run_id=str(uuid.uuid4()))
+    assert out["ok"] and out["safe_test"] is True and out["no_data_steps"] == 1
+    assert out["step_states"] == {st.SAFE_NOT_RUN: 2, "ok": 2, "skipped": 1}
+    token, _label, body = _block(out["run"])
+    framed = json.loads(body)
+    assert framed["steps"] == [
+        {"step": "start", "state": "ok"},
+        {"step": PLANTED, "state": st.SAFE_NOT_RUN, "gave": "no data"},
+        {"step": "mail", "state": st.SAFE_NOT_RUN, "gave": "sample data"},
+        {"step": "check", "state": "ok", "no_data_from": [PLANTED]},
+        {"step": "late", "state": "skipped"}]
+    assert st._SAMPLE_HIDDEN in framed["output"]  # FO-61b holds
+    assert PLANTED not in _outside(out, "run") and TASK_ID not in json.dumps(out)
+    assert token in out["note"] and st._WFA_SAFE_NOTE in out["note"]
+
+
+async def test_the_names_of_the_steps_with_no_data_are_bounded(gw: Gateway) -> None:
+    """Mutation: drop the cut at :data:`MAX_NO_DATA_STEPS` -> red. The count is
+    over each step, also over the steps that the page leaves out."""
+    many = [f"s{i}" + "x" * 200 for i in range(40)]
+    gw.force["get_run"] = _safe_run({
+        f"check{i}": {"status": "ok", "output": 1, "no_data_from": many} for i in range(60)})
+    out = await st.studio_workflow_runs(run_id=str(uuid.uuid4()))
+    steps = json.loads(_block(out["run"])[2])["steps"]
+    assert len(steps) == st.MAX_RUN_STEP_ROWS and out["no_data_steps"] == 60
+    assert out["not_shown"]
+    for step in steps:
+        assert len(step["no_data_from"]) == st.MAX_NO_DATA_STEPS and step["no_data_more"] == 30
+        assert all(len(n) <= st.MAX_OUTLINE_NAME_CHARS + 4 for n in step["no_data_from"])
+
+
+async def test_a_real_run_never_reads_as_a_step_that_did_not_run(gw: Gateway) -> None:
+    """The output of a real step can hold the same key. Mutation: read the marks
+    of each run -> red."""
+    gw.force["get_run"] = _safe_run(
+        {"n1": {"status": "ok", "output": {"test_stub": True}}}, run_mode=None)
+    out = await st.studio_workflow_runs(run_id=str(uuid.uuid4()))
+    assert out["safe_test"] is False and "no_data_steps" not in out
+    assert json.loads(_block(out["run"])[2])["steps"] == [{"step": "n1", "state": "ok"}]
+    assert st._WFA_SAFE_NOTE not in out["note"]
 
 
 # -- 3. The reads --------------------------------------------------------------------
@@ -1015,6 +1201,7 @@ ROWS = {
     "GET /api/workflows/modules": "studio_workflow_catalog",
     "GET /api/workflows/modules/{}": "studio_workflow_catalog",
     "POST /api/workflows/{}/run": "studio_workflow_run",
+    "POST /api/workflows/{}/safe-test": "studio_workflow_run",
     "POST /api/workflows": "studio_workflow_save",
     "PUT /api/workflows/{}": "studio_workflow_save",
     "POST /api/workflows/{}/duplicate": "studio_workflow_save",
@@ -1028,17 +1215,17 @@ ROWS = {
 }
 
 
-def test_the_18_rows_are_covered_and_only_the_safe_test_is_debt() -> None:
+def test_the_19_rows_are_covered_and_no_row_is_debt() -> None:
     from acb_skills import chat_parity as cp
 
-    assert len(ROWS) == 18
+    assert len(ROWS) == 19
     for key, tool in ROWS.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT and key not in cp.EXEMPT, key
     assert cp.ALSO["PUT /api/workflows/{}"] == ("studio_workflow_build",)
-    # FO-61a (task 4475) added Safe test. Task 6794 pays it, and then this list is empty again.
+    # FO-61a (task 4475) added Safe test, and task 6794 paid it.
     left = [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "workflows"]
-    assert left == ["POST /api/workflows/{}/safe-test"]
-    assert cp.DEBT_CEILING["workflows"] == len(left) == 1
+    assert left == []
+    assert cp.DEBT_CEILING["workflows"] == 0
     assert 3903 in cp.WAVES["P-6"][2]
 
 

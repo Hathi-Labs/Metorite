@@ -1835,11 +1835,11 @@ _STUDIO_WORKFLOWS_RULES = """STUDIO WORKFLOW TOOLS. You hold the tools that make
   studio_workflow_check checks the draft and lists its problems.
   studio_workflow_catalog lists the parts that a step can use, searches them,
   lists the code modules, or reads one module. These three only read.
-- RUN. studio_workflow_run runs a workflow once, as the member. It runs the live
-  version, or the draft as a test when the member asks for a test. Send the input
-  as one JSON object only when the member gives one. It ALWAYS shows ONE card.
-  After approved, read the run for its state. Use it, and not the older tool
-  that runs a workflow by name, when the member asks you to run a workflow.
+- RUN. studio_workflow_run runs a workflow once. For a safe test, send safe. It
+  runs the draft, sends nothing and shows no card. Else it runs the live version,
+  or the draft for real, and shows ONE card. Send an input only when the member
+  gives one. Then read the run for its state. Use it, and not the older tool that
+  runs a workflow by name.
 - CHANGES. studio_workflow_save makes, renames, copies or deletes a workflow. A
   delete always shows ONE card. studio_workflow_build sends the words of the
   member to the workflow helper of the editor. When the helper gives new steps,

@@ -11,6 +11,9 @@ test of either "last run" in ``crud.list_workflows``. Let the post refusal of
 ``service.start_run`` stop a safe test. Hand the run the live
 services (the approval then pauses it).
 
+The chat tool (task 6794) runs on the same router in the last test. Mutation:
+post the safe test of the tool to ``/run`` -> red.
+
 ⚠️ A skip is not a pass. The gate is ``TENANT_LADDER_DATABASE_URL``.
 """
 from __future__ import annotations
@@ -26,6 +29,8 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_skills import ask_tools
+from acb_skills import studio_tools as st
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -165,3 +170,64 @@ def test_the_door_refuses_and_starts_nothing(world, flows) -> None:  # noqa: F81
 
     assert _run(world, fn) == [c[3] for c in cases]
     assert _count(world, "SELECT count(*) FROM workflow_runs WHERE run_mode = 'safe'") == 0
+
+
+def test_the_chat_starts_a_safe_test_and_names_the_steps_with_no_data(
+    world, flows, monkeypatch,  # noqa: F811
+) -> None:
+    """Task 6794: the real tools over the real router, with no card at any point."""
+    graph = json.loads(json.dumps(GRAPH))
+    graph["nodes"][-1]["data"]["config"]["value"] = "{{trigger.name}} / {{send.body}}"
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE workflows SET graph = CAST(:g AS jsonb) WHERE id = :w"),
+                  {"g": json.dumps(graph), "w": flows["a1"]})
+    sent: list[str] = []
+
+    async def no_card(*_a: Any, **_k: Any) -> bool:
+        raise AssertionError("a safe test showed a card")
+
+    async def fn(call: Any) -> Any:
+        class Client:
+            """The HTTP client of the tools: each request goes to the real router."""
+
+            async def __aenter__(self) -> Client:
+                return self
+
+            async def __aexit__(self, *_exc: Any) -> None:
+                return None
+
+            async def request(self, method: str, url: str, headers: Any = None,
+                              json: Any = None) -> Any:
+                path = "/" + url.split("//", 1)[1].split("/", 1)[1]
+                sent.append(f"{method} {path.rsplit('/', 1)[1]}")
+                return await call("member", method, path, json)
+
+        monkeypatch.setattr(st.httpx, "AsyncClient", lambda **_kw: Client())
+        first = await st.studio_workflow_run(flows["a1"], '{"name": "Asha"}', safe=True)
+        assert first["ok"], first
+        await _ended(call, first["run_id"])
+        read = await st.studio_workflow_runs(run_id=first["run_id"])
+        again = await st.studio_workflow_run(flows["a1"], safe=True, from_run_id=flows["run_a1"])
+        assert again["ok"], again
+        await _ended(call, again["run_id"])
+        other = [await st.studio_workflow_run(flows["a1"], safe=True, from_run_id=flows[r])
+                 for r in ("run_a2", "run_b1")]
+        return first, read, again, other
+
+    # The fake client replaces ``httpx.AsyncClient`` of the module, which is the
+    # client of ``_run`` too, so ``fn`` sets it after ``_run`` made its own.
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "test-internal-token")
+    monkeypatch.setattr(st, "_current_user_email", lambda: _email("member"))
+    monkeypatch.setattr(ask_tools, "request_confirmation", no_card)
+    _first, read, again, other = _run(world, fn)
+    assert read["safe_test"] is True and read["status"] == "succeeded"
+    assert read["step_states"] == {"did_not_run": 4, "ok": 2} and read["no_data_steps"] == 1
+    assert '"step":"done","state":"ok","no_data_from":["send"]' in read["run"]
+    assert '"step":"send","state":"did_not_run","gave":"no data"' in read["run"]
+    assert [(o["ok"], o["status"], o["errors"][0]["message"]) for o in other] == [
+        (False, 404, "Run not found")] * 2
+    assert [s for s in sent if s.startswith("POST")] == ["POST safe-test"] * 4
+    assert _count(world, "SELECT count(*) FROM workflow_runs WHERE workflow_id = :w "
+                  "AND run_mode IS NULL", w=flows["a1"]) == 1  # the seeded run only
+    assert _count(world, "SELECT count(*) FROM workflow_runs WHERE id = :r AND run_mode = 'safe' "
+                  "AND trigger_payload->>'name' = 'stored a1'", r=again["run_id"]) == 1

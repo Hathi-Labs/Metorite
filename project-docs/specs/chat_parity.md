@@ -1042,7 +1042,8 @@ PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had
 so task 3678 is its task. Fence: `tests/unit/test_chat_parity.py`.
 
 P-6 (Workflows) paid its first parity rows through `ai_studio.md` rows E13a
-(ceiling 24 to 22) and E13b (22 to 18). PAR-8a (§6.4) paid the other 18. E13c
+(ceiling 24 to 22) and E13b (22 to 18). PAR-8a (§6.4) paid the other 18. FO-61a
+added Safe test, and task 6794 paid it (`workflows_app.md` §16.5 item 9). E13c
 owns the arm of one trigger, and its chat tool is open (STB-6, task 2134).
 
 **A new UI action needs a chat tool, or a row in the parity table.**
@@ -1089,7 +1090,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload`. ACC-3b added `GET /api/me/integrations`, and ACC-3c (task 5235) paid it with `people_my_integrations` |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
-| workflows | 24 | 1 | P-6 | 3115, 3903 (PAR-8a built), 6794 (Safe test of the editor, added by FO-61a) |
+| workflows | 24 | 0 | P-6 | 3115, 3903 (PAR-8a built), 6794 (Safe test of the editor, added by FO-61a and paid by this task) |
 | apps | 29 | 28 | P-6 | 3115, 3950 (PAR-9 built) |
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 1 | P-7 | 3115. PAR-13c exempted the two file uploads as `file-upload` |
