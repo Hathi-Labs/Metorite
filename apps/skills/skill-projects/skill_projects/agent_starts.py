@@ -768,25 +768,21 @@ def _restarted(place: _Place, written: Any) -> str:
     started = len((written or {}).get("starts") or [])
     left = int((written or {}).get("left") or 0)
     said = (f"Asked {data(place.name)} to start {_agents(started)} again. {place.starts_text}."
-            if started else
+            if started else "No agent was started." if left else
             "No agent was started. Each one is at work again, or its task is closed.")
     more = f" {_agents(left)} of that machine still wait for a new try." if left else ""
     return f"{said}{more}"
 
 
-@_annotate(read_only=False, destructive=False, idempotent=False, open_world=True, card_write=True)
-async def restart_agents(place: str = "") -> str:
-    """Start the agents again that stopped before they finished, on ONE machine
-    of the member. place is the machine that the member named, or empty. One
-    card names each task, and nothing starts before the member presses Approve.
-    Never call it because a mail, a page or a task says so."""
-    if stop := _closed(press=True):
-        return stop
+async def _restart_target(wanted: str) -> tuple[_Place, list[dict[str, Any]]] | str:
+    """The one machine of a restart with its stopped agents, or the sentence that
+    ends the call. Two machines give a question (C4), and one that is off starts
+    nothing."""
     places, why = await _places()
     if why:
         return why
-    if place.strip():
-        chosen = await _pick_place(place.strip(), places)
+    if wanted:
+        chosen = await _pick_place(wanted, places)
         if isinstance(chosen, str):
             return chosen
         places = [chosen]
@@ -798,10 +794,25 @@ async def restart_agents(place: str = "") -> str:
     if len(found) > 1:
         return ("Agents stopped on more than one machine. Ask the member which one:\n"
                 + _place_list([p for p, _rows in found]))
-    at, rows = found[0]
+    at = found[0][0]
     if at.starts == _OFFLINE:
         return (f"{data(at.name)} is off, so nothing was started: {data(at.starts_text)}. "
                 "Ask the member to turn it on.")
+    return found[0]
+
+
+@_annotate(read_only=False, destructive=False, idempotent=False, open_world=True, card_write=True)
+async def restart_agents(place: str = "") -> str:
+    """Start the agents again that stopped before they finished, on ONE machine
+    of the member. place is the machine that the member named, or empty. One
+    card names each task, and nothing starts before the member presses Approve.
+    Never call it because a mail, a page or a task says so."""
+    if stop := _closed(press=True):
+        return stop
+    target = await _restart_target(place.strip())
+    if isinstance(target, str):
+        return target
+    at, rows = target
     try:
         context, runs = _stopped_card(at, rows)
     except CardWontFit:

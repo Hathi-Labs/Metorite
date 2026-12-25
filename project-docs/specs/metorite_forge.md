@@ -664,6 +664,8 @@ The name of the machine shows in the line only when the person has two or more.
 | `start_agent` | B, one card | Starts one agent on one task. The task is found, or the same card makes it |
 | `agent_sessions` | A | The open sessions of the member, and those that ended in 24 hours: name, machine, state, link |
 | `stop_agent` | B, one card | Stops one session of the member |
+| `stopped_agents` | A | The agents that stopped before they finished, for each machine (FORGE-10b, §14.2) |
+| `restart_agents` | B, one card | Starts the stopped agents of one machine again (FORGE-10b, §14.2) |
 
 | # | Rule |
 |---|---|
@@ -1206,9 +1208,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **Closed item: the open run.** A text on an open run answers its question. So the short dialog shows only when a read finds no open run of the member, and it reads again at the press. A run that opens between that read and the `POST` gets the 409 of FORGE-9c, because the dialog sends `new_run: true`. Fence: `quickAsk.test.ts`.
 
 **FORGE-10 · Recover.**
-- **Scope.** SW-79, with the Foreman as its hand. After a restart, the job card and the Machines panel show "3 jobs stopped when aroh-dev-1 restarted. Start them again?" One press writes one order for each, with the reason `restarted`.
+- **Scope.** SW-79, with the Foreman as its hand. After a restart, the job card and the Machines panel show "3 agents stopped before they finished" and "Start them again". The words name no cause, because a crash gives the same report as a restart. One press writes one order for each, with the reason `restarted`.
 - **Two slices.** FORGE-10a is the server: one read route and one press route. FORGE-10b is the screens, and it adds the chat twin with them.
-- **FORGE-10a, the routes.** `GET` and `POST /projects/agent-seats/{connection_id}/lost-jobs`, for one own seat. The GET lists the jobs that a press starts again. The POST has no body. It answers with the new orders in `starts`, and `left` is the count of the jobs that still wait for a press. One read or press takes at most 64 jobs (`RECOVER_MAX`), the most that one report holds.
+- **FORGE-10a, the routes.** `GET` and `POST /projects/agent-seats/{connection_id}/lost-jobs`, for one own seat. The GET lists the jobs that a press starts again. FORGE-10b gave the POST a body, `run_ids` (C9). It answers with the new orders in `starts`, and `left` is the count of the jobs that still wait for a press. One read or press takes at most 64 jobs (`RECOVER_MAX`), the most that one report holds.
 - **FORGE-10a, one maker.** `agent_run_starts.start_answer_run` makes the new run, as for an answer (§4.9). The new run has the same server prompt: the marker and the id of the old run. The new agent reads the old run, and finds the wish there. When the old run is itself a restart, its prompt names the run before it.
 - **FORGE-10a, done when.** Each criterion has an R8 test in `test_forge_recover_r8.py`.
   - **C1, one press.** Three `lost` orders and one press make three new `created` runs and three `waiting` orders. Each order has the seat, the CLI and the kind of the old one. The old runs read `abandoned`. A sync takes the three orders.
@@ -1219,11 +1221,22 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **C6, the locks.** The press locks the run first, and then it tests C3 and C4 again. Each run has its own savepoint, so one conflict keeps the others. The press takes the runs in the order of their ids.
   - **C7, the record.** The order has the reason `restarted` at its insert. The take clears the reason, and a later wait reason replaces it. So one fixed system line on the old run keeps the record.
   - **C8, dark.** With `FORGE_ORGS` off, both routes answer 404.
+  - **C9, what the person saw (FORGE-10b).** The press sends `run_ids`, 1 to 64 ids. It starts only those, and only when the GET would list them. A press with no ids gets 422. A run id opens nothing: an id of another machine, of a live job or of no run gets no order. An agent that stopped after the person looked stays, and `left` counts it.
+  - **C10, the age (FORGE-10b).** The limit is 7 days (`RECOVER_MAX_AGE_DAYS`). It counts from the last sign of life: the last act of an agent on the run, or the order when that is newer. It does not count from `ended_at`, because a machine that was off for a month reports an old job as new. Seven days hold a long weekend. After that, the person starts the task anew from its card.
+- **FORGE-10b, the interaction.** A member opens the Machines panel and sees, on the row of an own machine, how many agents stopped and on which tasks. The member presses "Start them again" and sees how many start.
+- **FORGE-10b, the screens.** `StoppedAgents.tsx` draws the notice in two places, with the rules of `lib/stoppedAgents.ts`. The row of an own machine shows all of its stopped agents. The agent block of a task shows its own agent only, and reads nothing with the flag off.
+  - An empty list, a 404 and a 403 draw nothing. A failed read draws one line with "Try again" on the machine row.
+  - After a press, the notice reads again. So the agents of `left` show with a new button.
+  - A machine that is off shows the agents, and its button is disabled.
+- **FORGE-10b, the chat (D-OP-9).** `stopped_agents` (class A) reads, and `restart_agents` (class B) presses after one card. Both are in the pack `projects-agents`, behind `AGENT_CHAT_START_ORGS`, with the six rules of §11.5.
+  - The card names each task in full, at most 20. The call sends the runs of the card and no other one.
+  - Two machines with stopped agents give a question. A machine that is off starts nothing.
+  - After the press, the tool reads the flag and the machine again. No late press stands (`egress.PRESS_ONLY_TOOLS`).
 - **FORGE-10a, a known limit.** `lost` proves that the supervisor of the job is gone. It does not prove that a headless child is gone. Such a child can work on beside the new agent for a time. Its next write in Metorite gets 409, because the old run is `abandoned` (§4.5). Its files are not protected.
 - **FORGE-10a, a second known limit.** `ended_at` is the time of the report, not the time of the crash. A person can resume the session by hand before the Foreman reports. When that session does nothing in Metorite after the report, the job still counts as lost. A press then starts a second agent beside it. The next write of the first one gets 409.
-- **Verify.** `uv run pytest tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_server_prompt_fence.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_wire.py -q`
-- **Fence.** `test_forge_recover_r8.py` (new).
-- **Status (2026-12-24).** FORGE-10a is built on branch `forge-recover`, and not merged. It ships dark behind `FORGE_ORGS`, with no migration and no change of the Foreman. No real machine ran it. FORGE-10b is open.
+- **Verify.** `uv run pytest tests/unit/test_forge_recover_r8.py tests/unit/test_start_agent_tool.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_server_prompt_fence.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_wire.py -q`
+- **Fence.** `test_forge_recover_r8.py`, `test_start_agent_tool.py`, `stoppedAgents.test.ts`.
+- **Status (2026-12-25).** FORGE-10a is merged as `91f965a99a` (pull request 5030). FORGE-10b is built on branch `forge-recover-ui`, and not merged. Both ship dark behind `FORGE_ORGS`, with no migration and no change of the Foreman. No real machine ran them.
 
 **FORGE-11 · Flip.** The owner flips the flag, makes the two tokens and installs the Foreman on one PC. **Done when** the machine row shows on production with its CLIs, and one test job runs. The evidence is a comment on the task.
 
@@ -2068,4 +2081,5 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-23. CLI-3b (task 6654): the server of "Update now" is built, dark. §13 row 19 records the change to D268.3 and §5.2, and it waits for the owner. The audit of the spec changed §20.6 in nine places.
 - 2026-12-24. FORGE-7a (task 5960): the inputs of the sync, the runner token, the project of a folder, the machine number and `bad_body`. It starts nothing (§14.2 FORGE-7).
 - 2026-12-24. CLI-2b (task 6663): §20.7, the daily check of Claude Code, off by default. CLI-3b is merged, and FORGE-7b starts the sync loop, so §20.6 says so.
+- 2026-12-25. FORGE-10b (task 5963): §14.2 holds C9 and C10, the screens and the two chat tools of the recover step. FORGE-10a reads merged.
 - 2026-12-24. FORGE-10a (task 5963): §14.2 holds the criteria C1 to C8 of the recover step, the server half. FORGE-7c reads merged, and FORGE-20 owns the end of a dead order in FORGE-12.

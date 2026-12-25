@@ -73,6 +73,7 @@ export const STOPPED_COPY = {
   tryAgain: "Try again",
   startFailed: "Could not start the agents. Try again.",
   machineOff: "This machine is off. Turn it on first.",
+  noneYet: "No agent was started. Try again.",
   none: "No agent was started. They already work again, or their tasks are closed.",
 } as const;
 
@@ -86,8 +87,8 @@ export function agentTask(a: Pick<StoppedAgent, "title" | "taskNumber">): string
   return a.taskNumber === null ? name : `#${a.taskNumber} ${name}`;
 }
 
-/** The line after a press. `left` is on the notice below it, after the new read. */
-export function startedText(r: Pick<StartAgainResult, "started">): string {
-  if (r.started === 0) return STOPPED_COPY.none;
+/** The line after a press. The new read below it shows the agents of `left`. */
+export function startedText(r: Pick<StartAgainResult, "started" | "left">): string {
+  if (r.started === 0) return r.left > 0 ? STOPPED_COPY.noneYet : STOPPED_COPY.none;
   return r.started === 1 ? "1 agent starts again." : `${r.started} agents start again.`;
 }

@@ -348,7 +348,7 @@ function MachineRow({
         ) : null}
       </Button>
       {mine ? (
-        <div className="px-2 empty:hidden">
+        <div className="px-2 empty:hidden" data-machine-stopped="">
           <StoppedAgents connectionId={machine.connection_id} machineOff={off} />
         </div>
       ) : null}
