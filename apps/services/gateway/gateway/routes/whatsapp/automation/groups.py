@@ -23,7 +23,7 @@ from acb_common import get_logger
 from acb_llm.voice import voice_prompt
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp.automation.replyzero import _account_wa_ids
-from gateway.routes.whatsapp.core import _get_db, _tenant_session, router
+from gateway.routes.whatsapp.core import _tenant_session, router
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -195,34 +195,6 @@ async def summarize_group(db: Any, account_id: str, chat_id: str) -> dict[str, A
     return {**parsed, "mentions_you": mentions_you, "message_count": count}
 
 
-async def summarize_stale_groups(account_id: str) -> int:
-    """Summarize group chats that have new activity since their last summary
-    (or none yet). Bounded per pass. For a schedule/digest trigger, NOT the hot
-    webhook path. Returns the number summarized. Own transaction."""
-    # H4: background enrichment pass (scheduler.run_enrichment_cycle) — no
-    # request, no ambient tenant; H4 threads an explicit one per account.
-    db = await _get_db()
-    try:
-        # H-152: the summaries are model calls with no session behind them,
-        # so they run AS the account's owner, read from `wa_accounts`. The
-        # Router derives the paying organization from that member. This read
-        # rides the pass's EXISTING unbound session (no new H2 site). Once
-        # FORCE RLS covers `wa_accounts` it finds no row, and the pass fails
-        # CLOSED to memberless, like every H4 resolver.
-        from acb_common import job_member_scope
-
-        owner = (await db.execute(
-            text("SELECT user_id FROM wa_accounts WHERE id = :aid"),
-            {"aid": account_id},
-        )).scalar()
-        with job_member_scope(
-            str(owner) if owner else None, app="whatsapp", agent="whatsapp.automation",
-        ):
-            return await _summarize_stale_groups(db, account_id)
-    finally:
-        await db.close()
-
-
 #: The stale groups of one MEMBER account. The join leaves out an org number
 #: (WS-WB WB-1a, ``whatsapp_bots.md`` §6.2), so its groups get no model call
 #: as an owner it does not have. Always on, with no flag. Fence:
@@ -239,17 +211,35 @@ STALE_GROUPS_SQL = """SELECT c.id FROM wa_chats c
                 LIMIT :lim"""
 
 
-async def _summarize_stale_groups(db: Any, account_id: str) -> int:
-    """The pass itself, on the caller's session. See :func:`summarize_stale_groups`."""
-    rows = (await db.execute(
-        text(STALE_GROUPS_SQL),
-        {"aid": account_id, "lim": _MAX_GROUPS_PER_PASS},
-    )).fetchall()
+async def summarize_stale_groups(account_id: str) -> int:
+    """Summarize group chats that have new activity since their last summary
+    (or none yet). Bounded per pass. For a schedule/digest trigger, NOT the hot
+    webhook path. Returns the number summarized.
+
+    The caller binds the org (``scheduler.run_enrichment_cycle``). Each group has
+    its own session, so no transaction stays open over the whole pass, and a
+    fault in one group keeps the summaries before it (task 566 S3)."""
+    from acb_common import job_member_scope
+
+    async with _tenant_session() as db:
+        # H-152: a summary is a model call with no session behind it, so it runs
+        # AS the owner of the account. The Router bills the org of that member.
+        owner = (await db.execute(
+            text("SELECT user_id FROM wa_accounts WHERE id = :aid"),
+            {"aid": account_id},
+        )).scalar()
+        rows = (await db.execute(
+            text(STALE_GROUPS_SQL),
+            {"aid": account_id, "lim": _MAX_GROUPS_PER_PASS},
+        )).fetchall()
     n = 0
-    for r in rows:
-        if await summarize_group(db, account_id, str(r.id)) is not None:
-            n += 1
-    await db.commit()
+    with job_member_scope(
+        str(owner) if owner else None, app="whatsapp", agent="whatsapp.automation",
+    ):
+        for r in rows:
+            async with _tenant_session() as db:
+                if await summarize_group(db, account_id, str(r.id)) is not None:
+                    n += 1
     _log.info("whatsapp.summarize_stale_groups.done",
               account_id=account_id, summarized=n)
     return n

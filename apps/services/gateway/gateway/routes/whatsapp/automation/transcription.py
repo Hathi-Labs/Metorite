@@ -27,7 +27,6 @@ from acb_common import get_logger
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import (
-    _get_db,
     _provider_for_account,
     _tenant_session,
     router,
@@ -156,13 +155,14 @@ async def _reclassify(db: Any, account_id: str) -> None:
 async def transcribe_pending(account_id: str) -> int:
     """Transcribe up to ``_MAX_PER_PASS`` pending voice notes for an account,
     then re-run the classifiers once. A schedule/digest trigger, NOT the hot
-    webhook path. Returns how many produced a transcript. Owns its transaction.
+    webhook path. Returns how many produced a transcript.
+
+    The caller binds the org (``scheduler.run_enrichment_cycle``). Each note has
+    its own session, so a fault in one note keeps the transcripts before it
+    (task 566 S3).
     """
     refused: MediaFetchError | None = None
-    # H4: background enrichment pass (scheduler.run_enrichment_cycle) — no
-    # request, no ambient tenant; H4 threads an explicit one per account.
-    db = await _get_db()
-    try:
+    async with _tenant_session() as db:
         rows = (await db.execute(
             text("""SELECT m.id
                     FROM wa_media md
@@ -180,21 +180,20 @@ async def transcribe_pending(account_id: str) -> int:
         except reauth.NumberNeedsReauth:
             # WS-20 WA-C4a: the notes wait, pending, for a new token.
             return 0
-        n = 0
-        for r in rows:
-            try:
+    n = 0
+    for r in rows:
+        try:
+            async with _tenant_session() as db:
                 if await transcribe_message(db, account_id, str(r.id), provider):
                     n += 1
-            except MediaFetchError as exc:
-                refused = exc
-                break
-        if n:
+        except MediaFetchError as exc:
+            refused = exc
+            break
+    if n:
+        async with _tenant_session() as db:
             await _reclassify(db, account_id)
-        await db.commit()
-        _log.info("whatsapp.transcribe_pending.done",
-                  account_id=account_id, transcribed=n, scanned=len(rows))
-    finally:
-        await db.close()
+    _log.info("whatsapp.transcribe_pending.done",
+              account_id=account_id, transcribed=n, scanned=len(rows))
     if refused is not None:
         await reauth.note_refusal(refused, provider)
     return n

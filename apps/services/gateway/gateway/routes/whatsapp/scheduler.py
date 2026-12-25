@@ -65,65 +65,69 @@ LIVE_ACCOUNTS_SQL = (
 
 
 async def _live_account_ids() -> list[str]:
-    """Every member account not in a hard error state — the sweep set."""
-    from gateway.routes.whatsapp.core import _get_db
-    # H4: background loop (asyncio.create_task, no request) — deliberately
-    # cross-tenant: it enumerates every account so each per-account pass can
-    # later run under that account's own explicit tenant.
-    db = await _get_db()
-    try:
-        rows = (await db.execute(
-            text(LIVE_ACCOUNTS_SQL),
-        )).fetchall()
-        return [str(r.id) for r in rows]
-    finally:
-        await db.close()
+    """The sweep set of the bound org."""
+    from gateway.routes.whatsapp.core import _tenant_session
+
+    async with _tenant_session() as db:
+        rows = (await db.execute(text(LIVE_ACCOUNTS_SQL))).fetchall()
+    return [str(r.id) for r in rows]
 
 
 async def _embed_account(account_id: str) -> int:
-    """Backfill a bounded batch of message embeddings for one account (own db).
-    No-op (0) when ``whatsapp_semantic_search_enabled`` is off (W10)."""
-    from gateway.routes.whatsapp.core import _get_db
+    """Backfill a bounded batch of message embeddings for one account of the
+    bound org. No-op (0) when ``whatsapp_semantic_search_enabled`` is off (W10)."""
+    from gateway.routes.whatsapp.core import _tenant_session
     from whatsapp_ingestion.wa_embeddings import embed_pending_messages
-    # H4: background loop — no request, no ambient tenant; H4 threads an
-    # explicit per-account tenant through the sweep.
-    db = await _get_db()
-    try:
+
+    async with _tenant_session() as db:
         return await embed_pending_messages(db, account_id)
-    finally:
-        await db.close()
 
 
 async def run_enrichment_cycle() -> dict[str, int]:
-    """One sweep for every live account: summarize stale groups, transcribe
-    pending voice, and backfill message embeddings. Each pass is independently
-    gated + bounded, and a per-account failure is logged, never fatal to the
-    sweep. Returns ``{accounts, summarized, transcribed, embedded}``."""
+    """One sweep: for each org, each live account gets its stale groups
+    summarized, its pending voice transcribed and its messages embedded. Each
+    pass is gated and bounded on its own. A failure of one account or of one org
+    is logged and never stops the sweep. Returns ``{accounts, summarized,
+    transcribed, embedded}``.
+
+    🔒 Task 566 S3: the loop has no request, so it binds each org itself and
+    releases it before the next one. Every read and write below runs in
+    ``tenant_session``, under FORCE RLS. The org list is the one unbound read, and
+    ``org_events._organization_ids`` owns it. Before, each pass ran unbound and
+    read no row. Fence: ``tests/unit/test_wa_enrichment_bound_r8.py``."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.whatsapp.org_events import _organization_ids
+
+    total = {"accounts": 0, "summarized": 0, "transcribed": 0, "embedded": 0}
+    for org in await _organization_ids():
+        token = bind_tenant(org)
+        try:
+            await _enrich_bound_org(total)
+        except Exception as exc:
+            _log.warning("whatsapp.enrichment.org_failed",
+                         organization_id=org, error=str(exc)[:200])
+        finally:
+            release_tenant(token)
+    _log.info("whatsapp.enrichment.cycle_done", **total)
+    return total
+
+
+async def _enrich_bound_org(total: dict[str, int]) -> None:
+    """The three passes for each live account of the bound org. Adds to *total*."""
     from gateway.routes.whatsapp.automation.groups import summarize_stale_groups
     from gateway.routes.whatsapp.automation.transcription import transcribe_pending
 
-    accounts = await _live_account_ids()
-    summarized = transcribed = embedded = 0
-    for aid in accounts:
-        try:
-            summarized += await summarize_stale_groups(aid)
-        except Exception as exc:
-            _log.warning("whatsapp.enrichment.groups_failed",
-                         account_id=aid, error=str(exc)[:200])
-        try:
-            transcribed += await transcribe_pending(aid)
-        except Exception as exc:
-            _log.warning("whatsapp.enrichment.transcribe_failed",
-                         account_id=aid, error=str(exc)[:200])
-        try:
-            embedded += await _embed_account(aid)
-        except Exception as exc:
-            _log.warning("whatsapp.enrichment.embed_failed",
-                         account_id=aid, error=str(exc)[:200])
-    _log.info("whatsapp.enrichment.cycle_done", accounts=len(accounts),
-              summarized=summarized, transcribed=transcribed, embedded=embedded)
-    return {"accounts": len(accounts), "summarized": summarized,
-            "transcribed": transcribed, "embedded": embedded}
+    for aid in await _live_account_ids():
+        total["accounts"] += 1
+        for key, failed, work in (
+            ("summarized", "whatsapp.enrichment.groups_failed", summarize_stale_groups),
+            ("transcribed", "whatsapp.enrichment.transcribe_failed", transcribe_pending),
+            ("embedded", "whatsapp.enrichment.embed_failed", _embed_account),
+        ):
+            try:
+                total[key] += await work(aid)
+            except Exception as exc:
+                _log.warning(failed, account_id=aid, error=str(exc)[:200])
 
 
 async def _loop(interval_secs: int) -> None:

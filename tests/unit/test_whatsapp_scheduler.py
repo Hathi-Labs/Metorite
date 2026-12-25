@@ -5,6 +5,17 @@ lifecycle is trivial and not exercised here."""
 from __future__ import annotations
 
 import gateway.routes.whatsapp.scheduler as sched
+import pytest
+from acb_common.db import current_tenant
+
+
+@pytest.fixture(autouse=True)
+def _orgs(monkeypatch) -> None:
+    async def _one() -> list[str]:
+        return ["org-1"]
+
+    monkeypatch.setattr("gateway.routes.whatsapp.org_events._organization_ids", _one)
+
 
 # ── pure gate + interval ──────────────────────────────────────────────────────
 
@@ -84,6 +95,37 @@ async def test_cycle_resilient_to_per_account_failure(monkeypatch) -> None:
     out = await sched.run_enrichment_cycle()
     # 'bad' groups raised but was caught; both accounts still transcribed.
     assert out == {"accounts": 2, "summarized": 1, "transcribed": 2, "embedded": 0}
+
+
+async def test_each_org_is_bound_for_its_own_accounts_and_released(monkeypatch) -> None:
+    """A failed org does not stop the next one, and no tenant stays bound."""
+    async def _orgs():
+        return ["org-1", "org-bad", "org-2"]
+
+    async def _accounts():
+        if current_tenant() == "org-bad":
+            raise RuntimeError("no such org")
+        return [f"acc of {current_tenant()}"]
+
+    seen: list[tuple[str, str | None]] = []
+
+    async def _work(aid):
+        seen.append((aid, current_tenant()))
+        return 1
+
+    monkeypatch.setattr("gateway.routes.whatsapp.org_events._organization_ids", _orgs)
+    monkeypatch.setattr(sched, "_live_account_ids", _accounts)
+    monkeypatch.setattr(sched, "_embed_account", _work)
+    monkeypatch.setattr(
+        "gateway.routes.whatsapp.automation.groups.summarize_stale_groups", _work)
+    monkeypatch.setattr(
+        "gateway.routes.whatsapp.automation.transcription.transcribe_pending", _work)
+    before = current_tenant()
+    out = await sched.run_enrichment_cycle()
+    assert out["accounts"] == 2 and len(seen) == 6
+    assert {t for _a, t in seen} == {"org-1", "org-2"}
+    assert all(a == f"acc of {t}" for a, t in seen)
+    assert current_tenant() == before
 
 
 async def test_start_returns_false_when_disabled(monkeypatch) -> None:
