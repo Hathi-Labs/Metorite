@@ -369,7 +369,7 @@ describe("the words after Assign and Release", () => {
 
   it("promises a new assign only when the tab offers one", () => {
     expect(release("pro", "core")).toBe(
-      "Priya holds no Pro seat now. The next sign-in takes a free Standard seat, or the tier of an invite that is not used yet.",
+      "Priya holds no Pro seat now. If a seat is free, the next sign-in can take one.",
     );
     expect(release("center-ops", "center-ops", [])).toContain("can be reassigned");
     expect(release("center-ops", "core")).toBe("Priya holds no seat now. They stay on the roster.");

@@ -85,7 +85,7 @@ export const APPLIES_LATER =
  * A higher tier with no free seat on the page. The count can be old, so the
  * pick stays possible and the Console has the final word.
  */
-export const FULL_NOW = "No free seat now. If one came free, the move applies now.";
+export const FULL_NOW = "No free seat now. The move works only when a seat is free.";
 
 /** A lower tier with no free seat. It needs one only when the move applies. */
 export const FULL_LATER = `${APPLIES_LATER} It needs a free seat then, and none is free now.`;
@@ -287,9 +287,8 @@ export function releaseWriteWords(
   let next = "They stay on the roster.";
   if (!isCorePlan(offered)) next = "They stay on the roster and can be reassigned.";
   else if (isTier) {
-    next =
-      `The next sign-in takes a free ${planName(offered, tiers)} seat, ` +
-      "or the tier of an invite that is not used yet.";
+    // Which tier it is depends on an invite, so the words do not name one.
+    next = "If a seat is free, the next sign-in can take one.";
   }
   return { kind: "done", text: `${free} ${next}${isTier ? dropped(before, null, tiers) : ""}` };
 }
