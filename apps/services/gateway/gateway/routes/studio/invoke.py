@@ -1129,6 +1129,11 @@ class _Outcome:
     #: object of its own app. REL-R4a: with ``STUDIO_CORE_NAMES_ORGS`` on, the ids
     #: of a relation to a CRM record are keys too.
     names: dict[str, str | None] | None = None
+    #: Task 6781. ``{file id: {name, mime}}`` of the files that the record or the page
+    #: shows. None when the flag is off, or when the object has no file field.
+    files: dict[str, dict[str, str]] | None = None
+    #: Task 6781. True when ``STUDIO_FILE_UPLOAD_ORGS`` holds the org and the call reads.
+    file_names: bool = False
     #: REL-R4a. True when the door collects the CRM ids of a get or a list: the
     #: flag holds the org. :func:`_run_executor` sets it before the read.
     core_names: bool = False
@@ -1890,6 +1895,79 @@ def _core_chunks(refs: list[str]) -> list[list[str]]:
             for i in range((rounds + CORE_NAMES_CHUNK - 1) // CORE_NAMES_CHUNK)]
 
 
+def _get_action(manifest: dict[str, Any], object_name: str) -> str | None:
+    """The id of the first action with ``uses`` of ``object:<object_name>.get``,
+    or None. A viewer needs it, as the door needs it for a ``get`` of the
+    object. The id feeds the I1a gate."""
+    actions = manifest.get("actions")
+    if not isinstance(actions, list):
+        return None
+    for entry in actions:
+        ref = parse_uses(entry.get("uses")) if isinstance(entry, dict) else None
+        if ref is not None and ref.source == "object" and ref.object == object_name \
+                and ref.op == "get" and isinstance(entry.get("id"), str):
+            return str(entry["id"])
+    return None
+
+
+#: Task 6781. The most files of one page that get a name. A cell past it says that a
+#: file is there, with no name.
+FILE_NAMES_CAP = 500
+
+
+async def _file_names(db: Any, package: _App, obj: Any, records: Any,
+                      viewer: Viewer) -> dict[str, dict[str, str]] | None:
+    """Task 6781. The name and the type of each file that a ``file`` cell of
+    *records* names, as ``{id: {"name", "mime"}}``. None when no field is a file.
+
+    *records* are the records of the ANSWER: the row rules ran, and for a viewer
+    ``project_record`` too. So a key that the roles hide gives no name.
+
+    The rules of the serve route (``routes/studio/files.py`` ``_read``) bind a
+    viewer here too, so no name shows of a file that the route would refuse:
+
+    * The installed version is the live version, unless the viewer carries the
+      installed access (SHARE-1f), which the store compared already.
+    * The installed version declares a ``get`` of the object, as the route asks.
+    * A render gives no name to a viewer. Its version rule (D13c-3) belongs to
+      the route, so this function does not copy it.
+
+    The read runs in a SAVEPOINT. A database error gives no names, and the page
+    answers as before."""
+    installed = isinstance(package, _viewer.InstalledApp)
+    keys = [f.key for f in (package.project(obj).fields if installed else obj.fields)
+            if f.type == "file"]
+    if not keys:
+        return None
+    if installed and _get_action(package.manifest, obj.name) is None:
+        return {}
+    wanted: dict[tuple[str, str, str], None] = {}
+    for rec in records:
+        for key in keys:
+            raw = rec.data.get(key)
+            for one in (raw if isinstance(raw, list) else [raw]):
+                fid = one.get("id") if isinstance(one, dict) else None
+                if isinstance(fid, str):
+                    wanted.setdefault((str(rec.id), key, fid), None)
+    if not wanted:
+        return {}
+    try:
+        async with db.begin_nested():
+            if installed and viewer.installed is None:
+                live = await _resolve.live_version(db, app_id=package.id)
+                if live is None or live.version != package.version:
+                    return {}
+            found = await files_store.shown_files(
+                db, package_id=package.id, object_id=obj.id, wanted=list(wanted)[:FILE_NAMES_CAP])
+    except DBAPIError as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself
+        _log.warning("studio.invoke.file_names_failed", error=type(exc).__name__)
+        return {}
+    return {f.id: {"name": f.name, "mime": f.mime} for f in found if f.upload or not installed}
+
+
 async def _run_object_get(db: Any, package: _App, ref: UsesRef,
                           raw: bytes, out: _Outcome, viewer: Viewer, *,
                           names: bool = True) -> None:
@@ -1924,6 +2002,8 @@ async def _run_object_get(db: Any, package: _App, ref: UsesRef,
         core = _CorePending() if out.core_names else None
         out.names = await _relation_names(db, package, obj, [out.record], viewer, core=core)
         out.core_pending = core
+        if out.file_names:
+            out.files = await _file_names(db, package, obj, [out.record], viewer)
 
 
 async def _run_object_list(db: Any, package: _App, ref: UsesRef,
@@ -1971,6 +2051,8 @@ async def _run_object_list(db: Any, package: _App, ref: UsesRef,
             core = _CorePending() if out.core_names else None
             out.names = await _relation_names(db, package, obj, page.records, viewer, core=core)
             out.core_pending = core
+            if out.file_names:
+                out.files = await _file_names(db, package, obj, page.records, viewer)
 
 
 def _aggregate_input(raw: bytes) -> dict[str, Any]:
@@ -3989,6 +4071,13 @@ WORKFLOW_NO_FEATURE = "no_feature"
 #: Fix round 1. The write is not the write that the owner approved: the node
 #: config or the ``uses`` of the action changed after the park.
 WORKFLOW_MISMATCH = "write_mismatch"
+#: BRAIN-5d. The same compare, for a write that takes values of the record: one
+#: of them is not the value of the card now.
+WORKFLOW_VALUES_CHANGED = "record_values_changed"
+#: BRAIN-5d. A fault in a write that takes values of the record. No text of it.
+WORKFLOW_WRITE_FAILED = "write_failed"
+#: BRAIN-5d. An update whose values are all empty in the record changes nothing.
+NOTHING_TO_WRITE = "nothing_to_write"
 #: BRAIN-5b. The app has another published version than the card named.
 WORKFLOW_NEW_VERSION = "new_app_version"
 #: The verb of each object write, as the parked question names it.
@@ -4141,8 +4230,14 @@ async def workflow_files(db: Any, *, member: str, package_id: str, obj: Any, dat
     return asked.entries, None, None
 
 
+#: BRAIN-5d. ``(db, object name)`` gives the data of a write with the values of the
+#: record in it, or raises ``park.ParkRefused`` (``workflows/record_values.py``).
+_ResolveValues = Callable[[Any, str], Awaitable[Any]]
+
+
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
-                              data: Any, record_id: Any) -> WorkflowWritePlan | None:
+                              data: Any, record_id: Any, resolve: _ResolveValues | None = None,
+                              ) -> WorkflowWritePlan | None:
     """The plan of a write of a workflow node, read at the park, or None.
     Raises :class:`WorkflowPlanRefused` when the verb and the record id
     disagree.
@@ -4156,7 +4251,10 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
     id, and each delete raise :class:`WorkflowPlanRefused` with the reason of
     :func:`_verb_refusal`. An update reads the title of its record as
     *member* (:func:`_plan_title`). A record that the member cannot read sets
-    ``record_gone``, and the park then refuses."""
+    ``record_gone``, and the park then refuses.
+
+    BRAIN-5d: *resolve* gives the data with the values of the record, one time.
+    The declared set merges after it, so no text of a manifest is a reference."""
     pid = _uuid_or_none(str(package_id or ""))
     if pid is None or not _ACTION_ID.fullmatch(str(action or "")):
         return None
@@ -4172,7 +4270,7 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         raise WorkflowPlanRefused(verb_refusal)
     # F10b-2a: the park merges the declared set as the write merges it, so the
     # two digests agree. A key in both refuses the park.
-    data, clash = _merge_set(data, out.set_values)
+    data, clash = await _resolve_and_set(db, data, ref, out, resolve)
     if clash:
         return None
     title, hidden, gone = None, False, False
@@ -4228,9 +4326,25 @@ def _workflow_result(out: _Outcome) -> dict[str, Any]:
             "record_id": out.record_id, "deleted": out.deleted is not None}
 
 
+async def _resolve_and_set(db: Any, data: Any, ref: UsesRef, out: _Outcome,
+                           resolve: _ResolveValues | None) -> tuple[Any, list[str]]:
+    """:func:`_merge_set`, with the values of the record read first (BRAIN-5d). A
+    key that the action sets too is a clash before any read, also when its value
+    in the record is empty."""
+    merged, clash = _merge_set(data, out.set_values)
+    if resolve is None or clash:
+        return merged, clash
+    merged, clash = _merge_set(await resolve(db, str(ref.object)), out.set_values)
+    if ref.op == "update" and not merged:
+        from gateway.routes.workflows.park import ParkRefused
+
+        raise ParkRefused(NOTHING_TO_WRITE)
+    return merged, clash
+
+
 async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out: _Outcome, *,
                                pid: str, action: str, data: Any, record_id: Any, expected_digest: str,
-                               expected_version: int | None,
+                               expected_version: int | None, resolve: _ResolveValues | None,
                                still_allowed: Callable[[Any], Awaitable[str | None]] | None,
                                ) -> Any:
     """The checks of :func:`run_workflow_write` between :func:`_check` and the
@@ -4244,14 +4358,20 @@ async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out:
         out.refusal = WORKFLOW_NEW_VERSION
     # F10b-2a: merge the declared set of THIS manifest, as the park merged it,
     # before the digest and the write.
-    if out.refusal is None:
-        data, clash = _merge_set(data, out.set_values)
-        if clash:
-            out.fail = _set_conflict(clash)
+    if out.refusal is None and ref is not None:
+        from gateway.routes.workflows.park import ParkRefused
+
+        try:
+            data, clash = await _resolve_and_set(db, data, ref, out, resolve)
+        except ParkRefused as exc:
+            out.fail = _refused(exc.reason, STORE_REFUSED, field=exc.field)
+        else:
+            if clash:
+                out.fail = _set_conflict(clash)
     if out.refusal is None and out.fail is None and workflow_write_digest(
             package_id=pid, action=action, uses=str(out.uses),
             record_id=record_id, data=data) != str(expected_digest or ""):
-        out.refusal = WORKFLOW_MISMATCH
+        out.refusal = WORKFLOW_MISMATCH if resolve is None else WORKFLOW_VALUES_CHANGED
     # WFC-4a-2b-2: the engine never deletes, even for a park that an older
     # build approved. After the digest, so a changed manifest still reads as
     # write_mismatch.
@@ -4275,6 +4395,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                              node_id: str, expected_digest: str,
                              decision_id: str, expected_version: int | None = None,
                              still_allowed: Callable[[Any], Awaitable[str | None]] | None = None,
+                             resolve: _ResolveValues | None = None,
                              ) -> dict[str, Any]:
     """Run ONE object write of a workflow node, with no second card (B2c-2d).
 
@@ -4305,6 +4426,9 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
     transaction, and its code refuses the write. The answer then names the
     field of a refusal in ``field``, never a value. A schedule run passes
     neither, so nothing changes for it.
+
+    BRAIN-5d: *resolve* reads the values of the record again, in this same
+    transaction. A digest that differs is then ``record_values_changed``.
     """
     org = str(organization_id or "").strip()
     out = _Outcome(action=action)
@@ -4330,7 +4454,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                 data = await _bind_workflow_write(
                     db, package, ref, out, pid=pid, action=action, data=data, record_id=record_id,
                     expected_digest=expected_digest, expected_version=expected_version,
-                    still_allowed=still_allowed)
+                    resolve=resolve, still_allowed=still_allowed)
                 if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
@@ -4346,6 +4470,13 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
         except objects_store.StoreBusy:
             # BRAIN-5b: the lock of the package waited too long. Nothing was written.
             return {"ok": False, "outcome": "failed", "code": STORE_BUSY}
+        except Exception as exc:
+            if resolve is None:
+                raise
+            # BRAIN-5d: the text of a database error can hold the values of the
+            # record, and the runner stores it. So only the type goes on.
+            _log.warning("studio.invoke.workflow_write_failed", error=type(exc).__name__)
+            return {"ok": False, "outcome": "failed", "code": WORKFLOW_WRITE_FAILED}
     # C3: after the commit of the write, so no event names a rolled back change.
     await _emit_record_event(out, org)
     result = _workflow_result(out)
@@ -4958,6 +5089,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
     out.sums = mode == "read" and record_sums_on(org)
+    out.file_names = mode == "read" and flags.file_upload_allowed(org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none. BRAIN-9a: a read of another
     # app takes one for the owner too.
@@ -6176,8 +6308,9 @@ def _record_answer(out: _Outcome) -> dict[str, Any]:
 
 def _names_of(out: _Outcome) -> dict[str, Any]:
     """REL-R1. The ``names`` key of a get, a list or (BRAIN-2b) an aggregate
-    answer, or nothing."""
-    return {} if out.names is None else {"names": out.names}
+    answer, or nothing. Task 6781: the ``files`` key too."""
+    return {**({} if out.names is None else {"names": out.names}),
+            **({} if out.files is None else {"files": out.files})}
 
 
 @router.post("/apps/{app_id}/actions/{action}", response_model=None)

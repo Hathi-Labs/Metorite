@@ -1587,7 +1587,8 @@ def store(monkeypatch) -> dict[str, bytes]:
 def staff(monkeypatch):
     """This test sets no role map. Each viewer of the serve
     route gets the role ``staff``, so the real row rule and hide run."""
-    monkeypatch.setattr(files._viewer, "row_viewer", lambda email, *_: Viewer(email, roles=frozenset({"staff"})))
+    monkeypatch.setattr(files._viewer, "row_viewer",
+                        lambda email, *_, **__: Viewer(email, roles=frozenset({"staff"})))
 
 
 async def _install(world: Any) -> tuple[int, Any]:
@@ -1720,6 +1721,105 @@ def test_r8_an_upload_row_follows_the_visible_field_across_publishes(
     assert got["kept"] == (200, PNG)
     assert got["hidden"] == (404, NOT_FOUND)
     assert got["owner"] == (200, PNG)
+
+
+@pytest.fixture
+def uploads_on(monkeypatch):
+    """The org is on ``STUDIO_FILE_UPLOAD_ORGS``, which the names of files need."""
+    monkeypatch.setattr(invoke.flags, "file_upload_allowed", lambda _org: True)
+
+
+def _shown(world: Any, email: str) -> dict[str, Any]:
+    """The real action door: the get of ``r1`` for *email*."""
+    where = f"/studio/apps/{world.pid}/actions/show"
+    headers = {direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, email, "POST", where)}
+
+    async def go() -> Any:
+        invoke._IN_FLIGHT.clear()
+        token = bind_tenant(world.a)
+        try:
+            return await invoke.invoke_action(
+                world.pid, "show", user=_user(world.a, email),
+                request=_Request({"id": world.r1, "read": True}, headers=headers, path=where))
+        finally:
+            release_tenant(token)
+    return _run(world, go)
+
+
+def _hold_upload(world: Any, store: dict[str, bytes], key: str, name: str) -> str:
+    async def go() -> str:
+        fid = await _upload(world, store, key, name=name)
+        async with tenant_session(world.a) as db:
+            assert await objects_store.update_record(
+                db, OWEN, world.inv, world.r1, {key: {"id": fid}}, package_id=world.pid,
+                viewer=Viewer(OWEN))
+        return fid
+    return _run(world, go)
+
+
+def test_r8_a_read_names_the_files_of_the_record_for_the_owner_and_a_viewer(
+        world, store, installed, staff, uploads_on) -> None:
+    """Task 6781. The answer names an upload that the member sees. It never names a
+    render to a viewer, a released file, or a file of another record. Mutations:
+    drop ``f.upload or not installed`` and the viewer case goes red. Drop the
+    ``in good`` test of ``shown_files`` and the case of another record goes red."""
+    fid = _hold_upload(world, store, "receipt", "Gate photo.png")
+    named = {fid: {"name": "Gate photo.png", "mime": "image/png"}}
+    pdf = _run(world, lambda: _render(world.a, OWEN, world.pid, world.inv, world.r1, "pdf"))
+    _put_field(world, world.r1, "pdf", pdf)
+    assert _shown(world, OWEN)["files"] == {**named, pdf: {"name": "pdf.pdf", "mime": "application/pdf"}}
+    assert _shown(world, ANA)["files"] == named
+
+    # The other field of the same record names the receipt: the field binds.
+    _put_field(world, world.r1, "pdf", fid)
+    _put_field(world, world.r1, "receipt", str(uuid.uuid4()))
+    assert _shown(world, OWEN)["files"] == {}
+    # A released file has no name, also when a field still holds its id.
+    _put_field(world, world.r1, "receipt", fid)
+    _admin(world, "UPDATE studio_record_files SET released_at = now() WHERE id = CAST(:f AS uuid)", f=fid)
+    assert _shown(world, OWEN)["files"] == {}
+
+
+def test_r8_a_read_names_no_file_that_the_serve_route_refuses(
+        world, store, installed, staff, uploads_on) -> None:
+    """Task 6781. Ana runs version one. Version two hides nothing, but the serve route
+    gives her 404 until she gets it, so the read gives no name. Then version three
+    hides the receipt, and she gets no name before and after its install. Mutation:
+    drop the live version test of ``_file_names`` and the first case goes red."""
+    fid = _hold_upload(world, store, "receipt", "Gate photo.png")
+    assert list(_shown(world, ANA)["files"]) == [fid]
+    _run(world, lambda: _publish(world, {**_manifest(world.mid), "purpose": "Version two."}))
+    assert _run(world, lambda: _serve(world.a, ANA, world.pid, world.r1, fid))[0] == 404
+    assert _shown(world, ANA)["files"] == {}
+    assert _run(world, lambda: _install(world))[0] in (200, 201)
+    assert list(_shown(world, ANA)["files"]) == [fid]
+    _run(world, lambda: _publish(world, _manifest(world.mid, hide_receipt=True)))
+    assert _run(world, lambda: _serve(world.a, ANA, world.pid, world.r1, fid))[0] == 404
+    assert not _shown(world, ANA).get("files")
+    assert _run(world, lambda: _install(world))[0] in (200, 201)
+    assert not _shown(world, ANA).get("files")
+    assert list(_shown(world, OWEN)["files"]) == [fid]
+
+
+def test_r8_a_read_names_no_file_to_a_viewer_of_a_version_with_no_get(
+        world, store, installed, staff, uploads_on, monkeypatch) -> None:
+    """Task 6781. The serve route needs a declared ``get``. A save adds one, so only a
+    version from before that rule has none, and the patch stands for it. Such a viewer
+    gets 404 for the file, and no name. Mutation: drop the ``_get_action`` test of
+    ``_file_names``."""
+    fid = _hold_upload(world, store, "receipt", "Gate photo.png")
+    for module in (files, invoke):
+        monkeypatch.setattr(module, "_get_action", lambda *_: None)
+    assert _run(world, lambda: _serve(world.a, ANA, world.pid, world.r1, fid))[0] == 404
+    assert _shown(world, ANA)["files"] == {}
+    assert list(_shown(world, OWEN)["files"]) == [fid]
+
+
+def test_r8_a_read_has_no_files_key_with_the_upload_flag_off(world, store, uploads_on, monkeypatch) -> None:
+    """Task 6781. Flag off: the answer is the answer of before."""
+    _hold_upload(world, store, "receipt", "Gate photo.png")
+    monkeypatch.setattr(invoke.flags, "file_upload_allowed", lambda _org: False)
+    assert "files" not in _shown(world, OWEN)
 
 
 def test_r8_a_render_row_with_no_source_and_no_version_stays_closed_to_a_viewer(

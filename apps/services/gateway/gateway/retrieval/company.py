@@ -951,6 +951,7 @@ async def _broaden(
     user: UserContext, alone: list[str], asked: list[str], per_app: int, *,
     options: dict[str, Any], since: datetime | None, until: float,
     tag: list[str] | None = None, notes: dict[str, dict[str, Any]] | None = None,
+    query: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, list[Hit]]]:
     """Ask the apps of *asked* again with each word alone, before *until*.
 
@@ -959,16 +960,31 @@ async def _broaden(
     found (``broadened``) and the merged hits of each app (KR-ZERO). *tag* is
     the content words of the query, set only with ``FIND_ORGS`` on (FIND-2).
     *notes* keeps what each source did over every word (FIND-4).
+
+    A word that the member typed in *query* with a letter of
+    ``name_match.LETTERS`` is asked twice in its share: as typed, then folded
+    (``find.searchable``, task 5427). "Øyvind" then finds «Øyvind» and
+    «Oyvind», and the two asks give one entry of the report.
     """
     loop = asyncio.get_running_loop()
     report: list[dict[str, Any]] = []
     passes: list[dict[str, list[Hit]]] = []
     for i, word in enumerate(alone):
-        share = max(0.0, until - loop.time()) / (len(alone) - i)
-        found, skipped, _knowledge = await _ask_each(
-            user, word, asked, per_app, hybrid=False, options=options,
-            since=since, deadline=loop.time() + share, notes=notes,
-        )
+        ends = loop.time() + max(0.0, until - loop.time()) / (len(alone) - i)
+        forms = [word]
+        if tag is not None and (raw := find.searchable(find.asked_form(query, word), word)) != word:
+            forms = [raw, word]
+        got: list[dict[str, list[Hit]]] = []
+        skipped: list[str] = []
+        for j, form in enumerate(forms):
+            share = max(0.0, ends - loop.time()) / (len(forms) - j)
+            hits_of, missing, _knowledge = await _ask_each(
+                user, form, asked, per_app, hybrid=False, options=options,
+                since=since, deadline=loop.time() + share, notes=notes,
+            )
+            got.append(hits_of)
+            skipped += [key for key in missing if key not in skipped]
+        found = got[0] if len(got) == 1 else _merge(asked, got, per_app)
         if tag is not None:
             # FIND-2: each hit says which word found it, and how many it holds.
             found = {
@@ -1051,7 +1067,7 @@ async def _near_lookup(
 
 def near_asks(
     words_of: list[str], chosen: list[str], names: dict[str, dict[str, list[NearName]]],
-    asked: list[str],
+    asked: list[str], query: str = "",
 ) -> list[NearAsk]:
     """The asks of the near step: ONE for each word of *chosen*, so at most
     ``name_match.NEAR_MAX_WORDS`` (HRD-18b review of 2026-11-16, P2-a). Pure.
@@ -1064,37 +1080,48 @@ def near_asks(
     inside an address. The other words (``rest``) still filter that mail,
     so an old order of the sender comes back, and his newest chatter does
     not.
+
+    *query* is the query as typed. No app folds the letters of
+    ``name_match.LETTERS`` in its SQL, so a word or a spelling that holds one
+    goes as it is written (``find.searchable``, task 5427).
     """
     out: list[NearAsk] = []
+    raw = {w: find.searchable(find.asked_form(query, w), w) for w in words_of}
     for word in chosen:
+        typed = find.asked_form(query, word)
         every = name_match.best_spelling(
-            word, [n for by_word in names.values() for n in by_word.get(word, [])])
+            typed, [n for by_word in names.values() for n in by_word.get(word, [])])
         if every is None or not asked:
             continue
         sender = next((
             mine.spelling for key in asked if REGISTRY[key].senders
-            and (mine := name_match.best_spelling(word, names.get(key, {}).get(word, [])))
+            and (mine := name_match.best_spelling(typed, names.get(key, {}).get(word, [])))
         ), None)
         out.append(NearAsk(
-            " ".join(find.spelled(words_of, word, every.spelling)), tuple(asked), word,
-            every.spelling, sender=sender, rest=" ".join(w for w in words_of if w != word),
+            " ".join(
+                find.searchable(every.spelling, spelt) if w == word else raw[w]
+                for w, spelt in zip(words_of, find.spelled(words_of, word, every.spelling),
+                                    strict=True)),
+            tuple(asked), word, every.spelling, sender=sender,
+            rest=" ".join(raw[w] for w in words_of if w != word),
         ))
     return out
 
 
-def _missed(found: dict[str, list[Hit]], words_of: list[str] | None) -> bool:
+def _missed(found: dict[str, list[Hit]], words_of: list[str] | None, query: str) -> bool:
     """True when the first pass missed, so the second pass may run.
 
     Off (*words_of* is None), the rule of KR-ZERO: an app answered, and every
     app that answered found nothing. On (``FIND_ORGS``), the rule of D-FIND-4
     (``find_engine.md`` §3.3): the best hit holds fewer than all the content
-    words. Zero hits is one kind of miss. Pure.
+    words, each spelt as in *query* (``find.as_typed``, task 5427). Zero hits
+    is one kind of miss. Pure.
     """
     if not found:
         return False
     if words_of is None:
         return not any(found.values())
-    return find.missed(found, words_of)
+    return find.missed(found, words_of, query)
 
 
 def _keep_first(found: dict[str, list[Hit]], wide: dict[str, list[Hit]],
@@ -1199,7 +1226,7 @@ async def _near_step(
     started = loop.time()
     if after_asks:
         until = started + (until - started) * NEAR_SHARE
-    chosen = find.near_words(words, words_of, find.held(found, words_of))
+    chosen = find.near_words(words, words_of, find.held(found, words_of, words))
     answered: set[str] = set()
     names = await _near_lookup(user, chosen, order, until, notes, answered) if chosen else {}
     if weighed is not None:
@@ -1208,7 +1235,7 @@ async def _near_step(
         complete = {key for key in order if REGISTRY[key].near is not None} <= answered
         looked.update({word: complete and not find.named_itself(word, names)
                        for word in chosen})
-    asks = near_asks(words_of, chosen, names, asked) if names else []
+    asks = near_asks(words_of, chosen, names, asked, words) if names else []
     passes: list[dict[str, list[Hit]]] = []
     #: Each word and spelling, and the records that they found, with no repeat.
     counts: dict[tuple[str, str], set[tuple[str, str]]] = {}
@@ -1882,7 +1909,7 @@ async def company_search(
     #: The apps that answered the first pass (FIND-4).
     answered = list(found)
     # FIND-4: the explain mode runs each rung, with no early stop.
-    miss = _missed(found, words_of) or ladder.explain
+    miss = _missed(found, words_of, words) or ladder.explain
     alone = alone_words(words) if miss else []
     if words_of is not None and alone:
         # The fold of §3.3: "Sharath's" is searched as "sharath".
@@ -1901,7 +1928,7 @@ async def company_search(
         started = loop.time()
         broadened, wide = await _broaden(
             user, alone, list(found), per_app, options=options, since=since, until=until,
-            tag=words_of, notes=ladder.notes["word"],
+            tag=words_of, notes=ladder.notes["word"], query=words,
         )
         # Off, the words alone answer, as in KR-ZERO. On, a first pass that
         # missed may hold hits, and they stay, each at its lower rung.

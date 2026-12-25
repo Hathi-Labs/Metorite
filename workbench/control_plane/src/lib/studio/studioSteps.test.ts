@@ -230,6 +230,27 @@ describe("the run-as answer of the chat (BRAIN-4c)", () => {
   });
 });
 
+describe("who can use an app (SHARE-3a-3b)", () => {
+  // Mutation: drop the `studio_app_people` case of `describeOne` -> red.
+  it("a list, a share and an unshare read in plain words", () => {
+    const say = (act: string | undefined, status: "running" | "done", result?: string) =>
+      describeToolStep({ name: "studio_app_people", args: { package_id: PKG, people: ["Ana"], ...(act ? { act } : {}) }, status, result }).label;
+    const yes = '{"ok": true, "decision": "approved"}';
+    const no = '{"ok": false, "decision": "stopped"}';
+    const refused = '{"ok": false, "decision": "approved", "status": 409}';
+    expect(say("share", "running")).toBe("Sharing the app with people");
+    expect(say("share", "done", yes)).toBe("Shared the app with people");
+    expect(say("share", "done", no)).toBe("Did not share the app with people");
+    expect(say("share", "done", refused)).toBe("Could not share the app with people");
+    expect(say("unshare", "running")).toBe("Taking back a share of the app");
+    expect(say("unshare", "done", yes)).toBe("Took back a share of the app");
+    expect(say("unshare", "done", no)).toBe("Did not take back a share of the app");
+    expect(say("unshare", "done", refused)).toBe("Could not take back a share of the app");
+    expect(say(undefined, "running")).toBe("Listing who can use the app");
+    expect(say("list", "done", '{"ok": true}')).toBe("Listed who can use the app");
+  });
+});
+
 describe("no Studio step shows a raw tool name", () => {
   const names = [
     "studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_interview", "studio_plan",
@@ -242,7 +263,7 @@ describe("no Studio step shows a raw tool name", () => {
     "studio_workflow_live", "studio_workflow_run", "studio_workflow_runs", "studio_workflow_check",
     "studio_workflow_catalog", "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
     "studio_workflow_post_level", "studio_view_manage", "studio_files", "studio_file_save", "studio_check_screen", "studio_check_look",
-    "studio_logo", "studio_image",
+    "studio_logo", "studio_image", "studio_image_delete", "studio_app_people",
   ];
   it.each(names)("%s", (name) => {
     for (const status of ["running", "done"] as const) {
@@ -408,7 +429,7 @@ describe("a Stop reads Did not, for every tool, and is never failed", () => {
     expect(s.status).toBe("done");
     expect(s.kind).toBe("other");
   });
-  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_image", "studio_draft", "studio_publish"])(
+  it.each(["studio_approve", "studio_reject", "studio_request_approval", "studio_logo", "studio_image", "studio_image_delete", "studio_draft", "studio_publish"])(
     "%s: a stopped card is Did not, and done", (name) => {
       const s = done(name, {}, stopped);
       expect(s.label).toMatch(/^Did not (?!make this change)/);

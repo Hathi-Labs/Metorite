@@ -4,9 +4,9 @@ undo endpoints, and the background run + process-past jobs."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from datetime import UTC, datetime, timezone
-from typing import Annotated, Any
+from functools import partial
+from typing import TYPE_CHECKING, Annotated, Any
 
 from acb_auth import UserContext, get_current_user
 from email_ingestion.import_window import history_sql
@@ -52,7 +52,11 @@ from gateway.routes.email.automation.identity import (
     resolve_self_addresses,
 )
 from gateway.routes.email.automation.jobs import JobTracker
-from gateway.routes.email.automation.label_settle import Mailbox
+from gateway.routes.email.automation.label_settle import (
+    LabelStep,
+    Mailbox,
+    settle_step,
+)
 from gateway.routes.email.automation.learning import (
     SenderPin,
     _is_auto_learnable_rule,
@@ -66,14 +70,14 @@ from gateway.routes.email.automation.rule_run import (
     RunWaits,
     execution_row,
     log_execution,
-    open_twice,
+    own_block,
     plan_run,
 )
 from gateway.routes.email.automation.rules import (
     NEW_MAIL_FLOOR_SQL,
     proposes_only,
 )
-from gateway.routes.email.automation.senders import _maybe_block_cold
+from gateway.routes.email.automation.senders import _maybe_block_cold, read_cold_check
 from gateway.routes.email.core import (
     _assert_account_owner,
     _attachment_summaries,
@@ -93,6 +97,9 @@ from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL
 from gateway.routes.email.signature import SignatureForms
 from pydantic import BaseModel
 from sqlalchemy import text
+
+if TYPE_CHECKING:
+    from gateway.routes.email.automation.replyzero import MovedOut
 
 
 def is_mail_gone_skip(status: str | None, action_errors: Any) -> bool:
@@ -1595,8 +1602,7 @@ async def _apply_matches(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
     matches: list[dict[str, Any]], *, apply: bool, dry_run: bool,
     about: str, forms: SignatureForms, account_user: str, account_id: str,
-    log_no_match: bool = True, cold_blocker: str | None = None,
-    run: RuleRun | None = None,
+    log_no_match: bool = True, run: RuleRun | None = None,
 ) -> SenderPin | None:
     """Apply already-classified ``matches`` and log to ``email_executed_rules``
     — the match→apply tail shared by the live runner (``_run_rules_job``), the
@@ -1605,8 +1611,8 @@ async def _apply_matches(
     Each match runs through ``_apply_and_log_match`` (``apply=False`` → dry-run
     preview only). When NOTHING matched, log one SKIPPED "No rule matched" row
     (unless ``log_no_match`` is False, e.g. the re-run always has a fallback
-    match) and, if a ``cold_blocker`` policy is set and the run can act, let the
-    cold-email blocker look.
+    match). When the run holds a cold check (``run.cold``, from
+    :func:`_plan_split`), the cold-email blocker then looks.
 
     Deliberately does NOT stamp the processed watermark: some callers project
     Reply Zero status BETWEEN the apply and the stamp, so the watermark must stay
@@ -1631,7 +1637,6 @@ async def _apply_matches(
         db, account_id, r.thread_id)
     if held:
         matches = mark_done.hold_matches(matches)
-        cold_blocker = None
     pin: SenderPin | None = None
     if matches:
         for match in matches:
@@ -1649,8 +1654,9 @@ async def _apply_matches(
     if dry_run or not log_no_match:
         return None
     # No rule matched — log a SKIPPED row so History shows a "No match found"
-    # entry, then (live runs only) let the cold-email blocker look.
-    await db.execute(text(
+    # entry, then (the rules job only) let the cold-email blocker look.
+    mail = run or OneBlock(db, str(r.id), r.provider_message_id)
+    await mail.at_end(lambda own: own.execute(text(
         """INSERT INTO email_executed_rules
              (account_id, rule_id, rule_name, message_id,
               provider_message_id, thread_id, subject, from_address,
@@ -1658,13 +1664,12 @@ async def _apply_matches(
            VALUES (:aid, NULL, NULL, :mid, :pmid, :tid, :subj, :frm,
                    'SKIPPED', true, '[]', 'No rule matched this email.')"""
     ), {"aid": account_id, "mid": str(r.id),
-        "pmid": r.provider_message_id, "tid": r.thread_id,
-        "subj": r.subject or "", "frm": frm.get("email", "")})
-    if cold_blocker is not None and cold_blocker != "OFF" and provider is not None:
-        await _maybe_block_cold(
-            db, provider, account_id, str(r.id),
-            r.provider_message_id, email, cold_blocker,
-        )
+        "pmid": mail.pmid, "tid": r.thread_id,
+        "subj": r.subject or "", "frm": frm.get("email", "")}))
+    if run is not None and run.cold is not None:
+        await _maybe_block_cold(run, provider, r, email)
+        # The hold may have begun during the model call (task 3995, D6).
+        await run.recheck_hold(provider)
     return None
 
 
@@ -2038,9 +2043,12 @@ def _classify_unavailable(account_id: str, r: Any, exc: Exception) -> None:
 async def _project_and_stamp(
     db: Any, provider: Any, account_id: str, r: Any,
     matches: list[dict[str, Any]], *, dry_run: bool, projected_threads: set[str],
-) -> None:
-    """The tail of Block W of :func:`_run_rules_job`: the Reply Zero
-    projection of the thread, then the watermark stamp."""
+) -> LabelStep | None:
+    """The tail of the last block of a mail in :func:`_run_rules_job`: the
+    Reply Zero projection of the thread, then the watermark stamp. It makes no
+    provider call. Returns the label step of the thread, for
+    ``label_settle.settle_step`` after the commit (EM-T4a-3 PR 5)."""
+    step: LabelStep | None = None
     # Task 3995 (§6.6 "The locks"): with the flag on, the
     # status row is the last write of the block, so the stamp
     # goes first. One commit holds both, so the order inside
@@ -2061,20 +2069,15 @@ async def _project_and_stamp(
         # lands.
         try:
             from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
-                conversation_match_proposes,
-                project_and_reconcile,
+                project_for_labels,
             )
             async with _savepoint(db):
-                # Collapse the thread to that one conversation
-                # label, clearing any stale Reply / Awaiting /
-                # FYI / Follow-up left on earlier messages
-                # (inbox-zero mutually-exclusive labels).
-                # EM-G11c2 (G5): a manual conversation rule
-                # proposes, so its label waits too.
-                await project_and_reconcile(
-                    db, provider, account_id, r, matches,
-                    labels=provider is not None
-                    and not conversation_match_proposes(matches))
+                # The step collapses the thread to that one
+                # conversation label, clearing any stale Reply /
+                # Awaiting / FYI / Follow-up left on earlier
+                # messages (inbox-zero mutually-exclusive labels).
+                step = await project_for_labels(
+                    db, account_id, r, matches, labels=provider is not None)
         except Exception as exc:  # noqa: BLE001
             _log.warning("email.project_reply_status_failed",
                          account_id=account_id,
@@ -2085,38 +2088,88 @@ async def _project_and_stamp(
     if not status_last:
         await _stamp_processed_watermark(
             db, r.id, provider=provider, dry_run=dry_run)
+    return step
+
+
+def _acting(matches: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The matches whose rule acts in a live run. A suppressed match and a rule
+    that proposes only write a History row."""
+    return [m for m in matches or [] if not m.get("suppressed")
+            and not proposes_only(m["rule"])]
 
 
 async def _plan_split(
-    db: Any, provider: Any, account_id: str, r: Any,
-    matches: list[dict[str, Any]], *, apply: bool,
+    db: Any, provider: Any, account_id: str, r: Any, email: dict[str, str],
+    matches: list[dict[str, Any]], *, apply: bool, cold_blocker: str | None,
 ) -> RuleRun | None:
-    """The run of this mail with no session open, or None when no rule acts on
-    it: a preview, a proposal, a suppressed match, no match, a held thread or
-    no provider. The caller then keeps its one block (EM-T4a-3 PR 4a)."""
-    acting = [m for m in matches or [] if apply and not m.get("suppressed")
-              and not proposes_only(m["rule"])]
-    if not acting or await mark_done.thread_is_held(db, account_id, r.thread_id):
+    """The run of this mail with no session open, or None when nothing acts on
+    it: a preview, a proposal, a suppressed match, a held thread or no provider.
+    The caller then keeps its one block (EM-T4a-3 PR 4a).
+
+    A mail that no rule matched gets a run only when the cold check must ask
+    about its sender (PR 5, item 9). *cold_blocker* is None when that check
+    must not run."""
+    acting = _acting(matches) if apply else []
+    cold_on = apply and not matches and (cold_blocker or "OFF") != "OFF"
+    if not (acting or cold_on) or await mark_done.thread_is_held(
+            db, account_id, r.thread_id):
         return None
-    return await plan_run(db, provider, account_id, r, acting)
+    cold = await read_cold_check(
+        db, account_id, str(r.id), email, cold_blocker) if cold_on else None
+    if not acting and cold is None:
+        return None
+    run = await plan_run(db, provider, account_id, r, acting)
+    run.cold = cold
+    return run
+
+
+async def _write_in_block(
+    db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
+    matches: list[dict[str, Any]], opts: dict[str, Any],
+    projected_threads: set[str],
+) -> tuple[SenderPin | None, LabelStep | None]:
+    """A mail of the rules job on which nothing acts: its log, its projection
+    and its stamp, in one block. ``_apply_matches`` gets no provider, so nothing
+    here can call one inside the block (PR 5). A live run that holds a rule that
+    acts is here only for a held thread, so that rule is suppressed for sure."""
+    logged = mark_done.hold_matches(matches) \
+        if opts["apply"] and _acting(matches) else matches
+    pin = await _apply_matches(db, None, r, frm, email, logged, **opts)
+    return pin, await _project_and_stamp(
+        db, provider, opts["account_id"], r, matches,
+        dry_run=opts["dry_run"], projected_threads=projected_threads)
 
 
 async def _apply_split(
-    run: RuleRun, mailbox: Mailbox, r: Any, frm: dict[str, Any],
-    email: dict[str, str], matches: list[dict[str, Any]],
+    run: RuleRun | None, moved: list[MovedOut], mailbox: Mailbox, r: Any,
+    frm: dict[str, Any], email: dict[str, str], matches: list[dict[str, Any]],
     opts: dict[str, Any], projected_threads: set[str],
-) -> SenderPin | None:
+) -> tuple[SenderPin | None, LabelStep | None]:
     """One mail of the rules job after its plan block (EM-T4a-3 PR 4a): the
     acts with no session open, then ONE final block. The audit rows, the
     projection and the stamp commit together. A final block that gets no
     connection twice passes its error up: the job ends, the mail has no stamp,
     and the next cycle takes it.
 
+    First, the mails *moved* come back to the inbox (PR 5, item 10). *run* is
+    None when they are all that there is to do before the final block.
+
     A mail that ends here with no projection still counts as the newest one of
     its thread. An older mail must not write the thread status in its place."""
-    if run.taken:
+    if run is not None and run.taken:
         projected_threads.add(r.thread_id)
-        return None
+        return None, None
+    if moved:
+        from gateway.routes.email.automation.replyzero import restore_moved_out
+
+        back = await restore_moved_out(mailbox, r.thread_id, moved)
+        if run is not None and str(r.id) in back:
+            run.restored(back[str(r.id)])
+    if run is None:
+        return await own_block(partial(
+            _write_in_block, provider=mailbox.provider, r=r, frm=frm,
+            email=email, matches=matches, opts=opts,
+            projected_threads=projected_threads))
     try:
         pin = await _apply_matches(
             None, mailbox.provider, r, frm, email, matches, run=run, **opts)
@@ -2125,22 +2178,20 @@ async def _apply_split(
         _log.warning("email.rule_run_waits", account_id=run.account_id,
                      message_id=run.message_id, reason=str(exc))
         await run.wait(mailbox.provider)
-        return None
+        return None, None
     await mailbox.keep()
 
-    async def _end(opened: Callable[[], None]) -> None:
-        async with _tenant_session() as db:
-            opened()
-            await run.end(db)
-            await _project_and_stamp(
-                db, mailbox.provider, run.account_id, r, matches,
-                dry_run=False, projected_threads=projected_threads)
+    async def _end(db: Any) -> LabelStep | None:
+        await run.end(db)
+        return await _project_and_stamp(
+            db, mailbox.provider, run.account_id, r, matches,
+            dry_run=False, projected_threads=projected_threads)
 
-    await open_twice(_end)
+    step = await own_block(_end)
     if run.hold_unread:
         # The final block set the local labels. The mail server hears it here.
         await run.recheck_hold(mailbox.provider)
-    return pin
+    return pin, step
 
 
 async def _rules_job_mailbox(account_id: str, acc: Any) -> Mailbox | None:
@@ -2322,13 +2373,17 @@ async def _run_rules_job(
                 # With no rule that acts, the log, the projection and the
                 # stamp commit together. A rule that acts makes it the plan
                 # block, and `_apply_split` does the rest (EM-T4a-3 PR 4a).
+                # No provider and no model call runs in it (PR 5).
                 async with _tenant_session() as db:
                     # The resolver re-evaluates the whole thread so a
                     # conversation keeps its ONE status (#110), even when the
                     # message matched no rule.
+                    # With no provider it moves no mail here, and
+                    # `_apply_split` does that after the block (PR 5).
                     matches = await resolve_classification(
-                        db, account_id, r, plan, asked, provider=provider,
-                        status=status)
+                        db, account_id, r, plan, asked, status=status)
+                    moved = await rz.read_moved_out(
+                        db, provider, account_id, r.thread_id, matches)
                     apply = (not dry_run) and provider is not None
                     # A skip has no per-message match, so it logs no "No
                     # rule matched" line and never runs the cold blocker
@@ -2336,19 +2391,21 @@ async def _run_rules_job(
                     opts = {"apply": apply, "dry_run": dry_run, "about": about,
                             "forms": forms, "account_user": account_user,
                             "account_id": account_id,
-                            "cold_blocker": cold_blocker,
                             "log_no_match": not skipped}
                     run = await _plan_split(
-                        db, provider, account_id, r, matches, apply=apply)
-                    if run is None:
-                        pin = await _apply_matches(
-                            db, provider, r, frm, email, matches, **opts)
-                        await _project_and_stamp(
-                            db, provider, account_id, r, matches,
-                            dry_run=dry_run, projected_threads=projected_threads)
-                if run is not None:
-                    pin = await _apply_split(run, mailbox, r, frm, email,
-                                             matches, opts, projected_threads)
+                        db, provider, account_id, r, email, matches, apply=apply,
+                        cold_blocker=None if skipped else cold_blocker)
+                    split = run is not None or bool(moved)
+                    if not split:
+                        pin, step = await _write_in_block(
+                            db, provider, r, frm, email, matches, opts,
+                            projected_threads)
+                if split:
+                    pin, step = await _apply_split(
+                        run, moved, mailbox, r, frm, email, matches, opts,
+                        projected_threads)
+                # The labels of the thread, with no session open. Never raises.
+                await settle_step(mailbox, step)
                 # After the last block commits, and before the next row reads
                 # the patterns (EM-T4a-3 item 8). Never raises.
                 await learn_sender_pin(pin)

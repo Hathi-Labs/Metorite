@@ -1432,16 +1432,18 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-art": {
         "label": "AI Studio app graphics",
         "summary": (
-            "Make a graphic of a Studio app with the picture service."
+            "Make or remove a graphic of a Studio app."
         ),
         "description": (
-            "A tool pack: the one tool that makes a graphic of an app of the member, such as "
-            "an icon or a banner, with the picture tier of the Console. Each picture is "
+            "A tool pack: one tool makes a graphic of an app of the member, such as an icon "
+            "or a banner, with the picture tier of the Console, and one removes it after "
+            "a card. Each picture is "
             "charged. A run loads a pack only where tool packs are on, so until then this "
             "switch has no effect."
         ),
         "tools": (
             "studio_image",
+            "studio_image_delete",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1465,6 +1467,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         ),
         "tools": (
             "studio_revisions",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU SHARE-3a-3b (task 6701): the tool that lists who can use an app, and shares or
+    # unshares it with people. A pack of the same owner, after studio-history and before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: only the owner's
+    # pack list turns it on. Fence: test_studio_people_tool.py.
+    "studio-people": {
+        "label": "AI Studio app sharing",
+        "summary": (
+            "List who can use a Studio app of the member, or share or unshare it with people."
+        ),
+        "description": (
+            "A tool pack: the one tool that reads who can use an app of the member, and shares "
+            "or unshares it with named people of the organization. Each share and each unshare "
+            "shows one card first, and no message goes out. A run loads a pack only where tool "
+            "packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_app_people",
         ),
         "owner": "studio-builder",
         "core": False,
