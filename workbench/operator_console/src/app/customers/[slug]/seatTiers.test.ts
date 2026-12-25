@@ -4,8 +4,8 @@
  *
  * This suite is node-env and has no renderer, so a small driver stands in. It
  * calls the real `PeopleActions` and each component below it, keeps the state of
- * each `useState` by its place in the tree, and hands back the tree. A press
- * calls the real `onClick`. `fetch` is the only other fake.
+ * each hook by its place in the tree, and hands back the tree. A press calls the
+ * real `onClick`. `fetch` and the focus of the page are the only other fakes.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
@@ -23,10 +23,26 @@ const hooks = vi.hoisted(() => {
         state.set(key, typeof next === "function" ? (next as (v: unknown) => unknown)(state.get(key)) : next);
       return [state.get(key), set];
     },
+    useRef(first: unknown) {
+      return hooks.useState(() => ({ current: first }))[0];
+    },
+    /** The effects that wait, as after a commit. `settle` runs them. */
+    effects: [] as (() => void)[],
+    useEffect(run: () => void, deps: unknown[]) {
+      const [box] = hooks.useState(() => ({ deps: null })) as [{ deps: unknown[] | null }];
+      if (box.deps && box.deps.every((d, i) => d === deps[i])) return;
+      hooks.effects.push(() => {
+        box.deps = deps;
+        run();
+      });
+    },
   };
 });
 
-vi.mock("react", async (real) => ({ ...(await real<object>()), useState: hooks.useState }));
+vi.mock("react", async (real) => ({
+  ...(await real<object>()),
+  useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect,
+}));
 
 import type { MemberRow, SeatRow } from "@/lib/format";
 import type { SeatPicture } from "@/lib/seatTiers";
@@ -49,7 +65,29 @@ function draw(node: ReactNode, at: string): (Node | string)[] {
     return draw((el.type as (p: unknown) => ReactNode)(el.props), here);
   }
   const kids = draw(el.props.children, `${at}/${String(el.type)}`);
-  return typeof el.type === "string" ? [{ type: el.type, props: el.props, kids }] : kids;
+  if (typeof el.type !== "string") return kids;
+  const ref = (el.props as { ref?: { current: unknown } }).ref;
+  if (ref) ref.current = dom({ type: el.type, props: el.props, kids });
+  return [{ type: el.type, props: el.props, kids }];
+}
+
+/** The place of the focus: `body`, or the act and the row of a control. */
+let focus = "body";
+const BODY = {};
+
+/** The few DOM reads that the focus rule makes, over a drawn element. */
+function dom(node: Node): object {
+  const own = (n: Node) => String(n.props["data-seat-act"] ?? "row");
+  const row = String(node.props["data-seat-row"] ?? "");
+  return {
+    querySelectorAll: (q: string) =>
+      flat(node.kids).filter((n) => n.props[q.slice(1, -1)] !== undefined).map((n) => ({
+        dataset: { seatRow: n.props["data-seat-row"], seatAct: n.props["data-seat-act"] },
+        disabled: n.props.disabled === true,
+        focus: () => void (focus = `${own(n)} ${row || String(n.props["data-seat-row"])}`),
+        ...("data-seat-row" in n.props ? dom(n) : {}),
+      })),
+  };
 }
 
 const flat = (nodes: (Node | string)[]): Node[] =>
@@ -58,6 +96,12 @@ const words = (nodes: (Node | string)[]): string =>
   nodes.map((n) => (typeof n === "string" ? n : words(n.kids))).join("");
 
 const at = (name: string) => `${name}@kite.example`;
+/** Draw once more and run the effects, as React does after a write. */
+const settle = () => {
+  hooks.effects.length = 0;
+  show();
+  hooks.effects.splice(0).forEach((run) => run());
+};
 const person = (name: string, seats: string[], over: Partial<MemberRow> = {}): MemberRow => ({
   email: at(name), role: "member", status: "active", seats, ...over,
 });
@@ -78,6 +122,11 @@ const PICTURE: SeatPicture = {
   changes: [
     { member_email: at("bo"), to_tier: "core", to_name: "Standard", effective_at: "2031-03-01T00:00:00Z", blocked: false },
     { member_email: at("cara"), to_tier: "core", to_name: "Standard", effective_at: "2026-12-20T00:00:00Z", blocked: true },
+  ],
+  offers: [
+    { ...TIERS[0], on_sale: true },
+    { ...TIERS[1], on_sale: false },
+    { plan_slug: "max", display_name: "Max", rank: 3, on_sale: false },
   ],
   readAt: Date.parse("2026-12-25T00:00:00Z"),
 };
@@ -103,6 +152,8 @@ const reload = vi.fn();
 
 beforeEach(() => {
   hooks.state.clear();
+  focus = "body";
+  vi.stubGlobal("document", { body: BODY, get activeElement() { return focus === "body" ? BODY : {}; } });
   sent = [];
   answers = { "/api/operator/seats/summary?org_slug=kite": () => ({ status: 200, body: summary(PICTURE) }) };
   props = {
@@ -159,7 +210,7 @@ describe("with one tier, or with an older Console", () => {
   const plain = (tiers: SeatPicture["tiers"]) => {
     const members = [person("ana", ["core"]), person("dev", [])];
     const seats = [count("core", 3, 1, 2)];
-    props = { ...props, members, seats, picture: { seats, members, tiers, changes: [], readAt: 0 } };
+    props = { ...props, members, seats, picture: { ...PICTURE, seats, members, tiers, changes: [] } };
   };
   for (const [name, tiers] of [["one tier", TIERS.slice(0, 1)], ["no list", []]] as const) {
     it(`looks as before (${name})`, async () => {
@@ -167,6 +218,7 @@ describe("with one tier, or with an older Console", () => {
       const page = show();
       expect(words([row("ana").kids[2]])).toBe("Seated");
       expect(words(page)).not.toMatch(/Seats by plan|Change tier|Cancel change|Standard/);
+      expect(words(page)).toContain("Plan: Metorite");
       expect(flat(page).filter((n) => n.props.role === "status")).toEqual([]);
     });
   }
@@ -182,6 +234,98 @@ describe("with one tier, or with an older Console", () => {
   it("shows no tier when the summary did not arrive", () => {
     props = { ...props, picture: null };
     expect(words([row("bo").kids[2]])).toBe("Seated");
+  });
+});
+
+describe("the list of Seat count", () => {
+  const select = () => flat(show()).find((n) => n.type === "select")!;
+  const options = () => flat(select().kids).map((o) => [o.props.value, words(o.kids)]);
+  const pick = (value: string) =>
+    (select().props.onChange as (e: object) => void)({ target: { value } });
+  const oneTier = () => {
+    const members = [person("ana", ["core"])];
+    const seats = [count("core", 3, 1, 2)];
+    props = { ...props, members, seats, picture: { ...PICTURE, seats, members, tiers: TIERS.slice(0, 1), changes: [] } };
+  };
+
+  it("offers each tier and marks the ones that are not on sale", () => {
+    expect(options()).toEqual([
+      ["core", "Standard"], ["pro", "Pro (not on sale)"], ["max", "Max (not on sale)"],
+    ]);
+    // The form below assigns a seat, so it keeps the plans of the catalog.
+    expect(flat(show()).filter((n) => n.type === "select")).toHaveLength(1);
+  });
+  it("offers them with one tier too, where Core keeps its name", () => {
+    oneTier();
+    expect(options()).toEqual([
+      ["core", "Metorite"], ["pro", "Pro (not on sale)"], ["max", "Max (not on sale)"],
+    ]);
+  });
+  it("is the catalog alone with an older Console, and empty with no catalog", () => {
+    oneTier();
+    props.picture = { ...props.picture!, offers: [] };
+    expect(options()).toEqual([["core", "Metorite"]]);
+    props = { ...props, plans: [], picture: PICTURE };
+    expect(words(show())).toContain("No plans loaded");
+  });
+  it("shows the seats of the pick, says what the count is, and posts it", async () => {
+    oneTier();
+    expect(words(show())).not.toContain("not on sale yet");
+    pick("pro");
+    expect(words(show())).toContain("Now: no seats on this plan.");
+    expect(words(show())).toContain("This tier is not on sale yet.");
+    expect(words(show())).toContain("It records no payment.");
+    const input = (hint: string) =>
+      flat(show()).find((n) => n.type === "input" && String(n.props.placeholder).startsWith(hint))!;
+    (input("e.g. 10").props.onChange as (e: object) => void)({ target: { value: "2" } });
+    (input("e.g. pilot").props.onChange as (e: object) => void)({ target: { value: "pilot of Pro" } });
+    answers["/api/operator/seats/count"] = () => ({ status: 200, body: { changed: true } });
+    const form = flat(show()).find((n) => n.type === "form" && words(n.kids).startsWith("Seat count"))!;
+    await (form.props.onSubmit as (e: object) => Promise<void>)({ preventDefault() {} });
+    expect(sent).toEqual([{ path: "/api/operator/seats/count",
+      body: { org_slug: "kite", plan_slug: "pro", seats: 2, reason: "pilot of Pro" } }]);
+  });
+});
+
+describe("the focus after a write", () => {
+  const cancel = async (name: string) => {
+    answers["/api/operator/seats/tier/cancel"] = () => ({ status: 200, body: { cancelled: true } });
+    answers["/api/operator/seats/summary?org_slug=kite"] = () => ({
+      status: 200, body: { ...summary(PICTURE), tier_changes: [] } });
+    settle();
+    expect(focus).toBe("body");
+    await press(button([row(name)], "Cancel change"));
+  };
+  it("goes to Change tier of the row", async () => {
+    await cancel("cara");
+    settle();
+    expect(focus).toBe(`move ${at("cara")}`);
+    // Once only: a later draw does not take the focus again.
+    focus = "body";
+    settle();
+    expect(focus).toBe("body");
+  });
+  it("goes to the next seat control when the row offers no move", async () => {
+    answers["/api/operator/seats/release"] = () => ({ status: 200, body: { released: true } });
+    answers["/api/operator/seats/summary?org_slug=kite"] = () => ({ status: 200, body: { ...summary(PICTURE),
+      members: PICTURE.members.map((m) => (m.email === at("ana") ? { ...m, seats: [] } : m)) } });
+    await press(button([row("ana")], "Release"));
+    settle();
+    expect(focus).toBe(`assign ${at("ana")}`);
+  });
+  it("goes to the row, and never to Delete, when no seat control is left", async () => {
+    answers["/api/operator/seats/release"] = () => ({ status: 200, body: { released: true } });
+    answers["/api/operator/seats/summary?org_slug=kite"] = () => ({ status: 200, body: { ...summary(PICTURE),
+      members: PICTURE.members.map((m) => (m.email === at("ana") ? { ...m, seats: [], status: "removed" } : m)) } });
+    await press(button([row("ana")], "Release"));
+    settle();
+    expect(focus).toBe(`row ${at("ana")}`);
+  });
+  it("stays where the operator moved it", async () => {
+    await cancel("cara");
+    focus = "elsewhere";
+    settle();
+    expect(focus).toBe("elsewhere");
   });
 });
 

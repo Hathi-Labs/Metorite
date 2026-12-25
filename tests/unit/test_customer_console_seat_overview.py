@@ -457,6 +457,25 @@ class TestTheTiersAndTheWaitingChanges:
         assert [(c["member_email"], c["blocked"]) for c in summary(a)["tier_changes"]] == [
             (f"ana@{a['slug']}.example", True)]
 
+    def test_the_operator_summary_offers_each_tier_and_says_what_is_on_sale(
+        self, client, db
+    ):
+        """An org with one tier still reads all three, for the seat count (PLN-5b)."""
+        from sqlalchemy import text
+
+        org = _new_org(client)
+        body = client.get(
+            "/billing/summary", headers=OP, params={"org_slug": org["slug"]}).json()
+        assert body["tiers"] == [STANDARD]
+        with db.begin() as c:
+            sold = dict(c.execute(text("SELECT slug, active FROM plan_catalog")).all())
+        assert body["tier_offers"] == [
+            {**STANDARD, "on_sale": sold["core"]},
+            {**PRO, "on_sale": sold["pro"]},
+            {"plan_slug": "max", "display_name": "Max", "rank": 3, "on_sale": sold["max"]},
+        ]
+        assert sold["core"] is True and sold["pro"] is False
+
     def test_a_live_seat_with_no_grant_names_its_tier(self, client, db, seat_key):
         org = _new_org(client)
         _seated(db, org, "ana")

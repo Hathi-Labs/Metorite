@@ -17,6 +17,9 @@ import { CORE_PLAN, planLabel, refusalReason, seatAnswer, type SeatAnswer } from
 
 export type SeatTier = { plan_slug: string; display_name: string; rank: number };
 
+/** A seat tier that an operator may set a count for. The catalog may not sell it yet. */
+export type TierOffer = SeatTier & { on_sale: boolean };
+
 /** A tier change that waits. `blocked`: the time has come and the tier is full. */
 export type TierChange = {
   member_email: string;
@@ -32,6 +35,8 @@ export type SeatPicture = {
   members: MemberRow[];
   tiers: SeatTier[];
   changes: TierChange[];
+  /** Every seat tier, for "Seat count" only. Empty from an older Console. */
+  offers: TierOffer[];
   /** When the read came back. A waiting change is due, or not, against this. */
   readAt: number;
 };
@@ -60,6 +65,10 @@ export function readSeatPicture(body: unknown, readAt: number): SeatPicture | nu
     changes: list<TierChange>(
       raw.tier_changes,
       (c) => typeof c.member_email === "string" && typeof c.to_tier === "string",
+    ),
+    offers: list<TierOffer>(
+      raw.tier_offers,
+      (t) => typeof t.plan_slug === "string" && typeof t.display_name === "string",
     ),
     readAt,
   };
@@ -102,6 +111,34 @@ export function tierName(slug: string, tiers: readonly SeatTier[]): string {
 export function planText(plan: CatalogPlan, tiers: readonly SeatTier[], product: string): string {
   const tier = isTiered(tiers) ? tiers.find((t) => t.plan_slug === plan.slug) : undefined;
   return tier?.display_name ?? planLabel(plan, product);
+}
+
+/** One choice of the "Seat count" list. `offSale`: the catalog does not sell it. */
+export type CountPlan = { slug: string; label: string; offSale: boolean };
+
+/**
+ * The plans of the "Seat count" list: the catalog, then each seat tier that it
+ * does not hold. A pilot may hold a tier before it is on sale (§9.7). With no
+ * catalog the list is empty, and the form says so, as before.
+ */
+export function countPlans(
+  plans: readonly CatalogPlan[],
+  offers: readonly TierOffer[],
+  tiers: readonly SeatTier[],
+  product: string,
+): CountPlan[] {
+  if (plans.length === 0) return [];
+  const sold = plans.map((p) => ({
+    slug: p.slug, label: planText(p, tiers, product), offSale: false,
+  }));
+  const more = offers
+    .filter((t) => !plans.some((p) => p.slug === t.plan_slug))
+    .map((t) => ({
+      slug: t.plan_slug,
+      label: t.on_sale === false ? `${t.display_name} (not on sale)` : t.display_name,
+      offSale: t.on_sale === false,
+    }));
+  return [...sold, ...more];
 }
 
 function changeName(change: TierChange, tiers: readonly SeatTier[]): string {
@@ -206,6 +243,19 @@ export function waitingLine(
   return Date.parse(change.effective_at) <= nowMs
     ? `Due to move to ${name} since ${at}.`
     : `Moves to ${name} on ${at}.`;
+}
+
+/** What the focus rule needs to know of one seat control of a row. */
+export type RowControl = { act: string | undefined; disabled: boolean };
+
+/**
+ * The seat control that takes the focus after a write: "Change tier", else the
+ * first one that works, else -1 for the row itself. It never names a Remove or a
+ * Delete, because those carry no `data-seat-act`.
+ */
+export function controlAfterWrite(controls: readonly RowControl[]): number {
+  const move = controls.findIndex((c) => c.act === "move" && !c.disabled);
+  return move >= 0 ? move : controls.findIndex((c) => !c.disabled);
 }
 
 // ── The four writes of a row ───────────────────────────────────────────────

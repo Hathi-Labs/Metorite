@@ -7206,12 +7206,14 @@ def billing_summary(org_slug: str, _: Operator) -> dict[str, Any]:
     it does not compute a second set.
 
     **``tiers`` and ``tier_changes`` (PLN-5b)** are the two lists of the
-    customer's own seat read, from the same :func:`_tier_lists`.
+    customer's own seat read, from the same :func:`_tier_lists`. **``tier_offers``**
+    is every seat tier with ``on_sale``, for the operator's seat count only.
     """
     with get_engine().begin() as conn:
         org_id = _org_id(conn, org_slug)
         seats = _seat_grid(conn, org_id)
         tiers, tier_changes = _tier_lists(conn, org_id, seats)
+        tier_offers = store.seat_tier_offers(conn)
         balance = balance_of(store.credit_deltas(conn, org_id=org_id))
         roster = store.org_members(conn, org_id=org_id)
         held = store.live_seats_by_email(conn, org_id=org_id)
@@ -7244,6 +7246,7 @@ def billing_summary(org_slug: str, _: Operator) -> dict[str, Any]:
         "members": [{**row, "seats": held.get(row["email"], [])} for row in roster],
         "tiers": tiers,
         "tier_changes": tier_changes,
+        "tier_offers": tier_offers,
     }
 
 

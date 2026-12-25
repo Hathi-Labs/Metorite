@@ -45,17 +45,19 @@ describe("the read", () => {
     members: [member(["pro"])],
     tiers: [STD, PRO],
     tier_changes: [change({ blocked: true })],
+    tier_offers: [{ ...PRO, on_sale: false }],
   };
   it("keeps the counts, the tiers and the blocked mark of the Console", () => {
     const picture = readSeatPicture(body, 7);
     expect(picture).toEqual({
       seats: body.seats, members: body.members, tiers: body.tiers,
-      changes: body.tier_changes, readAt: 7,
+      changes: body.tier_changes, offers: body.tier_offers, readAt: 7,
     });
   });
   it("gives no tiers for an older Console that sends neither list", () => {
     const picture = readSeatPicture({ seats: body.seats, members: body.members }, 0);
     expect(picture?.tiers).toEqual([]);
+    expect(picture?.offers).toEqual([]);
     expect(isTiered(picture!.tiers)).toBe(false);
   });
   it("is no picture without a roster, and a bad row is dropped", () => {

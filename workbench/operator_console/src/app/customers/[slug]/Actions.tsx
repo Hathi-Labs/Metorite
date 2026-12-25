@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { formatInr, type Price } from "@/lib/money";
 import {
   canActivate,
@@ -38,6 +38,8 @@ import {
   afterRead,
   brandTiers,
   changeFor,
+  controlAfterWrite,
+  countPlans,
   isTiered,
   planText,
   readSeatPicture,
@@ -51,6 +53,7 @@ import {
   type SeatPicture,
   type SeatPlane,
   type SeatTier,
+  type CountPlan,
 } from "@/lib/seatTiers";
 import { ChangeTier, SeatCounts, WaitingLine } from "./SeatTiers";
 
@@ -209,9 +212,8 @@ export function PeopleActions({
       <div className="row">
         <SeatCountPanel
           slug={slug}
-          plans={plans}
+          plans={countPlans(plans, picture?.offers ?? [], tiers, productName())}
           seats={grid}
-          tiers={tiers}
           writing={busy}
           setWriting={setBusy}
         />
@@ -323,6 +325,23 @@ function MembersPanel({
   // What the last seat write said, and the row whose tier step is open.
   const [said, setSaid] = useState<SeatAnswer | null>(null);
   const [moving, setMoving] = useState<{ email: string; tier: string } | null>(null);
+  // The row whose seat write just ended, for the focus.
+  const [ended, setEnded] = useState<{ email: string } | null>(null);
+  const list = useRef<HTMLTableSectionElement | null>(null);
+  // Each control is off while the write runs, so the browser drops the focus to
+  // the page. Give it back to the row, unless the operator moved it.
+  useEffect(() => {
+    if (!ended || (document.activeElement && document.activeElement !== document.body)) return;
+    const row = [...(list.current?.querySelectorAll<HTMLElement>("[data-seat-row]") ?? [])].find(
+      (el) => el.dataset.seatRow === ended.email,
+    );
+    if (!row) return;
+    const controls = [...row.querySelectorAll<HTMLButtonElement>("[data-seat-act]")];
+    const at = controlAfterWrite(
+      controls.map((el) => ({ act: el.dataset.seatAct, disabled: el.disabled })),
+    );
+    (controls[at] ?? row).focus({ preventScroll: true });
+  }, [ended]);
   // The one sellable plan under D49; read from the catalog rather than
   // hardcoded, so this follows the catalog if a second plan ever returns.
   const plan = plans[0]?.slug ?? "core";
@@ -364,6 +383,7 @@ function MembersPanel({
     // Also after a refusal: a write that failed is when an old row misleads.
     await refresh();
     setBusy("");
+    setEnded({ email: m.email });
   }
 
   function clearLines() {
@@ -459,7 +479,7 @@ function MembersPanel({
             sideways, which moves the nav and every other panel with
             it. Measured at 390px on 2026-09-20. */}
             <table>
-              <tbody>
+              <tbody ref={list}>
                 {members.map((m) => {
                   const seated = isSeated(m);
                   const seat = seatControl(m);
@@ -474,7 +494,7 @@ function MembersPanel({
                     : [];
                   return (
                     <Fragment key={m.email}>
-                      <tr>
+                      <tr data-seat-row={m.email} tabIndex={-1}>
                         <td>
                           {m.email}
                           {m.status !== "active" ? ` (${m.status})` : ""}
@@ -492,6 +512,7 @@ function MembersPanel({
                               <button
                                 type="button"
                                 className="linklike"
+                                data-seat-act="cancel"
                                 title="Drop the change that waits. The person keeps the present tier."
                                 disabled={busy !== ""}
                                 onClick={() => seatAct(m, { kind: "cancel" })}
@@ -512,6 +533,7 @@ function MembersPanel({
                               <button
                                 type="button"
                                 className={seated ? "secondary" : undefined}
+                                data-seat-act={seat}
                                 title={
                                   busy === m.email
                                     ? "Working on this person now."
@@ -544,6 +566,7 @@ function MembersPanel({
                               <button
                                 type="button"
                                 className="secondary"
+                                data-seat-act="move"
                                 title={
                                   "Move this person to another seat tier. " +
                                   "The next step says when it applies."
@@ -1038,20 +1061,19 @@ function SeatCountPanel({
   slug,
   plans,
   seats,
-  tiers,
   writing,
   setWriting,
 }: {
   slug: string;
-  plans: CatalogPlan[];
+  /** The catalog, and each seat tier that it does not sell yet. */
+  plans: CountPlan[];
   seats: SeatRow[];
-  /** The seat tiers of the org. They name the plans when there is more than one. */
-  tiers: SeatTier[];
   /** The one write that runs on this tab, or "". */
   writing: string;
   setWriting: (who: string) => void;
 }) {
   const [plan, setPlan] = useState(plans[0]?.slug ?? "core");
+  const picked = plans.find((p) => p.slug === plan);
   const line = seats.find((s) => s.plan_slug === plan);
   const [count, setCount] = useState(line ? String(line.purchased) : "");
   const [reason, setReason] = useState("");
@@ -1085,16 +1107,31 @@ function SeatCountPanel({
         the seats in use.
       </p>
       <label>Plan</label>
-      <PlanPicker
-        plans={plans}
-        value={plan}
-        label={(p) => planText(p, tiers, productName())}
-        onChange={(p) => {
-          setPlan(p);
-          const l = seats.find((s) => s.plan_slug === p);
-          setCount(l ? String(l.purchased) : "");
-        }}
-      />
+      {plans.length === 0 ? (
+        <div className="field-hint">No plans loaded — see “Plans unavailable” above.</div>
+      ) : (
+        <select
+          value={plan}
+          onChange={(e) => {
+            const p = e.target.value;
+            setPlan(p);
+            const l = seats.find((s) => s.plan_slug === p);
+            setCount(l ? String(l.purchased) : "");
+          }}
+        >
+          {plans.map((p) => (
+            <option key={p.slug} value={p.slug}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      )}
+      {picked?.offSale && (
+        <p className="field-hint">
+          This tier is not on sale yet. The count gives the seats, for example for a
+          pilot. It records no payment.
+        </p>
+      )}
       <p className="muted small">
         {line
           ? `Now: ${line.purchased} seats, ${line.assigned} in use.`
