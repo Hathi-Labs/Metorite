@@ -219,7 +219,9 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     expect(all).not.toContain("role");
     const one = show("pkg=p1&page=a", { job: moved, material: READS });
     expect(times(one, UPDATE)).toBe(1);
-    expect(one).not.toContain("for a role");
+    // The bar speaks of the app. The materials did not change, so a role helps there.
+    expect(times(one, "for a role")).toBe(1);
+    expect(one).toContain("You can read this app. Ask its owner for a role to change it.");
   });
   it("a hidden page by its address says so, with no filter, no count and no read", () => {
     const html = show("pkg=p1&page=a", MIXED);
