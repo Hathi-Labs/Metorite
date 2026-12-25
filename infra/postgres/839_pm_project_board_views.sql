@@ -1,5 +1,5 @@
 -- ============================================================================
--- 833_pm_project_board_views.sql: one Board view for each node (task 6725).
+-- 839_pm_project_board_views.sql: one Board view for each node (task 6725).
 --
 -- What: a `pm_views` row of type `board` at position 200, for each project and
 --       folder that has none below position 300.
