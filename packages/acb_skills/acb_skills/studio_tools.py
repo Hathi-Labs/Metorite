@@ -15612,8 +15612,11 @@ def _ppl_way_ok(way: Any) -> bool:
 
 
 def _ppl_person_ok(p: Any, act: str, paused: bool) -> bool:
-    """True for one person of a check as this tool reads it. A paused app gives no role."""
-    if not isinstance(p, dict) or not isinstance(p.get("email"), str) or "@" not in p["email"]:
+    """True for one person of a check as this tool reads it. A paused app gives no role.
+    A fact that is not there is a wrong shape, because null is a fact too."""
+    ways = ("opens", "gets") if act == "share" else ("keeps", "user_id")
+    if not isinstance(p, dict) or not isinstance(p.get("email"), str) or "@" not in p["email"] \
+            or not p.keys() >= {"name", *ways}:
         return False
     if not (p.get("name") is None or isinstance(p["name"], str)):
         return False
@@ -15627,9 +15630,9 @@ def _ppl_person_ok(p: Any, act: str, paused: bool) -> bool:
               and all(isinstance(p.get(k), bool) for k in ("can_save", "can_delete"))):
         return False
     if act == "share":
-        return isinstance(p.get("shared"), bool) and _ppl_way_ok(p.get("opens")) \
-            and _ppl_way_ok(p.get("gets")) and (paused or p["gets"] is not None)
-    return _ppl_way_ok(p.get("keeps")) and "user_id" in p
+        return isinstance(p.get("shared"), bool) and _ppl_way_ok(p["opens"]) \
+            and _ppl_way_ok(p["gets"]) and (paused or p["gets"] is not None)
+    return _ppl_way_ok(p["keeps"])
 
 
 def _ppl_read(data: Any, pid: str, act: str, count: int) -> dict[str, Any] | None:

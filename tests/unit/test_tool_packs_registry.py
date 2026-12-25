@@ -832,7 +832,7 @@ ART_TOOLS = ("studio_image",)
 #: The one tool of the pack of the saved versions (WS-STU BRAIN-4a, task 6662).
 HISTORY_TOOLS = ("studio_revisions",)
 #: The one tool of the pack of the people of an app (WS-STU SHARE-3a-3b, task 6701).
-PEOPLE_TOOLS = ("studio_app_people",)
+APP_PEOPLE_TOOLS = ("studio_app_people",)
 #: Each pack of the Studio owner, in the order of ``PACKS``.
 STUDIO_PACKS = ("studio", "studio-more", "studio-approvals", "studio-workflows", "studio-repair",
                 "studio-apps", "studio-views", "studio-code", "studio-look", "studio-logo",
@@ -859,7 +859,7 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
             | set(WORKFLOW_WRITES) | set(SHARE_TOOLS) | set(REPAIR_TOOLS)
             | set(APPS_TOOLS) | set(VIEW_TOOLS) | set(CODE_TOOLS)
             | set(LOOK_TOOLS) | set(LOGO_TOOLS) | set(ART_TOOLS)
-            | set(HISTORY_TOOLS) | set(PEOPLE_TOOLS)) == _studio_scope()
+            | set(HISTORY_TOOLS) | set(APP_PEOPLE_TOOLS)) == _studio_scope()
     assert tuple(sf.SKILL_FAMILIES["studio-workflows"]["tools"]) == WORKFLOW_WRITES
     assert tuple(sf.SKILL_FAMILIES["studio-share"]["tools"]) == SHARE_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-repair"]["tools"]) == REPAIR_TOOLS
@@ -870,7 +870,7 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
     assert tuple(sf.SKILL_FAMILIES["studio-logo"]["tools"]) == LOGO_TOOLS  # STU-LOGO
     assert tuple(sf.SKILL_FAMILIES["studio-art"]["tools"]) == ART_TOOLS  # STU-ART
     assert tuple(sf.SKILL_FAMILIES["studio-history"]["tools"]) == HISTORY_TOOLS  # BRAIN-4a
-    assert tuple(sf.SKILL_FAMILIES["studio-people"]["tools"]) == PEOPLE_TOOLS  # SHARE-3a-3b
+    assert tuple(sf.SKILL_FAMILIES["studio-people"]["tools"]) == APP_PEOPLE_TOOLS  # SHARE-3a-3b
     # STU-K1d added two ready-app tools (20 to 22), and STB-6a one workflow read (22 to 23).
     # WS-67 TS-1b split the 23 into a core of 10 and studio-more of 13, with no tool in both.
     assert len(family["tools"]) == 10 and len(more["tools"]) == 13
@@ -968,7 +968,7 @@ def test_the_built_studio_packs_are_the_tools_as_coroutines() -> None:
     assert all(inspect.iscoroutinefunction(fn) for fn in history)
     # SHARE-3a-3b: the pack of the people of an app, from the same module.
     people = tp.owner_tools("studio-people", load_agent_module(STUDIO_DIR))
-    assert tuple(tool_name(fn) for fn in people) == PEOPLE_TOOLS
+    assert tuple(tool_name(fn) for fn in people) == APP_PEOPLE_TOOLS
     assert all(inspect.iscoroutinefunction(fn) for fn in people)
     assert all(inspect.iscoroutinefunction(fn) for fn in code)
     assert all(inspect.iscoroutinefunction(fn) for fn in views)
@@ -1001,7 +1001,7 @@ _NOT_TOOLS = {"no_card", "based_on", "request_id"}
     # BRAIN-4a: the history pack names its one tool only. next_before is a key of its answer.
     ("studio-history", HISTORY_TOOLS, frozenset({"next_before"})),
     # SHARE-3a-3b: the people pack names its one tool only.
-    ("studio-people", PEOPLE_TOOLS, frozenset()),
+    ("studio-people", APP_PEOPLE_TOOLS, frozenset()),
 ])
 def test_the_studio_rules_name_only_tools_of_the_pack(
     slug: str, own: tuple[str, ...], extra: frozenset[str],
