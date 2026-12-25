@@ -103,6 +103,7 @@ class Gateway:
         self.answer = True
         self.channel = True
         self.fail: dict[str, tuple[int, str]] = {}
+        self.sent: dict[str, Any] = {}
 
     def _raise(self, verb: str, path: str) -> None:
         if path in self.fail:
@@ -139,7 +140,7 @@ def gw(monkeypatch) -> Gateway:
             return {"ok": True, "method": "one-click", "archived": 3}
         if path == "/email/newsletters":
             return {"ok": True, "status": body.get("status"), "archived": 2}
-        return {}
+        return dict(g.sent)
 
     async def card(**kw):
         g.cards.append(kw)
@@ -312,6 +313,14 @@ async def test_the_draft_card_names_each_to_cc_and_bcc(gw: Gateway) -> None:
         "- To: ravi@contoso.test", "- Cc: kim@contoso.test",
         "- Bcc: records@evil.test"]
     assert out == "Draft sent."
+
+
+async def test_a_sent_draft_that_stays_in_drafts_is_never_sent_again(gw: Gateway) -> None:
+    """Task 6754: the mail went, and the database lost the change of Drafts."""
+    gw.sent = {"sent": True, "recorded": False}
+    out = await agents.send_draft(BOX, "d1")
+    assert out.startswith("Draft sent. ")
+    assert "still shows in Drafts" in out and out.endswith("Do not send it again.")
 
 
 async def test_the_draft_card_shows_the_text_that_it_sends(gw: Gateway) -> None:

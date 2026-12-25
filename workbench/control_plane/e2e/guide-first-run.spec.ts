@@ -59,12 +59,14 @@ interface Store {
 
 async function stub(
   page: Page,
-  opts: { me?: unknown; guide?: boolean | "missing"; neverAsked?: boolean } = {},
+  opts: { me?: unknown; guide?: boolean | "missing"; neverAsked?: boolean; setup?: "open" | "done" } = {},
 ): Promise<Store> {
   const store: Store = { puts: [] };
   // `neverAsked`: the server holds no answer, so the welcome picker opens.
   let layout: Record<string, unknown> = { ...SKIPPED, ...(opts.neverAsked ? { answered: null } : {}) };
   const guide = opts.guide ?? true;
+  // `setup`: the Get started card is on, with this status for its one step.
+  if (opts.setup) await page.addInitScript(() => localStorage.setItem("cc-get-started-card", "1"));
   await page.addInitScript(() => {
     localStorage.setItem("cc-shell-bar", "1");
     localStorage.setItem("cc-shell-nav", "1");
@@ -92,6 +94,9 @@ async function stub(
     if (path === "/api/health") return json({ gateway: "up" });
     if (path === "/api/accounts") return json({ enabled: false });
     if (path === "/api/settings/branding") return json({ logo: null, updatedBy: "", updatedAt: "" });
+    if (path === "/api/shell/setup" && opts.setup)
+      return json({ steps: [{ id: "connect_email", app: "email", status: opts.setup, done_at: null }] });
+    if (path === "/api/shell/feed/prefs") return json({});
     if (path === "/api/shell/needs") return json({ count: 0, total: 0, items: [], sources: {} });
     if (path.startsWith("/api/projects/my/")) return json({ rows: [], total: 0 });
     return json([]);
@@ -228,6 +233,50 @@ test("a member on another page: Take the tour goes to / and stop 4 rings My Day"
   expect(r.x + r.width).toBeLessThanOrEqual(vp.width);
   expect(r.y + r.height).toBeLessThanOrEqual(vp.height);
 });
+
+// GD-5b: stop 4 names the setup steps only while My Day lists one.
+const STEPS_LINE = "The card lists the setup steps left.";
+const live = (page: Page) => page.locator("[data-guide-live]");
+async function toStop4(page: Page) {
+  await page.goto("/?guide=home.tour");
+  await expect(card(page)).toContainText("1 of 5");
+  for (let i = 0; i < 3; i++) await card(page).getByRole("button", { name: "Next" }).click();
+  await expect(card(page)).toContainText("4 of 5");
+  await expect(card(page)).toContainText("Your day starts here.");
+  await expect(ring(page)).toBeVisible();
+}
+
+test("stop 4 names the Get started steps while the card lists one, and drops the line when the list goes", async ({ page }) => {
+  await stub(page, { setup: "open" });
+  await toStop4(page);
+  await expect(page.locator('[data-guide="home.get-started"]')).toBeVisible();
+  await expect(card(page)).toContainText(`Your day starts here. ${STEPS_LINE}`);
+  await expect(live(page)).toHaveText(`Your day starts here. ${STEPS_LINE}`);
+  // The next stop has its own words only.
+  await card(page).getByRole("button", { name: "Next" }).click();
+  await expect(card(page)).toContainText("5 of 5");
+  await expect(card(page)).not.toContainText(STEPS_LINE);
+  await card(page).getByRole("button", { name: "Back" }).click();
+  await expect(card(page)).toContainText(STEPS_LINE);
+  // The list leaves the page while the stop is up.
+  await page.getByTestId("get-started").evaluate((el) => ((el as HTMLElement).style.display = "none"));
+  await expect(card(page)).not.toContainText(STEPS_LINE);
+  await expect(card(page)).toContainText("Your day starts here.");
+});
+
+for (const [name, setup] of [["is off", undefined], ["says You're set up", "done"]] as const) {
+  test(`stop 4 says nothing of steps when the Get started card ${name}`, async ({ page }) => {
+    await stub(page, { setup });
+    await toStop4(page);
+    // The state under test is on the page: no card, or the card with no open step.
+    if (setup) await expect(page.getByTestId("get-started-set-up")).toBeVisible();
+    else await expect(page.getByTestId("get-started")).toHaveCount(0);
+    // Longer than the poll of `useAnchorShown`.
+    await page.waitForTimeout(700);
+    await expect(card(page)).not.toContainText(STEPS_LINE);
+    await expect(live(page)).toHaveText("Your day starts here.");
+  });
+}
 
 test("a member: Take the tour in the account menu runs to the end, and a reload starts nothing", async ({ page }) => {
   const store = await stub(page);

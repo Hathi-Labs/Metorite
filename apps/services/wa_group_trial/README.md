@@ -108,6 +108,8 @@ It keeps the text of a group message, a caption, the question of a poll, an edit
 - A delete that the gateway took ends the fetch of its note.
 - `state.json` counts `voice_sent` and `voice_lost`, with the short code of the last loss in `last_voice_error`.
 
+**A tag is one yes or no.** A new message that mentions the linked device has `mentions_me`. The service compares the mention data of WhatsApp with the phone JID and the LID of its own device (`tag.go`). It never reads the text for a tag, and it never sends who else is mentioned. The field is on the wire only when it is true.
+
 It drops the rest, and keeps a count of each:
 
 - A 1:1 chat, a status, a channel and the old messages.

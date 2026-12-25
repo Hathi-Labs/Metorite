@@ -1,13 +1,15 @@
 """Fence of scripts/home_server/heavy.sh and box_health.sh (BOX-RES, task 4235).
 
-heavy.sh runs a heavy job in one of N slots, after MemAvailable rises over a
-floor. These tests run it with a fake /proc/meminfo and no systemd, on short
-sleeps, and read the wait times from its log.
+heavy.sh runs a heavy job in one of N slots, after the free memory rises over a
+floor. These tests run it with a fake /proc/meminfo, a fake cgroup tree and no
+systemd, on short sleeps, and read the wait times from its log. The last part
+runs the real premerge.sh and proves that it takes one slot (task 6664).
 """
 
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -30,7 +32,11 @@ def env(tmp_path):
     mem = tmp_path / "meminfo"
     meminfo(mem, 8 * GB)
     e = {**os.environ, "HEAVY_DIR": str(tmp_path / "slots"), "HEAVY_LOG": str(tmp_path / "heavy.tsv"),
-         "HEAVY_MEMINFO": str(mem), "HEAVY_POLL_S": "0.2", "HEAVY_SYSTEMD_RUN": "0"}
+         "HEAVY_MEMINFO": str(mem), "HEAVY_POLL_S": "0.2", "HEAVY_SYSTEMD_RUN": "0",
+         # The box may run these cases inside a heavy.sh, under a real user limit.
+         "HEAVY_NESTED": "0", "HEAVY_CGROUP_ROOT": str(tmp_path / "cgroup"), "HEAVY_CGROUP_PATH": "/none"}
+    for k in ("HEAVY_SLOTS", "HEAVY_MEM_FLOOR_MB", "PREMERGE_HEAVY"):  # a lane may export these
+        e.pop(k, None)
     return e, tmp_path, mem
 
 
@@ -46,13 +52,14 @@ def start(e, *cmd, **kw):
 
 def test_three_slots_run_and_a_fourth_job_waits(env):
     e, tmp, _ = env
-    jobs = [start(e, "sleep", "2") for _ in range(4)]
+    jobs = [start(e, "sleep", "5") for _ in range(4)]
     for j in jobs:
         j.wait(timeout=60)
     rows = log_rows(tmp)
     assert len(rows) == 4 and all(r[5] == "0" for r in rows)
     waits = sorted(int(r[3]) for r in rows)
-    assert waits[:3] == [0, 0, 0] and waits[3] >= 1  # the 4th waited for a slot
+    # The 4th waited for a slot. On a loaded box a start alone can take 1 or 2 s.
+    assert waits[2] <= 2 and waits[3] >= waits[2] + 2
     assert sorted(r[2] for r in rows).count("1") >= 1 and {r[2] for r in rows} <= {"1", "2", "3"}
 
 
@@ -196,3 +203,302 @@ def test_dev_db_cap_counts_a_two_digit_slot_and_no_own_one(tmp_path):
     res = subprocess.run(["bash", str(REPO / "scripts" / "dev_db.sh")], capture_output=True, text=True,
                          timeout=60, env={**env, "METORITE_SCRATCH_SLOT": "10"})
     assert "scratch sets run on this box already" not in res.stdout + res.stderr
+
+
+# ── The memory limit of the user (task 6664) ───────────────────────────────
+
+GIB = 1024 ** 3
+
+
+def limit(tmp: Path, max_: str, used: int, cache: int = 0, level: str = "u.slice", slab: int = 0) -> dict:
+    """A fake cgroup level with a memory.max, a use and *cache* bytes of page cache."""
+    d = tmp / "cgroup" / level
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "memory.max").write_text(f"{max_}\n", encoding="utf-8")
+    (d / "memory.current").write_text(f"{used}\n", encoding="utf-8")
+    (d / "memory.stat").write_text(f"anon {used - cache}\nfile {cache}\ninactive_file {cache // 2}\n"
+                                   f"active_file {cache - cache // 2}\nshmem 0\nslab_reclaimable {slab}\n", encoding="utf-8")
+    return {"HEAVY_CGROUP_PATH": "/u.slice/user@1.service"}
+
+
+def test_a_job_waits_for_room_under_the_limit_of_its_user(env):
+    """2026-12-23: the box had 20 GB free, the user stood at its 28 GB limit, and jobs died."""
+    e, tmp, _ = env  # MemAvailable is 8 GB: over the floor
+    cg = limit(tmp, str(28 * GIB), 27 * GIB)
+    job = start(e, "true", **cg)
+    time.sleep(1.5)
+    assert job.poll() is None, "the job ran with 1 GB of room under the limit of its user"
+    limit(tmp, str(28 * GIB), 20 * GIB)
+    job.wait(timeout=30)
+    assert "the memory limit of this user is 1024 MB, under the floor of 6144 MB" in job.stderr.read()
+    assert int(log_rows(tmp)[0][3]) >= 1
+
+
+@pytest.mark.parametrize("kind", ["cache", "slab"])
+def test_what_the_kernel_can_reclaim_counts_as_room(env, kind):
+    e, tmp, _ = env
+    cg = limit(tmp, str(28 * GIB), 27 * GIB, **{kind: 7 * GIB})
+    done = start(e, "true", **cg)
+    assert done.wait(timeout=10) == 0 and "Waiting" not in done.stderr.read()
+
+
+def test_the_box_still_counts_when_the_user_has_room(env):
+    e, tmp, mem = env
+    meminfo(mem, 2 * GB)
+    job = start(e, "true", **limit(tmp, str(28 * GIB), 1 * GIB))
+    time.sleep(1)
+    assert job.poll() is None, "MemAvailable was not read"
+    meminfo(mem, 8 * GB)
+    job.wait(timeout=30)
+    assert "MemAvailable is 2048 MB" in job.stderr.read()
+
+
+def test_a_user_with_no_limit_keeps_the_old_defaults(env):
+    e, tmp, mem = env
+    meminfo(mem, 5 * GB)  # over 4 GB and under the 6 GB of a user with a limit
+    cg = limit(tmp, "max", 27 * GIB)
+    jobs = [start(e, "sleep", "1", **cg) for _ in range(3)]
+    for j in jobs:
+        assert j.wait(timeout=30) == 0
+        assert "Waiting" not in j.stderr.read()
+    assert {r[2] for r in log_rows(tmp)} == {"1", "2", "3"}
+
+
+def test_a_user_with_a_limit_gets_two_slots(env):
+    e, tmp, _ = env
+    cg = limit(tmp, str(28 * GIB), 1 * GIB)
+    jobs = [start(e, "sleep", "1", **cg) for _ in range(3)]
+    for j in jobs:
+        j.wait(timeout=30)
+    assert {r[2] for r in log_rows(tmp)} == {"1", "2"}
+
+
+@pytest.mark.parametrize("floor", [{}, {"HEAVY_MEM_FLOOR_MB": "8192"}])
+def test_a_small_limit_does_not_wait_for_a_room_that_cannot_come(env, floor):
+    """A 5 GB limit never shows 6 GB of room. The floor follows the limit."""
+    e, tmp, _ = env
+    done = start(e, "true", **limit(tmp, str(5 * GIB), GIB), **floor)
+    assert done.wait(timeout=10) == 0
+
+
+def test_the_limit_of_a_container_sits_at_the_root(env):
+    e, tmp, _ = env
+    limit(tmp, str(28 * GIB), 27 * GIB, level=".")
+    job = start(e, "true", HEAVY_CGROUP_PATH="/")
+    time.sleep(1)
+    assert job.poll() is None, "the limit at the root of the cgroup namespace was not read"
+    job.terminate()
+    job.wait(timeout=10)
+
+
+def test_the_command_keeps_its_stdin(env):
+    e, _, _ = env
+    done = subprocess.run(["bash", str(HEAVY), "--", "cat"], env=e, input="in\n", capture_output=True,
+                          text=True, timeout=20)
+    assert done.stdout == "in\n"
+
+
+def test_the_command_does_not_ignore_ctrl_c(env):
+    """bash starts a background command with INT and QUIT ignored, and its children inherit it.
+    Then a test that sends INT hangs, and premerge runs its tests in a slot."""
+    if subprocess.run(["env", "--default-signal=INT", "true"], capture_output=True).returncode:
+        pytest.skip("this env has no --default-signal")
+    e, _, _ = env
+    read = ["grep", "SigIgn", "/proc/self/status"]
+    want = ["env", "--default-signal=INT,QUIT", *read]
+    got = [subprocess.run(c, env=e, capture_output=True, text=True, timeout=20).stdout
+           for c in (want, ["bash", str(HEAVY), "--", *read])]
+    assert got[0] == got[1] != ""
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_a_stopped_job_ends_before_its_slot_is_free(env, sig):
+    """The signal reaches the command, and heavy.sh ends after it with its exit code."""
+    e, tmp, _ = env
+    job = start(e, "bash", "-c", "trap 'sleep 1; echo clean > $OUT/out; exit 9' TERM; touch $OUT/up; "
+                "while :; do sleep 0.1; done", OUT=str(tmp))
+    wait_for(tmp / "up")
+    job.send_signal(sig)
+    assert job.wait(timeout=20) == 9
+    assert (tmp / "out").read_text(encoding="utf-8") == "clean\n"
+    assert log_rows(tmp)[0][5] == "9"
+
+
+@pytest.mark.parametrize("flags", [[], ["--norc"], ["-uo", "pipefail"], ["-ou", "pipefail"]])
+def test_a_nested_heavy_does_not_wait_for_its_parent(env, flags):
+    e, tmp, _ = env
+    e = {k: v for k, v in e.items() if k != "HEAVY_NESTED"}
+    # The outer one must take a slot also when this test runs inside a heavy.sh.
+    done = subprocess.run(["env", "HEAVY_NESTED=0", "bash", *flags, str(HEAVY), "--", "env", "-u", "HEAVY_NESTED",
+                           "timeout", "20", "bash", str(HEAVY), "--", "sh", "-c", "echo in; exit 7"],
+                          env={**e, "HEAVY_SLOTS": "1"}, capture_output=True, text=True, timeout=40)
+    assert (done.returncode, done.stdout) == (7, "in\n"), done.stderr
+    assert len(log_rows(tmp)) == 1
+
+
+def _under_heavy() -> bool:
+    """True when this pytest itself runs in a slot (premerge on the box)."""
+    p = os.getpid()
+    while p > 1:
+        argv = Path(f"/proc/{p}/cmdline").read_bytes().split(b"\0")
+        if len(argv) > 1 and argv[0].endswith(b"sh") and argv[1].endswith(b"heavy.sh"):
+            return True
+        p = int(Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    return False
+
+
+@pytest.mark.parametrize("wrap", [["timeout", "30", "bash", str(HEAVY)],
+                                  ["bash", "-c", f'x=1; bash {HEAVY} "$@"; exit $?', str(HEAVY)]])
+def test_a_wrapper_that_names_heavy_holds_no_slot(env, wrap):
+    """`timeout 60 bash heavy.sh -- x`: the parent names heavy.sh. The run must still queue."""
+    if not Path("/proc/self/cmdline").exists() or _under_heavy():
+        pytest.skip("this pytest runs in a slot, so each heavy.sh here is nested")
+    e, tmp, _ = env
+    e = {k: v for k, v in e.items() if k != "HEAVY_NESTED"}
+    subprocess.run([*wrap, "--", "true"], env=e, check=True, timeout=40)
+    assert len(log_rows(tmp)) == 1, "the run took no slot"
+
+
+# ── premerge.sh takes its slot by itself (task 6664) ───────────────────────
+
+
+@pytest.fixture
+def behind(tmp_path) -> Path:
+    """A clone on branch `feat`, one commit behind origin/main."""
+    work = tmp_path / "work"
+
+    def git(*args: str, cwd: Path = work) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       cwd=cwd, check=True, capture_output=True)
+    git("init", "-q", "--bare", "-b", "main", str(tmp_path / "origin.git"), cwd=tmp_path)
+    git("clone", "-q", str(tmp_path / "origin.git"), str(work), cwd=tmp_path)
+    git("checkout", "-q", "-b", "main")
+
+    def commit(name: str) -> None:
+        (work / name).write_text("x\n", encoding="utf-8")
+        git("add", name)
+        git("commit", "-q", "-m", name)
+    commit("base.txt")
+    git("branch", "feat")
+    commit("moved.txt")
+    git("push", "-q", "origin", "main")
+    git("checkout", "-q", "feat")
+    commit("mine.txt")
+    return work
+
+
+def wait_for(path: Path, seconds: float = 90) -> None:
+    end = time.time() + seconds
+    while not path.exists():
+        assert time.time() < end, f"{path} never came"
+        time.sleep(0.1)
+
+
+def premerges_in(work: Path) -> list[str]:
+    """The live premerge.sh processes whose folder is *work*."""
+    out = []
+    for p in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"/premerge.sh" in (p / "cmdline").read_bytes() and os.readlink(p / "cwd") == str(work):
+                out.append(p.name)
+        except OSError:
+            continue
+    return out
+
+
+def premerge(e: dict, work: Path, *wrap: str, args: tuple = (), **kw: str) -> subprocess.Popen:
+    env = {**e, "PREMERGE_NOW": "1794736800", "PREMERGE_LINT_LOG": os.devnull, "PREMERGE_PR": "1",
+           "PREMERGE_MERGE_TEST": "1", "PREMERGE_AFFECTED_CMD": "echo ran >> ../ran", "PREMERGE_RERUN_CMD": "true",
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com", **kw}
+    return subprocess.Popen([*wrap, "bash", str(REPO / "scripts" / "premerge.sh"), *args], cwd=work, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def test_premerge_waits_for_a_slot_and_the_wait_costs_no_budget(env, behind):
+    e, tmp, _ = env
+    e["HEAVY_SLOTS"] = "1"
+    held = start(e, "sleep", "8")
+    time.sleep(0.8)
+    run = premerge(e, behind, args=("--with-tests",))
+    time.sleep(2)
+    assert run.poll() is None and not (tmp / "ran").exists(), "premerge ran its tests with no slot"
+    out, err = run.communicate(timeout=60)
+    held.wait(timeout=10)
+    assert run.returncode == 0, out + err
+    assert "all 1 slots are busy" in err and "PASS" in out
+    assert (tmp / "ran").read_text(encoding="utf-8") == "ran\n"
+    row = next(r for r in log_rows(tmp) if "premerge.sh --with-tests" in r[7])
+    waited = int(row[3])
+    assert waited >= 4
+    # The last `stage` line prints the seconds of the budget that the run used.
+    total = int(out.rsplit("(total ", 1)[1].split(" ")[0])
+    assert total <= int(row[4]) + 1 and "total" in out
+    assert out.count("this run takes a slot of heavy.sh") == 1
+
+
+def test_premerge_inside_a_slot_does_not_wait_for_it(env, behind):
+    e, tmp, _ = env
+    e["HEAVY_SLOTS"] = "1"
+    run = premerge(e, behind, "bash", str(HEAVY), "--", "env", "-u", "HEAVY_NESTED", "timeout", "60")
+    out, err = run.communicate(timeout=90)
+    assert run.returncode == 0, out + err
+    assert "PASS" in out and "slots are busy" not in err
+    assert len(log_rows(tmp)) == 1
+
+
+def test_premerge_takes_no_slot_with_no_tests(env, behind):
+    e, tmp, _ = env
+    for kw in ({"args": ("--no-tests",)}, {"PREMERGE_HEAVY": "0"}):
+        run = premerge(e, behind, **kw)
+        out, err = run.communicate(timeout=60)
+        assert run.returncode == 0, out + err
+    assert log_rows(tmp) == []
+
+
+def test_the_exit_code_of_a_queued_premerge_is_its_own(env, behind):
+    e, tmp, _ = env
+    run = premerge(e, behind, PREMERGE_AFFECTED_CMD="exit 3")
+    out, err = run.communicate(timeout=60)
+    assert run.returncode == 1 and "no test is named" in err, out + err
+    assert log_rows(tmp)[0][5] == "1"
+
+
+@pytest.mark.parametrize("how", ["pid", "timeout"])
+def test_a_stopped_premerge_leaves_no_orphan_and_puts_the_branch_back(env, behind, how):
+    """Review of PR 4966: the caller got its exit code while premerge ran on, on the trial merge.
+    The next run then read "contains main. Merge now" with no test."""
+    e, tmp, _ = env
+    wrap = ("timeout", "300") if how == "timeout" else ()
+    run = premerge(e, behind, *wrap, PREMERGE_AFFECTED_CMD="echo $PPID > ../pid; sleep 30")
+    wait_for(tmp / "pid")
+    assert premerges_in(behind), "the scan for a live premerge finds nothing"
+    # ALRM is the own timer of `timeout`. A real short timer fires too early on a loaded box.
+    run.send_signal(signal.SIGTERM if how == "pid" else signal.SIGALRM)
+    run.communicate(timeout=40)
+    assert run.returncode == (143 if how == "pid" else 124)
+    head = subprocess.run(["git", "symbolic-ref", "--short", "HEAD"], cwd=behind, capture_output=True, text=True)
+    assert head.stdout == "feat\n", "the worktree stayed on the trial merge"
+    assert premerges_in(behind) == [], "premerge runs on with no caller"
+    held = subprocess.run(["bash", str(HEAVY), "--", "true"], env={**e, "HEAVY_SLOTS": "1"}, timeout=20)
+    assert held.returncode == 0
+
+
+def test_premerge_refuses_a_detached_head_that_contains_main(env, behind):
+    e, _, _ = env
+    subprocess.run(["git", "checkout", "-q", "--detach", "origin/main"], cwd=behind, check=True)
+    run = premerge(e, behind)
+    out, err = run.communicate(timeout=60)
+    assert run.returncode == 1 and "HEAD is detached" in err and "Merge now" not in out
+
+
+def test_a_branch_that_conflicts_does_not_wait_for_a_slot(env, behind):
+    e, tmp, _ = env
+    (behind / "moved.txt").write_text("mine\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=behind, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"],
+                   cwd=behind, check=True)
+    run = premerge(e, behind)
+    _, err = run.communicate(timeout=60)
+    assert run.returncode == 1 and "conflicts in: moved.txt" in err
+    assert log_rows(tmp) == []

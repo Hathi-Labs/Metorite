@@ -225,8 +225,18 @@ behind `MAIL_SEARCH_VECTOR_ORGS`:
   LOCAL. The planner cannot price a sort of large vectors. The iterative scan
   goes on until enough rows pass the filters, up to `hnsw.max_scan_tuples`.
 
+**When the index loses hits, read each quantized copy (task 6214).** The walk
+of an HNSW index is approximate. On production it held 82.5% of the exact top
+10 at 57,000 vectors, and a wider scan did not repair it. A `bit(1536)` copy is
+192 bytes and stays in the row, so a read of all the copies of one mailbox is
+17 MB and not 497 MB. `email_embedding_bits` holds the copies, and a trigger
+writes them. The read behind `MAIL_SEARCH_BITS_ORGS` sorts them all, tests the
+nearest 1,000 against the full scope, and reads again with no window when too
+few pass. Only the policy and the mailbox filter the table, so no index
+condition is lost. `project-docs/specs/find_engine.md` §3.2 holds the numbers.
+
 **Build an ivfflat index on data.** An ivfflat index trains its lists when it
 is built. An index built with its table has untrained lists.
 
-**The fence.** `tests/unit/test_company_search_vector_read_r8.py` reads the
-plan as the app role.
+**The fences.** `tests/unit/test_company_search_vector_read_r8.py` and
+`tests/unit/test_email_embedding_bits_r8.py` read the plan as the app role.

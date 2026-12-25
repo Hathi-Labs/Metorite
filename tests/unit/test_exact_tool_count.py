@@ -459,8 +459,8 @@ async def test_the_estimate_stays_exact_with_the_specialists_retired(
     staging_shape, orchestrator, store, monkeypatch,  # noqa: F811
 ) -> None:
     """RSA-2 flag-on twin of the staging-shape case. In a turn where main keeps
-    both specialists (only ``email-setup`` and ``projects`` are on), the flag
-    on takes their two tools out, and the count of the apply still equals what
+    the Email, Projects and CRM specialists (only ``email-setup`` and ``projects``
+    are on), the flag on takes their three tools out, and the count of the apply still equals what
     the run sends. Mutation: ``planned_tools`` subtracts a retired specialist
     twice, or not at all -> off by one or two -> red."""
     from acb_common import get_settings
@@ -474,8 +474,8 @@ async def test_the_estimate_stays_exact_with_the_specialists_retired(
     monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
     agents = [build_orchestrator_agent(with_history=False)]
     on = await _flow(agents, "show my tasks", monkeypatch, allowed=keeps)
-    assert on["plan"] == on["sent"] == off["sent"] - 2, (on, off)
-    assert not {"email_assistant", "projects_assistant"} & set(_names(agents))
+    assert on["plan"] == on["sent"] == off["sent"] - 3, (on, off)
+    assert not {"crm_assistant", "email_assistant", "projects_assistant"} & set(_names(agents))
 
 
 def test_choose_subtracts_nothing_for_a_pack_that_replaces_no_specialist() -> None:
