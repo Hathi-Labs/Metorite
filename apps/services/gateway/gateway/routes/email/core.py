@@ -513,6 +513,35 @@ async def _savepoint(db: Any):
         yield
 
 
+async def _rekey(db: Any, message_id: str, old: str, new: str) -> None:
+    """Store the new provider id of a re-keyed mail (Outlook /move).
+
+    The one guarded write of a new id: the mail routes and the rules use it.
+    The push runs after the local write committed (2026-10-28), so another
+    writer can change the row first. The write runs only while the row still
+    holds ``old``. It runs in a savepoint: a sweep that stored ``new`` first
+    makes the unique key refuse it, and the rest of the block, a rotated
+    token too, still commits.
+    """
+    try:
+        async with _savepoint(db):
+            res = await db.execute(
+                text(
+                    """UPDATE email_messages
+                       SET provider_message_id = :pid, updated_at = now()
+                       WHERE id = :id AND provider_message_id = :old"""
+                ),
+                {"pid": new, "id": message_id, "old": old},
+            )
+    except Exception as exc:
+        _log.warning("email.rekey_skipped", message_id=message_id,
+                     reason=type(exc).__name__)
+        return
+    if getattr(res, "rowcount", 1) == 0:
+        _log.warning("email.rekey_skipped", message_id=message_id,
+                     reason="row_changed")
+
+
 #: One provider body fetch of `hydrate_message_body` (WS-17 EM-T17 PR-A,
 #: `email_app_master_plan.md` §17.3.7). The httpx bound of the provider is 30 s
 #: for each phase, not a total. Fence: tests/unit/test_email_draft_no_stall.py.
