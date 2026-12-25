@@ -1389,8 +1389,8 @@ def _seat_grid(conn, org_id: str) -> list[SeatPlanView]:
 
     Both the operator's ``GET /billing/summary`` (cross-org, by ``org_slug``) and
     the customer's ``GET /me/seats`` (own org, from the credential) render exactly
-    this: every ACTIVE plan the org holds a grant or a live assignment on, in
-    ``sort_order``, folded through the one seat vocabulary — ``store.seat_rows``
+    this: every plan of ``store.seat_grid_plans`` (the active ones and every seat
+    tier) that the org holds a grant or a live assignment on, in ``sort_order``, folded through the one seat vocabulary — ``store.seat_rows``
     through ``seat_counts`` (§3.3, D32.5). ``available``'s zero-clamp and
     ``oversubscribed`` are ``seat_counts``'s, surfaced not recomputed, and a plan
     the org never touched is skipped, not emitted as a zero row.
@@ -1400,12 +1400,7 @@ def _seat_grid(conn, org_id: str) -> list[SeatPlanView]:
     in its ``organization_id``/``credit_balance`` envelope; ``my_seats`` returns
     it as a bare ``SeatsView``.
     """
-    plans = [
-        r[0]
-        for r in conn.execute(
-            text("SELECT slug FROM plan_catalog WHERE active ORDER BY sort_order")
-        )
-    ]
+    plans = [p["slug"] for p in store.seat_grid_plans(conn)]
     grid = []
     for plan in plans:
         grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=plan)
@@ -6561,7 +6556,7 @@ def resolve(
     caller: ResolveCaller,
     request: Request,
 ) -> dict[str, Any]:
-    """Resolve a person against the registry at sign-in, consuming a Core seat.
+    """Resolve a person against the registry at sign-in, consuming a seat of their tier.
 
     **This is what makes the seat cap real.** A person cannot become a user of
     an organization without the Customer Console allocating them a seat, because
@@ -6617,7 +6612,7 @@ def _resolve_for_operator(
         identity_id = store.ensure_identity(conn, email=req.email, display_name=req.display_name)
 
         # The SAME allocation path the deployment arm takes — one
-        # implementation of "may this person have a Core seat", so the two
+        # implementation of "may this person have a seat", so the two
         # schemes cannot drift on the answer that costs money. It also carries
         # the advisory lock that makes the cap hold under concurrency.
         #
@@ -6630,7 +6625,7 @@ def _resolve_for_operator(
         # behaviour change to a shipped surface, so CP-2b records it in the
         # spec rather than smuggling it into a refactor. The deployment arm
         # passes the real answer.
-        _allocate_core_seat(
+        _allocate_member_seat(
             conn,
             org_id=org_id,
             identity_id=identity_id,
@@ -6761,7 +6756,7 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             # at `invited` until they actually turn up; this is the turning up.
             # It runs before the seat allocation, and the ORDER is cosmetic
             # rather than semantic: both writes share this one transaction, so a
-            # seat-cap 409 (`_allocate_core_seat` raising) UNWINDS the promotion
+            # seat-cap 409 (`_allocate_member_seat` raising) UNWINDS the promotion
             # with it — measured on real PG (review round 1, finding 3): a
             # colleague refused a seat stays `invited` and no seat is burned.
             # That is the desirable behaviour — a person who cannot yet get in
@@ -6797,13 +6792,13 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             #
             # ⚠️ This changes the SEAT only, never the admission. The tenant
             # plane still refuses the person at its own gate. The outcome
-            # comes from `_allocate_core_seat`'s report-only arm, so the token
+            # comes from `_allocate_member_seat`'s report-only arm, so the token
             # is one the box already knows (`already_held` / `not_allocated`).
             membership_inert = store.membership_status(
                 conn, org_id=org["organization_id"], identity_id=identity_id
             ) in _SEATLESS_MEMBERSHIP_STATUSES
 
-            seat_outcomes[org["organization_id"]] = _allocate_core_seat(
+            seat_outcomes[org["organization_id"]] = _allocate_member_seat(
                 conn,
                 org_id=org["organization_id"],
                 identity_id=identity_id,
@@ -6830,11 +6825,8 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             for org in admissible:
                 seat_outcomes[org["organization_id"]] = (
                     _SEAT_ALREADY_HELD
-                    if store.has_live_seat(
-                        conn,
-                        org_id=org["organization_id"],
-                        plan_slug=CORE_PLAN_SLUG,
-                        identity_id=identity_id,
+                    if _holds_seat_tier(
+                        conn, org_id=org["organization_id"], identity_id=identity_id
                     )
                     else _SEAT_NOT_ALLOCATED
                 )
@@ -7020,8 +7012,41 @@ def _holds_another_tier() -> HTTPException:
     )
 
 
-def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bool) -> str:
-    """Consume a Core seat for one person, idempotently. Raises 409 at the cap.
+def _member_seat_tier(conn, *, org_id: str, identity_id: str, for_update: bool = False) -> str:
+    """The one tier that this person's sign-in may take (PLN-2).
+
+    The tier that the invite named, else ``core``, the lowest one. This is the
+    one place that turns "no tier named" into a default, so PLN-4 adds the
+    default of a role or a group here.
+    """
+    return (
+        store.named_seat_tier(
+            conn, org_id=org_id, identity_id=identity_id, for_update=for_update
+        )
+        or CORE_PLAN_SLUG
+    )
+
+
+def _holds_seat_tier(conn, *, org_id: str, identity_id: str) -> bool:
+    """True when the person holds a live seat of ANY tier in this org.
+
+    A sign-in asks this before the cap. A full pool of one tier says nothing
+    about a member who already holds a seat of another.
+    """
+    return store.has_live_seat(
+        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
+    ) or store.holds_another_tier(
+        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
+    )
+
+
+def _allocate_member_seat(conn, *, org_id: str, identity_id: str, seats_locked: bool) -> str:
+    """Consume one seat of the member's OWN tier, idempotently. 409 at its cap.
+
+    The tier comes from :func:`_member_seat_tier`. A full tier refuses and names
+    itself. It never falls back to another tier: a lower one gives less than the
+    admin chose, and a higher one costs more. A tier that is no longer on sale
+    still allocates, because its bought seats still count.
 
     **The one seat-allocation path both arms of resolve go through** — not two
     copies of the same four calls. Four surfaces recomputing "how many seats
@@ -7048,36 +7073,27 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
         # suspension locks the seat WRITER, it does not repossess seats — and
         # a member who holds none is simply not given one, rather than being
         # refused a login they are entitled to.
-        held = store.has_live_seat(
-            conn,
-            org_id=org_id,
-            plan_slug=CORE_PLAN_SLUG,
-            identity_id=identity_id,
-        ) or store.holds_another_tier(
-            conn,
-            org_id=org_id,
-            plan_slug=CORE_PLAN_SLUG,
-            identity_id=identity_id,
-        )
+        held = _holds_seat_tier(conn, org_id=org_id, identity_id=identity_id)
         return _SEAT_ALREADY_HELD if held else _SEAT_NOT_ALLOCATED
+
+    tier = _member_seat_tier(conn, org_id=org_id, identity_id=identity_id, for_update=True)
 
     # BEFORE the count, not between the count and the insert — see the
     # function's own note in `store.lock_seat_capacity`. Everything from here
     # to the INSERT is one serialised critical section per (org, plan).
-    store.lock_seat_capacity(conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG)
+    #
+    # One tier lock per transaction, and the membership row comes first. PLN-3
+    # locks two tiers: it must take the membership row first and then the tiers
+    # by rising rank.
+    store.lock_seat_capacity(conn, org_id=org_id, plan_slug=tier)
 
-    # A member with a higher tier holds a seat. Without this, a full Core pool
-    # refuses that member's sign-in and asks the org to buy a seat it cannot use.
-    held = store.has_live_seat(
-        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
-    ) or store.holds_another_tier(
-        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
-    )
-    grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG)
+    held = _holds_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+    grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=tier)
     decision = decide_assignment(
-        seat_counts(CORE_PLAN_SLUG, grants, assigned),
+        seat_counts(tier, grants, assigned),
         already_assigned=held,
-        price_inr=store.plan_price(conn, plan_slug=CORE_PLAN_SLUG),
+        price_inr=store.plan_price(conn, plan_slug=tier),
+        plan_name=store.seat_label(conn, plan_slug=tier),
     )
     if not decision.allowed:
         # Byte-compatible with the shipped seats path, because a caller that
@@ -7087,14 +7103,17 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
             detail={"reason": decision.reason, "buy_more": decision.buy_more},
         )
 
+    # A refusal above keeps the named tier, so the person can try again. From here
+    # the person holds a seat, and the name of the invite is spent.
+    store.spend_named_seat_tier(conn, org_id=org_id, identity_id=identity_id)
     if held:
         return _SEAT_ALREADY_HELD
     took = store.try_assign_seat(
         conn,
         org_id=org_id,
-        plan_slug=CORE_PLAN_SLUG,
+        plan_slug=tier,
         identity_id=identity_id,
-        source="core",
+        source="core" if tier == CORE_PLAN_SLUG else "plan",
     )
     # The lock is per plan, so another tier can land after the check above. False
     # then means that nothing was written, and "allocated" would be false.
@@ -7445,6 +7464,7 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
             seat_counts(req.plan_slug, grants, assigned),
             already_assigned=held,
             price_inr=store.plan_price(conn, plan_slug=req.plan_slug),
+            plan_name=store.seat_label(conn, plan_slug=req.plan_slug),
         )
         if not decision.allowed:
             raise HTTPException(
@@ -8384,6 +8404,7 @@ def assign_seat_admin(
             seat_counts(req.plan_slug, grants, assigned),
             already_assigned=held,
             price_inr=store.plan_price(conn, plan_slug=req.plan_slug),
+            plan_name=store.seat_label(conn, plan_slug=req.plan_slug),
         )
         if not decision.allowed:
             raise HTTPException(
@@ -8587,6 +8608,7 @@ def _assign_app_seat(
         already_assigned=held,
         # Nobody buys an app seat, so the upsell names no price.
         price_inr=None,
+        plan_name=store.seat_label(conn, plan_slug=app),
     )
     if not decision.allowed:
         raise HTTPException(
@@ -8746,7 +8768,7 @@ def add_member_admin(
     conflict is how two planes come to disagree without anybody noticing.
 
     **It allocates NO seat.** A membership row is not a seat: Core-seat burn stays
-    at first resolve (D19.3 / D32.5, :func:`_allocate_core_seat`). What the row
+    at first resolve (D19.3 / D32.5, :func:`_allocate_member_seat`). What the row
     buys is that the seats grid can SEE the person and a paid seat can be assigned
     to them before their first sign-in.
 

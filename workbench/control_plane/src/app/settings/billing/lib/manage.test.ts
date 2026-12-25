@@ -38,6 +38,7 @@ import {
   type Member,
   type MembersPayload,
   ASSIGN_SOURCE,
+  HOLDS_ANOTHER_TIER,
   assignBody,
   buyMoreMessage,
   canAssign,
@@ -226,6 +227,24 @@ describe("done-when — the cap 409 relays buy_more verbatim, no client arithmet
     expect(msg).toContain("3 of 3"); // assigned of purchased, both the read's
     expect(msg).toContain("Buy 1 more"); // additional_seats_required, the server's
     expect(msg).toContain("₹500.00"); // price_inr, verbatim
+  });
+
+  it("names the tier for a person, and falls back to the slug of an older Console", () => {
+    expect(buyMoreMessage(buyMore({ plan_slug: "core", plan_name: "Standard" }))).toMatch(
+      /^Standard is at capacity/,
+    );
+    expect(buyMoreMessage(buyMore({ plan_slug: "core", plan_name: undefined }))).toMatch(
+      /^core is at capacity/,
+    );
+  });
+
+  it("says why a second tier is refused, and what to do next", () => {
+    const body = { detail: { reason: "holds_another_tier", buy_more: null } };
+    expect(interpretSeatAction(409, body)).toEqual({
+      kind: "error",
+      message: HOLDS_ANOTHER_TIER,
+    });
+    expect(HOLDS_ANOTHER_TIER).toContain("Ask support");
   });
 
   it("omits the price cleanly when the server sends none", () => {
