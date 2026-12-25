@@ -12,11 +12,12 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from acb_common import studio_access as sa
-from acb_common.studio_consent import consent
+from acb_common.studio_consent import consent, widens
 from acb_common.studio_fields import (
     FieldError,
     check_can_be_hot,
@@ -25,11 +26,19 @@ from acb_common.studio_fields import (
 )
 from acb_common.studio_manifest import validate_manifest
 from acb_common.studio_rules import parse_rules
-from acb_common.studio_sensitivity import LevelObject, level_problems, package_levels
+from acb_common.studio_sensitivity import (
+    LevelObject,
+    field_reads,
+    level_problems,
+    package_levels,
+    raw_readers,
+    with_levels,
+)
 from gateway.studio import objects_store as store
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "tests/fixtures/studio_sensitivity_cases.json").read_text(encoding="utf-8"))["cases"]
+READERS = json.loads((ROOT / "tests/fixtures/studio_readers_cases.json").read_text(encoding="utf-8"))["cases"]
 HEAD = {"studio": 1, "id": "pay_app", "name": "Pay", "purpose": "Pay runs.", "roles": ["hr"]}
 ADD = {"fn": "add", "args": [{"ref": "a"}, {"ref": "b"}]}
 
@@ -40,7 +49,7 @@ def _field(key: str, level: str | None = None, kind: str = "number", **more: Any
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_a2_refuses_each_case_of_the_shared_table(case: dict[str, Any]) -> None:
-    found = validate_manifest({**HEAD, "objects": case["objects"]})
+    found = validate_manifest({**HEAD, **{k: case[k] for k in ("objects", "actions", "views") if k in case}})
     assert sorted({e.path for e in found}) == case["at"], [e.message for e in found]
     assert all(len(e.message.split()) <= 25 and not e.message.endswith("...") for e in found)
 
@@ -176,11 +185,13 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
     ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
     **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
+    ("packages/acb_common/acb_common/studio_sensitivity.py", "readers"): ["SURFACE_APP"],
     ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
     ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
 }
 #: The places that may name the surface `app`.
-APP_PLACES = {("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
+APP_PLACES = {("packages/acb_common/acb_common/studio_sensitivity.py", "readers"),  # it reads no record
+              ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
 #: A call that builds a viewer, and the place of its positional surface.
 _BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
 
@@ -388,6 +399,222 @@ def test_the_publish_answer_and_its_audit_name_a_level_only_when_one_changed() -
     assert "levels_set" not in packages._sync_out(none) and "levels" not in packages._sync_audit(1, none)
     assert one.changed and packages._sync_out(one)["levels_set"] == [["pay", "iban", "personal"]]
     assert packages._sync_audit(1, one)["levels"] == ["pay.iban.personal"]
+
+
+def test_a_view_reads_the_object_of_its_action_and_an_odd_view_never_raises() -> None:
+    def reads(view: Any, actions: Any = ()) -> list[tuple[str, str]]:
+        return [(r.object, r.field) for r in field_reads([view], actions)]
+    args = {"filter": [{"field": "iban"}]}
+    act = [{"id": "x", "uses": "object:pay.list"}, {"id": "x", "uses": "object:other.list"}]
+    # The door runs the action, so its object wins over `object`. The first action of an id wins.
+    assert reads({"id": "v", "object": "team", "source": {"action": "x", "args": args}}, act) == [("pay", "iban")]
+    assert reads({"id": "v", "source": {"object": "pay", "args": args}}) == [("pay", "iban")]
+    for odd in (None, 3, {}, {"source": 3}, {"object": "pay", "source": {"args": 3}},
+                {"object": "pay", "source": {"args": {"filter": 3, "sort": [3], "group_by": {}, "measures": [{"field": []}]}}}):
+        assert reads(odd) == [] and field_reads(odd, odd) == []
+
+
+def _opens(level: str, *reveal: str, role: str = "hr") -> dict[str, Any]:
+    return {**HEAD, "roles": ["hr"], "objects": [{
+        "name": "pay", "label": "Pay slip", "access": [{"role": role, "read": "all", "reveal": list(reveal)}],
+        "fields": [{"key": "iban", "label": "Bank account", "type": "text", "sensitivity": level},
+                   {"key": "note", "type": "text"}]}]}
+
+
+def test_each_card_names_a_new_reveal_and_a_lower_level() -> None:
+    """The consent of an install, the publish card of the chat and the plan card. Mutations: drop
+    the rights or the levels of ``raw_opened`` from ``widens`` -> red."""
+    from acb_skills import studio_publish_card as card
+    from acb_skills.studio_tools import outline_text
+
+    old, new = _opens("restricted"), _opens("personal", "iban")
+    shows, lowers = "Shows the field `pay.iban` to the role `hr`.", "Lowers the level of the field `pay.iban` from restricted to personal."
+    assert {shows, lowers} <= set(widens(old, new))
+    assert shows in widens(None, new) and lowers not in widens(None, new)
+    for same in ((new, new), (old, old), (_opens("personal"), _opens("restricted")), (new, _opens("personal"))):
+        assert not {shows, lowers} & set(widens(*same))
+        assert not any(line.startswith("Lowers") for line in widens(*same))
+    # A level that the new manifest leaves out stays, so nothing opens.
+    kept = _opens("restricted")
+    del kept["objects"][0]["fields"][0]["sensitivity"]
+    assert not any(line.startswith("Lowers") for line in widens(old, kept))
+    groups = card.groups_of(old, new, {}, {}, first=False)
+    [access] = [g for g in groups if g["id"] == "access"]
+    said = {r["text"]: r["reach"] for r in access["rows"]}
+    assert said["The role hr can now read the sensitive field Bank account of Pay slip"] is True
+    assert said["The field Bank account of Pay slip is less protected: it goes from restricted to personal"] is True
+    assert "Who reads a sensitive field (1): «hr» reads «pay.iban»" in outline_text(new, fence=True)
+    assert "sensitive field" not in outline_text(old)
+
+
+def _doc(access: Any, level: str | None = "personal", rules: Any = ()) -> dict[str, Any]:
+    fields = [{"key": "iban", "label": "Bank account", "type": "text", **({"sensitivity": level} if level else {})},
+              {"key": "a", "type": "number"}, {"key": "total", "type": "number"}, {"key": "note", "type": "text"}]
+    return {**HEAD, "roles": ["hr", "boss"], "objects": [{"name": "pay", "label": "Pay slip", "fields": fields,
+            "rules": list(rules), **({} if access is None else {"access": access})}]}
+
+
+def _hr(*reveal: str, hide: tuple[str, ...] = (), role: str = "hr") -> dict[str, Any]:
+    return {"role": role, "read": "all", "reveal": list(reveal), "hide": list(hide)}
+
+
+def test_a_field_opens_with_no_new_reveal_too() -> None:
+    """Fix round, P1. The rights before and after, and not the pairs in the text. Mutations: leave ``EVERY``
+    out of ``readers``, or read no ``hide`` -> red."""
+    def shows(old: Any, new: Any, levels: Any = None) -> list[str]:
+        return [x for x in widens(old, new, levels) if x.startswith("Shows")]
+    every = "Shows the field `pay.iban` to every member who reaches the app."
+    role = "Shows the field `pay.iban` to the role `hr`."
+    closed, opens = _doc([_hr()]), _doc(None)
+    assert shows(closed, opens) == [every] and shows(None, opens) == [every]  # (a), and a first publish
+    assert shows(_doc([_hr("iban")]), opens) == [every]
+    assert shows(_doc([_hr("iban", hide=("iban",))]), _doc([_hr("iban")])) == [role]  # (b)
+    assert shows(closed, _doc([_hr("iban", hide=("iban",))])) == []
+    # Who had the right as a member of an open app gets nothing new.
+    assert shows(opens, _doc([_hr("iban")])) == shows(opens, opens) == []
+    # A `reveal` of a normal field is no right to a sensitive one.
+    assert shows(closed, _doc([_hr("note")])) == [] and raw_readers(_doc([_hr("note")])) == []
+    # The manifest leaves the level out, and the stored one says it.
+    stored = {"pay": {"iban": "personal"}}
+    assert shows(_doc([_hr()], None), _doc(None, None)) == []
+    assert shows(_doc([_hr()], None), _doc(None, None), stored) == [every]
+    # A field that a formula fills takes the level of its inputs.
+    add = [{"name": "t", "kind": "formula", "target": "total", "rounding": "half_up", "scale": 0,
+            "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "a"}]}}]
+    a_level = {"pay": {"a": "personal"}}
+    assert shows(_doc([_hr()], None, add), _doc([_hr("total", "a")], None, add), a_level) == [
+        "Shows the field `pay.a` to the role `hr`.", "Shows the field `pay.total` to the role `hr`."]
+    # The door hides it until each input shows too.
+    assert shows(_doc([_hr()], None, add), _doc([_hr("total")], None, add), a_level) == []
+    for odd in (None, 3, {"objects": 3}, {"objects": [3, {"name": "pay", "fields": 3, "access": 3, "rules": 3}]},
+                {"objects": [{"name": "pay", "access": [3, {"role": "hr"}], "fields": [{"key": 3}]}]}):
+        assert raw_readers(odd) == [] and type(with_levels(odd, stored)) is type(odd)
+
+
+@pytest.mark.parametrize("case", READERS, ids=[str(i) for i in range(len(READERS))])
+def test_the_readers_of_the_shared_table(case: dict[str, Any]) -> None:
+    """The twin of ``readersOf``. ``test_studio_readers_r8.py`` proves that ``readers`` equals the door."""
+    assert [list(x) for x in raw_readers(case)] == case["readers"]
+
+
+def test_a_computed_field_opens_when_the_hide_of_its_input_goes() -> None:
+    """The door hides ``total`` until each input shows. Mutation: no ``with_formulas`` in ``readers`` -> red."""
+    rule = [{"name": "t", "kind": "formula", "target": "total", "rounding": "half_up", "scale": 0,
+             "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "a"}]}}]
+    level = {"pay": {"a": "personal"}}
+    line = "Shows the field `pay.{}` to the role `hr`."
+    both = [line.format("a"), line.format("total")]
+    all_, no_a = _doc([_hr("a", "total")], None, rule), _doc([_hr("a", "total", hide=("a",))], None, rule)
+    assert [x for x in widens(no_a, all_, level) if x.startswith("Shows")] == both
+    assert [x for x in widens(_doc([_hr()], None, rule), no_a, level) if x.startswith("Shows")] == []
+
+
+def test_the_consent_of_an_install_takes_the_stored_levels_of_now() -> None:
+    """F2. The installed version has no level, and a later one declared it. The live manifest leaves it out.
+    Mutation: read no ``now`` in ``widens`` -> red."""
+    now = {"pay": {"iban": "personal"}}
+    old, live = _doc([_hr()], None), _doc(None, None)
+    assert widens(old, live, {}, now)[1:] == [
+        "Adds the sensitive field `pay.iban`.", "Shows the field `pay.iban` to every member who reaches the app."]
+    assert not any("iban" in x for x in widens(old, live, {}, {}))
+
+
+def test_a_level_that_a_version_left_out_goes_down_on_the_card() -> None:
+    """v1 ``restricted``, v2 nothing, v3 ``personal``. Mutation: give ``widens`` no levels -> red."""
+    from acb_skills import studio_publish_card as card
+    old, new = _doc([_hr()], None), _doc([_hr()])
+    adds = "Adds the sensitive field `pay.iban`."
+    assert adds in widens(old, new)
+    lines = widens(old, new, {"pay": {"iban": "restricted"}})
+    assert "Lowers the level of the field `pay.iban` from restricted to personal." in lines and adds not in lines
+    data = card.publish_card_data(old, new, {}, {}, version=3, replaces=2, levels={"pay": {"iban": "restricted"}})
+    rows = [r["text"] for g in data["groups"] for r in g["rows"]]
+    assert "The field Bank account of Pay slip is less protected: it goes from restricted to personal" in rows
+    every = card.publish_card_data(None, _doc(None), {}, {}, version=1, replaces=None)
+    assert "Every member who reaches the app can read the sensitive field Bank account of Pay slip" in [
+        r["text"] for g in every["groups"] for r in g["rows"]]
+
+
+def test_the_plan_names_every_member_and_a_stored_level() -> None:
+    from acb_skills.studio_tools import outline_text
+    assert "Who reads a sensitive field (1): every member reads pay.iban" in outline_text(_doc(None))
+    left_out = _doc([_hr("iban", "note")], None)
+    assert "sensitive field" not in outline_text(left_out)
+    assert "(1): hr reads pay.iban" in outline_text(left_out, levels={"pay": {"iban": "restricted"}})
+
+
+async def test_the_chat_cards_take_the_stored_levels_of_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutations: read no ``levels`` in ``_live_app``, or send none from ``_publish_card`` -> red."""
+    from acb_skills import studio_tools as st
+    asked: list[str] = []
+    levels = {"pay": {"iban": "restricted"}}
+
+    async def read(path: str) -> Any:
+        asked.append(path)
+        return st._Reply(200, {"version": {"manifest": _doc([_hr()], None)}, "files": {}, "levels": levels,
+                               "objects": [{"name": "pay", "fields": [{"key": "iban", "sensitivity": "restricted"},
+                                                                      {"key": "note"}]}]})
+
+    class Seen(Exception):
+        pass
+
+    def card(*_a: Any, **kw: Any) -> Any:
+        raise Seen(kw["levels"])
+    monkeypatch.setattr(st, "_pkg_get", read)
+    monkeypatch.setattr(st.studio_publish_card, "publish_card_data", card)
+    live = await st._live_app("p", 2)
+    now = SimpleNamespace(manifest=_doc([_hr()]), files={}, live=2, hash="h", files_hash=None)
+    with pytest.raises(Seen) as seen:
+        await st._publish_card("p", now, live, None, "")
+    assert seen.value.args == (levels,)
+
+
+async def test_the_plan_reads_the_levels_of_the_app_each_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F1. The plan leaves the level out and drops the ``access``, so it names neither. Mutations: ask only for
+    a plan that names a level, look for no app by its manifest id, or take no levels after a fault -> red."""
+    from acb_skills import studio_tools as st
+    pid, rows, fault = "00000000-0000-4000-8000-000000000001", [], 0
+    asked: list[str] = []
+
+    async def read(path: str) -> Any:
+        asked.append(path)
+        if fault:
+            return st._Reply(fault, {})
+        return st._Reply(200, {"packages": rows} if path == st.PACKAGES_PATH else {
+            "objects": [{"name": "pay", "fields": [{"key": "iban", "sensitivity": "personal"}]}]})
+    monkeypatch.setattr(st, "_pkg_get", read)
+    doc = _doc(None, None)
+    levels = await st._app_levels(pid, doc)
+    assert "(1): every member reads pay.iban" in st.outline_text(doc, levels=levels)
+    assert asked == [f"{st.PACKAGES_PATH}/{pid}"]
+    assert await st._app_levels(None, doc) == {}  # a new app
+    rows += [3, {"id": "x", "manifest_id": "other"}, {"id": pid, "manifest_id": doc["id"]}]
+    assert await st._app_levels(None, doc) == levels == {"pay": {"iban": "personal"}}
+    for fault in (404, 503):
+        for at in (pid, None):
+            if fault == 404:
+                assert await st._app_levels(at, doc) == {}
+                continue
+            with pytest.raises(st._Refused):
+                await st._app_levels(at, doc)
+
+
+def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
+    from acb_skills.studio_tools import _opened
+    from gateway.routes.studio import packages
+    from gateway.studio.objects_store import SyncResult
+
+    one = SyncResult(revealed=(("pay", "hr", "iban"),), lowered=(("pay", "iban", "restricted", "personal"),))
+    none = packages._sync_out(SyncResult())
+    assert not {"revealed", "lowered"} & none.keys() and _opened(none) == _opened(None) == {}
+    assert "revealed" not in packages._sync_audit(1, SyncResult())
+    out = packages._sync_out(one)
+    assert out["revealed"] == [["pay", "hr", "iban"]] and out["lowered"] == [["pay", "iban", "restricted", "personal"]]
+    assert packages._sync_audit(1, one)["revealed"] == ["pay.hr.iban"]
+    said = " ".join(_opened(out)["opened"])
+    every = _opened({"revealed": [["pay", "*", "iban"]]})["opened"]
+    assert every[0].startswith("Every member who reaches the app reads")
+    assert "hr" in said and "went from" in said and _opened({"revealed": [3, ["a"]], "lowered": 3}) == {}
 
 
 def test_the_consent_lists_a_sensitive_field() -> None:

@@ -100,7 +100,7 @@ async def _call(route: str, org: str, email: str, payload: Any = None,
     kwargs: dict[str, Any] = {"user": _user(org, email)}
     if pid is not None:
         kwargs["package_id"] = pid
-    if route == "create_from_template":
+    if route in ("create_from_template", "create_package", "publish"):
         kwargs["request"] = _Request(payload)
     token = bind_tenant(org)
     try:
@@ -668,7 +668,7 @@ def test_r8_a_code_first_org_cannot_install_the_replaced_template(world, monkeyp
 @pytest.mark.parametrize("replaced", sorted(reg.REPLACED_BY))
 def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(world, monkeypatch, replaced: str) -> None:
     """Off the flag, org A installs the block template as before. After the flag flip, the
-    owner still publishes that package: the publish asks `_template_served`, not
+    owner still publishes that package: the publish asks `_publish_served`, not
     `_template_listed`, so the answer is never 422 `template_off`."""
     status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": replaced}))
     assert status == 200, got
@@ -688,6 +688,38 @@ def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(wo
     status, again = _run(world, republish)
     assert status == 200, again
     assert _versions(world, pid) == [1, 2]
+
+
+# --- Task 6770: the id of an own app is free, also when a reference app has the same id -------------
+# M15: ask `_template_served` in the publish. Each case of the first test goes red.
+# M16: let `_publish_served` answer True for each id. `test_ops_listings_r8` goes red.
+
+
+def _own_app(app_id: str) -> dict[str, Any]:
+    """An app that a member made. Its id is only a word that the member chose."""
+    return {"studio": 1, "id": app_id, "name": "My list", "purpose": "Keep my own list.",
+            "objects": [{"name": "item", "fields": [{"key": "title", "type": "text"}]}]}
+
+
+@pytest.mark.parametrize("app_id", sorted(reg.CODE_TEMPLATE_IDS))
+def test_r8_off_the_flag_an_own_app_with_the_id_of_a_reference_app_publishes(world, app_id: str) -> None:
+    """The gate hides the reference app in the gallery and at the install. It never blocks an app of the member."""
+    assert get_settings().studio_code_first_orgs == ""
+
+    async def make() -> str:
+        status, got = await _call("create_package", world.a, ANA, payload=_own_app(app_id))
+        assert status in (200, 201), got
+        return str(got["package"]["id"])
+
+    pid = _run(world, make)
+    for version in (1, 2):
+        status, got = _run(world, lambda: _call("publish", world.a, ANA, {}, pid))
+        assert status == 200, got
+        assert got["version"]["version"] == version
+    # The reference app itself stays closed.
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": app_id}))
+    assert status == 422, got
+    assert len(_apps(world)) == 1
 
 
 # --- Task 6678 (STU-CF-EX-9): the stock of a part and its history never disagree ------------------
