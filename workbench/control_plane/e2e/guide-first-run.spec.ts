@@ -334,6 +334,21 @@ for (const [who, me, address] of [
   });
 }
 
+test("the one dialog on a deep link: Show me around goes to / and stop 4 rings My Day", async ({ page }) => {
+  const store = await stub(page, { neverAsked: true, setup: "open" });
+  await page.goto("/projects");
+  await oneDialog(page).getByRole("button", { name: "Show me around" }).click();
+  await expect(page).toHaveURL(/localhost:\d+\/$/);
+  await expect(card(page)).toContainText("1 of 5");
+  for (const stop of ["2 of 5", "3 of 5", "4 of 5"]) {
+    await card(page).getByRole("button", { name: "Next" }).click();
+    await expect(card(page)).toContainText(stop);
+  }
+  await expect(card(page)).not.toContainText("can't point");
+  await expect(ring(page)).toBeVisible();
+  expect(store.puts.filter((p) => "answered" in p)).toHaveLength(1);
+});
+
 test("the one dialog has no Show me around with the guide off, nor when a member changes the layout", async ({ page }) => {
   await stub(page, { neverAsked: true, setup: "open", guide: false });
   await page.goto("/");

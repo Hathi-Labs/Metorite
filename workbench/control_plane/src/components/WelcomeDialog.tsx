@@ -73,7 +73,7 @@
 
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
@@ -89,7 +89,7 @@ import { onboardingFrameOn } from "@/lib/designRefresh";
 import { visibleSections, type NavSection } from "@/lib/nav";
 import { chatFirstOn } from "@/lib/shell/chatFlag";
 import { getStartedCardOn } from "@/lib/shell/getStartedFlag";
-import { TOUR_GUIDE_ID, startGuide, useGuideAllowed } from "@/lib/shell/guide";
+import { TOUR_GUIDE_ID, TOUR_HREF, startGuide, useGuideAllowed } from "@/lib/shell/guide";
 import {
   ANSWERS,
   EMPTY_SHELL,
@@ -392,6 +392,8 @@ function WelcomeDialogInner() {
     document.querySelector<HTMLElement>('[data-testid="layout-apps"] input')?.focus();
   }, [step]);
 
+  const router = useRouter();
+  const pathname = usePathname();
   const close = () => {
     setAsking(false);
     setReopened(false);
@@ -498,10 +500,13 @@ function WelcomeDialogInner() {
   // first visit, Escape, the header's X and "Skip for now" are all a skip.
   const dismiss = () => (again ? close() : skip());
   // GD-5b: the same way out as "Skip for now", then the tour. The guide holds
-  // the start until this dialog is gone (`setWelcomeOpen`).
+  // the start until this dialog is gone (`setWelcomeOpen`). Stop 4 rings My
+  // Day, which lives on `/` only. A first visit can open on a deep link, so
+  // from any other page the member goes there first (`TOUR_HREF`, F4).
   const skipToTour = () => {
     skip();
-    startGuide(TOUR_GUIDE_ID, "welcome");
+    if (pathname === "/") startGuide(TOUR_GUIDE_ID, "welcome");
+    else router.push(TOUR_HREF);
   };
 
   const current = reopened ? shell.layout.preset.id : null;

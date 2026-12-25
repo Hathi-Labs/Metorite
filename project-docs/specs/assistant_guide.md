@@ -117,13 +117,14 @@ CRM record is written. That list is why practice never writes.
 ### 4.1 The first open
 
 The one welcome dialog of D150 (OB-4) gets a second button: **"Show me
-around"**. "Explore on my own" stays. The dialog stays the one interruption of
+around"**. The way out without a tour stays ("Skip for now"). The dialog stays the one interruption of
 `onboarding.md` P2. The tour starts only from that button, from Help → "Take
 the tour", or from the chat ("give me a tour").
 
 **In the one dialog (GD-5b, built 2026-12-24).** "Show me around" stands beside
 "Skip for now". It is the same way out: the dialog closes, the skip is stored,
-and then the tour starts. It shows on a first visit only, and only with
+and then the tour starts. A first visit can open on a deep link, so from any
+page but `/` the member goes to `/` first. It shows on a first visit only, and only with
 `GUIDE_ORGS` on for the org. "Change my layout" does not offer it. The founder
 of an Aroh build finds it in "Your company is ready".
 
