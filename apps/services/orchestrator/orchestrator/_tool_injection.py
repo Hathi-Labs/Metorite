@@ -1100,6 +1100,17 @@ def _whatsapp_tool_call(fn: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) 
     return tool_call(fn, args, kwargs)
 
 
+def _whatsapp_repeat() -> str | None:
+    """``acb_skills.whatsapp_acts.repeated_act`` for the call that
+    :func:`_whatsapp_tool_call` named, or None (task 6849). Without the module no
+    approval exists, so nothing can repeat."""
+    try:
+        from acb_skills.whatsapp_acts import repeated_act
+    except Exception:
+        return None
+    return repeated_act()
+
+
 def _card_call(fn: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     """``acb_skills.ask_tools.card_call`` for one tool call (task 3130).
 
@@ -1337,6 +1348,11 @@ def _gate_injected_tool(fn: Any) -> Any:
             # outside a WhatsApp run with writes on. Task 3130: the act key
             # of each card that this call draws.
             with _whatsapp_tool_call(fn, args, kwargs), _card_call(fn, args, kwargs):
+                # Task 6849: the approved WhatsApp act a second time, for example
+                # in the retry after a rate limit. The body never starts.
+                repeated = _whatsapp_repeat()
+                if repeated is not None:
+                    return repeated
                 _forget_card_marks()
                 result = await fn(*args, **kwargs)
             # Task 3595: an approved card whose tool said "the act ran" at
