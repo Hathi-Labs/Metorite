@@ -42,6 +42,14 @@ describe("the read", () => {
     expect(twins.removedTables).toEqual(["Clients (client)", "Visit"]);
     expect(staleLine({ staleViews: [], staleWorkflows: [], otherWorkflows: 0 })).toBeNull();
   });
+  it("names another app and its owner, and never shows its id", () => {
+    const [a, b] = ["3f0c1f0e-0000-4000-8000-000000000001", "3f0c1f0e-0000-4000-8000-000000000002"];
+    const widens = [a, b].map((id) => `Reads \`customers\` of the app \`${id}\`: list.`);
+    const app_reads = [a, b].map((app) => ({ app, object: "customers", ops: ["list"] }));
+    const read = parsed({ installs: [{ scope: "org", version: 3, widens }], app_reads, apps: { [a]: { name: 'Sto"ck', owner: "owen@example.com" } } });
+    expect(read.installs[0].widens).toEqual([
+      'Reads “customers” of "Stock" (owner owen@example.com): list.', "Reads “customers” of another app: list."]);
+  });
   it("counts the people with a share, who get the version at the press", () => {
     expect(sharedLine(parsed().sharedPeople)).toBeNull();
     expect(sharedLine(parsed({ shared_people: 1 }).sharedPeople)).toBe("1 person you shared the app with gets this version too.");

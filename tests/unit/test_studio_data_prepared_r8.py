@@ -483,6 +483,30 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
     assert opens["sync"] == {"revealed": [["invoice", "staff", "title"]]}
 
 
+def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-9a. The owner agrees to a read of another app, so the box gets its name and owner."""
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", world.a)
+
+    async def go() -> Any:
+        [(doc,)] = _admin(world, "SELECT manifest FROM apps WHERE id = CAST(:p AS uuid)", p=world.pid2)
+        doc["exports"] = [{"object": "invoice", "fields": ["title"]}]
+        for name, body in (("save_draft", doc), ("publish", {})):
+            status, got = await _route(name, world.a, OWEN, world.pid2, payload=body)
+            assert status == 200, got
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: d["actions"].append(
+            {"id": "others", "uses": f"app:{world.pid2}.invoice.list"}))
+        _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
+        _ok(await _publish(world, sha, bid))
+        return doc["name"], _ok(await _read(world, bid))
+
+    name, seen = _run(world, go)
+    assert any(world.pid2 in line for line in seen["installs"][0]["widens"])
+    assert seen["app_reads"] == [{"app": world.pid2, "object": "invoice", "ops": ["list"]}]
+    assert seen["apps"] == {world.pid2: {"name": name, "owner": OWEN}}
+
+
 def backup_mark(w: Any, bid: str) -> str:
     return _admin(w, "SELECT data_mark FROM studio_data_backups WHERE id = CAST(:b AS uuid)", b=bid)[0][0]
 

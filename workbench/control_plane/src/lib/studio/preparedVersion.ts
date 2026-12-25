@@ -10,6 +10,7 @@
  */
 import { POLL_MS, MAX_POLLS } from "./dataBackups";
 import { serverMessage } from "./draftSave";
+import { namedApps } from "./installConsent";
 import { cleanName } from "./manifestDiff";
 import { openedLines } from "./publish";
 
@@ -80,13 +81,15 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
   // hide a reach: a table `gmail` with the label "Notes" would hide `gmail.send`. \x60 is a
   // backtick. A bare one in the code hides the requests below from the scan of test_chat_parity.py.
   const quoted = (line: string): string => line.replace(/\x60([^\x60]+)\x60/g, (_, id: string) => `“${id}”`);
+  // The server writes another app as its UUID, and nobody can agree to that. So its name and its owner stand here.
+  const withApps = (lines: string[]): string[] => namedApps({ app_reads: raw.app_reads }, lines, raw.apps).widens ?? lines;
   const names = flows.map((w) => text(w.name)).filter((n): n is string => n !== null);
   return {
     backupId, version, consentHash, filesSha: text(raw.files_sha256),
     liveVersion: typeof raw.live_version === "number" ? raw.live_version : null,
     installs: list(raw.installs).filter(isObject).map((i) => ({
       scope: text(i.scope) ?? "", version: typeof i.version === "number" ? i.version : null,
-      widens: texts(i.widens).map(quoted),
+      widens: withApps(texts(i.widens)).map(quoted),
     })),
     sharedPeople: whole(raw.shared_people),
     removedTables: texts(raw.removed_objects).map(named),

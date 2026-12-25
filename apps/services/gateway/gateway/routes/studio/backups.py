@@ -33,6 +33,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common.db import mark_background, release_background
+from acb_common.studio_consent import consent as consent_of
 from acb_common.studio_consent import consent_hash, widens
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -81,6 +82,7 @@ from gateway.routes.studio.packages import (
     _version_out,
 )
 from gateway.studio import (
+    app_exports,
     data_backups,
     data_migrate,
     data_publish,
@@ -566,8 +568,9 @@ async def _restore_installs(db: Any, user: UserContext, pid: str, version: store
 async def read_prepared(package_id: str, backup_id: str,
                         user: UserContext = Depends(migrate_user)) -> dict[str, Any]:
     """What the owner reads before the press on a prepared version: the counts of its
-    migration, and each install that moves, with the consent that it asks. It writes
-    nothing."""
+    migration, and each install that moves, with the consent that it asks. A line of the
+    consent names another app by its UUID, so ``apps`` gives the name and the owner of each
+    one that the owner can open, as the install card has it (BRAIN-9a). It writes nothing."""
     pid, bid = _package_id(package_id), _backup_id(backup_id)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
@@ -597,13 +600,17 @@ async def read_prepared(package_id: str, backup_id: str,
                       for o in (m or {}).get("objects") or []}
             changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
             scopes = {i["scope"] for i in installs}
+            reads = consent_of(version.manifest).get("app_reads", [])
+            apps = await app_exports.app_names(
+                db, member=user.email, org=user.organization_id,
+                ids=frozenset(str(r["app"]) for r in reads))
             needs = await store.approval_waits(
                 db, user.email, pid, version.version, org="org" in scopes,
                 group=bool(scopes - {"org"}),
                 self_install=flags.self_install_allowed(user.organization_id))
     return {"backup_id": bid, "version": _version_out(version), "live_version": live,
             "files_sha256": files, "consent_hash": consent_hash(version.manifest),
-            "installs": installs, "shared_people": shared,
+            "installs": installs, "app_reads": reads, "apps": apps, "shared_people": shared,
             "removed_objects": waits["remove_objects"],
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
             # SHARE-2c-2: what the press opens, as the answer of a publish names it.
