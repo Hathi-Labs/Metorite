@@ -170,7 +170,7 @@ def test_an_admin_moves_a_member_up_and_the_counts_follow(client, make_org):
     r = org.move(email, "pro")
     assert r.status_code == 200, r.text
     assert r.json() == {"changed": True, "from_tier": "core", "seat_tier": "pro",
-                        "effective_at": None}
+                        "effective_at": None, "blocked": False}
     assert org.tiers(email) == ["pro"]
     grid = {p["plan_slug"]: p["assigned"] for p in client.get(
         f"/billing/summary?org_slug={org.slug}", headers=_OP).json()["seats"]}
@@ -484,6 +484,39 @@ def test_an_admin_cancels_the_change(paid):
     assert org.tiers(email) == ["pro"]
 
 
+def test_the_present_tier_means_keep_it(paid):
+    """An admin who picks Pro again takes the lower tier back."""
+    org, email = paid
+    org.move(email, "core")
+    r = org.move(email, "pro")
+    assert (r.status_code, r.json()["changed"], r.json()["effective_at"]) == (200, False, None)
+    assert org.waiting(email) is None
+    assert org.audits("seat.tier_cancel") == [(org.owner, {"email": email, "to": "core"})]
+    assert org.tiers(email) == ["pro"]
+
+
+def test_an_admin_of_a_locked_org_may_cancel(paid, eng):
+    org, email = paid
+    org.move(email, "core")
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE organization SET status = 'suspended' WHERE id = :o"),
+                     {"o": org.id})
+    assert org.cancel(email).json() == {"cancelled": True}
+
+
+def test_a_change_never_lowers_a_seat_that_came_later(paid, eng):
+    """The change outlived its seat, and the member got Pro again after that."""
+    org, email = paid
+    org.move(email, "core")
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE seat_tier_change SET created_at = now() - interval '1 day' "
+                          "WHERE organization_id = :o"), {"o": org.id})
+    org.make_due()
+    assert org.sweep() == ["stale"]
+    assert org.tiers(email) == ["pro"]
+    assert org.waiting(email) is None
+
+
 def test_a_higher_tier_drops_the_change(paid):
     org, email = paid
     org.move(email, "core")
@@ -523,6 +556,8 @@ def test_a_full_lower_tier_keeps_the_seat_and_tries_again(make_org, eng):
     assert org.sweep() == ["waits"]
     assert org.tiers(email) == ["pro"]
     assert len(org.audits("seat.tier_blocked")) == 1, "one audit row, and not one per pass"
+    org.paid_until(20)
+    assert org.move(email, "core").json()["blocked"] is True
     with eng.begin() as conn:
         who = org.store.ensure_identity(conn, email=blocker)
         org.store.release_seat(conn, org_id=org.id, plan_slug="core", identity_id=who)
@@ -540,7 +575,7 @@ def test_a_locked_org_waits(paid, eng):
                            {"o": org.id}).scalar_one()
         conn.execute(text(lock), {"s": "suspended", "o": org.id})
     assert org.sweep() == ["waits"]
-    assert org.cancel(email).status_code == 403
+    assert org.move(email, "core").status_code == 403
     assert org.tiers(email) == ["pro"]
     with eng.begin() as conn:
         conn.execute(text(lock), {"s": was, "o": org.id})

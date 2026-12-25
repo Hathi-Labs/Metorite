@@ -6349,11 +6349,12 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
 #: information_schema and pins DELETES union KEEPS_TABLES equal to it, so a
 #: new table cannot land in neither list silently.
 _ORG_PURGE_DELETES: tuple[str, ...] = (
-    # Migration 044. A scheduled tier change that waits. The audit rows stay.
+    # The membership first, then the waiting tier change (044), then the seat.
+    # The tier sweep locks in that order, and another order could deadlock.
+    "org_membership",
     "seat_tier_change",
     "seat_assignment",
     "member_ai_cap",
-    "org_membership",
     "llm_api_key",
     "provider_credential",
     # Migration 038 (CP-APP). Per-org operational state, like the placement:
@@ -8465,9 +8466,6 @@ def _tier_door_target(
     org_id, actor = _admin_scheme_context(
         conn, req, caller, roles=_SEAT_ADMIN_ROLES, request=request
     )
-    state = _org_state(conn, org_id)
-    if not capabilities_of(state).can_write_seats:
-        raise HTTPException(status_code=403, detail=f"organization is {state}; seats are locked")
     return org_id, actor, _seat_admin_target(conn, org_id=org_id, member_email=req.member_email)
 
 
@@ -8490,6 +8488,9 @@ def change_seat_tier_admin(
     **Up applies now. Down waits for the end of the paid period**, and
     ``effective_at`` in the answer is that time. With no paid time left, down
     applies now too. ``changed`` says whether the seat moved in this call.
+    ``blocked`` says that the time has come and the lower tier is full, so the
+    change waits for a free seat. **The present tier means "keep it"**: it
+    cancels a change that waits.
 
     **One transaction** releases the old seat and takes the new one, so nobody
     reads two live tiers or none. A refusal raises, and the old seat stays.
@@ -8502,6 +8503,11 @@ def change_seat_tier_admin(
         if req.seat_tier not in ranks:
             raise HTTPException(status_code=400, detail="unknown seat tier")
         org_id, actor, target_id = _tier_door_target(conn, req, caller, request)
+        state = _org_state(conn, org_id)
+        if not capabilities_of(state).can_write_seats:
+            raise HTTPException(
+                status_code=403, detail=f"organization is {state}; seats are locked"
+            )
         status = store.lock_membership(conn, org_id=org_id, identity_id=target_id)
         if status is None or status in _SEATLESS_MEMBERSHIP_STATUSES:
             raise _tier_refusal("member_inactive", "This person is not an active member.")
@@ -8515,8 +8521,12 @@ def change_seat_tier_admin(
             "from_tier": before,
             "seat_tier": req.seat_tier,
             "effective_at": None,
+            "blocked": False,
         }
         if before == req.seat_tier:
+            _cancel_waiting_change(
+                conn, org_id=org_id, identity_id=target_id, email=req.member_email, actor=actor
+            )
             return said
         detail = {"email": req.member_email, "from": before, "to": req.seat_tier}
 
@@ -8550,7 +8560,12 @@ def change_seat_tier_admin(
                 actor=actor,
             )
         waits = store.scheduled_tier_change(conn, org_id=org_id, identity_id=target_id)
-        return {**said, "effective_at": waits["effective_at"].isoformat() if waits else None}
+        assert waits is not None  # written above, and the membership row is locked
+        return {
+            **said,
+            "effective_at": waits["effective_at"].isoformat(),
+            "blocked": waits["blocked_at"] is not None,
+        }
 
 
 @app.post("/registry/seats/tier/cancel")
@@ -8562,21 +8577,26 @@ def cancel_seat_tier_change_admin(
     """Cancel the tier change that waits for one member (PLN-3b).
 
     The member keeps the present seat. With nothing to cancel it answers
-    ``{cancelled: false}`` and writes no audit row.
+    ``{cancelled: false}`` and writes no audit row. It works in a locked org too,
+    as a release does. Else the sweep could apply the change right after the org
+    opens again, before the admin can cancel it.
     """
     with get_engine().begin() as conn:
         org_id, actor, target_id = _tier_door_target(conn, req, caller, request)
         store.lock_membership(conn, org_id=org_id, identity_id=target_id)
-        dropped = store.cancel_tier_change(conn, org_id=org_id, identity_id=target_id)
-        if dropped is not None:
-            _audit(
-                conn,
-                org_id,
-                "seat.tier_cancel",
-                {"email": req.member_email, "to": dropped},
-                actor=actor,
-            )
-    return {"cancelled": dropped is not None}
+        dropped = _cancel_waiting_change(
+            conn, org_id=org_id, identity_id=target_id, email=req.member_email, actor=actor
+        )
+    return {"cancelled": dropped}
+
+
+def _cancel_waiting_change(
+    conn, *, org_id: str, identity_id: str, email: str, actor: str
+) -> bool:
+    dropped = store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
+    if dropped is not None:
+        _audit(conn, org_id, "seat.tier_cancel", {"email": email, "to": dropped}, actor=actor)
+    return dropped is not None
 
 
 def _lock_tiers_and_read(
@@ -8644,7 +8664,7 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
     ``gone``: another sweep or a door took it first. ``waits``: the org is
     locked, or the lower tier is full, and the next pass tries again. The member
     keeps the present seat, so nobody is ever without one. ``stale``: the member
-    holds another tier now, so the row says nothing. ``applied``: the seat moved.
+    holds another tier or a newer seat, so the row says nothing. ``applied``: the seat moved.
     """
     status = store.lock_membership(conn, org_id=org_id, identity_id=identity_id)
     change = store.scheduled_tier_change(
@@ -8657,7 +8677,11 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
     present = _lock_tiers_and_read(
         conn, org_id=org_id, identity_id=identity_id, ranks=store.seat_tier_ranks(conn)
     )
-    if status is None or present != change["from_tier"]:
+    if (
+        status is None
+        or present != change["from_tier"]
+        or not store.tier_change_is_current(conn, org_id=org_id, identity_id=identity_id)
+    ):
         store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
         return "stale"
     detail = {"email": email, "from": present, "to": change["to_tier"]}

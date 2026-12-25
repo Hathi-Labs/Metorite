@@ -134,6 +134,7 @@ __all__ = [
     "set_order_status",
     "set_provider_order_id",
     "spend_named_seat_tier",
+    "tier_change_is_current",
     "try_assign_seat",
     "upsert_org_app",
     "usage_billed",
@@ -502,12 +503,12 @@ def schedule_tier_change(
         text(
             """
             INSERT INTO seat_tier_change AS c
-                (organization_id, user_identity_id, from_tier, to_tier, effective_at)
-            VALUES (:org, :i, :from_tier, :to_tier, :at)
+                (organization_id, user_identity_id, from_tier, to_tier, effective_at, created_at)
+            VALUES (:org, :i, :from_tier, :to_tier, :at, clock_timestamp())
             ON CONFLICT (organization_id, user_identity_id) DO UPDATE
                 SET from_tier = EXCLUDED.from_tier, to_tier = EXCLUDED.to_tier,
                     effective_at = EXCLUDED.effective_at, blocked_at = NULL,
-                    created_at = now()
+                    created_at = EXCLUDED.created_at
                 WHERE (c.from_tier, c.to_tier) <> (EXCLUDED.from_tier, EXCLUDED.to_tier)
             RETURNING effective_at
             """
@@ -535,6 +536,24 @@ def scheduled_tier_change(
         {"org": org_id, "i": identity_id},
     ).mappings().first()
     return None if row is None else dict(row)
+
+
+def tier_change_is_current(conn: Connection, *, org_id: str, identity_id: str) -> bool:
+    """False when the member took the present seat AFTER the change was asked.
+
+    A release drops the change, but the two can cross in one instant. The change
+    then outlives its seat, and it must not lower a seat that came later.
+    """
+    return conn.execute(
+        text(
+            "SELECT 1 FROM seat_tier_change c JOIN seat_assignment a "
+            "ON a.organization_id = c.organization_id "
+            "AND a.user_identity_id = c.user_identity_id AND a.plan_slug = c.from_tier "
+            "WHERE c.organization_id = :org AND c.user_identity_id = :i "
+            "AND a.released_at IS NULL AND a.assigned_at <= c.created_at"
+        ),
+        {"org": org_id, "i": identity_id},
+    ).first() is not None
 
 
 def cancel_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
