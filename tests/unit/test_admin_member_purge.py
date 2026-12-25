@@ -528,6 +528,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "group_memberships": 2,
         # TC-2a: her one named read of a team chat. The chat stays.
         "team_chat_readers": 1,
+        # FO-77: the fake holds no matched phone of the member.
+        "team_chat_matches": 0,
         "room_participations": 1,
         "app_grants": 1,
         "app_tool_grants": 1,
