@@ -1019,7 +1019,8 @@ def test_the_parity_rows_name_the_two_tools() -> None:
     for key, tool in rows.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
     # PAR-8a paid the other 18 rows (18 to 0): test_studio_workflow_acts.py.
-    assert cp.DEBT_CEILING["workflows"] == 0
+    # FO-61a (task 4475) added Safe test (0 to 1). Task 6794 pays it.
+    assert cp.DEBT_CEILING["workflows"] == 1
 
 
 # -- 12. The gateway field ----------------------------------------------------------
