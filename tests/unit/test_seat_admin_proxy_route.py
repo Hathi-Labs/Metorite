@@ -303,6 +303,17 @@ class TestTheOutboundWire:
             "seat_tier": "pro",
         }
 
+    def test_a_cancel_forwards_the_session_actor(self, wired, monkeypatch):
+        seen = self._seen_for(monkeypatch, body={"cancelled": True})
+        r = _client(PERSON).post(
+            "/seats/tier/cancel", json={"member_email": "target@customer.example"})
+        assert r.status_code == 200
+        assert seen["url"].endswith("/registry/seats/tier/cancel")
+        assert seen["body"] == {
+            "actor_email": "admin@customer.example",
+            "member_email": "target@customer.example",
+        }
+
     def test_a_tier_change_that_names_an_actor_is_refused(self, wired, monkeypatch):
         seen = self._seen_for(monkeypatch)
         r = _client(PERSON).post("/seats/tier", json={

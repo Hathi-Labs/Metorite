@@ -141,6 +141,7 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     "/registry/seats": "seat_admin",
     "/registry/seats/release": "seat_admin",
     "/registry/seats/tier": "seat_admin",
+    "/registry/seats/tier/cancel": "seat_admin",
     # WS-31 CP-2h slice 1, 2026-08-24 — the D-SEAT-4 seat READ, on the SAME
     # capability as the two writes above. Deliberately not a fifth capability:
     # the Seats tab is an admin surface, so "may read the grid and the roster"

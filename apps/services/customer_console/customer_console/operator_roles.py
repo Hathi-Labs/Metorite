@@ -165,6 +165,7 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     ("POST", "/registry/seats"): _R(EDITOR),
     # PLN-3: it moves one member to another tier, inside the seats the org holds.
     ("POST", "/registry/seats/tier"): _R(EDITOR),
+    ("POST", "/registry/seats/tier/cancel"): _R(EDITOR),
     # The dual-arm resolve door. It mints identities and consumes Core
     # seats like the seat doors above, so the same rank. It had NO row
     # until 2026-08-30 — check_route fails CLOSED, so every signed-in

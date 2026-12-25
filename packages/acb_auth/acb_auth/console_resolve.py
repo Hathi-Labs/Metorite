@@ -903,6 +903,18 @@ async def change_seat_tier_on_console(
     )
 
 
+async def cancel_seat_tier_change_on_console(
+    *, actor_email: str, member_email: str
+) -> tuple[int, dict[str, Any]]:
+    """Cancel the tier change that waits for a member, on the same door (PLN-3b)."""
+    if not is_wired():
+        raise ConsoleSeatWriteUnavailable("unwired")
+    return await _post_seat_call(
+        "/registry/seats/tier/cancel",
+        {"actor_email": actor_email, "member_email": member_email},
+    )
+
+
 async def seat_overview_on_console(
     *, actor_email: str
 ) -> tuple[int, dict[str, Any]]:

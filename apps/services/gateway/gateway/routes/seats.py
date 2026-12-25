@@ -1,4 +1,4 @@
-"""The customer seat-admin proxy: ``POST /seats/{assign,release,tier}`` + ``GET /seats/overview``.
+"""The customer seat-admin proxy: ``POST /seats/{assign,release,tier,tier/cancel}`` + ``GET /seats/overview``.
 
 Spec: ``project-docs/specs/subscription_console.md`` SC-2a (the gateway-tier
 transport) · ``customer_console.md`` §6 item (h) / §9 residual 7 (RESOLVED
@@ -76,6 +76,7 @@ from acb_auth import UserContext, get_current_user
 from acb_auth.console_resolve import (
     ConsoleSeatWriteUnavailable,
     assign_seat_on_console,
+    cancel_seat_tier_change_on_console,
     change_seat_tier_on_console,
     is_wired,
     release_seat_on_console,
@@ -309,5 +310,32 @@ async def change_seat_tier(
         )
     except ConsoleSeatWriteUnavailable as exc:
         _log.warning("seats.tier_unavailable", error=str(exc)[:200])
+        return JSONResponse(status_code=503, content=dict(_UNAVAILABLE))
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+@router.post("/tier/cancel")
+async def cancel_seat_tier_change(
+    request: Request,
+    user: Annotated[UserContext, Depends(get_current_user)] = None,  # type: ignore[assignment]
+) -> Any:
+    """Cancel the tier change that waits for a member — relays the Console answer.
+
+    Same posture as :func:`change_seat_tier`. The body is ``{member_email}``.
+    """
+    if not is_wired():
+        return _unwired_refusal()
+
+    body = await _read_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+
+    try:
+        status_code, payload = await cancel_seat_tier_change_on_console(
+            actor_email=(user.email or "") if user else "",
+            member_email=str(body.get("member_email") or ""),
+        )
+    except ConsoleSeatWriteUnavailable as exc:
+        _log.warning("seats.tier_cancel_unavailable", error=str(exc)[:200])
         return JSONResponse(status_code=503, content=dict(_UNAVAILABLE))
     return JSONResponse(status_code=status_code, content=payload)

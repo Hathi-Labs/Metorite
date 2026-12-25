@@ -1,4 +1,6 @@
-"""PLN-3a — move a member to a higher seat tier in one transaction (task 1282).
+"""PLN-3 — move a member to another seat tier (tasks 1282 and 6788).
+
+Up applies now, in one transaction. Down waits for the end of the paid period.
 
 Spec: ``project-docs/specs/seat_plans.md`` §5.4 and §11.2.
 
@@ -112,11 +114,41 @@ class Org:
                 "WHERE s.organization_id = :o AND u.email = :e AND s.released_at IS NULL"),
                 {"o": self.id, "e": email}).scalars())
 
-    def audits(self) -> list[tuple[str, dict]]:
+    def audits(self, action: str = "seat.tier_change") -> list[tuple[str, dict]]:
         with self.eng.connect() as conn:
             return [(r[0], r[1]) for r in conn.execute(text(
                 "SELECT actor, detail FROM control_audit WHERE organization_id = :o "
-                "AND action = 'seat.tier_change' ORDER BY id"), {"o": self.id})]
+                "AND action = :a ORDER BY id"), {"o": self.id, "a": action})]
+
+    def cancel(self, email: str):
+        return self.client.post(
+            _DOOR + "/cancel", headers={"Authorization": f"Bearer {self.key}"},
+            json={"member_email": email, "actor_email": self.owner})
+
+    def paid_until(self, days: int | None) -> None:
+        """Set the end of the paid period, ``days`` from today. None is a trial."""
+        with self.eng.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO org_subscription (organization_id, current_period_end) VALUES (:o, "
+                "(now() AT TIME ZONE 'UTC')::date + CAST(:d AS int)) ON CONFLICT "
+                "(organization_id) DO UPDATE SET current_period_end = "
+                "EXCLUDED.current_period_end"), {"o": self.id, "d": days})
+
+    def waiting(self, email: str) -> str | None:
+        with self.eng.connect() as conn:
+            return conn.execute(text(
+                "SELECT c.to_tier FROM seat_tier_change c JOIN user_identity u "
+                "ON u.id = c.user_identity_id WHERE c.organization_id = :o AND u.email = :e"),
+                {"o": self.id, "e": email}).scalar_one_or_none()
+
+    def make_due(self) -> None:
+        with self.eng.begin() as conn:
+            conn.execute(text("UPDATE seat_tier_change SET effective_at = now() - interval "
+                              "'1 minute' WHERE organization_id = :o"), {"o": self.id})
+
+    def sweep(self) -> list[str]:
+        from customer_console import main
+        return [what for org, what in main._sweep_tier_changes_once() if org == self.id]
 
 
 @pytest.fixture
@@ -137,7 +169,8 @@ def test_an_admin_moves_a_member_up_and_the_counts_follow(client, make_org):
     email = org.member()
     r = org.move(email, "pro")
     assert r.status_code == 200, r.text
-    assert r.json() == {"changed": True, "from_tier": "core", "seat_tier": "pro"}
+    assert r.json() == {"changed": True, "from_tier": "core", "seat_tier": "pro",
+                        "effective_at": None}
     assert org.tiers(email) == ["pro"]
     grid = {p["plan_slug"]: p["assigned"] for p in client.get(
         f"/billing/summary?org_slug={org.slug}", headers=_OP).json()["seats"]}
@@ -173,13 +206,6 @@ def test_a_full_tier_refuses_and_changes_nothing(make_org):
     assert r.json()["detail"]["buy_more"]["plan_name"] == "Pro"
     assert org.tiers(late) == ["core"]
     assert len(org.audits()) == 1
-
-
-def test_a_move_down_waits_for_the_schedule(make_org):
-    org = make_org(pro=1)
-    email = org.member("pro")
-    assert _reason(org.move(email, "core")) == "downgrade_not_available"
-    assert org.tiers(email) == ["pro"]
 
 
 def test_the_move_spends_the_tier_of_the_invite(make_org, eng):
@@ -375,3 +401,216 @@ def test_an_operator_seat_and_a_first_sign_in_do_not_deadlock(client, make_org, 
     t.join(timeout=30)
     assert said == [200]
     assert org.tiers(email) == ["core"]
+
+
+# ── A lower tier waits for the end of the paid period (PLN-3b) ──────────────
+
+
+@pytest.fixture
+def paid(make_org):
+    """An org with 20 paid days left, and one member on Pro."""
+    org = make_org(pro=2, top=2)
+    org.paid_until(20)
+    return org, org.member("pro")
+
+
+def test_a_lower_tier_waits_and_then_applies_once(paid):
+    from datetime import UTC, datetime, time, timedelta
+
+    org, email = paid
+    r = org.move(email, "core")
+    assert r.status_code == 200, r.text
+    due = datetime.combine(datetime.now(UTC).date() + timedelta(days=20), time(), UTC)
+    said = r.json()
+    assert (said["changed"], said["from_tier"], said["seat_tier"]) == (False, "pro", "core")
+    assert datetime.fromisoformat(said["effective_at"]) == due
+    assert org.tiers(email) == ["pro"]
+    assert org.sweep() == [], "the change ran before its time"
+
+    org.make_due()
+    assert org.sweep() == ["applied"]
+    assert org.tiers(email) == ["core"]
+    assert org.waiting(email) is None
+    assert org.sweep() == []
+    assert org.audits() == [("system", {"email": email, "from": "pro", "to": "core"})]
+    ((actor, detail),) = org.audits("seat.tier_schedule")
+    assert actor == org.owner and detail["effective_at"].startswith(due.date().isoformat())
+
+
+@pytest.mark.parametrize("days", [None, 0, -3])
+def test_with_no_paid_time_left_a_lower_tier_applies_now(make_org, days):
+    org = make_org(pro=1)
+    org.paid_until(days)
+    email = org.member("pro")
+    r = org.move(email, "core")
+    assert r.json()["changed"] is True and r.json()["effective_at"] is None
+    assert org.tiers(email) == ["core"]
+
+
+def test_an_org_with_no_subscription_applies_now(make_org):
+    org = make_org(pro=1)
+    email = org.member("pro")
+    assert org.move(email, "core").json()["changed"] is True
+
+
+def test_the_due_time_is_frozen(paid, eng):
+    """A renewal moves the period. The change still applies at the first end."""
+    org, email = paid
+    first = org.move(email, "core").json()["effective_at"]
+    org.paid_until(50)
+    assert org.move(email, "core").json()["effective_at"] == first
+    assert len(org.audits("seat.tier_schedule")) == 1
+
+
+def test_a_second_lower_tier_replaces_the_first(make_org):
+    org = make_org(pro=1, top=1)
+    org.paid_until(20)
+    email = org.member("max")
+    org.move(email, "pro")
+    org.move(email, "core")
+    assert org.waiting(email) == "core"
+    org.make_due()
+    assert org.sweep() == ["applied"]
+    assert org.tiers(email) == ["core"]
+
+
+def test_an_admin_cancels_the_change(paid):
+    org, email = paid
+    org.move(email, "core")
+    assert org.cancel(email).json() == {"cancelled": True}
+    assert org.cancel(email).json() == {"cancelled": False}
+    assert org.waiting(email) is None
+    assert org.audits("seat.tier_cancel") == [(org.owner, {"email": email, "to": "core"})]
+    assert org.tiers(email) == ["pro"]
+
+
+def test_a_higher_tier_drops_the_change(paid):
+    org, email = paid
+    org.move(email, "core")
+    assert org.move(email, "max").status_code == 200
+    assert org.waiting(email) is None
+    assert org.tiers(email) == ["max"]
+
+
+def test_a_removed_member_drops_the_change(paid, eng):
+    org, email = paid
+    org.move(email, "core")
+    with eng.begin() as conn:
+        who = org.store.ensure_identity(conn, email=email)
+        org.store.remove_member(conn, org_id=org.id, identity_id=who)
+    assert org.waiting(email) is None
+
+
+def test_a_released_seat_drops_the_change_and_another_plan_does_not(paid, eng):
+    org, email = paid
+    org.move(email, "core")
+    with eng.begin() as conn:
+        who = org.store.ensure_identity(conn, email=email)
+        org.store.release_seat(conn, org_id=org.id, plan_slug="center-ops", identity_id=who)
+    assert org.waiting(email) == "core"
+    with eng.begin() as conn:
+        org.store.release_seat(conn, org_id=org.id, plan_slug="pro", identity_id=who)
+    assert org.waiting(email) is None
+
+
+def test_a_full_lower_tier_keeps_the_seat_and_tries_again(make_org, eng):
+    org = make_org(core=2, pro=1)  # the owner holds one Standard seat
+    org.paid_until(20)
+    blocker, email = org.member("core"), org.member("pro")
+    org.move(email, "core")
+    org.make_due()
+    assert org.sweep() == ["waits"]
+    assert org.sweep() == ["waits"]
+    assert org.tiers(email) == ["pro"]
+    assert len(org.audits("seat.tier_blocked")) == 1, "one audit row, and not one per pass"
+    with eng.begin() as conn:
+        who = org.store.ensure_identity(conn, email=blocker)
+        org.store.release_seat(conn, org_id=org.id, plan_slug="core", identity_id=who)
+    assert org.sweep() == ["applied"]
+    assert org.tiers(email) == ["core"]
+
+
+def test_a_locked_org_waits(paid, eng):
+    org, email = paid
+    org.move(email, "core")
+    org.make_due()
+    lock = "UPDATE organization SET status = :s WHERE id = :o"
+    with eng.begin() as conn:
+        was = conn.execute(text("SELECT status FROM organization WHERE id = :o"),
+                           {"o": org.id}).scalar_one()
+        conn.execute(text(lock), {"s": "suspended", "o": org.id})
+    assert org.sweep() == ["waits"]
+    assert org.cancel(email).status_code == 403
+    assert org.tiers(email) == ["pro"]
+    with eng.begin() as conn:
+        conn.execute(text(lock), {"s": was, "o": org.id})
+    assert org.sweep() == ["applied"]
+
+
+def test_two_sweeps_at_once_apply_the_change_once(paid, eng):
+    from customer_console import main
+
+    org, email = paid
+    org.move(email, "core")
+    org.make_due()
+    said: list[str] = []
+
+    def second() -> None:
+        with main.get_engine().begin() as conn:
+            said.append(main._apply_due_tier_change(
+                conn, org_id=org.id, identity_id=who, email=email))
+
+    with eng.connect() as conn:
+        trans = conn.begin()
+        who = org.store.ensure_identity(conn, email=email)
+        assert main._apply_due_tier_change(
+            conn, org_id=org.id, identity_id=who, email=email) == "applied"
+        t = threading.Thread(target=second, daemon=True)
+        t.start()
+        t.join(timeout=1.5)
+        waited = t.is_alive()
+        trans.commit()
+    t.join(timeout=30)
+    assert waited, "the second sweep did not wait for the first"
+    assert said == ["gone"]
+    assert org.tiers(email) == ["core"]
+    assert len(org.audits()) == 1
+
+
+def test_one_bad_change_does_not_stop_the_next(make_org, monkeypatch):
+    from customer_console import main
+
+    org = make_org(pro=2)
+    org.paid_until(20)
+    first, second = org.member("pro"), org.member("pro")
+    org.move(first, "core")
+    org.move(second, "core")
+    org.make_due()
+    real = main._apply_due_tier_change
+
+    def bad(conn, *, email, **kw):
+        if email == first:
+            raise RuntimeError("bad row")
+        return real(conn, email=email, **kw)
+
+    monkeypatch.setattr(main, "_apply_due_tier_change", bad)
+    assert sorted(org.sweep()) == ["applied", "failed"]
+    assert (org.tiers(first), org.tiers(second)) == (["pro"], ["core"])
+
+
+def test_the_console_runs_the_sweep():
+    import inspect
+
+    from customer_console import main
+
+    assert "_tier_change_sweeper()" in inspect.getsource(main._lifespan)
+
+
+def test_a_sign_in_never_reads_no_seat_during_a_switch():
+    """Two reads could fall on both sides of the commit. One statement cannot."""
+    import inspect
+
+    from customer_console import main
+
+    body = inspect.getsource(main._holds_seat_tier)
+    assert body.count("store.") == 1
