@@ -7,15 +7,15 @@ tree, and a pack that ran and that the words name leaves only for a pack that
 the words name too (STL-4, order 5). So the load of ``projects-plan`` refused at
 the 128 tools of a request.
 
-``create_project`` is a tool of the core pack now, and a count of action
-points names ``projects-bulk``. No case here calls a model. Each case names,
-in its docstring, the mutation that turns it red (R7).
+``create_project`` is in ``projects-bulk`` now, beside ``create_tasks``, and the
+words "new project" and "sub-projects" name that pack. So one pack makes the
+project, its subprojects and its tasks. No case here calls a model. Each case
+names, in its docstring, the mutation that turns it red (R7).
 
 Run: ``uv run pytest tests/unit/test_projects_plan_request.py -q``.
 """
 from __future__ import annotations
 
-import time
 from typing import Any
 
 import pytest
@@ -92,90 +92,45 @@ def _ran(run: tp.PackRun, slug: str) -> None:
 @pytest.mark.parametrize(("words", "want"), [
     (FIRST, {CORE: "words", BULK: "words"}),
     (SECOND, {CORE: "words", BULK: "words"}),
-    (PARTS, {CORE: "words"}),
-    (NEW, {CORE: "words"}),
+    (PARTS, {BULK: "words"}),
+    (NEW, {BULK: "words"}),
     (YES, {}),
 ])
 def test_the_words_of_the_plan_request_name_their_packs(
     words: str, want: dict[str, str],
 ) -> None:
-    """The layer is "words" for the bulk pack too, so a load can move it out
-    (``PackRun.spare``, order 2). Mutation: put a "project" phrase back in the
-    plan words, or drop the count pattern -> red."""
+    """Mutation: put a "project" phrase back in the plan words, or drop
+    "sub-projects" from the bulk words -> red."""
     assert _layers(words) == want
 
 
-@pytest.mark.parametrize("words", [
-    "Create 53 action points", "add these 12 action items", "Load all the action points",
-    "make twelve to-dos from this list", "Please set up 5 new tasks for Priya",
-    "all 53 action points as tasks", "turn the list into 8 tasks",
-])
-def test_a_count_of_new_tasks_names_the_bulk_pack(words: str) -> None:
-    """Mutation: drop a verb or a noun of ``_TASK_COUNT`` -> red."""
-    assert tp.matched_layer(BULK, words) == "words", words
+def test_the_repository_words_name_the_planning_pack() -> None:
+    """``set_project_github_repo`` is a setting of a project, so it is in
+    ``projects-plan``. Mutation: leave its words in the bulk pack -> red."""
+    assert "set_project_github_repo" in _tools([PLAN])
+    assert _layers("Link the GitHub repo acme/widgets") == {PLAN: "words"}
 
 
-@pytest.mark.parametrize("words", [
-    "Show my 5 tasks", "What are the 3 action items of the meeting?",
-    "Create a task with 3 action points", "Create 1 task", "Add 5 slides to the deck",
-    "Add the 3 action items to the email", "Send Ravi the 4 action items",
-    "add these six tasks to the next cycle", "Create a report. I closed 9 tasks", "Add a note on the 2 deals",
-])
-def test_a_count_that_makes_no_tasks_names_no_bulk_pack(words: str) -> None:
-    """Mutation: drop the verb, the count or the lookaheads -> red."""
-    assert tp.matched_layer(BULK, words) is None, words
-
-
-def test_the_count_pattern_is_linear() -> None:
-    """Mutation: an unbounded gap in the pattern -> a long paste stalls -> red."""
-    began = time.perf_counter()
-    for text in ("create " * 20000, "add 5 new " * 10000, "all the " * 20000,
-                 "create project with " * 5000):
-        assert tp.matched_layer(BULK, text) is None
-    assert time.perf_counter() - began < 5
-
-
-# ── 2. The first request holds the tool ─────────────────────────────────────
+# ── 2. The first request holds the tools ────────────────────────────────────
 
 
 @pytest.mark.parametrize("surface", ["", "projects"])
 @pytest.mark.parametrize("words", [FIRST, SECOND])
-def test_the_first_request_holds_create_project_and_the_bulk_tools(
-    words: str, surface: str,
-) -> None:
+def test_the_first_request_holds_each_tool_of_the_plan(words: str, surface: str) -> None:
     """The reproduction. A base of 80 tools is the base of production with a
-    connected MCP server. 80 + 24 + 23 = 127 of 128. Mutation: move
+    connected MCP server. 80 + 23 + 23 = 126 of 128. Mutation: move
     ``create_project`` back to ``projects-plan`` -> red."""
     choice = tp.choose(_turn(words, surface), allowed=EVERY, base_tools=80)
     assert choice.slugs == (CORE, BULK) and choice.skipped == (), choice
-    assert {"create_project", "create_tasks"} <= _tools(choice.slugs)
-    assert 80 + len(_tools(choice.slugs)) <= tp.SEAMLESS_REQUEST_TOOLS
+    assert {"create_project", "create_tasks", "projects_tree"} <= _tools(choice.slugs)
+    assert 80 + len(_tools(choice.slugs)) == 126 <= tp.SEAMLESS_REQUEST_TOOLS
 
 
-async def test_the_bulk_pack_loads_after_a_read_of_the_tree(store) -> None:
-    """The model read the tree and made the project, so ``projects`` ran. The
-    words name no bulk work. ``projects-bulk`` still joins it at a base of 80,
-    through the real loader. Mutation: 26 tools in the core pack -> the load
-    refuses -> red."""
-    turn = _turn(PARTS)
-    choice = tp.choose(turn, allowed=EVERY, base_tools=80)
-    assert choice.slugs == (CORE,) and "create_project" in _tools(choice.slugs), choice
-    run = _run(turn, choice)
-    _ran(run, CORE)
-    live = await _pack_live((CORE,), 80)
-    loader = _set_loader(run, (BULK,))
-    with _in_run(loader):
-        answer = await _call_with(loader, {"packs": [BULK]}, live)
-    assert answer.startswith("Loaded the Projects bulk"), answer
-    assert run.holds() == (CORE, BULK) and len(live) <= tp.SEAMLESS_REQUEST_TOOLS
-
-
-async def test_past_the_room_the_two_packs_still_swap(store) -> None:
-    """At a base of 90 the two packs do not fit together, and the bulk pack
-    takes the place of the core pack (``replaces_core``). The words brought it
-    in, so a load of the core pack moves it out, and once the project exists a
-    load brings it back. Mutation: give the count pattern the layer
-    "reference" -> the bulk pack never leaves -> red."""
+async def test_past_the_room_the_two_packs_swap(store) -> None:
+    """At a base of 90 the two packs do not fit together. The bulk pack takes
+    the first request (``replaces_core``). A tool of the held pack ran, and the
+    words name both packs, so each load moves the other pack out (STL-4, order
+    5). Mutation: drop the sub-project words from the bulk pack -> red."""
     turn = _turn(FIRST)
     choice = tp.choose(turn, allowed=EVERY, base_tools=90)
     assert choice.slugs == (BULK,) and choice.skipped == (CORE,), choice
@@ -183,30 +138,52 @@ async def test_past_the_room_the_two_packs_still_swap(store) -> None:
     live = await _pack_live((BULK,), 90)
     loader = _set_loader(run, (CORE,))
     with _in_run(loader):
-        assert (await _call_with(loader, {"packs": [CORE]}, live)).startswith("Loaded the Projects")
-        assert run.holds() == (CORE,)
-        _ran(run, CORE)
-        assert (await _call_with(loader, {"packs": [BULK]}, live)).startswith("Loaded the Projects")
-    assert run.holds() == (BULK,) and len(live) <= tp.SEAMLESS_REQUEST_TOOLS
+        for held, incoming in ((BULK, CORE), (CORE, BULK)):
+            _ran(run, held)
+            answer = await _call_with(loader, {"packs": [incoming]}, live)
+            assert answer.startswith("Loaded the Projects"), answer
+            assert run.holds() == (incoming,) and len(live) <= tp.SEAMLESS_REQUEST_TOOLS
 
 
-# ── 3. The two follow-up turns ──────────────────────────────────────────────
+# ── 3. The follow-up turns ──────────────────────────────────────────────────
 
 
-async def test_the_follow_up_turns_keep_the_tool(store) -> None:
-    """The model read the tree in turn 1, so the core pack is sticky. "yes,
-    create it" loads nothing by its words, and the pack stays. Mutation: move
-    ``create_project`` back to ``projects-plan`` -> red."""
+async def _next_turn(words: str, used: str) -> tuple[tp.PackTurn, tp.Choice]:
+    """Turn 1 sends FIRST, and a tool of *used* ran. This is turn 2, *words*."""
+    turn = await tp.begin_turn(ORG, SESSION, MEMBER, FIRST)
+    run = _run(turn, tp.choose(turn, allowed=EVERY, base_tools=80))
+    _ran(run, used)
+    assert await tp.note_used(used, {tp.PACKS_KEY: run})
+    turn = await tp.begin_turn(ORG, SESSION, MEMBER, words)
+    return turn, tp.choose(turn, allowed=EVERY, base_tools=80)
+
+
+async def test_yes_create_it_keeps_the_sticky_bulk_pack(store) -> None:
+    """"yes, create it" names no pack, and the sticky pack holds the tool.
+    Mutation: move ``create_project`` back to ``projects-plan`` -> red."""
     with _tenant():
-        turn = await tp.begin_turn(ORG, SESSION, MEMBER, FIRST)
-        run = _run(turn, tp.choose(turn, allowed=EVERY, base_tools=80))
-        _ran(run, CORE)
-        assert await tp.note_used(CORE, {tp.PACKS_KEY: run})
-        for words, layer in ((PARTS, "sticky"), (YES, "sticky")):
-            turn = await tp.begin_turn(ORG, SESSION, MEMBER, words)
-            choice = tp.choose(turn, allowed=EVERY, base_tools=80)
-            assert choice.layers.get(CORE) == layer, (words, choice)
-            assert "create_project" in _tools(choice.slugs), (words, choice)
+        _next, choice = await _next_turn(YES, BULK)
+    assert choice.layers == {BULK: "sticky"}, choice
+    assert "create_project" in _tools(choice.slugs)
+
+
+async def test_with_only_the_core_pack_sticky_the_loader_brings_the_bulk_pack(store) -> None:
+    """The member's chat: the model only read the tree, so only ``projects`` is
+    sticky. It reads again, then loads the bulk pack at a base of 80 through
+    the real loader. Mutation: move ``create_project`` back to
+    ``projects-plan`` (26 tools: 129) -> red."""
+    with _tenant():
+        turn, choice = await _next_turn(YES, CORE)
+    assert choice.layers == {CORE: "sticky"}, choice
+    run = _run(turn, choice)
+    _ran(run, CORE)
+    live = await _pack_live((CORE,), 80)
+    loader = _set_loader(run, (BULK,))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": [BULK]}, live)
+    assert answer.startswith("Loaded the Projects bulk"), answer
+    assert run.holds() == (CORE, BULK) and len(live) == 126
+    assert "create_project" in _tools(run.holds())
 
 
 # ── 4. The rules ────────────────────────────────────────────────────────────
@@ -216,22 +193,28 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def test_the_core_rules_say_how_to_make_a_plan_with_many_parts() -> None:
-    """Mutation: drop a sentence, or leave the create line in the plan rules
-    -> red."""
-    rules = _flat(tp.rules_for(CORE))
-    assert ("create_project makes a space, a folder, a project or a subproject (kind, "
-            "parent). Its card names the parent.") in rules
+def test_the_bulk_rules_say_how_to_make_a_plan_with_many_parts() -> None:
+    """Mutation: drop a sentence -> red."""
+    rules = _flat(tp.rules_for(BULK))
+    assert ("create_project makes a space, a folder, a project or a subproject. "
+            "Its card names the parent.") in rules
     assert ("For a plan with many parts, make the project first and wait for its receipt. "
-            "Then make all subprojects in one step. Then load projects-bulk and make the "
-            "tasks, one call for each subproject, with owner and due date.") in rules
-    plan = _flat(tp.rules_for(PLAN))
-    assert "create_project" not in plan
-    assert "update_project and edit_project change a project." in plan
+            "Then make all subprojects in one step. Then make one create_tasks call for "
+            "each subproject, with owner and due date.") in rules
 
 
-def test_the_core_rules_never_refuse_the_work_of_an_offered_pack() -> None:
+def test_the_plan_rules_hold_the_repository_and_no_new_project() -> None:
+    """Mutation: leave the create line in the plan rules, or the repository
+    line in the bulk rules -> red."""
+    plan, bulk = _flat(tp.rules_for(PLAN)), _flat(tp.rules_for(BULK))
+    assert "create_project" not in plan and "set_project_github_repo" not in bulk
+    assert "set_project_github_repo links a project to one GitHub repository" in plan
+
+
+def test_the_core_rules_send_a_new_project_to_the_bulk_pack() -> None:
     """The chat said "I cannot create a project" while a pack held the tool.
-    Mutation: drop the sentence -> red."""
+    Mutation: drop a sentence -> red."""
+    rules = _flat(tp.rules_for(CORE))
     assert ("Never say that you cannot do work that an offered pack holds. "
-            "Load it first.") in _flat(tp.rules_for(CORE))
+            "Load it first.") in rules
+    assert "projects-bulk holds many tasks at once, new projects and subprojects," in rules

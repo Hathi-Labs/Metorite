@@ -7,7 +7,7 @@ Projects assistant's 121 own tools become four packs of the one assistant:
 it red (R7). What is locked:
 
 1. The four families equal the owner's tools, none is in two, none holds more
-   than 35, and the core pack holds 24.
+   than 35, and the core pack holds 23.
 2. The cap: the core pack fits beside the 31 email tools at the measured base.
 3. The shape: a pack holds the owner's ``FunctionTool`` objects (the class
    ``_StrictTool``), so ``additionalProperties: false`` and the unknown
@@ -84,8 +84,7 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: WS-MCP SW-121c added the three stand-in tools there, beside answer_agent_question.
 #: SW-18c added approve_agent_work to waiting, because plan is full, and authority at
 #: 17 tools has no room left beside plan (an 18th fails test_pack_requests.py).
-#: Task 6857 moved create_project from plan to the core pack (24 and 25).
-SIZES = {"projects": 24, "projects-plan": 25, "projects-structure": 27, "projects-bulk": 23,
+SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 23,
          "projects-reminders": 19, "projects-reports": 11, "projects-authority": 17,
          "projects-cycles": 6, "projects-waiting": 3}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
@@ -172,9 +171,10 @@ def test_no_projects_tool_is_in_an_email_or_crm_pack() -> None:
 
 
 def test_the_core_pack_fits_the_core_budget() -> None:
-    """Mutation: a 25th tool in the core pack -> red. The count is pinned here.
-    Task 6857 added create_project, the 24th tool."""
-    assert len(_family("projects")) == 24
+    """Mutation: a 24th tool in the core pack -> it no longer fits beside the
+    email pack at the measured base (see the cap test) -> red there. The
+    count is pinned here too."""
+    assert len(_family("projects")) == 23
 
 
 @pytest.fixture(autouse=True)
@@ -607,8 +607,8 @@ def test_the_core_rules_name_the_other_packs_and_no_tool_of_them() -> None:
     # OA-8g: was 3300; MT-1228: was 3400; PJP-2 and ALN-4: was 3450;
     # RSA-2b (task 4584): was 3500, +"the server decides" in the core pack
     # (projects-plan grew too, to about 2760, by the archive-request line);
-    # task 6857: was 3800, +how to make a project and a plan with many parts
-    assert max(len(tp.rules_for(slug)) for slug in SLUGS) < 4250
+    # task 6857: was 3800, +"never say that you cannot do work" in the core pack
+    assert max(len(tp.rules_for(slug)) for slug in SLUGS) < 3900
 
 
 # ── 7. A covered organization ───────────────────────────────────────────────
@@ -785,8 +785,8 @@ async def test_the_loader_adds_a_projects_pack_of_strict_function_tools(store) -
     with _in_run(loader):
         answer, passed = await _call(loader, "projects-plan", live)
     assert passed is False
-    # Task 6857: create_project left the plan pack, so it holds 25 tools.
-    assert answer.startswith("Loaded the Projects planning tools (25 tools)"), answer
+    # SW-43c: change_agent_answer is the 26th tool of the plan pack.
+    assert answer.startswith("Loaded the Projects planning tools (26 tools)"), answer
     assert "PROJECTS PLANNING TOOLS." in answer
     added = live[5:]
     assert [_name(t) for t in added] == list(_family("projects-plan"))
@@ -1131,18 +1131,17 @@ PRODUCTION_PACKS = frozenset({
 
 
 def test_each_other_projects_pack_fits_beside_the_core_pack_and_the_owner_is_reached() -> None:
-    """R7 fence of PJP-2. At the real base (56) with the core pack held (80
-    since task 6857), each other Projects pack is 31 tools or fewer
-    (80 - 1 + 31 = 110), and
+    """R7 fence of PJP-2. At the real base (56) with the core pack held (79),
+    each other Projects pack is 31 tools or fewer (79 - 1 + 31 = 109), and
     ``plan_loader`` puts the owner in ``via_loader``. Mutation: add tools to a
-    pack until it holds 32 -> red."""
+    pack until it holds 33 -> red."""
     core = len(_family("projects"))
-    assert 56 + core == 80
+    assert 56 + core == 79
     for slug in SLUGS[1:]:
         assert len(_family(slug)) <= 31, slug
-        assert 80 - 1 + len(_family(slug)) <= tp.MAX_REQUEST_TOOLS, slug
+        assert 79 - 1 + len(_family(slug)) <= tp.MAX_REQUEST_TOOLS, slug
     plan = tp.plan_loader(
-        tp.with_followers(PRODUCTION_PACKS), ("projects",), current=80,
+        tp.with_followers(PRODUCTION_PACKS), ("projects",), current=79,
         removable={PA: 1})
     assert PA in plan.via_loader
 
