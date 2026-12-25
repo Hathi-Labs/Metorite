@@ -537,8 +537,10 @@ READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
         ("_signed_draft", frozenset({"reply"})),
     ("routes/email/automation/drafting.py", "save_draft"):
         ("_signed_draft", frozenset({"reply"})),
+    ("routes/email/automation/actions.py", "_reply_draft"):
+        ("_signed_draft", frozenset({"reply"})),
     ("routes/email/automation/actions.py", "_apply_rule_actions"):
-        ("_signed_draft", frozenset({"reply", "forward"})),
+        ("_signed_draft", frozenset({"forward"})),
     ("routes/email/automation/followups.py", "_read_scan"):
         ("_load_assistant_about", frozenset({"new"})),
     ("routes/email/automation/assistant.py", "_load_assistant_about"):

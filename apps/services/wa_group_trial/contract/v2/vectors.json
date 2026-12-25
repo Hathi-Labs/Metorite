@@ -273,6 +273,21 @@
       "answer_plaintext": "{\"stored\":[\"3EB0EXAMPLE7\"]}",
       "answer_schema": "stored",
       "answer_envelope": "{\"v\":2,\"n\":\"CAgICAgICAgICAgI\",\"c\":\"ET/HbLSSrowwMUE4PJlbUW4pI5GnzPHVdv4qPROqeh//RtkNm6YuRuBGfw==\"}"
+    },
+    {
+      "name": "the people of a group",
+      "path": "/v2/people",
+      "org": "00000000-0000-4000-8000-000000000aaa",
+      "time": 1765432120,
+      "plaintext": "{\"group\":\"120363000000000001@g.us\"}",
+      "request_schema": "people_request",
+      "envelope": "{\"v\":2,\"n\":\"KSkpKSkpKSkpKSkp\",\"c\":\"tyDtTu8ecMuSzVRR5nJlLA+ycuJcLXy5Kd3ihrkhmPlcA5YhCbPeyQFdXtHU1C0qnIy2\"}",
+      "signature": "sha256=d6674fb4b527bd3643a49734c8bf633c289366142b8d2939f2fcb2ca22565fb1",
+      "answer_status": 200,
+      "answer_signature": "sha256=13a9dee50aed0fd19a787e8daf3507fd52976c8d26b849a4ab63359a5115a915",
+      "answer_plaintext": "{\"people\":[{\"phone\":\"15550000002\",\"lid\":\"100000000000001@lid\"},{\"lid\":\"100000000000002@lid\"}],\"whole\":true}",
+      "answer_schema": "people",
+      "answer_envelope": "{\"v\":2,\"n\":\"KioqKioqKioqKioq\",\"c\":\"G3qoSb9TAyGg5rWxF4INw2wExnuOYP7K0/BnxvVNx2E6dIPz3v2EeHGx23vcj2urLVuwEafMuxB64Cm2N4TA9A8CYUcvis/WFbh5KxVmH+3YfZ8ElZF+9qpSv6RJNEeKeD+lbLsID9JDi4RlKsxoO5p8DXvlAwzOZMri\"}"
     }
   ],
   "refused": [

@@ -228,6 +228,30 @@ SELECT 1
 """
 
 #: The channel of an open link, when the channel is active.
+#: The time of an ask is always after the last one, also when the clock steps back.
+_PEOPLE_ASK_SQL = f"""
+SELECT l.group_jid,
+       GREATEST(clock_timestamp(), l.linked_at,
+                l.people_asked_at + interval '1 microsecond') AS at
+  FROM team_chat_wa_links l
+  JOIN team_channels c
+    ON c.organization_id = l.organization_id
+   AND c.id = l.channel_id
+ WHERE l.organization_id = {_BOUND_ORG}
+   AND l.channel_id = CAST(:cid AS uuid)
+   AND l.unlinked_at IS NULL
+   AND c.state = 'active'
+"""
+_PEOPLE_HEARD_SQL = f"""
+UPDATE team_chat_wa_links
+   SET people_asked_at = :at, people_whole = :whole
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND unlinked_at IS NULL
+   AND linked_at <= :at
+   AND (people_asked_at IS NULL OR people_asked_at < :at)
+RETURNING id
+"""
 _LINKED_SQL = f"""
 SELECT l.channel_id::text
   FROM team_chat_wa_links l
@@ -538,6 +562,24 @@ async def link_group(
         raise WaLinkError("linked", "the group is linked already")
     return Linked(channel_id=channel.id, link_id=str(row[0]), created=created,
                   joined=joined, readers=len(names))
+
+
+async def people_ask(db: Any, channel_id: Any) -> tuple[str, Any] | None:
+    """The group JID of the open link of the channel, and the time of the
+    database now. None when the channel has no open link in the bound org."""
+    cid = _channel_uuid(channel_id)
+    if cid is None:
+        return None
+    row = (await db.execute(text(_PEOPLE_ASK_SQL), {"cid": cid})).first()
+    return None if row is None else (row._mapping["group_jid"], row._mapping["at"])
+
+
+async def people_heard(db: Any, channel_id: str, asked_at: Any, *, whole: bool) -> bool:
+    """Keep if the list of the people that the gateway asked for at *asked_at*
+    was whole. False when a later ask has its answer already, or when the link
+    is over: the caller then keeps nothing of the list."""
+    return (await db.execute(text(_PEOPLE_HEARD_SQL), {
+        "cid": channel_id, "at": asked_at, "whole": whole})).first() is not None
 
 
 async def unlink_group(db: Any, jid: str) -> bool:
