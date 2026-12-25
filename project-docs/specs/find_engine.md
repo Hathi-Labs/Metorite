@@ -481,6 +481,13 @@ ran on zero hits only would not have run.
 then the words that start with a capital letter, then the longest words. A
 word needs 4 letters or more (`NEAR_MIN_LETTERS` of `acb_common.name_match`).
 
+**A letter that no SQL folds** (task 5427, built 2026-12-25). `name_match`
+folds ı, ø, ł, đ, æ, œ and þ, so "Øyvind" and "Oyvind" are one word to
+coverage. The SQL of each app reads them as two words. So a word typed with
+such a letter goes to the apps as typed (`find.searchable`). The words-alone
+pass asks both forms in the share of that word. «Øyvind» is a near spelling of
+"Oyvind", and never of "Øyvind" (`name_match.spelt_alike`).
+
 ### 3.4 The order of hits
 
 The merge makes one list, sorted by three keys:

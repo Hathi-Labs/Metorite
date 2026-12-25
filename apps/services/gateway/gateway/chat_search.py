@@ -146,7 +146,7 @@ class ChatHit:
 def _words_clause(probe: str, count: int) -> str:
     """Each word in one text, as a whole word (review P2-1). *probe* is the
     text in lower case, with :data:`CUT` after a cut. Each arm is a cheap
-    ``LIKE`` of the stem (each form starts with it), then the pattern of
+    ``LIKE`` (``find.stem_filter``, which each form passes), then the pattern of
     ``find.whole_word_pattern``. Both are bound values, so no word of the
     query is ever part of the statement."""
     return "(" + " AND ".join(
@@ -241,7 +241,13 @@ async def search_own_chats(
     """
     from acb_skills.egress import marked_sessions
 
-    from gateway.retrieval.find import chat_words, whole_word_pattern, word_stem
+    from gateway.retrieval.find import (
+        asked_form,
+        chat_words,
+        searchable,
+        stem_filter,
+        whole_word_pattern,
+    )
 
     org = user.organization_id
     member = (user.email or "").strip()
@@ -257,17 +263,19 @@ async def search_own_chats(
         "sessions": SCAN_SESSIONS, "typed_max": TYPED_MAX, "cut": CUT,
         "pool": max(k, min(POOL_MAX, 3 * k)),
     }
-    for i, word in enumerate(words):
-        # A stem is letters and digits only, so the LIKE needs no escape.
-        params[f"s{i}"] = f"%{word_stem(word)}%"
-        params[f"rx{i}"] = whole_word_pattern(word)
+    # A word with a letter that no SQL folds goes as typed too (task 5427).
+    typed = [searchable(asked_form(q, word), word) for word in words]
+    for i, (word, raw) in enumerate(zip(words, typed, strict=True)):
+        # The filter holds letters and digits only, so the LIKE needs no escape.
+        params[f"s{i}"] = stem_filter(word, raw)
+        params[f"rx{i}"] = whole_word_pattern(word, raw)
     async with tenant_session(org) as db:
         await db.execute(text(_LIMIT_SQL), {"ms": str(STATEMENT_MS)})
         rows = (await db.execute(text(search_sql(len(words))), params)).fetchall()
     marked = await marked_sessions(str(r.id) for r in rows) if rows else frozenset()
     out = [
         ChatHit(session_id=str(r.id), title=str(r.title or ""), last_activity=r.updated_at,
-                snippet=snippet_of(r.said, words) if r.said is not None else "")
+                snippet=snippet_of(r.said, [*words, *typed]) if r.said is not None else "")
         for r in rows if str(r.id) not in marked
     ][:k]
     _log.info("chat.search", read=len(rows), marked=len(marked), hits=len(out))

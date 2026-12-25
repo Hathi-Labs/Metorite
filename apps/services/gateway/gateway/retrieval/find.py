@@ -418,6 +418,14 @@ def asked_form(query: str, word: str) -> str:
     return word
 
 
+def searchable(typed: str, word: str) -> str:
+    """The form of *word* that a raw search takes: *typed*, the token that
+    folds to it, when it holds a letter of ``name_match.LETTERS``, else *word*
+    (task 5427). No app folds those letters in its SQL, so "oyvind" never
+    finds «Øyvind» there. Pure."""
+    return typed if name_match.holds_letter(typed) else word
+
+
 def near_words(query: str, words: list[str], held: set[str]) -> list[str]:
     """The words of the near lookup of rung 3, in order (§3.3, HRD-18b).
 
@@ -783,7 +791,20 @@ def _edge_class() -> str:
     ) + "]"
 
 
-def whole_word_pattern(word: str) -> str:
+def stem_filter(word: str, typed: str = "") -> str:
+    """The ``LIKE`` pattern of the cheap test before
+    :func:`whole_word_pattern`, with the same arguments. Each text that the
+    pattern matches passes it. With *typed*, it is the longest run of plain
+    letters that the stem and *typed* share, because no one stem starts both
+    "oyvind" and "øyvind". Pure."""
+    stem = word_stem(word)
+    if not typed or typed == word:
+        return f"%{stem}%"
+    shared = [run for run in _FORM.findall(typed.lower()) if run in stem]
+    return f"%{max(shared, key=len)}%" if shared else "%"
+
+
+def whole_word_pattern(word: str, typed: str = "") -> str:
     """The pattern that a lower-case text matches when it holds *word* as
     :func:`coverage` counts it: one form of :func:`stem_forms`, with a word
     edge or an end of the text on each side (review P2-1). Postgres (``~``)
@@ -791,10 +812,19 @@ def whole_word_pattern(word: str) -> str:
 
     A text of letters and digits in ASCII matches it exactly when
     :func:`coverage` counts the word. A text with other letters can only
-    match less. The caller must make the end of a CUT text no edge."""
+    match less. The caller must make the end of a CUT text no edge.
+
+    *typed* is one more form: the word as the member typed it, from
+    :func:`searchable`. So "Øyvind" finds the chat that says «Øyvind», and the
+    chat that says «Oyvind» (task 5427)."""
     forms = stem_forms(word)
     if not forms or not all(_FORM.fullmatch(f) for f in forms):
         raise ValueError("a word of the chat search is letters and digits only")
+    raw = typed.lower()
+    if raw and raw not in forms:
+        if not _TOKEN.fullmatch(raw):
+            raise ValueError("a word of the chat search is letters and digits only")
+        forms = (raw, *forms)
     edge = _edge_class()
     return f"(^|{edge})({'|'.join(forms)})({edge}|$)"
 
@@ -937,23 +967,24 @@ def weighed(chosen: list[str], names: dict[str, dict[str, list[Any]]],
 
     For each word of *chosen*, at most :data:`TRACE_SPELLINGS` spellings over
     every source, the nearest first. The word is as the member typed it
-    (:func:`asked_form`). A spelling that ``name_match.same_word`` calls the
+    (:func:`asked_form`). A spelling that ``name_match.spelt_alike`` calls the
     word itself is no near spelling. ``over_floor`` is true when the score
     reaches ``name_match.NEAR_SCORE``. Each value is one token of letters and
     digits from a name that the member can open. Pure.
     """
     out: list[dict[str, Any]] = []
     for word in chosen:
+        typed = asked_form(query, word)
         best: dict[str, Any] = {}
         for by_word in names.values():
             for item in by_word.get(word, []):
                 spelt = name_match.words(item.spelling)
-                if len(spelt) != 1 or name_match.same_word(word, spelt[0]):
+                if len(spelt) != 1 or name_match.spelt_alike(typed, item.spelling):
                     continue
                 if spelt[0] not in best or item.score > best[spelt[0]].score:
                     best[spelt[0]] = item
         ranked = sorted(best.values(), key=lambda n: (-n.score, n.spelling))
-        out += [{"word": asked_form(query, word), "as": item.spelling,
+        out += [{"word": typed, "as": item.spelling,
                  "over_floor": item.score >= name_match.NEAR_SCORE}
                 for item in ranked[:TRACE_SPELLINGS]]
     return out
