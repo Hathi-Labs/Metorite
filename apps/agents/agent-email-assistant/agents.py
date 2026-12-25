@@ -681,6 +681,13 @@ _SEND_UNCONFIRMED = (
     "before you send it again, and do not send it again on your own.")
 
 
+#: Task 6754: the mail went, and the database lost the change of the Drafts folder.
+_SENT_DRAFT_LEFT = (
+    "Draft sent. It still shows in Drafts, because the database did not answer. "
+    "Tell the member that it went out. Do not send it again."
+)
+
+
 async def _post_mail(path: str, body: dict[str, Any]) -> Any:
     """A POST that sends a mail. It ends in 60 s, and the gateway can still
     send after that. So with no answer, or with a 5xx that says nothing, the
@@ -3483,7 +3490,8 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 #: year, and the text never says "older mail". The first line is for an answer
 #: with no count of the mail that waits. ``_insight_unread`` gives the count of
 #: a period (MIQ-9d). The second line is the rule of MIQ-9e and MIQ-9j, and its number is
-#: ``insights_store.SENT_AGAIN_DAYS``.
+#: ``insights_store.SENT_AGAIN_DAYS``. Its last sentence is
+#: ``insights_screen.FILE_LIMIT``, because no count holds the files above it.
 _INSIGHT_COVER = (
     "These facts cover only mail that Insights has read. Mail of this period can still "
     "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
@@ -3494,7 +3502,9 @@ _INSIGHT_COVER = (
     "A number that comes again from one company with the same type, amount and currency "
     "counts once, in the period of the mail that Insights read first. "
     "So monthly orders with one number, or equal payments or credits on one invoice, can "
-    "show as one, and a resent receipt or credit as two.",
+    "show as one. A resent receipt or credit can show as two. "
+    "Insights reads at most 3 files of a mail at one time, so an order in another file can "
+    "be missing.",
 )
 
 
@@ -3503,8 +3513,8 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
 
     ⚠️ No count is not a count of 0. An answer with no ``unread``, or None after
     a slow count, gets the fixed warning. And 0 is not "each mail was read": the
-    job can finish a mail whose files came later, and before MIQ-9h it finished
-    a mail whose text came later. The numbers are for all mail of the period,
+    job can finish a mail whose files have no row yet, and before MIQ-9h it
+    finished a mail whose text came later. The numbers are for all mail of the period,
     because a mail that nobody read has no customer and no type yet. The text
     says so."""
     unread = data.get("unread")
@@ -3517,13 +3527,14 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
         many = f"more than {waiting:,}" if unread.get("more") else f"{waiting:,}"
         lines.append(
             f"Imported inbox and archive mail of this period that Insights has not read "
-            f"yet: {many}. It can be from any sender or customer, so a total can be too "
-            "low, and an empty answer does not prove none. Say so, with the number.")
+            f"yet, or not completely: {many}. It can be from any sender or customer, "
+            "so a total can be too low, and an empty answer does not prove none. "
+            "Say so, with the number.")
     if gave_up:
         lines.append(
             f"Mail of this period that Insights could not read: {gave_up:,}. It can "
-            "include mail that is in the trash now. Its facts can be missing, so a total can "
-            "be too low. Say so.")
+            "include mail that is in the trash now. Its facts can be missing or can count "
+            "twice, so a total can be wrong. Say so.")
     if off:
         lines.append(
             f"Mailboxes here with Insights off: {off}. Insights does not read their mail, "
@@ -10751,7 +10762,7 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # HRD-10d-2: with the flag on, ``expect`` holds the files that the card listed.
     expect, files_version = _card_expect(lists, seal, draft)
     try:
-        await _post_mail(
+        answer = await _post_mail(
             "/email/drafts/send",
             {"account_id": account_id, "draft_id": draft_id, "expect": expect},
         )
@@ -10762,6 +10773,8 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # Task 3594: the draft went. The route answers no provider id, so the
     # record names the draft's own id.
     await _note_sent(f"draft:{draft_id}", [a for v in lists.values() for a in v])
+    if isinstance(answer, dict) and answer.get("recorded") is False:
+        return _SENT_DRAFT_LEFT  # task 6754
     return "Draft sent."
 
 

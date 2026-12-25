@@ -35,10 +35,12 @@ while the screen is off.
    whose text never came, and whose files give no words, gets a try and no
    model call.
 3. For each other message: fetch and parse up to
-   ``insights_screen.FILE_LIMIT`` files (each fetch in its own session, each
-   parse with no session), then the screen (stage 1), then one extraction
-   for each file and the body (stage 2). Then the writes, in one transaction
-   through ``write_facts``, the ONE writer of ``email_insights``:
+   ``insights_screen.FILE_LIMIT`` files, a PDF first and then by name
+   (:func:`_file_order`), and ``drop_files_left_out`` of the log line counts the
+   others. Each fetch has its own session, and a parse has none. Then the screen
+   (stage 1), then one extraction for each file and the body (stage 2). Then the
+   writes, in one transaction through ``write_facts``, the ONE writer of
+   ``email_insights``:
    the files with real words, the body, and the files that OCR read.
 
 **One mail, one transaction** (WS-MIQ MIQ-9l, ``mail_intelligence.md`` §5.1).
@@ -46,6 +48,19 @@ while the screen is off.
 fault or a restart in the middle leaves the mail unread, and a later batch
 reads it again. Each source has a savepoint. On the last try, a source that
 fails loses its own facts only, and ``gave_up`` counts the mail.
+
+**A file that comes late** (WS-MIQ MIQ-9i, ``mail_intelligence.md`` §5.1a). The
+mark of a mail is the START of the batch read. A file row that is newer than it
+(:data:`_LATE`) brings the mail back: one screen, then one extraction for each
+late file, and never for the body. :data:`LATE_PLACES` places of a batch are for
+such mail. The filters, the tries and the budget are the ones of new mail.
+
+**Another mail on the row** (WS-MIQ MIQ-9m, ``mail_intelligence.md`` §5.1). An
+IMAP server that builds a folder again gives a UID to another mail. The sync
+then puts that mail on the row of the old one, with no mark. So a write after a
+model call asks if the row holds the mail that the batch read
+(:data:`_SAME_READ`). When it does not, the job writes nothing, and a later
+batch reads the new mail.
 
 **The stored text of a file** (WS-MIQ MIQ-9f, ``mail_intelligence.md`` §5.1).
 For an org on ``EMAIL_ATTACHMENT_TEXT_ORGS``, a file with a ``done`` row in
@@ -80,6 +95,7 @@ from typing import Any, NamedTuple
 from acb_common import get_settings
 from acb_common.email_attachment_text_flag import email_attachment_text_on
 from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.persist import OTHER_MAIL_SQL
 from gateway import decide_features
 from gateway.db import current_tenant
 from gateway.routes.email.automation import insights_screen
@@ -108,6 +124,7 @@ __all__ = [
     "BATCH",
     "BUSY_LIMIT_HOURS",
     "DOMAINS",
+    "LATE_PLACES",
     "MAX_TRIES",
     "TEXT_WAIT_DAYS",
     "UNREAD_CAP",
@@ -123,6 +140,10 @@ __all__ = [
 
 #: Messages in one batch (§13.5 item 2).
 BATCH = 10
+#: The places of a batch for the mail with a late file (MIQ-9i). Else a large
+#: backlog of new mail keeps the late files out for days. A place that one kind
+#: does not use goes to the other kind.
+LATE_PLACES = 2
 #: After this many failures the job marks a message read with no facts.
 MAX_TRIES = 3
 #: Mail of the last this many hours always goes first (§13.6).
@@ -156,6 +177,8 @@ class BatchStats:
     Counts only, never mail text."""
 
     read: int = 0
+    #: The part of ``read`` that a file made late (MIQ-9i).
+    late: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     screen: Counter[str] = field(default_factory=Counter)
     calls: int = 0
@@ -172,7 +195,7 @@ class BatchStats:
 
     def fields(self) -> dict[str, Any]:
         return {
-            "read": self.read, "calls": self.calls, "facts": self.facts,
+            "read": self.read, "late": self.late, "calls": self.calls, "facts": self.facts,
             "kept": self.kept, "failed": self.failed, "busy": self.busy,
             "stored_files": self.stored_files, "stopped": self.stopped,
             **{f"skip_{k}": v for k, v in sorted(self.skipped.items())},
@@ -461,11 +484,42 @@ _NO_TEXT = f"({_WAIT_OVER} AND NOT {_HAS_TEXT} AND NOT {_HAS_FILE})"
 # The rows that a batch may read now, before the free filters.
 _PENDING = f"{_NOT_READ}{_PAST_GRACE}AND {_TEXT_DONE} "
 
-_BATCH_SQL = text(
+# A file whose row came AFTER the job read its mail (MIQ-9i). ``insights_at`` is
+# the start of that read, and an upsert keeps the ``created_at`` of a row.
+# ⚠️ ``created_at`` is the start of the transaction that wrote the row. A row
+# whose transaction starts before the read and commits after it is lost. No
+# writer waits for a provider inside that transaction, so the gap is short.
+_LATE_FILE = f"ea.message_id = em.id AND ea.created_at > em.insights_at AND {_READ_FILE}"
+
+# A mail that the job read, with a late file. ⚠️ Keep it out of _NOT_READ: that
+# rule names mail with no mark, and a mail must be in one of the two only. A mail
+# that the job gave up is in ``gave_up``, and no batch reads its late files.
+# ⚠️ Keep the form. Each IN with IS TRUE is a hash that Postgres makes one time, so
+# no plan compares each row of one side with each row of the other. The mark and
+# the files meet in a GROUP BY and not in a join, for the same reason. With old
+# statistics, an EXISTS, an IN alone or a join took 13 to 34 s on 56,000 mails, and
+# an array of ids took 4 s. DISTINCT keeps the estimate of ``m`` small. Without it,
+# Postgres makes no hash above about 210,000 read mails (work_mem), and one read ran
+# for over 60 s. The price: the read looks at each file row of the organization once.
+_LATE = (
+    "em.account_id = CAST(:aid AS uuid) AND (em.id IN ("
+    "WITH m AS MATERIALIZED (SELECT lm.id, lm.insights_at FROM email_messages lm "
+    "WHERE lm.account_id = CAST(:aid AS uuid) "
+    "AND lm.insights_at IS NOT NULL AND lm.insights_tries < :max_tries) "
+    "SELECT u.id FROM ("
+    "SELECT m.id, m.insights_at AS mark, CAST(NULL AS timestamptz) AS newest FROM m "
+    "UNION ALL SELECT ea.message_id, NULL, ea.created_at FROM email_attachments ea "
+    f"WHERE (ea.message_id IN (SELECT DISTINCT m.id FROM m)) IS TRUE AND {_READ_FILE}) u "
+    "GROUP BY u.id HAVING max(u.newest) > max(u.mark))) IS TRUE ")
+
+_COLUMNS = (
     "SELECT em.id, em.subject, em.from_address->>'email' AS sender, "
     f"em.received_at, em.body_text, em.insights_tries, {_HAS_TEXT} AS has_text, "
-    f"{_RECENT} AS recent "
-    f"FROM email_messages em WHERE {_PENDING}"
+    f"{_RECENT} AS recent, em.insights_at, now() AS read_at, em.internet_message_id "
+    "FROM email_messages em WHERE ")
+
+# The filters and the order of the two kinds of mail, in one text.
+_PICK = (
     # A skipped mail gets no mark, so it must never take a place in the batch.
     f"AND ({_SKIP_CASE}) IS NULL "
     f"AND (CAST(:backlog AS boolean) OR {_RECENT}) "
@@ -477,6 +531,9 @@ _BATCH_SQL = text(
     f"CASE WHEN {_RECENT} THEN em.received_at END DESC NULLS LAST, "
     "em.received_at ASC NULLS LAST, em.id "
     "LIMIT :limit")
+
+_BATCH_SQL = text(f"{_COLUMNS}{_PENDING}{_PICK}")
+_LATE_SQL = text(f"{_COLUMNS}{_LATE}{_PICK}")
 
 # JIT makes a batch read of 60 ms take 570 ms (56,000 mails), because the cost
 # of the skip filter starts it. LOCAL, so it ends with the transaction.
@@ -497,31 +554,48 @@ _COUNT_SQL = text(
     ") AS files "
     f"FROM email_messages em WHERE {_NOT_READ}{_PAST_GRACE}")
 
+_LATE_COUNT_SQL = text(
+    f"SELECT (SELECT count(*) FROM email_attachments ea WHERE {_LATE_FILE}) AS files "
+    f"FROM email_messages em WHERE {_LATE}AND ({_SKIP_CASE}) IS NULL")
+
+# ⚠️ A row that lands between the start of the read and this statement stays out.
+# It is newer than the mark, so a later batch reads it, and it is read one time.
 _FILES_SQL = text(
-    "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes "
+    "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes, ea.created_at "
     "FROM email_attachments ea "
     f"WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) AND {_READ_FILE} "
-    "ORDER BY ea.message_id, ea.created_at, ea.id")
+    "AND (ea.created_at > now()) IS NOT TRUE")
 
 # A mark with no facts: an empty mail, a screen with no domain, or the last
 # failed try. Only the job's own progress columns (D-EM-42).
+# ⚠️ ``:read_at`` is the start of the batch read, and never ``now()`` of the
+# write: a file that lands during a model call is then newer than the mark
+# (MIQ-9i). GREATEST ignores a NULL, so a mark never moves back.
+_READ_AT = "GREATEST(insights_at, COALESCE(CAST(:read_at AS timestamptz), now()))"
+# The mail has the mark that its own batch read: NULL for new mail, and the first
+# mark for a late file. Else another runner finished it.
+_SAME_MARK = "insights_at IS NOT DISTINCT FROM CAST(:mark AS timestamptz)"
+# The row also holds the mail that the batch read (MIQ-9m). ⚠️ The mark alone does
+# not say it: the sync gives the new mail an empty mark, and the old one had an
+# empty mark too. An id that comes later (NULL, then a value) is the same mail.
+_SAME_READ = f"{_SAME_MARK} AND {OTHER_MAIL_SQL} IS NOT TRUE"
 _MARK_READ_SQL = text(
-    "UPDATE email_messages SET insights_at = now(), insights_busy_since = NULL "
-    "WHERE account_id = CAST(:aid AS uuid) AND id = ANY(CAST(:ids AS uuid[])) "
-    "AND insights_at IS NULL")
+    f"UPDATE email_messages SET insights_at = {_READ_AT}, insights_busy_since = NULL "
+    "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
+    f"AND {_SAME_READ}")
 
 _ADD_TRY = (
     "UPDATE email_messages SET insights_tries = insights_tries + 1, "
     "insights_busy_since = NULL, "
-    "insights_at = CASE WHEN insights_tries + 1 >= :max_tries THEN now() "
+    f"insights_at = CASE WHEN insights_tries + 1 >= :max_tries THEN {_READ_AT} "
     "ELSE insights_at END "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
-    "{unread}RETURNING insights_tries")
+    "{same}RETURNING insights_tries")
 # A mail that another runner finished gets no try from this one (MIQ-9l). Else
 # a complete mail can count in ``gave_up``.
-_ADD_TRY_SQL = text(_ADD_TRY.format(unread="AND insights_at IS NULL "))
+_ADD_TRY_SQL = text(_ADD_TRY.format(same=f"AND {_SAME_READ} "))
 # For :func:`_write_mail`, whose good sources marked the mail just before.
-_ADD_LAST_TRY_SQL = text(_ADD_TRY.format(unread=""))
+_ADD_LAST_TRY_SQL = text(_ADD_TRY.format(same=""))
 
 
 # One counted wait. The first wait starts the clock. A wait past
@@ -534,7 +608,7 @@ _BUSY_SQL = text(
     "UPDATE email_messages SET "
     "insights_busy_since = COALESCE(insights_busy_since, now()) "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
-    "AND insights_at IS NULL "
+    f"AND {_SAME_READ} "
     "RETURNING insights_busy_since < now() - make_interval(hours => :hours) AS over")
 
 
@@ -557,7 +631,8 @@ _LOCK_ACCOUNT_SQL = text(
 # The mail of the write. Its tries and its mark do not change, and a delete
 # waits. It is the lock that an UPDATE of the row takes.
 _LOCK_MAIL_SQL = text(
-    "SELECT insights_tries, insights_at FROM email_messages "
+    f"SELECT insights_tries, insights_at, {OTHER_MAIL_SQL} IS TRUE AS other_mail "
+    "FROM email_messages "
     "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
     "FOR NO KEY UPDATE")
 
@@ -565,6 +640,15 @@ _LOCK_MAIL_SQL = text(
 def _suffix(name: Any) -> str:
     name = str(name or "")
     return ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
+
+
+def _file_order(file: Any) -> tuple[bool, str, str]:
+    """The order in which a mail gives its files: each PDF first, then by name.
+
+    It decides which files stay out above ``insights_screen.FILE_LIMIT``. The
+    files of one open share one ``created_at``, so the date cannot decide it. A
+    picture and a sheet are not in :data:`FILE_SUFFIXES`, so they take no place."""
+    return _suffix(file.filename) != ".pdf", str(file.filename or "").lower(), str(file.id)
 
 
 def _daily_limit() -> int:
@@ -587,27 +671,50 @@ async def _budget(account_id: str) -> tuple[bool, bool]:
     return True, limit < 1 or count < limit * BACKLOG_SHARE
 
 
-async def _mark_read(account_id: str, ids: list[str]) -> None:
-    if not ids:
+class _Mail(NamedTuple):
+    """One mail of the batch, with the words that the job reads. ``has_text``
+    is False when only its files are there (:data:`_HAS_TEXT`)."""
+
+    id: Any
+    subject: Any
+    sender: Any
+    received_at: Any
+    body_text: str
+    has_text: bool
+    #: ``insights_at`` as the batch read it. None is a mail that nobody read. A
+    #: date is a mail with a LATE file, and only that file is new (MIQ-9i).
+    mark: datetime | None = None
+    #: The start of the batch read. It is the next mark.
+    read_at: datetime | None = None
+    #: The Message-ID as the batch read it. It names the mail (:data:`_SAME_READ`).
+    message_key: str | None = None
+
+
+async def _mark_read(account_id: str, mails: list[_Mail]) -> None:
+    if not mails:
         return
     async with _tenant_session() as db:
-        await db.execute(_MARK_READ_SQL, {"aid": account_id, "ids": ids})
+        for mail in mails:
+            await db.execute(_MARK_READ_SQL, {
+                "aid": account_id, "mid": str(mail.id), "mark": mail.mark,
+                "read_at": mail.read_at, "imid": mail.message_key})
 
 
-async def _note_busy(account_id: str, message_id: str) -> bool:
+async def _note_busy(account_id: str, mail: _Mail) -> bool:
     """Record one counted wait. True when the wait passed
     :data:`BUSY_LIMIT_HOURS`, and the caller adds a try."""
     async with _tenant_session() as db:
         row = (await db.execute(_BUSY_SQL, {
-            "aid": account_id, "mid": message_id,
-            "hours": BUSY_LIMIT_HOURS})).fetchone()
+            "aid": account_id, "mid": str(mail.id), "mark": mail.mark,
+            "hours": BUSY_LIMIT_HOURS, "imid": mail.message_key})).fetchone()
     return bool(row is not None and row.over)
 
 
-async def _add_try(account_id: str, message_id: str) -> int:
+async def _add_try(account_id: str, mail: _Mail) -> int:
     async with _tenant_session() as db:
         row = (await db.execute(_ADD_TRY_SQL, {
-            "aid": account_id, "mid": message_id, "max_tries": MAX_TRIES,
+            "aid": account_id, "mid": str(mail.id), "max_tries": MAX_TRIES,
+            "mark": mail.mark, "read_at": mail.read_at, "imid": mail.message_key,
         })).fetchone()
     return int(row.insights_tries) if row is not None else 0
 
@@ -730,7 +837,7 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
     return checked.facts
 
 
-async def _write_mail(account_id: str, message_id: str,
+async def _write_mail(account_id: str, row: _Mail,
                       sources: list[tuple[str | None, list[Any]]],
                       stats: BatchStats) -> None:
     """Write the facts of each source of one mail, in ONE transaction, through
@@ -741,10 +848,16 @@ async def _write_mail(account_id: str, message_id: str,
     the account and the mail (:data:`_LOCK_ORG_SQL`).
 
     **Another runner can finish the mail during the model calls** (the hook and
-    the backfill script). The batch takes only mail with no mark. So a mark here,
-    with tries left, is the mark of a complete read. This write then stores
-    nothing and adds no try. Two answers of a model can name one order in two
-    ways. When the other runner GAVE UP, this write goes on.
+    the backfill script). Then the mark is not the one that this batch read, and
+    this write stores nothing and adds no try. Two answers of a model can name one
+    order in two ways. When the other runner GAVE UP a new mail, this write goes
+    on. It does not for a late file (MIQ-9i): the mail has facts, and ``gave_up``
+    says that one can be missing. ⚠️ The tries do not say WHICH read failed. So a
+    runner that is still on the first read, while a second one finished it and a
+    third one gave up a late file, stores its facts too (§5.1a, the limits).
+
+    **Another mail can be on the row now** (MIQ-9m, :data:`_SAME_READ`). Then this
+    write stores nothing and adds no try, and a later batch reads that mail.
 
     * An error with tries left raises, and rolls back each source. The caller
       adds the try, and a later batch reads the whole mail again.
@@ -760,6 +873,7 @@ async def _write_mail(account_id: str, message_id: str,
     *stats* and the log lines count a fact only after the commit."""
     #: The numbered facts of the sources before (MIQ-9j).
     numbers: set[Money] = set()
+    message_id = str(row.id)
     done: list[tuple[str | None, WriteResult]] = []
     failed: list[str] = []
     async with _tenant_session() as db:
@@ -767,12 +881,17 @@ async def _write_mail(account_id: str, message_id: str,
         await db.execute(_LOCK_ORG_SQL, {"org": current_tenant()})
         box = (await db.execute(_LOCK_ACCOUNT_SQL, {"aid": account_id})).fetchone()
         mail = None if box is None else (await db.execute(_LOCK_MAIL_SQL, {
-            "aid": account_id, "mid": message_id})).fetchone()
+            "aid": account_id, "mid": message_id, "imid": row.message_key})).fetchone()
         if mail is None:
             _log.info("email.insights.mail_gone", account_id=account_id,
                       message_id=message_id)
             return
-        if mail.insights_at is not None and mail.insights_tries < MAX_TRIES:
+        if mail.other_mail:
+            _log.info("email.insights.other_mail", account_id=account_id,
+                      message_id=message_id)
+            return
+        if mail.insights_at != row.mark and (
+                row.mark is not None or mail.insights_tries < MAX_TRIES):
             _log.info("email.insights.already_read", account_id=account_id,
                       message_id=message_id)
             return
@@ -781,7 +900,8 @@ async def _write_mail(account_id: str, message_id: str,
             try:
                 async with _savepoint(db):
                     result = await write_facts(db, account_id, message_id, att_id,
-                                               VERSION, facts, numbers=frozenset(numbers))
+                                               VERSION, facts, numbers=frozenset(numbers),
+                                               read_at=row.read_at)
             except Exception as exc:
                 if not last_try:
                     raise
@@ -795,7 +915,8 @@ async def _write_mail(account_id: str, message_id: str,
             done.append((att_id, result))
         ids = {"aid": account_id, "mid": message_id}
         if failed:
-            await db.execute(_ADD_LAST_TRY_SQL, {**ids, "max_tries": MAX_TRIES})
+            await db.execute(_ADD_LAST_TRY_SQL, {
+                **ids, "max_tries": MAX_TRIES, "read_at": row.read_at})
         else:
             # The mail is read: its wait, if any, is over.
             await db.execute(_CLEAR_BUSY_SQL, ids)
@@ -821,18 +942,6 @@ class _NoWords(Exception):
     try, so ``gave_up`` holds the mail after :data:`MAX_TRIES` tries."""
 
 
-class _Mail(NamedTuple):
-    """One mail of the batch, with the words that the job reads. ``has_text``
-    is False when only its files are there (:data:`_HAS_TEXT`)."""
-
-    id: Any
-    subject: Any
-    sender: Any
-    received_at: Any
-    body_text: str
-    has_text: bool
-
-
 async def _words_of(row: Any, html: str | None) -> str:
     """The words of the body. A blank text gives the words of the stored HTML.
 
@@ -846,13 +955,23 @@ async def _words_of(row: Any, html: str | None) -> str:
 
 async def _one_message(account_id: str, row: _Mail, files: list[Any],
                        owner: str | None, stats: BatchStats) -> None:
-    """Stage 1 and stage 2 of one message. Raises on a failure."""
+    """Stage 1 and stage 2 of one message. Raises on a failure.
+
+    With a mark, *files* are the late files of a mail that the job read
+    (MIQ-9i). The screen sees the body too, but stage 2 reads the files alone.
+    So the facts of the body stay as they are, with the mark of the member."""
     mid = str(row.id)
     read: list[_FileText] = []
     for att in files:
         got = await _read_file(account_id, att, stats)
         if got is not None:
             read.append(got)
+    if row.mark is not None and not read:
+        # A late scan, or a late file that is gone. The mail was read before, so
+        # this costs no call and no try. Task 6570 reads the text of a scan.
+        stats.skipped["late_no_words"] += 1
+        await _mark_read(account_id, [row])
+        return
     if not row.has_text and not read:
         # A scan, or a file that is gone. The screen would see no word, answer
         # "no", and mark the mail as read (MIQ-9h).
@@ -885,12 +1004,12 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
             stats.screen[outcome] += 1
             raise _Busy(counted=outcome == "wait")
         stats.screen["undecided"] += 1
-        await _add_try(account_id, mid)
+        await _add_try(account_id, row)
         return
     domains = tuple(d for d in DOMAINS if d in passed)
     if not domains:
         stats.screen["no_domain"] += 1
-        await _mark_read(account_id, [mid])
+        await _mark_read(account_id, [row])
         return
     stats.screen["passed"] += 1
     # Every call first, then every write in one transaction (MIQ-9l). A failed
@@ -901,25 +1020,27 @@ async def _one_message(account_id: str, row: _Mail, files: list[Any],
         facts = await _extract(
             file_source(f.name, f.text, truncated=f.cut or f.ocr), domains, stats)
         (scans if f.ocr else found).append((f.id, facts))
-    body_facts: list[Any] = []
-    if row.body_text.strip():
-        body_facts = await _extract(
-            body_source(row.subject, row.sender, row.received_at, row.body_text),
-            domains, stats)
+    if row.mark is None:
+        body_facts: list[Any] = []
+        if row.body_text.strip():
+            body_facts = await _extract(
+                body_source(row.subject, row.sender, row.received_at, row.body_text),
+                domains, stats)
+        found.append((None, body_facts))
     # The files with real words, then the body (§13.9.2 item 5), then the
     # scans (MIQ-9f). The FIRST write of a dedupe key keeps it, and an equal
     # fact of a later source is only counted in ``kept``. So a guess of OCR
     # never takes the key from the words of the body. ⚠️ This holds for one
     # key only. A scan with a number takes the equal body fact that has none
     # (MIQ-9e, ``insights_store``).
-    await _write_mail(account_id, mid, [*found, (None, body_facts), *scans], stats)
+    await _write_mail(account_id, row, [*found, *scans], stats)
 
 
 @dataclass
 class Pending:
     """The counts of the backlog of one mailbox, for ``--estimate``.
     ``rows`` is ``skipped`` plus ``waiting_text`` plus ``no_text`` plus
-    ``candidates``."""
+    ``candidates``. The mail with a late file (MIQ-9i) is in ``candidates``."""
 
     rows: int = 0
     #: The mail that no filter skips and whose text is not there yet (MIQ-9h).
@@ -929,18 +1050,24 @@ class Pending:
     skipped: int = 0
     candidates: int = 0
     files: int = 0
+    #: The part of ``candidates`` with a late file. It costs no read of the body.
+    late: int = 0
 
 
 async def count_pending(db: Any, account_id: str) -> Pending:
     """Count the rows that the job has not read in ``account_id``, the rows
     that a free filter skips, the rows that wait for their text, the rows
     whose text did not come, the candidates for the screen, and their
-    readable files (at most ``FILE_LIMIT`` each). Counts only."""
-    rows = (await db.execute(_COUNT_SQL, {
-        "aid": account_id, "max_tries": MAX_TRIES, "grace": RULES_GRACE_MINUTES,
-        "skip_labels": list(SKIP_LABELS), "suffixes": sorted(FILE_SUFFIXES),
-    })).fetchall()
-    out = Pending(rows=len(rows))
+    readable files (at most ``FILE_LIMIT`` each). A mail with a late file that
+    a free filter skips is in no number. Counts only."""
+    binds = {"aid": account_id, "max_tries": MAX_TRIES,
+             "skip_labels": list(SKIP_LABELS), "suffixes": sorted(FILE_SUFFIXES)}
+    rows = (await db.execute(
+        _COUNT_SQL, {**binds, "grace": RULES_GRACE_MINUTES})).fetchall()
+    late = (await db.execute(_LATE_COUNT_SQL, binds)).fetchall()
+    out = Pending(
+        rows=len(rows) + len(late), candidates=len(late), late=len(late),
+        files=sum(min(int(r.files), insights_screen.FILE_LIMIT) for r in late))
     for r in rows:
         files = min(int(r.files or 0), insights_screen.FILE_LIMIT)
         if r.skip is None and not r.has_text and not r.wait_over:
@@ -976,10 +1103,11 @@ async def count_unread(
 
     ``waiting``: the job has not finished it, and no free filter skips it. It
     holds the mail in the grace time of the rules and the mail that waits for
-    its text, because that mail can hold a fact too. ``gave_up``: the job
-    stopped after :data:`MAX_TRIES` tries, or the wait is over and there is
-    nothing to read (:data:`_NO_TEXT`). No skip filter runs on the failed mail,
-    so it holds mail that is in the trash now. A mail is in one number at most.
+    its text, because that mail can hold a fact too. It also holds the mail
+    with a late file (:data:`_LATE`, MIQ-9i). ``gave_up``: the job stopped after
+    :data:`MAX_TRIES` tries, or the wait is over and there is nothing to read
+    (:data:`_NO_TEXT`). No skip filter runs on the failed mail, so it holds mail
+    that is in the trash now. A mail is in one number at most.
 
     ⚠️ It checks no owner and no opt-in. The caller gives only a mailbox that
     the member may read. A fault raises, and never reads as 0."""
@@ -997,6 +1125,8 @@ async def count_unread(
     row = (await db.execute(text(
         "SELECT (SELECT count(*) FROM (SELECT 1 FROM email_messages em "
         f"WHERE {_NOT_READ}{days}AND ({_SKIP_CASE}) IS NULL AND NOT {_NO_TEXT} "
+        "UNION ALL SELECT 1 FROM email_messages em "
+        f"WHERE {_LATE}{days}AND ({_SKIP_CASE}) IS NULL "
         "LIMIT :cap) w) AS waiting, "
         "(SELECT count(*) FROM email_messages em "
         "WHERE em.account_id = CAST(:aid AS uuid) "
@@ -1023,12 +1153,16 @@ async def _plan(
             return None
         owner = await _decide_member(db, account_id, insights_screen.FEATURE)
         await db.execute(_NO_JIT_SQL)
+        binds = {
+            "aid": account_id, "max_tries": MAX_TRIES, "backlog": backlog,
+            "skip_labels": list(SKIP_LABELS), "skip_ids": sorted(skip_ids),
+            "suffixes": sorted(FILE_SUFFIXES)}
         rows = (await db.execute(_BATCH_SQL, {
-            "aid": account_id, "max_tries": MAX_TRIES,
-            "grace": RULES_GRACE_MINUTES, "backlog": backlog,
-            "skip_labels": list(SKIP_LABELS), "limit": limit,
-            "skip_ids": sorted(skip_ids), "suffixes": sorted(FILE_SUFFIXES),
-        })).fetchall()
+            **binds, "grace": RULES_GRACE_MINUTES, "limit": limit})).fetchall()
+        # A batch of one place gives it to new mail first.
+        late = (await db.execute(_LATE_SQL, {**binds, "limit": max(
+            min(LATE_PLACES, limit - 1), limit - len(rows))})).fetchall()
+        rows = [*rows[:limit - len(late)], *late]
         ids = [str(r.id) for r in rows]
         file_rows = (await db.execute(_FILES_SQL, {
             "ids": ids, "suffixes": sorted(FILE_SUFFIXES)})).fetchall() if ids else []
@@ -1041,18 +1175,29 @@ async def _plan(
         if _suffix(f.filename) in FILE_SUFFIXES:
             files.setdefault(str(f.message_id), []).append(f)
 
-    empty: list[str] = []
+    empty: list[_Mail] = []
     todo: list[tuple[_Mail, list[Any]]] = []
     for r in rows:
+        mine = files.get(str(r.id), [])
+        if r.insights_at is not None:
+            mine = [f for f in mine if f.created_at and f.created_at > r.insights_at]
+            if not mine:
+                continue  # Its file landed after the read started.
+            stats.late += 1
+        mine.sort(key=_file_order)
+        if len(mine) > insights_screen.FILE_LIMIT:
+            # The mark moves past them, so no later batch reads them.
+            stats.drops["files_left_out"] += len(mine) - insights_screen.FILE_LIMIT
         stats.read += 1
-        mine = files.get(str(r.id), [])[: insights_screen.FILE_LIMIT]
         words = await _words_of(r, html.get(str(r.id)))
+        mail = _Mail(
+            r.id, r.subject, r.sender, r.received_at, words, r.has_text,
+            mark=r.insights_at, read_at=r.read_at, message_key=r.internet_message_id)
         if words.strip() or mine:
-            todo.append((_Mail(r.id, r.subject, r.sender, r.received_at, words,
-                               r.has_text), mine))
+            todo.append((mail, mine[: insights_screen.FILE_LIMIT]))
         elif r.has_text:
             stats.skipped["empty"] += 1
-            empty.append(str(r.id))
+            empty.append(mail)
     await _mark_read(account_id, empty)
     return owner, todo
 
@@ -1087,8 +1232,9 @@ async def run_batch(
     owner, todo = plan
 
     for r, mine in todo:
-        # The hard cap: a screen, each file and the body.
-        if max_calls is not None and stats.calls + 2 + len(mine) > max_calls:
+        # The hard cap: a screen, each file and the body. No late file reads it.
+        if max_calls is not None and (
+                stats.calls + 1 + len(mine) + (r.mark is None) > max_calls):
             stats.stopped = "max_calls"
             break
         if daily_cap and stats.calls and not (await _budget(account_id))[0]:
@@ -1108,13 +1254,13 @@ async def run_batch(
             if not busy.counted:
                 continue
             try:
-                if await _note_busy(account_id, str(r.id)):
+                if await _note_busy(account_id, r):
                     # A wait that does not end: one try, so it leaves the
                     # queue after MAX_TRIES days (review of 6c2eee28e9, P1).
                     stats.drops["busy_limit"] += 1
                     _log.info("email.insights.busy_limit", account_id=account_id,
                               message_id=str(r.id))
-                    await _add_try(account_id, str(r.id))
+                    await _add_try(account_id, r)
             except Exception as exc2:  # the next wait tries again
                 _log.warning("email.insights.busy_not_counted",
                              account_id=account_id, error_type=type(exc2).__name__)
@@ -1123,7 +1269,7 @@ async def run_batch(
             _log.warning("email.insights.message_failed", account_id=account_id,
                          message_id=str(r.id), error_type=type(exc).__name__)
             try:
-                tries = await _add_try(account_id, str(r.id))
+                tries = await _add_try(account_id, r)
                 if tries >= MAX_TRIES:
                     _log.info("email.insights.gave_up", account_id=account_id,
                               message_id=str(r.id), tries=tries)

@@ -1077,8 +1077,8 @@ def test_the_approval_tools_are_a_dark_pack_of_the_studio_owner(_flag) -> None:
 def test_the_approval_rules_name_only_tools_of_the_pack() -> None:
     """Mutation: name a tool of the studio pack in these rules -> red."""
     found = tp.PACKS["studio-approvals"]
-    # "manifest_cut" is a key of a row of studio_list_approvals. It is no tool.
-    named = set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) - {"manifest_cut"}
+    # "manifest_cut" and "run_as" (BRAIN-4c) are keys of studio_list_approvals. They are no tools.
+    named = set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) - {"manifest_cut", "run_as"}
     assert named == set(APPROVAL_TOOLS), named ^ set(APPROVAL_TOOLS)
     rules = " ".join(found.rules.split())
     for line in ("Call studio_approve only when the member asks, in this chat, to approve that "

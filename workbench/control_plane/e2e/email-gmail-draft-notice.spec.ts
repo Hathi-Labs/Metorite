@@ -102,6 +102,8 @@ interface Answers {
   /** The `body_html` that `full-body` answers, after `holdRead` settles. */
   readHtml?: string | null;
   holdRead?: Promise<void>;
+  /** True: the mail went, and its row could not leave Drafts (task 6754). */
+  stays?: boolean;
   /** The status of the first send. Each later send answers 200. */
   firstSend?: number;
 }
@@ -152,7 +154,7 @@ async function installMocks(page: Page, provider: "gmail" | "microsoft", answers
     if (sends.length === 1 && answers.firstSend === 409) {
       return json(r, { detail: { reason: "html_unavailable" } }, 409);
     }
-    return json(r, { sent: true });
+    return json(r, answers.stays ? { sent: true, recorded: false } : { sent: true });
   });
   return { box, saves, sends, reads };
 }
@@ -295,6 +297,27 @@ test.describe("The DraftCard of a Gmail-web draft", () => {
 
     release();
     await expect(page.getByText(NOTICE)).toHaveCount(0);
+  });
+
+  test("a sent draft that stays in Drafts says so, also after the refresh, and never goes twice", async ({ page }) => {
+    // Mutation: put the words back in `error` of the store. The refresh after the send clears it.
+    const { box, sends } = await installMocks(page, "microsoft", { stays: true });
+    await openThread(page, box.id);
+    const refreshed = page.waitForResponse((r) => r.url().includes("/api/email/messages?"));
+    await sendButton(page).click();
+    await expect.poll(() => sends.length).toBe(1);
+    await refreshed;
+    await page.waitForTimeout(2_000);
+    const words = page.getByRole("alert").filter({ hasText: "it still shows in Drafts. Do not send it again." });
+    await expect(words.first()).toBeVisible();
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/stays-page.png` });
+
+    await sendButton(page).click();
+    // The card says why the press sent nothing, beside the banner of the page.
+    await expect(page.getByText("it still shows in Drafts")).toHaveCount(2);
+    expect(sends.length).toBe(1);
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.getByText("it still shows in Drafts")).toHaveCount(1);
   });
 
   test("an Outlook draft shows no notice, and saves and sends the bodies of main", async ({ page }) => {
