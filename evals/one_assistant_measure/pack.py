@@ -79,7 +79,7 @@ def studio_tool_names() -> frozenset[str]:
     ``studio-apps`` (PAR-9), the six of ``studio-approvals`` (J2b-3a, PAR-9b
     and STU-I8b-2), the one of ``studio-views`` (AF-10b-3), the three of
     ``studio-code`` (G16a, G16c-1) the one of ``studio-look`` (LOOK-4c-1), the one of ``studio-logo`` (STU-LOGO)
-    and the one of ``studio-history`` (BRAIN-4a), so an unknown tool
+    the one of ``studio-history`` (BRAIN-4a) and the one of ``studio-people`` (SHARE-3a-3b), so an unknown tool
     of the family never maps to email."""
     from acb_skills.skill_families import SKILL_FAMILIES
 
