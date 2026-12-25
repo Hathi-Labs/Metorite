@@ -35,7 +35,7 @@ import { type Row, type StudioDataDoor, moreLine, rowsMeta, sourceKey } from "@/
 import { fileIds, labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
-import { titleFieldOf, titleSlot } from "@/lib/studio/fieldLevel";
+import { titleFieldOf, titleSlot, withheldWord } from "@/lib/studio/fieldLevel";
 import { type MemberCan, maySet, mayWrite } from "@/lib/studio/memberCan";
 import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
 import { detailFields, fieldSpecs, formFields, recordName, tableFields } from "@/lib/studio/packagePreview";
@@ -193,7 +193,7 @@ function Files({ object, recordId, door, actions }: Pick<StudioRecordProps, "obj
         return (
           <li key={f.key} data-field={f.key} className="rounded-lg border border-border bg-card px-3 py-2">
             <p className="text-xs font-medium text-muted-foreground">{labelOf(f)}</p>
-            {fileIds(raw).length ? <StudioRecordFiles door={door} object={object.name} record={recordId.toLowerCase()} field={f.key} label={labelOf(f)} value={raw} files={stored} /> : <p className={`mt-1 ${NOTE}`}>No file yet</p>}
+            {fileIds(raw).length ? <StudioRecordFiles door={door} object={object.name} record={recordId.toLowerCase()} field={f.key} label={labelOf(f)} value={raw} files={stored} /> : <p className={`mt-1 ${NOTE}`}>{withheldWord(f, raw) ?? "No file yet"}</p>}
           </li>
         );
       })}

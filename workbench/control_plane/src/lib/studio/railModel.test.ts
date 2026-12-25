@@ -151,4 +151,9 @@ describe("landingPage (task 6781)", () => {
     const rail = railFor(PAGES, NAV).map((s) => ({ ...s, rows: s.rows.filter((r) => r.page !== "people") }));
     expect(landingPage(PAGES, NAV, rail, null)).toBe("home");
   });
+  it("keeps the page that the member has open when a wider role adds an earlier row", () => {
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), null, "home")).toBe("home");
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), null, "gone")).toBe("people");
+    expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), "jobs", "home")).toBe("jobs");
+  });
 });

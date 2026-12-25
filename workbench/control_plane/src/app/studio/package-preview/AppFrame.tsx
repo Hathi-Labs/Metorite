@@ -366,7 +366,9 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     return visibleRail(railFor(asked.pages, detail.nav), { owner: controls.owner, objects, objectOf, ...(reads ? { reads } : {}) });
   }, [asked.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls]);
   // Task 6781: with no page in the address, the app opens on the first row of its menu (`landingPage`).
-  const landing = landingPage(asked.pages, detail.nav, sections, pageParam);
+  const [first, setFirst] = useState<{ pkg: string; page: string | null }>({ pkg, page: null });
+  const landing = landingPage(asked.pages, detail.nav, sections, pageParam, first.pkg === pkg ? first.page : null);
+  if (pageParam === null && (first.pkg !== pkg || first.page !== landing)) setFirst({ pkg, page: landing });
   const built = useMemo(() => (landing === null || landing === asked.page.id ? asked : buildPage(manifest, landing, null, codeFirst)),
     [asked, manifest, landing, codeFirst]);
   // SHARE-2c-2: a typed value of a sensitive field never goes into the page address.

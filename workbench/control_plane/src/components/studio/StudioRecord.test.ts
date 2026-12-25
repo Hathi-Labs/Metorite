@@ -62,7 +62,9 @@ describe("StudioRecord", () => {
   it("shows a file by its name or as a count, never as an id, in Files and in Details", () => {
     expect(record).toContain("<StudioRecordFiles");
     expect(record).not.toMatch(/font-mono|break-all/);
-    expect(read("./StudioDetail.tsx")).toContain('field.type === "file" ? fileLabel(value, names)');
+    expect(read("./StudioDetail.tsx")).toContain("displayValue(field, value, names)");
+    // SHARE-1f-2: a file that the role hides is "Hidden", and never "No file yet".
+    expect(record).toContain('withheldWord(f, raw) ?? "No file yet"');
   });
 
   it("draws the Lines tab with the sheet of each lines field (STU-D17a)", () => {

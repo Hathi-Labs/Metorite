@@ -5,6 +5,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { Value } from "@/components/studio/StudioDetail";
 import StudioRecordFiles from "@/components/studio/StudioRecordFiles";
 import { displayValue, fileLabel } from "@/lib/studio/blocks";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
@@ -37,6 +38,15 @@ describe("StudioRecordFiles", () => {
       expect(html).not.toContain(A);
       expect(html).not.toContain("<a ");
     }
+  });
+});
+
+describe("a file that the role hides (SHARE-1f-2)", () => {
+  it("reads Hidden in Details, and an empty one still reads as a dash", () => {
+    const f = { key: "photo", type: "file" as const };
+    expect(renderToStaticMarkup(<Value field={{ ...f, reads: false } as never} value={undefined} />)).toContain("Hidden");
+    expect(renderToStaticMarkup(<Value field={f} value={undefined} />)).toContain("—");
+    expect(renderToStaticMarkup(<Value field={f} value={{ id: A }} names={{ [A]: "gate.jpg" }} />)).toContain("gate.jpg");
   });
 });
 
