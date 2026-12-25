@@ -265,7 +265,8 @@ reads the core saves no record in its OWN store for a viewer stays as it is
   app commits in its own session, so one SAVEPOINT cannot hold both. A 4xx gives
   the state ``refused``. A timeout, a 5xx and a crash give ``unknown`` and 409
   ``result_unknown``. Before the spend of a new task it reads the place of the
-  project again, and a place that is not the one of the card spends nothing. No state after a write that did not run is ``done``.
+  project again, and a place that is not the one of the card spends nothing. No
+  state after a write that did not run is ``done``.
 * Two audit rows: ``sent`` commits with the spend, and the second one holds the
   answer. Neither holds a value.
 
@@ -3892,11 +3893,16 @@ async def _spend_core_write(request: Request, user: UserContext, pid: str, actio
     no session open. A refusal after the spend is ``refused``, and no answer is
     ``unknown``. Neither is ever ``done``, and nothing sends the call again."""
     uses, org, member = str(out.uses), str(user.organization_id or ""), str(user.email)
+    # A slow read of Projects takes no slot of the writers.
+    with _reader_slot(org, out.viewer) as admitted:
+        if out.viewer and not admitted:
+            out.fail, out.audited = _busy(READ_BUSY_MESSAGE), True
+            return
+        moved = await _place_refusal(request, org, member, door, request_id)
     with _writer_slot(org, True) as admitted:
         if not admitted:
             out.fail, out.audited = _busy(), True
             return
-        moved = await _place_refusal(request, org, member, door, request_id)
         async with _tenant_session() as db:
             package = await _check_core_write(db, user, pid, action, uses, out)
             call = None
