@@ -113,7 +113,7 @@ export function CollapsibleSection({
       <h3 className={heading === "section" ? "text-sm font-semibold" : "text-[11px] font-semibold tracking-wide"}>
       <Base.Trigger
         aria-label={ariaLabel}
-        className={`cc-control group flex w-full items-center gap-1.5 rounded px-0 py-1 text-left hover:text-foreground ${heading === "section" ? "text-foreground" : "text-muted-foreground"}`}
+        className={`cc-control group flex w-full items-center gap-1.5 rounded px-0 py-1 text-left ${heading === "section" ? "text-foreground" : "text-muted-foreground"} hover:text-foreground`}
       >
         {icon ? <Icon name={icon} className="h-3 w-3 shrink-0" /> : null}
         <span>{label}</span>
