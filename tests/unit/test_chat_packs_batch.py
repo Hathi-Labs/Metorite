@@ -629,6 +629,8 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
     call, the load, the integrations and the MCP servers are stubbed, so the
     suite needs no database and no network."""
     import acb_memory
+    from acb_skills import integrations as integrations_module
+    from acb_skills import loader as loader_module
     from gateway.routes import agent as agent_routes
     from orchestrator import app_tools, workflow_tools
 
@@ -643,18 +645,23 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
     _flags(monkeypatch)
     _stub_owners(monkeypatch)
     seen: list[dict[str, Any]] = []
+    #: A test may set the agent builder and the errors of the first attempts.
+    knobs: dict[str, Any] = {"build": _Orch, "errors": []}
 
     @contextlib.contextmanager
     def _load(name: str, **_kw: Any) -> Iterator[Any]:
         yield types.SimpleNamespace(agent_dir=clone, agent_name=name,
                                     config={"name": "orchestrator"},
-                                    build_agents=lambda: [_Orch()])
+                                    build_agents=lambda: [knobs["build"]()])
 
     async def _run_maf(agents: list[Any], **_kw: Any) -> dict[str, Any]:
         ctx = artifact_context()
         seen.append({"tools": _names(agents[0]),
                      "persona": agents[0].default_options["instructions"],
-                     "record": ctx.get(tp.PACKS_KEY), "key": ctx.get(tp.PACK_RUN_KEY)})
+                     "record": ctx.get(tp.PACKS_KEY), "key": ctx.get(tp.PACK_RUN_KEY),
+                     "agent": agents[0], "ctx": dict(ctx)})
+        if knobs["errors"]:
+            raise knobs["errors"].pop(0)
         return {"answer": "ok"}
 
     async def _quiet(*_a: Any, **_k: Any) -> Any:
@@ -673,8 +680,11 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
         return ""
 
     _web_search.__name__ = "web_search"
-    monkeypatch.setattr(ex, "load_agent", _load)
-    monkeypatch.setattr(ex, "build_integrations", lambda *_a, **_k: ({}, {}))
+    # The self-anneal retry imports both names from their own modules.
+    for module in (ex, loader_module):
+        monkeypatch.setattr(module, "load_agent", _load)
+    for module in (ex, integrations_module):
+        monkeypatch.setattr(module, "build_integrations", lambda *_a, **_k: ({}, {}))
     monkeypatch.setattr(ex, "_integration_authorizer", _authorizer)
     monkeypatch.setattr(ex, "_run_with_maf_agent", _run_maf)
     monkeypatch.setattr(ex, "_inject_mcp_servers", _quiet)
@@ -693,6 +703,7 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
             user: str | None = MEMBER, solo: bool = True,
             parent: dict[str, Any] | None = None) -> dict[str, Any]:
         seen.clear()
+        attempts = 1 + len(knobs["errors"])
         with artifact_context_scope(), profile_channel(channel, writes=False), \
                 member_typed(WORDS), _tenant():
             if parent is not None:
@@ -701,9 +712,11 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
                 "orchestrator", {"message": WORDS, "user_email": MEMBER},
                 run_id="r-g2-run", thread_id=thread, organization_id=ORG,
                 session_user=user, solo_room=solo))
-        assert out == {"answer": "ok"} and len(seen) == 1
-        return seen[0]
+        assert out == {"answer": "ok"} and len(seen) == attempts
+        return seen[-1]
 
+    _go.knobs = knobs  # type: ignore[attr-defined]
+    _go.seen = seen  # type: ignore[attr-defined]
     return _go
 
 
@@ -727,6 +740,8 @@ def test_flag_off_the_batch_run_is_byte_identical(wa_run: Any, monkeypatch) -> N
     with monkeypatch.context() as m:
         m.setattr(ex, "_batch_packs_for_run", lambda *_a, **_k: None)
         bare = wa_run()
+    for got in (off, bare):  # the objects of each run differ
+        del got["agent"], got["ctx"]
     assert off == bare
     _no_pack(off)
 
@@ -760,6 +775,81 @@ def test_no_other_batch_run_gets_a_pack(wa_run: Any, case: str) -> None:
                                  "no_egress": False}},
     }[case]
     _no_pack(wa_run(**kw))
+
+
+def _real_orchestrator() -> Any:
+    """The real persona, which can lose the text of a retired specialist."""
+    from orchestrator.agents import build_orchestrator_agent
+
+    return build_orchestrator_agent(with_history=False)
+
+
+def _shape(got: dict[str, Any]) -> tuple[Any, ...]:
+    loader = ex._pack_loader(got["agent"])
+    return (sorted(got["tools"]), got["persona"], got["record"].retired,
+            got["record"].slugs, loader and loader.offered)
+
+
+def test_a_retry_of_a_turn_that_retired_holds_the_same_tools(
+    wa_run: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RSA-3 row E. The model meets a rate limit, and the self-anneal runs the
+    turn again. The retry holds the same reads, the same load tool and the
+    same persona, with a run key of its own, and its load tool loads. Without
+    its packs it has no path to that work, because each specialist is gone.
+    Mutation: drop ``packs=packs`` or ``_bind_batch_packs`` from
+    ``_retry_once`` -> red."""
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    wa_run.knobs.update(build=_real_orchestrator,
+                        errors=[RuntimeError("429 rate limit"), RuntimeError("429 rate limit")])
+    got = wa_run()
+    first, second, third = wa_run.seen
+    assert "find_tasks" in first["tools"] and "projects_assistant" not in first["tools"]
+    assert "projects-assistant" not in first["persona"]
+    assert _shape(first)[-1], "non-vacuity: the turn holds a load tool"
+    assert _shape(first) == _shape(second) == _shape(third)
+    assert len({first["key"], second["key"], third["key"]}) == 3
+
+    loader = ex._pack_loader(got["agent"])
+    live: list[Any] = []
+
+    async def _load_one() -> str:
+        from tests.unit.test_load_skill_tools import _call
+
+        with artifact_context_scope(), _tenant():
+            bind_artifact_context(**got["ctx"])
+            return (await _call(loader, "crm-forms", live))[0]
+
+    assert "crm-forms" in loader.offered
+    answer = asyncio.run(_load_one())
+    assert answer.startswith("Loaded the ") and live, answer
+    # ``delegate_to_agent`` and ``call_agent_background`` ask this one rule.
+    assert tp.retired_refusal(PA, got["ctx"]) == tp.LOAD_RETIRED_PLAIN
+
+
+def test_a_retry_that_kept_its_specialists_holds_no_pack(wa_run: Any) -> None:
+    """With the retirement off, the retry stays as G2 made it: no pack, and
+    each specialist. Mutation: ``_retry_packs`` returns each holder -> red."""
+    wa_run.knobs["errors"] = [RuntimeError("429 rate limit")]
+    got = wa_run()
+    assert "find_tasks" in wa_run.seen[0]["tools"]
+    assert "find_tasks" not in got["tools"] and "projects_assistant" in got["tools"]
+
+
+def test_the_loader_offers_no_pack_of_writes_alone() -> None:
+    """RSA-3 row E. A pack with no read and no act would load nothing in a
+    WhatsApp turn. Mutation: ``batch_usable`` keeps each pack -> red."""
+    from acb_skills.whatsapp_acts import ALLOWED_ACTS
+
+    every = tp.batch_allowed(tp.PACKS) - tp.WEB_CHAT_PACKS
+    usable = tp.batch_usable(every, ALLOWED_ACTS)
+    assert "projects-waiting" in every - usable, "non-vacuity"
+    assert {"projects", "crm-forms"} <= usable
+    for slug in every:
+        reads = [n for n in sf.SKILL_FAMILIES[slug]["tools"] if annotated_read_only(n)]
+        acts = set(sf.SKILL_FAMILIES[slug]["tools"]) & set(ALLOWED_ACTS)
+        assert (slug in usable) == bool(tp.batch_read_tools(
+            [_probe(n) for n in reads]) or acts), slug
 
 
 def test_the_spec_names_this_fence() -> None:

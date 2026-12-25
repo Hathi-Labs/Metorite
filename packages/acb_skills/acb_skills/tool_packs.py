@@ -48,12 +48,12 @@ the tenant wrapper (R5). Fences: ``tests/unit/test_tool_packs_registry.py``,
 from __future__ import annotations
 
 import asyncio
-import copy
-import inspect
 import contextlib
 import contextvars
+import copy
 import functools
 import hashlib
+import inspect
 import json
 import re
 import sys
@@ -77,9 +77,9 @@ _log = get_logger("acb_skills.tool_packs")
 __all__ = [
     "AGENTS_PACK",
     "ALL",
-    "BATCH_NAMESPACE",
     "BATCH_KEPT_OWNERS",
     "BATCH_LOADER_RULES",
+    "BATCH_NAMESPACE",
     "BATCH_READ_RULES",
     "BATCH_WRITE_REFUSED",
     "DECAY_TURNS",
@@ -119,10 +119,11 @@ __all__ = [
     "PackRun",
     "PackTurn",
     "Sticky",
+    "batch_acts",
     "batch_allowed",
     "batch_read_tools",
     "batch_rules",
-    "batch_acts",
+    "batch_usable",
     "batch_write_refusal",
     "begin_turn",
     "catalog",
@@ -4672,15 +4673,16 @@ def retired_refusal(agent_name: Any, ctx: Mapping[str, Any] | None = None) -> st
     run of *ctx* (else the run binding) retires that owner, else None.
 
     It reads only the record of the run (:attr:`PackRun.retired`), which the
-    apply built from the bound tenant. So a run with no record, a read-only
-    record and a delegated run refuse nothing. :meth:`PackRun.refusal` holds
+    apply built from the bound tenant. So a run with no record and a delegated
+    run refuse nothing. A WhatsApp turn refuses each owner that it retired
+    (RSA-3 row E). :meth:`PackRun.refusal` holds
     the same rule for :func:`delegation_refusal`. The two seams that do not ask
     that rule call this one: ``agent_tools.call_agent_background`` and the
     batch path of ``orchestrator.agents.delegate_to_agent``."""
     if ctx is None:
         ctx = _run_context()
     run = (ctx or {}).get(PACKS_KEY)
-    if not isinstance(run, PackRun) or run.read_only:
+    if not isinstance(run, PackRun):
         return None
     return LOAD_RETIRED_PLAIN if _owner_name(agent_name) in run.retired else None
 
@@ -4803,8 +4805,9 @@ BATCH_LOADER_RULES = (
     "WHATSAPP TOOLS. {held}Call load_skill_tools to get the tools of another "
     "app, and then use them yourself. In WhatsApp they are read tools{acts}. "
     "Where another rule says to ask the Projects assistant, use these tools "
-    "yourself: that assistant is not here. For any other change, tell the "
-    "member to make it in the web app."
+    "yourself: that assistant is not here. They make no other change. For "
+    "email and for the member's own profile, follow the other rules. For any "
+    "other change, tell the member to make it in the web app."
 )
 
 #: RSA-3 row E: the owners that a WhatsApp turn keeps with
@@ -4896,6 +4899,16 @@ def batch_read_tools(tools: Iterable[Any], acts: Iterable[str] = ()) -> list[Any
         except Exception:  # an unreadable tool is a write
             continue
     return kept
+
+
+def batch_usable(slugs: Iterable[str], acts: Iterable[str] = ()) -> frozenset[str]:
+    """The packs of *slugs* that hold a tool for a WhatsApp turn: a read tool,
+    or an act of *acts*. A pack of writes alone would load nothing there, so
+    the loader never offers it (RSA-3 row E). It asks :func:`batch_read_tools`
+    for the names of the pack, so the two cannot disagree."""
+    may = frozenset(acts)
+    return frozenset(slug for slug in slugs if pack(slug) is not None and batch_read_tools(
+        [{"name": name} for name in SKILL_FAMILIES[slug]["tools"]], may))
 
 
 def batch_rules(

@@ -777,8 +777,10 @@ async def test_refusal_needs_a_pack_record(store, monkeypatch) -> None:
             assert seam == tp.LOAD_RETIRED_PLAIN
         assert "ran" in await agent_tools.call_agent("org-admin-x", "x"), "not a retired owner"
     assert ran == [PA, "org-admin-x"], ran
-    read_only = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=(EA,))
+    # RSA-3 row E: a WhatsApp record keeps email, and refuses each other owner.
+    read_only = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=GONE)
     assert tp.retired_refusal(EA, {tp.PACKS_KEY: read_only}) is None
+    assert tp.retired_refusal(PA, {tp.PACKS_KEY: read_only}) == tp.LOAD_RETIRED_PLAIN
 
 
 @pytest.mark.parametrize("run", ["shared_room", "delegated", "no_card", "batch"])

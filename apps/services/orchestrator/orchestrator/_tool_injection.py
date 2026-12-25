@@ -6432,6 +6432,8 @@ async def _apply_tool_packs(
     # coding agents and no team chat.
     if read_only:
         allow -= tool_packs.WEB_CHAT_PACKS
+        if retired:  # RSA-3 row E: a pack of writes alone holds nothing here
+            allow = tool_packs.batch_usable(allow, acts)
     # RSA-2a: the four CRM set-up packs take the place of the CRM assistant. A run that
     # keeps it (a covered org) holds none of them.
     if "crm-assistant" not in retired:
