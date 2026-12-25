@@ -1,6 +1,6 @@
 # BRAIN-5
 
-**5a to 5e are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686 to 6690).** The default is empty, and the five slices have no migration. 5d is the server part. 5d-2 is open.
+**5a to 5e and 5d-2 are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686 to 6690 and 6774).** The default is empty, and the six slices have no migration. 5d is the server part, and 5d-2 is the editor.
 
 Tier: HIGH
 
@@ -32,7 +32,7 @@ Task: 6538
 | **5b** | 6687 | HIGH | 🔨 BUILT, dark. A run that a record change started may write, after the yes of the owner. The values are fixed. One workflow has at most 5 open cards |
 | **5c** | 6688 | STANDARD, UI | 🔨 BUILT, dark. The editor offers the step to the owner of the workflow for a record change |
 | **5d** | 6689 | HIGH | 🔨 BUILT, dark. The step takes values of the record. The card shows the final values, and the approval binds them. Server only |
-| **5d-2** | 6774 | STANDARD, UI | The editor lets the owner pick a value of the record |
+| **5d-2** | 6774 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a value of the record |
 | **5e** | 6690 | HIGH | 🔨 BUILT, dark. The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 
 ## 5a, the stop limit
@@ -178,8 +178,19 @@ The offer is no security boundary. The save, the publish and the run keep their 
 - The card shows no old value of an update.
 - The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it.
 - An installed app follows its installed version. When a newer version computes a field from a sensitive one, the store withholds the value. The card then says "(empty, not set)", and no value leaks.
-- The editor shows a message at a value until 5d-2.
 - A value of another record, a value of a deleted record and a value of an AI step are not built.
+
+## Done when
+
+A record change in app A writes one record in app B through a published workflow, and the audit row names the run. A write past the rights of the run is refused. Two workflows that start each other stop at a cap
+
+**5a.** Fences: `test_workflows_triggers_r8.py` (R8), `test_crm_events.py` and `test_flag_reload.py`.
+
+**5b.** Fences: `test_studio_workflow_write_r8.py` (R8) and `test_auto_park.py`.
+
+**5d.** Fence: `test_studio_workflow_write_values_r8.py` (R8 and hermetic).
+
+**5c.** Fences: `test_workflows_node_offer.py`, `NodePalette.test.tsx`, `StudioWriteForm.test.tsx`, `studioWrite.test.ts` and `eventTriggers.test.ts`.
 
 ## 5e, the workflow helper
 
@@ -218,16 +229,4 @@ The offer is no security boundary. The save, the publish, the card and the write
 - The reply names the trigger also when the workflow has it. The helper does not read the triggers.
 - The reply does not say that another switch of 5b is off. The form of the step says it.
 
-## Done when
-
-A record change in app A writes one record in app B through a published workflow, and the audit row names the run. A write past the rights of the run is refused. Two workflows that start each other stop at a cap
-
-**5a.** Fences: `test_workflows_triggers_r8.py` (R8), `test_crm_events.py` and `test_flag_reload.py`.
-
-**5b.** Fences: `test_studio_workflow_write_r8.py` (R8) and `test_auto_park.py`.
-
-**5d.** Fence: `test_studio_workflow_write_values_r8.py` (R8 and hermetic).
-
-**5e.** Fences: `test_workflows_record_offer.py` and `test_workflows_record_offer_r8.py` (R8).
-
-**5c.** Fences: `test_workflows_node_offer.py`, `NodePalette.test.tsx`, `StudioWriteForm.test.tsx`, `studioWrite.test.ts` and `eventTriggers.test.ts`.
+**Fences**: `test_workflows_record_offer.py` and `test_workflows_record_offer_r8.py` (R8).
