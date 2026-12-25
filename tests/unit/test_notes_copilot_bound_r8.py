@@ -14,9 +14,8 @@ live loop starts.
 
 The suite runs the REAL ``_read_start`` and ``_run`` on the phase-4 promoted
 two-org scratch database, as the non-privileged app role, so FORCE RLS binds.
-The live transcript, the agent fan-out and the log are fakes. The unbound
-``_get_db`` of each copilot module raises, so a path that falls back to it
-fails the case.
+The live transcript, the agent fan-out and the log are fakes. No
+copilot module has an unbound path since task 566 S5 (``test_db_engine_seam.py``).
 
 Fences (R7):
 
@@ -168,7 +167,6 @@ def rig(promoted, monkeypatch):  # noqa: F811
     """A live meeting in org A and one in org B, each with its own values."""
     from gateway.routes.notes import (
         copilot,
-        copilot_agenda,
         copilot_context,
         live,
     )
@@ -183,7 +181,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
         b = _seed(c, p.org_b, owner_b, "bravo")
 
     log = _Log()
-    calls: dict[str, list[Any]] = {"unbound": [], "fanout": [], "open": []}
+    calls: dict[str, list[Any]] = {"fanout": [], "open": []}
     sessions = {"open": 0}
     real_session = copilot._tenant_session
 
@@ -197,21 +195,11 @@ def rig(promoted, monkeypatch):  # noqa: F811
         finally:
             sessions["open"] -= 1
 
-    def _no_unbound(where: str):
-        async def _raise():
-            calls["unbound"].append((where, current_tenant()))
-            raise AssertionError(f"{where} opened the unbound get_db()")
-        return _raise
-
     async def _fanout(people: list[str], org: str = "", owner: str = "") -> dict[str, str]:
         calls["fanout"].append((current_tenant(), sessions["open"], list(people)))
         return {"tasks": "Open task"}
 
     monkeypatch.setattr(copilot, "_tenant_session", _counted_session)
-    # Slice D removed the unbound ``_get_db`` from ``copilot``. The fence of
-    # that is ``test_notes_copilot_persist_bound_r8.py``.
-    monkeypatch.setattr(copilot_agenda, "_get_db", _no_unbound("copilot_agenda"))
-    monkeypatch.setattr(copilot_context, "_get_db", _no_unbound("copilot_context"))
     monkeypatch.setattr(copilot_context, "_system_context", _fanout)
     monkeypatch.setattr(copilot, "_log", log)
     monkeypatch.setattr(live, "_log", log)
@@ -286,9 +274,8 @@ async def test_a_run_reads_the_values_of_its_own_org(rig, ambient) -> None:
     assert len(pack.past) == 1 and "Kickoff alpha" in pack.past[0]
     assert pack.open_actions == ["Send the deck alpha"]
     assert pack.systems == {}, "the fan-out ran with deep_context off"
-    # ONE bound session, in the org of the meeting, and no unbound read.
+    # ONE bound session, in the org of the meeting.
     assert rig.calls["open"] == [rig.org_a]
-    assert rig.calls["unbound"] == []
     assert rig.calls["fanout"] == []
     assert _warnings(rig) == []
 
@@ -309,7 +296,6 @@ async def test_org_b_values_never_reach_a_run_of_org_a(rig) -> None:
     assert got_a[2].copilot_sensitivity == "high"
     assert got_b[2].copilot_sensitivity == "low"
     assert rig.calls["open"] == [rig.org_a, rig.org_b]
-    assert rig.calls["unbound"] == []
 
 
 # ── notes-copilot-unresolved-stops ───────────────────────────────────────────
@@ -325,7 +311,6 @@ async def test_an_unresolved_meeting_stops_the_start(rig, meeting_id) -> None:
     assert _warnings(rig) == ["notes.job_org_unresolved",
                               "notes.copilot_start_read_failed"]
     assert rig.calls["open"] == [], "an unresolved meeting opened a session"
-    assert rig.calls["unbound"] == []
 
 
 async def test_an_ambient_tenant_of_another_org_stops_the_start(rig) -> None:
@@ -382,14 +367,14 @@ async def test_a_failed_statement_leaves_no_pack_in_the_cache(
 
         monkeypatch.setattr(rig.copilot, "_deep_context", _deep)
     else:
-        real_read = rig.ctx._read_local_context
+        real_read = rig.ctx._local_context
 
         async def _read(db: Any, meeting_id: str):
             if fail["on"]:
                 await _time_out(db)
             return await real_read(db, meeting_id)
 
-        monkeypatch.setattr(rig.ctx, "_read_local_context", _read)
+        monkeypatch.setattr(rig.ctx, "_local_context", _read)
 
     mid = rig.a["meeting"]
     got = await _start(rig, mid)
@@ -405,7 +390,7 @@ async def test_a_failed_statement_leaves_no_pack_in_the_cache(
     assert pack.brief == "Brief alpha", "the route served an empty pack"
     assert not pack.failed
     assert list(rig.ctx._CACHE) == [(rig.org_a, mid)]
-    assert rig.ctx._CACHE[(rig.org_a, mid)] == (pack, True)
+    assert rig.ctx._CACHE[(rig.org_a, mid)] == pack
 
 
 # ── notes-copilot-failed-read-stops: the live loop ───────────────────────────
@@ -534,7 +519,6 @@ async def test_a_timed_out_start_read_stops_the_run(
     assert _events(rig, mid) == [], "the run wrote a copilot_event"
     assert _warnings(rig) == ["notes.copilot_start_read_failed"]
     assert rig.ctx._CACHE == {}
-    assert rig.calls["unbound"] == []
 
 
 async def test_a_failed_org_lookup_stops_the_run(rig, monkeypatch) -> None:
@@ -625,14 +609,14 @@ async def test_the_context_route_says_when_the_read_failed(
     """Task 5061. A failed build answers ``failed: true`` on the owner route.
     The next read answers the real pack with ``failed: false``."""
     fail = {"on": True}
-    real_read = rig.ctx._read_local_context
+    real_read = rig.ctx._local_context
 
     async def _read(db: Any, meeting_id: str):
         if fail["on"]:
             await _time_out(db)
         return await real_read(db, meeting_id)
 
-    monkeypatch.setattr(rig.ctx, "_read_local_context", _read)
+    monkeypatch.setattr(rig.ctx, "_local_context", _read)
     user = SimpleNamespace(email=rig.owner_a)
     mid = rig.a["meeting"]
     async with _app_role(rig, rig.org_a):
@@ -679,7 +663,6 @@ async def test_run_releases_the_tenant_before_the_loop(rig, monkeypatch) -> None
     [status] = [e["text"] for e in rig.copilot._bus(mid).ring]
     assert "your briefing" in status and "an agenda (2 items)" in status
     assert "past meetings" in status and "open actions" in status
-    assert rig.calls["unbound"] == []
     rig.copilot._BUSES.pop(mid, None)
 
 
@@ -727,7 +710,6 @@ async def test_the_settings_reads_take_only_a_bound_session(rig) -> None:
     async with _app_role(rig, rig.org_b), rig.copilot._tenant_session() as db:
         cfg, tpl = await rig.settings.load_for_meeting(rig.a["meeting"], db)
     assert (cfg, tpl) == (rig.settings.NotesSettings(), None)
-    assert rig.calls["unbound"] == []
 
 
 def test_this_suite_is_in_the_r8_must_run_list() -> None:
