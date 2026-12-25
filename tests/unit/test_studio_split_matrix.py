@@ -89,6 +89,10 @@ WS-STU BRAIN-4a (task 6662) added the dark pack ``studio-history`` of one tool, 
 no surface and the Studio owner. :func:`_allowed` leaves it out for the same reason,
 and no row of the golden file changed.
 
+WS-STU SHARE-3a-3b (task 6701) added the dark pack ``studio-people`` of one tool, with
+no surface and the Studio owner. :func:`_allowed` leaves it out for the same reason,
+and no row of the golden file changed.
+
 AP-10a (task 4371) added the pack ``projects-waiting`` of two tools. It follows
 ``projects``, so :func:`_allowed` holds it. It has only its own narrow words,
 and no case of the matrix says them, so no case loads it. Each row whose
@@ -308,6 +312,7 @@ def _allowed(workflows: bool) -> frozenset[str]:
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",
                                           "studio-look", "studio-logo", "studio-art", "studio-history",
+                                          "studio-people",
                                           "agent-registry",
                                           "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
                                           *tp.CRM_SETUP_PACKS}

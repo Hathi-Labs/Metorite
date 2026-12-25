@@ -254,15 +254,16 @@ def holds(words: list[str], asked: list[str]) -> bool:
     return True
 
 
-def best_spellings(asked: list[str], names: Any) -> dict[str, str]:
+def best_spellings(asked: list[str], names: Any, typed: str = "") -> dict[str, str]:
     """For each word of *asked* with a near spelling among *names* (one
     source's near lookup), that spelling as the record spells it: one token.
     ``name_match.best_spelling`` picks it, so a spelling that is the word
-    itself never counts. Pure."""
+    itself never counts. *typed* is the name as the member typed it, so
+    «Łukasz» is a spelling of "Lukasz" and not of "Łukasz". Pure."""
     found = names if isinstance(names, dict) else {}
     out: dict[str, str] = {}
     for word in asked:
-        best = name_match.best_spelling(word, list(found.get(word) or []))
+        best = name_match.best_spelling(find.asked_form(typed, word), list(found.get(word) or []))
         if best is not None and len(name_match.words(best.spelling)) == 1:
             out[word] = str(best.spelling)
     return out
@@ -413,7 +414,7 @@ async def ask_source(user: UserContext, key: str, typed: str, deadline: float) -
         _note(key, "near", names)
         answer.near_skipped = reason_of(names)
         return answer
-    spellings = best_spellings(eligible, names)
+    spellings = best_spellings(eligible, names, typed)
     query = respelled(typed, spellings)
     if not spellings or query == typed:
         return answer
@@ -434,8 +435,13 @@ async def ask_source(user: UserContext, key: str, typed: str, deadline: float) -
     # A full page of the near read may hide a near record too, so the app
     # reads as "full", and one exact record is no sure `one`.
     answer.more = answer.more or bool(near_more)
+    # "Lukasz" holds «Łukasz» once both fold, but the raw name read never gave
+    # that record (task 5427). It is near then, unless it is an exact row.
+    letters = name_match.holds_letter(typed) or name_match.holds_letter(query)
+    exact = {(record.kind, record.id) for record in answer.exact}
     for record in again:
-        if holds_name(record, spelled) and not holds_name(record, asked):
+        if (holds_name(record, spelled) and (record.kind, record.id) not in exact
+                and (letters or not holds_name(record, asked))):
             answer.near.append((record, spelled_as(record, spellings)))
     return answer
 

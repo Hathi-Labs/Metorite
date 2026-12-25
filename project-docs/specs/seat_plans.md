@@ -1,7 +1,7 @@
 # Seat plans — one price per seat, AI included, sold worldwide (WS-PLN)
 
 - **Product:** Metorite · **Feature:** seat tiers, individual mode, many orgs per person and global sales · **Updated:** 2026-11-02 · **Owner:** vjvarada
-- **Status:** 📐 **SPECIFIED. PLN-1 is built** (`042_seat_tiers.sql`, task 1280): the tiers are rows in the Console, and nothing reads them yet. The price per currency of a credit pack is not in it: that is PLN-1b (task 6768). Each other slice is open. The owner answered PLN-Q1, Q3, Q4 and Q5 on 2026-11-01. The owner confirmed the offer of §3 (PLN-Q2 closed, 2026-11-11), and the tiers are final (D190.3, D204 point 9).
+- **Status:** 📐 **SPECIFIED. PLN-1 is built** (`042_seat_tiers.sql`, task 1280): the tiers are rows in the Console. PLN-2 is built (`043_membership_seat_tier.sql`, task 1281): the counts, the cap and the sign-in read the tier. The price per currency of a credit pack is not in it: that is PLN-1b (task 6768). Each other slice is open. The owner answered PLN-Q1, Q3, Q4 and Q5 on 2026-11-01. The owner confirmed the offer of §3 (PLN-Q2 closed, 2026-11-11), and the tiers are final (D190.3, D204 point 9).
 - **Verified against code on 2026-11-02 at `2d15a28a1`.** Each path in §2 was read on that commit. Re-verify each anchor at dispatch.
 - **Board:** WS-PLN in `work_plan.md` §2.1. **Decision:** D152. §10 lists each decision that it amends or keeps.
 - **Metorite:** project "Billing & Accounts", epic 1273, this spec task 1274. §11 gives the task of each slice.
@@ -50,7 +50,7 @@ Each row is a measured fact and what it means for this work.
 | Fact | Where | Consequence |
 |---|---|---|
 | `core` is the one sellable seat, at ₹500. | `customer_console/seats.py:34`, `infra/customer_console/008_flat_plan_d49.sql` | `core` stays the slug of the lowest tier. |
-| The unique index covers `(organization_id, plan_slug, user_identity_id)`. | `infra/customer_console/001_customer_console.sql`, `038_app_seats.sql` | One member can hold two slugs today. Mixed tiers need one new rule: one live tier per member. |
+| The unique index covers `(organization_id, plan_slug, user_identity_id)`. | `infra/customer_console/001_customer_console.sql`, `038_app_seats.sql` | One member can hold two slugs, but not two seat tiers. Migration 042 refuses a second live tier (PLN-1). |
 | The entitlement mask of `saas_multitenancy.md` §2.3 is designed and NOT built. | No code names `entitlement_mask` | PLN-9 is its first build, and it joins PKG-7 (task 1245). `EffectiveAccess` is at `acb_auth/permissions.py:375`. |
 | The payment seam takes one INR order. | `customer_console/payments.py`, `PaymentProvider`, `create_order(amount_paise=…)`, `"currency": "INR"` | ⚠️ The seam has no currency and no subscription. PLN-12 and PLN-41 widen it before a second rail can exist. |
 | `org_subscription` and `activate_subscription` exist, with `provider IN (razorpay, manual)`. | `customer_console/payments.py` | PLN-12 and PLN-41 extend that table by migration. A second subscription table is a defect. |
@@ -404,7 +404,7 @@ The mask stays dark behind `SEAT_MASK_ORGS`, default OFF.
 |---|---|---|---|---|---|---|---|
 | PLN-2 | 1281 | Counts and the hard cap per tier | HIGH | AGENT-SAFE | PLN-1 | A full tier answers 409 with `buy_more`. The first sign-in takes the member's tier and no higher. | The seat tests of `seats.py` |
 | PLN-3 | 1282 | Change a tier in one transaction | HIGH | AGENT-SAFE | PLN-2 | No moment holds two live tiers or none. A scheduled downgrade applies once. | `test_customer_console_seat_tier_change.py` |
-| PLN-4 | 1283 | Default tier by role and group, and the invite picks a tier | MEDIUM | AGENT-SAFE | PLN-2 | The picker and the full-tier case pass in vitest, with four captures. Mira does the same from chat. | `InviteDialog` tests |
+| PLN-4 | 1283 | Default tier by role and group, and the invite picks a tier. It adds the `seat_tier` field to `POST /registry/members`, and a new invite can change the tier of a person who has not signed in | HIGH | AGENT-SAFE | PLN-2 | The picker and the full-tier case pass in vitest, with four captures. Mira does the same from chat. A member who may not buy seats cannot name a paid tier. A refused tier never loses the invite. | `InviteDialog` tests, and an R8 test of the door |
 | PLN-5 | 1284 | The seat tab shows tiers, and the operator page matches | MEDIUM | AGENT-SAFE. A grant on a live org is OWNER-GATE. | PLN-3 | Each state passes in vitest, with four captures. | Seat tab tests |
 | PLN-9 | 1288 | The seat mask in the one seam, and the Router 402 | HIGH | AGENT-SAFE | PLN-1, PLN-6, PKG-7 | A member's features never exceed the mask. The nav and the API agree. The Router refuses an AI tier the seat lacks. | `test_seat_entitlement_mask.py` |
 | PLN-14 | 1325 | Limits: agents at one time, automations, largest file | MEDIUM | AGENT-SAFE | PLN-1, PLN-6 | A Standard member cannot start a second agent. A downgrade lets three running agents finish. | `test_seat_limits.py` |

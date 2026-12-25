@@ -23,7 +23,10 @@ from gateway.routes.email.automation import runner as r
 
 def _with_seam(src: str) -> str:
     """A path that calls ``project_and_reconcile`` (task 3995) does both writes
-    through it, so its source counts as part of the path."""
+    through it, so its source counts as part of the path. A job of EM-T4a-3 PR 5
+    calls ``project_for_labels``, and then ``settle_step`` after its block."""
+    if "project_for_labels" in src and "await settle_step(" in src:
+        src += inspect.getsource(rz.project_for_labels)
     if "project_and_reconcile(" in src:
         src += inspect.getsource(rz.project_and_reconcile)
     return src
