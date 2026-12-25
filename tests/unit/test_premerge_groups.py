@@ -79,6 +79,8 @@ def test_a_red_group_is_red_and_the_groups_after_it_still_run(repo):  # noqa: F8
     *[(c, f"exit {c} in args2.") for c in (3, 4, 124, 137, 139, 143)],
     # `uv run` exits 2 when it cannot start, and a lane wrapper can exit 1 after a kill.
     ("exit 1", "exit 1 with no test named in args2."),
+    # With --max-worker-restart=0, one dead worker of two can end like this.
+    ("echo 'no tests ran in 0.34s'; exit 0", "exit 0 and no test ran in args2."),
     ("echo 'error: Failed to spawn'; exit 2", "exit 2 with no test named in args2."),
 ])
 def test_a_group_with_no_verdict_is_never_a_pass(repo, code, why):  # noqa: F811
@@ -122,8 +124,8 @@ def test_exit_5_needs_a_skip_and_each_file(repo):  # noqa: F811
 
 
 @pytest.mark.timeout(200)
-@pytest.mark.parametrize("workers", ["", "-n 2"])
-@pytest.mark.parametrize("bad", ["killed", "missing"])
+@pytest.mark.parametrize("workers", ["", "-n 2", "-n 2 --max-worker-restart=0"])
+@pytest.mark.parametrize("bad", ["killed", "one worker killed", "missing"])
 def test_real_pytest_that_loses_a_group_is_never_a_pass(repo, workers, bad):  # noqa: F811
     """With -n, pytest exits 5 ("no tests ran") when each worker dies during the
     collection, and when a path is missing. The failing test beside it never ran."""
@@ -131,15 +133,17 @@ def test_real_pytest_that_loses_a_group_is_never_a_pass(repo, workers, bad):  # 
     for name in ("a_ok", "b_ok"):
         (repo / f"tests/{name}.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
     (repo / "tests/d_red.py").write_text("def test_d():\n    assert 0\n", encoding="utf-8")
-    if bad == "killed":
+    if bad != "missing":
+        only = "if os.environ.get('PYTEST_XDIST_WORKER', 'gw0') == 'gw0': " if bad != "killed" else ""
         (repo / "tests/c_bad.py").write_text(
-            "import os\nos.kill(os.getpid(), 9)\n", encoding="utf-8")
+            f"import os\n{only}os.kill(os.getpid(), 9)\n", encoding="utf-8")
     _git(repo, "add", "tests")
     _git(repo, "commit", "-q", "-m", "tests")
     res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_GROUP_SIZE="2",
                PREMERGE_PYTEST_CMD=f"{sys.executable} -m pytest -q -p no:cacheprovider -rfE {workers}")
     assert res.returncode == 1, res.stdout + res.stderr
-    assert "gave no verdict on the merge result (exit " in res.stderr
+    # When xdist replaces the one dead worker, the red test beside it is named.
+    assert "gave no verdict on the merge result (exit " in res.stderr or "d_red.py::test_d" in res.stderr
 
 
 def test_a_file_that_skips_itself_beside_a_group_that_ran_is_no_red(repo):  # noqa: F811

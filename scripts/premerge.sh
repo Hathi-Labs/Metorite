@@ -565,7 +565,8 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   # A group must give a verdict of its own, or its name goes to $logs/no_verdict and the merge
   # FAILs. A red test of another group must not hide it. A verdict is exit 0, exit 1 or 2 with
   # a red test named, or exit 5 for a group that skips itself (red only when every group does).
-  # pytest with -n also exits 5 when all its workers died, or when a path is missing.
+  # pytest with -n also exits 5 when all its workers died, or when a path is missing. With
+  # --max-worker-restart=0 it exits 0 with "no tests ran" when one worker died.
   # Fence: test_premerge_groups.py.
   cat > "$logs/groups.sh" <<GROUPS
 logs='$logs'; argslogs='$argslogs'; size=$GROUP_SIZE
@@ -592,7 +593,7 @@ phase() {
     pytest_group "@$argslogs/${g##*/}" || r=$?
     [ "$r" = 5 ] || ran=1
     case $r in
-      0) ;;
+      0) ! said "$from" '(^|[ =])no tests ran' || none "exit 0 and no test ran in ${g##*/}" ;;
       5) skipped "$from" "$g" || none "exit 5 and not a skip in ${g##*/}" ;;
       1|2) rc=1
         said "$from" '^(FAILED|ERROR) ' || none "exit $r with no test named in ${g##*/}" ;;
@@ -772,7 +773,7 @@ else
     [ -z "$merged_fail" ] || printf '  failed in the other groups: %s\n' $merged_fail >&2
     tail -20 "$logs/affected.log" >&2
     stage "tests"
-    fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ',' "$logs/no_verdict" | cut -c1-300)). Its tests are not proven. Exit 137 is a kill, often for memory. Run premerge again."
+    fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ',' "$logs/no_verdict" | cut -c1-300)). Its tests are not proven. Exit 137 is a kill, often for memory: run premerge again. An exit 5 that comes back means that no file of the group holds a test for this run."
   fi
   if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ]; then
     say "UNPROVEN. The affected tests passed no verdict in ${TEST_TIMEOUT}s. The merge is not shown to be red, and not shown to be green. Raise PREMERGE_TEST_TIMEOUT, or read pr-check."
