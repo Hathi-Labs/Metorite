@@ -133,6 +133,7 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   }));
   checkAccess(manifest, objects, err);
   checkSensitivity(objects, err);
+  checkExports(manifest, objects, err);
   checkRestrictedReads(manifest, objects, err);
   checkNotes(objects, list(manifest.actions), err);
 
@@ -502,6 +503,24 @@ function checkSensitivity(objects: Record<string, unknown>[], err: (path: string
       const bad = keys.find((r) => !known.has(r));
       if (bad !== undefined) err(at, `The field ${bad || "(none)"} of reveal is not a field of this object.`);
       else if (new Set(keys).size !== keys.length) err(at, "The reveal of a grant names each field once.");
+    });
+  });
+}
+
+/**
+ * BRAIN-9a and SHARE-2a. No export gives a field with a level, the twin of
+ * `studio_sensitivity.export_problems`. A computed field takes the level of its inputs (`packageLevels`). The
+ * server also checks the stored levels, which a draft can leave out.
+ */
+function checkExports(
+  manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void,
+): void {
+  const levels = packageLevels(objects);
+  list(manifest.exports).forEach((e, i) => {
+    (Array.isArray(e.fields) ? e.fields : []).forEach((raw, j) => {
+      const level = levels[text(e.object)]?.[text(raw)];
+      if (level !== "personal" && level !== "restricted") return;
+      err(`$.exports[${i}].fields[${j}]`, `The ${text(raw)} field of ${text(e.object)} is ${level}, so no export gives it. Remove it from exports.`);
     });
   });
 }

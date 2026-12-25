@@ -204,7 +204,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         store._expect(row["manifest"], expected_hash)
         if row.get("files") and files_expected_hash is None:  # G8b review, P2
             raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
-        encoded = store._check_publishable(row["manifest"], catalog)
+        encoded = store._check_publishable(row["manifest"], catalog, str(row["id"]))
         number = 1 + max((v["version"] for v in w.versions if v["app"] == pid), default=0)
         entry = {"app": pid, "version": number, "manifest": copy.deepcopy(row["manifest"]),
                  "sha": store._sha256(encoded), "notes": note, "by": member, "at": tick()}
@@ -227,7 +227,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         found = [v for v in w.versions if v["app"] == pid and v["version"] == version]
         return _version(pid, found[0]) if found else None
 
-    async def sync_objects(db, actor, *, package_id, objects, reads, held):
+    async def sync_objects(db, actor, *, package_id, objects, reads, held, exports=None):
         w.log.append("sync")
         w.sync_calls.append({"actor": actor, "package_id": package_id,
                              "objects": copy.deepcopy(objects)})
@@ -1233,6 +1233,7 @@ def test_define_object_has_one_caller():
 # The store statements of A5. RLS is the backstop, and it hides a missing org
 # filter from each test on a real database, so a source fence holds it.
 _A5_SQL = [(objects_store, "_LIST_OBJECTS_SQL"), (objects_store, "_LIST_FIELDS_SQL"),
+           (objects_store, "_LIST_OBJECTS_OF_SQL"), (objects_store, "_LIST_FIELDS_OF_SQL"),
            (store, "_SUMMARY_SQL"), (store, "_VERSION_LIST_SQL")]
 
 

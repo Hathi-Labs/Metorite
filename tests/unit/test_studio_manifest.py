@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from acb_common.studio_manifest import (
     SOURCE_NOT_A_READ,
     Manifest,
     ManifestError,
+    parse_uses,
     validate_manifest,
 )
 
@@ -532,6 +534,61 @@ def test_committed_schema_equals_the_live_export():
     assert committed == json.loads(json.dumps(Manifest.model_json_schema())), (
         "studio_manifest.schema.json is stale. Regenerate it from Manifest.model_json_schema()."
     )
+
+
+# --- BRAIN-9a: exports, and a read of an export of another app ----------------
+
+_OTHER = "11111111-2222-4333-8444-555555555555"
+
+
+def _exporting(*entries: object) -> dict:
+    return {"studio": 1, "id": "stock", "name": "Stock", "purpose": "Count the items.",
+            "objects": [
+                {"name": "item", "fields": [
+                    {"key": "title", "type": "text"}, {"key": "qty", "type": "number"},
+                    {"key": "bin", "type": "relation", "to": "bin"},
+                    {"key": "moves", "type": "relation", "to": "move", "lines": "item"},
+                    {"key": "photo", "type": "file"}]},
+                {"name": "bin", "fields": [{"key": "code", "type": "text"}]},
+                {"name": "move", "fields": [{"key": "item", "type": "relation", "to": "item"}]}],
+            "exports": list(entries)}
+
+
+def test_an_export_of_declared_fields_passes():
+    doc = _exporting({"object": "item", "fields": ["title", "qty"]},
+                     {"object": "bin", "fields": ["code"]})
+    assert validate_manifest(doc) == []
+
+
+@pytest.mark.parametrize(("entries", "path", "words_"), [
+    ([{"object": "ghost", "fields": ["title"]}], "$.exports[0].object", "ghost"),
+    ([{"object": "item", "fields": ["nope"]}], "$.exports[0].fields[0]", "not a field"),
+    ([{"object": "item", "fields": ["title", "title"]}], "$.exports[0].fields[1]", "used twice"),
+    ([{"object": "bin", "fields": ["code"]}] * 2, "$.exports[1]", "used twice"),
+    ([{"object": "item", "fields": []}], "$.exports[0].fields", ""),
+    ([{"object": "item", "fields": ["bin"]}], "$.exports[0].fields[0]", "a relation, lines or a file"),
+    ([{"object": "item", "fields": ["moves"]}], "$.exports[0].fields[0]", "a relation, lines or a file"),
+    ([{"object": "item", "fields": ["photo"]}], "$.exports[0].fields[0]", "a relation, lines or a file"),
+    ([{"object": "item", "fields": ["title"], "where": "x"}], "$.exports[0].where", ""),
+])
+def test_a_bad_export_is_refused_with_one_sentence(entries, path, words_):
+    errs = validate_manifest(_exporting(*entries))
+    assert [e.path for e in errs] == [path], errs
+    assert words_ in errs[0].message and words(errs[0].message) <= 25
+
+
+def test_a_read_of_another_app_parses_and_an_app_never_names_itself():
+    ref = parse_uses(f"app:{_OTHER}.item.list")
+    assert (ref.source, ref.package, ref.object, ref.op) == ("app_export", _OTHER, "item", "list")
+    for bad in (f"app:{_OTHER}.item.create", f"app:{_OTHER}.item", "app:stock.item.list",
+                f"app:{_OTHER}.Item.list", f"app:{_OTHER}.item.list\n"):
+        assert parse_uses(bad) is None, bad
+    doc = {**_exporting(), "actions": [{"id": "other", "uses": f"app:{_OTHER.upper()}.item.get"}]}
+    # A draft may name it. A publish needs the row of the catalog.
+    assert validate_manifest(doc) == validate_manifest(doc, package_id=str(uuid.uuid4())) == []
+    (own,) = validate_manifest(doc, package_id=_OTHER)
+    assert own.path == "$.actions[0].uses" and "object:<name>.<op>" in own.message
+    assert [e.path for e in validate_manifest(doc, catalog={})] == ["$.actions[0].uses"]
 
 
 # --- fix round 1: hostile input, credentials, caps, strictness -----------------

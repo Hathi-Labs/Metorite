@@ -493,7 +493,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 # No `reads`, on purpose (SHARE-2c-2): a view of then may read a field that is
                 # restricted now. The door refuses that read, so it must not stop an undo.
                 await objects_store.sync_objects(
-                    db, user.email, package_id=pid, objects=fitted.objects)
+                    db, user.email, package_id=pid, objects=fitted.objects,
+                    exports=fitted.manifest.get("exports"))
                 await data_restore.renew_renders(db, backup, done, version.version)
                 await data_restore.follow_ledgers(db, user.email, backup, done, deadline)
             except (store.PackageStoreError, objects_store.ObjectsOutOfSync):
