@@ -115,9 +115,9 @@ PARKED_TEXT = (
 #: (RSA-3 row E). One run parks one act.
 BUSY_TEXT = (
     "Not done, and nothing is written. Another change of this message already "
-    "waits for the member's Confirm, and one change waits at a time. If this is "
+    "waits for the member's answer, and one change waits at a time. If this is "
     "the same change, say nothing more about it. Else tell the member that you "
-    "do this one when they ask again after their Confirm or Cancel."
+    "do this one when they ask again after they answer that one."
 )
 
 #: The body of the Confirm and Cancel buttons. ``bot_run`` names the expiry.
