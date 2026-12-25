@@ -168,7 +168,8 @@ def test_r8_case_1_the_owner_shares_and_the_person_opens(chat) -> None:
         f"Person 2: «Gus Guest», «{GUS}». Has no AI Studio, so cannot open the app now. The rest "
         "counts only with AI Studio. Does not have the app now. Gets no role, and cannot add, "
         "edit or delete records.\n"
-        "Later versions: They also get each later version that you publish.\n"
+        "Later versions: They also get each later version that you publish. A later version with "
+        "code must be approved first. Until then they may not be able to run it.\n"
         "End date: None. The share stays until you take it back.\n"
         "Message: Metorite sends them no message.")
     assert _run(chat.w, lambda: aud._open(chat.w, ANA)) == (200, 1)
@@ -350,7 +351,8 @@ def test_r8_case_12_the_unshare_says_who_keeps_the_app(chat) -> None:
     out = _do(chat, "unshare", "ana", BEN, CAT, SUE)
     assert out["ok"] is True and out["taken_back"] == 4 and out["keep_the_app"] == 2, out
     assert out["still_shared"] == 0 and out["not_active"] == 1
-    assert "1 of these people has an account that is not active now." in out["note"]
+    assert ("1 of these people has an account that is not active now. This tool does not "
+            "know if they have the app in another way.") in out["note"]
     [card] = chat.cards
     assert card.startswith("Stop sharing the app «Site visits» with 4 people?\n"
                            "Only your share goes. Each other way to the app stays.\n")
@@ -427,7 +429,7 @@ def test_r8_case_13_a_role_for_everyone_or_a_team_comes_back(chat, monkeypatch, 
     assert _do(chat, "unshare", BEN)["ok"] is True
     assert ("Loses the role app editor. A new share gives the role app editor again, because the app "
             "gives it to everyone or to a team of this person.") in chat.cards[-1]
-    assert "\nLater:" not in chat.cards[-1]
+    assert "\nLater:" not in chat.cards[-1] and st._PPL_NAMED_ROLE not in chat.cards[-1]
     assert _do(chat, "share", BEN)["ok"] is True
     assert "Gets the role app editor" in chat.cards[-1]
 
@@ -444,6 +446,55 @@ def test_r8_a_person_who_is_not_active_can_have_the_app_later(chat) -> None:
         assert word not in chat.cards[-1]
     _status(chat.w, ANA, "active")
     assert _run(chat.w, lambda: aud._open(chat.w, ANA)) == (200, 1)
+
+
+def _named(chat: Any) -> list[str]:
+    [found] = _rows(chat.w, "SELECT role_map FROM package_install WHERE app_id = CAST(:p AS uuid) "
+                            "AND scope_kind = 'private'")
+    return sorted(s for subjects in (found or {}).values() for s in subjects)
+
+
+def test_r8_the_card_says_that_a_role_by_name_goes(chat, monkeypatch) -> None:
+    """Behind a team in front, for an account that is not active, and in a pause. The state of
+    the first card is the unshare card of ``studio_people_cards.json``."""
+    w = chat.w
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.a)
+    _run(w, lambda: _install(w, SALES))
+    _admin(w, "UPDATE package_install SET created_at = now() - interval '9 days' "
+              "WHERE app_id = CAST(:p AS uuid) AND scope_subject = :s", s=SALES)
+    _map(w, SALES, {EDITOR: [SALES]})
+    people = (ANA, BEN, CAT, SUE)
+    assert _do(chat, "share", *people)["ok"] is True
+    _map(w, OWEN, {EDITOR: ["org", BEN, CAT, SUE]})
+    _status(w, SUE, "suspended")
+    assert _do(chat, "unshare", ANA, BEN, SUE)["ok"] is True
+    card = chat.cards[-1]
+    for line in (
+        f"Person 1: «Ana Diaz», «{ANA_LOW}». Loses the app. Loses the role app editor. A new share gives "
+        "the role app editor again, because the app gives it to everyone or to a team of this person.",
+        f"Person 2: «Ben Ito», «{BEN}». Keeps the app through the team «Sales». {st._PPL_NAMED_ROLE}. "
+        "Keeps the role app editor, and cannot add, edit or delete records.",
+        f"Person 3: «{SUE}». This account is not active now. Your share goes. {st._PPL_NAMED_ROLE}.",
+        st._PPL_LATER):
+        assert line in card.splitlines(), card
+    assert _named(chat) == [CAT, "org"]
+    _admin(w, "UPDATE apps SET paused_at = now() WHERE id = CAST(:p AS uuid)")
+    assert _do(chat, "unshare", CAT)["ok"] is True
+    assert f"Person 1: «Cat Moss», «{CAT}». {st._PPL_NAMED_ROLE}." in chat.cards[-1].splitlines()
+    assert st._PPL_LATER in chat.cards[-1].splitlines() and _named(chat) == ["org"]
+    _admin(w, "UPDATE apps SET paused_at = NULL WHERE id = CAST(:p AS uuid)")
+
+
+def test_r8_a_new_role_by_name_behind_the_unshare_card_stops_it(chat) -> None:
+    assert _do(chat, "share", ANA)["ok"] is True
+
+    async def give() -> None:
+        _map(chat.w, OWEN, {EDITOR: [ANA_LOW]})
+
+    chat.between = give
+    out = _do(chat, "unshare", ANA)
+    assert out["ok"] is False and _said(out).startswith("Nothing was taken back.")
+    assert _grants(chat.w) == [ANA_LOW]
 
 
 def test_r8_an_app_for_the_company_with_no_share(chat) -> None:
@@ -471,7 +522,8 @@ def test_r8_a_code_app_that_is_approved(chat, monkeypatch) -> None:
 
     code(1, "approved")
     assert _do(chat, "share", ANA)["ok"] is True
-    assert "A later version with code must be approved first." in chat.cards[0]
+    assert ("A later version with code must be approved first. Until then they may not be able to run "
+            "it.\n") in chat.cards[0]
     assert _run(w, runs).refusal is None
     _run(w, lambda: aud._publish(w))
     code(2, "pending")

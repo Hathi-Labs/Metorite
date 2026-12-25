@@ -3939,7 +3939,7 @@ async def _share_card(db: Any, user: UserContext, pid: str, target: store.Instal
     return await share_check.card(
         db, act=act, app_id=pid, live_version=target.live_version, paused=target.paused,
         install_id=install_id, owner=owner, wanted=wanted,
-        org=user.organization_id, holds_code=target.live_holds_code, locked=locked)
+        org=user.organization_id, locked=locked)
 
 
 def _share_refused(user: UserContext, exc: host_store.InstallError) -> HTTPException:

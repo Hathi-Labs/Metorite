@@ -48,6 +48,10 @@ or to a group of the person, so a new share gives them again.
 here and no way to the app. That is no fact about the time after the account is
 active again, so a card says neither "loses" nor "keeps".
 
+**A role by name.** ``named_role`` is true when the role map of the private install
+names the person. The unshare takes that entry too (``promotion.unshare_person``),
+also for an account that is not active, behind a team install and in a pause.
+
 **The words of a card.** ``has_studio`` comes first, because ``opens``, ``gets``,
 ``keeps``, ``can_save`` and ``can_delete`` do not read it. ``opens`` and ``keeps`` with ``other`` say that
 the person gets the app in a way that the owner did not give. ``can_save`` and
@@ -90,6 +94,7 @@ from gateway.package_host.store import (
     read_audience,
     read_groups_of,
     read_install_row,
+    read_role_map,
     refuse_unless_kept_private,
 )
 from gateway.studio.objects_store import list_objects
@@ -327,6 +332,8 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
     ways = audience.reached(rows, owner, emails, share=install if act == SHARE else None)
     held = await _roles(
         db, app, org, {e: (w.now_id, w.after_id) for e, w in ways.items()}, groups)
+    mine = None if act == SHARE else await read_role_map(db, install_id=install)
+    by_name = {s for subjects in mine.role_map.values() for s in subjects} if mine else set()
     out: dict[str, dict[str, Any]] = {}
     for e in emails:
         way = ways[e]
@@ -343,6 +350,7 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
             lost = set(before) - set(roles)
             # The DELETE of the share takes the id, so no address is in a path.
             out[e] |= {"user_id": shared[e], "active": e in active, "keeps": way.after,
+                       "named_role": e in by_name,
                        "roles_lost": None if paused else sorted(lost),
                        "roles_back": None if paused else sorted(lost & wide)}
     return out
@@ -350,7 +358,7 @@ async def _people_out(db: Any, act: str, app: str, install: str, owner: str, org
 
 async def card(db: Any, *, act: str, app_id: str, live_version: int | None, paused: bool,
                install_id: str, owner: str, wanted: Sequence[Ask], org: str | None = None,
-               holds_code: bool = False, locked: bool = False) -> dict[str, Any]:
+               locked: bool = False) -> dict[str, Any]:
     """What *act* does to the app *app_id* of *owner* for *wanted*, or the
     refusal of the share.
 
@@ -360,10 +368,6 @@ async def card(db: Any, *, act: str, app_id: str, live_version: int | None, paus
     the install row, as the share does. Without it, this takes no lock.
 
     *org* is the org of the session. Only the flag of the roles reads it.
-
-    *holds_code* says that the live version holds code. A later version with code
-    then needs an approval before a person who is not the owner runs it
-    (``packages_store.runnable_tool_files``), so the card says so.
 
     ``share_hash`` is a text only when each entry names one person. ``people``
     is then the list that the share takes."""
@@ -397,7 +401,6 @@ async def card(db: Any, *, act: str, app_id: str, live_version: int | None, paus
         "app_name": name if isinstance(name, str) else None,
         "version": live_version,
         "installed_version": row[1],
-        "holds_code": holds_code,
         "kept": row[5] is None,
         "ends_at": None if row[5] is None else row[5].isoformat(),
         "paused": paused,

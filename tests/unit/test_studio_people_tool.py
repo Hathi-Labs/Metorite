@@ -50,7 +50,8 @@ def _person(name: str, act: str = "share", **over: Any) -> dict[str, Any]:
         out |= {"shared": False, "opens": None,
                 "gets": {"through": "share", "team": None, "version": 3}}
     else:
-        out |= {"user_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, name)), "active": True, "keeps": None,
+        out |= {"user_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, name)), "active": True, "named_role": False,
+                "keeps": None,
                 "roles_lost": [], "roles_back": []}
     return out | over
 
@@ -72,7 +73,7 @@ class Gateway:
         asked = [{"position": n, "result": "one", "people": [p], "people_more": 0, "message": None}
                  for n, p in enumerate(self.people[:count], start=1)]
         return {"package_id": PID, "act": act, "app_name": "Site visits", "version": 3,
-                "installed_version": 3, "holds_code": False, "kept": True, "ends_at": None, "paused": False,
+                "installed_version": 3, "kept": True, "ends_at": None, "paused": False,
                 "people": self.people[:count], "share_hash": "a" * 64, "asked": asked, **self.over}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -223,7 +224,7 @@ async def test_ten_plain_people_fit(gw, card) -> None:
 
 
 @pytest.mark.parametrize("over", [
-    {"share_hash": "x"}, {"act": "unshare"}, {"package_id": str(uuid.uuid4())}, {"paused": None}, {"holds_code": None},
+    {"share_hash": "x"}, {"act": "unshare"}, {"package_id": str(uuid.uuid4())}, {"paused": None},
     {"people": []}, {"asked": []}, {"version": True}, {"app_name": None},
     {"people": [_person("Eve"), _person("Ben")]},  # not the people of the entries
     {"paused": True},  # a paused app gives no role, so a role is a wrong shape
@@ -255,7 +256,7 @@ async def test_a_hidden_character_of_the_app_or_a_team_stops_a_share(gw, card, o
 
 LEGAL = ["\U0001f6e0\ufe0f Site visits", "Team \u2764\ufe0f", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
          "\u0930\u093e\u091c\u094d\u200d\u092f", "\U0001f469\u200d\U0001f527 Ana"]
-BAD = ["Ana\u200b Diaz", "Ana\u202eDiaz", "Ana\u200d", "Ana\ufe0f", "Ana\U000e0041", "Ana\u2066 Diaz"]
+BAD = ["Ana\u200b Diaz", "Ana\u202eDiaz", "Ana\u200d", "A\u200dna", "Ana\ufe0f", "Ana\U000e0041", "Ana\u2066 Diaz"]
 
 
 @pytest.mark.parametrize("name", LEGAL)
@@ -275,16 +276,15 @@ async def test_a_bad_hidden_character_gets_no_card(gw, card, name: str) -> None:
     assert (await st.studio_app_people(PID, "share", ["Ana"]))["ok"] is False and card.shown == []
 
 
-async def test_a_code_app_says_that_a_later_version_waits(gw, card) -> None:
-    await st.studio_app_people(PID, "share", ["Ana"])
-    gw.over = {"holds_code": True}
+async def test_each_share_card_says_that_a_later_version_with_code_waits(gw, card) -> None:
     await st.studio_app_people(PID, "share", ["Ana"])
     said = ("A later version with code must be approved first. Until then they may not be able to run it.")
-    assert [said in c["context"] for c in card.shown] == [False, True]
+    assert said in card.shown[0]["context"]
 
 
 async def test_the_unshare_card_says_which_role_comes_back(gw, card) -> None:
-    gw.people = [_person("Ana", "unshare", roles_lost=["clerk", "chief"], roles_back=["clerk"]),
+    gw.people = [_person("Ana", "unshare", roles_lost=["clerk", "chief"], roles_back=["clerk"],
+                         named_role=True),
                  _person("Ben", "unshare", roles_lost=["clerk"], roles_back=["clerk"])]
     await st.studio_app_people(PID, "unshare", ["a", "b"])
     await st.studio_app_people(PID, "unshare", ["a"])
@@ -294,6 +294,7 @@ async def test_the_unshare_card_says_which_role_comes_back(gw, card) -> None:
     assert ("Person 1: «Ana», «ana@acme.test». Loses the app. Loses the roles «clerk» and «chief». A new "
             "share gives the role «clerk» again, because the app gives it to everyone or to a team of this "
             "person.") in both
+    assert st._PPL_NAMED_ROLE not in card.shown[0]["context"], "the lost role «chief» tells it"
     assert st._PPL_LATER in both and not [x for x in ben if x.startswith("Later")]
 
 
@@ -378,13 +379,13 @@ _FOUR: dict[str, tuple[str, list[dict[str, Any]], dict[str, Any]]] = {
         _person("Ana", roles=["clerk"], can_save=True),
         _person("Cat", roles=[EDITOR], can_save=True, can_delete=True,
                 opens={"through": "other", "team": None, "version": None}),
-        _person("Ben", opens=TEAM, gets=TEAM)], {"holds_code": True}),
+        _person("Ben", opens=TEAM, gets=TEAM)], {}),
     "paused": ("share", [_person("Ana", gets=None, **_OFF), _person("Ben", shared=True, gets=None, **_OFF)],
                {"paused": True}),
     "unshare": ("unshare", [
         _person("Ana", "unshare", roles_lost=["clerk"], roles_back=["clerk"]),
-        _person("Ben", "unshare", keeps=TEAM, roles_lost=["clerk"], roles=["reader"]),
-        {**_person("Sue", "unshare", active=False, has_studio=False), "name": None}], {}),
+        _person("Ben", "unshare", keeps=TEAM, roles=[EDITOR], named_role=True),
+        {**_person("Sue", "unshare", active=False, has_studio=False, named_role=True), "name": None}], {}),
 }
 
 
