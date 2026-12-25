@@ -30,6 +30,8 @@ const LABELS: Record<string, string> = {
   reads: "Records it reads",
   writes: "Records it changes",
   links: "Records of other apps it reads",
+  app_reads: "Reads from",
+  exports: "Other apps can read",
   sends: "What it sends",
   connections: "Accounts it connects to",
   viewers: "Who sees it",
@@ -299,6 +301,16 @@ function opsLines(rows: unknown): string[] {
   }
   return [...groups].map(([does, names]) => (names.length > 0 ? sentence(`${does} ${joinAnd(names)} records`) : does));
 }
+
+/** `app_reads` (BRAIN-9a): what the app reads of another app. The app is the text of `namedApps`, so it shows as it is. */
+const appReadLines = (v: unknown): string[] => eachOf(v, (row) => (isObject(row) && has(row, "object") && typeof row.app === "string"
+  ? sentence(`${doesOf(field(row, "ops"))} ${recordsOf(row.object)} of ${row.app}${rest(row, ["app", "object", "ops"], true)}`)
+  : sentence(`reads from another app: ${phraseOf(row, true)}`)));
+
+/** `exports` (BRAIN-9a): what other apps read of this app. */
+const exportLines = (v: unknown): string[] => eachOf(v, (row) => (isObject(row) && has(row, "object") && has(row, "fields")
+  ? sentence(`other apps can read ${phraseOf(row.fields)} of ${recordsOf(row.object)}${rest(row, ["object", "fields"], true)}`)
+  : sentence(`other apps can read ${phraseOf(row, true)}`)));
 
 function sendsLines(v: unknown): string[] {
   if (!isObject(v)) return genericLines(v);
@@ -588,6 +600,7 @@ function shapeLines(v: unknown): string[] {
 const WORD_PARTS: Record<string, (v: unknown) => string[]> = {
   reads: opsLines, writes: opsLines,
   links: (v) => eachOf(v, (x) => sentence(`reads ${recordsOf(parsed(x))}`)),
+  app_reads: appReadLines, exports: exportLines,
   sends: sendsLines, connections: connectionLines, viewers: viewerLines,
   knowledge: (v) => eachOf(v, (x) => sentence(`reads the knowledge ${phraseOf(x)}`)),
   hooks: hookLines, runtime: runtimeLines, sensitive_fields: privateLines, unclassified: unclassifiedLines,
@@ -634,6 +647,8 @@ export const sharedRunLine = (names: string[]): string =>
 export const NOTHING_LINE = "Nothing.";
 
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : []);
+const rowsOf = (v: unknown): Array<Record<string, unknown> & { object: string }> => (Array.isArray(v)
+  ? v.filter((r): r is Record<string, unknown> & { object: string } => isObject(r) && typeof r.object === "string") : []);
 const objectsOf = (v: unknown): string[] => (Array.isArray(v)
   ? v.flatMap((r) => (isObject(r) && typeof r.object === "string" ? [r.object] : [])) : []);
 
@@ -727,6 +742,9 @@ export function plainSummaryOf(
   if (links) readLines.push(`Records of other apps: ${links}.`);
   const core = coreReads(list(get("sends").door_ops));
   if (core.reads.length > 0) readLines.push(`With the access of the person who uses it: ${core.reads.join(", ")}.`);
+  const apps = new Map<string, string[]>();
+  for (const r of rowsOf(consent.app_reads)) apps.set(String(r.app), [...(apps.get(String(r.app)) ?? []), humanName(r.object)]);
+  for (const [app, objects] of apps) readLines.push(`Reads from ${app}: ${joinAnd(objects)}, with the access of the person who uses it.`);
   const knowledge = names(consent.knowledge);
   if (knowledge) readLines.push(`Knowledge: ${knowledge}.`);
 
@@ -745,6 +763,9 @@ export function plainSummaryOf(
   if (open) seesLines.push(`Everyone who opens the app sees: ${open}.`);
   if (restricted) seesLines.push(`Only some roles see: ${restricted}.`);
   if (seesLines.length === 0) seesLines.push("Everyone who opens the app.");
+  for (const r of rowsOf(consent.exports)) {
+    seesLines.push(`Other apps can read: ${joinAnd(list(r.fields).map(humanName))} in ${humanName(r.object)}, with the access of the person who uses them.`);
+  }
   const sensitive = (Array.isArray(consent.sensitive_fields) ? consent.sensitive_fields : []).flatMap((r) =>
     (isObject(r) && typeof r.object === "string" && typeof r.field === "string"
       ? [`${humanName(r.field)} in ${noun(r.object)}`] : []));

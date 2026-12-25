@@ -195,7 +195,8 @@ def open_answer(k: Keys, status: int, request_signature: str, envelope: bytes) -
 #: The schemas that the gateway reads.
 SCHEMAS: tuple[str, ...] = (
     "ingest", "event", "voice", "file", "stored", "control_request", "status", "groups", "error",
-    "people_request", "people")
+    "people_request", "people",
+    "answer_request", "answer")
 
 
 @cache

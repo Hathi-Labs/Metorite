@@ -45,6 +45,7 @@ from sqlalchemy import text
 from gateway.team_channels import files, store
 from gateway.team_channels.store import (
     _BOUND_ORG,
+    TeamChannel,
     TeamChannelError,
     _channel_uuid,
     _execute,
@@ -225,6 +226,21 @@ SELECT 1
   FROM team_chat_wa_devices
  WHERE organization_id = {_BOUND_ORG}
    AND device_jid = :device
+"""
+
+_IS_LINKED_SQL = f"""
+SELECT 1
+  FROM team_chat_wa_links
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND unlinked_at IS NULL
+"""
+_PAUSE_ANSWERS_SQL = f"""
+UPDATE team_chat_wa_devices
+   SET answers_paused_at = CASE WHEN CAST(:paused AS boolean) THEN now() END
+ WHERE organization_id = {_BOUND_ORG}
+   AND (answers_paused_at IS NOT NULL) <> CAST(:paused AS boolean)
+RETURNING id
 """
 
 #: The channel of an open link, when the channel is active.
@@ -564,6 +580,34 @@ async def link_group(
                   joined=joined, readers=len(names))
 
 
+async def is_linked(db: Any, channel: TeamChannel) -> bool | None:
+    """True for a WhatsApp group with an open link. None for a group of Team chats
+    with no open link: a link that ended, or a file that a person imported. Such a
+    channel has no way out. False for each other channel."""
+    if channel.kind != "whatsapp_group":
+        return False
+    if (await db.execute(text(_IS_LINKED_SQL), {"cid": channel.id})).first() is not None:
+        return True
+    ours = str(channel.provider_id or "").startswith((store.WAL_PREFIX, store.IMPORT_PREFIX))
+    return None if ours else False
+
+
+async def device_phone(db: Any) -> str | None:
+    """The digits of the number of the org, from the JID of its device."""
+    row = await _row(db)
+    raw = str((row["device_jid"] if row is not None else "") or "")
+    user, _, server = raw.partition("@")
+    digits = user.partition(":")[0]
+    return digits if server == "s.whatsapp.net" and digits.isdigit() else None
+
+
+async def set_answers_paused(db: Any, *, paused: bool) -> bool:
+    """Pause the answers of Mira in each group of the org, or end the pause
+    (FO-71b). True when that changed something. An org with no number has no row
+    to change."""
+    return (await db.execute(text(_PAUSE_ANSWERS_SQL), {"paused": paused})).first() is not None
+
+
 async def people_ask(db: Any, channel_id: Any) -> tuple[str, Any] | None:
     """The group JID of the open link of the channel, and the time of the
     database now. None when the channel has no open link in the bound org."""
@@ -616,6 +660,7 @@ async def forget_member(db: Any, user_id: Any) -> int:
     if uid is None:
         return 0
     done = 0
-    for sql in (_FORGET_DEVICE_SQL, _FORGET_LINKS_SQL):
+    # The link comes before the device, as in each writer of the two.
+    for sql in (_FORGET_LINKS_SQL, _FORGET_DEVICE_SQL):
         done += int((await db.execute(text(sql), {"uid": uid})).rowcount or 0)
     return done
