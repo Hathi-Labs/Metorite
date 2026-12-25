@@ -20,3 +20,9 @@ export const NATIVE_SUBMIT: boolean = true;
  * shows the waiting line, and a second press sends nothing and clears nothing.
  */
 export const SAVE_WAITS_FOR_APPROVAL: boolean = false;
+
+/**
+ * Task 6781. May a form send a file? In the app it is the fact `studio_file_upload` of the server. The frame has no
+ * such fact: its door holds `pickFile` only when the org may upload, so there the door decides (`formFile.ts`).
+ */
+export { useStudioFileUploadOn as useFormUploads } from "@/lib/shell/shellPrefs";
