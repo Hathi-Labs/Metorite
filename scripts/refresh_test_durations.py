@@ -203,13 +203,26 @@ def _open_pr(stamp: str, note: str) -> None:
         subprocess.run(["git", *a], check=True, cwd=ROOT)
 
     git("switch", "-c", branch, "origin/main")
-    git("add", ".test_durations", scanner_budget.TEST_FILE)
+    git("add", ".test_durations", scanner_budget.TEST_FILE, "tests/red_fences.txt")
     git("commit", "-m", f"CIV-33b: refresh .test_durations ({stamp})")
     git("push", "-u", "origin", branch)
     _gh(
         "pr", "create", "--base", "main", "--head", branch,
         "--title", f"CIV-33b: refresh .test_durations ({stamp})", "--body", note,
     )
+
+
+def refresh_red_fences() -> str:
+    """Task 2329: the list of `affected_tests.py --quick` goes into the same PR.
+
+    Two days cover one missed night. A failure here must not stop the durations."""
+    import red_fences
+
+    try:
+        red_fences.main(["--days", "2"])
+    except Exception as exc:
+        return f"tests/red_fences.txt was not refreshed: {type(exc).__name__}"
+    return f"tests/red_fences.txt: {len(red_fences.read_list())} files."
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -246,6 +259,8 @@ def main(argv: list[str] | None = None) -> int:
     if new_budget_text != budget_text:
         budget_file.write_text(new_budget_text, encoding="utf-8")
     note = f"{note}\n\n{block}"
+    if args.pr:
+        note = f"{note}\n\n{refresh_red_fences()}"
     print(note)
     if args.pr:
         _open_pr(stamp, note)
