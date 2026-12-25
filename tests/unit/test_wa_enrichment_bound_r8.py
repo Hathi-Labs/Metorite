@@ -209,8 +209,8 @@ async def test_a_note_that_fails_after_its_paid_call_is_paid_once(world, monkeyp
     bad = _message(world.p, world.p.org_a, acc.id, acc.chat, kind="voice", body="")
     real, tries = transcription.transcribe_message, []
 
-    async def _bad_note(db: Any, account: str, message: str, provider: Any) -> Any:
-        out = await real(db, account, message, provider)
+    async def _bad_note(db: Any, account: str, message: str, provider: Any, **kw: Any) -> Any:
+        out = await real(db, account, message, provider, **kw)
         if message == bad:
             tries.append(message)
             raise RuntimeError("the statement failed")
@@ -225,6 +225,29 @@ async def test_a_note_that_fails_after_its_paid_call_is_paid_once(world, monkeyp
         a=acc.id)}
     assert state == {bad: "failed", acc.voice: "done"}
     assert tries == [bad]
+
+
+async def test_a_fault_before_the_paid_call_leaves_the_note_pending(world, monkeypatch) -> None:
+    """Nothing was paid, so the next cycle tries the note again."""
+    acc = world.acc[world.p.org_a]
+    real, faults = transcription.transcribe_message, []
+
+    async def _once(db: Any, account: str, message: str, provider: Any, **kw: Any) -> Any:
+        if message == acc.voice and not faults:
+            faults.append(message)
+            raise TimeoutError("no connection in time")
+        return await real(db, account, message, provider, **kw)
+
+    monkeypatch.setattr(transcription, "transcribe_message", _once)
+
+    def _state() -> str:
+        return _rows(world.p, "SELECT transcription_status AS s FROM wa_media WHERE "
+                     "message_id = CAST(:m AS uuid)", m=acc.voice)[0].s
+
+    assert (await _cycle(world))["transcribed"] == 1
+    assert _state() == "pending" and ("stt", world.p.org_a) not in world.calls
+    assert (await _cycle(world))["transcribed"] == 1
+    assert _state() == "done"
 
 
 async def test_a_new_inbound_text_makes_a_group_due(world) -> None:

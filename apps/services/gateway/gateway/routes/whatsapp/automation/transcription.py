@@ -57,6 +57,7 @@ def _filename_for(mime: str | None) -> str:
 
 async def transcribe_message(
     db: Any, account_id: str, message_id: str, provider: Any,
+    *, paid: list[str] | None = None,
 ) -> str | None:
     """Transcribe one voice/audio message and fold the text into the brain.
 
@@ -64,7 +65,9 @@ async def transcribe_message(
     downloadable media, produced an empty transcript, or STT/download failed
     (sentinel — never fabricated). Writes ``transcript_text`` and resets the
     intent/commitment watermarks so the next classifier pass re-reads the note.
-    Does NOT commit — the caller owns the transaction.
+    Does NOT commit — the caller owns the transaction. It adds the message id to
+    *paid* just before the speech-to-text call, so a caller that sees a fault
+    knows if the note cost money.
 
     It raises in one case (WS-20 WA-C4a): Meta refuses the stored token of the
     number. The note then stays ``pending``, because nothing is wrong with it.
@@ -97,6 +100,8 @@ async def transcribe_message(
             raise ValueError(f"audio unusable ({len(content or b'')} bytes)")
         from acb_stt import AudioInput, SttOptions, resolve_stt_provider
         stt = await resolve_stt_provider()
+        if paid is not None:
+            paid.append(message_id)
         result = await stt.transcribe(
             AudioInput(
                 data=content,
@@ -196,20 +201,26 @@ async def transcribe_pending(account_id: str) -> int:
             # WS-20 WA-C4a: the notes wait, pending, for a new token.
             return 0
     n = 0
+    paid: list[str] = []
     for r in rows:
+        note = str(r.id)
         try:
             async with _tenant_session() as db:
-                if await transcribe_message(db, account_id, str(r.id), provider):
-                    n += 1
+                done = await transcribe_message(
+                    db, account_id, note, provider, paid=paid)
         except MediaFetchError as exc:
             refused = exc
             break
         except Exception as exc:
-            # The fault can come after the paid call. So the note does not stay
-            # pending, or each cycle pays again and the older notes never run.
-            _log.warning("whatsapp.transcribe.note_failed",
-                         message_id=str(r.id), error_type=type(exc).__name__)
-            await _mark_note_failed(str(r.id))
+            # After the paid call, the note leaves the pending set, or each cycle
+            # pays for it again. Before it, nothing is lost, so the note waits.
+            _log.warning("whatsapp.transcribe.note_failed", message_id=note,
+                         error_type=type(exc).__name__, paid=note in paid)
+            if note in paid:
+                await _mark_note_failed(note)
+            continue
+        if done:
+            n += 1
     if n:
         async with _tenant_session() as db:
             await _reclassify(db, account_id)
