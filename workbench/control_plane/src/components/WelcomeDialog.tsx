@@ -41,6 +41,8 @@
  * The answer saves its default apps at once. Step 3 leaves, because the card
  * holds "Invite your team". "Change my layout" keeps steps 1 and 2. The founder
  * of an Aroh build keeps step 3: it is the only dialog that person sees.
+ * "Show me around" stands beside "Skip for now" (GD-5b, `offersTour`). It is the
+ * same way out, and then the tour starts.
  *
  * ⚠️ A read that fails asks nothing. "Never asked" is a fact only the server
  * knows, and asking on a fault would ask a member who already answered.
@@ -105,6 +107,7 @@ import { myDayOn } from "@/lib/shell/myDayFlag";
 import { launcherGroups, shellNavOn } from "@/lib/shell/shellNav";
 import {
   layoutQuestionOpen,
+  offersTour,
   oneWelcome,
   setWelcomeOpen,
   skipsAppsStep,
@@ -494,6 +497,12 @@ function WelcomeDialogInner() {
   // Asked again from the menu, the way out keeps the layout as it is. On a
   // first visit, Escape, the header's X and "Skip for now" are all a skip.
   const dismiss = () => (again ? close() : skip());
+  // GD-5b: the same way out as "Skip for now", then the tour. The guide holds
+  // the start until this dialog is gone (`setWelcomeOpen`).
+  const skipToTour = () => {
+    skip();
+    startGuide(TOUR_GUIDE_ID, "welcome");
+  };
 
   const current = reopened ? shell.layout.preset.id : null;
   // ⚠️ Focus an answer, never the header's Close button: Enter there would
@@ -609,10 +618,15 @@ function WelcomeDialogInner() {
                 );
               })}
             </ul>
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={dismiss}>
                 {again ? "Keep my layout" : "Skip for now"}
               </Button>
+              {offersTour({ tourOn, greets, founderNext: newOrg && founderStep }) ? (
+                <Button variant="secondary" onClick={skipToTour}>
+                  Show me around
+                </Button>
+              ) : null}
             </div>
           </div>
         )}
