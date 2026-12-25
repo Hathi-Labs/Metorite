@@ -790,16 +790,16 @@ The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. O
    - **The card.** It names the workflow, the version and the whole input, one line for each field. An input that does not fit shows no card and starts nothing.
    - **A chat that read outside text.** The card of the permission gate is the one card, and the tool does not ask again. That card shows the raw call and no version.
    - **WhatsApp.** The call waits for the Confirm button. With writes off, it starts nothing.
-   - **No person.** A run that no chat started has nobody to ask, so it starts as before and writes the log line `workflow_tools.run_no_person`. Such a run is a step of a workflow run, a run with the no-person mark, or a batch run and each run that it delegates to. A state that is not known counts as a chat of a member.
+   - **No person.** A run that no chat started has nobody to ask, so it starts as before and writes the log line `workflow_tools.run_no_person`. Such a run is a step of a workflow run, or a run with the no-person mark. It is also a batch run, and each run that a batch run delegates to. A state that is not known counts as a chat of a member.
 
    **Acceptance.**
    1. In a member's web chat, `run_workflow` shows exactly one card before any `workflow_runs` row exists. The card names the workflow, the version and the whole input.
-   2. A reject, a chat message, a timeout, another member's answer, no channel and a fault each start 0 runs. The tool says that nothing ran.
+   2. A reject, a chat message, a timeout and another member's answer each start 0 runs. No channel and a fault start 0 runs too. The tool says that nothing ran.
    3. An approve starts exactly one run, of the id and the version on the card. If a publish lands while the card is open, 0 runs start.
-   4. An unknown name, a refused workflow, a bad payload and an input that does not fit show 0 cards and start 0 runs.
+   4. An unknown name and a refused workflow show 0 cards and start 0 runs. So do a bad payload and an input that does not fit. In a marked chat, the card of the gate comes first.
    5. A marked chat shows exactly one card in total. A yes there starts one run.
    6. WhatsApp with writes on parks the call, and one Confirm starts one run, in a clear chat and in a marked chat. With writes off, it starts none.
-   7. These start as before, with no card, no wait and one log line: an agent step of a manual or a scheduled run, `/agent/run/async`, a delegated child of a batch run, and an agent step inside a workflow that a chat approved.
+   7. These start as before, with no card, no wait and one log line. An agent step of a manual or a scheduled run. `/agent/run/async` with no chat. A delegated child of a batch run. An agent step of a workflow that a chat approved.
    8. A run in a chat with no verified member is refused.
    9. One test proves 1 and 2 through the real `_gate_injected_tool` in enforce mode, and one with `AGENT_PERMISSION_MODE=approve_all`.
 
