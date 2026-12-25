@@ -82,6 +82,8 @@ async function open(page: Page): Promise<Server> {
     if (path === "/api/workflows/catalog") {
       return route.fulfill({ json: { agents: [], modules: [], integrations: [], tools: [], step_timeouts: { agent: 600, tool: 120 }, sample_data_types: TYPES } });
     }
+    // The member may publish, so the Publish button is open.
+    if (path === "/api/auth/me") return route.fulfill({ json: { capabilities: ["workflows:publish"] } });
     if (/^\/api\/(notes|chat|agent|apps)\//.test(path)) return route.fulfill({ json: [] });
     return route.fulfill({ json: { rows: [], items: [], total: 0 } });
   });
