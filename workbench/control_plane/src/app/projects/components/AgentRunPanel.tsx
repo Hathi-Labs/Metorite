@@ -137,6 +137,7 @@ import { AgentBlockHead } from "./AgentBlockHead";
 import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
 import { AgentStarting, useStartingClock } from "./AgentStarting";
+import { StoppedAgents } from "./StoppedAgents";
 import { useAgentPlaces } from "./useAgentPlaces";
 import { useHandoffWatch } from "./useHandoffWatch";
 import { useRunGone } from "./useRunGone";
@@ -847,6 +848,28 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       </div>
     ) : null;
 
+  // FORGE-10b: the member's own agent on an own machine stopped before it
+  // finished. With the flag off, the block asks nothing. A stop and a question
+  // of the agent keep the run, so only a run at work can show it.
+  const stoppedNode =
+    placesState.forgeOn && place && place.starts !== "when_open" && isRunMember(live, me) &&
+    (live.status === "created" || live.status === "in_progress") ? (
+      <StoppedAgents
+        key={live.id}
+        connectionId={place.id}
+        runId={live.id}
+        machineOff={place.starts === "offline"}
+        onStarted={(result) => {
+          const next = result.newRunIds[0];
+          if (!next) return;
+          void agentRunsApi
+            .get(next)
+            .then((detail) => started({ run: detail.run, created: true }))
+            .catch(() => undefined);
+        }}
+      />
+    ) : null;
+
   const confirms = (
     <>
       <ConfirmDialog
@@ -922,7 +945,14 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           onTryAgain={() => void startOver(false)}
           onChange={() => void startOver(true)}
           status={live.status}
-          strand={strandNode}
+          strand={
+            strandNode || stoppedNode ? (
+              <>
+                {strandNode}
+                {stoppedNode}
+              </>
+            ) : null
+          }
           details={details}
         />
         {errorLine}
@@ -1035,6 +1065,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         ) : null}
 
         {strandNode}
+        {stoppedNode}
 
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
         <SteerNotReadLine value={live.steer_unread} />

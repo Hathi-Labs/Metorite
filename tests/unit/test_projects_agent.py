@@ -233,6 +233,7 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # FORGE-W4: the machines and the sessions of the member's own agents.
     "agent_places": [{}],
     "agent_sessions": [{}, {"offset": 25}],
+    "stopped_agents": [{}],
     # SW-121c: who answers for the member, and with `candidates` the picker.
     "answer_stand_ins": [{}, {"candidates": True}],
     "agent_recent_runs": [{"agent_key": "external:mcp:abc"}, {"agent_key": "built_in:projects"}],

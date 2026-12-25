@@ -209,6 +209,8 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "stop_agent": frozenset({"post_agent_activity", "agent_runs"}),
     "agent_places": frozenset({"waiting_agent_requests"}),
     "agent_sessions": frozenset({"waiting_agent_requests"}),
+    # FORGE-10b (task 5963): the restart reads the stopped agents that its card names.
+    "restart_agents": frozenset({"stopped_agents"}),
     # The create route's INSERT has no `required` column; the flag is a
     # PATCH under the same card (S2b verifier).
     "create_field": frozenset({"update_field"}),
@@ -360,6 +362,8 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "with_task": "agent_sessions",
         "cursor": "agent_sessions.offset",
     },
+    # ── the restart of stopped agents (FORGE-10b, metorite_forge.md §14.2) ─
+    ("POST", "/projects/agent-seats/{connection_id}/lost-jobs"): {"run_ids": "restart_agents"},
     # ── the start of an agent (FORGE-W4, metorite_forge.md §11.5) ────────
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "connection_id": "start_agent",
@@ -1746,6 +1750,9 @@ UI_ACTIONS: dict[str, str] = {
     "agentRunsApi.post": "post_agent_activity",
     # EA-12d: "Ask an agent", a member starts a run for their own agent.
     "agentRunsApi.start": "start_agent",
+    # FORGE-10b: the agents of an own machine that stopped, and "Start them again".
+    "agentRunsApi.stoppedAgents": "stopped_agents",
+    "agentRunsApi.startAgain": "restart_agents",
     "agentRunsApi.enabled": "waiting_agent_requests",
     # CIV-14k: the Approvals list reads the same rows as the chat tool.
     "agentRunsApi.waiting": "waiting_agent_requests",

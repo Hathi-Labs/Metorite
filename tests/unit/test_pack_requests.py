@@ -383,6 +383,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                     "have an agent write the price page"),
     "agent_sessions": ("what are my agents doing?", "show the agent sessions"),
     "stop_agent": ("stop the agent on the extruder task",),
+    # FORGE-10b: the agents that stopped before they finished.
+    "stopped_agents": ("did my agents crash?", "which agents stopped?"),
+    "restart_agents": ("start the stopped agents again",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),

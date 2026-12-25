@@ -168,6 +168,7 @@ MEMBER_TOOLS = frozenset({"ask_questions", "ask_user", "request_confirmation", "
 #: chat run. The tools refuse such a call too (``skill_projects.agent_starts``).
 MEMBER_CHAT_TOOLS = frozenset({
     "agent_places", "agent_sessions", "start_agent", "stop_agent",
+    "stopped_agents", "restart_agents",
 })
 
 #: Tools that draw a card, open a panel or move the member's page (OA-9c

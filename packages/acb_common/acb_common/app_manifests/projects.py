@@ -382,11 +382,6 @@ _FORGE_START = (
     "and the MCP tools start_job and stop_job. The route refuses an agent caller."
 )
 #: FORGE-10a (task 5963). The recover step of a restarted machine.
-_FORGE_RECOVER = (
-    "FORGE-10a (task 5963): a member lists the agent jobs that stopped when an own "
-    "machine restarted, and one press starts them again. Dark behind FORGE_ORGS. "
-    "FORGE-10b builds the screens and the chat twin. The route refuses an agent caller."
-)
 #: FORGE-W8 (task 6065). The seen mark of the board card.
 _RUN_SEEN = (
     "FORGE-W8 (task 6065): a member marks the end of an agent run as seen, so "
@@ -1011,11 +1006,13 @@ PROJECTS_DOOR = App(
         # the chat tools.
         Route("POST", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
         Route("GET", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
-        # FORGE-10a (task 5963): the lost jobs of a machine after a restart.
-        Route("GET", "/projects/agent-seats/{connection_id}/lost-jobs", "", "X",
-              reason=_FORGE_RECOVER),
-        Route("POST", "/projects/agent-seats/{connection_id}/lost-jobs", "", "X",
-              reason=_FORGE_RECOVER),
+        # FORGE-10 (task 5963): the agents of an own machine that stopped before
+        # they finished, and the press that starts them again. Dark behind
+        # FORGE_ORGS. The route refuses an agent caller.
+        Route("GET", "/projects/agent-seats/{connection_id}/lost-jobs", "stopped_agents", "A",
+              off_door=LATER),
+        Route("POST", "/projects/agent-seats/{connection_id}/lost-jobs", "restart_agents", "B",
+              off_door=LATER),
         # FORGE-W8 (task 6065): a member marks the end of a run as seen.
         Route("POST", "/projects/agent-runs/{run_id}/seen", "", "X", reason=_RUN_SEEN),
         # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It

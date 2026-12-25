@@ -1,3 +1,4 @@
+import { type StartAgainResult, type StoppedAgent, parseStartAgain, parseStopped } from "./stoppedAgents";
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
 import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
@@ -3714,6 +3715,29 @@ export const agentRunsApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  /**
+   * FORGE-10b. The agents of ONE own machine that stopped before they
+   * finished. `null` means that the notice draws nothing: 404 while
+   * `FORGE_ORGS` is off, and 403 for a machine that takes no start.
+   */
+  stoppedAgents: async (connectionId: string): Promise<StoppedAgent[] | null> => {
+    try {
+      return parseStopped(await call<unknown>(`agent-seats/${encodeURIComponent(connectionId)}/lost-jobs`));
+    } catch (err) {
+      if (err instanceof ProjectsApiError && (err.status === 404 || err.status === 403)) return null;
+      throw err;
+    }
+  },
+
+  /** FORGE-10b. Start the agents that the member saw again, and no other one. */
+  startAgain: async (connectionId: string, runIds: string[]): Promise<StartAgainResult> =>
+    parseStartAgain(
+      await call<unknown>(`agent-seats/${encodeURIComponent(connectionId)}/lost-jobs`, {
+        method: "POST",
+        body: JSON.stringify({ run_ids: runIds }),
+      }),
+    ),
 
   /**
    * EA-14a. Give a task up: the run becomes `released`. The task keeps its

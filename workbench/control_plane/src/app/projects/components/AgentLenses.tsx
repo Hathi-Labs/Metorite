@@ -1067,6 +1067,7 @@ export function AgentLenses({
       phone={phone}
       nowMs={nowMs}
       nameOf={nameOf}
+      me={me}
       pickedId={machineId}
       onPick={pickMachine}
       onRetry={machines.reload}
@@ -1079,6 +1080,7 @@ export function AgentLenses({
       read={machines.read}
       nowMs={nowMs}
       nameOf={nameOf}
+      me={me}
       pickedId={machineId}
       onPick={pickMachine}
       onRetry={machines.reload}
