@@ -1216,6 +1216,7 @@ def test_each_act_of_the_two_agents_has_a_named_home() -> None:
     assert sorted(named) == sorted([*tasks, *apis]) and len(tasks) == 29
     scope = set(CONFIG["tool_scope"]) | {"recall_timeline", "save_memory"}
     for acts, home in ((row[0], row[1]) for row in rows):
+        assert home.strip(), (acts, "an act with no home and no stated gap")
         words = set(re.findall(r"`([a-z_-]+)`", home)) - {"my_tasks_list"}
         packs = words & set(tp.PACKS)
         held = {t for slug in packs for t in SKILL_FAMILIES[slug]["tools"]} | scope

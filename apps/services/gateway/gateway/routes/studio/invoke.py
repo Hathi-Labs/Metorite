@@ -2817,7 +2817,8 @@ async def _do_object_write(db: Any, member: str, package: _App,
     if line_writes is None:
         out.object_missing = True
         return
-    write = objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data)
+    write = objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data,
+                                lines=tuple(sorted(set(body.get("data") or {}) - set(data or {}))))
     # C8a: the viewer comes from the session, in this session, so a spend
     # resolves it again at its own time.
     viewer = _row_viewer(member, package, org, out.surface)
