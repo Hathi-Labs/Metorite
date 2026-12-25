@@ -983,8 +983,8 @@ async def _audit(actor: str, action_id: str, meeting_id: str, kind: str,
 
     It goes through the one ``acb_audit`` seam, never a raw INSERT. The org is
     ``current_tenant()``, which the request or the job bound, never a request
-    field. With no tenant and ``ACB_GRAPH_TENANT_BIND`` on (a background path
-    that H4 has not bound yet), ``refuse_tenantless`` skips the row, so it
+    field. With no tenant and ``ACB_GRAPH_TENANT_BIND`` on (a claim that
+    raised ``TenantUnbound``), ``refuse_tenantless`` skips the row, so it
     never lands under the operator org. ``record`` is best-effort and does not
     block a loop. A failed audit write never breaks the dispatch. Fence:
     ``tests/unit/test_notes_dispatch_audit_org_r8.py``.
