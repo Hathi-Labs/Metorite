@@ -150,7 +150,7 @@ def render_anchors_ts(anchors) -> str:
 _GUIDES_TYPES = """
 export type GuideStep =
   | { kind: "open"; say: string; path: string }
-  | { kind: "point"; say: string; anchor: GuideAnchorId }
+  | { kind: "point"; say: string; anchor: GuideAnchorId; also?: { anchor: GuideAnchorId; say: string } }
   | { kind: "fill"; say: string; form: string; values: Readonly<Record<string, string>> }
   | { kind: "say"; say: string };
 
@@ -173,6 +173,8 @@ def _step_ts(step) -> str:
         parts.append(f"path: {_q(step.path)}")
     elif step.kind == "point":
         parts.append(f"anchor: {_q(step.anchor)}")
+        if step.also:
+            parts.append(f"also: {{ anchor: {_q(step.also.anchor)}, say: {_q(step.also.say)} }}")
     elif step.kind == "fill":
         values = ", ".join(f"{_q(k)}: {_q(v)}" for k, v in step.values.items())
         parts += [f"form: {_q(step.form)}", f"values: {{ {values} }}"]
