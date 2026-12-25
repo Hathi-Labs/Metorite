@@ -91,8 +91,9 @@ const BLANK = /[\p{Default_Ignorable_Code_Point}\u2800]/u;
  * and emoji need them.
  */
 export function visibleName(name: string | undefined): string {
-  const seen = [...(name ?? "")].filter((ch) => /[\u200c\u200d\ufe0f]/.test(ch) || !(/\p{C}/u.test(ch) || BLANK.test(ch)));
-  const text = seen.join("").trim().slice(0, 200);
+  const seen = [...(name ?? "").replace(/\s+/g, " ").trim()].filter((ch) => /[\u200c\u200d\ufe0f]/.test(ch) || !(/\p{C}/u.test(ch) || BLANK.test(ch)));
+  // The cut counts whole characters, so it never splits an emoji.
+  const text = seen.slice(0, 200).join("").trim();
   return /[^\s\u200c\u200d\ufe0f]/.test(text) ? text : "";
 }
 
@@ -105,11 +106,10 @@ export function visibleName(name: string | undefined): string {
  */
 export function inviteFill(emails: string | undefined, name: string | undefined): InviteFill {
   const raw = emails ?? "";
-  const label = (name ?? "").trim().slice(0, 200);
-  if (HIDDEN.test(raw) || BLANK.test(raw) || HIDDEN.test(label)) return NO_FILL;
+  if (HIDDEN.test(raw) || BLANK.test(raw) || HIDDEN.test((name ?? "").trim())) return NO_FILL;
   // "Ann <ann@acme.test>" gives the word and the address.
   const { valid, invalid } = parseAddresses(raw.replace(/[<>"]/g, " "));
   const tokens = [...valid, ...invalid];
   const many = tokens.length > 1 || invalid.length > 0;
-  return { text: tokens.join("\n"), name: many ? "" : label, many };
+  return { text: tokens.join("\n"), name: many ? "" : visibleName(name), many };
 }

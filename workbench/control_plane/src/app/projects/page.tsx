@@ -1457,9 +1457,13 @@ function ProjectsWorkspace() {
   /** True while the create of a node runs (`submitProject`). */
   const nodeSaving = useRef(false);
   const [nodeBusy, setNodeBusy] = useState(false);
+  /** The last create was refused. Its row holds the typed name, so a job link waits. */
+  const [nodeFailed, setNodeFailed] = useState(false);
   /** Open or close the draft row. While a create runs, its row stays, so no typed name is lost. */
   const changeDraft = (next: typeof creating) => {
-    if (!nodeSaving.current) setCreating(next);
+    if (nodeSaving.current) return;
+    setNodeFailed(false);
+    setCreating(next);
   };
   const [newTask, setNewTask] = useState("");
   const [treeKey, setTreeKey] = useState(0);
@@ -2666,7 +2670,9 @@ function ProjectsWorkspace() {
     // closes. Without it, the "+" in the drawer drew nothing: the snapshot
     // kept the tree as it was before the tap (2026-10-10). AH-6: `showHome`
     // and `homeView.navEntry` re-inject the Dashboard entry and its state.
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
+    // `nodeBusy` re-injects when a create starts and ends, or the row in the
+    // drawer never says "Saving…", and it stays locked after a refusal.
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, nodeBusy, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -4222,6 +4228,7 @@ function ProjectsWorkspace() {
     if (!creating || nodeSaving.current) return;
     nodeSaving.current = true;
     setNodeBusy(true);
+    setNodeFailed(false);
     setError(null);
     try {
       const created = await projectsApi.createProject({
@@ -4258,6 +4265,7 @@ function ProjectsWorkspace() {
       // The draft row is KEPT on failure, so the typing is not lost and the
       // refusal is visible beside the thing it refused.
       setError(String((err as Error).message));
+      setNodeFailed(true);
     } finally {
       nodeSaving.current = false;
       setNodeBusy(false);
@@ -6434,7 +6442,7 @@ function ProjectsWorkspace() {
       />
       <ShellJob
         id="new-project"
-        ready={!loading && mountSettled && !nodeBusy}
+        ready={!loading && mountSettled && !nodeBusy && !(nodeFailed && creating)}
         onOpen={(f) => {
           // OB-5: the chat may fill the name. The member saves the row.
           // The chat's link says `fill.by=chat`, so a link with no name counts too.

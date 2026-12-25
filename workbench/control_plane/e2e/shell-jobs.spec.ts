@@ -261,3 +261,46 @@ test("a long filled name shows in full below its field", async ({ page }) => {
   await expect(page.getByRole("textbox", { name: "New space" })).toHaveValue(long, { timeout: 15_000 });
   await expect(page.getByText(long, { exact: true })).toBeVisible();
 });
+
+test("phone: a row that saves says so in the sheet, and a refusal gives the name back", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await stub(page);
+  let release = () => {};
+  let held = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/projects/nodes", async (r) => {
+    if (r.request().method() !== "POST") return r.fallback();
+    await held;
+    return r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "boom" }) });
+  });
+  await page.goto("/projects?do=new-project&fill.by=chat&fill.name=Website");
+  const name = page.getByRole("textbox", { name: "New space" });
+  const save = page.getByRole("button", { name: "Save new space" });
+  const saving = page.getByText("Saving…", { exact: true });
+  await expect(name).toHaveValue("Website", { timeout: 15_000 });
+  await save.click();
+  await expect(saving).toBeVisible();
+  await expect(name).not.toBeEditable();
+  await expect(page.getByRole("button", { name: "Cancel new space" })).toBeDisabled();
+  release();
+  await expect(saving).toHaveCount(0);
+  await expect(name).toBeEditable();
+  await expect(name).toHaveValue("Website");
+  // A link does not take the refused name away. It opens after the member cancels.
+  await push(page, "/projects?do=new-project&fill.by=chat&fill.name=Second");
+  await page.waitForTimeout(800);
+  await expect(name).toHaveValue("Website");
+  // The sheet closes during a second try, and opens again. The row does not stay locked.
+  held = new Promise<void>((r) => { release = r; });
+  await save.click();
+  await expect(saving).toBeVisible();
+  await page.mouse.click(195, 200);
+  await expect(name).toHaveCount(0);
+  await page.getByRole("button", { name: "Projects", exact: true }).last().click();
+  await expect(saving).toBeVisible();
+  release();
+  await expect(saving).toHaveCount(0);
+  await expect(name).toBeEditable();
+  await page.getByRole("button", { name: "Cancel new space" }).click();
+  await expect(name).toHaveValue("Second", { timeout: 15_000 });
+});

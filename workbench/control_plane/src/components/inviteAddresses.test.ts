@@ -23,6 +23,10 @@ describe("visibleName", () => {
     expect(visibleName("Launch 🚀\ufe0f")).toBe("Launch 🚀\ufe0f");
     expect(visibleName("\u0928\u094d\u200d\u092f")).toBe("\u0928\u094d\u200d\u092f");
   });
+  it("keeps the space of a line break, and never cuts a character in half", () => {
+    expect(visibleName("Web\nsite\t relaunch")).toBe("Web site relaunch");
+    expect(visibleName("a".repeat(199) + "🚀🚀")).toBe("a".repeat(199) + "🚀");
+  });
   it("is empty for a name that a person cannot see", () => {
     for (const none of [undefined, "", "  ", "\u3164", "\u200d", "\u2800\ufe0f"]) expect(visibleName(none)).toBe("");
   });
@@ -103,6 +107,9 @@ describe("inviteFill (OB-5)", () => {
 });
 
 describe("inviteFill and characters that draw nothing", () => {
+  it("takes no display name that a person cannot see", () => {
+    expect(inviteFill("ann@acme.test", "\u3164")).toEqual({ text: "ann@acme.test", name: "", many: false });
+  });
   it.each(["a@acme\u3164.test", "a@acme\ufe0f.test", "a@acme\u2800.test"])("empties the fill for %j", (raw) => {
     expect(inviteFill(raw, undefined)).toEqual(NO_FILL);
   });
