@@ -58,7 +58,7 @@ def run(owners: dict[str, Any], wa_run: Any, monkeypatch: pytest.MonkeyPatch) ->
                      "no_egress": ctx.get(NO_EGRESS_KEY), "agent": kw.get("agent_name")})
         if fail:
             raise fail[0]
-        return {"answer": "Deal Acme is in Negotiation."}
+        return {"answer": go.answer}  # type: ignore[attr-defined]
 
     monkeypatch.setattr(ex, "_run_with_maf_agent", model)
 
@@ -72,6 +72,7 @@ def run(owners: dict[str, Any], wa_run: Any, monkeypatch: pytest.MonkeyPatch) ->
             return asyncio.run(_ask())
 
     go.seen, go.fail = seen, fail  # type: ignore[attr-defined]
+    go.answer = "Deal Acme is in Negotiation."  # type: ignore[attr-defined]
     return go
 
 
@@ -135,6 +136,12 @@ def test_a_consult_that_cannot_start_calls_no_model(run: Any, monkeypatch: Any, 
     with pytest.raises(consult.ConsultUnavailable):
         run(slugs, **kw)
     assert run.seen == []
+
+
+def test_an_empty_finding_is_no_answer(run: Any) -> None:
+    """The persona asks for the word NONE. Mutation: hand it on as a fact -> red."""
+    run.answer = "NONE."
+    assert run(("projects",)) == ""
 
 
 def test_a_failed_consult_never_retries(run: Any, monkeypatch: Any) -> None:
