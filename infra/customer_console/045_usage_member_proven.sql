@@ -7,11 +7,13 @@
 -- allowance must draw on a proven member only, so the usage row keeps it now.
 --
 -- TRUE: the holder of the API key said that it verified the proof. On a
--- deployment key the Console also checks that the person is a member of the
--- org. On an org key (cc_live) it does not, so there TRUE is a claim of that
--- key holder. PLN-7 must check the membership before it reads the column. FALSE: the call named nobody, or it
--- named a member with no proof. NULL: the row is older than this file, or its
--- writer does not say. Read NULL as "not proved".
+-- deployment key the Console also asks for a membership row, of any status. On
+-- an org key (cc_live) it asks for none, so there TRUE is only a claim of that
+-- key holder. So PLN-7 must check for an active member with a live seat before
+-- it reads the column.
+-- FALSE: the call named nobody, or it named a member with no proof.
+-- NULL: the row is older than this file, or its writer does not say. Read NULL
+-- as "not proved".
 --
 -- Nothing reads the column yet. PLN-7 will.
 --
@@ -30,4 +32,4 @@ ALTER TABLE usage_event
 COMMENT ON COLUMN usage_event.member_proven IS
     'TRUE when the holder of the API key says that it verified the signed proof '
     'of user_email. NULL means that the writer did not say. Only TRUE may draw a '
-    'seat allowance, and only after a membership check on the org-key arm.';
+    'seat allowance, and only for an active member with a live seat.';

@@ -12,10 +12,11 @@ allowance. So this file scans the source and finds each door to the Router:
   ``attributed_openai``, which stamps the signed proof on each request;
 * a provider dict of the Copilot SDK, which ``_copilot_session`` stamps;
 * a direct call of a vendor library, and each OpenAI client;
-* a raw post to one of the five doors, in Python. In the web app it reads the
+* a raw post to one of the six doors, in Python. In the web app it reads the
   chat and embeddings doors.
 
-A call that says ``member_proven=True`` as a literal is on a list too.
+A literal ``True`` for ``member_proven`` is on a list too: in a call, in a dict, or
+set on a dict.
 
 ⚠️ **A new door that nobody listed fails.** Do not add a row to make this
 green. Use a seam that stamps the member. A row in ``KNOWN_GAPS`` needs a task.
@@ -136,6 +137,9 @@ COPILOT_PROVIDERS: dict[tuple[str, str], int] = {
 
 #: A call that says "proved" as a literal. Each has its own check before it.
 SAYS_TRUE: dict[tuple[str, str], int] = {
+    # Each caller names a person whom the server read from its own records: the
+    # owner of a mailbox, or a signed-in member.
+    (f"{_GW}/decide_features.py", "member_proven set to True"): 1,
     # The stored author of the voice note, who signed in to post it.
     (f"{_GW}/routes/team_chats/voice.py", "transcribe_on_console says True"): 1,
     # A step exists only for a member whose proof the meter read.
@@ -149,7 +153,7 @@ _VENDOR_CALLS = {
 }
 _OPENAI_CLIENTS = {"AsyncOpenAI", "OpenAI"}
 _DOOR = re.compile(
-    r"/(?:chat/completions|embeddings|images/generations|audio/transcriptions|v1/decide)$")
+    r"/(?:chat/completions|embeddings|images/generations|audio/(?:transcriptions|speech)|v1/decide)$")
 _WEB_DOOR = re.compile(r"/(?:chat/completions|v1/embeddings)[`\"']")
 
 
@@ -245,6 +249,19 @@ def _splats_attribution(call: ast.Call, names: set[str]) -> bool:
     )
 
 
+def _literal_trues(tree: ast.AST) -> int:
+    """How often a literal True becomes the ``member_proven`` of a dict."""
+    pairs: list[tuple[ast.AST | None, ast.AST]] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Dict):
+            pairs += zip(n.keys, n.values, strict=True)
+        elif isinstance(n, ast.Assign):
+            pairs += [(t.slice, n.value) for t in n.targets if isinstance(t, ast.Subscript)]
+    return sum(
+        isinstance(k, ast.Constant) and k.value == "member_proven"
+        and isinstance(v, ast.Constant) and v.value is True for k, v in pairs)
+
+
 def _docstrings(tree: ast.AST) -> set[int]:
     return {
         id(n.value) for n in ast.walk(tree)
@@ -260,6 +277,7 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
     wrong: list[str] = []
     docs, names = _docstrings(tree), None
     deciders = _decide_names(tree)
+    doors += [(path, "member_proven set to True")] * _literal_trues(tree)
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             name, given = _name(n.func), {k.arg for k in n.keywords}
@@ -323,6 +341,7 @@ def scanned() -> tuple[Counter, list[str]]:
     for p in _python_files():
         source = p.read_text(encoding="utf-8")
         if not (words.search(source) or "/embeddings" in source or "/v1/decide" in source
+                or "/audio/speech" in source or "member_proven" in source
                 or ("acb_llm" in source and "decide" in source)):
             continue
         found, bad = scan_python(p.relative_to(ROOT).as_posix(), source, clients)
@@ -401,7 +420,11 @@ def test_the_copilot_session_stamps_its_provider():
     ("OpenAI(base_url=b)", "OpenAI", False),
     ("await http.post(f'{base}/v1/images/generations')", "raw post", False),
     ("await http.post(f'{base}/v1/audio/transcriptions')", "raw post", False),
+    ("await http.post(f'{base}/v1/audio/speech')", "raw post", False),
     ("await http.post(f'{base}/v1/decide')", "raw post", False),
+    ("who['member_proven'] = True", "member_proven set to True", False),
+    ("who = {'member': m, 'member_proven': True}", "member_proven set to True", False),
+    ("who['member_proven'] = proven", None, False),
 ])
 def test_the_scan_sees_a_planted_door(source, door, is_wrong):
     """The control. Without it, a scan that finds nothing would read green."""

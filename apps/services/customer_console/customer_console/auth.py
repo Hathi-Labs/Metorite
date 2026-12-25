@@ -313,7 +313,8 @@ class Caller:
     organization_status: str = "trial"
     #: Attribution only. Never used to select rows, never used to authorise.
     member: str | None = None
-    #: True when the gateway VERIFIED the member's signed proof (H-73, PLN-6a).
+    #: True when the holder of the API key says that it verified the member's
+    #: signed proof (H-73, PLN-6a). :func:`_says_proven` says what that is worth.
     #: The usage row records it, and nothing else reads it yet. It is False
     #: when nobody proved the name in :attr:`member`, so a name alone can never
     #: draw an allowance (``seat_plans.md`` §4 rule 9).
@@ -681,9 +682,10 @@ def _build_id_of(raw: str | None) -> str | None:
 def _says_proven(x_cc_member: str | None, x_cc_member_proven: str | None) -> bool:
     """True when the call names a member AND says that the gateway proved it.
 
-    ⚠️ It is a claim of the KEY HOLDER. The deployment arm checks the membership
-    too. The org-key arm does not, so there an allowance needs its own check
-    (PLN-7). A browser never reaches this door.
+    ⚠️ It is a claim of the KEY HOLDER. The deployment arm also asks for a
+    membership row, of any status, so a suspended member passes. The org-key arm
+    asks for none. So an allowance needs its own check of an active member with a
+    live seat, on both arms (PLN-7). A browser never reaches this door.
     """
     return bool((x_cc_member or "").strip()) and (x_cc_member_proven or "").strip() == "1"
 
