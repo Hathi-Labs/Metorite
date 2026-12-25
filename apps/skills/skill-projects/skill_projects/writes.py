@@ -359,15 +359,16 @@ def _not_confirmed() -> str:
     On WhatsApp, ``create_task``'s card is parked for the member's Confirm
     (``acb_skills.whatsapp_acts``, WS-47 WAC-4). Nothing was written, as with a
     decline, but the model must not tell the member that it was declined, so
-    the WhatsApp line comes first.
+    the WhatsApp line comes first. When another act of the run already waits,
+    the second one says so (``whatsapp_acts.busy_line``, RSA-3 row E).
     """
     from acb_skills.ask_tools import card_not_done_text
 
     try:
-        from acb_skills.whatsapp_acts import parked_line
+        from acb_skills.whatsapp_acts import busy_line, parked_line
     except Exception:  # pragma: no cover — platform package absent in isolation
         return card_not_done_text()
-    return parked_line() or card_not_done_text()
+    return parked_line() or busy_line() or card_not_done_text()
 
 
 def _act_ran(when: bool = True) -> None:

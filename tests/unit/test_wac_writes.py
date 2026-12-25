@@ -534,6 +534,22 @@ async def test_one_run_parks_one_act_and_a_second_card_is_refused() -> None:
         assert run.parked is not None and run.parked.arguments == {"title": "x"}
 
 
+async def test_a_second_act_says_that_another_change_waits() -> None:
+    """RSA-3 row E. The second act of a run reads :data:`BUSY_TEXT`, never "use
+    the web app". A tool that may not park keeps its own answer. Mutation: drop
+    the module test of ``busy_line`` -> red."""
+    from skill_projects.writes import _not_confirmed
+
+    said: list[str] = []
+    with ask_tools.refuse_cards(), wui.whatsapp_run("orchestrator", writes=True):
+        for name in ("update_task", "create_task", "create_task", "update_task"):
+            with wacts.tool_call(_named(name), (), {"title": "x"}):
+                await ask_tools.request_confirmation(title="t", detail="d", context="c")
+                said.append(_not_confirmed())
+    assert said[1:3] == [wacts.PARKED_TEXT, wacts.BUSY_TEXT]
+    assert said[0] == said[3] and said[0] not in (wacts.PARKED_TEXT, wacts.BUSY_TEXT)
+
+
 async def test_the_yes_answers_one_matching_card_only() -> None:
     card = wacts.card_text("t", "d", "c")
     with wacts.confirming(card) as state:

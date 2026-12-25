@@ -111,6 +111,15 @@ PARKED_TEXT = (
     "stop.")
 )
 
+#: What an act tells the model when another act of the same run already waits
+#: (RSA-3 row E). One run parks one act.
+BUSY_TEXT = (
+    "Not done, and nothing is written. Another change of this message already "
+    "waits for the member's Confirm, and one change waits at a time. If this is "
+    "the same change, say nothing more about it. Else tell the member that you "
+    "do this one when they ask again after their Confirm or Cancel."
+)
+
 #: The body of the Confirm and Cancel buttons. ``bot_run`` names the expiry.
 CONFIRM_BODY = "Tap Confirm to make this change, or Cancel. This request ends in 10 minutes."
 
@@ -318,6 +327,16 @@ def parked_line() -> str | None:
     if call is None or not call.parked:
         return None
     return call.parked_text or PARKED_TEXT
+
+
+def busy_line() -> str | None:
+    """:data:`BUSY_TEXT` for an act of :data:`ALLOWED_ACTS` that did not park
+    because another act of this run waits, or None (RSA-3 row E)."""
+    call, run = _CALL.get(), current_run()
+    if (call is None or call.parked or run is None or run.parked is None
+            or ALLOWED_ACTS.get(call.name) != call.module):
+        return None
+    return BUSY_TEXT
 
 
 @contextlib.contextmanager

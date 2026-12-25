@@ -78,7 +78,6 @@ __all__ = [
     "AGENTS_PACK",
     "ALL",
     "BATCH_NAMESPACE",
-    "BATCH_ACT_HANDOFF_REFUSED",
     "BATCH_ACT_RULES",
     "BATCH_READ_RULES",
     "BATCH_WRITE_REFUSED",
@@ -4804,14 +4803,6 @@ BATCH_ACT_RULES = (
     "until the member taps Confirm."
 )
 
-#: RSA-3 row E: a hand-off to the owner of an act that this WhatsApp turn
-#: already called (:meth:`PackRun.refusal`). One run parks one act, so the
-#: card of the specialist would only be denied.
-BATCH_ACT_HANDOFF_REFUSED = (
-    "Not run. In this turn you already called a tool that does this work. Tell "
-    "the member the result of that tool, and stop."
-)
-
 
 def packs_batch_on(org: object) -> bool:
     """True when ``CHAT_PACKS_BATCH_ORGS`` names organization *org*. THE one
@@ -5622,14 +5613,14 @@ class PackRun:
 
         G2 (task 3494): a read-only record refuses no hand-off. The specialist
         does the writes of a WhatsApp turn, as before the packs. RSA-3 row E:
-        after an act of :attr:`acts` ran, a hand-off to its owner answers
-        :data:`BATCH_ACT_HANDOFF_REFUSED`.
+        that holds after an act of :attr:`acts` too, because the specialist
+        may still have to read. One run parks one act, so a second card writes
+        nothing (``whatsapp_acts.BUSY_TEXT``).
 
         RSA-2 (B2c, B3): a hand-off to a retired owner (:attr:`retired`)
         answers :data:`LOAD_RETIRED_PLAIN` first, and records nothing."""
         if self.read_only:
-            wrote = self.acts and self.wrote_refusal(str(agent_name or ""), starts=starts)
-            return BATCH_ACT_HANDOFF_REFUSED if wrote else None
+            return None
         if self.retired and _owner_name(agent_name) in self.retired:
             return LOAD_RETIRED_PLAIN
         name = str(agent_name or "")

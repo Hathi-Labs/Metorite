@@ -604,27 +604,17 @@ async def test_a_pack_act_parks_and_confirm_runs_the_same_call(
         _unbind_memory_user_id(token)
 
 
-def test_an_act_and_a_hand_off_never_both_run() -> None:
-    """Both orders in one WhatsApp turn. After an act, a hand-off to Projects
-    refuses, and a hand-off to another owner stays open. After a hand-off, the
-    act refuses. A record with no act refuses no hand-off, as in G2. Mutation:
-    return None for each read-only record in ``PackRun.refusal`` -> red."""
-    record = _act_record()
-    ctx = {tp.PACKS_KEY: record}
-    assert tp.delegation_refusal(PA, ctx) is None
+def test_a_hand_off_after_an_act_stays_open() -> None:
+    """After an act, the Projects specialist may still read, because this turn
+    has no load tool. After a hand-off, the act refuses. Mutation: refuse a
+    hand-off after an act -> red."""
+    ctx = {tp.PACKS_KEY: _act_record()}
     assert tp.pack_write_refusal(PA, "create_task", ctx) is None
-    assert tp.delegation_refusal(PA, ctx, starts=True) == tp.BATCH_ACT_HANDOFF_REFUSED
-    assert tp.delegation_refusal(CRM, ctx, starts=True) is None
+    assert tp.delegation_refusal(PA, ctx, starts=True) is None
 
-    record = _act_record()
-    ctx = {tp.PACKS_KEY: record}
+    ctx = {tp.PACKS_KEY: _act_record()}
     assert tp.delegation_refusal(PA, ctx, starts=True, run_id="r-sub") is None
     assert tp.pack_write_refusal(PA, "create_task", ctx) is not None
-    assert tp.delegation_refusal(PA, ctx) is None, "the answer of the hand-off stays"
-
-    plain = _record(True)
-    plain.wrote[PA] = "create_task"
-    assert tp.delegation_refusal(PA, {tp.PACKS_KEY: plain}, starts=True) is None
 
 
 # ── 7. The sticky state ──────────────────────────────────────────────────────
