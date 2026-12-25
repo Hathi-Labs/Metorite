@@ -15615,7 +15615,7 @@ def _ppl_person_ok(p: Any, act: str, paused: bool) -> bool:
     """True for one person of a check as this tool reads it. A paused app gives no role.
     A fact that is not there is a wrong shape, because null is a fact too."""
     ways = ("opens", "gets") if act == "share" else ("keeps", "user_id")
-    if not isinstance(p, dict) or not isinstance(p.get("email"), str) or "@" not in p["email"] \
+    if not isinstance(p, dict) or not isinstance(p.get("email"), str) or not p["email"].strip() \
             or not p.keys() >= {"name", *ways}:
         return False
     if not (p.get("name") is None or isinstance(p["name"], str)):
@@ -15782,6 +15782,8 @@ def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
 
 
 def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
+    from acb_common.brand import product_name
+
     live, paused = data["version"], data["paused"]
     installed = data["installed_version"]
     behind = any(p["gets"] and p["gets"]["through"] != "share" for p in data["people"])
@@ -15795,11 +15797,13 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
         ("later", "Later versions: They also get each later version that you publish."
          + (" A person with another copy in front stays on the version of that copy." if behind else "")),
         ("end", "End date: None. The share stays until you take it back."),
-        ("message", "Message: Metorite sends them no message."),
+        ("message", f"Message: {product_name()} sends them no message."),
     ]
 
 
 def _ppl_unshare_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
+    from acb_common.brand import product_name
+
     live, paused = data["version"], data["paused"]
     return [
         ("app", f"App: {_ppl_safe(data.get('app_name'), 'an app with no name')}"),
@@ -15807,7 +15811,7 @@ def _ppl_unshare_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
         *((f"person{n}", f"Person {n}: {_ppl_unshare_words(p, live, paused)}")
           for n, p in enumerate(data["people"], start=1)),
         ("later", "Later: A new share does not give an old role back."),
-        ("message", "Message: Metorite sends them no message."),
+        ("message", f"Message: {product_name()} sends them no message."),
     ]
 
 
