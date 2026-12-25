@@ -4631,8 +4631,8 @@ def specialists_retired_on(org: object) -> bool:
     fault in the settings read each give False.
 
     The caller passes the bound tenant (``current_tenant()``, or the
-    ``organization_id`` that auth put on the user of the request), never a value from request input (R5). The callers are :func:`packs_on` and
-    :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
+    ``organization_id`` that auth put on the user of the request), never a value
+    from request input (R5). The callers are :func:`packs_on` and :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
     ``orchestrator._tool_injection._apply_tool_packs`` and
     ``gateway.routes.agent._refuse_retired_agent`` and ``_stamp_retired`` there
     (RSA-3 rows H and M). Any value other than
