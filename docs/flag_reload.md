@@ -2661,7 +2661,7 @@ org, a field takes `sensitivity` and a grant takes `reveal`. `*` lists every
 org, and the default is empty. Empty means that a publish with a new
 `sensitivity` or `reveal` is refused. Its one reader is
 `acb_common.studio_flags.field_sensitivity_on`. The object store asks it at each
-publish, so a reload applies to the next one.
+publish, and the build prompt at each turn. So a reload applies to the next one.
 
 A stored level binds with the flag on or off, and no publish without the flag
 changes it. When you close the flag, each stored level stays. The flip stays
@@ -2685,9 +2685,13 @@ has `reveal`.
   read a sensitive field, and each level that goes down. An object that turns open shows its
   `personal` fields to every member who reaches the app, and they name that too.
 
-⚠️ **SHARE-2c-2c must be on each box too.** It is open. The build prompt of Mira in the product
-then explains `sensitivity`, `reveal` and `access`. The answer of `studio_publish` to an outside
-agent then names what the publish opened.
+⚠️ **SHARE-2c-2c must be on each box too.** It is built (task 6729). For a listed org, the build
+prompt of Mira explains `sensitivity`, `reveal` and `access`, from her next turn. She marks a
+salary or a bank account with no question, and she says who can read it. For each other org, her
+prompt does not change. An outside agent reads the same rules in its guide, with the flag on or off.
+
+⚠️ **SHARE-2c-2d is open** (it waits for task 6516). The answer of `studio_publish` to an outside
+agent then names what the publish opened. Until then, that agent does not see it.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no
