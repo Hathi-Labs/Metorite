@@ -8,7 +8,7 @@ import functools
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
@@ -722,6 +722,31 @@ async def _cleanup_thread_drafts(
         _log.warning("email.cleanup_thread_drafts_failed", error=str(exc)[:160])
 
 
+async def look_at_thread_draft(
+    db: Any, account_id: str, thread_id: str,
+) -> tuple[str, Any | None]:
+    """The verdict of :func:`_resolve_existing_thread_draft` and the row of the
+    draft. It changes nothing, and a failed read raises."""
+    row = (await db.execute(text(
+        "SELECT id, provider_message_id, internet_message_id, body_text "
+        "FROM email_messages "
+        "WHERE account_id = :aid AND thread_id = :tid "
+        "AND LOWER(COALESCE(folder, '')) IN ('drafts', 'draft') "
+        "ORDER BY updated_at DESC NULLS LAST, received_at DESC LIMIT 1"
+    ), {"aid": account_id, "tid": thread_id})).fetchone()
+    if not row:
+        return "none", None
+    orig = (await db.execute(text(
+        "SELECT draft_text FROM email_ai_drafts "
+        "WHERE account_id = :aid AND thread_id = :tid"
+    ), {"aid": account_id, "tid": thread_id})).fetchone()
+    original = (orig.draft_text if orig else "") or ""
+    same = original and _normalize_text(
+        row.body_text or "") == _normalize_text(original)
+    # A user-edited (or unknown) draft: preserve it, and do not duplicate it.
+    return ("replace" if same else "keep"), row
+
+
 async def _resolve_existing_thread_draft(
     db: Any, provider: Any, account_id: str, thread_id: str,
     *, trash: bool = True,
@@ -747,36 +772,24 @@ async def _resolve_existing_thread_draft(
     if not thread_id or not account_id:
         return "none"
     try:
-        row = (await db.execute(text(
-            "SELECT id, provider_message_id, internet_message_id, body_text "
-            "FROM email_messages "
-            "WHERE account_id = :aid AND thread_id = :tid "
-            "AND LOWER(COALESCE(folder, '')) IN ('drafts', 'draft') "
-            "ORDER BY updated_at DESC NULLS LAST, received_at DESC LIMIT 1"
-        ), {"aid": account_id, "tid": thread_id})).fetchone()
-        if not row:
-            return "none"
-        orig = (await db.execute(text(
-            "SELECT draft_text FROM email_ai_drafts "
-            "WHERE account_id = :aid AND thread_id = :tid"
-        ), {"aid": account_id, "tid": thread_id})).fetchone()
-        original = (orig.draft_text if orig else "") or ""
-        if original and _normalize_text(row.body_text or "") == \
-                _normalize_text(original):
-            if not trash:
-                return "replace"
-            try:  # task 4100: the draft's own Message-ID, never the thread id
-                await trash_checked(provider, row.provider_message_id,
-                                    row.internet_message_id)
-            except Exception:  # noqa: BLE001 — a stuck draft shouldn't abort
-                pass
-            await db.execute(text(
-                "DELETE FROM email_messages WHERE id = :id"), {"id": row.id})
-            return "replace"
-        return "keep"  # user-edited (or unknown) → preserve, don't duplicate
+        verdict, row = await look_at_thread_draft(db, account_id, thread_id)
+        if verdict != "replace" or not trash:
+            return verdict
+        await trash_old_draft(provider, row)
+        await db.execute(text(
+            "DELETE FROM email_messages WHERE id = :id"), {"id": row.id})
+        return "replace"
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.resolve_existing_draft_failed", error=str(exc)[:160])
         return "none"
+
+
+async def trash_old_draft(provider: Any, row: Any) -> None:
+    """Trash the draft *row* at the provider. A stuck draft stops nothing. The
+    check takes its own Message-ID, never the thread id (task 4100)."""
+    with suppress(Exception):
+        await trash_checked(
+            provider, row.provider_message_id, row.internet_message_id)
 
 
 async def _store_ai_draft(
@@ -2554,7 +2567,8 @@ async def _fill_reply_side(
 class _PhasedReply:
     """The reply context of ``_compose_assist_run`` in phases, so no session
     is open across the provider, the embed or the model (WS-17 EM-T17 PR-A1,
-    ``email_app_master_plan.md`` §17.3.7).
+    ``email_app_master_plan.md`` §17.3.7). The reply draft of the rules job
+    uses it too (``rule_draft.SplitDraft``, §10.4.6).
 
     1. Block 1: ``_build_reply_context(..., phased=self)`` reads the target
        row, self, the domains, the files, the thread and the sender examples.
@@ -2580,13 +2594,14 @@ class _PhasedReply:
         return ((fetched or getattr(self.row, "body_text", None) or "").strip()
                 or getattr(self.row, "snippet", None) or "")
 
-    async def fetch_and_embed(self) -> None:
+    async def fetch_and_embed(self, *, bound_s: float | None = None) -> None:
         """Step 2, with NO session open. Each part ends at SIDE_STEP_BOUND_S
-        and then gives nothing, so the draft goes on with the stored body."""
+        and then gives nothing, so the draft goes on with the stored body. A
+        rule draft gives the fetch its own ``bound_s``: no member waits."""
         if self.row is None:
             return
         if self.fetch is not None:
-            await self.fetch.fetch(bound_s=SIDE_STEP_BOUND_S)
+            await self.fetch.fetch(bound_s=bound_s or SIDE_STEP_BOUND_S)
         self.email["body"] = self.body()
         self.qvec = await _side_step(
             _embed_for_fewshot(self.row.subject, self.email["body"]),
@@ -2637,7 +2652,7 @@ async def _build_reply_context(
     memories and the few-shot examples here, and the voice profile and the
     signature that the caller loads for ``account_id``.
 
-    ``phased`` is for compose-assist only (EM-T17 PR-A1). The call is then
+    ``phased`` is for compose-assist and the rules job (EM-T17 PR-A1). The call is then
     block 1 of :class:`_PhasedReply`: it loads the provider in place of the
     hydrate, and it returns before the reads that need the body. With no
     ``phased``, one session runs each step, as before."""

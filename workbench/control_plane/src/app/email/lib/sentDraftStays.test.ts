@@ -4,8 +4,11 @@
 // Mutation: drop the `recorded === false` block of `sendDraft` in `api.ts`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { saveDraft, sendDraft, SENT_DRAFT_STAYS } from "./api";
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => "/chat" }));
+
+import { saveDraft, saveDraftText, sendDraft, SENT_DRAFT_STAYS } from "./api";
 import { useEmailStore } from "./emailStore";
+import { sendDraftReply } from "@/components/email/EmailToolCards";
 
 const answers = (body: unknown) =>
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })));
@@ -32,6 +35,67 @@ describe("a sent draft that stays in Drafts", () => {
     answers({ sent: true });
     await expect(sendDraft("acc-1", "d-3")).resolves.toMatchObject({ sent: true });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  /** An IMAP mailbox: each save returns ONE row id. `stuck` makes a send leave its draft. */
+  const imap = (id: string) => {
+    const box = { stuck: true, sent: 0 };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!url.endsWith("/drafts/send")) return new Response(JSON.stringify({ created: true, id }));
+      box.sent += 1;
+      return new Response(JSON.stringify({ sent: true, ...(box.stuck ? { recorded: false } : {}) }));
+    }));
+    return box;
+  };
+
+  it("a chat reply to another mail goes on the row id of a stuck draft, with the same words too (task 6779)", async () => {
+    const box = imap("d-4");
+    expect(await sendDraftReply("acc-1", "m-41", "Thank you, noted.")).toBe("stays");
+    box.stuck = false;
+    expect(await sendDraftReply("acc-1", "m-42", "Thank you, noted.")).toBe("sent");
+    expect(box.sent).toBe(2);
+    // The first mail stays stopped, also after the row id served another reply.
+    expect(await sendDraftReply("acc-1", "m-41", "Thank you, noted.")).toBe("stopped");
+    expect(box.sent).toBe(2);
+  });
+
+  it("a second reply to the same mail is stopped, also with other words", async () => {
+    // A chat that opens again shows the first text of the assistant, not the edit that went.
+    const box = imap("d-5");
+    expect(await sendDraftReply("acc-1", "m-51", "My edit")).toBe("stays");
+    expect(await sendDraftReply("acc-1", "m-51", "My edit")).toBe("stopped");
+    expect(await sendDraftReply("acc-1", "m-51", "The first text")).toBe("stopped");
+    expect(box.sent).toBe(1);
+  });
+
+  it("the Email app can send a second reply to the same mail that the chat only saved", async () => {
+    const box = imap("d-7");
+    expect(await sendDraftReply("acc-1", "m-71", "The quote")).toBe("stays");
+    await saveDraftText("acc-1", "m-71", "The price list is attached too.");
+    await expect(sendDraft("acc-1", "d-7")).resolves.toMatchObject({ sent: true });
+    expect(box.sent).toBe(2);
+  });
+
+  it("a stopped press saves no draft over the stuck one", async () => {
+    imap("d-8");
+    expect(await sendDraftReply("acc-1", "m-81", "The quote")).toBe("stays");
+    const before = vi.mocked(fetch).mock.calls.length;
+    expect(await sendDraftReply("acc-1", "m-81", "Other words")).toBe("stopped");
+    expect(vi.mocked(fetch).mock.calls.length).toBe(before);
+  });
+
+  it("knows the mail of a draft that the Email app sent", async () => {
+    const box = imap("d-6");
+    await saveDraftText("acc-1", "m-61", "From the chat");
+    await sendDraft("acc-1", "d-6");
+    expect(await sendDraftReply("acc-1", "m-61", "From the chat")).toBe("stopped");
+    await saveDraft({ accountId: "acc-1", replyToMessageId: "m-62", body: "From the composer" });
+    await sendDraft("acc-1", "d-6");
+    expect(await sendDraftReply("acc-1", "m-62", "Again")).toBe("stopped");
+    expect(box.sent).toBe(2);
+    box.stuck = false;
+    await saveDraftText("acc-1", "m-63", "Another mail");
+    await expect(sendDraft("acc-1", "d-6")).resolves.toMatchObject({ sent: true });
   });
 
   it("closes the notice first, and then shows the error behind it", () => {

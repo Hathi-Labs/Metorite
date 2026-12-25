@@ -514,7 +514,8 @@ class TestThePackageStatement:
 _TOF_OWNERS = {"crm-assistant", "email-assistant", "projects-assistant"}
 #: FORGE-W4: ``projects-agents`` starts a coding agent, and only the member's own
 #: chat may do that.
-_TOF_LEFT_OUT = {"email-setup", "projects-agents", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices"}  # CRX-1b: dark, off its flag
+_TOF_LEFT_OUT = {"email-setup", "projects-agents", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+                 "crm-setup", "crm-mapping", "crm-sync", "crm-more"}  # CRX-1b: dark, off its flag
 _ROW_KEYS = {"id", "title", "source", "class", "input_schema", "output_schema",
              "connection", "app", "tool"}
 

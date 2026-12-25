@@ -802,7 +802,7 @@ The link is in `~/.claude/sessions/<pid>.json` and in `~/.claude/jobs/<id>/state
 
 **Built (STEER-2, task 6527, pull request 4854).** The "Open session" button and popover on the run row, and the one box that messages the running agent.
 
-**Built (the Foreman).** `foreman watch` starts `claude --bg` with Remote Control behind its own setting, `remoteControl`, and it reports the reach. The read path does it, and so does a start order of the sync (FORGE-7c, §14.2, built and not merged).
+**Built (the Foreman).** `foreman watch` starts `claude --bg` with Remote Control behind its own setting, `remoteControl`, and it reports the reach. The read path does it, and so does a start order of the sync (FORGE-7c, §14.2, merged).
 
 Fence: `tests/unit/test_agent_reach_r8.py`.
 
@@ -936,7 +936,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-7 (5960, and 7c is task 6745) | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
 | FORGE-8 (5961) | Connect a machine: the dialog, the two tokens, the start at sign-in | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7, FORGE-4 (task 5957): the door `POST /foreman/sync` and the 401 code `revoked` | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
-| FORGE-10 (5963) | Recover the jobs of a machine after a restart | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
+| FORGE-10 (5963) | Recover the jobs of a machine after a restart: 10a is the server, and 10b is the screens | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
 | FORGE-11 (5964) | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, two tokens, and the Foreman on one PC. Task 6109 and the follow-up of FORGE-9a that makes the dialog send `new_run` must merge before this flip | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10, FORGE-9c | none |
 | FORGE-D2 (5955) | Demo of rung 2. The short way is enough for it | 2 | LOW | AGENT-SAFE | none | FORGE-W1, FORGE-W2, FORGE-D1 | none |
@@ -1180,7 +1180,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - Claude Code can refuse each `claude stop`. Then the task waits until the person closes the session and runs `foreman stop <id> --force`. This also releases a job that is `lost` or `gone`.
   - `foreman tell` goes on after a failed close, and it prints a warning. Two sessions can then write in one copy.
   - The hold covers one task only. In a plain folder, a session of another task that did not close can still write. So a plain folder can have two writers.
-- **FORGE-7c, status (2026-12-24).** Built on branch `forge-bg`, and not merged. It ships dark behind three things: `FORGE_ORGS`, `FORGE_STEER_ORGS` for the link, and `remoteControl` on the machine, which is off by default. Only a fake Claude Code ran it.
+- **FORGE-7c, status (2026-12-24).** Merged as `f5e1d2f067` (pull request 4993). It ships dark behind three things: `FORGE_ORGS`, `FORGE_STEER_ORGS` for the link, and `remoteControl` on the machine, which is off by default. Only a fake Claude Code ran it.
 - **The rules of the review (2026-12-11).** A start time that cannot be read is not known, and the heartbeat of the job then decides. Only a known start time that differs makes a job `lost`. A wait and the polite stop use a monotonic clock. A result goes after 7 days only when Metorite had it. The journal holds at most 2000 files (`JOURNAL_MAX`). The check for an administrator fails closed.
 - **The lock file.** `forge/loop.lock` holds the pid and the start time of the loop. A hard link puts the whole text in place, so no reader sees an empty lock. A second loop ends at once. The loop touches the lock at each step of its wait.
 - **A takeover of the lock.** A new loop takes the lock only when its process is gone or its known start time differs. A lock with no start time, or one that does not read, goes only after 15 minutes with no touch. The taker first makes `loop.lock.take` with `wx`, so one taker goes on at a time. It removes the lock only when the text is still the text that it judged. So one loop holds the lock at a time.
@@ -1207,9 +1207,23 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 
 **FORGE-10 · Recover.**
 - **Scope.** SW-79, with the Foreman as its hand. After a restart, the job card and the Machines panel show "3 jobs stopped when aroh-dev-1 restarted. Start them again?" One press writes one order for each, with the reason `restarted`.
-- **Done when.** R8: three lost jobs give three orders, and a second press gives none. A run that waits on a person gets no order.
-- **Verify.** `uv run pytest tests/unit/test_forge_recover_r8.py -q`, and the test command of FORGE-1.
+- **Two slices.** FORGE-10a is the server: one read route and one press route. FORGE-10b is the screens, and it adds the chat twin with them.
+- **FORGE-10a, the routes.** `GET` and `POST /projects/agent-seats/{connection_id}/lost-jobs`, for one own seat. The GET lists the jobs that a press starts again. The POST has no body. It answers with the new orders in `starts`, and `left` is the count of the jobs that still wait for a press. One read or press takes at most 64 jobs (`RECOVER_MAX`), the most that one report holds.
+- **FORGE-10a, one maker.** `agent_run_starts.start_answer_run` makes the new run, as for an answer (§4.9). The new run has the same server prompt: the marker and the id of the old run. The new agent reads the old run, and finds the wish there. When the old run is itself a restart, its prompt names the run before it.
+- **FORGE-10a, done when.** Each criterion has an R8 test in `test_forge_recover_r8.py`.
+  - **C1, one press.** Three `lost` orders and one press make three new `created` runs and three `waiting` orders. Each order has the seat, the CLI and the kind of the old one. The old runs read `abandoned`. A sync takes the three orders.
+  - **C2, no second start.** A second press makes none, and so does a press at the same moment.
+  - **C3, the proof.** The newest order of the run is stored `ended` with the result `lost`. A `running` order of a silent machine never counts, because silence proves no death (§4.10).
+  - **C4, what stays.** A run that is `awaiting`, `stopping` or closed gets no order. A run with an act of an agent after `ended_at` gets none, because another session works on it. A run whose task is closed gets none, by the rule of Resume.
+  - **C5, who.** Only a person presses or reads (403 `member_only`). The seat is a live seat of that person, else 403 `not_your_machine`. The person can see the task, and its project is not archived. Two organizations never meet.
+  - **C6, the locks.** The press locks the run first, and then it tests C3 and C4 again. Each run has its own savepoint, so one conflict keeps the others. The press takes the runs in the order of their ids.
+  - **C7, the record.** The order has the reason `restarted` at its insert. The take clears the reason, and a later wait reason replaces it. So one fixed system line on the old run keeps the record.
+  - **C8, dark.** With `FORGE_ORGS` off, both routes answer 404.
+- **FORGE-10a, a known limit.** `lost` proves that the supervisor of the job is gone. It does not prove that a headless child is gone. Such a child can work on beside the new agent for a time. Its next write in Metorite gets 409, because the old run is `abandoned` (§4.5). Its files are not protected.
+- **FORGE-10a, a second known limit.** `ended_at` is the time of the report, not the time of the crash. A person can resume the session by hand before the Foreman reports. When that session does nothing in Metorite after the report, the job still counts as lost. A press then starts a second agent beside it. The next write of the first one gets 409.
+- **Verify.** `uv run pytest tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_server_prompt_fence.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_wire.py -q`
 - **Fence.** `test_forge_recover_r8.py` (new).
+- **Status (2026-12-24).** FORGE-10a is built on branch `forge-recover`, and not merged. It ships dark behind `FORGE_ORGS`, with no migration and no change of the Foreman. No real machine ran it. FORGE-10b is open.
 
 **FORGE-11 · Flip.** The owner flips the flag, makes the two tokens and installs the Foreman on one PC. **Done when** the machine row shows on production with its CLIs, and one test job runs. The evidence is a comment on the task.
 
@@ -1230,7 +1244,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 
   A pin also reaches each child project (`core._AGENT_REACH_SQL`). So each child project of the task's project must be in `left_out_projects` of the connection, else the call gets the 403. This choice fails closed, and the owner may relax it. The R8 fence of B4 is `test_forge_fix_r8.py`. The hermetic fence of B8 is `test_forge_nomerge_fence.py`.
 
-  An order is open by its derived state (`_STATE_SQL`). A `waiting` or `taken` fix order is open only while its run is open. So when a person releases or stops that run, B4 no longer binds the task, and the owner may change this. A `running` or `stopping` fix order stays open after its run ends. If its machine never reports again, the order stays open until FORGE-8 writes its end. This gap is latent, because no code writes the kind `fix` yet.
+  An order is open by its derived state (`_STATE_SQL`). A `waiting` or `taken` fix order is open only while its run is open. So when a person releases or stops that run, B4 no longer binds the task, and the owner may change this. A `running` or `stopping` fix order stays open after its run ends. If its machine never reports again, the order stays open until FORGE-20 writes its end. This gap is latent, because no code writes the kind `fix` yet.
 
   Two known limits stay for a later slice. First, a person can add a child project under the pinned project while the fix runs. Then each call of the pinned agent gets the 403, because the rule fails closed. Only a release by a person then gets the agent out of its fix run.
 
@@ -2054,3 +2068,4 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-23. CLI-3b (task 6654): the server of "Update now" is built, dark. §13 row 19 records the change to D268.3 and §5.2, and it waits for the owner. The audit of the spec changed §20.6 in nine places.
 - 2026-12-24. FORGE-7a (task 5960): the inputs of the sync, the runner token, the project of a folder, the machine number and `bad_body`. It starts nothing (§14.2 FORGE-7).
 - 2026-12-24. CLI-2b (task 6663): §20.7, the daily check of Claude Code, off by default. CLI-3b is merged, and FORGE-7b starts the sync loop, so §20.6 says so.
+- 2026-12-24. FORGE-10a (task 5963): §14.2 holds the criteria C1 to C8 of the recover step, the server half. FORGE-7c reads merged, and FORGE-20 owns the end of a dead order in FORGE-12.

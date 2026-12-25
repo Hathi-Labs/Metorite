@@ -53,7 +53,7 @@ permissions:
 jobs:
   trajectories:
     name: "Harness trajectory evals (offline)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v5
@@ -124,7 +124,7 @@ jobs:
 
   inspect:
     name: "Inspect AI scenario harness (smoke)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v5
@@ -154,7 +154,7 @@ jobs:
 
   promptfoo:
     name: "Promptfoo golden cases (live LLM)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     continue-on-error: true   # un-scaffold once LITELLM_* CI secrets exist
 
     env:
