@@ -8686,6 +8686,8 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
         or not store.tier_change_is_current(conn, org_id=org_id, identity_id=identity_id)
     ):
         store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
+        dropped = {"email": email, "from": change["from_tier"], "to": change["to_tier"]}
+        _audit(conn, org_id, "seat.tier_dropped", dropped, actor="system")
         return "stale"
     detail = {"email": email, "from": present, "to": change["to_tier"]}
     if not _tier_capacity(conn, org_id=org_id, tier=change["to_tier"]).allowed:

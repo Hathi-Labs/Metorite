@@ -579,14 +579,20 @@ def block_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> boo
 
 
 def due_tier_changes(conn: Connection) -> list[tuple[str, str, str]]:
-    """``(org, identity, email)`` of each change whose time has come, oldest first."""
+    """``(org, identity, email)`` of each change whose time has come, oldest first.
+
+    The changes of one org share the end of its paid period. There the member on
+    the lowest tier goes first, because that move frees a seat for the next one.
+    """
     return [
         (str(r[0]), str(r[1]), str(r[2]))
         for r in conn.execute(
             text(
                 "SELECT c.organization_id, c.user_identity_id, u.email FROM seat_tier_change c "
                 "JOIN user_identity u ON u.id = c.user_identity_id "
-                "WHERE c.effective_at <= now() ORDER BY c.effective_at, c.created_at"
+                "JOIN seat_tier t ON t.plan_slug = c.from_tier "
+                "WHERE c.effective_at <= now() "
+                "ORDER BY c.effective_at, c.organization_id, t.rank, c.created_at"
             )
         )
     ]
