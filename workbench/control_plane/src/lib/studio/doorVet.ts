@@ -9,7 +9,7 @@
  *
  * An action is known when it is `object:<o>.<verb>` of an object that the app declares, when it names
  * another kind of source (`integration:`, `logic:`, `workflow:`, `manifest:`, `mcp:`), when it is a core
- * read ({@link CORE_READS}), or when the app declares it by id. The shape test alone needs no context. The names of the objects add the test of an
+ * read or a core write ({@link CORE_READS}, {@link CORE_WRITES}), or when the app declares it by id. The shape test alone needs no context. The names of the objects add the test of an
  * object that the app does not hold.
  */
 
@@ -38,6 +38,18 @@ export const CORE_READS: readonly string[] = [
 /** BRAIN-8b. Does `action` name a core read? */
 export function isCoreRead(action: unknown): boolean {
   return typeof action === "string" && CORE_READS.includes(action);
+}
+
+/**
+ * BRAIN-8c. The core writes: a change of one CRM deal and a new project task, each after an approval card. The
+ * ONE list of the page. It equals the `studio_write` rows of `acb_common/app_manifests/{crm,projects}.py`, and
+ * it is apart from {@link CORE_READS}. Fence: `tests/unit/test_studio_core_writes.py`.
+ */
+export const CORE_WRITES: readonly string[] = ["crm.update_deal", "projects.create_task"];
+
+/** BRAIN-8c. Does `action` name a core write? */
+export function isCoreWrite(action: unknown): boolean {
+  return typeof action === "string" && CORE_WRITES.includes(action);
 }
 
 export interface DoorContext {
@@ -80,7 +92,7 @@ export function unknownActionMessage(action: unknown, ctx: DoorContext = {}): st
     }
     return null;
   }
-  if (OTHER_SOURCE.test(action) || isCoreRead(action)) return null;
+  if (OTHER_SOURCE.test(action) || isCoreRead(action) || isCoreWrite(action)) return null;
   const g = guess(action);
   if (g) {
     const call = g.verb === "list" || g.verb === "get"

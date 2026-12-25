@@ -16,21 +16,25 @@ import { compactNumber } from "@/lib/numberFormat.mjs";
  */
 export function money(
   amount: number | null | undefined,
-  currency = "INR"
+  currency = "INR",
+  /** True shows the decimals that the amount has. An approval card must not round what it saves. */
+  exact = false,
 ): string {
   if (amount === null || amount === undefined || Number.isNaN(amount)) return "—";
   const code = (currency || "").trim().toUpperCase() || "INR";
+  const digits = exact && !Number.isInteger(amount) ? 2 : 0;
   try {
     return new Intl.NumberFormat("en-IN", {
       style: "currency",
       currency: code,
-      maximumFractionDigits: 0,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(amount);
   } catch {
     // The gateway keeps a free text code, and Intl throws a RangeError for
     // one that is not three letters ("US", "RUPEES"). A bad code on any deal
     // must not blank the board, so the code is printed as it is.
-    return `${code} ${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(amount)}`;
+    return `${code} ${new Intl.NumberFormat("en-IN", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount)}`;
   }
 }
 

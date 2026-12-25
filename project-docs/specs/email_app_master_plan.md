@@ -40,7 +40,7 @@
 
 > **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a`, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
-> **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
+> **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Merged as PR 4533 (`5183bdc308`). It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
 
@@ -52,7 +52,7 @@
 
 > **Dated 2026-12-08, the default rules run by default (task 5636, D-EM-75, §12.3.13.7).** Owner 2026-12-08: "Have the default rules run by default." Built on branch `mailrules-5636`, not merged. Dark behind `EMAIL_DEFAULT_RULES_ORGS` (empty). Migration 656 adds `email_accounts.preset_rules_seeded_at`. For a listed org, a mailbox gets the preset rules once after its first sync, and a Gmail mailbox with no settings row reads Auto-run ON. `scripts/seed_default_email_rules.py` seeds the mailboxes with no rules (a dry run by default, `--apply` writes). Fences: `tests/unit/test_email_default_rules.py` and its `_r8` half.
 
-> **Dated 2026-12-08, a Send on a parked email card sends on the first press, once (task 5642, Rung 0, §18.9.2).** Built on branch `r0-5642-card-send-once`, not merged. No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on, and a new-mail card also needs `EMAIL_EDIT_CARD_ORGS`. The claim of the card's ask row is one Postgres statement, so two presses send once. The record of a reply card and of a new-mail card now lives as long as its ask row. Fences: `tests/unit/test_late_card_send.py`, `tests/unit/test_late_card_send_r8.py` (R8) and `src/lib/cardSend.test.ts`.
+> **Dated 2026-12-08, a Send on a parked email card sends on the first press, once (task 5642, Rung 0, §18.9.2).** Merged as PR 4084 (`8da3ce67dc`). No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on, and a new-mail card also needs `EMAIL_EDIT_CARD_ORGS`. The claim of the card's ask row is one Postgres statement, so two presses send once. The record of a reply card and of a new-mail card now lives as long as its ask row. Fences: `tests/unit/test_late_card_send.py`, `tests/unit/test_late_card_send_r8.py` (R8) and `src/lib/cardSend.test.ts`.
 
 > **Dated 2026-12-07, the chat mail card shows the formatted mail, and a send carries a text part with no marks (task 5536).** Built on branch `rsa-5536-mail-format`, not merged. No flag. The text part of a body with real structure has no Markdown marks, and a held run sends it. IMAP and SMTP send a mail with HTML as `multipart/alternative`.
 
@@ -22867,7 +22867,8 @@ Save made an orphan draft.
 
 #### 18.9.2 Send on a card that parked: the mail goes once (2026-12-08, task 5642, Rung 0)
 
-**Status:** 🔨 BUILT on branch `r0-5642-card-send-once`, not merged (Metorite task 5642).
+**Status:** ✅ MERGED as PR 4084 (`8da3ce67dc`, Metorite task 5642). Rule 3a changed on
+2026-12-25 (task 5668 slice A, built on branch `late5668`): a fault of the twin read keeps the card.
 No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on. A new-mail card
 also needs `EMAIL_EDIT_CARD_ORGS`, as its act does.
 
@@ -22890,7 +22891,7 @@ press sent nothing, and the old card read "Approved". The RESUME path of
 - **HRD-16** (owner decision 2026-11-23). A repeat of an answer that a card already took
   acts on nothing, and the browser sends nothing again.
 - **HRD-22b** (`chat_run_continuity.md` S2 item 8). An approved twin of a parked card
-  stops a late act (`late_approve.twin_ran`).
+  stops a late act (`late_approve.twin_state`).
 - **D15** (`work_plan.md` §3). The tenant is a row under FORCE RLS. Each read and the
   claim run in the session's org, and R5 binds the new Redis marks.
 - **D211** (`work_plan.md` §3). This is a Rung 0 fix: a live feature that sent nothing on
@@ -22918,7 +22919,7 @@ press sent nothing, and the old card read "Approved". The RESUME path of
    before the My Day bump.
 3a. **A newer card already sent it** (review P1-a). The mark of a card names that card
    only, so it cannot see a newer card. Two witnesses run before the claim.
-   `late_approve.twin_ran` (HRD-22b) finds an approved twin of the card, with the same
+   `late_approve.twin_state` (HRD-22b) finds an approved twin of the card, with the same
    title, detail and context, in any chat. `pending_ask.answered_since` finds an approved
    card of the same chat, after this card was asked, that sent THE SAME mail. For a
    reply, the same mail answers the same email (`message_id`). For a new mail, it has
@@ -22927,6 +22928,20 @@ press sent nothing, and the old card read "Approved". The RESUME path of
    5b2c1cff19). Either witness answers "A newer card already sent this mail at 14:05",
    nothing is sent, and the row closes. My Day then drops it, and a reload draws no
    Send. A fault of the read is a 503, and only then the row stays parked.
+
+   The twin read has four answers (task 5668):
+
+   | Answer | The press | The row |
+   |---|---|---|
+   | No twin ran | The next check runs | Stays |
+   | A twin ran | 409 `newer_answered` | Closes |
+   | A fault or a timeout | 503, and nothing goes. The next press tries again | Stays parked |
+   | The row cannot be compared | 409 `not_sent`, with words that name no newer card | Closes |
+
+   A row cannot be compared when its payload was cut at 64 KB or has no title. No later
+   press can compare it, so the row closes. `twin_ran` still reads each unknown as "a twin
+   ran". The RESUME path uses it, and the grant of a late yes has the same rule, because
+   the safe side there is the normal card.
 3b. **A word that mixes scripts** (review P1-b, H-393). A live card of a held chat refuses
    such a word in the text or the subject. A late act has no run that can say whether
    the chat is held, so it refuses the word for each card, before the claim. Its words
@@ -22976,7 +22991,7 @@ press sent nothing, and the old card read "Approved". The RESUME path of
   org.
 - A held card (§21), a draft card and a WhatsApp card keep the old path.
 - The newer-card check has four limits. A card payload over 64 KB has no title to
-  compare, so `twin_ran` refuses it. `answered_since` does not see a held `rows` card
+  compare, so rule 3a refuses it. `answered_since` does not see a held `rows` card
   or a bare `APPROVE` of `send_draft`. It reads 50 rows at most. A stored answer cut at
   20,000 characters does not parse, so it counts as the same mail.
 - The line of a live card says "You pressed Send". It does not change to "Sent 14:05",
@@ -22986,7 +23001,7 @@ press sent nothing, and the old card read "Approved". The RESUME path of
 `tests/unit/test_late_card_send_r8.py`, and `src/lib/cardSend.test.ts`.
 
 **2026-12-12, task 6226, owner answer cc21dfca: the plain card of a send, too.**
-**Status:** 🔨 BUILT on branch `chatfix-6226-parked-approve`, not merged (Metorite task 6226).
+**Status:** ✅ MERGED as PR 4533 (`5183bdc308`, Metorite task 6226).
 It adds no migration.
 
 **Dark.** `CHAT_LATE_PLAIN_SEND_ORGS` is a per-org flag, and its default is empty, which is

@@ -2608,6 +2608,17 @@ and the door answers as before. Its one reader is
 door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
 change. The owner approves the flip.
 
+`STUDIO_CORE_WRITES_ORGS` opens the core writes of a Studio app
+(`ai_studio_rows/BRAIN-8c.md`). For each listed org, a package asks to change a
+CRM deal or to add a project task (`crm.update_deal`, `projects.create_task`).
+The member who uses it approves a card each time, and the write runs as that
+member. `*` lists every org, and the default is empty. Empty means the catalog
+lists none, and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_writes_allowed`, and each request asks it. The
+reader also needs `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and
+`APP_REQUESTS_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
 (`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may
 back up its records and files. The MCP edge shows `studio_export_data`, which
