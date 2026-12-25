@@ -6212,6 +6212,31 @@ def _drop_identity_claims(
         payload.pop(key, None)
 
 
+#: RSA-3 row H (task 4551). The answer of the two batch routes for a retired agent.
+_AGENT_RETIRED = (
+    "This assistant has retired. Send the request to the agent \"orchestrator\" (Mira)."
+)
+
+
+def _refuse_retired_agent(agent: str, user: UserContext) -> None:
+    """RSA-3 row H. Refuse a batch run of a retired specialist with a 410.
+
+    *agent* is the canonical name of :func:`_resolve_agent_for_run`. The refusal
+    comes before the access check, so it writes no row, and it tells only that the
+    caller's own org is on the flag. It holds for a covered org too (§10.4, row H).
+    The names are ``tool_packs.RETIRED_OWNERS``, and the switch is
+    ``SPECIALISTS_RETIRED_ORGS``, read for the caller's own tenant and never for
+    a request field (R5). With the flag empty, each run starts as before. The
+    stream route is not here: an old chat of a specialist is row G, and RSA-4
+    moves it. Fence: ``tests/unit/test_specialists_retired_callers.py``."""
+    from acb_skills import tool_packs as tp  # noqa: PLC0415
+
+    if agent in tp.RETIRED_OWNERS and tp.specialists_retired_on(
+        getattr(user, "organization_id", None)
+    ):
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail=_AGENT_RETIRED)
+
+
 @router.post("/run", response_model=AgentRunResponse)
 async def run_agent_sync(
     req: AgentRunRequest,
@@ -6228,6 +6253,7 @@ async def run_agent_sync(
         req.agent, req.thread_id,
         organization_id=getattr(user, "organization_id", None),
     )
+    _refuse_retired_agent(agent, user)
     await assert_can_run_agent_in_session(user, agent, req.thread_id)
     # H-227 fix round 3: the room check of the stream route, and the new-chat
     # step before the run's first row.
@@ -6299,6 +6325,7 @@ async def run_agent_async(
         req.agent, req.thread_id,
         organization_id=getattr(user, "organization_id", None),
     )
+    _refuse_retired_agent(agent, user)
     await assert_can_run_agent_in_session(user, agent, req.thread_id)
     # H-227 fix round 3: the room check of the stream route, and the new-chat
     # step before the run's first row.

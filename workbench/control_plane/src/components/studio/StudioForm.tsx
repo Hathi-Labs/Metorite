@@ -44,6 +44,7 @@ import { draftIds, idsDraft } from "@/lib/studio/relationDraft";
 // Types only: the build erases them, so the frame bundle holds no part of the app picker.
 import type { PickTarget, RelationTargets } from "@/lib/studio/relationPick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { asOpened } from "@/lib/studio/memberCan";
 import { HIDDEN_WORD, isWithheld } from "@/lib/studio/fieldLevel";
 import {
   type Drafts, type LogicFormSpec, type LogicState, type StoredLinks, addRow, afterLogicSend, afterSend, blurProblem,
@@ -493,6 +494,8 @@ export interface FormViewProps {
   pick?: RelationPick;
   /** SHARE-2c-2. The fields of an edit whose stored value the server kept back. */
   withheld?: ReadonlySet<string>;
+  /** SHARE-1f-2. One muted line over the button, such as the fields that the role of the member does not set. */
+  note?: string;
   onDraft: (key: string, d: Draft) => void;
   onBlur: (key: string) => void;
   onSubmit: () => void;
@@ -630,7 +633,7 @@ function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
 /** The form, drawn from props. No state, so a test can draw each case. */
 export function FormView({
   fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction,
-  links, names, pick, withheld, onDraft, onBlur, onSubmit,
+  links, names, pick, withheld, note, onDraft, onBlur, onSubmit,
 }: FormViewProps) {
   return (
     <form noValidate aria-label={title ?? "Record form"} className="space-y-3" {...formEvents(onSubmit)}>
@@ -643,6 +646,7 @@ export function FormView({
             onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
         ))}
       </FieldsLock>
+      {note ? <p className="text-xs text-muted-foreground" data-form-note="">{note}</p> : null}
       <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );
@@ -686,16 +690,23 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, object: written, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  fields: now, door, action, object: written, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
   onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
-  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(fields, initial));
+  // SHARE-1f-2: a field that was closed or hidden at the open stays so, also when a later read widens the role.
+  const [atOpen, setAtOpen] = useState({ action, fields: now });
+  if (atOpen.action !== action) setAtOpen({ action, fields: now });
+  const all = useMemo(() => asOpened(now, atOpen.fields), [now, atOpen]);
+  // A field that no write of the member sets has no control here, and no save holds it.
+  const fields = useMemo(() => all.filter((f) => !f.closed), [all]);
+  const locked = useMemo(() => new Set(all.filter((f) => f.closed).map((f) => f.key)), [all]);
   const [opened] = useState(initial);
   // SHARE-2c-2: what the member last saw or saved. "Touched" compares with it (`leaveOut`), so a second save counts too.
   // An update names its record in `extraArgs.id`. Without one, `initial` holds the prefilled values of a new record.
   const create = action.endsWith(".create") || extraArgs?.id === undefined;
+  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(all, initial, create));
   const [base, setBase] = useState(create ? undefined : initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus | null>(null);
@@ -732,7 +743,7 @@ export function StudioForm({
       setStatus({ ok: false, text: STILL_UPLOADING });
       return;
     }
-    const check = checkForm(fields, drafts, initial, { opened: base, create });
+    const check = checkForm(all, drafts, initial, { opened: base, create, locked });
     if (!check.ok) {
       setErrors(check.errors);
       setStatus(null);
@@ -760,6 +771,7 @@ export function StudioForm({
   return (
     <FormFiles.Provider value={files}>
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
+      note={locked.size ? `Your role cannot change these fields: ${all.filter((f) => f.closed).map(labelOf).join(", ")}.` : undefined}
       submitLabel={submitLabel} submitting={submitting} status={status}
       links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets, declared } : undefined}
       withheld={base ? new Set(fields.filter((f) => isWithheld(f, base[f.key])).map((f) => f.key)) : undefined}
@@ -769,9 +781,9 @@ export function StudioForm({
         if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.
-        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key, initial, { opened: base, create }));
+        if (errors[key]) setError(key, blurProblem(all, { ...drafts, [key]: d }, key, initial, { opened: base, create, locked }));
       }}
-      onBlur={(key) => setError(key, blurProblem(fields, drafts, key, initial, { opened: base, create }))}
+      onBlur={(key) => setError(key, blurProblem(all, drafts, key, initial, { opened: base, create, locked }))}
       onSubmit={() => { void submit(); }} />
     </FormFiles.Provider>
   );

@@ -125,7 +125,8 @@ export function parseFields(raw: unknown): FieldSpec[] {
       ...extrasOf(r),
       ...(typeof r.sensitivity === "string" ? { sensitivity: r.sensitivity } : {}),
       ...(typeof r.record === "string" ? { record: r.record } : {}),
-      ...(r.reads === true ? { reads: true } : {}),
+      ...(typeof r.reads === "boolean" ? { reads: r.reads } : {}),
+      ...(r.closed === true ? { closed: true } : {}),
     });
   }
   return out;
@@ -351,7 +352,7 @@ export function displayValue(f: FieldSpec, v: unknown, names?: RelationNames): s
  */
 export function cardTitle(field: FieldSpec | null, row: Record<string, unknown>, names?: RelationNames): string {
   if (!field) return "";
-  return isSensitive(field) ? idName(field, row.id) : displayValue(field, row[field.key], names);
+  return isSensitive(field) || isWithheld(field, row[field.key]) ? idName(field, row.id) : displayValue(field, row[field.key], names);
 }
 
 /**
@@ -393,7 +394,7 @@ export function fieldGrid(
           ...(r.id !== undefined ? { id: r.id } : {}),
           cells: fields.map((f, i) => {
             const words = displayValue(f, r[f.key], names);
-            const unnamed = f === title && isSensitive(f) && r.id !== undefined && (muted.includes(i) || (nameEmpty && !words.trim()));
+            const unnamed = f === title && r.id !== undefined && (muted.includes(i) || (isSensitive(f) && nameEmpty && !words.trim()));
             return unnamed ? idName(f, r.id) : words;
           }),
           ...(muted.length > 0 ? { muted } : {}),

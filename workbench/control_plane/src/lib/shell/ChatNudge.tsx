@@ -93,7 +93,7 @@ function useScope(): string | null {
  * answered for the bound scope. A chat with a message stamps the mark, so
  * the next device needs no list to know.
  */
-function useHasChats(on: boolean): boolean | null {
+export function useHasChats(on: boolean): boolean | null {
   const bound = useChatScope();
   const [state, setState] = useState<{ scope: string; has: boolean } | null>(null);
   useEffect(() => {

@@ -93,14 +93,17 @@ export interface RailReadContext {
   objects: ReadonlyMap<string, readonly Record<string, unknown>[] | null | undefined>;
   /** The object that a page lists, or null when the page lists none. */
   objectOf: (page: string) => string | null;
+  /** SHARE-1f-2. Does the member read the object, by `can` (`mayRead`)? Absent: `objectReadable` answers. */
+  reads?: (object: string) => boolean;
 }
 
 /**
  * C8 (`ai_studio.md` §5.5 rule 5): can this viewer read the object? An object with no `access` is
  * open. Each grant of `access` belongs to one role. A viewer who is not the owner holds no role yet
  * (`invoke.py _row_viewer`, C8b), so no grant applies, and a grant that reads `all` does not either.
- * The server says the same (`studio_access.scope_for` keeps only the grants of a held role).
- * ⚠️ This only decides what the rail shows. The door holds the rule, and C8b will make the door answer it.
+ * The server says the same (`studio_access.scope_for` keeps only the grants of a held role). With the roles of an
+ * install (`can`), `RailReadContext.reads` answers in its place. ⚠️ This only decides what the rail shows. The door
+ * holds the rule.
  */
 export function objectReadable(access: readonly Record<string, unknown>[] | null | undefined, owner: boolean): boolean {
   if (owner) return true;
@@ -118,7 +121,7 @@ export function visibleRail(sections: readonly RailSectionModel[], ctx: RailRead
       const name = ctx.objectOf(row.page);
       if (name === null) return true;
       if (!ctx.objects.has(name)) return false;
-      return objectReadable(ctx.objects.get(name), ctx.owner);
+      return ctx.reads ? ctx.reads(name) : objectReadable(ctx.objects.get(name), ctx.owner);
     });
     if (rows.length > 0) out.push({ ...section, rows });
   }
