@@ -81,7 +81,6 @@ import {
   savedRecordState,
   stepNote,
   storedValueLinks,
-  takenHidden,
   storedSummary,
   studioWriteShape,
   uneditableReason,
@@ -93,7 +92,7 @@ import {
   type ShapeNode,
   type WriterRole,
 } from "../lib/studioWrite";
-import { BAD_FORM, FIXED_RECORD_NOTE, fixedData, whoReads } from "../lib/recordValues";
+import { BAD_FORM, FIXED_RECORD_NOTE, REMOVE_FIELD, closedTarget, fixedData, targetFields, whoReads } from "../lib/recordValues";
 import type { RecordWrite, TriggerSpec } from "../lib/types";
 import { useTakenValues, useValueContext, type ValueContext } from "./RecordValues";
 
@@ -155,7 +154,9 @@ export default function StudioWriteForm({
   );
   const offers = useMemo(() => (view && view.kind === "ready" ? view.offers : []), [view]);
   const offer = offers.find((o) => o.actionId === action) ?? null;
-  const fields = useMemo(() => (offer ? fieldsFor(offer) : null), [offer]);
+  const rules = recordWrite?.values;
+  const fields = useMemo(
+    () => (offer ? (rules ? targetFields(offer, config.data, rules) : fieldsFor(offer)) : null), [offer, rules, config.data]);
   const known = packages.data ? packages.data.some((p) => p.id === packageId) : undefined;
   const packageName = packages.data?.find((p) => p.id === packageId)?.name;
 
@@ -184,7 +185,7 @@ export default function StudioWriteForm({
     () => (door && owned ? readLinkNames(door, owned.objects, links) : Promise.resolve({})),
   ).data;
   const relations = { pick, names: linkNames };
-  const values = useValueContext(isOwner, recordWrite, triggers, config, packageName ?? "");
+  const values = useValueContext(isOwner, recordWrite, triggers, config, packageName ?? "", offer);
   const apply = (patch: Record<string, unknown>) => onConfig(patch);
   const pickValue = (key: "package_id" | "action", value: string) => {
     const patch = pickPatch(config, key, value);
@@ -559,7 +560,7 @@ function UpdateForm({
 
   const keep = new Set(added);
   const shown = fields.filter((f) => keep.has(f.key));
-  const addable = addableFields(fields, added);
+  const addable = addableFields(fields, added).filter((f) => !values || !closedTarget(values.into, f.key, values.rules));
 
   const setError = (key: string, message: string | null) =>
     setErrors((prev) => {
@@ -575,7 +576,7 @@ function UpdateForm({
   });
 
   const submit = () => {
-    const fixed = record ? added.filter((key) => !record.taken[key]) : added;
+    const fixed = record ? added.filter(record.fixed) : added;
     const edit = fixed.length === 0 && added.length > 0 ? { ok: true as const, patch: { data: {} } } : updateEdit(fields, fixed, drafts);
     const result = record ? record.save(edit) : edit;
     if (!result.ok) {
@@ -588,6 +589,7 @@ function UpdateForm({
     onApply(result.patch);
   };
 
+  const said = { ...hiddenErrors(shown, recordWrite, () => REMOVE_FIELD), ...errors };
   return (
     <div className="space-y-2">
       <div>
@@ -614,7 +616,7 @@ function UpdateForm({
       <FormView
         fields={shown}
         drafts={drafts}
-        errors={{ ...hiddenErrors(shown, recordWrite, () => "Remove the field from this step."), ...errors, ...record?.problems }}
+        errors={record ? record.errors(said) : said}
         fieldValue={record?.value}
         {...relations}
         formId={formId}
@@ -698,7 +700,7 @@ function DataForm({
   });
 
   const submit = () => {
-    const edit = dataEdit(record ? fields.filter((f) => !record.taken[f.key]) : fields, drafts);
+    const edit = dataEdit(record ? fields.filter((f) => record.fixed(f.key)) : fields, drafts);
     const result = record ? record.save(edit) : edit;
     if (!result.ok) {
       setErrors(result.errors);
@@ -711,13 +713,13 @@ function DataForm({
   };
 
   const sets = createSets(drafts);
-  const hidden = hiddenErrors(fields, recordWrite, (f) => (record?.taken[f.key] ? takenHidden(f) : sets(f)));
+  const said = { ...hiddenErrors(fields, recordWrite, sets), ...errors };
 
   const form = (
     <FormView
       fields={fields}
       drafts={drafts}
-      errors={{ ...hidden, ...errors, ...record?.problems }}
+      errors={record ? record.errors(said) : said}
       fieldAction={record?.picker}
       fieldValue={record?.value}
       {...relations}

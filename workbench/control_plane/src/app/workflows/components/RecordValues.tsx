@@ -21,7 +21,9 @@ import type { Drafts } from "@/lib/studio/formModel";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
+  REMOVE_FIELD,
   activeSource,
+  closedTarget,
   emptyNote,
   gives,
   noPickerReason,
@@ -39,8 +41,10 @@ import {
   valueTriggers,
   whoReads,
   withTaken,
+  withoutList,
   type SourceView,
   type Taken,
+  type Target,
   type ValueSource,
   type ValueTriggers,
 } from "../lib/recordValues";
@@ -62,12 +66,14 @@ export interface ValueContext {
   retry: () => void;
   /** The name of the app that gets the record. */
   target: string;
+  /** The write of the step. Each field of it is asked too. */
+  into: Target;
 }
 
 /** Read the apps of the sources, for the owner only. *config* names the source of a stored step. */
 export function useValueContext(
   isOwner: boolean, recordWrite: RecordWrite | null | undefined, triggers: readonly TriggerSpec[],
-  config: Record<string, unknown>, target: string,
+  config: Record<string, unknown>, target: string, into: Target | null,
 ): ValueContext | null {
   const rules = isOwner ? recordWrite?.values : undefined;
   const given = useMemo(() => (rules ? valueTriggers(triggers, rules) : null), [rules, triggers]);
@@ -77,10 +83,10 @@ export function useValueContext(
   const ids = [...new Set(wanted.map((s) => s.package_id))].sort();
   const read = useCachedResource(
     ids.length > 0 ? `/api/studio/packages/sources:${ids.join(",")}` : null, () => readSourceApps(ids));
-  if (!rules || !recordWrite || !given) return null;
+  if (!rules || !recordWrite || !given || !into) return null;
   const apps = read.data;
   return {
-    recordWrite, rules, triggers: given, target, retry: read.refresh,
+    recordWrite, rules, triggers: given, target, into, retry: read.refresh,
     state: apps || ids.length === 0 ? "ready" : read.error && !read.loading ? "failed" : "loading",
     views: apps ? wanted.map((s) => sourceView(s, apps[s.package_id] ?? null, recordWrite)) : [],
   };
@@ -89,8 +95,10 @@ export function useValueContext(
 /** The part of a form that says which values come from the record. */
 export interface TakenValues {
   taken: Taken;
-  /** The refusal of each taken value, by the key of its field. */
-  problems: Record<string, string>;
+  /** True for a field that the form writes from its draft: no taken value, and no closed field. */
+  fixed: (key: string) => boolean;
+  /** The errors of the form with the refusal of each taken value. */
+  errors: (fixed: Record<string, string>) => Record<string, string>;
   /** Give the field a fixed value again. */
   clear: (key: string) => void;
   header: ReactNode;
@@ -120,12 +128,22 @@ export function useTakenValues(
   const view = viewOf(active);
   const offersPicker = ctx.triggers.sources.length > 0;
   const held = Object.values(taken).some((v) => v.key !== null && sameSource(v.source, active));
+  const closed = (key: string) => closedTarget(ctx.into, key, ctx.rules);
+  const offers = (f: FieldSpec) => (offersPicker ? offeredFields(view ?? null, f, ctx.into, ctx.recordWrite) : []);
   const problems: Record<string, string> = {};
   for (const f of shown) {
     const one = taken[f.key];
-    const why = one && takenProblem(f, one, ctx.triggers, active, viewOf(one.source), ctx.rules);
+    // The owner added each field of a change, so a closed one has to go. A create leaves it out.
+    const why = one ? takenProblem(f, one, ctx.triggers, active, viewOf(one.source), ctx.into, ctx.recordWrite, ctx.rules)
+      : ctx.into.verb === "update" && closed(f.key) ? `${closed(f.key)} ${REMOVE_FIELD}` : null;
     if (why) problems[f.key] = why;
   }
+  const errors = (fixed: Record<string, string>) => {
+    const open = Object.entries(fixed).filter(([key]) => !closed(key));
+    const all = Object.entries({ ...Object.fromEntries(open), ...problems });
+    const listed = new Set(shown.filter((f) => offers(f).length > 0).map((f) => f.key));
+    return Object.fromEntries(all.map(([key, text]) => [key, listed.has(key) ? text : withoutList(text)]));
+  };
   const clear = (key: string) => {
     setTaken((now) => Object.fromEntries(Object.entries(now).filter(([k]) => k !== key)));
     onChange(key);
@@ -135,14 +153,13 @@ export function useTakenValues(
     setTaken((now) => ({ ...now, [key]: { key: from, source: active } }));
     onChange(key);
   };
-  const offers = (f: FieldSpec) => (offersPicker ? offeredFields(view ?? null, f, ctx.recordWrite) : []);
 
   const any = Object.keys(taken).length > 0;
   const lines = [
     noPickerReason(ctx.triggers),
     offersPicker && view?.problem ? `${view.problem} So each new value here is fixed.` : null,
     offersPicker && view && !view.problem ? pickNote(view) : null,
-    offersPicker && view && !view.problem && !any && !shown.some((f) => offers(f).length > 0) && shown.length > 0 ? NO_FIT : null,
+    offersPicker && view && !view.problem && !any && !shown.some((f) => offers(f).length > 0) && shown.some((f) => !closed(f.key)) ? NO_FIT : null,
     ctx.triggers.sources.length > 1 && view ? (held
       ? `Records of more than one kind start this workflow, and a step takes values from one of them: ${sourceName(view)}. To take them from another one, use fixed values first.`
       : "Records of more than one kind start this workflow. A step takes values from one of them.") : null,
@@ -206,7 +223,15 @@ export function useTakenValues(
 
   const value = (f: FieldSpec, id: string, errorId?: string) => {
     const one = taken[f.key];
-    if (!one) return null;
+    const shut = closed(f.key);
+    if (!one) {
+      return shut && (
+        <div id={id} role="note" tabIndex={-1} aria-describedby={errorId} data-closed-field=""
+          className="cc-link min-w-0 break-words rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground">
+          {ctx.into.verb === "update" ? "No value can go here" : shut}
+        </div>
+      );
+    }
     const words = takenWords(one, viewOf(one.source));
     const empty = problems[f.key] ? null : emptyNote(f, one, viewOf(one.source));
     return (
@@ -218,13 +243,13 @@ export function useTakenValues(
         </div>
         {empty && <p className={NOTE}>{empty}</p>}
         {/* The list beside the label holds "Fixed value". The button stands only where there is no list. */}
-        {offers(f).length === 0 && (
-          <Button type="button" variant="secondary" size="sm" aria-label={`Use a fixed value for ${labelOf(f)}`} 
+        {offers(f).length === 0 && !(shut && ctx.into.verb === "update") && (
+          <Button type="button" variant="secondary" size="sm" aria-label={`${shut ? "Leave out" : "Use a fixed value for"} ${labelOf(f)}`}
             onClick={() => {
               clear(f.key);
               setBack((b) => ({ id, presses: b.presses + 1 }));
             }}>
-            Use a fixed value
+            {shut ? "Leave it out" : "Use a fixed value"}
           </Button>
         )}
       </div>
@@ -232,7 +257,8 @@ export function useTakenValues(
   };
 
   return {
-    taken, problems, clear, header, picker, value,
+    taken, errors, clear, header, picker, value,
+    fixed: (key) => !taken[key] && !closed(key),
     save: (edit) => {
       const keys = new Set(shown.map((f) => f.key));
       const mine = Object.fromEntries(Object.entries(taken).filter(([k]) => keys.has(k)));

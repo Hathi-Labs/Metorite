@@ -11,13 +11,17 @@
  * M2. Drop the `many` test of `fits`: the same case.
  * M3. Let `referenceKey` find the form inside a text: "reads a value as the gateway reads it".
  * M4. Let `valueTriggers` name a source with no kind of record: "offers no picker, and says why".
+ * M12. Read no `lookup` in `closedTarget`, or drop `row?.fill` or the `autonumber` of it: "offers a list exactly when".
+ * M13. Drop the `cardHides` part of `targetProblem`: the same case, and "blocks the save at a field that a card hides".
  * M5. Keep `source` in the patch with no taken value: "saves the whole value and its source".
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { FIELD_TYPE_LIST } from "@/lib/studio/blocks";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
-import { PackageReadError, StudioOff, type PackageDetail } from "@/lib/studio/realDoor";
+import { fieldSpecs } from "@/lib/studio/packagePreview";
+import { PackageReadError, StudioOff, type ObjectRow, type PackageDetail } from "@/lib/studio/realDoor";
 
 import {
   BAD_FORM,
@@ -27,6 +31,7 @@ import {
   OTHER_APP,
   OTHER_LIST,
   activeSource,
+  closedTarget,
   emptyNote,
   fixedData,
   gives,
@@ -39,9 +44,12 @@ import {
   sourceView,
   storedTaken,
   takenProblem,
+  targetFields,
   takenWords,
   valueTriggers,
   withTaken,
+  withoutList,
+  type Target,
   type ValueSource,
 } from "./recordValues";
 import { dataEdit, pickPatch, referenceKey, storedSummary, uneditableReason } from "./studioWrite";
@@ -82,7 +90,11 @@ const schedule: TriggerSpec = { kind: "schedule", enabled: true, config: {} };
 const to = (type: string, more: object = {}): FieldSpec => ({ key: "title", type, label: "Title", ...more }) as FieldSpec;
 const view = sourceView(REQUEST, app(), rw);
 const one = valueTriggers([event()], rules);
-const keys = (f: FieldSpec, v = view) => offeredFields(v, f, rw).map((o) => o.key);
+const targetOf = (fields: object[], kinds: object[] = [], verb: Target["verb"] = "create") => ({
+  verb, actionId: "add", object: { id: "t", name: "job", label: "Job", fields, rules: kinds } as unknown as ObjectRow,
+});
+const plain = targetOf([]);
+const keys = (f: FieldSpec, v = view) => offeredFields(v, f, plain, rw).map((o) => o.key);
 
 describe("the form of a value", () => {
   it("reads a value as the gateway reads it", () => {
@@ -152,12 +164,12 @@ describe("what starts the workflow", () => {
 
 describe("a stored value that the gateway refuses", () => {
   const says = (key: string | null, f = to("text"), source: ValueSource | null = REQUEST, triggers = one, v = view) =>
-    takenProblem(f, { key, source }, triggers, activeSource({}, triggers, null), v, rules);
+    takenProblem(f, { key, source }, triggers, activeSource({}, triggers, null), v, plain, rw, rules);
 
   it("accepts the good value", () => {
     expect(says("need")).toBeNull();
     // While the app is on its way, the form says nothing at the field.
-    expect(takenProblem(to("text"), { key: "zzz", source: REQUEST }, one, REQUEST, undefined, rules)).toBeNull();
+    expect(takenProblem(to("text"), { key: "zzz", source: REQUEST }, one, REQUEST, undefined, plain, rw, rules)).toBeNull();
   });
 
   it("says each reason in plain words", () => {
@@ -190,6 +202,72 @@ describe("a stored value that the gateway refuses", () => {
     expect(JSON.stringify(takenWords({ key: "need", source: REQUEST }, sourceView(REQUEST, null, rw)))).not.toContain(A);
     expect(emptyNote(to("text", { required: true }), { key: "need", source: REQUEST }, view)).toContain("stops the run");
     expect(emptyNote(to("text"), { key: "need", source: REQUEST }, view)).toBeNull();
+  });
+});
+
+describe("the field that gets the value", () => {
+  interface Mark { why: string; takes: boolean; key?: string; rule?: string; only?: string; not?: string[]; field?: object }
+
+  it("offers a list exactly when the gateway takes the value, for each type", () => {
+    let taken = 0;
+    for (const type of FIELD_TYPE_LIST) {
+      for (const mark of FILE.targets.marks as Mark[]) {
+        if ((mark.only && mark.only !== type) || mark.not?.includes(type)) continue;
+        const key = mark.key ?? "into";
+        const from = sourceView(REQUEST, app({
+          objects: [{ id: "o1", name: "request", label: "Request", fields: [field("same", type)], rules: [] }],
+        }), rw);
+        for (const verb of ["create", "update"] as const) {
+          const target = targetOf([field(key, type, mark.field)], mark.rule ? [{ kind: mark.rule, target: key }] : [], verb);
+          const spec = fieldSpecs(target.object)[0];
+          const wants = mark.takes && FILE.values.types.includes(type);
+          const at = `${verb} ${type}: ${mark.why}`;
+          expect(offeredFields(from, spec, target, rw).length > 0, at).toBe(wants);
+          expect(takenProblem(spec, { key: "same", source: REQUEST }, one, REQUEST, from, target, rw, rules) === null, at).toBe(wants);
+          if (wants) taken += 1;
+        }
+      }
+    }
+    expect(taken).toBe(FILE.values.types.length * 3 * 2);
+    expect(Object.keys(FILE.targets.samples).sort()).toEqual(FILE.values.types);
+  });
+
+  it("says why no step sets a field, and what to do", () => {
+    const kinds = [{ kind: "lookup", target: "copy" }];
+    const rows = [field("copy", "text"), field("at", "datetime", { fill: "created" }), field("no", "autonumber"), field("need", "text")];
+    const why = (key: string) => closedTarget(targetOf(rows, kinds), key, rules);
+    expect(why("copy")).toBe("The app computes Copy, so a step cannot set it.");
+    expect(why("at")).toBe("The app fills At by itself, so a step cannot set it.");
+    expect(why("no")).toBe("The app fills No by itself, so a step cannot set it.");
+    expect(why("need")).toBeNull();
+    const says = (verb: Target["verb"]) => takenProblem(
+      to("text", { key: "copy" }), { key: null, source: null }, one, REQUEST, view, targetOf(rows, kinds, verb), rw, rules);
+    expect(says("create")).toContain("Leave it out.");
+    expect(says("update")).toContain("Remove the field from this step.");
+  });
+
+  it("keeps a closed field in the form while the stored step sets it", () => {
+    const target = targetOf([field("need", "text"), field("total", "text"), field("no", "autonumber"), field("rows", "relation", { to: "line", lines: "job" })],
+      [{ kind: "formula", target: "total" }]);
+    const shown = (data: object) => targetFields(target, data, rules).map((f) => f.key);
+    expect(shown({})).toEqual(["need"]);
+    expect(shown({ total: "x", no: "{{trigger.record.need}}", rows: [] })).toEqual(["need", "total", "no"]);
+  });
+
+  it("blocks the save at a field that a card hides", () => {
+    const spec = to("text", { key: "api_key" });
+    const said = takenProblem(spec, { key: "need", source: REQUEST }, one, REQUEST, view, plain, rw, rules);
+    expect(said).toContain("The approval card must show each value");
+    expect(withTaken(dataEdit([], {}), { api_key: { key: "need", source: REQUEST } }, { api_key: said! }, REQUEST, true).ok).toBe(false);
+  });
+
+  it("names no list where there is none", () => {
+    expect(withoutList(BAD_FORM)).toBe("This value is in a form that the step cannot read. Type a fixed value with no {{ marks.");
+    for (const text of [NO_SOURCE, OTHER_APP, OTHER_LIST]) {
+      expect(withoutList(text)).toMatch(/\. Use a fixed value\.$/);
+      expect(withoutList(text)).not.toContain("Pick");
+    }
+    expect(withoutList(NO_TRIGGER)).toBe(NO_TRIGGER);
   });
 });
 

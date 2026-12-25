@@ -49,6 +49,7 @@ import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -505,6 +506,59 @@ def test_the_picker_knows_each_kind_of_rule_that_computes_a_field() -> None:
     computed = StudioObject.computed.fget(SimpleNamespace(constraints=rules))
     want = _record_values()["values"]["computing"]
     assert sorted(set(computed)) == sorted(computed_targets(rules)) == sorted(COMPUTING) == want
+
+
+async def _takes(monkeypatch, kind: str, mark: dict[str, Any], value: Any) -> bool:
+    """Ask the two gates of the gateway for one target field: the copy, then the card."""
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.workflows import park, record_values, record_write
+    from gateway.studio import objects_store
+
+    key, parts = mark.get("key", "into"), {"many": False, **mark.get("field", {})}
+    options = {"options": ("a", "b")} if kind in ("select", "multiSelect") else {}
+    source = FieldSpec(key="same", type=kind, **options)
+    into = FieldSpec(key=key, type=kind, **options, **parts)
+    rules = (SimpleNamespace(kind=mark["rule"], target=key),) if "rule" in mark else ()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def listing(name: str, field: FieldSpec, kinds: tuple[Any, ...]) -> Any:
+        return objects_store.StudioObject("o", "p", name, None, "a@b.test", now, now, (field,), kinds)
+
+    target = listing("job", into, rules)
+
+    async def named(*_a: Any, **_k: Any) -> Any:
+        return target
+
+    monkeypatch.setattr(objects_store, "get_object_by_name", named)
+    config = {"package_id": "p", "data": {key: "{{trigger.record.same}}"}}
+    reader = record_values.RecordValues(config, org="o", run_id="r", member="a@b.test")
+    try:
+        found = await reader._fit(
+            None, "job", SimpleNamespace(name="Purchases"), listing("request", source, ()), {"same": value})
+        card = record_write._Card(None, "a@b.test", "p", [], found)
+        return len(await record_write._value_lines(card, target, found.data, change=False)) == 1
+    except park.ParkRefused:
+        return False
+
+
+async def test_the_picker_offers_a_list_exactly_when_the_gateway_takes_the_value(monkeypatch) -> None:
+    """The same cases as ``recordValues.test.ts``, over the real gates. Each type is a target.
+
+    Mutation: drop the ``obj.computed`` test of ``_value_lines``, or the ``fill`` test of ``_said``."""
+    from acb_common.studio_fields import FIELD_TYPES
+    from gateway.routes.workflows.record_values import COPIES
+
+    cases = _record_values()["targets"]
+    assert sorted(cases["samples"]) == sorted(t for t, copies in COPIES.items() if copies)
+    for kind in FIELD_TYPES:
+        for mark in cases["marks"]:
+            if mark.get("only", kind) != kind or kind in mark.get("not", []):
+                continue
+            wants = mark["takes"] and COPIES.get(kind, False)
+            value = cases["samples"].get(kind, "x")
+            assert await _takes(monkeypatch, kind, mark, value) is wants, (kind, mark["why"])
 
 
 def test_the_editor_warns_at_the_fields_that_a_card_hides() -> None:

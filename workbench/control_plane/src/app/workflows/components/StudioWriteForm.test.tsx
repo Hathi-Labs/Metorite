@@ -570,6 +570,72 @@ describe("a value of the record (BRAIN-5d-2)", () => {
     expect(ways(taken({ title: REF }))).toEqual(BUTTON);
   });
 
+  it("offers no list for a field that the app fills, and says why at a stored value", () => {
+    const base = detail().objects[0];
+    const [title] = base.fields;
+    const copy = { ...title, key: "copy", label: "Copy", required: false };
+    const more = [copy, { ...copy, key: "at", label: "Made at", type: "datetime", fill: "created" }, { ...copy, key: "total", label: "Total" },
+      { ...copy, key: "api_key", label: "Door code" }];
+    seed(detail({ objects: [{ ...base, fields: [...base.fields, ...more],
+      rules: [{ kind: "lookup", target: "copy" }, { kind: "formula", target: "total" }] }] }));
+    seedRecords();
+    seedSource();
+    const said = (n: WorkflowGraphNode, c = on) => draw(n, started(), c);
+    const plainStep = said(write(stored));
+    expect(plainStep).toContain("The app computes Copy, so a step cannot set it.");
+    expect(plainStep).toContain("The app fills Made at by itself, so a step cannot set it.");
+    for (const label of ["Copy", "Made at", "Total"]) expect(plainStep, label).not.toContain(`Where ${label} comes from`);
+    expect(plainStep.match(/data-closed-field/g)).toHaveLength(2);
+    // The formula field has no row until a stored value needs a reason. It was a step that nobody could edit.
+    expect(plainStep).not.toContain("computes Total");
+    for (const key of ["copy", "at", "total"]) {
+      const html = said(taken({ title: "A", [key]: REF }));
+      expect(html, key).toContain("so a step cannot set it. Leave it out.");
+      expect(html, key).toContain(">Leave it out</button>");
+      const edit = said(write({ ...change, data: { [key]: REF }, source }));
+      expect(edit, key).toContain("so a step cannot set it. Remove the field from this step.");
+      expect(edit, key).not.toContain("Leave it out");
+      expect(said(write({ ...change, data: { [key]: "A" } })), key).toContain("Remove the field from this step.");
+    }
+    // The form of 5c keeps its input, without the rules in the catalog.
+    expect(said(write(stored), cat({ open_cards_max: 5, blocked: null }))).not.toContain("data-closed-field");
+    // The owner cannot add such a field to a change.
+    clearAll();
+    seed(detail({ objects: [{ ...base, fields: [title, copy], rules: [{ kind: "lookup", target: "copy" }] }] }));
+    seedRecords();
+    seedSource();
+    expect(said(write({ ...change, data: {} }))).toContain("Add a field to change");
+    expect(said(write({ ...change, data: { title: "A" } }))).not.toContain("Add a field to change");
+    clearAll();
+    seed(detail({ objects: [{ ...base, fields: [...base.fields, ...more], rules: [] }] }));
+    seedSource();
+    // A field that a card hides.
+    const named = cat({ open_cards_max: 5, blocked: null, values, secret_names: { parts: [], pairs: ["api_key"] } });
+    expect(said(taken({ title: "A", api_key: REF }), named)).toContain("Use a fixed value, then leave the field empty.");
+  });
+
+  it("names no list in the reason where no list is", () => {
+    seed();
+    seedSource();
+    const html = (triggers: TriggerSpec[]) => draw(taken({ title: "For {{trigger.record.need}}" }), started("owner", triggers), on);
+    expect(html([trigger()])).toContain("Take the whole value of one field from the list");
+    const alone = html([{ kind: "schedule", enabled: true, config: {} }]);
+    expect(alone).toContain("in a form that the step cannot read. Type a fixed value");
+    expect(alone).not.toContain("from the list");
+  });
+
+  it("saves a field of the draft only, and reads the source apps again", () => {
+    const form = readFileSync(new URL("./StudioWriteForm.tsx", import.meta.url), "utf8");
+    expect(form).toContain("added.filter(record.fixed)");
+    expect(form).toContain("fields.filter((f) => record.fixed(f.key))");
+    const src = readFileSync(new URL("./RecordValues.tsx", import.meta.url), "utf8");
+    expect(src).toContain("fixed: (key) => !taken[key] && !closed(key),");
+    // The hook seats an error only after a real read, so the source holds the button.
+    expect(src).toContain("retry: read.refresh,");
+    expect(src).toMatch(/\{ctx\.state === "failed" && \([\s\S]*?<Button variant="secondary" size="sm" onClick=\{ctx\.retry\}>Try again<\/Button>/);
+    expect(src).toContain('read.error && !read.loading ? "failed" : "loading"');
+  });
+
   it("offers no picker without one app and one kind of record, and says why", () => {
     seed();
     const none = (triggers: TriggerSpec[]) => {

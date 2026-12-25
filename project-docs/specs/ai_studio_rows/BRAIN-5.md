@@ -188,16 +188,17 @@ The offer is no security boundary. The save, the publish and the run keep their 
 **What a person does.** The owner opens the step, and picks a field of the record beside a value. The form shows the field, the kind of record and the app in words. The first row of the list is "Fixed value". Where a stored value has no list, a button gives the fixed value back.
 
 1. **One source of the rules.** `GET /workflows/catalog` sends them as `record_write.values`. They are the types that copy, the events with values, and the kinds of rule that compute a field. `record_values.offer` owns them. The secret names come from 5c. The tests of the gateway and of the editor read one file, `recordValues.json`.
-2. **The list.** It holds only a field of the same type and the same `many`. It leaves out a computed field, a sensitive field and a secret name. A field that the member may not read is out too. A target field that a card hides gets no list.
+2. **The list.** It holds only a field of the same type and the same `many`. It leaves out a computed field, a sensitive field and a secret name. A field that the member may not read is out too. A target field that a card hides gets no list. A target field that the app computes or fills gets none too.
 3. **What the step stores.** `data` holds the whole value `{{trigger.record.<key>}}`, and `source` holds the app and the list. The step drops `source` with its last value. A new pick of the app or of the action drops both.
 4. **One source for one step.** The trigger must name one app and one kind of record. With more than one such trigger, the owner chooses one of them. The first value then holds the source. The form names each other start that stops at the step.
 5. **No list, and why.** A schedule, a deleted record, or a trigger with no app or no kind of record gives no list. The form says it.
-6. **A stored value that the gateway refuses** shows its reason at its field. The form saves nothing until the owner repairs it.
+6. **A stored value that the gateway refuses** shows its reason at its field. The form saves nothing until the owner repairs it. This also holds for a target field that a card hides.
 7. **Who can read the values.** The form names the reader of a copied value: each person who can read the target app.
 8. **The record of a change stays fixed.** No list is there, and the form says it for a stored `{{`.
 9. **Another member** reads the choice as text. With the flag on, this view shows no id of an app or a record.
 10. **"Try again".** When the read of an app fails, the form reads it again. A pick of the same app starts no read. With the flag off, the old text stays with no button.
 11. **The flag off.** Each screen is as before.
+12. **A field that no step sets.** The app computes the field, or fills it: an autonumber, an author or a time of creation. The app answer names a filled field with `fill`. The new record form shows the reason in place of the input. The change form does not offer the field. A value of the record that a step stored there shows the reason at its field, and blocks the save. In the new record form, the owner leaves it out. In the change form, the owner removes the field.
 
 **The limits that stay.**
 
@@ -217,6 +218,6 @@ A record change in app A writes one record in app B through a published workflow
 
 **5d.** Fence: `test_studio_workflow_write_values_r8.py` (R8 and hermetic).
 
-**5d-2.** Fences: `recordValues.test.ts`, `StudioWriteForm.test.tsx` and `test_workflows_node_offer.py`.
+**5d-2.** Fences: `recordValues.test.ts`, `StudioWriteForm.test.tsx`, `test_workflows_node_offer.py` and `test_studio_sensitivity.py`. `recordValues.json` holds a case for each field type as a target, and the two sides run it.
 
 **5c.** Fences: `test_workflows_node_offer.py`, `NodePalette.test.tsx`, `StudioWriteForm.test.tsx`, `studioWrite.test.ts` and `eventTriggers.test.ts`.

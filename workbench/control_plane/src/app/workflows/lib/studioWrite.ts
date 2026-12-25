@@ -337,7 +337,7 @@ export function refErrors(fields: readonly FieldSpec[], drafts: Drafts, message 
   return Object.fromEntries(fields.filter((f) => refProblem(drafts, f.key)).map((f) => [f.key, message]));
 }
 
-const CARD_HIDES = "After a record change, this step stops. The approval card must show each value, and it never shows this one.";
+export const CARD_HIDES = "After a record change, this step stops. The approval card must show each value, and it never shows this one.";
 
 /**
  * BRAIN-5c. The fields that a card never shows, with what the owner can do. A

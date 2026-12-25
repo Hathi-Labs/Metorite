@@ -19,11 +19,13 @@ import { isLines, labelOf } from "@/lib/studio/blocks";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { isSensitive } from "@/lib/studio/fieldLevel";
 import type { Drafts } from "@/lib/studio/formModel";
-import { fieldSpecs } from "@/lib/studio/packagePreview";
-import { StudioOff, getLivePackage, type PackageDetail } from "@/lib/studio/realDoor";
+import { fieldSpecs, isLinesField } from "@/lib/studio/packagePreview";
+import { StudioOff, getLivePackage, type ObjectRow, type PackageDetail } from "@/lib/studio/realDoor";
 
 import { filterOf, isStudio, pickerRead } from "./eventTriggers";
-import { LITERAL_ONLY_MESSAGE, SOURCE_KEY, cardHides, hasRef, referenceKey } from "./studioWrite";
+import {
+  CARD_HIDES, LITERAL_ONLY_MESSAGE, SOURCE_KEY, cardHides, fieldsFor, hasRef, referenceKey, takenHidden, type WriteOffer,
+} from "./studioWrite";
 import type { RecordValueRules, RecordWrite, TriggerSpec } from "./types";
 
 /** The one app and the one list that the values of a step come from. */
@@ -141,6 +143,10 @@ export async function readSourceApps(
   return Object.fromEntries(found);
 }
 
+/** The keys that a rule of the app computes: `StudioObject.computed`, by the kinds that the gateway sent. */
+const computedBy = (rules: ObjectRow["rules"] | undefined, kinds: readonly string[]): ReadonlySet<unknown> =>
+  new Set((rules ?? []).filter((r) => kinds.includes(String(r?.kind))).map((r) => r.target));
+
 /** `search._reads_declared`: an installed app gives values only from a list that it shows. */
 const showsList = (detail: PackageDetail, object: string): boolean =>
   detail.actions.some((a) => a.uses === `object:${object}.list` || a.uses === `object:${object}.get`);
@@ -153,8 +159,7 @@ export function sourceView(source: ValueSource, detail: PackageDetail | null, re
   if (!object) return { ...none, problem: LIST_GONE };
   const listing = object.label || object.name;
   if (detail.access !== "owner" && !showsList(detail, object.name)) return { ...none, listing, problem: LIST_CLOSED };
-  const computing = recordWrite.values?.computing ?? [];
-  const computed = new Set((object.rules ?? []).filter((r) => computing.includes(String(r?.kind))).map((r) => r.target));
+  const computed = computedBy(object.rules, recordWrite.values?.computing ?? []);
   const unread = detail.can && Object.hasOwn(detail.can, object.name) ? detail.can[object.name].unread : null;
   const specs = new Map(fieldSpecs(object).map((f) => [f.key, f]));
   return {
@@ -178,10 +183,42 @@ export const OTHER_KIND = "does not hold the same kind of value as this field, a
 const fits = (from: FieldSpec | null, to: FieldSpec, rules: RecordValueRules): boolean =>
   !!from && from.type === to.type && !!from.many === !!to.many && rules.types.includes(to.type);
 
+/** The write that gets the values. */
+export type Target = Pick<WriteOffer, "verb" | "object">;
+
+/**
+ * Why no step sets the field *key*, with a fixed value or a taken one, or null.
+ * The card refuses both: `_value_lines` for a computed field, and `_said` for a
+ * field that the store fills.
+ */
+export function closedTarget(target: Target, key: string, rules: RecordValueRules): string | null {
+  const row = target.object.fields.find((f) => f.key === key);
+  const label = row?.label || key;
+  if (computedBy(target.object.rules, rules.computing).has(key)) return `The app computes ${label}, so a step cannot set it.`;
+  return row?.fill || row?.type === "autonumber" ? `The app fills ${label} by itself, so a step cannot set it.` : null;
+}
+
+/** The fields of the form, and each closed field that the stored step sets. So the form can say why, and drop it. */
+export function targetFields(target: WriteOffer, data: unknown, rules: RecordValueRules): FieldSpec[] {
+  const open = new Set(fieldsFor(target).map((f) => f.key));
+  return fieldSpecs(target.object).filter((f) => open.has(f.key)
+    || (isData(data) && Object.hasOwn(data, f.key) && !isLinesField(f) && closedTarget(target, f.key, rules) !== null));
+}
+
+export const REMOVE_FIELD = "Remove the field from this step.";
+
+/** Why no value of the record reaches the field *to*, or null: the field is closed, or a card hides it. */
+function targetProblem(target: Target, to: FieldSpec, recordWrite: RecordWrite, rules: RecordValueRules): string | null {
+  const closed = closedTarget(target, to.key, rules);
+  if (closed) return `${closed} ${target.verb === "update" ? REMOVE_FIELD : "Leave it out."}`;
+  if (!cardHides(to, recordWrite.secret_names)) return null;
+  return `${CARD_HIDES} ${target.verb === "update" ? REMOVE_FIELD : takenHidden(to)}`;
+}
+
 /** The fields of *view* that the owner can pick for the field *to*. */
-export function offeredFields(view: SourceView | null, to: FieldSpec, recordWrite: RecordWrite): SourceField[] {
+export function offeredFields(view: SourceView | null, to: FieldSpec, target: Target, recordWrite: RecordWrite): SourceField[] {
   const rules = recordWrite.values;
-  if (!view || view.problem || !rules || cardHides(to, recordWrite.secret_names)) return [];
+  if (!view || view.problem || !rules || targetProblem(target, to, recordWrite, rules)) return [];
   return view.fields.filter((f) => !f.refusal && fits(f.spec, to, rules));
 }
 
@@ -240,11 +277,17 @@ export const OTHER_LIST = "This value comes from another kind of record than the
 export const NO_TRIGGER = "No trigger of this workflow gives this value now. Use a fixed value, or change the trigger.";
 const PICK_OTHER = "Pick another field, or use a fixed value.";
 
+const FROM_LIST = /(Take the whole value of one field from the list|Pick the field again|Pick another field), or (\w)/;
+/** *text* for a field with no list beside it: it names no list. */
+export const withoutList = (text: string): string => text.replace(FROM_LIST, (_, _way, first: string) => first.toUpperCase());
+
 /** Why the gateway refuses one taken value, or null. *view* is undefined while the app of the source is not read. */
 export function takenProblem(
   to: FieldSpec, value: TakenValue, triggers: ValueTriggers, active: ValueSource | null,
-  view: SourceView | undefined, rules: RecordValueRules,
+  view: SourceView | undefined, target: Target, recordWrite: RecordWrite, rules: RecordValueRules,
 ): string | null {
+  const closed = targetProblem(target, to, recordWrite, rules);
+  if (closed) return closed;
   if (value.key === null) return BAD_FORM;
   if (!value.source) return NO_SOURCE;
   if (!gives(triggers, value.source)) {
