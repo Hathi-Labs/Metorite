@@ -244,7 +244,7 @@ describe("done-when — the cap 409 relays buy_more verbatim, no client arithmet
       kind: "error",
       message: HOLDS_ANOTHER_TIER,
     });
-    expect(HOLDS_ANOTHER_TIER).toContain("Metorite support");
+    expect(HOLDS_ANOTHER_TIER).toContain("Ask support");
   });
 
   it("omits the price cleanly when the server sends none", () => {
