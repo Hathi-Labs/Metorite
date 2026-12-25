@@ -1259,6 +1259,59 @@ register(Provider("idle_work", ("projects",), _idle_work, IDLE_WORK_KINDS,
                   hash_permission="data:org:read"))
 
 
+# ── A late Studio record (BRAIN-11, ai_studio_rows/BRAIN-11.md, gated) ───────
+#
+# `record_late`: a Studio record whose bell timer is past its due time and that
+# waits on the member in the person field of the timer. `studio.late_records`
+# reads it, and this file writes no SQL. The store holds every right: the row
+# rules, the hidden fields and the sensitivity levels. The bell shows the same
+# timer BEFORE its due time (`needs._studio_timers`), so no record is in both.
+#
+# Gated like the other feed-only sources (MD-3b): it runs only while
+# `MY_DAY_PROVIDERS` lists `studio_late`. `STUDIO_ORGS` gates it inside too
+# (`SourceAbsent`), before any read. The act opens the record. The facts are the
+# due time and `linked`, the name of the customer or the task that the member may
+# open. `linked` is None for no link and for a link that the member cannot open,
+# so the card never tells the two apart. It stays out of `feed_decide.STATE_FACTS`.
+#
+# ⚠️ The id prefix is `studio_late` and not `studio-late`: the state POST
+# (`state.SIGNAL_ID_PATTERN`) and the claim of the brief take `a-z` and `_` only.
+#
+# Fence: `tests/unit/test_feed_studio_late.py` and its `_r8` twin.
+
+RECORD_LATE_KINDS = frozenset({"record_late"})
+#: The longest linked name in the why line.
+LINKED_CLIP = 80
+
+
+def _record_late_signal(card: Any) -> Signal:
+    """The card of one late record, from a ``late_records.LateCard``."""
+    href = needs.timer_href(card.package_id, card.object_name, card.record_id)
+    linked = _clip(card.linked, LINKED_CLIP) or None
+    return Signal(
+        signal_id=f"studio_late:{card.package_id}:{card.object_name}:{card.record_id}",
+        app="studio", kind="record_late",
+        entity={"type": "studio_record", "id": card.record_id, "label": card.title},
+        title=card.title, facts={"due_at": _iso(card.due_at), "linked": linked},
+        href=href, acts=(link("open-record", "Open the record", href),), at=_iso(card.due_at),
+    )
+
+
+async def _studio_late(user: UserContext) -> Found:
+    from gateway.routes.studio import flags as studio_flags
+    from gateway.studio import late_records
+
+    if not studio_flags.studio_allowed(getattr(user, "organization_id", None)):
+        raise needs.SourceAbsent("STUDIO_ORGS does not hold the org")
+    found = await late_records.late_cards(user)
+    signals = [_record_late_signal(card) for card in found.cards]
+    return Found([], len(signals), capped=found.capped, signals=lambda: signals)
+
+
+register(Provider("studio_late", ("studio",), _studio_late, RECORD_LATE_KINDS,
+                  needs=False, gated=True, app="studio"))
+
+
 # ── The weekly usage card (ORG-USAGE-4a, launch_surface.md §12.8, feed only) ─
 #
 # `usage_week`: the totals of the organization for last week, as ONE card,
@@ -1758,6 +1811,23 @@ def _idle_work_line(facts: dict[str, Any]) -> str:
     return f"{boxes} {items} of idle work. The report on each machine lists them."
 
 
+def _record_late_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:
+    """The why line of ``record_late`` (BRAIN-11). A code template. The days are
+    those between the local due date and the local today, so two members in two
+    zones can read two counts. The date is always a date, because "on Monday"
+    does not say which Monday for a record that is late."""
+    due = _instant(facts.get("due_at"))
+    if due is None:
+        line = "It is late."
+    else:
+        day = due.astimezone(tz).date()
+        late = (today - day).days
+        line = (f"Due on {day.day} {day.strftime('%b')}. {_days(late)} late." if late > 0
+                else f"Due today at {_clock(due, tz)}. It is late.")
+    linked = str(facts.get("linked") or "").rstrip(". ")
+    return f"{line} For {linked}." if linked else line
+
+
 def _usage_week_line(facts: dict[str, Any]) -> str:
     """The why line of ``usage_week`` (ORG-USAGE-4a). A code template over two
     totals of the company and the week: it names no member. The credits come
@@ -1828,6 +1898,9 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "server_down": ("server_down", lambda f, _tz, _today: _server_down_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
+    # BRAIN-11: a late Studio record that waits on the member. Its key counts
+    # down (`cache.COUNTDOWN_WHY_KEYS`), so a closed record goes in 60 seconds.
+    "record_late": ("record_late", _record_late_line),
     # ORG-USAGE-4a: the totals of the company for last week, for an admin.
     "usage_week": ("usage_week", lambda f, _tz, _today: _usage_week_line(f)),
     # CRM-FORMS S8: a record that holds an open form task of the member. The

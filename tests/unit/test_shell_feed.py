@@ -360,7 +360,8 @@ class TestOneRegistry:
         # the needs source `mcp_health`, after `studio_connections`. WA-C4b adds
         # the needs source `whatsapp_numbers`, after `mcp_health`. CRM-FORMS S8
         # adds the needs source `crm_forms`, after `studio_timers`.
-        # ORG-USAGE-4a adds the gated `org_usage`, after `idle_work`.
+        # ORG-USAGE-4a adds the gated `org_usage`, after `idle_work`. BRAIN-11
+        # adds the gated `studio_late` between the two.
         assert list(shell.REGISTRY) == ["tasks", "projects", "email", "integrations",
                                         "studio_connections", "mcp_health", "whatsapp_numbers",
                                         "studio", "studio_timers",
@@ -368,7 +369,8 @@ class TestOneRegistry:
                                         "reminders", "approvals", "decisions", "calendar",
                                         "tasks_followups",
                                         "email_followups", "crm", "people", "chat",
-                                        "agent_questions", "idle_work", "org_usage",
+                                        "agent_questions", "idle_work", "studio_late",
+                                        "org_usage",
                                         "knowledge"]
         again = shell.Provider("tasks", ("projects",), shell.REGISTRY["tasks"].run,
                                frozenset({"overdue"}))

@@ -229,8 +229,9 @@ class TestTheLimits:
         # added `connection_broken`, and 37 since CRM-FORMS S8 added `form_record`.
         # 38 since LCJ-5 added `connection_attention`, 39 since PW-1 added
         # `followup_offer`, 40 since CRM-M7 added `deals_waiting`, 41
-        # since CSY-12 added `server_down`, and 42 since ORG-USAGE-4a added `usage_week`.
-        assert prefs.MAX_KINDS == 42 == len(prefs.feed_kinds())
+        # since CSY-12 added `server_down`, 42 since ORG-USAGE-4a added `usage_week`,
+        # and 43 since BRAIN-11 added `record_late`.
+        assert prefs.MAX_KINDS == 43 == len(prefs.feed_kinds())
 
     def test_a_list_keeps_its_order_and_loses_its_repeats(self, fake: _FakeDB) -> None:
         res = _put({"key": "mutes", "value": ["block_soon", "overdue", "block_soon"]})

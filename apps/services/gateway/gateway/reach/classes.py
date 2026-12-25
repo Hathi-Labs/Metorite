@@ -122,6 +122,10 @@ REACH_CLASS: dict[str, str] = {
     # soon. The item stays in the bell: no mail and no push. A wider class
     # waits for an owner decision.
     "timer_soon": "none",
+    # BRAIN-11 (ai_studio_rows/BRAIN-11.md): a Studio record that is late and
+    # waits on the member. The card stays in the app: no mail and no push.
+    # ``OFF_WHATSAPP`` below keeps it out of the WhatsApp brief too.
+    "record_late": "none",
     # WS-STU I10a-2b (ai_studio_rows/I10a.md, §8.2): an org connection that an
     # app needs broke. The item stays in the app: no mail and no push.
     "connection_broken": "none",
@@ -148,6 +152,11 @@ REACH_CLASS: dict[str, str] = {
 #: that D114.7 allows. ``plan.on_whatsapp`` applies it, and
 #: ``tests/unit/test_reach_loop.py`` holds it.
 NOT_ON_WHATSAPP = frozenset({"reminder_due", "reminder_check", "reminder_unconfirmed"})
+
+#: Each kind that ``plan.on_whatsapp`` drops: the reminders, and a late Studio
+#: record (BRAIN-11), whose title is text of an app of the company. The class
+#: ``none`` alone does not do it, because the brief takes a card by its group.
+OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late"}
 
 #: The notification reasons that interrupt. A comment or a change does not.
 INTERRUPTING_NOTIFICATIONS = frozenset({"assigned", "mention"})
