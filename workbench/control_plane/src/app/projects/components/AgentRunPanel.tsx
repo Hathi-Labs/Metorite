@@ -945,16 +945,10 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           onTryAgain={() => void startOver(false)}
           onChange={() => void startOver(true)}
           status={live.status}
-          strand={
-            strandNode || stoppedNode ? (
-              <>
-                {strandNode}
-                {stoppedNode}
-              </>
-            ) : null
-          }
+          strand={strandNode}
           details={details}
         />
+        {stoppedNode}
         {errorLine}
         {confirms}
       </>
