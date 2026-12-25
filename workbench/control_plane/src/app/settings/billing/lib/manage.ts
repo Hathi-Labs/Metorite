@@ -147,7 +147,7 @@ function isBuyMore(v: unknown): v is BuyMore {
 /** The Console's 409 `holds_another_tier`: one person holds one seat tier. */
 export const HOLDS_ANOTHER_TIER =
   "This person already holds a seat of another tier, and one person holds one tier. " +
-  "Nothing changed. Ask Metorite support to move them.";
+  "Nothing changed. Ask support to move them.";
 
 /**
  * Interpret an assign/release response.
