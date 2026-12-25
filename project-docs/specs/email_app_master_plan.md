@@ -882,7 +882,7 @@ With the flag off it opens no session.
   `labels_before` and `classified_at` stay. When a newer write came during the sends, `converge` runs once.
 - **The end.** After a refusal it waits 1, 4, 12 and 24 hours. After 6 tries it stops.
   It logs `email.label_sweep_gave_up` after a fault of the mail server. It logs
-  `email.label_sweep_ended` when the member or a moved mail is the reason. Migration 832 stores the count in `labels_tries`
+  `email.label_sweep_ended` when the member or a moved mail is the reason. Migration 844 stores the count in `labels_tries`
   and the time in `labels_tried_at`. Both count only while they are not older than the
   act. The act stays open, because a closed one lets the next sync undo the status.
 - **The limits of one cycle.** It takes 10 threads for each mailbox, the oldest first.
@@ -972,7 +972,7 @@ pipeline for new mail runs. That run asks no model and runs no rule.
 
 **Before the flag goes on.** All of these must be true:
 
-1. Part 2b is on production, and the ledger names migrations 814 and 832.
+1. Part 2b is on production, and the ledger names migrations 814 and 844.
 2. Turn it on for one organization first. Read `email.label_sweep` for a day, by its
    counts `whole`, `refused`, `member`, `left`, `busy` and `newer`.
 3. Somebody read each `email.label_sweep_gave_up` line. One mail that always gives a
