@@ -444,6 +444,29 @@ async def test_an_edit_keeps_the_file_and_a_new_link_brings_none(ns) -> None:
 
 
 @_DB_GATE
+@pytest.mark.parametrize(("files_on", "tags_on"), [
+    (True, True), (True, False), (False, True)], ids=["both", "files", "tags"])
+async def test_a_photo_that_tags_mira_is_a_file_and_a_tag(
+        ns, monkeypatch, files_on, tags_on) -> None:
+    """FO-71b meets FILES-1. Each flag opens its own part, and a delete in the
+    group takes both."""
+    s = get_settings()
+    monkeypatch.setattr(s, "team_chats_files_orgs", ns.a if files_on else "", raising=False)
+    monkeypatch.setattr(s, "team_chats_reply_orgs", ns.a if tags_on else "", raising=False)
+    await _link(ns)
+    photo = kit.message("M1", kind="media", body="@1 what is this?", media_name="")
+    photo["mentions_me"] = True
+    got = await kit.send(ns.dsn, kit.INGEST, ns.a, kit.batch(kit.DEVICE_A, kit.GROUP, photo))
+    assert got.body == {"stored": ["M1"], **({"files": ["M1"]} if files_on else {})}
+    if files_on:
+        await _send(ns)
+    assert len(_rows(ns)) == files_on
+    assert kit.count(ns.p, ns.a, "team_channel_tags") == tags_on
+    await _delete_message(ns)
+    assert _rows(ns) == [] and kit.count(ns.p, ns.a, "team_channel_tags") == 0
+
+
+@_DB_GATE
 @pytest.mark.parametrize("cause", [*CAUSES, _relink, "flag"])
 async def test_a_change_during_the_put_leaves_no_row_and_no_object(ns, monkeypatch, cause) -> None:
     await _link(ns)
