@@ -966,7 +966,7 @@ def test_the_counted_size_is_never_less_than_the_real_one_and_moves_only_by_a_st
             counts = {n: store._kept_bytes(field, n) for n in (
                 0, 1, 12, *(e + d for e in range(1_024, top, 1_024) for d in (-1, 0, 1)), top)
                 if n <= top}
-            assert all(size >= n and most == bound >= n for n, (size, most) in counts.items()), kind
+            assert all(most == bound >= size >= n for n, (size, most) in counts.items()), kind
             sizes = {size for size, _ in counts.values()}
             if bound <= 4_096:
                 small.add((kind, bool(many)))
