@@ -40,6 +40,8 @@ _ENV = {
     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
     # Step 0c reads the Lint log of HEAD through gh. An empty log keeps each case offline.
     "PREMERGE_LINT_LOG": os.devnull,
+    # No case joins the real queue of the box (task 6664). tests/unit/test_heavy_sh.py tests it.
+    "PREMERGE_HEAVY": "0",
 }
 
 

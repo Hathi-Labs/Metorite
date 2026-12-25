@@ -83,10 +83,9 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _DB:
     async def get_db():
         return fake
 
-    for mod in (accounts, messages, send, transcription):
+    for mod in (accounts, messages, outbound, send, transcription):
         monkeypatch.setattr(mod, "_tenant_session", session)
-    for mod in (outbound, transcription):
-        monkeypatch.setattr(mod, "_get_db", get_db)
+    monkeypatch.setattr(transcription, "_get_db", get_db)
 
     import acb_llm.key_store as ks
 
@@ -143,10 +142,12 @@ def test_a_voice_note_refuses_in_the_same_words(client: TestClient, db: _DB) -> 
 async def test_the_two_background_paths_refuse_and_write_nothing(db: _DB) -> None:
     proposal = SimpleNamespace(payload={"account_id": ACC, "text": "hi",
                                         "targets": [{"wa_chat_id": "x", "chat_id": CHAT}]})
-    for call in (outbound._wa_broadcast_handler(proposal), transcription.transcribe_pending(ACC)):
-        with pytest.raises(HTTPException) as refused:
-            await call
-        assert (refused.value.status_code, refused.value.detail) == (409, WORDS)
+    # The approver reads the words, and never "It may have run" (task 6760).
+    assert await outbound._wa_broadcast_handler(proposal) == {
+        "ok": False, "error": WORDS, "sent": 0, "failed": 1, "total": 1}
+    with pytest.raises(HTTPException) as refused:
+        await transcription.transcribe_pending(ACC)
+    assert (refused.value.status_code, refused.value.detail) == (409, WORDS)
     assert db.writes() == []
 
 

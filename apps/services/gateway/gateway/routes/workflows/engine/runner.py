@@ -20,14 +20,15 @@ from typing import Any
 
 from agent_framework import WorkflowBuilder, WorkflowContext, executor
 from gateway.routes.workflows.engine.handlers import (
-    DEFAULT_NODE_TIMEOUT,
-    NODE_TIMEOUTS,
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
+    NodeRefusedError,
     NodeServices,
     execute_node,
+    node_timeout,
     resolve_wait_seconds,
 )
+from gateway.routes.workflows.engine.safe import mark_no_data, stand_in
 
 #: Overall wall-clock budget for one run.
 RUN_TIMEOUT_SECS = 15 * 60.0
@@ -43,7 +44,7 @@ skipped | pending."""
 
 @dataclass(slots=True)
 class RunOutcome:
-    status: str  # succeeded | failed | paused | cancelled (a stop, STU-J3c-1)
+    status: str  # succeeded | failed | paused | cancelled (a stop, STU-J3c-1, or a refusal, BRAIN-5b)
     state: dict[str, Any]  # final merged run state (node outputs)
     node_results: dict[str, Any]  # node_id → {status, output|error, duration_ms}
     outputs: list[Any]  # values yielded by output nodes
@@ -136,6 +137,7 @@ async def execute_workflow(
     }
     paused_nodes: list[str] = []
     stopped_nodes: list[str] = []
+    refused_nodes: list[str] = []
     wait_until: dict[str, float] = {}
     blocks: list[dict[str, Any]] = list(serialized.get("blocks") or [])
     connections: list[dict[str, Any]] = list(serialized.get("connections") or [])
@@ -162,7 +164,7 @@ async def execute_workflow(
     def _make_executor(block: dict[str, Any]) -> Any:
         node_id = str(block["id"])
         ntype = str(block.get("type") or "")
-        timeout = NODE_TIMEOUTS.get(ntype, DEFAULT_NODE_TIMEOUT)
+        timeout = node_timeout(block)
         terminal = node_id not in has_outgoing
 
         @executor(id=node_id)
@@ -186,9 +188,13 @@ async def execute_workflow(
                 emit(node_id, "skipped", {"stopped": True})
                 raise _RunStopped(node_id)
 
+            # A safe test (FO-61a) runs only the data steps. This comes before
+            # the pause check, so a safe test never pauses.
+            stub = stand_in(block) if services.safe else None
+
             # Gate nodes halt their branch: an approval waits for a human, a
             # long wait waits for its deadline. Nothing downstream runs.
-            gate = _gate_pause(
+            gate = None if stub is not None else _gate_pause(
                 ntype, node_id, block, state, resolved_approvals, elapsed_waits,
                 set(done_human_steps),
                 waits_for_message=services.conversation and node_id not in received_messages,
@@ -204,7 +210,7 @@ async def execute_workflow(
             emit(node_id, "running", {"type": ntype})
             started = time.monotonic()
             try:
-                output = await asyncio.wait_for(
+                output = stub if stub is not None else await asyncio.wait_for(
                     execute_node(block, state, services),
                     timeout=timeout,
                 )
@@ -216,6 +222,7 @@ async def execute_workflow(
             except NodeExecutionError as exc:
                 node_results[node_id] = {"status": "error", "error": str(exc)}
                 emit(node_id, "error", {"error": str(exc)})
+                refused_nodes.extend([node_id] if isinstance(exc, NodeRefusedError) else [])
                 raise _NodeFailure(node_id, str(exc)) from exc
             except _NodeFailure:
                 raise
@@ -248,10 +255,12 @@ async def execute_workflow(
     workflow = _build_maf_workflow(executors, blocks, connections, entry_id, has_outgoing)
 
     error = await _run_compiled(workflow, run_timeout)
-    status, error = _outcome_status(error, bool(stopped_nodes), bool(paused_nodes))
+    status, error = _outcome_status(
+        error, bool(stopped_nodes), bool(paused_nodes), _only_refused(refused_nodes, node_results))
     # Nodes that never ran: "pending" while paused (they run on resume),
     # "skipped" on a finished run (untaken branch / after a failure / a stop).
     _mark_unrun(by_id, node_results, emit, "pending" if status == "paused" else "skipped")
+    mark_no_data(services, blocks, state, node_results)
     return RunOutcome(
         status=status,
         state=state,
@@ -272,6 +281,13 @@ def _replay_into(state: dict[str, Any], node_id: str, ntype: str, output: Any) -
         state["vars"].update(output)
 
 
+def _only_refused(refused: list[str], node_results: dict[str, Any]) -> bool:
+    """True when a refusal of the platform ended the walk, and no other step
+    broke (BRAIN-5b). A fault of another branch keeps the run ``failed``."""
+    broken = {nid for nid, r in node_results.items() if r.get("status") == "error"}
+    return bool(refused) and broken <= set(refused)
+
+
 async def _stop_here(stopped_nodes: list[str], services: NodeServices) -> bool:
     """True when this node must not start (STU-J3c-1): another branch already
     stopped the run, or the injected ``is_stopped`` says the workflow is
@@ -282,16 +298,17 @@ async def _stop_here(stopped_nodes: list[str], services: NodeServices) -> bool:
 
 
 def _outcome_status(
-    error: str | None, stopped: bool, paused: bool
+    error: str | None, stopped: bool, paused: bool, refused: bool = False
 ) -> tuple[str, str | None]:
     """The status and the error of a finished walk.
 
     A stop wins over a pause and over the error that the stop raised, so the
-    run reads ``cancelled`` with ``WORKFLOW_STOPPED`` (STU-J3c-1)."""
+    run reads ``cancelled`` with ``WORKFLOW_STOPPED`` (STU-J3c-1). A walk that
+    only a refusal ended (:func:`_only_refused`) reads ``cancelled`` too."""
     if stopped or error == WORKFLOW_STOPPED:
         return "cancelled", WORKFLOW_STOPPED
     if error:
-        return "failed", error
+        return ("cancelled" if refused else "failed"), error
     return ("paused" if paused else "succeeded"), None
 
 
