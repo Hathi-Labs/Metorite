@@ -63,8 +63,8 @@ describe("the roles of one install", () => {
   });
   it("a 422 marks the one name", () => {
     const html = draw(view(real.empty.body, { changes: [{ act: "add", role: "manager", subject: `gone${K}` }], names: { [`gone${K}`]: "Gone" },
-      marks: { [markKey("manager", `gone${K}`)]: "This person is not in your company." }, problem: { words: MARKED_WORDS, next: null } }));
-    expect(text(html)).toContain("Gone gone@kiteandco.example This person is not in your company. Remove");
+      marks: { [markKey("manager", `gone${K}`)]: "This person is not in your company. Remove the name." }, problem: { words: MARKED_WORDS, next: null } }));
+    expect(text(html)).toContain("Gone gone@kiteandco.example This person is not in your company. Remove the name. Remove");
     expect(html).not.toContain("Try again");
   });
   it("a change that waits shows as not saved, and a lost answer turns each control off", () => {
@@ -101,7 +101,7 @@ describe("the dialog", () => {
     const [mine, team] = base.installs;
     const html = body({ ...base, installs: [{ ...team, kind: "org", scope: "org", hidden: null }, { ...mine, hidden: "another_install_in_front" }], installsMore: 2 });
     const said = text(html);
-    expect(said).toContain("People get this app in more than one way.");
+    expect(said).toContain("People get this app in more than one way: everyone in the company and people you share the app with. Each way has its own roles.");
     expect(said).toContain("Everyone in the company");
     expect(said).toContain("People you share the app with (does not count now)");
     expect(said).toContain("These people have version 1 of the app. The newest version is 2.");

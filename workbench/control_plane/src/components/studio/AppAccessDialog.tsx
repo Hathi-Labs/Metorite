@@ -38,7 +38,7 @@ import {
 } from "@/lib/studio/appAccess";
 import {
   type Audience, type Install, type RoleEntry, type SubjectKind,
-  NOT_SHARED, PUBLISH_FIRST, entriesOf, hiddenWords, kindOf, reachWords, roleHits, roleName, roleWords,
+  NOT_SHARED, PUBLISH_FIRST, andList, entriesOf, hiddenWords, kindOf, reachWords, roleHits, roleName, roleWords,
   sectionWords, shown, shownRoles, subjectName,
 } from "@/lib/studio/appAccessModel";
 
@@ -99,6 +99,23 @@ function Entry({ entry, role, view, onRemove, off }: {
   );
 }
 
+/** What happened to the last change: why it is not saved, with the one next step, or that it is saved. */
+function Result({ view, onRetry, onReadAgain }: Pick<RolesSectionProps, "view" | "onRetry" | "onReadAgain">) {
+  const next = view.problem ? view.problem.next : view.noDetails ? "read" : null;
+  const words = view.problem?.words ?? (view.noDetails ? NO_DETAILS_WORDS : null);
+  if (!words) return view.notice && !view.busy ? <p aria-hidden className="text-xs text-success">{view.notice}</p> : null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2">
+      <p role="alert" className={`min-w-0 flex-1 basis-48 break-words text-sm ${view.problem ? "text-destructive" : "text-foreground"}`}>{words}</p>
+      {next ? (
+        <Button variant="secondary" size="sm" className={TOUCH} loading={view.busy} onClick={next === "read" ? onReadAgain : onRetry}>
+          {next === "read" ? "Read again" : "Try again"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /** The roles of one install, from one state. It holds no call, so a test draws each state. */
 export function RolesSection(p: RolesSectionProps) {
   const { view } = p;
@@ -114,28 +131,14 @@ export function RolesSection(p: RolesSectionProps) {
   }
   if (!answer) return <SkeletonRows count={3} label="Loading the roles" />;
   const off = view.busy || view.problem?.next === "read";
+  const roles = shownRoles(answer);
+  const result = <Result view={view} onRetry={p.onRetry} onReadAgain={p.onReadAgain} />;
   return (
     <div className="flex flex-col gap-3">
       {sectionWords(answer, labels).map((words) => <p key={words} className="break-words text-sm text-foreground">{words}</p>)}
-      {view.problem ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2">
-          <p role="alert" className="min-w-0 flex-1 break-words text-sm text-destructive">{view.problem.words}</p>
-          {view.problem.next ? (
-            <Button variant="secondary" size="sm" className={TOUCH} loading={view.busy}
-              onClick={view.problem.next === "read" ? p.onReadAgain : p.onRetry}>
-              {view.problem.next === "read" ? "Read again" : "Try again"}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {view.noDetails ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2">
-          <p role="status" className="min-w-0 flex-1 break-words text-sm text-foreground">{NO_DETAILS_WORDS}</p>
-          <Button variant="secondary" size="sm" className={TOUCH} loading={view.busy} onClick={p.onReadAgain}>Read again</Button>
-        </div>
-      ) : null}
+      {view.role !== null && roles.includes(view.role) ? null : result}
       <ul aria-label="Roles" className="flex flex-col gap-3">
-        {shownRoles(answer).map((role) => {
+        {roles.map((role) => {
           const about = roleWords(role, answer, labels);
           const entries = entriesOf(role, answer, view.changes);
           const id = p.fieldId(role);
@@ -166,6 +169,7 @@ export function RolesSection(p: RolesSectionProps) {
                   searchEmpty openOnFocus={false} value={null} disabled={off} className={TOUCH}
                   errorText={() => "The search did not work. Type again to try once more."}
                   onChange={(hit) => { if (hit) p.onAdd(role, hit); }} />
+                {view.role === role ? result : null}
               </div>
             </li>
           );
@@ -174,7 +178,7 @@ export function RolesSection(p: RolesSectionProps) {
           <li key={role} data-role={role} data-gone className="rounded-lg border border-border px-3 py-2">
             <h4 className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
               <span className="min-w-0 break-words">{roleName(role)}</span>
-              <Badge tone="neutral" size="sm">No longer in the app</Badge>
+              <Badge tone="neutral">No longer in the app</Badge>
             </h4>
             <p className="break-words text-xs text-muted-foreground">
               {(answer.map[role] ?? []).map((s) => subjectName(s, view.names[s]).name).join(", ")}.
@@ -184,7 +188,7 @@ export function RolesSection(p: RolesSectionProps) {
         ))}
       </ul>
       {/* One region, always there, so a screen reader hears each result. */}
-      <p role="status" className="min-h-4 text-xs text-muted-foreground">
+      <p role="status" className="sr-only">
         {view.busy ? "Saving…" : view.noDetails ? "" : view.notice}
       </p>
     </div>
@@ -232,6 +236,9 @@ function Roles({ pkg, scope }: { pkg: string; scope: string }) {
   );
 }
 
+/** A title inside a sentence: "The team Sales" gives "the team Sales". Each title starts with our own word. */
+const inSentence = (title: string): string => title.charAt(0).toLowerCase() + title.slice(1);
+
 /** The version of one install, when it is not the newest one. */
 const versionWords = (i: Install, live: number | null): string | null =>
   (i.older && i.version !== null && live !== null ? `These people have version ${i.version} of the app. The newest version is ${live}.` : null);
@@ -270,7 +277,7 @@ export function AppAccessBody({ found, onRetry, roles }: {
         {installs.length === 1 ? about(installs[0]) : null}
         {installs.length > 1 ? (
           <>
-            <p className="break-words text-sm text-foreground">People get this app in more than one way. Each way has its own roles.</p>
+            <p className="break-words text-sm text-foreground">People get this app in more than one way: {andList(installs.map((i) => inSentence(sectionTitle(i))))}. Each way has its own roles.</p>
             {installs.map((i, n) => (
               <CollapsibleSection key={i.scope} label={`${sectionTitle(i)}${i.hidden ? " (does not count now)" : ""}`} defaultOpen={n === 0}
                 className="border-t border-border pt-2">

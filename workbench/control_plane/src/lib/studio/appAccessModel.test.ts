@@ -40,8 +40,8 @@ describe("what a role opens", () => {
   });
   it("says who sees records with no role", () => {
     expect(sectionWords(roles("save"), LABELS)).toEqual([
-      "A person with no role here sees no records of: Job.",
-      "Everyone who has the app sees the records of: Material. To add or change these, a person needs the role App editor."]);
+      "People with no role here do not see these records: Job.",
+      "Everyone who has the app sees these records: Material. To add or change them, a person needs the role App editor."]);
     const open = readLabels({ objects: [{ name: "sample", label: "Sample", fields: [] }] });
     expect(sectionWords(roles("save"), open)).toEqual([
       "Everyone who has the app sees its records. To add or change them, a person needs the role App editor."]);
@@ -49,8 +49,8 @@ describe("what a role opens", () => {
   it("a CRM app says that nobody but the owner changes records, and offers no role that changes nothing", () => {
     const crm = roles("crm");
     expect(crm.core).toBe(true);
-    expect(sectionWords(crm, LABELS)).toEqual([CORE_LINE, "A person with no role here sees no records of: Job. A role still decides what a person sees.",
-      "Everyone who has the app sees the records of: Material."]);
+    expect(sectionWords(crm, LABELS)).toEqual([CORE_LINE, "People with no role here do not see these records: Job. A role still decides what a person sees.",
+      "Everyone who has the app sees these records: Material."]);
     expect(shownRoles(crm)).toEqual(["manager", "site_crew", "accountant"]);
     expect(say("manager", crm)).toEqual(["Job: Can see. Cannot add, change or delete."]);
     // A person who holds the role still shows, so the owner can take it back.
@@ -58,8 +58,9 @@ describe("what a role opens", () => {
   });
   it("an object in `changed` stops, and no role says something else of it", () => {
     const team = roles("teamRoles");
-    expect(sectionWords(team, LABELS).at(-1)).toBe("The roles stop for now for: Job. A newer version of the app has other rules for these records, "
-      + "and people here do not have that version yet.");
+    expect(sectionWords(team, LABELS)).toEqual([
+      "Everyone who has the app sees these records: Material. To add or change them, a person needs the role App editor.",
+      "Nobody but you can open these records now: Job. A newer version of the app has other rules for them, and the people here do not have that version yet."]);
     expect(say("manager", team)).toEqual(["This role does nothing in the app now."]);
   });
   it("names what a role cannot see, and a role that only adds", () => {
@@ -93,10 +94,10 @@ describe("who gets a role", () => {
     expect(reachWords("a@b.c", reach({ reason: "no_studio", studio: false }))!.words).toBe("Has no AI Studio, so this person cannot open the app.");
   });
   it("counts the people of a team and of the company, and says why at zero", () => {
-    expect(reachWords("group:operations", all["group:operations"])).toEqual({ words: "1 of 3 people gets this role.", good: true });
-    expect(reachWords("org", all.org)).toEqual({ words: "3 of 7 people get this role.", good: true });
-    expect(reachWords("group:sales", roles("teamRoles").reach!["group:sales"])).toEqual({ words: "0 of 2 people get this role. Most of them are not in this team.", good: false });
-    expect(reachWords("group:people", all["group:people"])!.words).toBe("This team has nobody but you in it.");
+    expect(reachWords("group:operations", all["group:operations"])).toEqual({ words: "1 of 3 people gets this role. It does nothing for the others now.", good: true });
+    expect(reachWords("org", all.org)).toEqual({ words: "3 of 7 people get this role. It does nothing for the others now.", good: true });
+    expect(reachWords("group:sales", roles("teamRoles").reach!["group:sales"])).toEqual({ words: "0 of 2 people get this role. Most of them are not in the team that has the app here.", good: false });
+    expect(reachWords("group:people", all["group:people"])!.words).toBe("There is nobody in this team besides you.");
     expect(reachWords("org", reach({ reason: "no_people", gets: 0, people: 0 }))!.words).toBe("Nobody but you is in the company yet.");
   });
   it("has words for each reason of the server, and never shows a raw one", () => {

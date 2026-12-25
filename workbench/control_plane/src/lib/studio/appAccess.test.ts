@@ -106,7 +106,7 @@ describe("a save", () => {
     const g = await open({ manager: [`rohan${K}`] });
     g.state.next.PUT.push(real.refused);
     await g.flow.add("manager", `gone${K}`, "Gone");
-    expect(g.flow.view()).toMatchObject({ marks: { [markKey("manager", `gone${K}`)]: "This person is not in your company." }, problem: { words: MARKED_WORDS, next: null } });
+    expect(g.flow.view()).toMatchObject({ marks: { [markKey("manager", `gone${K}`)]: "This person is not in your company. Remove the name." }, problem: { words: MARKED_WORDS, next: null } });
     await g.flow.remove("manager", `gone${K}`);
     expect(g.flow.view()).toMatchObject({ marks: {}, problem: null, changes: [] });
     expect(puts(g)).toHaveLength(1);
@@ -115,7 +115,7 @@ describe("a save", () => {
     const g = await open({ manager: ["group:nobody"] });
     g.state.next.PUT.push(real.refusedNoTeam);
     await g.flow.add("manager", `rohan${K}`, "Rohan Mehta");
-    expect(g.flow.view().marks).toEqual({ [markKey("manager", "group:nobody")]: "This team does not exist any more." });
+    expect(g.flow.view().marks).toEqual({ [markKey("manager", "group:nobody")]: "This team does not exist any more. Remove it." });
     await g.flow.remove("manager", "group:nobody");
     expect(g.state.map).toEqual({ manager: [`rohan${K}`] });
   });

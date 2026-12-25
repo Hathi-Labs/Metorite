@@ -95,9 +95,9 @@ export function rolesState(pkg: string, fetchImpl: typeof fetch = fetch): Promis
 
 // ── The flow of one install ────────────────────────────────────────────────
 
-export const CHANGED_WORDS = "Somebody changed this list after you opened it, so your change is not saved. This is the list now.";
+export const CHANGED_WORDS = "Somebody changed this list after you opened it. This is the list now. Your change is not saved yet, so try again.";
 export const SAME_CHANGE_WORDS = "Somebody made the same change before you. This is the list now.";
-export const NOT_SAVED_WORDS = "Your change is not saved. Your choice is still here.";
+export const NOT_SAVED_WORDS = "The save did not work. Your choice is still here, so try again.";
 export const UNSURE_WORDS = "The connection dropped, so we do not know if your change is saved. Read the list again to see.";
 export const REFUSED_WORDS = "You cannot give roles in this app. Ask an admin of your company for the right to publish apps.";
 export const GONE_WORDS = "The app is not shared in this way any more. Close this window and open it again.";
@@ -111,10 +111,10 @@ const MAX_NAMES = 200;
 
 /** Why the server refused one name, by the code of the 422. */
 const REFUSED_NAME: Readonly<Record<string, string>> = {
-  not_a_member: "This person is not in your company.",
-  unknown_group: "This team does not exist any more.",
+  not_a_member: "This person is not in your company. Remove the name.",
+  unknown_group: "This team does not exist any more. Remove it.",
 };
-const REFUSED_NAME_OTHER = "This name cannot have a role.";
+const REFUSED_NAME_OTHER = "This name cannot have a role. Remove it.";
 
 export interface RolesView {
   phase: "loading" | "ready" | "stopped" | "error";
@@ -128,6 +128,8 @@ export interface RolesView {
   /** Why the last change is not saved, and the one next step. */
   problem: { words: string; next: "retry" | "read" | null } | null;
   notice: string | null;
+  /** The role of the last change. The result shows in its card, where the owner looks. */
+  role: string | null;
   /** The save worked, and the server could not read its facts. */
   noDetails: boolean;
   /** The words under a name that the server refused, by {@link markKey}. */
@@ -140,7 +142,7 @@ export const markKey = (role: string, subject: string): string => `${role} ${sub
 
 export const FIRST_VIEW: RolesView = {
   phase: "loading", words: null, answer: null, labels: new Map(), changes: [], busy: false,
-  problem: null, notice: null, noDetails: false, marks: {}, names: {},
+  problem: null, notice: null, role: null, noDetails: false, marks: {}, names: {},
 };
 
 export interface RolesFlow {
@@ -216,7 +218,7 @@ export function createRolesFlow(
     const answer = view.answer;
     if (!answer || view.busy) return;
     const map = mapToSend(answer, changes);
-    set({ busy: true, changes, problem: null, notice: null, marks: {} });
+    set({ busy: true, changes, problem: null, notice: null, marks: {}, role: changes.at(-1)?.role ?? view.role });
     const got = await saveRoles(pkg, scope, map, answer.hash, fetchImpl);
     if (got.kind === "ok") {
       await show(got.data, { busy: false, changes: [], notice: SAVED_WORDS });

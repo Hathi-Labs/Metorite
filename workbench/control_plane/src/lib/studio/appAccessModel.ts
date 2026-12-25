@@ -249,7 +249,8 @@ export const NOT_SHARED = "The app is not shared with anybody now, so there is n
 export function sectionWords(answer: RolesAnswer, labels: Labels): string[] {
   if (!answer.can) return [];
   if (answer.version === null) return [PUBLISH_FIRST];
-  const known = [...labels.values()];
+  // An object in `changed` opens for no member, so the sentence of the change is the only true one.
+  const known = [...labels].filter(([name]) => !answer.changed?.includes(name)).map(([, o]) => o);
   const closed = known.filter((o) => o.restricted).map((o) => o.label);
   const open = known.filter((o) => !o.restricted).map((o) => o.label);
   const stopped = (answer.changed ?? []).map((o) => labels.get(o)?.label ?? inWords(o));
@@ -258,15 +259,15 @@ export function sectionWords(answer: RolesAnswer, labels: Labels): string[] {
   const out: string[] = [];
   if (answer.core) out.push(CORE_LINE);
   if (closed.length > 0) {
-    out.push(`A person with no role here sees no records of: ${closed.join(", ")}.${answer.core ? " A role still decides what a person sees." : ""}`);
+    out.push(`People with no role here do not see these records: ${closed.join(", ")}.${answer.core ? " A role still decides what a person sees." : ""}`);
   }
   if (open.length > 0) {
-    out.push(`Everyone who has the app sees ${closed.length > 0 ? `the records of: ${open.join(", ")}` : "its records"}.`
-      + (edits ? ` To add or change ${closed.length > 0 ? "these" : "them"}, a person needs the role ${roleName(EDITOR)}.` : ""));
+    out.push(`Everyone who has the app sees ${closed.length + stopped.length > 0 ? `these records: ${open.join(", ")}` : "its records"}.`
+      + (edits ? ` To add or change them, a person needs the role ${roleName(EDITOR)}.` : ""));
   }
   if (stopped.length > 0) {
-    out.push(`The roles stop for now for: ${stopped.join(", ")}. A newer version of the app has other rules for `
-      + "these records, and people here do not have that version yet.");
+    out.push(`Nobody but you can open these records now: ${stopped.join(", ")}. A newer version of the app has other rules `
+      + "for them, and the people here do not have that version yet.");
   }
   return out;
 }
@@ -289,13 +290,13 @@ export const hiddenWords = (reason: string): string => (Object.hasOwn(HIDDEN, re
 const WHY: Readonly<Record<string, readonly [person: string, crowd: string]>> = {
   no_share: ["Does not have this app yet, so the role does nothing now. It starts when you share the app with this person.",
     "Most of them do not have this app yet. The role starts for a person when you share the app with that person."],
-  not_in_team: ["Is not in this team, so the role does nothing here.", "Most of them are not in this team."],
+  not_in_team: ["Is not in the team that has the app here, so the role does nothing.", "Most of them are not in the team that has the app here."],
   another_install_in_front: ["Gets the app in another way that comes first, so the roles there count and not this one.",
     "Most of them get the app in another way that comes first, and the roles there count."],
   no_studio: ["Has no AI Studio, so this person cannot open the app.", "The ones who have the app have no AI Studio, so they cannot open it."],
   not_active: ["This account is not active, so the role does nothing.", "These accounts are not active."],
   owner: ["This is you. You own the app, so you can do everything in it and need no role.", ""],
-  no_people: ["", "This team has nobody but you in it."],
+  no_people: ["", "There is nobody in this team besides you."],
   team_gone: ["This team does not exist any more.", "This team does not exist any more."],
   app_paused: ["The app is paused now.", "The app is paused now."],
   install_paused: ["The app is paused here now.", "The app is paused here now."],
@@ -319,7 +320,8 @@ export function reachWords(subject: string, reach: Reach | undefined): { words: 
   if (reach.reason === "no_people") return { words: "Nobody but you is in the company yet.", good: false };
   const { gets, people } = reach;
   const counted = gets === null || people === null ? "" : `${gets} of ${people} ${people === 1 ? "person" : "people"} ${people === 1 || gets === 1 ? "gets" : "get"} this role.`;
-  return reach.opens ? (counted ? { words: counted, good: true } : null) : { words: `${counted} ${why}`.trim(), good: false };
+  const rest = gets !== null && people !== null && gets < people ? " It does nothing for the others now." : "";
+  return reach.opens ? (counted ? { words: `${counted}${rest}`, good: true } : null) : { words: `${counted} ${why}`.trim(), good: false };
 }
 
 // ── The search of people and teams ─────────────────────────────────────────
