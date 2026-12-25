@@ -630,9 +630,12 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # record, so the Viewer is one fixed address that no member has.
     # CRX 10f-1 (task 6199) adds the prices of a catalog product: each read,
     # create, change and import passes a Viewer of the session member.
+    # BRAIN-9a adds the read of an export of another app: each read passes the
+    # Viewer of that other app.
     # BRAIN-5d (task 6689) adds the values of the record that started a run: each
     # read passes the viewer of the workflow owner (``row_viewer``).
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
+                       "apps/services/gateway/gateway/studio/app_exports.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
                        "apps/services/gateway/gateway/routes/crm/form_module.py",
                        "apps/services/gateway/gateway/routes/crm/own_modules.py",
@@ -826,7 +829,7 @@ def test_the_access_check_comes_before_the_formulas_on_each_write() -> None:
     create, change = body.split("mark = _live_mark(batch, step)", 1)
     assert create.index("_check_write(held, None, checked") < create.index(
         "clean = run_formulas(held.plan, held.name, checked)")
-    assert change.index("_check_write(held, mark.after, checked)") < change.index(
+    assert change.index("_check_write(held, mark.after, checked") < change.index(
         "clean = _formulas(held, checked, mark.after)")
 
 
@@ -986,6 +989,29 @@ def test_a_create_stops_when_a_tainted_rule_reads_the_initial_state(raw: dict[st
         found = store.source_scopes(viewer, [obj, card])
         known = frozenset(f.key for f in obj.fields)
         assert store.create_never_saves(obj, scope, [obj, card], found, known) is stops
+
+
+@pytest.mark.parametrize(("hides", "stops"), [((True, True), True), ((True, False), False), ((False, False), False)])
+def test_a_new_line_stops_when_each_write_grant_hides_its_link(hides: tuple[bool, bool], stops: bool) -> None:
+    """SHARE-1f-2. The store fills the link of a new line after the check of a hidden
+    key. So one write grant that shows the link lets the line save, and a create of the
+    object with no parent write still stops. Mutation: drop
+    ``f.key not in filled_link``."""
+    from datetime import UTC, datetime
+
+    grants = tuple(sa.Grant(role, where=key, write=True, hide=("job",) if hid else ())
+                   for role, key, hid in zip(("a", "b"), ("who", "boss"), hides, strict=True))
+    at = datetime.now(UTC)
+    line = store.StudioObject(
+        "line", "p", "line", None, ME, at, at, access=grants, constraints=stored_rules([]),
+        fields=tuple(sf.parse_field_spec(f) for f in (
+            {"key": "who", "type": "person", "hot": True}, {"key": "boss", "type": "person", "hot": True},
+            {"key": "job", "type": "relation", "to": "job", "hot": True, "required": True})))
+    viewer = sa.Viewer(ME, frozenset({"a", "b"}), {"line": grants})
+    scope, known = store.object_scope(viewer, line), frozenset({"who", "boss", "job"})
+    found = store.source_scopes(viewer, [line])
+    assert store.create_never_saves(line, scope, [line], found, known, link="job") is stops
+    assert store.create_never_saves(line, scope, [line], found, known) is any(hides)
 
 
 @pytest.mark.parametrize(("raw", "want"), [

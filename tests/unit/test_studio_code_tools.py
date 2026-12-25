@@ -509,6 +509,8 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     # STU-ART (dark): ``AppImage`` is named in ``_STUDIO_ART_RULES``, only for an org on STUDIO_ART_ORGS.
     assert [n for n in kit if n not in words] == ["AppImage", "FileField", "FileView"]
     assert "AppImage({door,name,alt,fallback,className})" in tp._STUDIO_ART_RULES
+    # ART-5: a record shows a picture through a select option. No field holds a graphic name.
+    assert "add NO field for it" in tp._STUDIO_ART_RULES
     libs = _vendor_specs()
     assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.

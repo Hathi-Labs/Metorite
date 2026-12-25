@@ -240,7 +240,7 @@ An action is one typed capability: an id, a title, an input schema, an output sc
 
 **Sources of actions** (slice B1 lists them, and no package invents one):
 
-1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it. A second list serves Studio only (BRAIN-8a): each CRM and Projects read that sets `studio_op`, behind `STUDIO_CORE_READS_ORGS`. Outside agents get none of these.
+1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it. A second list serves Studio only (BRAIN-8a): each CRM and Projects read that sets `studio_op`, behind `STUDIO_CORE_READS_ORGS`. Outside agents get none of these. The exports of another package are a source too (BRAIN-9a), behind `STUDIO_APP_EXPORTS_ORGS`. Only a member who can read that package gets them.
 2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and one AI step, Ask Mira (the `orchestrator` agent). It offers no specialist agent (D223, WFC-2). `catalog_rows` holds no agent row, and the catalog is not the seam for module actions.
 3. **The organization's MCP servers** (`connections/mcp.py`). Each tool becomes an action. A tool is class A when `mcp_needs_confirmation` says it needs no confirmation and its server has no `always_confirm`. Every other tool is class B, behind `McpPermissionGate` (B1b-1 holds the one rule).
 4. **Published workflows.** A workflow is one action with its trigger input as the schema.
@@ -1639,7 +1639,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10b.md) |
 | **C10c** | 🔨 BUILT (2026-12-01, task 3094) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10c.md) |
 | **C11** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C11.md) |
-| **C12** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C12.md) |
+| **C12** | see BRAIN-9 | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/C12.md) |
 | **C13** | 🔨 BUILT (2026-11-09) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C13.md) |
 | **C14** | 🔨 BUILT (2026-11-09) | STD | AGENT-SAFE | [row](ai_studio_rows/C14.md) |
 | **C15a** | 🔨 BUILT, dark (2026-11-14, task 2345) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C15a.md) |
@@ -2004,7 +2004,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | open, PR 4850 waits for a check on production | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
-| **SHARE-1f** | open, the server half is BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
+| **SHARE-1f** | 🔨 **BUILT, dark** (2026-12-24, PR 5001) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
 | **SHARE-1g** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
 | **SHARE-2** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
 | **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
@@ -2013,7 +2013,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-3a** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
 | **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
 | **SHARE-3a-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
-| **SHARE-3a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
+| **SHARE-3a-3** | open, 3a-3b is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
 | **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
 | **SHARE-3b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-2.md) |
@@ -2118,7 +2118,7 @@ The owner (2026-12-23): "We should also have the ability to create app icons, gr
 | **ART-2** | built, dark | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
 | **ART-3** | built, dark | STD | AGENT-SAFE | [row](ai_studio_rows/ART-3.md) |
 | **ART-4** | built, dark | STD | see row | [row](ai_studio_rows/ART-4.md) |
-| **ART-5** | open, needs a spec round | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-5.md) |
+| **ART-5** | built, dark | LOW | AGENT-SAFE | [row](ai_studio_rows/ART-5.md) |
 | **ART-6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/ART-6.md) |
 
 ### Group CF-EX — The reference apps (task 5554)
@@ -2292,7 +2292,9 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-8b** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6611) | HIGH | AGENT-SAFE. After BRAIN-8a | [row](ai_studio_rows/BRAIN-8b.md) |
 | **BRAIN-8b-2** | open | HIGH | AGENT-SAFE. After BRAIN-8b | [row](ai_studio_rows/BRAIN-8b-2.md) |
 | **BRAIN-8c** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-8c.md) |
-| **BRAIN-9** | open | HIGH | AGENT-SAFE. After C8 | [row](ai_studio_rows/BRAIN-9.md) |
+| **BRAIN-9** | 🔨 9a BUILT, dark (2026-12-23, task 6542). 9b open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-9.md) |
+| **BRAIN-9b** | open | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
+| **BRAIN-9c** | open | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9c.md) |
 | **BRAIN-10** | open | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
@@ -2716,7 +2718,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 |---|---|---|
 | **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. Studio reads CRM records and project tasks (BRAIN-8a, dark). The CRM door of outside agents waits on MCP-P2a, and Email on P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
-| **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
+| **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | The server half is built dark (BRAIN-9a). A code screen waits on BRAIN-9b |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
 | **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Part built, dark: the store, the upload route, the claim, the serve route, the picker and the card (STU-FILE slices 1 to 4 and 6 to 9) |
 
@@ -2817,7 +2819,7 @@ Kind `none` for the whole app. K5 ships it as a first-party template, so the HR 
 | 10 | Doors for People and Calendar, and a plan for the rest | MCP-P4, **I4** (new) | Reach into built-in apps |
 | 11 | Retention, caps, consent and search | **C10**, **J6** (new), C5 | Scale and trust |
 | 12 | Code: the runtime key and custom screens in the browser, then the sandbox, its meter, layers and warm runtimes | **B7**, L3, J7, L4, L1, then SBX-9, B5, **B8**, L7 (D202) | Member code only |
-| 13 | Data shared between packages | **C12** (new) | App suites |
+| 13 | Data shared between packages | **C12**, built by BRAIN-9 | App suites |
 | 14 | The template that proves all of it | **K5** (new) | The owner's example |
 
 **Fences for this section.** Each slice names its own when it lands. The first four are: a UI action with no chat tool fails (F10), a member reads no record of another member past a row rule (C8), a restricted value reaches no model (C9), and the validator refuses a `hosts` key in `runtime` (B7).

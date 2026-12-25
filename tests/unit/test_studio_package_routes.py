@@ -204,7 +204,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         store._expect(row["manifest"], expected_hash)
         if row.get("files") and files_expected_hash is None:  # G8b review, P2
             raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
-        encoded = store._check_publishable(row["manifest"], catalog)
+        encoded = store._check_publishable(row["manifest"], catalog, str(row["id"]))
         number = 1 + max((v["version"] for v in w.versions if v["app"] == pid), default=0)
         entry = {"app": pid, "version": number, "manifest": copy.deepcopy(row["manifest"]),
                  "sha": store._sha256(encoded), "notes": note, "by": member, "at": tick()}
@@ -227,7 +227,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         found = [v for v in w.versions if v["app"] == pid and v["version"] == version]
         return _version(pid, found[0]) if found else None
 
-    async def sync_objects(db, actor, *, package_id, objects, reads, held):
+    async def sync_objects(db, actor, *, package_id, objects, reads, held, exports=None):
         w.log.append("sync")
         w.sync_calls.append({"actor": actor, "package_id": package_id,
                              "objects": copy.deepcopy(objects)})
@@ -1036,10 +1036,11 @@ def test_there_are_thirty_three_handlers():
     list, the read of one revision and the revert. STU-ONE-5 (task 5277) adds
     the two checks of a folder and the new draft from a folder. SHARE-1a (task
     6550) adds the read and the write of the role map of an install. SHARE-3a-1
-    (task 6699) adds the read of who can use an app."""
+    (task 6699) adds the read of who can use an app. SHARE-3a-3a (task 6701) adds
+    the check of a share."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_account_approval", "approve_approval", "check_draft_tree", "check_folder",
-                     "consent_run_as", "create_from_template",
+                     "check_share", "consent_run_as", "create_from_template",
                      "create_package", "create_package_from_folder",
                      "delete_package", "delete_preview", "get_draft_files", "get_draft_revision",
                      "get_draft_tree",
@@ -1221,6 +1222,7 @@ def test_define_object_has_one_caller():
 # The store statements of A5. RLS is the backstop, and it hides a missing org
 # filter from each test on a real database, so a source fence holds it.
 _A5_SQL = [(objects_store, "_LIST_OBJECTS_SQL"), (objects_store, "_LIST_FIELDS_SQL"),
+           (objects_store, "_LIST_OBJECTS_OF_SQL"), (objects_store, "_LIST_FIELDS_OF_SQL"),
            (store, "_SUMMARY_SQL"), (store, "_VERSION_LIST_SQL")]
 
 

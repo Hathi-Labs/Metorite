@@ -80,7 +80,7 @@ describe("/studio/package-preview", () => {
   it("AppFrame hides the write controls from a viewer (J2a)", () => {
     const frame = readFileSync(new URL("./AppFrame.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     expect(frame).toContain("controls.owner ? (");
-    expect(frame).toContain("READ_ONLY_SENTENCE");
+    expect(frame).toContain("{readOnlyWords(controls)}");
     expect(frame).toContain("owner: controls.owner");
   });
 
@@ -188,6 +188,7 @@ describe("fix round 1: the Forms, the door and the object pick", () => {
 
 /**
  * J2a: a viewer reads an app that another member owns, through an install.
+ * SHARE-1f-2: with `can`, a viewer also gets each write of its roles (`memberCan.test.ts`).
  * Mutation 1: build the door from `detail.data.actions`. "the door of the page holds
  * the actions of previewControls" turns red. Mutation 2: drop one `controls.owner`
  * guard. "each owner control sits behind controls.owner" turns red.
@@ -221,16 +222,16 @@ describe("J2a: a viewer gets the reads only", () => {
       expect(open, marker).toBeGreaterThan(0);
       expect(before.slice(open), marker).not.toMatch(/\) : /);
     };
-    for (const marker of ['icon="Code"', "<DeletePackageButton", '<section aria-label="Form"', '"Edit in form"',
-      "<DeleteRecordButton", "Click a cell to edit it.", "Drag a card to another lane"]) {
+    // SHARE-1f-2: the record controls follow `mayWrite` in place of the owner (`memberCan.test.ts`).
+    for (const marker of ['icon="Code"', "<DeletePackageButton"]) {
       guarded(marker);
     }
     expect(page.match(/<DeletePackageButton/g)).toHaveLength(1);
     expect(page.match(/Open in Studio IDE/g)).toHaveLength(1);
   });
   it("a viewer reads one plain line, and an empty app names the owner", () => {
-    expect(page).toContain("{controls.owner ? null : <span role=\"status\"");
-    expect(page).toContain("{READ_ONLY_SENTENCE}");
+    expect(page).toContain("{writesAny(controls) ? null : <span role=\"status\"");
+    expect(page).toContain("{readOnlyWords(controls)}");
     expect(page).toContain("VIEWER_NO_OBJECT");
     expect(VIEWER_NO_OBJECT).toMatch(/owner/);
   });
