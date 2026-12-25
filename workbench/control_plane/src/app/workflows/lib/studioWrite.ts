@@ -2,9 +2,13 @@
  * The rules of the Studio write form (WFC-4a-2a and WFC-4a-2b-1, `ai_studio.md` §14).
  *
  * A Studio write step adds one record to an app, or changes one record. The
- * step runs only when a schedule starts the workflow, and only after the owner
+ * step runs when a schedule starts the workflow, and only after the owner
  * approves the card of the Human approval step above it. It runs as the OWNER
  * of the workflow, and the package must be one that the owner owns.
+ *
+ * BRAIN-5c: when the catalog holds `record_write`, a record change starts the
+ * step too, and the words of the form say so. Without it, each text is the old
+ * one.
  *
  * A create holds `package_id`, `action` and `data`, and never a `record_id`:
  * publish ties no rule to the verb, so a create that holds a record id would
@@ -23,10 +27,11 @@
  * `tests/unit/test_workflows_node_offer.py`.
  */
 
-import { type RelationNames, manyUnsupported } from "@/lib/studio/blocks";
+import { type RelationNames, draftToValue, manyUnsupported, relationIds } from "@/lib/studio/blocks";
 import { sourceKey, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, type Drafts } from "@/lib/studio/formModel";
+import { isSensitive } from "@/lib/studio/fieldLevel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { fieldSpecs, formFields, recordName } from "@/lib/studio/packagePreview";
 import {
@@ -44,7 +49,8 @@ import {
   type PackageDetail,
 } from "@/lib/studio/realDoor";
 
-import type { NodeType } from "./types";
+import { STUDIO_EVENT_TYPES, filterOf, isStudio } from "./eventTriggers";
+import type { NodeType, RecordWrite, TriggerSpec } from "./types";
 
 /**
  * Every config key that the form writes: the keys of `graph.STUDIO_WRITE_KEYS`.
@@ -106,6 +112,15 @@ export function writerRole(
   return owner !== "" && owner === me ? "owner" : "other";
 }
 
+/**
+ * BRAIN-5c. True when the trigger panel offers the pickers of a Studio event:
+ * the org has the flag, and the reader is the owner. The run asks what the
+ * owner can read, so another member keeps the text fields.
+ */
+export function offersStudioPicker(role: WriterRole, recordWrite: RecordWrite | null | undefined): boolean {
+  return role === "owner" && !!recordWrite;
+}
+
 export const NOT_OWNER_NOTE = "Only the owner of this workflow can set this step, because it runs as the owner.";
 export const LOADING_ROLE_NOTE = "Checking who owns this workflow. The step stays read-only until then.";
 
@@ -115,6 +130,46 @@ export const SCHEDULE_NOTE = "This step runs only when a schedule starts the wor
 export const TEST_RUN_NOTE = "A Test run stops at this step.";
 export const VISIBLE_NOTE = "Each member who can open this workflow can read these values.";
 export const STUDIO_WRITE_NOTES = [SCHEDULE_NOTE, TEST_RUN_NOTE, VISIBLE_NOTE] as const;
+
+/** The notes of the form. With a `RecordWrite`, a record change starts the step too (BRAIN-5c). */
+export function writeNotes(recordWrite: RecordWrite | null | undefined, isOwner: boolean): string[] {
+  if (!recordWrite) return [...STUDIO_WRITE_NOTES];
+  const n = recordWrite.open_cards_max;
+  return [
+    `A record change or a schedule can start this step. ${isOwner ? "You approve" : "The owner approves"} each write on a card.`,
+    `For record changes, at most ${n} cards wait at a time. While ${n} cards wait, a new record change starts no run. A schedule has no such limit.`,
+    "A Test run, a manual run and a webhook stop before the write.",
+    VISIBLE_NOTE,
+  ];
+}
+
+/** Why the step cannot run in this org yet, or null. The reason is the sentence of the gateway. */
+export function blockedNote(recordWrite: RecordWrite | null | undefined, isOwner: boolean): string | null {
+  if (!recordWrite?.blocked) return null;
+  return `This step cannot run yet. ${recordWrite.blocked}${isOwner ? " You can still build and save it." : ""}`;
+}
+
+/** The line above the values. BRAIN-5b refuses a value of the record that changed. */
+export const FIXED_VALUES_NOTE = "Type fixed values here. The step cannot copy a value from the record that changed.";
+
+/** What the form says when no trigger can start the write. */
+export const NO_START_NOTE =
+  "Nothing starts this step yet. Open the trigger at the top of the page. Then add a schedule, or an event of Studio records.";
+
+/** The same for a member who is not the owner. Only the owner adds an event of Studio records. */
+export const NO_START_OTHER_NOTE =
+  "Nothing starts this step yet. The owner of the workflow can add a schedule, or an event of Studio records.";
+
+/** True when an enabled trigger can start a Studio write: a schedule, or a record change. */
+export function startsRecordWrite(triggers: readonly TriggerSpec[]): boolean {
+  return triggers.some((t) => {
+    if (!t.enabled) return false;
+    if (t.kind === "schedule") return true;
+    if (t.kind !== "event" || !isStudio(t) || filterOf(t).op === "breach") return false;
+    const type = String(t.config.event_type ?? "");
+    return type === "" || STUDIO_EVENT_TYPES.some((e) => e.value === type);
+  });
+}
 
 /** What the form says when a value holds `{{`. */
 export const LITERAL_ONLY_MESSAGE =
@@ -258,6 +313,64 @@ function strings(value: unknown): string[] {
 
 const hasRef = (value: unknown): boolean => strings(value).some((s) => s.includes("{{"));
 
+/** The message of a field whose draft holds `{{`, or null (BRAIN-5c). */
+export function refProblem(drafts: Drafts, key: string): string | null {
+  return hasRef(drafts[key]) ? LITERAL_ONLY_MESSAGE : null;
+}
+
+/** The fields whose stored value holds `{{`, so an open form shows them before a publish. */
+export function refErrors(fields: readonly FieldSpec[], drafts: Drafts): Record<string, string> {
+  return Object.fromEntries(fields.filter((f) => refProblem(drafts, f.key)).map((f) => [f.key, LITERAL_ONLY_MESSAGE]));
+}
+
+const CARD_HIDES = "After a record change, this step stops. The approval card must show each value, and it never shows this one.";
+
+/**
+ * BRAIN-5c. The fields that a card never shows, with what the owner can do. A
+ * run of a record change stops at a write that sets one of them
+ * (`record_write._must_hide`). The level comes with the app, and the words of a
+ * secret name come with the catalog. *writes* says if the step sets the field.
+ * It is a warning and no refusal, because a schedule has another card.
+ * Fence: `hiddenFields.json`, which the test of the gateway reads too.
+ */
+export function hiddenErrors(
+  fields: readonly FieldSpec[],
+  recordWrite: RecordWrite | null | undefined,
+  writes: (f: FieldSpec) => string | null,
+): Record<string, string> {
+  if (!recordWrite) return {};
+  const out: Record<string, string> = {};
+  for (const f of fields) {
+    const next = cardHides(f, recordWrite.secret_names) ? writes(f) : null;
+    if (next) out[f.key] = `${CARD_HIDES} ${next}`;
+  }
+  return out;
+}
+
+/** The rule of `record_write._must_hide` over the words that the gateway sent. */
+export function cardHides(
+  f: Pick<FieldSpec, "key" | "sensitivity">, names: RecordWrite["secret_names"],
+): boolean {
+  if (isSensitive(f)) return true;
+  const low = f.key.toLowerCase();
+  const parts = low.split(/[^a-z0-9]+/);
+  return !!names && (names.parts.some((p) => parts.includes(p)) || names.pairs.some((p) => low.includes(p)));
+}
+
+/**
+ * What a create says at a hidden field that it sets, or null when it sends no
+ * value of it. A box with no tick is a value, so it is sent.
+ */
+export function createSets(drafts: Drafts): (f: FieldSpec) => string | null {
+  return (f) => {
+    const one = checkForm([f], drafts);
+    if (!(one.ok ? Object.hasOwn(one.value, f.key) : draftToValue(f, drafts[f.key]) !== undefined)) return null;
+    return f.required || f.type === "checkbox"
+      ? "A record change cannot add this kind of record."
+      : "Leave the field empty.";
+  };
+}
+
 export type DataEdit =
   | { ok: true; patch: { data: Record<string, unknown>; record_id?: undefined } }
   | { ok: false; errors: Record<string, string> };
@@ -334,7 +447,7 @@ export function updateEdit(fields: readonly FieldSpec[], added: readonly string[
   const errors: Record<string, string> = {};
   for (const f of shown) {
     // SHARE-2c-2: the owner added the field, so its tick counts as pressed, also a sensitive one.
-    const one = checkForm([{ ...f, sensitivity: undefined }], drafts);
+    const one = checkForm([{ ...f, sensitivity: undefined, reads: undefined }], drafts);
     if (!one.ok) {
       errors[f.key] = one.errors[f.key] ?? Object.values(one.errors)[0] ?? BLANK_FIELD_MESSAGE;
     } else if (!Object.hasOwn(one.value, f.key)) {
@@ -367,9 +480,60 @@ export function actionPatch(actionId: string): { action: string; record_id: unde
   return { action: actionId, record_id: undefined, data: {} };
 }
 
+/**
+ * The patch for a pick in the package or the action picker, or null for the
+ * value that the step already has. `SelectButton` fires for that value too, and
+ * a patch would clear what the owner typed (task 6741).
+ */
+export function pickPatch(config: Record<string, unknown>, key: "package_id" | "action", value: string) {
+  if (config[key] === value) return null;
+  return key === "package_id" ? packagePatch(value) : actionPatch(value);
+}
+
 /** The patch for a pick of a record: the id, and nothing about the record. */
 export function recordPatch(recordId: string): { record_id: string } {
   return { record_id: recordId };
+}
+
+// -- the linked records of a value (BRAIN-5c) ----------------------------------
+
+/** One linked record of the stored values: the object of the app, and the id. */
+export interface StoredLink {
+  to: string;
+  id: string;
+}
+
+/**
+ * The linked records that the stored values name, for one get read each. Only
+ * an object of this app with a declared get has a name to read here. Any other
+ * link keeps the words "Linked record".
+ */
+export function storedValueLinks(
+  fields: readonly FieldSpec[],
+  data: unknown,
+  actions: readonly DeclaredAction[] | undefined,
+): StoredLink[] {
+  const stored = isRecord(data) ? data : {};
+  return fields.flatMap((f) => {
+    const to = f.type === "relation" ? f.to : undefined;
+    if (!to || to.includes(".") || !canGetRecord(actions, to)) return [];
+    return relationIds(stored[f.key]).filter(isRecordId).map((id) => ({ to, id }));
+  });
+}
+
+/** The names of the links. A read that fails gives no name, and never an error of the form. */
+export async function readLinkNames(
+  door: StudioDataDoor,
+  objects: readonly ObjectRow[],
+  links: readonly StoredLink[],
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  await Promise.all(links.map(async ({ to, id }) => {
+    const object = objects.find((o) => o.name === to);
+    const rows = await door.read(recordGetSource(to, id)).catch(() => [] as Row[]);
+    if (object && rows[0]) out[id] = recordName(fieldSpecs(object), rows[0]);
+  }));
+  return out;
 }
 
 // -- the record picker ---------------------------------------------------------
@@ -535,8 +699,19 @@ export interface SummaryLine {
 
 const clip = (text: string, max = 80): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
+/** BRAIN-5c. The words of a stored link in the read-only view. That view reads no name, and shows no id. */
+export const LINKED_ITEM = "Linked item";
+
+/** True for `{ id }`, and for a list of them: a linked record or a file. */
+const isLink = (v: unknown): boolean =>
+  Array.isArray(v)
+    ? v.length > 0 && v.every(isLink)
+    : isRecord(v) && Object.keys(v).length === 1 && typeof v.id === "string";
+
 /** The summary of a stored step, in words. It holds no input, and the record shows by its id only. */
-export function storedSummary(config: Record<string, unknown>, packageName?: string): SummaryLine[] {
+export function storedSummary(
+  config: Record<string, unknown>, packageName?: string, linkWords = false,
+): SummaryLine[] {
   const lines: SummaryLine[] = [];
   const pkg = textOf(config, "package_id");
   lines.push({ label: "Package", value: packageName || pkg || "Not set" });
@@ -544,7 +719,8 @@ export function storedSummary(config: Record<string, unknown>, packageName?: str
   if (typeof config.record_id === "string") lines.push({ label: "Record", value: config.record_id });
   const data = isRecord(config.data) ? config.data : {};
   for (const [key, value] of Object.entries(data)) {
-    lines.push({ label: key, value: clip(typeof value === "string" ? value : JSON.stringify(value)) });
+    lines.push({ label: key, value: linkWords && isLink(value) ? LINKED_ITEM
+      : clip(typeof value === "string" ? value : JSON.stringify(value)) });
   }
   return lines;
 }
@@ -607,6 +783,26 @@ export function studioWriteChangePair(): ChainDrop {
 /** The drops of a chain in graph order. */
 export function chainOf(drop: ChainDrop): ChainDrop[] {
   return [drop, ...(drop.then ?? [])];
+}
+
+/**
+ * What an approval says when it clears a Studio write and a record change can
+ * start it (BRAIN-5c), else null. The owner gets a task card, so the text of
+ * the approvals inbox is wrong here.
+ */
+export function writeApprovalNote(
+  nodeId: string,
+  nodes: readonly ShapeNode[],
+  edges: readonly ShapeEdge[],
+  recordWrite: RecordWrite | null | undefined,
+  isOwner: boolean,
+): string | null {
+  if (!recordWrite) return null;
+  const writes = new Set(nodes.filter((n) => n.type === "studio_write").map((n) => n.id));
+  if (!edges.some((e) => e.source === nodeId && writes.has(e.target))) return null;
+  return `The run pauses here, and ${isOwner ? "you get" : "the owner of the workflow gets"} a card in My Tasks. `
+    + "The card shows the app and the write, and it does not show this message. "
+    + "Yes writes the record. No, or no answer in 7 days, stops the run.";
 }
 
 // -- the shape check (the twin of `_validate_studio_writes`) -------------------

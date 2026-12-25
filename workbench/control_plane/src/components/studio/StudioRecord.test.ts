@@ -44,8 +44,9 @@ describe("StudioRecord", () => {
     expect(model).not.toMatch(/fetch\(/);
   });
 
-  it("gives a viewer no New button, and a disabled New and its reason when the create is not declared", () => {
-    expect(record).toContain('newButtonState(owner, canCreate) !== "hidden"');
+  it("gives a member who may not create no New button, and a disabled New and its reason when the create is not declared", () => {
+    expect(record).toContain('newButtonState(mayWrite({ owner, can }, list.object, "create") && maySet({ owner, can }, list.object, list.field), canCreate)');
+    expect(record).toContain('{newState !== "hidden" ? (');
     expect(record).toContain("does not declare a create action");
   });
 
@@ -58,10 +59,12 @@ describe("StudioRecord", () => {
     expect(page).toContain('data-record-page="full"');
   });
 
-  it("shows a file as a count, never as an id, in Files and in Details", () => {
-    expect(record).toContain("fileLabel(raw)");
+  it("shows a file by its name or as a count, never as an id, in Files and in Details", () => {
+    expect(record).toContain("<StudioRecordFiles");
     expect(record).not.toMatch(/font-mono|break-all/);
-    expect(read("./StudioDetail.tsx")).toContain('field.type === "file" ? fileLabel(value)');
+    expect(read("./StudioDetail.tsx")).toContain("displayValue(field, value, names)");
+    // SHARE-1f-2: a file that the role hides is "Hidden", and never "No file yet".
+    expect(record).toContain('withheldWord(f, raw) ?? "No file yet"');
   });
 
   it("draws the Lines tab with the sheet of each lines field (STU-D17a)", () => {

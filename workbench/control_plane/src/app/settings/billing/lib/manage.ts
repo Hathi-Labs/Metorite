@@ -121,6 +121,8 @@ export function offeredPlans(plans: SeatPlan[]): SeatPlan[] {
  */
 export interface BuyMore {
   plan_slug: string;
+  /** The tier's name, such as "Standard". An older Console does not send it. */
+  plan_name?: string;
   purchased: number;
   assigned: number;
   additional_seats_required: number;
@@ -141,6 +143,11 @@ function isBuyMore(v: unknown): v is BuyMore {
     typeof (v as BuyMore).additional_seats_required === "number"
   );
 }
+
+/** The Console's 409 `holds_another_tier`: one person holds one seat tier. */
+export const HOLDS_ANOTHER_TIER =
+  "This person already holds a seat of another tier, and one person holds one tier. " +
+  "Nothing changed. Move them in Settings, on the Seat assignments tab of Organisation.";
 
 /**
  * Interpret an assign/release response.
@@ -167,6 +174,10 @@ export function interpretSeatAction(status: number, body: unknown): SeatActionRe
     return { kind: "cap", buyMore: (detail as { buy_more: BuyMore }).buy_more };
   }
 
+  if (status === 409 && (detail as { reason?: unknown } | null)?.reason === "holds_another_tier") {
+    return { kind: "error", message: HOLDS_ANOTHER_TIER };
+  }
+
   const message =
     typeof detail === "string" ? detail : `Could not update seats (${status})`;
   return { kind: "error", message };
@@ -184,7 +195,7 @@ export function buyMoreMessage(b: BuyMore): string {
     typeof b.price_inr === "string" ? ` (₹${b.price_inr} each)` : "";
   const seats = b.additional_seats_required === 1 ? "seat" : "seats";
   return (
-    `${b.plan_slug} is at capacity — ${b.assigned} of ${b.purchased} seats assigned. ` +
+    `${b.plan_name || b.plan_slug} is at capacity — ${b.assigned} of ${b.purchased} seats assigned. ` +
     `Buy ${b.additional_seats_required} more ${seats}${price} to assign another.`
   );
 }

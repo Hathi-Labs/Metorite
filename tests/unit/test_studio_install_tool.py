@@ -180,13 +180,22 @@ def _ts_table(name: str, words: bool = False) -> dict[str, str]:
     return dict(re.findall(r'^\s*(\w+): "([^"]*)",', found.group(1), re.M))
 
 
+#: BRAIN-9a: the keys that the consent holds only when they hold something, so a stored
+#: consent hash of an app with no export stays as it is.
+OPTIONAL_KEYS = {"exports", "app_reads"}
+OTHER = "11111111-2222-4333-8444-555555555555"
+
+
 def test_each_key_of_the_consent_has_a_label_of_the_install_screen() -> None:
     """Acceptance g. Each key of ``consent()`` has a card label, so a new key
     fails here until it has one. The labels and the empty lines are those of
     the install screen. Mutation: add a key to ``consent()`` -> red."""
-    for manifest in ({}, _manifest(3)):
-        assert set(consent(manifest, run_as="ann@x.test")) == set(st.CONSENT_LABELS)
-        assert set(consent(manifest, run_as="ann@x.test")) == set(st.INSTALL_LABELS)
+    shared = {"actions": [{"id": "a", "uses": f"app:{OTHER}.items.list"}],
+              "exports": [{"object": "ticket", "fields": ["subject"]}]}
+    for manifest, optional in (({}, set()), (_manifest(3), set()), (shared, OPTIONAL_KEYS)):
+        keys = set(consent(manifest, run_as="ann@x.test"))
+        assert keys == set(st.CONSENT_LABELS) - OPTIONAL_KEYS | optional
+        assert set(st.CONSENT_LABELS) == set(st.INSTALL_LABELS)
     # The panel of before and the card of an org off STUDIO_INSTALL_WORDS_ORGS.
     assert _ts_table("LABELS") == st.CONSENT_LABELS
     assert _ts_table("EMPTY") == st._CONSENT_EMPTY
@@ -224,6 +233,32 @@ def test_the_plain_rows_are_those_of_the_screen() -> None:
     assert {k: lines for k, _label, lines in rows} == SUPPORT_DESK_ROWS
 
 
+def test_the_card_says_what_an_app_gives_and_what_it_reads_of_another_app() -> None:
+    """BRAIN-9a. The one case of the screen fence too. The name of the other app stands in
+    quotes with its owner before it, and an app that the member cannot open is "another app".
+    Mutation: drop the owner, or the replacement of a UUID -> red."""
+    case = CASES["exports"]
+    read = st._named_apps({"version": 1, **case["wire"]})
+    assert read["widens"] == case["widens"]
+    rows = {k: lines for k, _label, lines in st._plain_rows(read["consent"])}
+    assert (rows["reads"], rows["sees"]) == (case["reads"], case["sees"])
+    assert {k: lines for k, _label, lines in st._words_sections(read["consent"])} == case["detail"]
+    raw = [t for _k, t in st._consent_rows(read["consent"])[0]]
+    assert raw == [f"{label}: \u00ab{lead} {text}\u00bb" for label, lead, text in case["raw"]]
+    assert OTHER not in str(read["consent"]) + str(read["widens"])
+    with_none = st._named_apps({"version": 1, "consent": {"reads": []}, "widens": None})
+    assert with_none == {"version": 1, "consent": {"reads": []}, "widens": None}
+
+
+def test_an_approver_judges_an_export_as_a_read() -> None:
+    """BRAIN-9a. An approver who cannot open the other app still gets the card: the catalog
+    of the approver has no row, and the grammar says that an export is a read."""
+    rows, refused, _ = st._approve_action_rows(
+        {"actions": [{"id": "stock", "uses": f"app:{OTHER}.items.list"}]}, {})
+    assert refused == 0 and any("(class A)" in t for _k, t in rows)
+    assert st._approve_action_rows({"actions": [{"id": "x", "uses": "crm.nope"}]}, {})[1] == 1
+
+
 def test_the_plain_rows_hold_no_snake_case_id_and_no_banned_term() -> None:
     """The plain part of the card (before the line of the raw terms) is in plain words."""
     terms, _ = st._plain_terms(SUPPORT_DESK)
@@ -253,10 +288,12 @@ def test_the_card_with_the_words_on_shows_each_term_that_the_app_gets() -> None:
 def test_each_key_with_a_label_shows_on_the_card_with_the_words_on() -> None:
     """A key with an ``INSTALL_LABELS`` label always has a row in words, and a key that no table
     of words knows gets generic words. Mutation: skip a key in ``_plain_terms`` -> red."""
-    assert set(SUPPORT_DESK) >= set(st.INSTALL_LABELS)
+    assert set(SUPPORT_DESK) >= set(st.INSTALL_LABELS) - OPTIONAL_KEYS
     words = _card_text(SUPPORT_DESK)
     words = words[words.index(st._INS_ALL_TERMS) + 1:]
     for key, label in st.INSTALL_LABELS.items():
+        if key in OPTIONAL_KEYS:
+            continue
         assert any(r.startswith(f"{label}: ") for r in words), key
         only = _card_text({key: SUPPORT_DESK[key]})
         assert any(r.startswith(f"{label}: ") for r in only[only.index(st._INS_ALL_TERMS):]), key
@@ -497,8 +534,8 @@ async def test_one_card_always_shows_and_the_post_carries_the_read(
     assert "Reads: «visit ops: list»" in rows
     assert "Sensitive fields: No field of this app is marked sensitive." in rows
     assert "Runs as: No member is named. A run uses the member who starts it." in rows
-    for label in st.CONSENT_LABELS.values():
-        assert any(r.startswith(f"{label}: ") for r in rows), label
+    for key, label in st.CONSENT_LABELS.items():
+        assert any(r.startswith(f"{label}: ") for r in rows) is (key not in OPTIONAL_KEYS), label
 
 
 @pytest.fixture

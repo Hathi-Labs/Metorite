@@ -451,6 +451,7 @@ export interface FieldSpec {
     format?: string;
     lines?: string;
     reads?: boolean;
+    closed?: boolean;
     record?: string;
     prefix?: string;
     pad?: number;
@@ -1005,6 +1006,7 @@ export interface StudioFormProps {
     fields: readonly FieldSpec[];
     door: StudioDataDoor;
     action: string;
+    object?: string;
     initial?: Record<string, unknown>;
     extraArgs?: Record<string, unknown>;
     view?: string;

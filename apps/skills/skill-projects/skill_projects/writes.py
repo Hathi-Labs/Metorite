@@ -128,6 +128,24 @@ CARD_NOTE = "This change is recorded as yours, made through the Projects assista
 CARD_NOTE_PLAIN = "This change is recorded as yours."
 
 
+#: A line break inside a fenced card value (task 4894). A card is read line by
+#: line, so a value never holds a real newline. The browser turns this mark
+#: back into a break, for the values that it draws as Markdown.
+CARD_LINE_BREAK = "\u241e"
+
+
+def question_lines(text: Any, limit: int) -> str:
+    """An agent's question for a card: fenced, at most *limit* characters, on
+    one card line, with each of its line breaks kept as :data:`CARD_LINE_BREAK`."""
+    plain = str(text or "").replace(CARD_LINE_BREAK, " ")
+    joined = CARD_LINE_BREAK.join(" ".join(line.split()) for line in plain.splitlines())
+    joined = re.sub(f"{CARD_LINE_BREAK}{{3,}}", CARD_LINE_BREAK * 2, joined)
+    joined = joined.strip(CARD_LINE_BREAK)
+    if len(joined) > limit:
+        joined = f"{joined[: limit - 1].rstrip(CARD_LINE_BREAK)}\u2026"
+    return data(joined)
+
+
 def card_note() -> str:
     """The fixed first line of the card: :data:`CARD_NOTE_PLAIN` when
     ``SEAMLESS_TOOLS_ORGS`` names the bound tenant, else :data:`CARD_NOTE`
@@ -2628,6 +2646,8 @@ async def assign(task_id: str, assignees: str) -> str:
     agent:<name>, or people's names (resolved through the picker, one match
     each). This REPLACES the set; pass every holder you want to keep. An
     empty string unassigns. The card shows the old set and the new one.
+    When the member then waits for that person, also call set_my_overlay with
+    disposition WAITING and waiting_on, so the task is in their Waiting list.
     Assigning agent:<name> starts an agent run on the task (§6.4)."""
     tid, task = await _task(task_id)
     who = [await _resolve_assignee(a) for a in _split(assignees)]

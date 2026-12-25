@@ -62,7 +62,8 @@ import { fetchPlace, fetchRoute } from "@/lib/maps/host";
 import type { PlaceDoor } from "@/lib/maps/place";
 import type { RouteDoor } from "@/lib/maps/route";
 import type { PlaceAnswer, PlaceRequest, RouteRequest, RouteResult } from "@/lib/maps/types";
-import { WAITING_SENTENCE } from "./doorWords";
+import { type HostSentence, READ_ONLY_SENTENCE, WAITING_SENTENCE } from "./doorWords";
+import { type MemberCan, parseCan } from "./memberCan";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
   isClickAction,
@@ -72,8 +73,9 @@ import {
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { isCoreRead, unknownActionMessage } from "./doorVet";
-import { BytesInWriteError, writeBody } from "./outsideKit/writeBody";
+import { isCoreRead, isCoreWrite, unknownActionMessage } from "./doorVet";
+import { UNSURE_SENTENCE } from "./screenMemberWords";
+import { BytesInWriteError, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import {
   FILE_TOO_LARGE_TO_READ, FileRefError, MAX_FILE_BYTES, NOT_A_FILE, UUID_PART, dispositionName, servePath, uploadPath,
   type FileBytes, type FileRef, type UploadedFile,
@@ -99,7 +101,8 @@ const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete|rend
 /**
  * STU-L1c D3 (audit H2). The one shape of a write that a screen may ask for: a create, an update or a
  * delete of an object. No declared id, no `render` and no door op, because a declared id can name a
- * class A door op, which runs with no proof and no card.
+ * class A door op, which runs with no proof and no card. BRAIN-8c adds the two core writes by their exact
+ * names ({@link isCoreWrite}), and no other door op.
  */
 const ASK_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
 /** STU-L1c D3. The canonical text of a request id (a UUID). */
@@ -119,7 +122,7 @@ export const NEEDS_CONNECTION_SENTENCE =
 export const NOT_OPEN_SENTENCE = "This action is not open on this page.";
 export const APPROVAL_SENTENCE =
   "Direct edits are not on for your workspace yet, so this change was not saved.";
-export { WAITING_SENTENCE };
+export { READ_ONLY_SENTENCE, WAITING_SENTENCE };
 export const GONE_SENTENCE = "That record is gone. Reload the list.";
 /**
  * STU-FILE-12 (task 6454). The 404 of `door.file` and `door.download`. The serve route gives ONE 404 body for a file
@@ -129,15 +132,13 @@ export const GONE_SENTENCE = "That record is gone. Reload the list.";
 export const FILE_GONE_SENTENCE = "You cannot open this file. It is gone, or you do not have access to it. Reload the page.";
 export const UNPUBLISHED_SENTENCE = "This package has no such object yet. Publish the package first.";
 export const SIGN_IN_SENTENCE = "Your session ended. Sign in again.";
-/**
- * J2a. A viewer reads an app that another member owns, through an install. The door
- * refuses each write of a viewer with 403 `read_only`.
- */
-export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can change it.";
 /** BRAIN-8b. The 403 of a core read: the CRM or Projects does not open its records to this member. */
 export const CORE_DENIED_SENTENCE = "You do not have access to these records. Ask an admin of your workspace for access.";
 /** BRAIN-8b. The arguments of a core read hold a key of a write. */
 export const CORE_ARGS_SENTENCE = "This screen asks for these records in a way that is not open. Ask Mira to fix the screen.";
+
+/** BRAIN-8c. The arguments of a core write hold a key or a value that is not open. */
+export const CORE_WRITE_ARGS_SENTENCE = "This change holds a value that cannot be saved. Check the values, or ask Mira to fix the screen.";
 
 /**
  * What a failed read means for the member, from the sentence of `mapAnswer` (a cached read keeps
@@ -174,7 +175,7 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
     if (!a || typeof a.id !== "string" || typeof a.uses !== "string") continue;
     if (a.set !== undefined && a.set !== null) continue;
     if (!ACTION_ID.test(a.id)) continue;
-    if (!isReadSource(a.uses) && !WRITE_ACTION.test(a.uses)) continue;
+    if (!isReadSource(a.uses) && !WRITE_ACTION.test(a.uses) && !isCoreWrite(a.uses)) continue;
     if (!(a.uses in out)) out[a.uses] = a.id;
   }
   return out;
@@ -187,6 +188,15 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
  */
 export function readActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
   return (actions ?? []).filter((a) => !!a && isReadSource(a.uses));
+}
+
+/**
+ * BRAIN-8c. The actions of the door of a viewer: the reads, and the core writes. A core write is never a write of
+ * the app's own store, and it runs only after an approval card, with the access of the viewer (owner answer of
+ * 2026-12-23, task 6612). A write of an object stays out, so a viewer still changes no record of the app.
+ */
+export function viewerActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
+  return (actions ?? []).filter((a) => !!a && (isReadSource(a.uses) || isCoreWrite(a.uses)));
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -227,13 +237,30 @@ export function flattenRecord(answer: unknown): Row | null {
 }
 
 /**
+ * Task 6781. The `files` of a get or a list answer: `{id: {name, mime}}`, or undefined. An entry with another shape
+ * is dropped.
+ */
+export function answerFiles(answer: unknown): Record<string, { name: string; mime: string }> | undefined {
+  if (!isObject(answer) || !isObject(answer.files)) return undefined;
+  const out: Record<string, { name: string; mime: string }> = {};
+  for (const [id, f] of Object.entries(answer.files)) {
+    if (UUID_PART.test(id) && isObject(f) && typeof f.name === "string" && typeof f.mime === "string") {
+      out[id] = { name: f.name, mime: f.mime };
+    }
+  }
+  return out;
+}
+
+/**
  * REL-R1. The `names` of a get or a list answer, as `{id: title or null}`, or undefined.
  * An entry that is not text or null is dropped, so a block never reads a wrong type.
  */
 export function answerNames(answer: unknown): Record<string, string | null> | undefined {
-  if (!isObject(answer) || !isObject(answer.names)) return undefined;
-  const out: Record<string, string | null> = {};
-  for (const [id, title] of Object.entries(answer.names)) {
+  const files = answerFiles(answer);
+  if (!isObject(answer) || (!isObject(answer.names) && !files)) return undefined;
+  // Task 6781: a file name goes in the same map, so each block that names a link names a file too. Both keys are UUIDs.
+  const out: Record<string, string | null> = Object.fromEntries(Object.entries(files ?? {}).map(([id, f]) => [id, f.name]));
+  for (const [id, title] of Object.entries(isObject(answer.names) ? answer.names : {})) {
     if (id !== "__proto__" && (typeof title === "string" || title === null)) out[id] = title;
   }
   return out;
@@ -540,7 +567,52 @@ export function draftAsset(
 
 /** STU-L1c D3. Is `action` a write that a screen may ask for? */
 export function isAskAction(action: unknown): action is string {
-  return typeof action === "string" && ASK_ACTION.test(action);
+  return typeof action === "string" && (ASK_ACTION.test(action) || isCoreWrite(action));
+}
+
+/** BRAIN-8c. The codes that the gateway gives itself on a core write. Their words are for an agent. */
+const GATEWAY_CODES: ReadonlySet<string> = new Set([
+  "approval_required", "not_declared", "not_in_catalog", "read_only", "outside_agent", "no_person_present",
+  "class_x", "source_not_open", "bad_input", "body_too_large", "not_found",
+  "request_awaiting", "request_expired", "request_spent", "request_closed", "request_mismatch",
+]);
+
+/**
+ * BRAIN-8c. Why the CRM or Projects refused, in fixed words of ours. The screen gets these words and no other, because
+ * a sentence of the CRM can name a record, and a screen that declares no core read must not learn that name.
+ */
+export const CORE_REFUSED_SENTENCE = "This change was refused, so nothing was saved.";
+export const CORE_NO_ACCESS_SENTENCE = "You cannot change this record. You do not have access to it, or it is gone.";
+export const CORE_REFUSED_BY_CODE: Readonly<Record<string, string>> = Object.freeze({
+  record_changed: "This record changed after the card was made, so ask for the change again.",
+  stage_not_in_pipeline: "This stage is not in the pipeline of the deal, so choose another stage.",
+  project_archived: "This project is archived, so it takes no new task.",
+  project_holds_no_tasks: "A space or a folder holds no tasks. Choose a project in it.",
+  payload_too_large: "This change is too large for the card to show. Make it smaller.",
+});
+
+/**
+ * BRAIN-8c. The answer of an ask or a spend of a core write. `message` goes to the screen, so it is always a fixed
+ * sentence of ours. `host` is the sentence of the CRM or of Projects, for the card only. A result that nobody knows
+ * gets {@link UNSURE_SENTENCE}.
+ */
+function coreAnswer(status: number, body: unknown, retryAfter?: string | null): DoorAnswer {
+  const out = doorAnswer(status, body, retryAfter);
+  if (out.ok) return out;
+  const { code } = out;
+  const answer = (message: string, host?: string | null): DoorAnswer & HostSentence =>
+    ({ ok: false, status, ...(code === undefined ? {} : { code }), message, ...(host ? { host } : {}) });
+  if (code === "result_unknown") return answer(UNSURE_SENTENCE);
+  if (code === "bad_args") return answer(CORE_WRITE_ARGS_SENTENCE);
+  const refused = status >= 400 && status < 500 && status !== 401 && status !== 429;
+  // Each sentence of `mapAnswer` for these is a constant of this file.
+  if (!refused || code === undefined) return answer(status === 422 ? CORE_REFUSED_SENTENCE : out.message ?? ACTION_FAILED);
+  const named = Object.hasOwn(CORE_REFUSED_BY_CODE, code) ? CORE_REFUSED_BY_CODE[code] : undefined;
+  if (GATEWAY_CODES.has(code) || code.startsWith("request_")) {
+    return answer(status === 422 || status === 409 || status === 413 ? CORE_REFUSED_SENTENCE : out.message ?? ACTION_FAILED);
+  }
+  return answer(named ?? (status === 403 || status === 404 ? CORE_NO_ACCESS_SENTENCE : CORE_REFUSED_SENTENCE),
+    text(detailOf(body).message));
 }
 
 /** STU-L1c D3. The `mapAnswer` of an answer, with its status and the refusal code of the door. */
@@ -680,7 +752,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       if (source.action.endsWith(".get")) {
         const one = flattenRecord(out.body);
         if (!one) throw new DoorReadError(GONE_SENTENCE, 404);
-        return withMeta([one], { names: answerNames(out.body) });
+        return withMeta([one], { names: answerNames(out.body), files: answerFiles(out.body) });
       }
       // An aggregate answers ONE row, the C2b result, as `parseAggregate` reads it.
       if (isAggregate) {
@@ -710,6 +782,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
         ...(typeof b.total === "number" ? { total: b.total } : {}),
         ...(typeof b.total_at_least === "number" ? { atLeast: b.total_at_least } : {}),
         names: answerNames(b),
+        files: answerFiles(b),
       });
     },
 
@@ -718,6 +791,11 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       // other action with a key sends nothing, so a click never deletes, renders or runs a declared id.
       if (runOpts?.click !== undefined) return clickRun(action, args, runOpts.click);
       // A write is a verb of an object, or an action that the package declares.
+      // BRAIN-8c: a core write runs only after a card (`ask`, then `spend`). So `run` sends nothing for one, by
+      // its name or by the id of the action that uses it.
+      if (isCoreWrite(action) || (opts.actions ?? []).some((a) => a?.id === action && isCoreWrite(a.uses))) {
+        return { ok: false, message: NOT_OPEN_SENTENCE };
+      }
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];
       else if (declared.has(action)) id = action;
@@ -740,7 +818,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       if (!isAskAction(action)) return { ok: false, message: NOT_OPEN_SENTENCE, status: 0 };
       const id = verbs[action];
       if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 0 };
+      const core = isCoreWrite(action);
       try {
+        if (core && holdsBytes(args)) throw new BytesInWriteError();
         const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, "ask=1");
         if (out.status === 202) {
           const b = isObject(out.body) ? out.body : {};
@@ -749,7 +829,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
           }
           return { state: "awaiting", requestId: b.request_id, expiresAt: typeof b.expires_at === "string" ? b.expires_at : null };
         }
-        return doorAnswer(out.status, out.body, out.wait);
+        return (core ? coreAnswer : doorAnswer)(out.status, out.body, out.wait);
       } catch (err) {
         if (err instanceof BytesInWriteError) return { ok: false, message: err.message, status: 0 };
         return { ok: false, message: ACTION_FAILED, status: 0 };
@@ -765,7 +845,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) return { ok: false, message: ACTION_FAILED, status: 0 };
       try {
         const out = await post(id, null, undefined, `request_id=${requestId}`);
-        return doorAnswer(out.status, out.body, out.wait);
+        return (isCoreWrite(action) ? coreAnswer : doorAnswer)(out.status, out.body, out.wait);
       } catch {
         return { ok: false, message: ACTION_FAILED, status: 0 };
       }
@@ -1012,6 +1092,8 @@ export interface ObjectRow {
     lines?: string | null;
     /** SHARE-2b. The stored level of a sensitive field. A normal field has none. */
     sensitivity?: string | null;
+    /** SHARE-1f-2. No write of this member sets the field (`withClosed`). The gateway never sends it. */
+    closed?: boolean;
   }>;
   rules: Array<Record<string, unknown>>;
   /** STU-AF5c. The record page of the manifest object (`RecordDef`). The store row has none, so `getPackage` copies it. */
@@ -1031,6 +1113,8 @@ export interface PackageDetail {
   id: string;
   name: string;
   access: PackageAccess;
+  /** SHARE-1f-2. What a viewer may do on each object. Absent for the owner, and while the flag is off. */
+  can?: MemberCan;
   actions: DeclaredAction[];
   objects: ObjectRow[];
   /** The views and the pages of the manifest (AF-1). Empty when the manifest has none. */
@@ -1128,6 +1212,20 @@ export async function listPackages(fetchImpl: typeof fetch = fetch): Promise<Pac
   }));
 }
 
+/**
+ * BRAIN-1. The apps that the member can open: their own, then the ones that an install gives them. The gateway
+ * leaves the installed ones out while `STUDIO_APP_INDEX_ORGS` leaves the org out.
+ */
+export async function listSeenApps(fetchImpl: typeof fetch = fetch): Promise<{ id: string; name: string; mine: boolean }[]> {
+  const body = await getJson("/api/studio/packages?scope=seen", fetchImpl);
+  const rows = (key: "packages" | "installed", mine: boolean) => {
+    const raw = isObject(body) && Array.isArray(body[key]) ? (body[key] as unknown[]) : [];
+    return raw.filter(isObject).map((p) => ({ id: String(p.id), name: String(p.name ?? ""), mine }));
+  };
+  const own = rows("packages", true);
+  return [...own, ...rows("installed", false).filter((p) => !own.some((o) => o.id === p.id))];
+}
+
 /** One package in the admin view (J4). The gateway names the owner, and holds no manifest and no reason text. */
 export interface OrgPackage extends PackageSummary {
   owner_email: string;
@@ -1193,7 +1291,8 @@ function packageDetail(id: string, body: unknown): PackageDetail {
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
   const access = packageAccess(pkg);
-  const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  const can = access === "viewer" ? parseCan(pkg.can) : undefined;
+  const detail = { ...manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects), ...(can ? { can } : {}) };
   // STU-RUN-2: the published version of the owner's app. It holds no draft hash and no draft manifest.
   if (access === "owner" && pkg.live === true && typeof pkg.version === "number" && pkg.version > 0) {
     return { ...detail, live: true, liveVersion: pkg.version };

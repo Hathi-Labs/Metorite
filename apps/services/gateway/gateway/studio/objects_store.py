@@ -378,6 +378,7 @@ from acb_common import jsonb_casts, studio_query
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
     MARK,
+    SURFACE_APP,
     SURFACE_CHAT,
     SURFACE_EXPORT,
     AccessChanged,
@@ -520,6 +521,7 @@ from acb_common.studio_rules import (
 from acb_common.studio_sensitivity import (
     FieldRead,
     LevelObject,
+    export_problems,
     level_problems,
     opened,
     package_levels,
@@ -814,6 +816,12 @@ _LIST_FIELDS_SQL = (
     f"SELECT id FROM studio_objects WHERE organization_id = {_BOUND_ORG} "
     "AND package_id = CAST(:pid AS uuid)) ORDER BY object_id, position, key"
 )
+
+#: BRAIN-9a. The two reads above for a list of packages, for :func:`list_objects_of`.
+_LIST_OBJECTS_OF_SQL = _LIST_OBJECTS_SQL.replace(
+    "= CAST(:pid AS uuid)", "= ANY(CAST(:pids AS uuid[]))")
+_LIST_FIELDS_OF_SQL = _LIST_FIELDS_SQL.replace(
+    "= CAST(:pid AS uuid)", "= ANY(CAST(:pids AS uuid[]))")
 
 _FIELDS_SQL = (
     "SELECT key, type, spec, hot FROM studio_object_fields "
@@ -1279,13 +1287,18 @@ class Write:
     of an earlier create or update of the parent record. A create of a line
     gets the parent field filled with that id. An update of a line must be a
     line of that parent, and cannot change the parent field. A delete takes
-    no ``parent``."""
+    no ``parent``.
+
+    ``lines`` (SHARE-1f-2) names the lines keys that the save of the record holds.
+    Their values are the linked writes, so ``data`` does not hold them. The rules
+    of the roles refuse a hidden one here, as they refuse each key of ``data``."""
 
     op: str
     object_id: str
     record_id: str | None = None
     data: Mapping[str, Any] | None = None
     parent: int | None = None
+    lines: tuple[str, ...] = ()
 
 
 def _actor(actor: object) -> str:
@@ -2054,8 +2067,29 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
     rows = (await db.execute(text(_LIST_OBJECTS_SQL), {"pid": pid})).all()
     if not rows:
         return []
+    return _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
+
+
+async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, list[StudioObject]]:
+    """:func:`list_objects` of each package of *package_ids*, by package id, in two
+    statements for any number of packages (BRAIN-9a). A package with no object in the
+    bound org has no entry. The caller reads each package as its member first."""
+    pids = sorted({_uuid(p, "package_id") for p in package_ids})
+    if not pids:
+        return {}
+    rows = (await db.execute(text(_LIST_OBJECTS_OF_SQL), {"pids": pids})).all()
+    if not rows:
+        return {}
+    out: dict[str, list[StudioObject]] = {}
+    for obj in _with_fields(
+            rows, (await db.execute(text(_LIST_FIELDS_OF_SQL), {"pids": pids})).all()):
+        out.setdefault(obj.package_id, []).append(obj)
+    return out
+
+
+def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
+    """The objects of *rows*, each with its fields of *found*, joined by the object id."""
     by_object: dict[str, list[FieldSpec]] = {}
-    found = (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all()
     for oid, key, kind, spec, hot in found:
         by_object.setdefault(str(oid), []).append(
             stored_field(str(key), str(kind), _json(spec), bool(hot)))
@@ -2186,8 +2220,14 @@ def move_guard(live: Sequence[StudioObject], objects: Sequence[Any],
 
 #: The rules that write their target.
 _FILLS = (FORMULA, ROLLUP, LOOKUP)
-#: The most bytes that a hidden value counts for in :func:`check_move_size`.
-_MOVE_HIDDEN_BYTES = MAX_RECORD_BYTES // 2
+#: The most bytes that the kept hidden values of a record count for, in
+#: :func:`check_move_size` and in :func:`_record_text`: half of the record cap.
+_HIDDEN_ROOM = MAX_RECORD_BYTES // 2
+#: SHARE-1h. A hidden field with a bound of at most this counts at its bound, so
+#: its value and its absence never show. A larger one counts in steps
+#: (:func:`_kept_bytes`).
+_SMALL_FIELD = 4_096
+_HIDDEN_STEP = 1_024
 
 
 def _reads_hidden(name: str, rule: Rule, secret: Mapping[str, frozenset[str]]) -> bool:
@@ -2240,7 +2280,7 @@ def check_move_size(fields: Sequence[FieldSpec], secret: Collection[str],
     known = sum(entry_bytes(k, v) for k, v in data.items())
     seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in secret)
     most = sum(max_entry_bytes(f) for f in fields if f.key in secret)
-    if known + min(most, max(MAX_RECORD_BYTES - seen, 0), _MOVE_HIDDEN_BYTES) > MAX_RECORD_BYTES:
+    if known + min(most, max(MAX_RECORD_BYTES - seen, 0), _HIDDEN_ROOM) > MAX_RECORD_BYTES:
         raise RecordError(_SIZE_TEXT)
 
 
@@ -2442,9 +2482,11 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
 
 async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[Any],
                      keep: Collection[str] = (), reads: Sequence[FieldRead] = (),
-                     held: Collection[str] = ()) -> tuple[list[_Item], list[SyncProblem]]:
+                     held: Collection[str] = (), exports: object = None,
+                     ) -> tuple[list[_Item], list[SyncProblem]]:
     """The whole plan, from reads only. A problem in the list means no write.
-    *keep* names stored objects that the plan does not touch."""
+    *keep* names stored objects that the plan does not touch. *exports* is the
+    ``exports`` list of the manifest (BRAIN-9a)."""
     problems: list[SyncProblem] = []
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
@@ -2466,7 +2508,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
             _plan_options(item, item.row, problems)
         _plan_rollup_parent(item, problems)
         items.append(item)
-    await _plan_levels(db, items, problems, reads, held)
+    await _plan_levels(db, items, problems, reads, held, exports)
     kept = {i.name for i in items}
     for row in rows:
         if (row.name not in kept and row.name not in keep
@@ -2479,7 +2521,8 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
 
 
 async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProblem],
-                       reads: Sequence[FieldRead] = (), held: Collection[str] = ()) -> None:
+                       reads: Sequence[FieldRead] = (), held: Collection[str] = (),
+                       exports: object = None) -> None:
     """SHARE-2a. The plan of the levels of the package.
 
     A field that declares no level keeps the stored one, also when an older
@@ -2495,6 +2538,9 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
     history holds no such value, so its dropped rules do not count (SHARE-2b).
     One read tells it, and only in a package with a level. A rule that an
     earlier publish dropped is not covered.
+
+    BRAIN-9a: an export of a field with a level is refused too, so a stored level
+    that the manifest leaves out keeps the field away from the other apps.
 
     *reads* are the reads of the views (``studio_sensitivity.field_reads``). None may
     filter, sort, group or measure a ``restricted`` field, also when only the
@@ -2538,7 +2584,7 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
             for f in lower:
                 refuse(it.name, f.key, _LOWERED.format(
                     key=f.key, name=it.name, old=stored[f.key]))
-    for problem in level_problems(objects):
+    for problem in (*level_problems(objects), *export_problems(objects, exports)):
         refuse(problem.object, problem.field, problem.message)
     levels = package_levels(objects)
     for read, said in read_problems(reads, levels):
@@ -2822,7 +2868,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
                        keep: Collection[str] = (), reads: Sequence[FieldRead] = (),
-                       held: Collection[str] = ()) -> SyncResult | None:
+                       held: Collection[str] = (), exports: object = None,
+                       ) -> SyncResult | None:
     """Bring the stored objects of the package *package_id* to the list
     *objects*, the ``objects`` of one manifest (STU-A5, ``ai_studio.md`` §14).
 
@@ -2851,6 +2898,8 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     that an org made in a system package (CRX-1a), so a rule of a field that a
     later release makes stricter never refuses a stored one of them.
 
+    *exports* is the ``exports`` list of the same manifest (BRAIN-9a). The sync
+    stores nothing of it. It refuses an export of a field with a level.
     *reads* are the reads of the views of the same manifest, and *held* names the objects
     whose records the caller lifted in this transaction, both for :func:`_plan_levels`.
 
@@ -2872,7 +2921,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     if (await db.execute(text(_PACKAGE_SQL), {"pid": pid})).first() is None:
         return None
     rows = await list_objects(db, pid)
-    items, problems = await _plan_sync(db, rows, objects, keep, reads, held)
+    items, problems = await _plan_sync(db, rows, objects, keep, reads, held, exports)
     if problems:
         raise ObjectsOutOfSync(problems)
     return await _apply_sync(db, who, pid, items)
@@ -3404,8 +3453,28 @@ def source_scopes(viewer: Viewer, rows: Sequence[StudioObject]) -> dict[str, Sco
             for o in rows if o.name in read}
 
 
+def unread_keys(obj: StudioObject, scope: Scope, rows: Sequence[StudioObject],
+                sources: Mapping[str, Scope]) -> frozenset[str]:
+    """SHARE-1f-2. The keys of *obj* that some record hides from a viewer who does not
+    own the app, on the surface ``app``, or each key when the viewer reads no record.
+    The arguments are those of :func:`create_never_saves`. It asks
+    ``_View.maybe_hidden``, so it holds no rule of its own. It runs no statement."""
+    if not scope.reads:
+        return frozenset(f.key for f in obj.fields)
+
+    def withheld(one: StudioObject) -> frozenset[str]:
+        return withheld_keys({f.key: f.level for f in one.fields if f.level != NORMAL},
+                             SURFACE_APP, owner=False, is_open=one.access is None)
+
+    rules = tuple(obj.constraints)
+    kept = rollup_withheld(rules, {o.name: withheld(o) for o in rows if o.name in sources})
+    return _View(scope, rules, rollup_hidden(rules, sources),
+                 withheld=kept | withheld(obj)).maybe_hidden()
+
+
 def create_never_saves(obj: StudioObject, scope: Scope, rows: Sequence[StudioObject],
-                       sources: Mapping[str, Scope], known: frozenset[str]) -> bool:
+                       sources: Mapping[str, Scope], known: frozenset[str],
+                       link: str | None = None) -> bool:
     """SHARE-1f. True when the store refuses EACH create of a viewer on *obj*,
     whatever the body holds. *scope* is :func:`object_scope`, *rows* are the
     stored objects of the package, and *sources* is :func:`source_scopes`. *known*
@@ -3420,9 +3489,14 @@ def create_never_saves(obj: StudioObject, scope: Scope, rows: Sequence[StudioObj
     * A tainted rule reads a value that the store fills (:func:`_sent` and
       :func:`_lookup_pins`).
 
+    SHARE-1f-2. With *link*, the create is a new line of a save (C13), and *link* is
+    the field that names its parent. The store fills *link* after the check of a
+    hidden key. So only a key that each write grant hides stops it.
+
     ⚠️ Not covered: a key that is blocked through a roll-up of a parent object
     (:func:`_block_children`)."""
     rules = tuple(obj.constraints)
+    filled_link = set() if link is None else {link}
     hidden = with_formulas(scope.maybe_hidden() | rollup_hidden(rules, sources), rules)
     readers = [r for o in rows for r in o.constraints if r.kind == ROLLUP and r.source == obj.name]
     held = _Held(obj.name, list(obj.fields), rules, scope=scope,
@@ -3430,12 +3504,15 @@ def create_never_saves(obj: StudioObject, scope: Scope, rows: Sequence[StudioObj
                  taint=tainted_rules(scope, rules, hidden))
     filled = {**with_initial(rules, {}), **{
         f.key: True for f in (*autonumber_fields(obj.fields), *filled_fields(obj.fields))}}
-    if (_sent(held, {}) | _lookup_pins(held, filled)) & held.blocked:
+    if filled_link & scope.write_hides():
+        return True
+    if (_sent(held, {}) | _lookup_pins(held, filled) | filled_link) & held.blocked:
         return True
     stops = scope.closed_keys() | held.blocked
     if not scope.write_all and stops.issuperset(scope.write_keys):
         return True
-    return any(f.required and f.lines is None and (f.key in stops or f.key not in known)
+    return any(f.required and f.lines is None and f.key not in filled_link
+               and (f.key in stops or f.key not in known)
                and f.key not in held.computed and f.key not in filled for f in obj.fields)
 
 
@@ -6070,15 +6147,17 @@ async def _check_note_parents(db: Any, batch: _Batch, deadline: float) -> None:
                     raise _no_note_parent(parent)
 
 
-def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False) -> None:
+def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False,
+                         lines: Collection[str] = ()) -> None:
     """C8a. A write that names a key hidden from the viewer is refused: the
     viewer cannot read the value back, and a refusal of it would show it.
-    Fix round 3 (rule 5): a create sets no key that it sends with no value."""
+    Fix round 3 (rule 5): a create sets no key that it sends with no value.
+    *lines* are the lines keys of the save (:attr:`Write.lines`)."""
     if held.scope is None or held.scope.open or not isinstance(data, Mapping):
         return
     hidden = held.scope.maybe_hidden()
-    for key in sorted(str(k) for k, v in data.items()
-                      if k in hidden and not (create and v is None)):
+    for key in sorted({str(k) for k, v in data.items()
+                       if k in hidden and not (create and v is None)} | (hidden & set(lines))):
         raise FieldError(key, f"Field `{key}` is hidden from you, so a write cannot set it.")
 
 
@@ -6233,8 +6312,30 @@ def _check_line_of(held: _Held, link: _Lines, parent: str,
 
 #: Fix round 4 (rule 18). The one text of a record over the cap, for a viewer
 #: that cannot read each value of the record.
-_SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The store counts "
-              "each value that you cannot read at its largest size, so shorten a long value.")
+_SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The store keeps room "
+              "for the values that you cannot read. Keep the text that you can read shorter.")
+
+
+def _kept_bytes(field: FieldSpec | None, real: int) -> tuple[int, int]:
+    """SHARE-1h. What one kept hidden value of *field* counts for: its part of
+    the test against :data:`_HIDDEN_ROOM`, and the most bytes that it can take.
+    *real* is the stored size of its entry, or 0 with no value. Neither number is
+    ever less than *real*, and the first one never tells *real*.
+
+    A field with a bound of at most :data:`_SMALL_FIELD` bytes counts at the
+    bound. A larger one counts at *real*, rounded up to a step of
+    :data:`_HIDDEN_STEP`, and no value counts one step. ⚠️ An exact size here is
+    a leak: a second member, who reads another hidden key, moves the edge one
+    byte at a time. A value over its bound comes from an older version of the
+    field, so it counts as a whole record. A key with no field has the whole
+    record as its bound."""
+    bound = MAX_RECORD_BYTES if field is None else max_entry_bytes(field)
+    if real > bound:
+        return MAX_RECORD_BYTES, MAX_RECORD_BYTES
+    if bound <= _SMALL_FIELD:
+        return bound, bound
+    steps = max(1, -(-real // _HIDDEN_STEP))
+    return min(bound, steps * _HIDDEN_STEP), bound
 
 
 def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[str, Any],
@@ -6242,18 +6343,31 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     """Fix round 4 (rule 18). The JSON of a change, under the record cap. For a
     viewer that cannot read each value of the record, the cap decides on
     data that the viewer can read: the size of each value that the viewer
-    reads, plus the largest size of each value that it cannot. That bound is
-    at least the real size, so the real cap never decides on hidden data.
+    reads, plus a room for the values that it cannot. That room is at least
+    the real size, so the real cap never decides on hidden data.
 
-    A hidden value that the change keeps counts at the smaller of two bounds:
-    the largest value of its field (``max_entry_bytes``), and the room that
-    the visible values of the stored record leave. A hidden roll-up target in
-    *fresh*, which a derived write computes again, counts at its largest. A
-    hidden formula target that does not read hidden data counts as it is.
+    The hidden values that the change keeps take the smallest of three rooms:
+    the largest value of each field (``max_entry_bytes``), what the other values
+    of the stored record leave, and half of the cap (SHARE-1h). ⚠️ The half
+    holds only while their counted size (:func:`_kept_bytes`) is at most that
+    half. Above it, only the first two hold, so the visible data cannot grow. A
+    member write that does not grow the visible data always fits.
+
+    ⚠️ What a member can still learn. One member learns one fact at any time:
+    "over half or not". Beside a hidden roll-up target, whose own save and
+    whose child write count differently, the fact is also "in the last 1 KB
+    under half". Two members whose roles hide different keys can together
+    learn the size of a hidden text or list, to a step of 1 KB. They learn no
+    checkbox, choice, number or date of a field with one value.
+
+    A hidden roll-up target in *fresh*, which a derived write computes again,
+    counts at its largest, outside these rooms. A hidden formula target that does
+    not read hidden data counts as it is, before and after the change.
     Each refusal gets one text. The owner gets the real cap. A value that only
     the surface withholds counts as it is (SHARE-2b, :meth:`_View.no_right_on`)."""
-    hidden = (frozenset() if held.scope is None or before is None
-              else held.view().no_right_on(before))
+    if held.scope is None or before is None:
+        return record_json(after)
+    hidden = held.view().no_right_on(before)
     if not hidden:
         return record_json(after)
     by_key = {f.key: f for f in held.fields}
@@ -6262,12 +6376,15 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     new = hidden & set(fresh)
     same = hidden - again - new
 
-    def most(keys: Collection[str]) -> int:
-        return sum(max_entry_bytes(by_key[k]) if k in by_key else MAX_RECORD_BYTES for k in keys)
-
     known = sum(entry_bytes(k, v) for k, v in after.items() if k not in same and k not in new)
-    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in hidden)
-    room = min(most(same), max(MAX_RECORD_BYTES - seen, 0)) + most(new)
+    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in same and k not in new)
+    counts = [_kept_bytes(by_key.get(k), entry_bytes(k, before[k]) if k in before else 0)
+              for k in same]
+    room = min(sum(most for _, most in counts), max(MAX_RECORD_BYTES - seen, 0))
+    if sum(size for size, _ in counts) <= _HIDDEN_ROOM:
+        room = min(room, _HIDDEN_ROOM)
+    # A derived write computes these again, so each counts at its largest.
+    room += sum(_kept_bytes(by_key.get(k), 0)[1] for k in new)
     if known + room > MAX_RECORD_BYTES:
         raise RecordError(_SIZE_TEXT)
     try:
@@ -6508,7 +6625,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     if step.op == "create":
         # Task 6674: a blank text of an optional field is no value on a create, so it counts as not sent.
         step = replace(step, data=drop_blank_texts(held.fields, step.data))
-        _refuse_hidden_write(held, step.data, create=True)
+        _refuse_hidden_write(held, step.data, create=True, lines=step.lines)
         refuse_mark(held.fields, step.data)
         _refuse_autonumber_keys(held, step.data)
         _refuse_filled_keys(held, step.data)
@@ -6525,7 +6642,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         data = await _fill_notes(db, batch, held, data)
         checked = validate_record(plain, data)
         # Fix round 3 (rule 2): the access rules come before each formula.
-        _check_write(held, None, checked, _sent(held, step.data) | _lookup_pins(held, checked))
+        _check_write(held, None, checked,
+                     _sent(held, step.data) | _lookup_pins(held, checked) | set(step.lines))
         # STU-FILE Q3: the file ids of a create, and the cap of a `many` field.
         file_moves = _file_moves(held, None, None, checked)
         # C19: the lookups come after the access rules and before the formulas.
@@ -6566,7 +6684,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     if linked is not None:
         # Fix round 4 (rule 19): the test of the link comes after the row rule.
         _check_line_of(held, linked[0], linked[1], mark.after)
-    _refuse_hidden_write(held, changes)
+    _refuse_hidden_write(held, changes, lines=step.lines)
     refuse_mark(held.fields, changes)
     # Task 6685: a resent blank that the field cannot hold (an email, a phone, a number) is no change. It comes
     # after the hidden-key refusal, so a hidden key answers the same for every type (review of PR 4929).
@@ -6580,7 +6698,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     # Fix round 3 (rule 2): the access rules come before each formula, so no
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
-    _check_write(held, mark.after, checked)
+    _check_write(held, mark.after, checked, _changed(held, mark.after, checked) | set(step.lines))
     # D13b-2 and STU-FILE Q3: each file id that the update sets names a file of
     # this record or a staged upload that it claims. A removed upload is released.
     await _check_files(db, batch, oid, str(step.record_id), held, changes, mark.after,

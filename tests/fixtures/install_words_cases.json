@@ -5,6 +5,26 @@
     "reads": ["With the access of the person who uses it: CRM contacts, CRM deals, CRM leads, CRM companies, project tasks."],
     "sends": ["Uses actions of other apps: knowledge.get page."]
   },
+  "core_writes": {
+    "consent": {"sends": {"door_ops": ["crm.get_deal", "crm.update_deal", "projects.create_task", "knowledge.get_page"]}},
+    "reads": ["With the access of the person who uses it: CRM deals."],
+    "changes": ["Changes CRM deals, after an approval each time, with the access of the person who uses it.", "Adds project tasks, after an approval each time, with the access of the person who uses it."],
+    "sends": ["Uses actions of other apps: knowledge.get page."]
+  },
+  "exports": {
+    "wire": {"consent": {"app_reads": [{"app": "11111111-2222-4333-8444-555555555555", "object": "items", "ops": ["get", "list"]}, {"app": "11111111-2222-4333-8444-555555555555", "object": "stock_moves", "ops": ["list"]}, {"app": "99999999-2222-4333-8444-555555555555", "object": "offers", "ops": ["get"]}],
+                         "exports": [{"object": "price_list", "fields": ["qty", "unit_price"]}]},
+             "widens": ["Lets other apps read `price_list`: unit_price.", "Reads `items` of the app `11111111-2222-4333-8444-555555555555`: get, list.", "Reads `offers` of the app `99999999-2222-4333-8444-555555555555`: get."],
+             "apps": {"11111111-2222-4333-8444-555555555555": {"name": "Stock \"(owner", "owner": "ann@x.test"}}},
+    "widens": ["Lets other apps read `price_list`: unit_price.", "Reads `items` of ann@x.test's app \"Stock (owner\": get, list.", "Reads `offers` of another app: get."],
+    "reads": ["Reads from ann@x.test's app \"Stock (owner\": items and stock moves, with the access of the person who uses it.", "Reads from another app: offers, with the access of the person who uses it."],
+    "sees": ["Everyone who opens the app.", "Other apps can read: qty and unit price in price list, with the access of the person who uses them."],
+    "detail": {
+      "app_reads": ["Opens and looks through items records of ann@x.test's app \"Stock (owner\".", "Looks through stock moves records of ann@x.test's app \"Stock (owner\".", "Opens offers records of another app."],
+      "exports": ["Other apps can read qty and unit price of price list records."]
+    },
+    "raw": [["Reads from", "items", "app: ann@x.test's app \"Stock (owner\", ops: get, list"], ["Reads from", "stock_moves", "app: ann@x.test's app \"Stock (owner\", ops: list"], ["Reads from", "offers", "app: another app, ops: get"], ["Other apps can read", "price_list", "fields: qty, unit_price"]]
+  },
   "support_desk": {
     "reads": [{"object": "ticket", "ops": ["get", "list"]}, {"object": "ticket_reply", "ops": ["list"]}],
     "writes": [{"object": "ticket", "ops": ["create", "update"]}, {"object": "ticket_reply", "ops": ["create"]}],

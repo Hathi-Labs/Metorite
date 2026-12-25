@@ -26,6 +26,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+// The app wraps every page in a session (`Providers.tsx`). This file draws the chat alone.
+vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null, status: "unauthenticated" }) }));
 
 import AgentChat from "@/components/AgentChat";
 import ChatSendButton from "@/components/ChatSendButton";

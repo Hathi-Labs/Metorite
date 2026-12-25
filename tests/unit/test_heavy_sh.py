@@ -45,9 +45,9 @@ def log_rows(tmp: Path) -> list[list[str]]:
     return [ln.split("\t") for ln in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
 
-def start(e, *cmd, **kw):
+def start(e, *cmd, start_new_session=False, **kw):
     return subprocess.Popen(["bash", str(HEAVY), "--", *cmd], env={**e, **kw}, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
+                            stderr=subprocess.PIPE, text=True, start_new_session=start_new_session)
 
 
 def test_three_slots_run_and_a_fourth_job_waits(env):
@@ -71,12 +71,115 @@ def test_the_slot_count_is_a_setting(env):
     assert sorted(int(r[3]) for r in log_rows(tmp))[1] >= 1
 
 
+def _queue(e, tmp: Path, n: int, **kw) -> list[subprocess.Popen]:
+    """One job holds the only slot. Then n jobs come, one after the other."""
+    jobs = [start(e, "sleep", "12", HEAVY_SLOTS="1")]
+    _until(lambda: any(f.stat().st_size for f in (tmp / "slots").glob("wait.*"))
+           or (not list((tmp / "slots").glob("wait.*")) and (tmp / "slots/slot.1").exists()))
+    for i in range(n):
+        jobs.append(start(e, "sh", "-c", f"echo {i} >> '{tmp}/order'", HEAVY_SLOTS="1", **kw))
+        _until(lambda pid=jobs[-1].pid: list((tmp / "slots").glob(f"wait.*.{pid}")))
+    return jobs
+
+
+def _until(cond, seconds: float = 30) -> None:
+    end = time.monotonic() + seconds
+    while not cond():
+        assert time.monotonic() < end, "it did not happen in time"
+        time.sleep(0.05)
+
+
+def test_the_jobs_get_the_slot_in_the_order_that_they_came(env):
+    """On 2026-12-25 a job that came at 09:47 ran before one that came at 08:13."""
+    e, tmp, _ = env
+    for j in _queue(e, tmp, 7):
+        assert j.wait(timeout=90) == 0
+    assert (tmp / "order").read_text(encoding="utf-8").split() == list("0123456")
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux only")
+@pytest.mark.parametrize("kind", ["killed", "stopped", "another program", "holds a slot", "another user"])
+def test_a_waiter_that_cannot_run_blocks_nobody(env, kind):
+    e, tmp, _ = env
+    (tmp / "slots").mkdir()
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+    other = subprocess.Popen(["sleep", "60"] if kind == "another program" else
+                             ["bash", "-c", "sleep 60; :", "heavy.sh"])
+    try:
+        old = tmp / "slots" / f"wait.{'other' if kind == 'another user' else me}.{other.pid}"
+        old.write_text("1" if kind == "holds a slot" else "", encoding="utf-8")
+        os.utime(old, (1, 1))
+        _until(lambda: b"sleep" in Path(f"/proc/{other.pid}/cmdline").read_bytes())
+        if kind == "killed":
+            other.kill()
+            other.wait()
+        elif kind == "stopped":
+            other.send_signal(signal.SIGSTOP)
+        # Ten looks of a minute each: the safety valve cannot help here.
+        assert start(e, "true", HEAVY_SLOTS="2", HEAVY_POLL_S="60").wait(timeout=20) == 0
+        assert old.exists() is (kind != "killed"), "only the file of a dead job goes"
+    finally:
+        other.kill()
+        other.wait()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux only")
+def test_an_earlier_waiter_goes_first_also_when_a_slot_is_free(env):
+    """The control of the test above: a live earlier job is really waited for."""
+    e, tmp, _ = env
+    (tmp / "slots").mkdir()
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+    other = subprocess.Popen(["bash", "-c", "sleep 60; :", "heavy.sh"])
+    try:
+        old = tmp / "slots" / f"wait.{me}.{other.pid}"
+        old.touch()
+        os.utime(old, (1, 1))
+        job = start(e, "true", HEAVY_SLOTS="2", HEAVY_POLL_S="1.5")
+        time.sleep(4)
+        assert job.poll() is None, "it did not wait for its turn"
+        # The safety valve: this earlier job never takes the free slot, so a later one does.
+        assert job.wait(timeout=40) == 0
+        assert int(log_rows(tmp)[0][3]) >= 8, "it needs ten looks"
+        assert f"an earlier job (pid {other.pid}) waits" in job.stderr.read()
+    finally:
+        other.kill()
+        other.wait()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux only")
+def test_the_safety_valve_needs_ten_free_looks_in_a_row(env):
+    """The slot is free and taken in turn, as in a queue that moves. Then nobody jumps the line."""
+    fcntl = pytest.importorskip("fcntl")
+    e, tmp, _ = env
+    (tmp / "slots").mkdir()
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+    other = subprocess.Popen(["bash", "-c", "sleep 60; :", "heavy.sh"])
+    old = tmp / "slots" / f"wait.{me}.{other.pid}"
+    old.touch()
+    os.utime(old, (1, 1))
+    job = start(e, "true", HEAVY_SLOTS="1", HEAVY_POLL_S="0.3")
+    try:
+        with (tmp / "slots/slot.1").open("w") as slot:
+            for _ in range(5):  # 5 looks at most while it is free, 25 in all
+                time.sleep(1.5)
+                fcntl.flock(slot, fcntl.LOCK_EX)
+                time.sleep(1.2)
+                assert job.poll() is None, "it jumped the line of a queue that moves"
+                fcntl.flock(slot, fcntl.LOCK_UN)
+    finally:
+        for p in (job, other):
+            p.kill()
+            p.wait()
+
+
 def test_a_job_waits_while_memory_is_under_the_floor(env):
     e, tmp, mem = env
     meminfo(mem, 2 * GB)  # under the 4 GB floor
     job = start(e, "true")
     time.sleep(1.5)
     assert job.poll() is None, "the job ran under the memory floor"
+    [mine] = (tmp / "slots").glob(f"wait.*.{job.pid}")
+    assert mine.read_text(encoding="utf-8").strip() == "1", "it has its slot, so it is in nobody's way"
     meminfo(mem, 6 * GB)
     job.wait(timeout=30)
     [row] = log_rows(tmp)
@@ -470,7 +573,7 @@ def test_a_stopped_premerge_leaves_no_orphan_and_puts_the_branch_back(env, behin
     The next run then read "contains main. Merge now" with no test."""
     e, tmp, _ = env
     wrap = ("timeout", "300") if how == "timeout" else ()
-    run = premerge(e, behind, *wrap, PREMERGE_AFFECTED_CMD="echo $PPID > ../pid; sleep 30")
+    run = premerge(e, behind, *wrap, PREMERGE_AFFECTED_CMD="echo $PPID > ../pid; sleep 90")
     wait_for(tmp / "pid")
     assert premerges_in(behind), "the scan for a live premerge finds nothing"
     # ALRM is the own timer of `timeout`. A real short timer fires too early on a loaded box.
@@ -502,3 +605,181 @@ def test_a_branch_that_conflicts_does_not_wait_for_a_slot(env, behind):
     _, err = run.communicate(timeout=60)
     assert run.returncode == 1 and "conflicts in: moved.txt" in err
     assert log_rows(tmp) == []
+
+
+ADJ = Path("/proc/self/oom_score_adj")
+LINUX = pytest.mark.skipif(not ADJ.exists(), reason="Linux only")
+
+
+@LINUX
+def test_the_command_and_its_children_die_first_when_memory_is_full(env):
+    """Task 6763: the kernel killed the systemd manager of the user, and not a test."""
+    e, tmp, _ = env
+    out, more = tmp / "adj", str(min(1000, int(ADJ.read_text()) + 7))
+    read = f"cat {ADJ}"
+    start(e, "bash", "-c", f"{read} > {out}; bash -c '{read}' >> {out}", HEAVY_OOM_ADJ=more).wait(timeout=60)
+    assert out.read_text().split() == [more, more]
+
+
+@LINUX
+def test_a_higher_score_of_the_caller_stays_and_heavy_sh_keeps_its_own(env):
+    e, tmp, _ = env
+    out, mine = tmp / "adj", int(ADJ.read_text())
+    if mine > 980:
+        pytest.skip("no room above the score of this run")
+    show = f"cat {ADJ} /proc/$PPID/oom_score_adj > {out}"
+    # The caller is 10 above the setting: the command keeps the score of the caller.
+    high = ["bash", "-c", f"echo {mine + 10} > {ADJ}; exec bash {HEAVY} -- bash -c '{show}'"]
+    subprocess.run(high, env={**e, "HEAVY_OOM_ADJ": str(mine + 5)}, check=True, timeout=60)
+    assert out.read_text().split() == [str(mine + 10)] * 2
+    # The caller is below it: the command rises, and heavy.sh stays.
+    start(e, "bash", "-c", show, HEAVY_OOM_ADJ=str(mine + 5)).wait(timeout=60)
+    assert out.read_text().split() == [str(mine + 5), str(mine)]
+
+
+@LINUX
+def test_a_refused_score_does_not_stop_the_command(env):
+    e, tmp, _ = env
+    job = start(e, "touch", str(tmp / "ran"), HEAVY_OOM_ADJ="nonsense")
+    _, err = job.communicate(timeout=60)
+    assert (job.returncode, err) == (0, "") and (tmp / "ran").exists()
+
+
+@LINUX
+def test_a_pytest_run_outside_the_queue_dies_before_a_queued_job(env, monkeypatch):
+    """Else the kernel kills the jobs that waited for memory, and spares the others."""
+    from tests import conftest
+
+    e, tmp, _ = env
+    default = int(HEAVY.read_text(encoding="utf-8").split("HEAVY_OOM_ADJ:-")[1].split("}")[0])
+    assert 0 < default < conftest.OOM_SCORE_ADJ
+    f, top = tmp / "adj", str(conftest.OOM_SCORE_ADJ)
+
+    def after(before: str) -> str:
+        f.write_text(before + "\n", encoding="ascii")
+        conftest.die_first_when_memory_is_full(str(f))
+        return f.read_text(encoding="ascii").strip()
+
+    monkeypatch.delenv("HEAVY_JOB", raising=False)
+    # 200: a service of the user manager starts there.
+    assert [after(s) for s in ("0", "200", "900", "junk")] == [top, top, "900", "junk"]
+    conftest.die_first_when_memory_is_full(str(tmp / "missing"))
+    monkeypatch.setenv("HEAVY_JOB", "1")
+    assert after(str(default)) == str(default)
+    # heavy.sh sets that mark for its command, and this very run has a raised score.
+    e.pop("HEAVY_JOB", None)
+    assert start(e, "bash", "-c", '[ -n "$HEAVY_JOB" ]').wait(timeout=60) == 0
+    assert int(ADJ.read_text()) != 0
+
+
+@pytest.mark.parametrize(("code", "said"), [("kill -TERM $$", True), ("kill -9 $$", True), ("exit 1", False)])
+def test_a_job_that_the_system_stops_says_so(env, code, said):
+    e, _, _ = env
+    job = start(e, "bash", "-c", code)
+    _, err = job.communicate(timeout=60)
+    assert ("lack of memory" in err) is said
+
+
+def test_a_signal_to_the_whole_group_keeps_the_code_of_the_command(env):
+    """An outer `timeout` signals the group, so the command can end before heavy.sh reads its code.
+    bash itself loses that code in about 3 of 100 stops, and heavy.sh then says 143."""
+    e, tmp, _ = env
+    body = f"trap 'exit 9' TERM; touch {tmp}/up; while :; do sleep 0.1; done"
+    codes = []
+    for _ in range(4):
+        job = subprocess.Popen(["bash", str(HEAVY), "--", "bash", "-c", body], env=e, start_new_session=True)
+        wait_for(tmp / "up")
+        os.killpg(job.pid, signal.SIGTERM)
+        codes.append(job.wait(timeout=60))
+        (tmp / "up").unlink()
+    assert 9 in codes and set(codes) <= {9, 143}, codes
+    assert [r[5] for r in log_rows(tmp)] == [str(c) for c in codes]
+
+
+def test_a_code_that_bash_lost_reads_as_stopped_and_a_real_255_stays(env):
+    e, tmp, _ = env
+    # A `wait` that gives what bash gives after the loss. The real one comes too seldom for a test.
+    lost = tmp / "lost.sh"
+    lost.write_text(HEAVY.read_text(encoding="utf-8").replace(
+        'while kill -0 "$child"', 'rc=-1\nwhile kill -0 "$child"'), encoding="utf-8")
+    assert "\nrc=-1\n" in lost.read_text(encoding="utf-8")
+    assert subprocess.run(["bash", str(lost), "--", "true"], env=e, timeout=60).returncode == 143
+    assert start(e, "bash", "-c", "exit 255").wait(timeout=60) == 255
+    assert [r[5] for r in log_rows(tmp)] == ["143", "255"]
+
+
+# ── The systemd manager of the user (task 6806) ─────────────────────────────
+
+@pytest.fixture
+def manager(env):
+    """A fake user manager. It lives while the file `up` exists."""
+    e, tmp, mem = env
+    fake, up = tmp / "bin", tmp / "up"
+    fake.mkdir()
+    gone = f'[ -e {up} ] || {{ echo "Failed to connect to bus: Connection refused" >&2; exit 1; }}\n'
+    (fake / "systemctl").write_text(f"#!/bin/bash\n{gone}", encoding="utf-8")
+    (fake / "systemd-run").write_text(
+        f'#!/bin/bash\n{gone}while [ "$1" != -- ]; do shift; done; shift\nVIA=systemd exec "$@"\n', encoding="utf-8")
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    e.update(PATH=f"{fake}:{e['PATH']}", HEAVY_SYSTEMD_RUN="1", HEAVY_SLOTS="1")
+    e.pop("VIA", None)
+    return e, tmp, mem, up
+
+
+@pytest.mark.parametrize("wait_on", ["slot", "memory"])
+@pytest.mark.parametrize(("before", "after"), [(True, False), (False, True), (True, True)])
+def test_a_job_uses_the_user_manager_that_lives_after_the_wait(manager, wait_on, before, after):
+    """2026-12-25: the kernel killed the manager, and each job in the queue ended with no run."""
+    e, tmp, mem, up = manager
+    if before:
+        up.touch()
+    go = tmp / "go"
+    if wait_on == "slot":
+        first = start(e, "bash", "-c", f"touch {tmp}/held; until [ -e {go} ]; do sleep 0.1; done")
+        wait_for(tmp / "held")
+    else:
+        meminfo(mem, 2 * GB)
+    # 7: the code of the command. One line for each run: a failed command never starts twice.
+    job = start(e, "bash", "-c", f'echo "ran ${{VIA:-alone}}" >> {tmp}/runs; exit 7')
+    said = job.stderr.readline()
+    assert "Waiting" in said
+    up.touch() if after else up.unlink()
+    if wait_on == "slot":
+        go.touch()
+        assert first.wait(timeout=60) == 0
+    else:
+        meminfo(mem, 8 * GB)
+    _, err = job.communicate(timeout=60)
+    assert job.returncode == 7, err
+    assert (tmp / "runs").read_text().splitlines() == ["ran systemd" if after else "ran alone"]
+    assert ("does not answer now" in err) is (before and not after)
+
+
+@LINUX
+def test_the_room_and_the_floor_follow_the_new_cgroup(manager):
+    """The manager's limit is full. After its death, the lower limit of this shell counts, with its own floor."""
+    e, tmp, _, up = manager
+    own = next((ln[3:] for ln in Path("/proc/self/cgroup").read_text().splitlines() if ln.startswith("0::")), "/")
+    if own == "/":
+        pytest.skip("this shell has no cgroup of its own")
+    del e["HEAVY_CGROUP_PATH"]
+    uid = os.getuid()
+    limit(tmp, str(28 * GIB), 27 * GIB, level=f"user.slice/user-{uid}.slice/user@{uid}.service")
+    limit(tmp, str(2 * GIB), GIB, level=own.strip("/"))
+    up.touch()
+    job = start(e, "touch", str(tmp / "ran"))
+    assert "is 1024 MB, under the floor of 6144 MB" in job.stderr.readline()
+    up.unlink()
+    _, err = job.communicate(timeout=30)
+    assert job.returncode == 0 and (tmp / "ran").exists(), err
+
+
+def test_ctrl_c_ends_a_wait_with_a_check_that_hangs(manager):
+    e, tmp, _, _up = manager
+    (tmp / "bin" / "systemctl").write_text(f"#!/bin/bash\n: > {tmp}/asked\nexec sleep 30\n", encoding="utf-8")
+    job = start(e, "touch", str(tmp / "ran"), start_new_session=True)
+    wait_for(tmp / "asked")
+    os.killpg(job.pid, signal.SIGINT)
+    job.communicate(timeout=8)
+    assert job.returncode != 0 and not (tmp / "ran").exists()

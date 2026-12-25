@@ -47,6 +47,8 @@ __all__ = [
     "app_usage",
     "app_visible_orgs",
     "apply_discount_to_order",
+    "block_tier_change",
+    "cancel_tier_change",
     "capture_provider_refs",
     "count_redemptions",
     "create_order",
@@ -61,8 +63,10 @@ __all__ = [
     "deployment_row",
     "deployment_visible_orgs",
     "detach_provider",
+    "due_tier_changes",
     "ensure_identity",
     "ensure_organization",
+    "future_period_end",
     "grant_seats",
     "has_live_seat",
     "identity_id_for_email",
@@ -70,7 +74,9 @@ __all__ = [
     "insert_sandbox_step",
     "issue_deployment_key",
     "issue_discount_code",
+    "live_seat_tier",
     "lock_discount_capacity",
+    "lock_membership",
     "lock_org_owners",
     "lock_seat_capacity",
     "locked_balance",
@@ -118,13 +124,22 @@ __all__ = [
     "run_spend",
     "sandbox_step",
     "save_app_connection_settings",
+    "schedule_tier_change",
+    "scheduled_tier_change",
+    "seat_grid_plans",
+    "seat_label",
     "seat_rows",
+    "seat_tier_names",
+    "seat_tier_ranks",
     "set_deployment_app",
     "set_order_status",
     "set_provider_order_id",
+    "spend_named_seat_tier",
+    "tier_change_is_current",
     "try_assign_seat",
     "upsert_org_app",
     "usage_billed",
+    "waiting_tier_changes",
     "write_redemption",
 ]
 
@@ -291,7 +306,7 @@ def lock_seat_capacity(conn: Connection, *, org_id: str, plan_slug: str) -> None
     failure mode of this design is slowness, never an over-assignment.
 
     **Who takes it, stated honestly:** both arms of ``POST /registry/resolve``,
-    via the single ``_allocate_core_seat`` path, and ``POST /billing/seats``
+    via the single ``_allocate_member_seat`` path, and ``POST /billing/seats``
     (``main.py``) since task 6348, which closed the race that
     ``customer_console.md`` §6 CP-2b recorded.
     """
@@ -338,6 +353,285 @@ def holds_another_tier(conn: Connection, *, org_id: str, plan_slug: str, identit
     )
 
 
+def named_seat_tier(
+    conn: Connection, *, org_id: str, identity_id: str, for_update: bool = False
+) -> str | None:
+    """The seat tier that the invite named (043), or None when nobody named one.
+
+    It fetches and decides nothing. ``main._member_seat_tier`` picks the default.
+    A person with no membership row reads None too, and so does a person who
+    already spent the tier (:func:`spend_named_seat_tier`).
+
+    ``for_update`` locks the row of a person with a named tier. The sign-in sends
+    it, so it always locks the membership before the tier.
+    """
+    return conn.execute(
+        text(
+            "SELECT seat_tier FROM org_membership "
+            "WHERE organization_id = :org AND user_identity_id = :i "
+            "AND seat_tier IS NOT NULL" + (" FOR UPDATE" if for_update else "")
+        ),
+        {"org": org_id, "i": identity_id},
+    ).scalar_one_or_none()
+
+
+def spend_named_seat_tier(conn: Connection, *, org_id: str, identity_id: str) -> None:
+    """Clear the named tier, because the person holds a seat now.
+
+    The name of an invite counts for ONE seat. If it stayed, a released Pro seat
+    would come back at the next sign-in, and a full Pro pool would refuse a member
+    whom the admin had moved off Pro. From here the seat row says the tier.
+    """
+    conn.execute(
+        text(
+            "UPDATE org_membership SET seat_tier = NULL "
+            "WHERE organization_id = :org AND user_identity_id = :i "
+            "AND seat_tier IS NOT NULL"
+        ),
+        {"org": org_id, "i": identity_id},
+    )
+
+
+def seat_label(conn: Connection, *, plan_slug: str) -> str | None:
+    """The name of a seat for a person to read: ``Standard``, not ``core``.
+
+    ``seat_tier.display_name`` wins, because the catalog name of ``core`` is the
+    name of a product. ``active`` is not in the WHERE clause: this names a seat
+    that the org holds, and it sells nothing.
+    """
+    return conn.execute(
+        text(
+            """
+            SELECT COALESCE(t.display_name, p.name)
+            FROM plan_catalog p LEFT JOIN seat_tier t ON t.plan_slug = p.slug
+            WHERE p.slug = :slug
+            """
+        ),
+        {"slug": plan_slug},
+    ).scalar_one_or_none()
+
+
+def seat_grid_plans(conn: Connection) -> list[dict[str, Any]]:
+    """The plans that a seat grid may show, in catalog order.
+
+    Every active plan, and every seat tier even when it is inactive. An org can
+    hold seats of a tier that is not on sale (PLN-2), and those seats count.
+
+    ⚠️ Not :func:`active_plans`, which is what a customer may be SOLD. Not every
+    inactive plan either: an app seat and the retired Center plans stay hidden.
+    """
+    rows = conn.execute(
+        text(
+            """
+            SELECT p.slug, p.price_inr FROM plan_catalog p
+            WHERE p.active
+               OR EXISTS (SELECT 1 FROM seat_tier t WHERE t.plan_slug = p.slug)
+            ORDER BY p.sort_order, p.slug
+            """
+        )
+    )
+    return [{"slug": r[0], "price_inr": r[1]} for r in rows]
+
+
+def lock_membership(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
+    """Lock the membership row and return its status, or None when there is none.
+
+    A tier change takes it before any tier lock (PLN-3). Two changes of one
+    person then run one after the other.
+    """
+    return conn.execute(
+        text(
+            "SELECT status FROM org_membership "
+            "WHERE organization_id = :org AND user_identity_id = :i FOR UPDATE"
+        ),
+        {"org": org_id, "i": identity_id},
+    ).scalar_one_or_none()
+
+
+def seat_tier_ranks(conn: Connection) -> dict[str, int]:
+    """Each seat tier and its rank, the lowest first. ``active`` does not matter."""
+    return {
+        str(r[0]): int(r[1])
+        for r in conn.execute(text("SELECT plan_slug, rank FROM seat_tier ORDER BY rank"))
+    }
+
+
+def seat_tier_names(conn: Connection) -> list[dict[str, Any]]:
+    """Each seat tier with its name for a person to read, the lowest first."""
+    return [
+        dict(r)
+        for r in conn.execute(
+            text("SELECT plan_slug, display_name, rank FROM seat_tier ORDER BY rank")
+        ).mappings()
+    ]
+
+
+def live_seat_tier(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
+    """The tier of the member's live seat, or None. Migration 042 allows only one."""
+    return conn.execute(
+        text(
+            "SELECT plan_slug FROM seat_assignment "
+            "WHERE organization_id = :org AND user_identity_id = :i "
+            "AND released_at IS NULL AND is_seat_tier"
+        ),
+        {"org": org_id, "i": identity_id},
+    ).scalar_one_or_none()
+
+
+# ── A tier change that waits (044, PLN-3b) ──────────────────────────────────
+
+
+def future_period_end(conn: Connection, *, org_id: str) -> datetime | None:
+    """00:00 UTC of the end of the paid period, or None when it is not ahead.
+
+    None covers a trial, an org with no subscription and a lapsed period. In
+    each of them no paid time is left, so a downgrade applies at once.
+    """
+    return conn.execute(
+        text(
+            "SELECT ends_at FROM (SELECT current_period_end::timestamp AT TIME ZONE 'UTC' "
+            "AS ends_at FROM org_subscription WHERE organization_id = :org) s "
+            "WHERE ends_at > now()"
+        ),
+        {"org": org_id},
+    ).scalar_one_or_none()
+
+
+def schedule_tier_change(
+    conn: Connection,
+    *,
+    org_id: str,
+    identity_id: str,
+    from_tier: str,
+    to_tier: str,
+    effective_at: datetime,
+) -> datetime | None:
+    """Put the change in the member's one slot. A later request replaces it.
+
+    Returns the due time, or None when the same change already waits. That row
+    then keeps its first due time.
+    """
+    return conn.execute(
+        text(
+            """
+            INSERT INTO seat_tier_change AS c
+                (organization_id, user_identity_id, from_tier, to_tier, effective_at, created_at)
+            VALUES (:org, :i, :from_tier, :to_tier, :at, clock_timestamp())
+            ON CONFLICT (organization_id, user_identity_id) DO UPDATE
+                SET from_tier = EXCLUDED.from_tier, to_tier = EXCLUDED.to_tier,
+                    effective_at = EXCLUDED.effective_at, blocked_at = NULL,
+                    created_at = EXCLUDED.created_at
+                WHERE (c.from_tier, c.to_tier) <> (EXCLUDED.from_tier, EXCLUDED.to_tier)
+            RETURNING effective_at
+            """
+        ),
+        {
+            "org": org_id,
+            "i": identity_id,
+            "from_tier": from_tier,
+            "to_tier": to_tier,
+            "at": effective_at,
+        },
+    ).scalar_one_or_none()
+
+
+def scheduled_tier_change(
+    conn: Connection, *, org_id: str, identity_id: str, for_update: bool = False
+) -> dict[str, Any] | None:
+    """The change that waits for this member, or None. ``due`` compares with now()."""
+    row = conn.execute(
+        text(
+            "SELECT from_tier, to_tier, effective_at, blocked_at, effective_at <= now() AS due "
+            "FROM seat_tier_change WHERE organization_id = :org AND user_identity_id = :i"
+            + (" FOR UPDATE" if for_update else "")
+        ),
+        {"org": org_id, "i": identity_id},
+    ).mappings().first()
+    return None if row is None else dict(row)
+
+
+#: The one rule of a CURRENT change: it starts at the seat that the member holds
+#: now, and that seat was there when the admin asked. ``tier_change_is_current``
+#: says why.
+_CURRENT_TIER_CHANGE = (
+    "FROM seat_tier_change c JOIN seat_assignment a "
+    "ON a.organization_id = c.organization_id "
+    "AND a.user_identity_id = c.user_identity_id AND a.plan_slug = c.from_tier "
+    "AND a.released_at IS NULL AND a.assigned_at <= c.created_at "
+)
+
+
+def tier_change_is_current(conn: Connection, *, org_id: str, identity_id: str) -> bool:
+    """False when the member took the present seat AFTER the change was asked.
+
+    A release drops the change, but the two can cross in one instant. The change
+    then outlives its seat, and it must not lower a seat that came later.
+    """
+    return conn.execute(
+        text(
+            f"SELECT 1 {_CURRENT_TIER_CHANGE}"
+            "WHERE c.organization_id = :org AND c.user_identity_id = :i"
+        ),
+        {"org": org_id, "i": identity_id},
+    ).first() is not None
+
+
+def waiting_tier_changes(conn: Connection, *, org_id: str) -> list[dict[str, Any]]:
+    """Each change of the org that waits and is current, in ONE query (PLN-5a).
+
+    A change that outlived its seat is left out. The sweep drops it later.
+    """
+    return [
+        dict(r)
+        for r in conn.execute(
+            text(
+                "SELECT u.email AS member_email, c.to_tier, t.display_name AS to_name, "
+                f"c.effective_at, c.blocked_at IS NOT NULL AS blocked {_CURRENT_TIER_CHANGE}"
+                "JOIN user_identity u ON u.id = c.user_identity_id "
+                "JOIN seat_tier t ON t.plan_slug = c.to_tier "
+                "WHERE c.organization_id = :org ORDER BY u.email"
+            ),
+            {"org": org_id},
+        ).mappings()
+    ]
+
+
+def cancel_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
+    """Drop the change that waits. Returns the tier it would have given, or None."""
+    return conn.execute(
+        text(
+            "DELETE FROM seat_tier_change "
+            "WHERE organization_id = :org AND user_identity_id = :i RETURNING to_tier"
+        ),
+        {"org": org_id, "i": identity_id},
+    ).scalar_one_or_none()
+
+
+def block_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> bool:
+    """Mark that the lower tier was full at the due time. True the first time only."""
+    return conn.execute(
+        text(
+            "UPDATE seat_tier_change SET blocked_at = now() WHERE organization_id = :org "
+            "AND user_identity_id = :i AND blocked_at IS NULL"
+        ),
+        {"org": org_id, "i": identity_id},
+    ).rowcount == 1
+
+
+def due_tier_changes(conn: Connection) -> list[tuple[str, str, str]]:
+    """``(org, identity, email)`` of each change whose time has come, oldest first."""
+    return [
+        (str(r[0]), str(r[1]), str(r[2]))
+        for r in conn.execute(
+            text(
+                "SELECT c.organization_id, c.user_identity_id, u.email FROM seat_tier_change c "
+                "JOIN user_identity u ON u.id = c.user_identity_id "
+                "WHERE c.effective_at <= now() ORDER BY c.effective_at, c.created_at"
+            )
+        )
+    ]
+
+
 def try_assign_seat(
     conn: Connection, *, org_id: str, plan_slug: str, identity_id: str, source: str = "alacarte"
 ) -> bool:
@@ -376,7 +670,17 @@ def release_seat(conn: Connection, *, org_id: str, plan_slug: str, identity_id: 
     Sets ``released_at`` rather than deleting the row: who held which seat when
     is the audit trail behind an invoice, and the partial unique index means a
     released seat does not block the same member being re-assigned later.
+
+    It first drops a scheduled tier change (044) that starts at this seat. Every
+    writer takes that row before the seat row, so no two wait in a circle.
     """
+    conn.execute(
+        text(
+            "DELETE FROM seat_tier_change WHERE organization_id = :org "
+            "AND user_identity_id = :identity AND from_tier = :plan"
+        ),
+        {"org": org_id, "plan": plan_slug, "identity": identity_id},
+    )
     row = conn.execute(
         text(
             """
@@ -3105,7 +3409,9 @@ def app_usage(
     }
 
 
-def add_invited_member(conn: Connection, *, org_id: str, identity_id: str) -> tuple[bool, str]:
+def add_invited_member(
+    conn: Connection, *, org_id: str, identity_id: str, seat_tier: str | None = None
+) -> tuple[bool, str]:
     """Create an ``invited`` membership, or put a ``removed`` one back to ``invited``.
 
     CP-2f / D50.2 — the ONLY member-add writer besides ``provision``'s founder
@@ -3142,22 +3448,27 @@ def add_invited_member(conn: Connection, *, org_id: str, identity_id: str) -> tu
     second grant vocabulary root ``CLAUDE.md`` §5 forbids by name — as well as
     letting a customer admin create registry admins through an invite.
 
-    ⚠️ **This writes no seat.** A membership row is not a seat: Core-seat burn
-    stays at first resolve (D19.3 / D32.5, ``main._allocate_core_seat``).
+    **``seat_tier``** (PLN-2) is the tier that the first sign-in takes, once. None
+    means that nobody named one. A reinstatement writes it again, so an old
+    invite to a higher tier never comes back. No HTTP door sends it yet: PLN-4
+    adds that field, with a gate on who may name a paid seat.
+
+    ⚠️ **This writes no seat.** A membership row is not a seat: the seat burn
+    stays at first resolve (D19.3 / D32.5, ``main._allocate_member_seat``).
     """
     row = conn.execute(
         text(
             """
             INSERT INTO org_membership
-                (organization_id, user_identity_id, status)
-            VALUES (:org, :i, 'invited')
+                (organization_id, user_identity_id, status, seat_tier)
+            VALUES (:org, :i, 'invited', :tier)
             ON CONFLICT (organization_id, user_identity_id) DO UPDATE
-                SET status = 'invited'
+                SET status = 'invited', seat_tier = EXCLUDED.seat_tier
                 WHERE org_membership.status = 'removed'
             RETURNING status, (xmax = 0) AS inserted
             """
         ),
-        {"org": org_id, "i": identity_id},
+        {"org": org_id, "i": identity_id, "tier": seat_tier},
     ).first()
     if row is not None:
         # `xmax = 0` is true for a row this statement INSERTED and false for
@@ -3288,6 +3599,7 @@ def remove_member(
         ),
         {"org": org_id, "i": identity_id},
     )
+    cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
     released = conn.execute(
         text(
             """
@@ -3488,7 +3800,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
 
     **Bounded queries, never N+1.** Four statements regardless of how many
     organizations exist: the org/subscription/balance join, the effective seat
-    grants, the live assignment counts, and the active catalog. A per-org loop
+    grants, the live assignment counts, and the plans of a seat grid. A per-org loop
     that called :func:`billing_summary`'s helpers would issue O(orgs * plans)
     round trips on a staff surface that lists every customer.
 
@@ -3566,7 +3878,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
     ):
         assigned[(str(r[0]), r[1])] = int(r[2])
 
-    plans = active_plans(conn)  # the ONE active-catalog read, in catalog order
+    plans = seat_grid_plans(conn)  # the same plans as the grid of one org
 
     summary: list[dict[str, Any]] = []
     for o in orgs:

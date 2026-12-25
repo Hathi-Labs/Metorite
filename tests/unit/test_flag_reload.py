@@ -390,6 +390,7 @@ _READERS = {
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
+    "STUDIO_APP_EXPORTS_ORGS": ("gateway.routes.studio.flags", "app_exports_allowed"),
     "STUDIO_APP_INDEX_ORGS": ("acb_common.studio_flags", "app_index_on"),
     "STUDIO_APP_ROLES_ORGS": ("acb_common.studio_flags", "app_roles_on"),
     "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
@@ -399,6 +400,7 @@ _READERS = {
     "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_CORE_READS_ORGS": ("gateway.routes.studio.flags", "core_reads_allowed"),
+    "STUDIO_CORE_WRITES_ORGS": ("gateway.routes.studio.flags", "core_writes_allowed"),
     "STUDIO_DATA_HANDOVER_ORGS": ("gateway.routes.studio.flags", "data_handover_allowed"),
     "STUDIO_DATA_MIGRATE_ORGS": ("gateway.routes.studio.flags", "data_migrate_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
@@ -455,6 +457,9 @@ _READERS = {
 _NEEDS = {
     # STU-MCP S1: the reader also needs the folder flag (ai_studio.md §6.9).
     "STUDIO_MCP_PUBLISH_ORGS": ("STUDIO_FOLDER_ORGS",),
+    "STUDIO_CORE_WRITES_ORGS": (
+        "APP_REQUESTS_ORGS", "STUDIO_CORE_READS_ORGS", "STUDIO_DOOR_OPS_ORGS",
+    ),
     # STU-MCP S3a: the reader needs the publish flag, which needs the folder flag.
     "STUDIO_DATA_HANDOVER_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
     "STUDIO_DATA_MIGRATE_ORGS": ("STUDIO_DATA_HANDOVER_ORGS", "STUDIO_MCP_PUBLISH_ORGS",

@@ -34,6 +34,7 @@ from gateway.routes.projects.agent_review import close_review_bells_many, restor
 from gateway.routes.projects.authority import (
     ASSIGN_ADD_REFUSED,
     GRANT_IN_USE,
+    REMOVED_REFUSED,
     assert_admin_remains,
     assert_may_add_grant,
     assert_may_archive_project,
@@ -55,6 +56,8 @@ from gateway.routes.projects.authority import (
     members_on,
     project_admins,
     project_reach,
+    refuse_removed,
+    removed_among,
 )
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
@@ -99,6 +102,7 @@ from gateway.routes.projects.core import (
     root_project_id,
     router,
     row_to_dict,
+    seed_order_board,
     status_owner_id,
     task_visibility_clause,
     update_row,
@@ -1533,7 +1537,7 @@ async def get_node_summary(
 async def _seed_root(db: Any, project_id: str, created_by: str) -> None:
     """Give a new root project a working board.
 
-    Statuses, types and one list view. The counter row is NOT seeded here — it
+    Statuses, types, one list view and the Board view. The counter row is NOT seeded here — it
     is created by ``next_task_number``'s upsert on the first task, so there is
     one place that can allocate a number and no way to have a counter without
     having gone through it.
@@ -1560,14 +1564,7 @@ async def _seed_root(db: Any, project_id: str, created_by: str) -> None:
         "config": {"sort_by": "created_at", "filters": {"include_subtree": True}},
         "position": 100.0, "created_by": created_by,
     })
-    await insert_row(db, "pm_views", {
-        "project_id": project_id, "name": "Board", "view_type": "board",
-        "config": {
-            "column_by": "status", "sort_by": "manual",
-            "filters": {"include_subtree": True},
-        },
-        "position": 200.0, "created_by": created_by,
-    })
+    await seed_order_board(db, project_id, created_by)
 
 
 @router.post("/nodes", status_code=201)
@@ -1636,6 +1633,10 @@ async def create_node_in(
     name = values["name"]
     parent_id = values.get("parent_project_id")
     parent_row = None
+    # PJM-7: the accounts of the lead and of the creator, who both get a role,
+    # come before the project, as in a removal.
+    gone = await removed_among(db, user.organization_id, [
+        values.get("lead"), actor(user) if members_on(user) else None])
     if parent_id:
         # Creating INSIDE a project requires seeing it — otherwise a caller
         # could graft a subtree onto another department by guessing an id,
@@ -1699,6 +1700,7 @@ async def create_node_in(
     # WS-64 OP-8 (D-OP-11). The lead IS delete and grant authority, so
     # naming one is a grant write. After the parent's 404.
     await assert_may_name_lead(db, user, parent_row, values.get("lead"))
+    refuse_removed(gone)
 
     # WS-29a. This is the ONE place in the package that decides a tenant:
     # `pm_projects` is the root of every other `pm_*` row, and migration
@@ -1737,6 +1739,9 @@ async def create_node_in(
                 "project_id": project_id, "subject": "org",
                 "created_by": actor(user),
             })
+    else:
+        # A root gets its board from `_seed_root`.
+        await seed_order_board(db, project_id, actor(user))
     if kind == "project" and tree_owner is None:
         # Rule 11: the maker of a space, a project or a sub-project runs it.
         await grant_creator(db, values["organization_id"], project_id, actor(user))
@@ -2578,6 +2583,11 @@ async def read_project_audience(
             answer["may_add"] = scope.may_add
             # The chat quotes the reason, and it never writes its own.
             answer["refused"] = "" if scope.may_add else ASSIGN_ADD_REFUSED
+            if scope.may_add and (gone := await removed_among(
+                    db, user.organization_id, answer["joins"], hold=False)):
+                # PJM-7: a Confirm could only fail.
+                answer["may_add"] = False
+                answer["refused"] = REMOVED_REFUSED.format(who=", ".join(gone))
         return answer
 
 
@@ -2636,11 +2646,14 @@ async def create_grant(
         node = await load_visible_project(db, vis, project_id)
         # PJM-1. The lock comes before the right is read. A person whose role a
         # second writer takes away at this moment must not write it back.
+        # PJM-7: the account comes before the project, as in a removal.
+        gone = await removed_among(db, getattr(node, "organization_id", None), [subject])
         await lock_grants(db, user, project_id)
         # WS-64 OP-8 (D-OP-11). A lead or a Projects admin, nobody else.
         # OP-6b fix round 1: never on a personal tree, for anyone.
         # PJM-3: or a person who joins an open project.
         await assert_may_add_grant(db, user, node, subject, payload.role)
+        refuse_removed(gone)
         # OP-6b fix round 1: a group that does not exist lets nobody in.
         await assert_grant_group_exists(
             db, getattr(node, "organization_id", None), subject,

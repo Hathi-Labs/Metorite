@@ -3771,7 +3771,9 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/packSwi
 
 ## 10. Retire the specialist assistants (RSA, owner 2026-11-30)
 
-**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749) and RSA-2a (CRM, task 4564) are BUILT, dark (2026-12-24). RSA-3 and RSA-4 are DESIGN. The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
+**Status:** RSA-2 is BUILT, dark (task 4550, 2026-11-30). RSA-2c (WhatsApp, task 6749), RSA-2a (CRM, task 4564) and RSA-2d (`task-manager` and `apis-config`, task 6759) are BUILT, dark (2026-12-24). RSA-3 (task 4551) has rows H, I and M BUILT, dark, and its other rows and RSA-4 are DESIGN.
+
+The rest of this section is the audit RSA-1 (task 4549, epic 4547), and it changes no code. The audit checked each anchor against the code of `eb074e817f` on 2026-11-30. Main moved after that.
 
 The line numbers of `tool_packs.py` and `_tool_injection.py` shifted by about 30 lines, and some of them moved more. The builder finds each anchor again by its name.
 
@@ -3789,7 +3791,19 @@ Then the owner wrote: "go ahead, start building in your suggested order".
 
 **WhatsApp joined on 2026-12-24.** The owner wrote in chat: "I think something that I was doing was still calling the WhatsApp agent. I think we should remove and cut all of that system out so that there's no confusion whatsoever, and we use the tools-on-the-fly system unless it's still critical in some places." So `whatsapp-assistant` retires too (RSA-2c, §10.7). The owner also asked for a decision on each other agent in `apps/agents`.
 
-**What it did not retire on 2026-11-30.** The owner named three apps only. `whatsapp-assistant`, `apis-config` and `app-builder` keep their specialist tools. The golden `tests/unit/golden/tool_search_off.json` shows these three tools in each of its turns. Question RSA-Q1 (§10.9) asks about them.
+**The decision for each other agent (RSA-2d, task 6759, 2026-12-24).** A run is a model turn of the agent itself. An agent that only owns packs never runs.
+
+| Agent | Who calls it | Decision | Reason |
+|---|---|---|---|
+| `apis-config` | The hand-off tool and the registry block of the one assistant, the chat picker, the two batch routes, and the Projects dispatch (row I, off by default) | Retire (RSA-2d) | The `org-admin` pack reads, tests and proposes an API connection. The one assistant searches the web itself |
+| `task-manager` | The chat rail of `/tasks`, the chat picker, the two batch routes, and the Projects dispatch (row I, off by default). It is no hand-off tool, because its registry label is Copilot (`loader.may_delegate_to`) | Retire (RSA-2d) | The Projects packs work on the same tasks (D52 to D54). `/tasks` is `preview` |
+| `org-admin` | Nobody. It owns the `org-admin` pack and others, and it is in `PACK_ONLY_OWNERS` | Keep | It never runs. It is the module that builds the tools |
+| `settings-keeper` | Nobody. It owns the `settings` pack, the same way | Keep | The same reason |
+| `studio-builder` | Nobody. It owns the Studio packs, the same way | Keep | The same reason |
+| `worker` | `spawn_subagents` and the headless turn (`gateway/jobs/headless_turn.py`). It is in `_INTERNAL_AGENTS`, so no picker shows it | Keep | It serves the parallel reads. It holds no app tools |
+| `app-builder` | The hand-off tool of the one assistant, the chat picker, the editor page `/build/apps/<slug>/edit`, the Studio entry of `cp/lib/nav.ts`, the two batch routes, and the Projects dispatch (row I) | Keep | Owner call (`loader.COPILOT_SPECIALIST_ALLOWED`). It edits old App Workshop apps |
+
+**What it did not retire on 2026-11-30.** The owner named three apps only. On that day `whatsapp-assistant`, `apis-config` and `app-builder` kept their specialist tools. The golden `tests/unit/golden/tool_search_off.json` shows these three tools in each of its turns. Question RSA-Q1 (§10.9) asks about them.
 
 **What it amends.** D117 says that only the owner reopens it, and the owner did so on 2026-11-30. These rules change:
 
@@ -3840,17 +3854,19 @@ A batch run with no org and no `source` in its payload logs `run_missing_org` wi
 
 | Row | Caller | Where | Agents | What RSA-3 does |
 |---|---|---|---|---|
-| A | The email draft consult | `gateway/routes/email/automation/drafting.py:1746` (`_CONSULT_AGENTS`), run at `:2301` | CRM and Projects | Move it to a read-only run of the orchestrator with the `crm-records` and `projects` read tools |
+| A | The email draft consult | `gateway/routes/email/automation/drafting.py:1746` (`_CONSULT_AGENTS`), run at `:2301` | CRM and Projects | BUILT (task 4551), dark. For an organization on the flag, `orchestrator/consult.py` runs the orchestrator with the read tools of one pack and no other tool, with `no_egress`. It acts as the member who drafts, or as the owner of the mailbox in a background job. A run that cannot start keeps the specialist, such as Projects in a covered organization. RSA-4 removes that path |
 | B | The meeting notes copilot | `gateway/routes/notes/copilot_context.py:69-79` and `:279-282`, call at `:237-244` | Projects | Move it to a read-only run of the orchestrator with the `projects` read tools |
 | C | The batch path of a hand-off tool | `orchestrator/agents.py:1059` (`delegate_to_agent`), `:1182` (a specialist tool with no queue), `acb_skills/agent_tools.py:225` and `:407` | Any | RSA-2 refuses each name of `RETIRED_OWNERS` only in a run that holds a non-read-only pack record, in an org that is not covered (§10.7, point B2c). A shared room, a delegated run, a run with no card and a batch run keep the hand-off. RSA-3 moves each of them |
 | D | `call_agent_background` | `acb_skills/agent_tools.py:921`, run at `:961` | Any | The same rule as row C. The function asks `pack_only_refusal` today (`:944`), and RSA-2 adds the retired-owner refusal beside it, for a run with a record. A run with no record keeps the hand-off until RSA-3 |
 | E | The member's own WhatsApp turn | `gateway/routes/whatsapp_channel/bot_run.py:134` runs `orchestrator`. G2 gives it read tools only (`orchestrator/executor.py:6362-6440`, `:2390-2396`) | Projects and Email | Give the G2 record the write tools of `ALLOWED_ACTS` and `EMAIL_ACTS` (`acb_skills/whatsapp_acts.py:64-68`, `:564`). Else keep the specialist, because WhatsApp shows no card (D115) |
 | F | The Email rail and the Projects rail | `cp/app/email/components/EmailAssistantChat.tsx:48`, `cp/app/projects/components/AssistantRail.tsx:58-59` and `:387`, `cp/lib/projectsAgent.ts:13` | Email and Projects | A new rail chat goes to the one assistant, with the pack of its app pinned (OA-10 item 3) |
 | G | An old chat with a specialist | `/agent/run/stream` (`gateway/routes/agent.py:3216`), `cp/app/chat/page.tsx:669-721` and `:1307-1326` | Each owner of `RETIRED_OWNERS` | RSA-Q2 is decided: the next turn runs on the one assistant, with the pack of its app pinned. An old WhatsApp chat has no pack to pin. RSA-4 builds it |
-| H | `/agent/run` and `/agent/run/async` | `gateway/routes/agent.py:5456` and `:5525` | Any | Refuse each name of `RETIRED_OWNERS`, behind the flag |
-| I | The Projects assignment dispatch | `gateway/routes/projects/agent_dispatch.py:478-525`, flag `PROJECTS_AGENT_DISPATCH` (`:118`, default off) | Any `agent:<name>` assignee | Refuse each name of `RETIRED_OWNERS` as an assignee, or move the run to the orchestrator with the Projects packs |
+| H | `/agent/run` and `/agent/run/async` | `_refuse_retired_agent` in `gateway/routes/agent.py` | Any | BUILT, dark (RSA-3, 2026-12-24). Each route answers 410 for a name of `RETIRED_OWNERS`, behind the flag, before it checks the access and before it writes a row. A covered org gets the 410 too, because no caller of the product sends these names and §10.8 allows no flip for such an org. The stream route stays for row G |
+| I | The Projects assignment dispatch | `gateway/routes/projects/agent_dispatch.py:478-525`, flag `PROJECTS_AGENT_DISPATCH` (`:118`, default off) | Any `agent:<name>` assignee | BUILT (task 4551). `run_check` refuses each name of `RETIRED_OWNERS` for the organization of the event, before the access check and again at the start of the run. The task gets one row, "The run did not start", which names the assistant in Chat. The assignee stays on the task. The assignee picker offers no retired agent |
 | J | The agent step of a workflow | `gateway/routes/workflows/service.py:319-345`, `gateway/routes/workflows/engine/handlers.py:185`, payload `source=workflow` | Any | Removed by WFC-5 (task 4591, owner 2026-11-30): validate, publish and the run refuse a retired name. Production held no such step on 2026-11-30 |
 | K | A covered org (H-236) | `_drop_pack_covered` (`orchestrator/_tool_injection.py:4025-4042`) builds an empty Projects pack | Projects | Keep the specialist, because the sandbox pins its tool list (`tests/unit/test_delegation_no_egress.py:882`) |
+| L | The rail of My Tasks | `cp/app/tasks/components/AssistantRail.tsx:32`, `cp/lib/nav.ts:307`, `cp/app/tasks/components/TaskSettingsModal.tsx:93` | `task-manager` | A new rail chat goes to the one assistant, with the `projects` pack pinned, as in row F. RSA-2e closed the open gaps that blocked this row |
+| M | The chat pickers | `_stamp_retired` in `gateway/routes/agent.py`, `cp/lib/offeredAgents.ts` | Each owner of `RETIRED_OWNERS` | BUILT, dark (RSA-3, 2026-12-25). `GET /agent` marks each retired entry for a member of an org on the flag. The picker of `/chat`, the agent switch and the room panel leave a marked entry out, and `/agents` shows no Chat link for it. The entry stays in the list, because an old chat reads its name and its tier there until row G. A picker that repairs an old conversation with no known agent still draws each one. The list for a gateway that is down names the one assistant only |
 
 **A kept row blocks RSA-4.** RSA-4 refuses each run of a retired owner, so a row that keeps a specialist blocks RSA-4 for that owner. The owner decided each keep on 2026-11-30. RSA-3 gives WhatsApp the pack writes that park today, and that ends row E (RSA-Q3). WFC-5 (task 4591) ends row J. Row K stays until the owner decides the sandbox scope (RSA-Q5).
 
@@ -3931,7 +3947,7 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
   - A `read_only` WhatsApp turn keeps both specialists (point B2b).
   - An admin who turned a family off sees the plain off line (point B4).
   - The instructions compare of §10.5 item 8 is in the PR body.
-- **B2a, a covered org.** `_drop_pack_covered` (`orchestrator/_tool_injection.py:4025`) builds an EMPTY Projects pack for a covered org. Without a rule, the retired set would remove the Projects specialist, and the org would lose Projects in chat. So a covered org keeps the specialist, and `RETIRED_OWNERS` acts for no covered org. Test: `test_specialists_retired.py::test_covered_org_keeps_projects_specialist`. It runs with the flag on and a covered scope, and it asserts that `projects_assistant` is in the request. RSA-Q5 asks the owner about this.
+- **B2a, a covered org.** `_drop_pack_covered` (`orchestrator/_tool_injection.py:4025`) builds an EMPTY Projects pack for a covered org. Without a rule, the retired set would remove the Projects specialist, and the org would lose Projects in chat. So a covered org keeps the specialist, and `RETIRED_OWNERS` acts for no covered org in the chat. Test: `test_specialists_retired.py::test_covered_org_keeps_projects_specialist`. It runs with the flag on and a covered scope, and it asserts that `projects_assistant` is in the request. RSA-Q5 asks the owner about this.
 - **B2b, a read-only WhatsApp turn.** G2 passes `read_only=True` to `_apply_tool_packs` (`:4844`), and the function keeps each specialist in that turn (`:4957`, `specialists = {}`). `RETIRED_OWNERS` removes none of them in a read-only turn, until RSA-Q3 and row E of §10.4 are done. Test: `test_specialists_retired.py::test_read_only_whatsapp_turn_keeps_both_specialists`. It asserts `email_assistant` and `projects_assistant` in the request, with the flag on.
 - **B2c, where a refusal acts.** The refusal in `call_agent`, `call_agents_parallel`, `delegate_to_agent` and `call_agent_background` acts only in a run that holds a non-read-only pack record, in a non-covered org. `PackRun.refusal` already returns None for a read-only record. The new rule adds the same exit for a run with no record, a covered org and a delegated run. Tests: `test_specialists_retired.py::test_refusal_needs_a_pack_record` and `::test_shared_room_delegated_no_card_and_batch_keep_the_hand_off`. The second test has one case for each of the four runs.
 - **B3, the plain sentence.** `acb_skills/tool_packs.py` holds one constant, `LOAD_RETIRED_PLAIN`. Its exact text is:
@@ -4014,6 +4030,39 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 | Lists of the Business inbox: `whatsapp_brief`, `whatsapp_waiting_on`, `whatsapp_my_commitments` | No home, by choice. No row exists to list. When an org connects a Business number, a `whatsapp-inbox` pack takes these tools from the module of the agent. Do not build it before |
 
 - **Fence.** `tests/unit/test_specialists_retired.py`. Its `test_each_whatsapp_act_has_a_named_home` reads the table above against the `own_tool_scope` of the agent.
+
+**RSA-2d (task 6759).** *The task manager and the API assistant.* As built, 2026-12-24.
+
+- **What changed.** `RETIRED_OWNERS` and `NO_PERSONA_BULLETS` hold both names. Neither agent owns a pack, and no text of the persona or of a docstring names one. Each rule of RSA-2 acts for them.
+- **What the chat loses with the flag on.** The hand-off tool `apis_config`. `task-manager` was no hand-off tool, so its name only joins the refusals.
+- **What stays.** Both agents still run where a member opens them: the rail of `/tasks`, an old chat and the picker. Rows L and M of §10.4 hold those callers. The functions of `skill_my_tasks` stay, because the calendar packs build their tools from them.
+
+| Acts of `task-manager` | Where each act goes |
+|---|---|
+| Read one task or its subtasks: `my_tasks_detail`, `my_tasks_subtasks` | `task_detail` of `projects`. `my_task` of `projects` gives my own overlay of the task: the energy, the context and my time block |
+| List my tasks: `my_tasks_list` | `my_work` of `projects`. RSA-2e (task 6762) gave it the Next, Waiting, Someday and Reference lists, and a filter by context. The Waiting list says who each task waits on, and since when. `list_tasks` finds a word in the title or the description |
+| List projects: `my_tasks_list_projects` | `projects_tree` of `projects` for the company projects, and `my_areas` of `projects-reminders` for my private Areas |
+| Find a person: `my_tasks_people` | `people_for` of `projects`, by name, address or title, 8 rows at most. `people_directory` of `people` searches by title, department and team, and by skill with the HR right. `fit_for_task` of `projects-plan` ranks people for one task by skill |
+| Capture: `my_tasks_capture`, `my_tasks_capture_many` | `create_personal_task` of `projects`, one call for each task. The model splits a paragraph itself. Nothing skips a duplicate |
+| Triage: `my_tasks_clarify`, `my_tasks_organize`, `my_tasks_move` | `set_my_overlay`, `update_task`, `move_task` and `defer` of `projects`. The model proposes the next step itself |
+| Change: `my_tasks_update`, `my_tasks_complete`, `my_tasks_set_stage`, `my_tasks_delegate`, `my_tasks_add_subtasks` | `update_task`, `complete`, `assign` and `add_subtasks` of `projects`. `set_my_overlay` and `defer` hold my context, energy, deep work and snooze date. A delegation is `assign` and then `set_my_overlay` with the list WAITING and the person |
+| Archive: `my_tasks_archive` | `archive_task` and `unarchive_task` of `projects-bulk` |
+| Plan a project: `my_tasks_plan_project` | `propose_plan` and `create_project` of `projects-plan` |
+| The day: `my_tasks_schedule`, `my_tasks_unschedule`, `my_tasks_list_schedule`, `my_tasks_plan_day`, `my_tasks_replan_day`, `my_tasks_rollover`, `my_tasks_day_digest`, `my_tasks_set_one_thing` | The same tools, in the `calendar-day` pack |
+| No connector: `my_tasks_accounts`, `my_tasks_sync` | No home, by choice. Each one only answers that no outside tool exists (D52) |
+| The health of my lists: `my_tasks_inbox_insights` | `my_work` of `projects` with `view="health"`. It reads `GET /projects/my/health`, which gives the answer of the old route from the one function (RSA-2e) |
+| My estimates: `my_tasks_estimate_stats` | `my_tasks_day_digest` of `calendar-day` says how far my tasks run over the estimate. The End of day screen also gives the number of timed tasks |
+
+| Tools of `apis-config` | Where each act goes |
+|---|---|
+| `web_search`, `fetch_page`, `ask_questions`, `emit_generative_ui` | The one assistant holds each of them in every turn |
+| `save_note` | `save_memory` of the one assistant. It saves a fact about the member, and not a notes file. The flag ORCHESTRATOR_FLOOR_TRIM takes this note tool out |
+| `recall_notes` | `remember` and `recall_timeline` of the one assistant. The same flag takes this note tool out |
+| `install_dependency` | No home, by choice. The set-up of an API needs no Python package in the chat |
+
+- **The set-up of an API.** Where `TOOL_PACKS` names `org-admin`, that pack gives `discover_api_setup`, `read_integrations` and `probe_integration`, and the routes decide the right of the member. In each other org the chat searches the web for the steps. `apis-config` had no other tool for it.
+- **The rule on secrets.** `apis-config` never asked a member to paste a key into the chat, and no text of the one assistant said so. So its entry in `RETIRED_PERSONA_SWAPS` puts that rule in the persona of each run that retires it. With the flag off, the persona does not change.
+- **Fence.** `tests/unit/test_specialists_retired.py`. Its `test_each_act_of_the_two_agents_has_a_named_home` reads both tables against the tools of the agents. It also checks that each home tool is in the pack that its row names.
 
 **RSA-3 (task 4551).**
 

@@ -266,7 +266,7 @@ def test_apply_write_calls_the_check_on_the_update_path() -> None:
     _, change = _apply_write_parts()
     call = "await _check_files(db, batch, oid, str(step.record_id), held, changes, mark.after"
     assert call in change
-    assert change.index("_check_write(held, mark.after, checked)") < change.index(
+    assert change.index("_check_write(held, mark.after, checked") < change.index(
         call) < change.index("_formulas(") < change.index("_UPDATE_RECORD_SQL")
     calls = ast.unparse(_function(_STORE, "_check_files"))
     assert "_claim_files(db, batch, oid, rid, moves.added, held_first=True)" in calls

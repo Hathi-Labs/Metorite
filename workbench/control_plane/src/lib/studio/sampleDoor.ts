@@ -19,7 +19,8 @@
 import { samplePlaces, type PlaceDoor } from "@/lib/maps/place";
 import { sampleRoute, type RouteDoor } from "@/lib/maps/route";
 import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
-import { isCoreRead } from "./doorVet";
+import { isCoreRead, isCoreWrite } from "./doorVet";
+import { PREVIEW_WRITE_SENTENCE } from "./doorWords";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
@@ -209,6 +210,8 @@ export function makeSampleDoor(
     },
     async run(action, given): Promise<ActionResult> {
       await wait();
+      // BRAIN-8c: a preview changes no CRM deal and adds no task, and it never says that it did.
+      if (isCoreWrite(action)) return { ok: false, message: PREVIEW_WRITE_SENTENCE };
       // STU-FILE Q6, on the code-first fact: a file never rides in a write, as on the real door.
       if (codeFirst && holdsBytes(given)) return { ok: false, message: BYTES_REASON };
       // STU-CF-R3, dark by STU-LAND: the body shape of the real door, whatever the screen passed.

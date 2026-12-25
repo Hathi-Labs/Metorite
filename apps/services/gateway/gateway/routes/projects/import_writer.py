@@ -46,7 +46,12 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from fastapi import HTTPException
-from gateway.routes.projects.authority import grant_creator
+from gateway.routes.projects.authority import (
+    REMOVED_REFUSED,
+    grant_creator,
+    project_members_allowed,
+    removed_among,
+)
 from gateway.routes.projects.core import (
     ACTOR_VIA,
     _log,
@@ -58,6 +63,7 @@ from gateway.routes.projects.core import (
     record_activity,
     reserve_task_numbers,
     resolve_visibility_for,
+    seed_order_board,
     status_order_sql,
     status_owner_id,
     update_row,
@@ -516,6 +522,9 @@ async def _write_nodes(
             node_ids[spec.ref] = node_id
             created_nodes.append(node_id)
             root_of[spec.ref] = root_of[spec.parent_ref] if spec.parent_ref else node_id
+            if spec.kind != "space":
+                # A space gets its board from `_seed_root`.
+                await seed_order_board(db, node_id, admin)
             if spec.kind == "space":
                 counts["spaces"] += 1
                 await _seed_root(db, node_id, admin)
@@ -528,8 +537,7 @@ async def _write_nodes(
                         "created_by": admin,
                     },
                 )
-                # PJM-5 (D-OP-18 rule 11). The person who imports runs the space.
-                await grant_creator(db, organization_id, node_id, admin)
+                await _importer_runs_space(db, organization_id, node_id, admin)
                 await record_activity(
                     db,
                     activity_type="system",
@@ -879,6 +887,17 @@ async def target_statuses(
     if target.kind != "existing" and new_space_too:
         lanes += [(n, c) for n, c in seed if n.lower() not in {x.lower() for x, _ in lanes}]
     return lanes, reserved
+
+
+async def _importer_runs_space(
+    db: Any, organization_id: str, node_id: str, admin: str,
+) -> None:
+    """The person who imports is a project admin of the new space (PJM-5, rule
+    11), but not when an admin removed them since the start (PJM-7)."""
+    if project_members_allowed(str(organization_id)) and (
+            gone := await removed_among(db, organization_id, [admin])):
+        raise ImportRefused(REMOVED_REFUSED.format(who=", ".join(gone)))
+    await grant_creator(db, organization_id, node_id, admin)
 
 
 async def _check_grant(db: Any, organization_id: str, grant: str) -> None:

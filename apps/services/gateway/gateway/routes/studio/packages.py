@@ -42,6 +42,9 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
+``GET /packages/{id}/install/roles``     the roles of one install, what each role
+                                         opens and who gets it (SHARE-1g-1)
+``PUT /packages/{id}/install/roles``     set the role map of one install
 ``GET /packages/{id}/audience``          who can use the app, for its owner only
                                          (WS-STU SHARE-3a-1)
 ``POST /packages/{id}/share/check``      what a share or an unshare does, before
@@ -540,7 +543,14 @@ from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from gateway.db import tenant_session as _tenant_session
-from gateway.package_host import audience, promotion, share_check, studio_app, viewer
+from gateway.package_host import (
+    audience,
+    promotion,
+    role_facts,
+    share_check,
+    studio_app,
+    viewer,
+)
 from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
@@ -552,6 +562,7 @@ from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import (
     account_approvals,
+    app_exports,
     app_index,
     data_backups,
     data_publish,
@@ -757,7 +768,7 @@ def _package_id(raw: str) -> str:
         raise _not_found() from None
 
 
-def _based_on(raw: object, path: str = "$.based_on") -> str | None:
+def _based_on(raw: object, path: str = "$.based_on", message: str = BAD_HASH) -> str | None:
     """The expected hash of the stored draft, or None when the caller sends
     none. Any other value than 64 hex digits is 422, and the error names
     *path*: ``$.based_on`` in a body, ``?based_on`` in a query. It says
@@ -766,7 +777,7 @@ def _based_on(raw: object, path: str = "$.based_on") -> str | None:
         return None
     if isinstance(raw, str) and _HASH.fullmatch(raw.strip().lower()):
         return raw.strip().lower()
-    raise _unprocessable(BAD_HASH, [{"path": path, "message": BAD_HASH}])
+    raise _unprocessable(message, [{"path": path, "message": message}])
 
 
 def _origin(raw: object) -> str:
@@ -912,7 +923,8 @@ async def _catalog(user: UserContext) -> Mapping[str, str]:
     (SBX-5b3, §12.6 decision 18). STU-I11a-f1: the MCP rows hold only the
     servers that the member may use (``actions.MemberClasses``)."""
     try:
-        return await studio_catalog.load_catalog(may_use=actions.member_check(user))
+        return await studio_catalog.load_catalog(may_use=actions.member_check(user),
+                                                 exports_for=str(user.email))
     except studio_catalog.CatalogUnavailable:
         raise HTTPException(status_code=503, detail={
             "code": CATALOG_UNAVAILABLE, "message": CATALOG_DOWN}) from None
@@ -2396,6 +2408,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                 db, user, pid, migration, objects, live_version, version.version)
             result = await objects_store.sync_objects(
                 db, user.email, package_id=pid, objects=objects,
+                exports=version.manifest.get("exports"),
                 reads=field_reads(version.manifest.get("views"), version.manifest.get("actions")),
                 held=data_publish.held(plan))
             if result is None:
@@ -3478,7 +3491,9 @@ async def install_consent(
     takes, and ``widens``: what the live version adds to the installed one,
     or null when the scope holds no install. STU-CF-1a: ``files_sha256`` is
     the hash of the files of the live version, or null for a version with no
-    files. The install sends it back. A read: no audit row."""
+    files. The install sends it back. BRAIN-9a: ``apps`` gives the name and the
+    owner of each other app that the version reads, by its UUID, when the caller
+    can open that app. The hash does not bind it. A read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -3514,12 +3529,16 @@ async def install_consent(
                       else await host_store.read_run_as(db, install_id=installed.id))
         except host_store.InstallError as exc:
             raise _refused(user, exc) from None
+        asked = consent(version.manifest)
+        apps = await app_exports.app_names(
+            db, member=user.email, org=user.organization_id,
+            ids=frozenset(str(r["app"]) for r in asked.get("app_reads", ())))
     member = None if run_as is None else run_as.run_as
     return {"scope_kind": kind, "scope": subject, "version": version.version,
             "installed_version": None if installed is None else installed.version,
             "consent": consent(version.manifest, run_as=member),
             "consent_hash": consent_hash(version.manifest), "widens": lines,
-            "files_sha256": files_sha}
+            "files_sha256": files_sha, "apps": apps}
 
 
 # ── The org and group uninstall (WS-PKG PKG-8e) ────────────────────────────
@@ -4029,9 +4048,9 @@ async def check_share(
     those of the act. ``asked`` holds one row for each entry: the person, the
     people to choose from, or one text for nobody. It never repeats the entry.
     ``share_hash`` is a text only when each entry names one person. A share says
-    who has the app now (``shared``, ``opens``), and an unshare what each person
-    ``keeps``. ``roles`` and ``can_save`` hold after the act. A 422 of one entry
-    names its ``position``. The hash is no one-time approval (``share_check``).
+    who has the app now (``shared``, ``opens``) and how each person ``gets`` it after
+    the act. An unshare says what each person ``keeps``. ``roles``, ``can_save`` and
+    ``can_delete`` hold after the act. A 422 of one entry names its ``position``. The hash is no one-time approval (``share_check``).
 
     A read: no lock, no write, no audit row, no message and no log line about a
     person. The DELETE of the share takes no hash, because it only takes a
@@ -4071,24 +4090,28 @@ NO_ROLES_RIGHT = ("Only a holder of studio:publish gives roles in an app. "
                   "Ask the owner of your organization for that right.")
 NO_INSTALL_FOR_ROLES = "This app has no install at this scope, so install it first."
 NO_ROLE_MAP_KEY = "Send role_map: an object of roles and lists, or null to clear it."
+BAD_MAP_HASH = ("based_on is the map_hash of the roles that you read: 64 hexadecimal digits. "
+                "Send it, or leave it out.")
 
 
-async def _roles_install(db: Any, user: UserContext, pid: str,
-                         scope: object) -> tuple[host_store.Install, str, str]:
+async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
+                         lock: bool = True) -> tuple[host_store.Install, str, str]:
     """The install at *scope* of the package *pid* that the session member owns,
     with its scope kind and the scope as the wire names it.
 
     The apps row ``FOR KEY SHARE`` first, then the org lock of
     ``install_at_scope``: the lock order of a publish (``package_host.md``
-    §5.5). A package of another member or org is 404."""
+    §5.5). A package of another member or org is 404. The GET passes *lock*
+    False, because it writes nothing (SHARE-1g-1)."""
     with _store_errors():
-        target = await store.lock_for_install(db, user.email, pid)
+        target = await (store.lock_for_install(db, user.email, pid) if lock
+                        else store.read_install_target(db, user.email, pid))
     if target is None:
         raise _not_found()
     try:
         kind, subject = studio_app.roles_scope(scope, user.email or "")
         found = await host_store.install_at_scope(
-            db, app_id=pid, scope_kind=kind, scope_subject=subject)
+            db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=lock)
         if found is None:
             raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_ROLES)
     except host_store.InstallError as exc:
@@ -4098,8 +4121,11 @@ async def _roles_install(db: Any, user: UserContext, pid: str,
 
 def _roles_gate(user: UserContext, package_id: str) -> str:
     """The two other switches, the id and the right of the roles routes (D180.3).
-    The handler checks ``STUDIO_ORGS`` first."""
+    The handler checks ``STUDIO_ORGS`` first. The answer names people, so a
+    dispatched run gets 404, as on the share routes (SHARE-1g-1)."""
     if not package_host_allowed(user.organization_id) or not app_roles_on(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
         raise _not_found()
     pid = _package_id(package_id)
     if not user.has_permission(SHARE_RIGHT):
@@ -4107,9 +4133,19 @@ def _roles_gate(user: UserContext, package_id: str) -> str:
     return pid
 
 
-def _roles_out(found: host_store.RoleMap, scope: str) -> dict[str, Any]:
+async def _role_facts(db: Any, user: UserContext, pid: str,
+                      found: host_store.RoleMap) -> dict[str, Any]:
+    """The facts beside the map *found*. *db* holds no lock."""
+    return await role_facts.facts(db, app_id=pid, owner=user.email or "",
+                                  org=user.organization_id, found=found)
+
+
+def _roles_out(found: host_store.RoleMap, scope: str, facts: dict[str, Any]) -> dict[str, Any]:
+    """The ONE answer of the two roles routes."""
     return {"scope": scope, "version": found.version, "roles": list(found.roles),
-            "role_map": {role: list(subjects) for role, subjects in found.role_map.items()}}
+            "role_map": {role: list(subjects) for role, subjects in found.role_map.items()},
+            "map_hash": found.map_hash, "gone": list(found.gone),
+            **facts}
 
 
 @router.get("/packages/{package_id}/install/roles")
@@ -4122,16 +4158,27 @@ async def read_install_roles(
 
     *scope* is ``org``, ``group:<slug>`` or ``private``. The answer holds the
     ``version`` of the install, the ``roles`` that a map may name, and the
-    ``role_map``. A read: no audit row."""
+    ``role_map``.
+
+    SHARE-1g-1 (``ai_studio_rows/SHARE-1g-1.md``): ``map_hash`` is the value that
+    a save sends as ``based_on``. ``gone`` names the stored roles that the version
+    does not have. ``can`` says what each role opens on each object, with the
+    ``where`` field of its row rule. ``core`` true means that no role writes.
+    ``changed`` names the objects whose roles a newer version changed. ``reach``
+    says for each subject of the map if the role counts, and why not. For a team
+    and for ``org`` it counts the people.
+
+    A read: no lock, no audit row and no log line. ⚠️ A name is text of another
+    person, so show it as text. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     async with _tenant_session() as db:
-        install, _kind, name = await _roles_install(db, user, pid, scope)
+        install, _kind, name = await _roles_install(db, user, pid, scope, lock=False)
         found = await host_store.read_role_map(db, install_id=install.id)
-    if found is None:
-        raise _not_found()
-    return _roles_out(found, name)
+        if found is None:
+            raise _not_found()
+        return _roles_out(found, name, await _role_facts(db, user, pid, found))
 
 
 @router.put("/packages/{package_id}/install/roles")
@@ -4147,18 +4194,28 @@ async def set_install_roles(
     caller (R5). 200 with the same answer as the GET. The audit row names the
     roles and the counts of their subjects, and no address. SHARE-1f: a 422 of
     one subject also holds ``place``: its ``role``, and its ``position`` in the
-    list that the caller sent, from 1."""
+    list that the caller sent, from 1.
+
+    SHARE-1g-1: the body can hold ``based_on``, the ``map_hash`` of the read. The
+    store compares it under the row lock, before each other check. A difference is
+    409 ``roles_changed`` with nothing written. A null counts as a bad value, so a
+    broken caller never saves with no check. The answer reads its facts after the
+    commit, so no lock waits for them. When that read fails, the answer is still 200
+    with the map and its ``map_hash``, and ``can``, ``core``, ``changed`` and
+    ``reach`` are null. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     body = _parse_json(await _raw_body(request, MAX_ROLES_BODY_BYTES))
     if "role_map" not in body:
         raise _unprocessable(NO_ROLE_MAP_KEY, [{"path": "$.role_map", "message": NO_ROLE_MAP_KEY}])
+    based_on = (_based_on(body["based_on"] or "", message=BAD_MAP_HASH)
+                if "based_on" in body else None)
     async with _tenant_session() as db:
         install, kind, name = await _roles_install(db, user, pid, body.get("scope"))
         try:
             found, was = await host_store.set_role_map(
-                db, install_id=install.id, role_map=body["role_map"])
+                db, install_id=install.id, role_map=body["role_map"], based_on=based_on)
         except host_store.InstallError as exc:
             raise _refused(user, exc) from None
         # The audit row commits with the map, or neither does.
@@ -4171,7 +4228,13 @@ async def set_install_roles(
     await _bump_my_day(user)
     _log.info("studio.packages.roles", package_id=pid, scope_kind=kind,
               roles=len(found.role_map))
-    return _roles_out(found, name)
+    try:
+        async with _tenant_session() as db:
+            facts = await _role_facts(db, user, pid, found)
+    except Exception as exc:  # The save stands, so an error here would be a false one.
+        _log.warning("studio.packages.roles_facts_failed", package_id=pid, error=type(exc).__name__)
+        facts = dict.fromkeys(role_facts.KEYS)
+    return _roles_out(found, name, facts)
 
 
 # ── The per-person unshare (WS-STU J2b-5) ──────────────────────────────────
@@ -4193,7 +4256,12 @@ async def unshare_package(
     share row that the caller made for that person goes. A consent row and
     a share of another member stay. A pause never blocks it. 200 with
     ``{removed: bool}``: ``false`` when the person had no share row. An agent
-    gets 404 (SHARE-3a-3a)."""
+    gets 404 (SHARE-3a-3a).
+
+    SHARE-3a-3b: *email* can also be the ``user_id`` of the check of the unshare,
+    so a caller puts no address in a path that a server logs. An id that names no
+    member of the org answers ``removed: false``, as a person with no share does,
+    so it never says if the person exists."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -4204,8 +4272,9 @@ async def unshare_package(
     # D180.3: the share verb gates each share to others. Fail closed, before a session.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_UNSHARE_RIGHT)
+    member = _member_id(email)
     try:
-        person = promotion.person_address(email, user.email or "")
+        person = None if member else promotion.person_address(email, user.email or "")
     except host_store.InstallError as exc:
         raise _share_refused(user, exc) from None
     async with _tenant_session() as db:
@@ -4215,6 +4284,10 @@ async def unshare_package(
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        if member is not None:
+            person = await host_store.member_address(db, member)
+        if person is None:
+            return {"removed": False}
         try:
             removed = await promotion.unshare_person(
                 db, install_id=install_id, email=person, sharer=user.email or "")
@@ -4227,7 +4300,9 @@ async def unshare_package(
             db, app_id=pid, user_email=user.email, kind="action",
             app_version=target.live_version,
             detail={"op": "package.unshare", "install_id": install_id,
-                    "removed": removed, "person": person})
+                    "removed": removed,
+                    # An id that took nothing names no person: the caller never named one.
+                    **({"person": person} if removed or member is None else {})})
     _log.info("studio.packages.unshared", package_id=pid, removed=removed)
     return {"removed": removed}
 
@@ -4379,15 +4454,22 @@ BAD_PERSON_CURSOR = ("after is the next_after value of the page before. Send it 
                      "leave it out for the first page.")
 
 
+def _member_id(raw: str) -> str | None:
+    """*raw* as the id of a member, or None for any other text."""
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        return None
+
+
 def _person_cursor(raw: str | None) -> str | None:
     """The ``after`` cursor of the audience: the id of a member, or None."""
     if raw is None:
         return None
-    try:
-        return str(uuid.UUID(raw))
-    except ValueError:
+    if (found := _member_id(raw)) is None:
         raise _unprocessable(BAD_PERSON_CURSOR, [
-            {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+            {"path": "after", "message": BAD_PERSON_CURSOR}])
+    return found
 
 
 @router.get("/packages/{package_id}/audience")

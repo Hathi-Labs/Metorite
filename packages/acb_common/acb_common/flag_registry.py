@@ -3190,8 +3190,10 @@ class FlagRegistry(BaseSettings):
     #
     # `specialists_retired_orgs` lists the organization ids, or `*` for each
     # one, whose chat runs with no specialist of `tool_packs.RETIRED_OWNERS`
-    # (CRM, Email, Projects and WhatsApp) in a pack-turn run. It also turns
-    # on the four CRM set-up packs for an org that has `crm-records` (RSA-2a).
+    # in a pack-turn run: CRM, Email, Projects and WhatsApp, `task-manager`
+    # and `apis-config`. It also turns
+    # on the four CRM set-up packs for an org that has `crm-records` (RSA-2a),
+    # and `/agent/run` and `/agent/run/async` then refuse those six (RSA-3).
     # Empty means off, the default, and each tool list and persona is then byte for byte as before. The one
     # reader is `acb_skills.tool_packs.specialists_retired_on`, and it fails
     # closed. It reads the setting on each call, so a SIGHUP reload applies a
@@ -3229,6 +3231,18 @@ class FlagRegistry(BaseSettings):
     # OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
+
+    # STU BRAIN-9a (task 6542): STUDIO_APP_EXPORTS_ORGS lists the org ids where
+    # a Studio app reads the records that another Studio app exports
+    # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses
+    # it. `*` opens every org. Empty, the default, opens none: the catalog
+    # holds no export, and the door answers `not_in_catalog`. Reader:
+    # `gateway.routes.studio.flags.app_exports_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
+    # declares such a read saves no record for a member who is not its owner
+    # (`studio_manifest.reads_core`). Fences: tests/unit/test_studio_exports.py
+    # and its R8 half. Spec: ai_studio_rows/BRAIN-9.md.
+    studio_app_exports_orgs: str = ""
 
     # WS-STU BRAIN-1 (task 6533): STUDIO_APP_INDEX_ORGS lists the org ids where
     # each chat turn of Mira holds the index of the Studio apps that the member
@@ -3397,6 +3411,18 @@ class FlagRegistry(BaseSettings):
     # (owner answer of 2026-12-23, `studio_manifest.reads_core`).
     # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
     studio_core_reads_orgs: str = ""
+
+    # STU BRAIN-8c (task 6612): STUDIO_CORE_WRITES_ORGS lists the org ids where
+    # a Studio app asks to change a CRM deal or to add a project task
+    # (`crm.update_deal`, `projects.create_task`), as the member who uses it.
+    # The member approves a card each time. `*` opens every org. Empty, the
+    # default, opens none, and the catalog and the door answer as before. Its
+    # reader also needs STUDIO_CORE_READS_ORGS, STUDIO_DOOR_OPS_ORGS and
+    # APP_REQUESTS_ORGS. Reader: `gateway.routes.studio.flags.core_writes_allowed`.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). The OWNER approves
+    # the flip, and reads the accepted risk of ai_studio_rows/BRAIN-8c.md first.
+    # Fences: tests/unit/test_studio_core_writes.py and its R8 half.
+    studio_core_writes_orgs: str = ""
 
     # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
     # the owner of a Studio app may back up its records and files, and where an

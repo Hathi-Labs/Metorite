@@ -46,6 +46,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit._word_check import may_hold
+
 ROOT = Path(__file__).resolve().parents[2]
 NAME = "upsert_from_source"
 #: The second door of the mirror write path (CRM-Z4), and the third (CRM-Q2,
@@ -152,7 +154,10 @@ def violations(
             if definer is not None and path == definer:
                 continue
             # utf-8-sig: a file of a shared package starts with a byte order mark.
-            tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+            text = path.read_text(encoding="utf-8-sig")
+            if not may_hold(text, names):
+                continue
+            tree = ast.parse(text, filename=str(path))
             for line, name in _names_it(tree, names):
                 if path in allowed.get(name, frozenset()):
                     continue
