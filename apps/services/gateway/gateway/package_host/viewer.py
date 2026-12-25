@@ -89,6 +89,7 @@ from gateway.studio.objects_store import (
     create_never_saves,
     object_scope,
     source_scopes,
+    unread_keys,
 )
 from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill, ever_reads_core
 
@@ -323,6 +324,17 @@ def _write_stops(viewer: Viewer, name: str, rows: Sequence[StudioObject]) -> boo
     return False
 
 
+def _saves_lines(viewer: Viewer, name: str | None, rows: Sequence[StudioObject], core: bool) -> bool:
+    """SHARE-1f-2. True when a save of a parent can write a line of the object *name*
+    (C13). The door asks no declared verb for a line, only the roles and the store."""
+    child = next((o for o in rows if o.name == name), None)
+    try:
+        return (child is not None and child.writer is None and may_save(viewer, child.name, core)
+                and object_scope(viewer, child).writes and not _write_stops(viewer, child.name, rows))
+    except AccessChanged:
+        return False
+
+
 def can_do(app: InstalledApp, viewer: Viewer,
            rows: Sequence[StudioObject], core: bool) -> dict[str, dict[str, list[str]]] | None:
     """SHARE-1f. What *viewer* may do on each object of the installed version, or
@@ -339,7 +351,17 @@ def can_do(app: InstalledApp, viewer: Viewer,
       refuses each create (``objects_store.create_never_saves``), also because a
       newer version added a required field.
     * ``closed``: the installed keys that no write of the member sets
-      (``Scope.closed_keys``). Empty with no write verb.
+      (``Scope.closed_keys``), and each lines key whose lines the member does not
+      write (C13). Empty with no write verb, except for an object whose lines the
+      member writes with a parent.
+    * ``no_new``: the lines keys that take no new line, because the store refuses
+      each create of the child. The member still changes the lines that are there.
+    * ``unread``: the installed keys that some record hides from the member on the
+      surface ``app`` (``objects_store.unread_keys``). Each key, when the member
+      reads no record. The screen then says "Hidden" for a value that is not there.
+      ⚠️ With two grants on one ``where`` it names too much. The door shows a key that
+      one of the two shows, and ``unread`` still names it. So the screen can say
+      "Hidden" for an empty value, and it never says "empty" for a hidden one.
 
     A changed access gives an entry with no verb, as no role does. ⚠️ ``can``
     holds names and no value, so *viewer* needs no surface (SHARE-2c). A key that
@@ -353,12 +375,18 @@ def can_do(app: InstalledApp, viewer: Viewer,
       and a create that needs a key which a parent object blocks
       (``_block_children``)
     * a delete that a rule over unread data refuses (``_check_delete``)
+    * a write of an attached line whose parent record the member only reads
+    * each create, when two grants read with one ``where``, one of them writes and
+      hides a key, and the other hides nothing. ``no_new`` misses it too
     * a write of a relation to a roll-up parent that the member only reads. When
       the access of that parent changed, the refusal is ``app_changed``
     * an action whose ``set`` pins a key of ``closed``."""
     if viewer.installed is None:
         return None
     declared, out = _declared_verbs(app), {}
+    by_name = {o.name: o for o in rows}
+    shut: dict[str, frozenset[str]] = {}
+    lined: set[str] = set()
     # Read once, so the cost grows with the objects and not with their square.
     sources, names = source_scopes(viewer, rows), app.object_names
     for obj in rows:
@@ -368,8 +396,12 @@ def can_do(app: InstalledApp, viewer: Viewer,
         mine = declared.get(obj.name, set())
         verbs: list[str] = []
         closed: frozenset[str] = frozenset()
+        no_new: list[str] = []
+        unread = known
         try:
             scope = object_scope(viewer, obj)
+            unread = unread_keys(obj, scope, rows, sources) & known
+            shut[obj.name] = known & scope.closed_keys()
         except AccessChanged:
             scope = Scope(viewer.email, False)
         if scope.reads:
@@ -381,8 +413,23 @@ def can_do(app: InstalledApp, viewer: Viewer,
             if "create" in writes and create_never_saves(obj, scope, rows, sources, known):
                 writes.remove("create")
             verbs += writes
-            closed = scope.closed_keys() & known if writes else closed
-        out[obj.name] = {"verbs": verbs, "closed": sorted(closed)}
+            if writes:
+                closed = shut[obj.name] | {
+                    f.key for f in obj.fields if f.lines is not None and f.key in known
+                    and not _saves_lines(viewer, f.to, rows, core)}
+            for f in obj.fields if {"create", "update"} & set(writes) else ():
+                if f.lines is None or f.key not in known - closed:
+                    continue
+                child = by_name[str(f.to)]
+                lined.add(child.name)
+                if create_never_saves(child, object_scope(viewer, child), rows, sources,
+                                      app.field_keys(child.name), link=f.lines):
+                    no_new.append(f.key)
+        out[obj.name] = {"verbs": verbs, "closed": sorted(closed), "unread": sorted(unread),
+                         "no_new": sorted(no_new)}
+    # The door asks no declared verb for a line, so a child with no verb is written too.
+    for name in lined & set(out):
+        out[name]["closed"] = sorted(set(out[name]["closed"]) | shut.get(name, frozenset()))
     return out
 
 

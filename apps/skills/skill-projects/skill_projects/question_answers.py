@@ -27,7 +27,13 @@ from acb_common.no_person import NO_PERSON_TEXT, no_person_present
 
 from skill_projects.client import GatewayRefusal, data, get, post, uuid_of
 from skill_projects.refusals import REFUSED
-from skill_projects.writes import _confirm, _fields_block, _not_confirmed
+from skill_projects.writes import (
+    CARD_LINE_BREAK,
+    _confirm,
+    _fields_block,
+    _not_confirmed,
+    question_lines,
+)
 
 try:
     from acb_skills.tool_annotations import annotate as _annotate
@@ -180,17 +186,19 @@ async def answer_agent_question(run_id: str, answer: str = "", option_ids: str =
         body["body"] = text
     if picked:
         body["selected"] = picked
-    asks = data(str((question.get("content") or {}).get("body") or "")[:400])
+    asks = question_lines((question.get("content") or {}).get("body"), 400)
     parts: list[str] = []
     if picked:
         labels = {str(o.get("id")): str(o.get("label") or o.get("id")) for o in options}
         parts.append(", ".join(data(labels[p]) for p in picked))
     if text:
         parts.append(data(text))
-    card: dict[str, Any] = {"question": asks, "answer": " · ".join(parts)}
+    #: The question with no break mark, for the headline and the receipt.
+    flat = " ".join(asks.replace(CARD_LINE_BREAK, " ").split())
+    card: dict[str, Any] = {"agent question": asks, "answer": " · ".join(parts)}
     if not await _confirm(
         title="Answer this agent question?",
-        detail=asks,
+        detail=flat,
         context=_fields_block(
             card, lead="The answer goes on the task as a comment that everyone who can open "
                        "the task reads. The agent then reads it."),
@@ -206,4 +214,4 @@ async def answer_agent_question(run_id: str, answer: str = "", option_ids: str =
             said = str(getattr(exc, "detail", "") or "").strip() or "The server refused it."
             return f"{REFUSED} {said} Nothing was changed."
         raise
-    return _outcome(written, question, text, picked, asks, rid)
+    return _outcome(written, question, text, picked, flat, rid)

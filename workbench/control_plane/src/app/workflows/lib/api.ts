@@ -135,6 +135,21 @@ export async function runWorkflow(
   }));
 }
 
+/**
+ * A safe test of the draft (FO-61a, workflows_app.md §16.5): only its data
+ * steps run, and nothing goes out. The input is sample data, or the stored
+ * input of a past run ("Run again").
+ */
+export async function safeTestWorkflow(
+  id: string, input: { payload: Record<string, unknown> } | { from_run_id: string },
+): Promise<{ run_id: string; status: string; version: number }> {
+  return json(await fetch(`${BASE}/${id}/safe-test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  }));
+}
+
 export async function listRuns(id: string, limit = 25): Promise<RunSummary[]> {
   return json(await fetch(`${BASE}/${id}/runs?limit=${limit}`, OPTS));
 }

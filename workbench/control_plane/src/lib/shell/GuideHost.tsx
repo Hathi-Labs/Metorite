@@ -107,7 +107,8 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
   // Stop 4 names the Get started steps only while they are on the page (GD-5b).
   const also = missing ? null : stepAlso(view?.step);
   const alsoShown = useAnchorShown(also?.anchor ?? null);
-  const say = view ? (also && alsoShown ? `${view.say} ${also.say}` : view.say) : "";
+  const more = view && also && alsoShown ? also.say : "";
+  const say = view ? (more ? `${view.say} ${more}` : view.say) : "";
 
   // The route first, so a start from the address knows where the page is.
   useEffect(() => {
@@ -268,10 +269,14 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
           a desktop and on a phone. It stays in the tree, so a change of its
           text is announced. It sits on `body`: an open Modal hides the app
           shell from a screen reader (`aria-hidden`), and a region inside the
-          shell would go silent while the tour points into the Modal. */}
+          shell would go silent while the tour points into the Modal.
+          Each sentence is its own part, and the region is not atomic, so a
+          setup list that arrives late adds one sentence. A screen reader then
+          reads that one, and does not read the first again (GD-5b). */}
       {createPortal(
-        <div role="status" aria-live="polite" data-guide-live="" className="sr-only">
-          {say}
+        <div role="status" aria-live="polite" data-guide-live="" aria-atomic="false" className="sr-only">
+          {view ? <span key={`${view.guide.id}:${view.index}`}>{view.say}</span> : null}
+          {more ? <span key="more"> {more}</span> : null}
         </div>,
         document.body,
       )}

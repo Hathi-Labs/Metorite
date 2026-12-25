@@ -168,13 +168,11 @@ export default function SeatsTab({
 
   const grid: SeatPlan[] = plans ?? [];
   /**
-   * The plan a seat is assigned ON.
+   * The plan a seat is assigned ON: the first row of the grid.
    *
-   * Under D49 there is exactly one sellable plan, so "which plan" is not a
-   * question to put to an admin — the picker the multi-package design needed
-   * would now be a control with one option. It is read from the seats payload
-   * rather than hardcoded, so the surface follows the catalog rather than
-   * needing an edit if a second plan ever returns.
+   * One tier is on sale today, so "which plan" is not a question to put to an
+   * admin. The grid can also hold a tier that is not on sale (PLN-2). Its rows
+   * come in catalog order, so Standard stays first. PLN-5 adds the picker.
    */
   const plan = grid[0]?.plan_slug ?? "core";
 
@@ -295,6 +293,12 @@ export default function SeatsTab({
           <div className="mt-3 flex flex-wrap gap-6">
             {grid.map((p) => (
               <div key={p.plan_slug} className="flex gap-6">
+                {/* Two tiers would give two unnamed sets of counts. */}
+                {grid.length > 1 ? (
+                  <div className="self-center text-xs font-medium text-foreground">
+                    {p.plan_slug}
+                  </div>
+                ) : null}
                 {SEAT_COUNTS.map((c) => (
                   <div key={c.key}>
                     <div className="text-lg font-semibold text-foreground">

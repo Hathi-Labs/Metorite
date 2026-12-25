@@ -130,6 +130,7 @@ from skill_projects.writes import (
     agent_assignee_refusal_as_text,
     ask_about_subtasks,
     owner_refusal,
+    question_lines,
     shared_set_line,
     shared_vocab_line,
     status_edit_refusal,
@@ -3023,7 +3024,7 @@ def _answer_words(activity: dict[str, Any]) -> str:
 
 def _question_words(question: dict[str, Any]) -> str:
     """The agent's question, fenced and cut to the context size."""
-    return data(_clip_context((question.get("content") or {}).get("body") or ""))
+    return question_lines((question.get("content") or {}).get("body"), ANSWER_CARD_CONTEXT_MAX)
 
 
 def _options_of(question: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3192,7 +3193,7 @@ def _withdraw_card(live: _LiveAnswer) -> _ChangeCard:
         detail=f"{name} · {words}",
         context=_guard_card(impact, {
             "task": name,
-            "question": _question_words(live.question),
+            "agent question": _question_words(live.question),
             "answer": words,
             "undo": "answer the question again on the task card",
         }),
@@ -3213,7 +3214,7 @@ def _replace_card(live: _LiveAnswer, option: str, text: str) -> _ChangeCard | st
     name = _ref(live.task)
     words = ", ".join([data(o.get("label")) for o in picked] + ([data(body)] if body else []))
     rows: dict[str, Any] = {
-        "task": name, "question": _question_words(live.question), "answer": words}
+        "task": name, "agent question": _question_words(live.question), "answer": words}
     costly = [data(o.get("label")) for o in picked if o.get("confirm") is True]
     if costly:
         rows["note"] = (

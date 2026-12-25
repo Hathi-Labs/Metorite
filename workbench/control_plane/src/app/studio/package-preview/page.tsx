@@ -66,8 +66,9 @@ import { DRAFT_PAGE_LINE, draftDoorFor, pageDoorFor } from "@/lib/studio/draftFr
 import { draftProbeOn } from "@/lib/studio/layoutProbe";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import {
-  READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getLivePackage, getPackage, listPackages, verbMap,
+  STUDIO_OFF, createDoorKeeper, getLivePackage, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
+import { mayWrite, readOnlyWords, writesAny } from "@/lib/studio/memberCan";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { invalidate } from "@/lib/dataCache";
 import { APP_PAGE_KEY_PREFIX } from "@/lib/studio/liveKey";
@@ -132,8 +133,8 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const [keeper] = useState(() => createDoorKeeper());
   // J2a: a viewer reads an app that another member owns. Its door holds the reads only, and the
   // page draws no edit, no delete and no IDE for it.
-  const controls = useMemo(() => previewControls(detail.data?.access ?? "owner", detail.data?.actions),
-    [detail.data?.access, detail.data?.actions]);
+  const controls = useMemo(() => previewControls(detail.data?.access ?? "owner", detail.data?.actions, detail.data?.can),
+    [detail.data?.access, detail.data?.actions, detail.data?.can]);
   // STU-CF-R3, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS a draft has no records, so its page
   // reads the app's own samples. A live app keeps the real door. Each other org reads the real door, as on main.
   const codeFirst = useStudioCodeFirstOn();
@@ -152,6 +153,9 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // One page holds at most 100 records, the most that the store gives. The Table and the Board read it.
   const list = useMemo(() => ({ action: `object:${object?.name ?? "none"}.list`, args: { limit: PAGE_LIMIT } }), [object?.name]);
   const canUpdate = !!object && verbMap(controls.actions)[`object:${object.name}.update`] !== undefined;
+  // SHARE-1f-2: a viewer sees a control only for a verb that `can` opens. The owner sees each one, as before.
+  const may = { create: false, update: false, delete: false };
+  for (const verb of ["create", "update", "delete"] as const) may[verb] = !!object && mayWrite(controls, object.name, verb);
   const node = useMemo(
     () => tableBlock(tableFields(fields), list, object?.label ?? object?.name,
       { editable: canUpdate, computed: [...computed] }),
@@ -230,7 +234,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
         <SelectButton label="Object" value={object.name} widthClass="w-48" options={objectPicks}
           onChange={(v) => router.replace(previewHref(pkg, v))} />
         {note ? <span role="status" className="text-xs text-muted-foreground">{note}</span> : null}
-        {controls.owner ? null : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>}
+        {writesAny(controls) ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords(controls)}</span>}
       </>
     }>
       {draftLine}
@@ -249,7 +253,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
           </div>
           <GenerativeUINode spec={node} />
           {moreLine(rows.data) ? <p role="status" className="mt-2 text-xs text-muted-foreground">{moreLine(rows.data)}</p> : null}
-          {controls.owner ? (
+          {may.update ? (
             <p className="mt-3 text-xs text-muted-foreground">
               Click a cell to edit it. A text cell saves on Enter. Escape cancels. A refused edit puts the old value back.
             </p>
@@ -263,7 +267,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
               {rows.error && rows.data === undefined ? (
                 <p className="text-xs text-muted-foreground">The Table above says why the records did not load.</p>
               ) : <GenerativeUINode spec={board} />}
-              {controls.owner ? (
+              {may.update ? (
                 <p className="mt-3 text-xs text-muted-foreground">
                   Drag a card to another lane, or press Space on a card, then the arrow keys, then Space.
                   A drop saves at once. A refused move puts the card back.
@@ -277,8 +281,8 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
           )}
         </section>
 
-        <div className={controls.owner ? "grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2" : "grid grid-cols-1 gap-3 sm:gap-4"}>
-          {controls.owner ? (
+        <div className={may.create ? "grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2" : "grid grid-cols-1 gap-3 sm:gap-4"}>
+          {may.create ? (
             <section aria-label="Form" className={PANEL}>
               <StudioForm fields={formFields(fields, computed)} door={door} action={`object:${object.name}.create`} targets={targets}
                 declared={detail.data?.objectNames}
@@ -295,7 +299,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
             </div>
             {record ? (
               <div className="space-y-3">
-                {editing && controls.owner ? (
+                {editing && may.update ? (
                   <StudioForm key={String(record.id)} fields={formFields(fields, computed)} door={door}
                     action={`object:${object.name}.update`} initial={record} names={names} targets={targets} extraArgs={{ id: record.id }}
                     declared={detail.data?.objectNames}
@@ -304,14 +308,18 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
                 ) : (
                   <StudioDetail fields={detailFields(fields)} record={record} names={names} />
                 )}
-                {controls.owner ? (
+                {may.update || may.delete ? (
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button type="button" variant="secondary" size="sm" icon={editing ? "X" : "Pencil"}
-                      onClick={() => setEditing((e) => !e)}>
-                      {editing ? "Stop editing" : "Edit in form"}
-                    </Button>
-                    <DeleteRecordButton door={door} object={object.name} id={String(record.id)}
-                      title={recordName(fields, record, names)} onDeleted={() => { setPicked(""); setEditing(false); }} />
+                    {may.update ? (
+                      <Button type="button" variant="secondary" size="sm" icon={editing ? "X" : "Pencil"}
+                        onClick={() => setEditing((e) => !e)}>
+                        {editing ? "Stop editing" : "Edit in form"}
+                      </Button>
+                    ) : null}
+                    {may.delete ? (
+                      <DeleteRecordButton door={door} object={object.name} id={String(record.id)}
+                        title={recordName(fields, record, names)} onDeleted={() => { setPicked(""); setEditing(false); }} />
+                    ) : null}
                   </div>
                 ) : null}
               </div>

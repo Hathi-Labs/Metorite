@@ -42,6 +42,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+// The app wraps every page in a session (`Providers.tsx`). This file draws the chat alone.
+vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null, status: "unauthenticated" }) }));
+
 import AgentChat from "@/components/AgentChat";
 import { isKnownIcon } from "@/lib/icons";
 

@@ -93,6 +93,7 @@ Fence: ``tests/unit/test_email_insights_job.py`` (R8).
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -571,8 +572,8 @@ _LATE_COUNT_SQL = text(
 # ⚠️ A row that lands between the start of the read and this statement stays out.
 # It is newer than the mark, so a later batch reads it, and it is read one time.
 _FILES_SQL = text(
-    "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes, ea.created_at "
-    "FROM email_attachments ea "
+    "SELECT ea.id, ea.message_id, ea.filename, ea.size_bytes, ea.created_at, "
+    "ea.provider_part_id FROM email_attachments ea "
     f"WHERE ea.message_id = ANY(CAST(:ids AS uuid[])) AND {_READ_FILE} "
     "AND (ea.created_at > now()) IS NOT TRUE")
 
@@ -652,13 +653,23 @@ def _suffix(name: Any) -> str:
     return ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
 
 
-def _file_order(file: Any) -> tuple[bool, str, str]:
-    """The order in which a mail gives its files: each PDF first, then by name.
+def _file_order(file: Any) -> tuple[bool, str, str, str]:
+    """The order in which a mail gives its files: each PDF first, then by name. Two
+    files of one name go by their place in the mail, and then by id.
+
+    ⚠️ The order can change a total, so it must be the same in each read (MIQ-9o). Our
+    id is random. ``provider_part_id`` is the place for Gmail and IMAP, such as 2 or
+    1.10. For Outlook it is the id of the file, so it gives a stable order and no place.
+    A row from before migration 660 has none.
 
     It decides which files stay out above ``insights_screen.FILE_LIMIT``. The
     files of one open share one ``created_at``, so the date cannot decide it. A
     picture and a sheet are not in :data:`FILE_SUFFIXES`, so they take no place."""
-    return _suffix(file.filename) != ".pdf", str(file.filename or "").lower(), str(file.id)
+    part = str(file.provider_part_id or "")
+    if re.fullmatch(r"[0-9.]+", part):  # 2 goes before 10.
+        part = ".".join(n.zfill(6) for n in part.split("."))
+    return (_suffix(file.filename) != ".pdf", str(file.filename or "").lower(), part,
+            str(file.id))
 
 
 def _daily_limit() -> int:

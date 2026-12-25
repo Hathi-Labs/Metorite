@@ -273,7 +273,7 @@ def test_each_write_fills_the_lookups_before_the_formulas_and_refuses_a_target_k
     assert src.index("file_moves = _file_moves(held, None, None, checked)") < create
     assert create < src.index("run_formulas(held.plan, held.name, checked)")
     update = src.index("checked = await _fill_lookups(db, batch, held, mark.after, checked)")
-    assert src.index("_check_write(held, mark.after, checked)") < update
+    assert src.index("_check_write(held, mark.after, checked") < update
     assert src.index("await _check_files(") < update
     assert update < src.index("_formulas(held, checked, mark.after)")
     assert "_read_lookup" in _calls(_functions()["_fill_lookups"])
