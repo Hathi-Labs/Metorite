@@ -586,7 +586,8 @@ Calculator's logic becomes callable from a sales chat.
   `web_search` or `write_artifact` — same risk-aware permission check, same audit log.
   Each tool also registers a derived risk annotation into
   `acb_skills.tool_annotations.TOOL_ANNOTATIONS` (read-only storage reads;
-  non-destructive, non-open-world for `storage.set`; the wrapped tool's real risk for
+  non-destructive but open-world for `storage.set`, because each viewer and a later
+  run read what it writes; the wrapped tool's real risk for
   `tool.call`) so the addendum's risk summary stays accurate.
 - **No separate execution path.** The injected tool calls
   `gateway.routes.apps.actions.execute_app_action(slug, action, args, user)`
@@ -594,7 +595,8 @@ Calculator's logic becomes callable from a sales chat.
   agent invoking a tool and a person hitting the API behave identically: same
   authority split, same auditing, same broker queueing. Readonly actions and
   `storage.set` execute immediately for any caller (person or agent) — `storage.set`
-  only ever touches the app's own already-publish-reviewed storage. A non-readonly
+  only touches the shared rows of the app, which a viewer can also write with
+  `PUT /data`. The text that a read returns reaches the model in one `UntrustedFrame`. A non-readonly
   `tool.call` auto-applies (`AuthorityTier.AUTONOMOUS`) only for a person who can also
   edit the app (owner/editor testing their own app); every other caller — any other
   person, or **any agent, unconditionally** — proposes at `AuthorityTier.SUGGEST`

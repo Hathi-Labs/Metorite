@@ -23,6 +23,7 @@ from gateway.routes.email.core import (
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.transport import sent_mark
+from gateway.sent_anyway import keeps_the_send, took
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
@@ -317,6 +318,7 @@ def load_artifact_attachments(
 
 
 @router.post("/send")
+@keeps_the_send
 async def send_email(
     req: SendEmailRequest,
     background: BackgroundTasks,
@@ -450,6 +452,9 @@ async def send_email(
                     attachments=attachments,
                     thread_id=reply_thread_id,
                 )
+            # Task 6754: from here the mail has gone.
+            gone = sorted(getattr(sess.provider, "last_refused", None) or ())
+            took({"id": msg_id, "ok": True, **({"refused": gone} if gone else {})})
 
         # Commit the rotated-cred persist the session wrote on clean exit.
 

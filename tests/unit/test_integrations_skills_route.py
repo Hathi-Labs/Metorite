@@ -86,7 +86,8 @@ async def test_catalog_shape_and_costs(monkeypatch):
     hidden = tp.hidden_packs(USER.organization_id)
     # CRX-1b, TC-3b, CRX 4f and MAPS-1b-i: hidden off their flags.
     assert hidden == {tp.AGENTS_PACK, tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK,
-                      tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.MAPS_PACK, tp.WA_GROUPS_PACK}
+                      tp.FORM_DRAFTS_PACK, tp.PRICES_PACK, tp.MAPS_PACK, tp.WA_GROUPS_PACK,
+                      *tp.CRM_SETUP_PACKS}
     assert slugs == [s for s in sf.SKILL_FAMILIES if s not in hidden]
     assert out["registry_hash"] == sf.registry_content_hash()
     assert out["total_injected_tokens"] > 0
