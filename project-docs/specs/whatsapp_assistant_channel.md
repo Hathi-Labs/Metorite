@@ -2195,7 +2195,8 @@ with no text does not park.
 
 **One yes, one run of the act (task 6849).** After the approval run used the yes, the
 model can make the same call again, for example in the retry after a rate limit. That
-call gets `EMAIL_REPEAT_TEXT`. It does not run, and it asks for no second code. The text
+call gets `EMAIL_REPEAT_TEXT` from the injection seam, before the tool starts. It does not
+run, and it asks for no second code. The text
 does not say if the mail went out, because the retry can lose the first result. A
 different email in the same run still asks for its own code.
 
