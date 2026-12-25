@@ -658,7 +658,7 @@ def test_the_room_and_the_floor_follow_the_new_cgroup(manager):
 
 def test_ctrl_c_ends_a_wait_with_a_check_that_hangs(manager):
     e, tmp, _, _up = manager
-    (tmp / "bin" / "systemctl").write_text(f"#!/bin/bash\ntouch {tmp}/asked\nexec sleep 30\n", encoding="utf-8")
+    (tmp / "bin" / "systemctl").write_text(f"#!/bin/bash\n: > {tmp}/asked\nexec sleep 30\n", encoding="utf-8")
     job = start(e, "touch", str(tmp / "ran"), start_new_session=True)
     wait_for(tmp / "asked")
     os.killpg(job.pid, signal.SIGINT)
