@@ -3410,7 +3410,9 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **Gate of Part 5.** The owner approves the page before the merge.
 
-**Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task. FO-75 is built: `team_chats_day` (task 6321) meets its done-whens. The amended item 5 of CH-TEAM-4 names each test.
+**Part 6, done when.** The rows FO-76 and FO-75 of `front_office_apps.md` §10 hold. A request that changes something parks for the asker. The asker gets a push. Mira says in the group that it waits, with the link of the card. The one act is a task.
+
+FO-75 is built: `team_chats_day` (task 6321) meets its done-whens. The amended item 5 of CH-TEAM-4 names each test.
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (R8) holds the tag of a linked group.
 
