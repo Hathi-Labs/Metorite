@@ -124,7 +124,6 @@ __all__ = [
     "PackTurn",
     "Sticky",
     "batch_acts",
-    "batch_acts",
     "batch_allowed",
     "batch_mail_tools",
     "batch_read_tools",
