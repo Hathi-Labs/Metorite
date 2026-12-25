@@ -235,7 +235,7 @@ def test_the_plain_rows_are_those_of_the_screen() -> None:
 
 def test_the_card_says_what_an_app_gives_and_what_it_reads_of_another_app() -> None:
     """BRAIN-9a. The one case of the screen fence too. The name of the other app stands in
-    quotes with its owner after it, and an app that the member cannot open is "another app".
+    quotes with its owner before it, and an app that the member cannot open is "another app".
     Mutation: drop the owner, or the replacement of a UUID -> red."""
     case = CASES["exports"]
     read = st._named_apps({"version": 1, **case["wire"]})
@@ -248,6 +248,20 @@ def test_the_card_says_what_an_app_gives_and_what_it_reads_of_another_app() -> N
     assert OTHER not in str(read["consent"]) + str(read["widens"])
     with_none = st._named_apps({"version": 1, "consent": {"reads": []}, "widens": None})
     assert with_none == {"version": 1, "consent": {"reads": []}, "widens": None}
+
+
+def test_the_name_of_another_app_cannot_show_a_false_owner() -> None:
+    """Task 6835. The author of the other app chooses its name. No quote, bracket or hidden
+    sign of the name shows, and the real owner stands first. ``installWords.test.ts`` runs the
+    same names. Mutation: drop a class of signs, or put the owner after the name -> red."""
+    for name, shown in CASES["app_names"]:
+        read = st._named_apps({
+            "consent": {"app_reads": [{"app": OTHER, "object": "items", "ops": ["get"]}]},
+            "widens": [f"Reads `items` of the app `{OTHER}`: get."],
+            "apps": {OTHER: {"name": name, "owner": "ann@x.test"}}})
+        words = f'ann@x.test\'s app "{shown}"'
+        assert read["consent"]["app_reads"][0]["app"] == words
+        assert read["widens"] == [f"Reads `items` of {words}: get."]
 
 
 def test_an_approver_judges_an_export_as_a_read() -> None:

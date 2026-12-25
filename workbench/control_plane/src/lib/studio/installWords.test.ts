@@ -116,6 +116,17 @@ describe("plainSummaryOf (STU-UX-1)", () => {
     expect(Object.fromEntries(sectionsOf(read.consent).map((s) => [s.key, s.lines.map((l) => l.text)]))).toEqual(detail);
   });
 
+  it("lets no name of another app show a false owner (task 6835, the twin of `_plain_app_name`)", () => {
+    const app = "11111111-2222-4333-8444-555555555555";
+    for (const [name, shown] of CASES.app_names) {
+      const read = namedApps({ app_reads: [{ app, object: "items", ops: ["get"] }] },
+        [`Reads \`items\` of the app \`${app}\`: get.`], { [app]: { name, owner: "ann@x.test" } });
+      const words = `ann@x.test's app "${shown}"`;
+      expect(read.consent.app_reads, name).toEqual([{ app: words, object: "items", ops: ["get"] }]);
+      expect(read.widens, name).toEqual([`Reads \`items\` of ${words}: get.`]);
+    }
+  });
+
   it("shows each term that the app gets: a scope, an access role, a package, an override and a timer rule", () => {
     const shown = sectionsOf(SUPPORT_DESK).flatMap((s) => [
       ...s.lines.map((l) => `${l.lead ?? ""} ${l.text}`), s.detail ?? ""]).join(" | ");

@@ -63,10 +63,18 @@ const text = (v: unknown): string | null => (typeof v === "string" && v ? v : nu
 /** BRAIN-9a. The words of an app that the member cannot open. */
 export const OTHER_APP = "another app";
 
+/** The quote signs that Unicode does not class as an opening or closing sign, then the classes of each
+ *  quote, bracket and hidden sign. The two joiners (U+200C, U+200D) stay, because some scripts need them. */
+const NAME_DROPS = /["`\u02ba\u02dd\u02ee\u05f4\u2033\u2036\u3003\uff02\uff40]|(?![\u200c\u200d])[\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** The name of an app with no sign that can look like its end (task 6835). An apostrophe stays. The
+ *  Python twin is `_plain_app_name`. */
+const plainAppName = (name: string) => name.replace(/[\u2018\u2019]/g, "'").replace(NAME_DROPS, "");
+
 /**
- * BRAIN-9a. The consent and the `widens` lines with the UUID of each other app replaced by its name
- * and its owner, or by "another app" when the answer has no name for it. The name comes from the
- * author of that app, so the owner always stands after it, and the name cannot close its quotes. The
+ * BRAIN-9a. The consent and the `widens` lines with the UUID of each other app replaced by its owner
+ * and its name, or by "another app" when the answer has no name for it. The author of that app chooses
+ * the name, so the owner stands before it (task 6835), and the name cannot close its quotes. The
  * Python twin is `_named_apps` in `acb_skills/studio_tools.py`.
  */
 export function namedApps(
@@ -78,7 +86,7 @@ export function namedApps(
     const found = typeof app === "string" && Object.hasOwn(names, app) ? names[app] : null;
     const name = isObject(found) ? text(found.name) : null;
     const owner = isObject(found) ? text(found.owner) : null;
-    return name && owner ? `"${name.replaceAll('"', "")}" (owner ${owner})` : OTHER_APP;
+    return name && owner ? `${owner}'s app "${plainAppName(name)}"` : OTHER_APP;
   };
   let lines = widens;
   for (const r of consent.app_reads) {

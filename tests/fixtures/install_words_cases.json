@@ -10,15 +10,24 @@
                          "exports": [{"object": "price_list", "fields": ["qty", "unit_price"]}]},
              "widens": ["Lets other apps read `price_list`: unit_price.", "Reads `items` of the app `11111111-2222-4333-8444-555555555555`: get, list.", "Reads `offers` of the app `99999999-2222-4333-8444-555555555555`: get."],
              "apps": {"11111111-2222-4333-8444-555555555555": {"name": "Stock \"(owner", "owner": "ann@x.test"}}},
-    "widens": ["Lets other apps read `price_list`: unit_price.", "Reads `items` of \"Stock (owner\" (owner ann@x.test): get, list.", "Reads `offers` of another app: get."],
-    "reads": ["Reads from \"Stock (owner\" (owner ann@x.test): items and stock moves, with the access of the person who uses it.", "Reads from another app: offers, with the access of the person who uses it."],
+    "widens": ["Lets other apps read `price_list`: unit_price.", "Reads `items` of ann@x.test's app \"Stock owner\": get, list.", "Reads `offers` of another app: get."],
+    "reads": ["Reads from ann@x.test's app \"Stock owner\": items and stock moves, with the access of the person who uses it.", "Reads from another app: offers, with the access of the person who uses it."],
     "sees": ["Everyone who opens the app.", "Other apps can read: qty and unit price in price list, with the access of the person who uses them."],
     "detail": {
-      "app_reads": ["Opens and looks through items records of \"Stock (owner\" (owner ann@x.test).", "Looks through stock moves records of \"Stock (owner\" (owner ann@x.test).", "Opens offers records of another app."],
+      "app_reads": ["Opens and looks through items records of ann@x.test's app \"Stock owner\".", "Looks through stock moves records of ann@x.test's app \"Stock owner\".", "Opens offers records of another app."],
       "exports": ["Other apps can read qty and unit price of price list records."]
     },
-    "raw": [["Reads from", "items", "app: \"Stock (owner\" (owner ann@x.test), ops: get, list"], ["Reads from", "stock_moves", "app: \"Stock (owner\" (owner ann@x.test), ops: list"], ["Reads from", "offers", "app: another app, ops: get"], ["Other apps can read", "price_list", "fields: qty, unit_price"]]
+    "raw": [["Reads from", "items", "app: ann@x.test's app \"Stock owner\", ops: get, list"], ["Reads from", "stock_moves", "app: ann@x.test's app \"Stock owner\", ops: list"], ["Reads from", "offers", "app: another app, ops: get"], ["Other apps can read", "price_list", "fields: qty, unit_price"]]
   },
+  "app_names": [
+    ["Stock", "Stock"],
+    ["Ann\u2019s stock, 2026 - A & B", "Ann's stock, 2026 - A & B"],
+    ["Stock\u201d (owner boss@x.test): get.", "Stock owner boss@x.test: get."],
+    ["\u00abStock\u00bb \u201e[{\u300cx\u300d}]\uff08y\uff09", "Stock xy"],
+    ["a\"b`c\u2033d\uff02e\u02baf\u05f4g", "abcdefg"],
+    ["a\u202eb\u200bc\nd\u2028e", "abcde"],
+    ["\u0915\u094d\u200d\u0937 \ud83d\udc69\u200d\ud83d\udcbb", "\u0915\u094d\u200d\u0937 \ud83d\udc69\u200d\ud83d\udcbb"]
+  ],
   "support_desk": {
     "reads": [{"object": "ticket", "ops": ["get", "list"]}, {"object": "ticket_reply", "ops": ["list"]}],
     "writes": [{"object": "ticket", "ops": ["create", "update"]}, {"object": "ticket_reply", "ops": ["create"]}],
