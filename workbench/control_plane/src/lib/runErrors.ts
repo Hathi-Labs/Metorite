@@ -50,6 +50,9 @@ export type RunErrorCode =
   | "credit_cap"
   | "forwarded_thread"
   | "answer_cap"
+  | "no_seat"
+  | "org_suspended"
+  | "no_org"
   | "unknown";
 
 export interface RunErrorWords {
@@ -102,8 +105,36 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   permission: {
     title: "Not allowed",
     body:
-      `${productName()} refused this request. You may not have access to it, or your organization ` +
-      "reached a spending limit. Ask an admin of your organization.",
+      `${productName()} refused this request. You may not have access to it. ` +
+      "Ask an admin of your organization.",
+    retry: false,
+  },
+  // Task 6818: three 403s of the AI Router, each with its own cause.
+  no_seat: {
+    title: "You have no seat",
+    body:
+      `You need a ${productName()} seat to use the AI. ` +
+      "Ask an admin of your organization to give you one.",
+    retry: false,
+  },
+  // The Router says it for a suspended, a cancelled and a deleted organization,
+  // so the words hold for each. A payment alone does not open one again: our
+  // operator does (`customer_console/payments.py`, fulfil). So support is the way.
+  org_suspended: {
+    title: "Your organization is not active",
+    body:
+      "Your organization is suspended or closed, so the AI cannot answer. " +
+      `Ask an owner or an admin of your organization to contact ${productName()} support.`,
+    retry: false,
+  },
+  // ⚠️ The Router does not say why it found none, because the answer would show
+  // who is a member where. So these words say only that it found none, and they
+  // never hint at another organization.
+  no_org: {
+    title: "Your organization was not found",
+    body:
+      "The AI could not find an organization for your account, so it did not answer. " +
+      "Ask an admin of your organization to check your access.",
     retry: false,
   },
   // STU-J3b-2b: a 403 `build_cap_exceeded`, the cap of a Studio build.
