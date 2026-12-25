@@ -10,6 +10,8 @@ Gate: AGENT-SAFE. After SHARE-1g-1. UI gate, D145 preview on task 6530
 
 A pick saves at once, and so does Remove. After a save that did not work, the choice stays on the screen with "Try again".
 
+**The screen of a member with no role.** The run in a browser found "No Jobs yet" for a member who may not read the jobs. This slice repairs it. `SHARE-1f.md` holds the rule.
+
 **The dialog "Who can use this app" (task 6601).** One button in the owner bar of the app page opens it, in `package-preview/page.tsx` and in `AppFrame.tsx`. SHARE-3a-2 adds Everyone, Teams and People to the same dialog, so the owner has one place.
 
 - It shows only for `controls.owner`, and only when the roles route answers 200, 403 or `install_not_found`. A plain 404 means that the flag is off. A 403 says "Ask an admin".

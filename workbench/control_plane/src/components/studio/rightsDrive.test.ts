@@ -151,6 +151,33 @@ describe("the comment box", () => {
   });
 });
 
+describe("the lists of a record whose object the member does not see (SHARE-1g-2)", () => {
+  const GONE = { verbs: [], closed: [], unread: ["job", "text", "price", "on", "body", "by", "at"], no_new: [] };
+  const HIDDEN: Rights = { owner: false, can: parseCan({ job: READS, line: GONE, note: GONE, remark: GONE }) };
+  const SEES: Rights = { owner: false, can: parseCan({ job: READS, line: READS, note: READS, remark: READS }) };
+  const REMARK = { id: "o4", name: "remark", label: "Remark", rules: [], fields: [f("job", "relation", { to: "job" }), f("text")] } as unknown as ObjectRow;
+  const tab = (who: Rights, name: string) => {
+    start();
+    return render(StudioRecord, { object: objectsOf(who)[0], objects: [...objectsOf(who), REMARK], recordId: "r1", door: { scope: "t" } as never,
+      actions: [...ACTIONS, { id: "remark_list", uses: "object:remark.list" }, { id: "job_history", uses: "object:job.history" }], ...who, tab: name, onTab: () => undefined, recordBase: () => null } as never);
+  };
+  const names = (tree: unknown) => all(tree).map((e) => (typeof e.type === "function" ? e.type.name : "")).filter((n) => /Hidden|Related|Sheet/.test(n));
+  // Mutation: drop one `hidesRecords` of StudioRecord. The case of that tab turns red.
+  it("the lines and a related table say so in the place of an empty list", () => {
+    expect(names(tab(HIDDEN, "lines"))).toEqual(["HiddenList"]);
+    expect(names(tab(HIDDEN, "related"))).toEqual(["HiddenList", "HiddenList"]);
+    for (const who of [OWNER, OFF, SEES]) {
+      expect(names(tab(who, "lines"))).toEqual(["StudioSheet"]);
+      expect(names(tab(who, "related"))).toEqual(["RelatedTable", "RelatedTable"]);
+    }
+  });
+  it("the activity names no comments", () => {
+    const notes = (who: Rights) => (all(tab(who, "activity")).find((e) => e.type === StudioActivity)!.props.reads as { notes: unknown }).notes;
+    expect(notes(HIDDEN)).toBeNull();
+    for (const who of [OWNER, OFF, NO_ROLE]) expect(notes(who)).not.toBeNull();
+  });
+});
+
 describe("an open form", () => {
   // Task 6781: the form gives its files in a context, so the FormView is inside it.
   const viewOf = (el: ReactElement) => all(el as never).find((e) => "onDraft" in e.props)!.props as unknown as Parameters<typeof FormView>[0];

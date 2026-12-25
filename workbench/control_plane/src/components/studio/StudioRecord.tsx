@@ -36,7 +36,8 @@ import { fileIds, labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { titleFieldOf, titleSlot, withheldWord } from "@/lib/studio/fieldLevel";
-import { type MemberCan, maySet, mayWrite } from "@/lib/studio/memberCan";
+import { HIDDEN_RECORDS_SENTENCE } from "@/lib/studio/doorWords";
+import { type MemberCan, hidesRecords, maySet, mayWrite } from "@/lib/studio/memberCan";
 import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
 import { detailFields, fieldSpecs, formFields, recordName, tableFields } from "@/lib/studio/packagePreview";
 import {
@@ -120,6 +121,16 @@ function Details({ object, recordId, door, actions, owner, can, onDeleted, targe
       : <RecordsStatus loading={false} error={read.error} onRetry={read.refresh} />;
   }
   return <RecordsStatus loading error={null} onRetry={read.refresh} />;
+}
+
+/** SHARE-1g-2. A related table or a sheet of lines of an object that the member does not see. It makes no read, so it draws no 0. */
+function HiddenList({ title }: { title: string }) {
+  return (
+    <section aria-label={title} className="space-y-2" data-hidden-records>
+      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <p role="status" className={NOTE}>{HIDDEN_RECORDS_SENTENCE}</p>
+    </section>
+  );
 }
 
 function RelatedTable({ list, recordId, door, actions, owner, can, recordBase, child, targets, declared }: {
@@ -206,6 +217,8 @@ export default function StudioRecord({ object, objects, declared, recordId, door
     const found = activityReads(verbMap(actions), object.name, objects);
     // SHARE-1f-2: a comment sets `on` and `body`, so the box needs both.
     const note = found.notes;
+    // SHARE-1g-2: with no read of the comments, the tab says nothing of them.
+    if (note && hidesRecords({ owner, can }, note.object, objects)) return { ...found, notes: null };
     const may = !note || (["on", "body"].every((k) => maySet({ owner, can }, note.object, k)) && mayWrite({ owner, can }, note.object, "create"));
     return may || !note ? found : { ...found, notes: { ...note, create: false } };
   }, [actions, object.name, objects, owner, can]);
@@ -249,7 +262,8 @@ export default function StudioRecord({ object, objects, declared, recordId, door
           <div className="space-y-5">
             {sheets.map((l) => {
               const child = objects.find((o) => o.name === l.child);
-              return child ? (
+              return child && hidesRecords({ owner, can }, child.name, objects) ? <HiddenList key={l.key} title={l.label} />
+              : child ? (
                 <StudioSheet key={l.key} parent={object} lines={l} child={child} recordId={recordId} door={door}
                   actions={actions} owner={owner} can={can} record={record} />
               ) : null;
@@ -259,7 +273,7 @@ export default function StudioRecord({ object, objects, declared, recordId, door
         {active === "related" ? (
           lists.length ? (
             <div className="space-y-5">
-              {lists.map((l) => (
+              {lists.map((l) => (hidesRecords({ owner, can }, l.object, objects) ? <HiddenList key={`${l.object}.${l.field}`} title={l.title} /> :
                 <RelatedTable key={`${l.object}.${l.field}`} list={l} recordId={recordId} door={door} actions={actions}
                   owner={owner} can={can} recordBase={recordBase} child={objects.find((o) => o.name === l.object)} targets={targets} declared={declared} />
               ))}

@@ -9,7 +9,7 @@
  * - `can` is about SOME record. The server decides each record, and the screen shows its words.
  * - A PDF and a logic action stay for the owner.
  */
-import { NO_ROLE_SENTENCE, READ_ONLY_SENTENCE } from "./doorWords";
+import { NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE } from "./doorWords";
 
 export type WriteVerb = "create" | "update" | "delete";
 
@@ -96,9 +96,23 @@ export function mayRun(who: Rights, action: { uses: string; set?: unknown }, key
 export const writesAny = (who: Rights): boolean =>
   who.owner || Object.keys(who.can ?? {}).some((o) => (["create", "update", "delete"] as const).some((v) => mayWrite(who, o, v)));
 
-/** The sentence in the place of a control that this member may not use. */
-export const readOnlyWords = (who: Rights): string =>
-  (writesAny(who) ? ROLE_SENTENCE : who.can ? NO_ROLE_SENTENCE : READ_ONLY_SENTENCE);
+type ReadObjects = readonly { name: string; fields?: readonly { key: string }[] }[];
+
+/**
+ * SHARE-1g-2. Does the member read nothing of `name`? A list of it is then empty for the member, and says nothing about
+ * the records. So a screen shows `HIDDEN_RECORDS_SENTENCE` and no "yet". With no `can` (the owner, and the flag off)
+ * the answer is false, so each screen stays as it was. The rail asks the same question (`mayRead`).
+ */
+export const hidesRecords = (who: Rights, name: string | null | undefined, objects: ReadObjects): boolean =>
+  !!who.can && !!name && !mayRead(who, name, (objects.find((o) => o.name === name)?.fields ?? []).map((f) => f.key));
+
+/** SHARE-1g-2. Does the member read and write nothing in this app? */
+export const seesNothing = (who: Rights, objects: ReadObjects): boolean =>
+  objects.length > 0 && !writesAny(who) && objects.every((o) => hidesRecords(who, o.name, objects));
+
+/** The sentence in the place of a control that this member may not use. With `objects`, it does not say "you can read" to a member who reads nothing. */
+export const readOnlyWords = (who: Rights, objects: ReadObjects = []): string =>
+  (writesAny(who) ? ROLE_SENTENCE : !who.can ? READ_ONLY_SENTENCE : seesNothing(who, objects) ? NO_RECORDS_SENTENCE : NO_ROLE_SENTENCE);
 
 /** The words of a refusal for this member. The door gives the owner sentence for `read_only`, and it does not know `can`. */
 export const wordsFor = (who: Rights, message: string): string =>

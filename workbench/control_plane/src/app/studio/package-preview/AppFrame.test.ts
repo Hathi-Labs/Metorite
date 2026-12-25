@@ -171,6 +171,70 @@ describe("the landing page (task 6781)", () => {
   });
 });
 
+describe("a member who does not read an object (SHARE-1g-2)", () => {
+  const T = { key: "title", type: "text", label: "Title", required: true, many: false, options: null, to: null, hot: false };
+  const count = (object: string) => ({ object, args: { measures: [{ op: "count" }] } });
+  const TWO = {
+    ...DETAIL, objects: [DETAIL.objects[0], { id: "o2", name: "material", label: "Material", rules: [], fields: [T] }],
+    actions: ["job", "material"].flatMap((o) => ["list", "get", "aggregate"].map((v) => ({ id: `${o}_${v}`, uses: `object:${o}.${v}` }))),
+    views: [{ id: "jobs", block: "table", object: "job", title: "Jobs" }, { id: "materials", block: "table", object: "material", title: "Materials" },
+      { id: "total", block: "stat", title: "Total", source: count("job") }],
+    pages: [{ id: "a", title: "Jobs", header: { text: "All of them", count: { object: "job" } }, cells: [{ view: "jobs" }] }, { id: "b", title: "Materials", cells: [{ view: "materials" }] },
+      { id: "c", title: "Mixed", cells: [{ view: "materials" }, { view: "jobs" }, { view: "total" }] }],
+  } as unknown as PackageDetail;
+  const READS = { verbs: ["list", "get"], closed: [], unread: [], noNew: [] };
+  const NOTHING = { verbs: [], closed: [], unread: ["title", "status"], noNew: [] };
+  const MIXED = { job: NOTHING, material: READS };
+  const NONE = { job: NOTHING, material: NOTHING };
+  const show = (query: string, can: object | undefined, owner = false, detail = TWO) => {
+    nav.query = query;
+    nodes.length = 0;
+    return renderToStaticMarkup(createElement(AppFrame, { pkg: "p1", detail: { ...detail, access: owner ? "owner" : "viewer" }, door: DOOR,
+      controls: { owner, actions: detail.actions, ...(can ? { can } : {}) } as never, onDeleted: () => {} }));
+  };
+  const page = (html: string) => /aria-current="page"[^>]*>(?:<[^>]*>)*([^<]+)/.exec(html)?.[1];
+  const times = (html: string, words: string) => html.split(words).length - 1;
+  const HIDDEN = "You cannot see these records. Ask the owner of the app for a role.";
+  const NO_RECORDS = "You cannot see the records of this app yet. Ask its owner for a role.";
+
+  // Mutation: give no `!!controls.can` to `landingPage`. Red.
+  it("opens on the first page that the rail shows", () => {
+    const html = show("pkg=p1", MIXED);
+    expect(page(html)).toBe("Materials");
+    expect(html).not.toContain(HIDDEN);
+    expect(page(show("pkg=p1", { job: READS, material: READS }))).toBe("Jobs");
+  });
+  // Mutation: answer false for `nothing`. Red.
+  it("a member who reads nothing gets one calm sentence, once, with no list, bar or rail", () => {
+    const html = show("pkg=p1", NONE);
+    expect(times(html, NO_RECORDS)).toBe(1);
+    expect(html).not.toMatch(/data-stub-filter-bar|data-stub-node|aria-label="(Hide|Show) the pages"|data-page|yet\.<\/p><p/);
+    expect(nodes).toHaveLength(0);
+  });
+  it("a hidden page by its address says so, with no filter, no count and no read", () => {
+    const html = show("pkg=p1&page=a", MIXED);
+    expect(times(html, HIDDEN)).toBe(1);
+    expect(html).not.toMatch(/data-stub-filter-bar|data-header-count/);
+    expect(nodes).toHaveLength(0);
+    expect(show("pkg=p1&page=a", NONE)).toContain(NO_RECORDS);
+  });
+  it("a mixed page draws the block that the member reads, and says it of the others", () => {
+    const html = show("pkg=p1&page=c", MIXED);
+    expect(times(html, HIDDEN)).toBe(2);
+    expect(nodes).toHaveLength(1);
+  });
+  it("the owner and the flag off keep each screen", () => {
+    for (const owner of [true, false]) {
+      const html = show("pkg=p1", undefined, owner);
+      expect(page(html)).toBe("Jobs");
+      expect(html).not.toMatch(/You cannot see/);
+      expect(html).toContain("data-stub-filter-bar");
+      show("pkg=p1&page=c", undefined, owner);
+      expect(nodes).toHaveLength(3);
+    }
+  });
+});
+
 describe("the usual view", () => {
   it("draws the rail, the owner verbs, the end-date bar, the setup card and the list bar", () => {
     const html = draw("pkg=p1");

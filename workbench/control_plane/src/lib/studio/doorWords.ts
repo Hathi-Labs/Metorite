@@ -14,5 +14,9 @@ export const WAITING_SENTENCE = "This change waits for an approval, so it is not
  * refuses each write of a viewer with 403 `read_only`.
  */
 export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can change it.";
+/** SHARE-1g-2. The whole app, for a member who reads no object of it. An empty table would say that there is no record. */
+export const NO_RECORDS_SENTENCE = "You cannot see the records of this app yet. Ask its owner for a role.";
+/** SHARE-1g-2. One block, for a member who does not read its object. */
+export const HIDDEN_RECORDS_SENTENCE = "You cannot see these records. Ask the owner of the app for a role.";
 /** SHARE-1f-2. The same place for a member who has no role that writes, in an app that gives roles (`can`). */
 export const NO_ROLE_SENTENCE = "You can read this app. Ask its owner for a role to change it.";

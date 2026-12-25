@@ -34,6 +34,15 @@ The refusal stays until the page loads again, also when the screen read the reco
 
 A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to use the page of the record, or to ask the owner.
 
+**A member who does not read an object (SHARE-1g-2, 2026-12-25).** No screen tells this member that the object is empty. `hidesRecords` of `memberCan.ts` asks `mayRead`, the same question as the rail.
+
+- With no page in the address, the app opens on the first page that the rail shows to this member. This holds with a menu and with none (`landingPage`). The owner and the flag off keep the rule of task 6781.
+- A member who reads nothing gets one sentence: "You cannot see the records of this app yet. Ask its owner for a role." The bar says no other sentence.
+- Each block of such an object says: "You cannot see these records. Ask the owner of the app for a role." It makes no read. So it draws no filter, no count and no "yet". This holds for a table, a board, a chart, a stat, a detail, a calendar, a tree and a PDF block. It holds also for a related table and a sheet of lines.
+- The activity of a record leaves out the comments that the member does not read.
+- ⚠️ A limit: a row rule can show no record to a member who reads the object. The table then says "No jobs yet", as for an empty table. `can` names no row rule, and the read answers only the count of the rows that the member sees. So the screen cannot tell the two apart.
+- ⚠️ A limit: a code screen draws its own words for an empty list.
+
 **What a code screen answers for a key of a write:**
 
 - An update that names a key which the member does not read now gets a refusal that names the field.
