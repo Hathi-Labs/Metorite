@@ -262,14 +262,14 @@ def _notes_rig(monkeypatch, provider: str) -> _Mailbox:
     async def _segments(*_a):
         return []
 
-    # Task 4778: the email step opens `_dispatch_session(bound)`, the one
-    # session seam of the notes dispatch. It no longer opens the email
+    # Task 4778: the email step opens `_tenant_session()`, the one
+    # session seam of the notes package. It no longer opens the email
     # package's `_get_db`.
     @asynccontextmanager
-    async def _dispatch_session(_bound: bool):
+    async def _tenant_session():
         yield await _db()
 
-    monkeypatch.setattr(dispatch, "_dispatch_session", _dispatch_session)
+    monkeypatch.setattr(dispatch, "_tenant_session", _tenant_session)
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "_segment_texts", _segments)

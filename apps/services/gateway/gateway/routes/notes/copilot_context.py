@@ -41,7 +41,6 @@ from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
-    _get_db,
     _log,
     _tenant_session,
     load_owned_meeting,
@@ -163,18 +162,8 @@ def summarise_past(title: str | None, when: Any, summary: str | None) -> str:
 
 # ── Layers 1 + 2: brief and our own records (no external dependency) ────────
 
-async def _local_context(meeting_id: str, db: Any = None) -> ContextPack:
-    """Layers 1 and 2. A route passes its tenant-bound session ``db``, after
-    the owner check (task 3966). With no ``db`` it reads as before."""
-    if db is not None:
-        return await _read_local_context(db, meeting_id)
-    # H4: the unbound session. It reads no row under FORCE RLS. Since slice C
-    # of task 4778 the copilot task passes its bound session too.
-    async with await _get_db() as db:
-        return await _read_local_context(db, meeting_id)
-
-
-async def _read_local_context(db: Any, meeting_id: str) -> ContextPack:
+async def _local_context(db: Any, meeting_id: str) -> ContextPack:
+    """Layers 1 and 2, on the bound session of the caller."""
     pack = ContextPack()
     m = (
         await db.execute(
@@ -316,13 +305,9 @@ async def consult(question: str) -> dict[str, str]:
 #: alone does not name one tenant. A route reads it only after the owner
 #: check. The copilot task inherits the tenant of the request that started it.
 #:
-#: Each value is ``(pack, bound)``. ``bound`` is True when the caller built
-#: the pack in its tenant-bound session. A route does that, and since slice C
-#: of task 4778 the copilot task does too (``copilot._read_start``). A call
-#: with no ``db`` builds on an unbound session (H4), which reads nothing under
-#: FORCE RLS. So an unbound pack never answers a bound read, and it never
-#: replaces a bound pack.
-_CACHE: dict[tuple[str, str], tuple[ContextPack, bool]] = {}
+#: Each caller builds the pack in its tenant-bound session: a route, and the
+#: copilot task (``copilot._read_start``). No call reads without one.
+_CACHE: dict[tuple[str, str], ContextPack] = {}
 
 
 def _cache_key(meeting_id: str) -> tuple[str, str]:
@@ -330,12 +315,12 @@ def _cache_key(meeting_id: str) -> tuple[str, str]:
 
 
 async def build(
-    meeting_id: str, *, deep: bool = False, db: Any = None
+    meeting_id: str, *, db: Any, deep: bool = False
 ) -> ContextPack:
     """Assemble the pack for a meeting. Never raises — a copilot with no
     context is much better than a copilot that crashed."""
     try:
-        pack = await _local_context(meeting_id, db)
+        pack = await _local_context(db, meeting_id)
         if deep:
             pack.systems = await _system_context(pack.attendees)
         _log.info(
@@ -354,7 +339,7 @@ async def build(
 
 
 async def get(
-    meeting_id: str, *, deep: bool = False, db: Any = None
+    meeting_id: str, *, db: Any, deep: bool = False
 ) -> ContextPack:
     """Cached per meeting — built once at session start, reused every prompt.
 
@@ -369,15 +354,12 @@ async def get(
     pack until a brief edit or ``stop``.
     Fence: ``tests/unit/test_notes_copilot_bound_r8.py``."""
     key = _cache_key(meeting_id)
-    bound = db is not None
     cached = _CACHE.get(key)
-    if cached is not None and (cached[1] or not bound):
-        return cached[0]
+    if cached is not None:
+        return cached
     pack = await build(meeting_id, deep=deep, db=db)
-    if pack.failed:
-        return pack
-    if bound or cached is None:
-        _CACHE[key] = (pack, bound)
+    if not pack.failed:
+        _CACHE[key] = pack
     return pack
 
 
