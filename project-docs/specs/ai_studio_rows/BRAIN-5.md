@@ -1,6 +1,6 @@
 # BRAIN-5
 
-**5a, 5b, 5c, 5d and 5d-2 are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686, 6687, 6688, 6689 and 6774).** The default is empty, and the five slices have no migration. 5d is the server part, and 5d-2 is the editor. 5e is open.
+**5a, 5b, 5c and 5d are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-24, tasks 6686, 6687, 6688 and 6689).** The default is empty, and the four slices have no migration. 5d is the server part. 5d-2 and 5e are open.
 
 Tier: HIGH
 
@@ -32,7 +32,7 @@ Task: 6538
 | **5b** | 6687 | HIGH | 🔨 BUILT, dark. A run that a record change started may write, after the yes of the owner. The values are fixed. One workflow has at most 5 open cards |
 | **5c** | 6688 | STANDARD, UI | 🔨 BUILT, dark. The editor offers the step to the owner of the workflow for a record change |
 | **5d** | 6689 | HIGH | 🔨 BUILT, dark. The step takes values of the record. The card shows the final values, and the approval binds them. Server only |
-| **5d-2** | 6774 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a value of the record |
+| **5d-2** | 6774 | STANDARD, UI | The editor lets the owner pick a value of the record |
 | **5e** | 6690 | HIGH | The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 
 ## 5a, the stop limit
@@ -178,7 +178,7 @@ The offer is no security boundary. The save, the publish and the run keep their 
 - The card shows no old value of an update.
 - The card is a task of the owner, and it keeps its text. So its values stay readable there after a delete of the record, and after the owner loses the right to it.
 - An installed app follows its installed version. When a newer version computes a field from a sensitive one, the store withholds the value. The card then says "(empty, not set)", and no value leaks.
-- The workflow helper calls such a step wrong until 5e, so it cannot finish an edit of that workflow.
+- The editor shows a message at a value until 5d-2. The workflow helper calls such a step wrong until 5e, so it cannot finish an edit of that workflow.
 - A value of another record, a value of a deleted record and a value of an AI step are not built.
 
 ## 5d-2, the value picker
