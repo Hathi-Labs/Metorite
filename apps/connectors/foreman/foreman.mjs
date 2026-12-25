@@ -15,6 +15,8 @@ import { loadToken, redact } from './src/connection.mjs';
 import { bindFolder, checkBinding } from './src/bindings.mjs';
 import { createReader } from './src/metorite.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
+import { inAgent } from './src/safety.mjs';
+import { noteService, serviceCommand } from './src/service.mjs';
 import { allowFolder, allowedFolders, bindings, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
 import { log, watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
@@ -42,6 +44,8 @@ foreman connect --runner                Save the runner token of this machine at
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite. With a runner token, also stop one from there.
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
+foreman service install | uninstall | status
+                                        Start foreman watch when you sign in, and again after a crash. With no window.
 foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
 foreman help | --help | -h              Show this help.
 foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
@@ -59,9 +63,6 @@ function sentence(e) {
   }
   return redact(String(e && e.message ? e.message : e).split('\n')[0]);
 }
-
-/** Only a person gives a right. An agent that a CLI runs has one of these in its environment. */
-const inAgent = () => ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI'].some((k) => process.env[k]);
 
 /** @param {string[]} argv */
 export async function main(argv) {
@@ -186,7 +187,8 @@ export async function main(argv) {
       return 0;
     }
     case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
-    case 'watch': return watchCommand(values, rest, out);
+    case 'service': return serviceCommand(rest, out);
+    case 'watch': noteService(); return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);
   }
 }

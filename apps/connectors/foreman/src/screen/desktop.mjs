@@ -39,10 +39,10 @@ function context(o = {}) {
   };
 }
 
-const xml = (s) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+export const xml = (s) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
 const sh = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 const deskQuote = (s) => `"${s.replace(/[\\"$`]/g, (c) => '\\' + c)}"`;
-const put = (file, text, mode = 0o644) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode }); };
+export const put = (file, text, mode = 0o644) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode }); };
 const rm = (file) => { try { fs.rmSync(file, { recursive: true, force: true }); return true; } catch { return false; } };
 
 /**

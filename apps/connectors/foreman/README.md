@@ -44,6 +44,7 @@ Each command accepts `--json`.
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
+| `foreman service install`, `uninstall` or `status` | Starts `foreman watch` when you sign in, removes that start, or shows it. Only a person can install it. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
 | `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
 
@@ -61,11 +62,30 @@ Each command accepts `--json`.
 
 ### Use it
 
-1. Run `foreman watch`, and keep that window open.
+1. Run `foreman watch`, and keep that window open. With a runner token, you can run `foreman service install` one time instead.
 2. In Metorite, open a task and press **Ask an agent**. Pick this machine, type what you want, and send it.
 3. An agent starts here in less than a minute. Run `foreman jobs` to see it.
 
-Foreman does not start the watcher by itself when you sign in to the computer. The screen (below) starts at sign-in, and it shows the state of the watcher.
+### Start the watcher at sign-in
+
+Run `foreman service install` in your own terminal, one time. The watcher starts now, and at each sign-in. It has no window. After a crash it starts again 30 seconds later.
+
+Before you install it, run `foreman connect` and `foreman connect --runner`. Foreman refuses the install without them, as root or an administrator, and inside a coding agent.
+
+| System | What the install makes |
+|---|---|
+| Linux | The systemd user unit `metorite-foreman-watch.service` |
+| macOS | The LaunchAgent `com.metorite.foreman.watch` |
+| Windows | The scheduled task `Metorite Foreman watch (<your name>)`, and a hidden launcher in the Foreman home |
+
+- A stop or a restart of the service ends no job. `foreman service uninstall` ends the watcher and removes these files. Your sign-in, your jobs and your folders stay.
+- **On Linux, a logout ends the watcher and its agents.** To keep them running, run `loginctl enable-linger`. On Windows and macOS, a sign-out always ends them.
+- The unit keeps the PATH of the terminal where you ran the install. Run the install again after you move `node`, `claude` or `git`.
+- The unit holds no token and no key. So sign in to Claude Code with its own login, and not with an environment value. An SSH agent of your terminal does not reach the service.
+- After `foreman update`, the watcher that runs keeps the old program. To start the new one now, run `foreman service uninstall` and then `foreman service install`.
+- `foreman watch --off` stops new agents, and the service stays.
+- `foreman app install` is another thing: it starts the screen at sign-in, and not the watcher.
+- We tested the Windows and macOS parts with a pretend system only.
 
 ### Where an agent works
 
