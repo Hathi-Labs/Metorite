@@ -93,6 +93,7 @@ An app can put the text of a deal into a new task. The owner of the app can perh
 | 27 | A stage of another pipeline opens no card | `test_studio_core_writes_r8.py` |
 | 28 | A project that moved, or that has another name or lead, gives a new card at the next ask. An old approval adds no task there, and it stays unspent | `test_studio_core_writes_r8.py` |
 | 29 | After a lost answer, no refusal reads as "not saved" unless the request says so | `screenAskModel.test.ts` |
+| 30 | With the roles of an app on (`can`), a core write of a member who does not own the app still opens the card, and the screen counts it | `memberCan.test.ts` |
 
 ## Verify with
 
