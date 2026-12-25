@@ -533,15 +533,9 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: 16 → 11: task 566 S0 (2026-12-24). Task 6760 moved the broadcast handler
 #: (-1). Four reads of the tenant catalog are discovery sites (-4). The number
 #: is gone: ``H2_OPEN_SITES`` names each site, so a new one cannot take the
-#: place of an old one. S5 (2026-12-25) removed the four of routes/notes, and
-#: S3 the four of the WhatsApp enrichment loop.
+#: place of an old one. S5 (2026-12-25) removed the four of routes/notes,
+#: S4 the two of routes/workflows, and S3 the four of the WhatsApp enrichment loop.
 H2_OPEN_SITES: dict[tuple[str, str], str] = {
-    ("apps/services/gateway/gateway/routes/workflows/service.py", "_resolve_workflow_organization"):
-        "S4: the tenant of a run that carries no organization. Each door "
-        "passes one since H-328 part (c)",
-    ("apps/services/gateway/gateway/routes/workflows/service.py", "_run_session"):
-        "S4: the session of a run with no organization. No door reaches it "
-        "since H-328 part (c)",
     ("apps/services/gateway/gateway/routes/crm/sync_zoho.py", "_run_cycle_locked"):
         "the old Zoho engine. No loop and no route starts it. CRM-Z11 deletes it",
 }
@@ -755,7 +749,7 @@ def test_exempt_call_edge_allowlist_has_no_stale_entries() -> None:
 #: counted against H2_BASELINE_ELSEWHERE.
 #:
 #: ⚠️ **Each read returns ZERO rows once FORCE RLS covers its table**, the
-#: same limit every H4 resolver has (`_workflow_organization`). Each
+#: same limit every H4 resolver has. Each
 #: function fails CLOSED on that: it returns
 #: `None`, the job runs memberless, and the deployment key's Router refuses
 #: it with a 400. It never bills a guessed member. H-152 records the move to

@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from gateway.routes.workflows import scheduler, service, unattended
 from gateway.routes.workflows.engine.graph import compile_graph, validate_graph
 from gateway.routes.workflows.engine.handlers import (
@@ -183,11 +184,13 @@ def test_wait_pause_writes_reason_wait_and_files_no_proposal(monkeypatch) -> Non
     """A wait needs no human, so it must NOT land in the approvals inbox."""
     db = _CaptureDb()
 
-    async def fake_get_db() -> Any:
-        return db
+    @asynccontextmanager
+    async def fake_session(org: str) -> Any:
+        assert org == "org-1"
+        yield db
 
     proposed: list[str] = []
-    monkeypatch.setattr(service, "_get_db", fake_get_db)
+    monkeypatch.setattr(service, "_tenant_session", fake_session)
     monkeypatch.setattr(
         service, "publish_workflow_activity", lambda *a, **k: proposed.append("activity")
     )
@@ -196,6 +199,7 @@ def test_wait_pause_writes_reason_wait_and_files_no_proposal(monkeypatch) -> Non
     asyncio.run(
         service._hold_at_gate(
             run_id="r1",
+            organization_id="org-1",
             workflow_id="w1",
             workflow_name="Nudge",
             node_id="hold",
@@ -221,14 +225,16 @@ def test_approval_pause_still_files_a_proposal(monkeypatch) -> None:
     db = _CaptureDb()
     calls: list[str] = []
 
-    async def fake_get_db() -> Any:
-        return db
+    @asynccontextmanager
+    async def fake_session(org: str) -> Any:
+        assert org == "org-1"
+        yield db
 
     async def fake_submit(proposal: Any) -> dict:
         calls.append(getattr(proposal, "action", "?"))
         return {"action_id": "act-1"}
 
-    monkeypatch.setattr(service, "_get_db", fake_get_db)
+    monkeypatch.setattr(service, "_tenant_session", fake_session)
     import action_broker.broker as broker
 
     monkeypatch.setattr(broker, "submit", fake_submit)
@@ -236,6 +242,7 @@ def test_approval_pause_still_files_a_proposal(monkeypatch) -> None:
     asyncio.run(
         service._hold_at_gate(
             run_id="r2",
+            organization_id="org-1",
             workflow_id="w1",
             workflow_name="Nudge",
             node_id="gate",
@@ -325,3 +332,33 @@ def test_scan_due_waits_survives_a_bad_snapshot(monkeypatch) -> None:
     resumed = _install_wait_rows(monkeypatch, [bad, _pause_row("due", now - 1)])
     assert asyncio.run(scheduler.scan_due_waits(now)) == 1
     assert resumed == ["due"]
+
+
+# ── No organization, no run (task 566 S4) ───────────────────────────────────
+
+
+@pytest.mark.parametrize("org", [None, "", "  "])
+def test_a_run_with_no_org_neither_starts_nor_resumes(monkeypatch, org) -> None:
+    """A tenant is bound around the call, and the run must not take it. A
+    refused start leaves no hub and no slot."""
+    from acb_common.db import TenantUnbound, bind_tenant, release_tenant
+
+    opened: list[Any] = []
+    monkeypatch.setattr(service, "_tenant_session", opened.append)
+    def _state() -> tuple:
+        return (dict(service._HUBS), service._ACTIVE_TOTAL, dict(service._ACTIVE_BY_WORKFLOW))
+
+    before = _state()
+    token = bind_tenant("00000000-0000-4000-8000-000000000001")
+    try:
+        with pytest.raises(TenantUnbound):
+            asyncio.run(service.start_run(
+                workflow_id="w1", workflow_name="Nudge", version=1, serialized={},
+                trigger_kind="manual", trigger_payload={}, organization_id=org))
+        with pytest.raises(TenantUnbound):
+            asyncio.run(service.resume_run("r1", organization_id=org))
+    finally:
+        release_tenant(token)
+    assert opened == []
+    after = _state()
+    assert after == before
