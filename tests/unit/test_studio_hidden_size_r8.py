@@ -91,6 +91,9 @@ _DUO: list[dict[str, Any]] = [
     {"key": "pay", "type": "number"}, {"key": "flag", "type": "checkbox"},
     {"key": "day", "type": "date"}, {"key": "pick", "type": "select", "options": ["no", "yes" * 9]}]
 _SHUT = ("a", "pay", "flag", "day", "pick")
+#: Three hidden choices of a vault. They take 1,002 bytes, so the digits of `total` cross a step.
+_FILL = ("fill_a", "fill_b", "fill_c")
+_WIDE = "\U0001f600" * 80
 
 
 def _object(name: str, fields: list[dict[str, Any]], *hide: str,
@@ -113,8 +116,9 @@ def _manifest(mid: str) -> dict[str, Any]:
          "rules": [{"name": "sum_of", "kind": "rollup", "target": "total", "source": "item",
                     "via": "folder", "agg": "sum", "field": "amount"}]},
         _object("duo", _DUO, *_SHUT, guest=(*_SHUT, "b")),
-        {**_object("vault", [{"key": "secret", "type": "longText"},
-                             {"key": "total", "type": "number"}], "secret", "total"),
+        {**_object("vault", [{"key": "secret", "type": "longText"}, {"key": "total", "type": "number"},
+                             *({"key": k, "type": "select", "options": [_WIDE]} for k in _FILL)],
+                   "secret", "total", *_FILL),
          "rules": [{"name": "coins", "kind": "rollup", "target": "total", "source": "coin",
                     "via": "vault", "agg": "sum", "field": "amount"}]},
         {"name": "coin", "fields": [
@@ -511,7 +515,8 @@ def test_r8_two_members_learn_a_hidden_long_text_to_a_step_of_1_kb(world, at) ->
 
 def test_r8_a_hidden_roll_up_that_the_member_moves_tells_no_size(world, at, real_cap) -> None:
     """The member sets the digits of the hidden `total` through a child. Then the member saves
-    the parent, where `total` is a kept value. The answer follows no digit.
+    the parent, where `total` is a kept value. The answer follows no digit. With the three
+    choices, an exact size of `total` would pass the half between 1 and 15 digits.
     Mutation: ``return real, bound`` for a small field in ``_kept_bytes``."""
     vault, by_size = at.ids["vault"], {}
 
@@ -532,12 +537,16 @@ def test_r8_a_hidden_roll_up_that_the_member_moves_tells_no_size(world, at, real
         assert (await _send(at, at.clerk, "coin_delete", {"id": rid}))[0] == 200
         return out
 
-    # The last size of a step that leaves room, the first that does not, and the old window.
+    # A size that leaves the room, one that does not, and the old window.
     # Over the half no child moves the vault, so the last three start with no coin.
-    for hidden in (HALF - 1_024, HALF - 1_100):
-        _plant(world, vault, {"note": "n", "secret": _sized("secret", hidden), "total": 0})
-        by_size[hidden] = _run(world, go)
-    assert all(said == [200] * 5 for said in by_size.values()), by_size
+    fill = dict.fromkeys(_FILL, _WIDE)
+    assert sum(sf.entry_bytes(k, v) for k, v in fill.items()) == 1_002
+    for hidden, more in ((HALF - 2_048, {}), (HALF - 2_048, fill), (HALF - 1_024, fill)):
+        _plant(world, vault, {"note": "n", "secret": _sized("secret", hidden), "total": 0, **more})
+        by_size[hidden, bool(more)] = _run(world, go)
+    # A choice counts at its bound, also when it is empty. So one step less leaves the room, and
+    # the next step does not, for each number of digits.
+    assert list(by_size.values()) == [[200] * 5, [200] * 5, [422] * 5], by_size
     for hidden in (HALF - 1_023, HALF - 30, HALF - 12):
         said = set()
         for total in (1, 10**9, 999_999_999_999_999):
