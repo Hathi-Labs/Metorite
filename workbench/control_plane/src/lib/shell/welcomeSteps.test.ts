@@ -11,9 +11,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   __resetWelcomeForTests,
   layoutQuestionOpen,
+  oneWelcome,
   setWelcomeOpen,
   skipsAppsStep,
   welcomeOpen,
+  welcomeTitle,
   withoutWelcome,
 } from "./welcomeSteps";
 
@@ -49,6 +51,26 @@ describe("step 2 on a phone (WS-62 CF-2, chat_first_surface.md §4.7)", () => {
     expect(skipsAppsStep({ chatFirst: true, phone: false })).toBe(false);
     expect(skipsAppsStep({ chatFirst: false, phone: true })).toBe(false);
     expect(skipsAppsStep({ chatFirst: false, phone: false })).toBe(false);
+  });
+});
+
+describe("one welcome dialog (OB-4)", () => {
+  it("needs the shell nav, My Day and the Get started card", () => {
+    const on = { navOn: true, myDay: true, card: true };
+    expect(oneWelcome(on)).toBe(true);
+    for (const off of ["navOn", "myDay", "card"] as const) expect(oneWelcome({ ...on, [off]: false })).toBe(false);
+  });
+
+  it("a first visit skips the apps step on each screen, and Change my layout keeps it", () => {
+    for (const phone of [true, false]) {
+      expect(skipsAppsStep({ chatFirst: false, phone, one: true, again: false })).toBe(true);
+      expect(skipsAppsStep({ chatFirst: false, phone, one: true, again: true })).toBe(false);
+    }
+  });
+
+  it("greets by the company name, and by the product with no name", () => {
+    expect(welcomeTitle(" Acme ", "Metorite")).toBe("Welcome to Acme");
+    for (const none of [null, undefined, " "]) expect(welcomeTitle(none, "Metorite")).toBe("Welcome to Metorite");
   });
 });
 

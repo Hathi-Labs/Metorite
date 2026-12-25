@@ -890,11 +890,18 @@ def test_the_scan_frees_the_key_of_a_lost_run(talk, world, status):
     assert len(_say(p, world.org, chat)) == 1
 
 
+_APPROVAL_FAILED = (
+    "This run stopped at its last approval. No step after that approval ran. "
+    "The steps before it ran already, so check their results before you run "
+    "the workflow again."
+)
+
+
 @pytest.mark.parametrize("card,ends", [
     ("pending", None), ("approved", None), ("decision", None),
     ("rejected", "approval rejected"),
-    ("failed", "the approval could not be sent or applied"),
-    ("approved long ago", "the approval could not be sent or applied"),
+    ("failed", _APPROVAL_FAILED),
+    ("approved long ago", _APPROVAL_FAILED),
     (None, "the approval could not be sent or applied"),
 ])
 def test_the_scan_ends_a_run_whose_approval_nobody_can_give(talk, world, card, ends):

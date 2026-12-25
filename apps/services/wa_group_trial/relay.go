@@ -44,6 +44,9 @@ type relay struct {
 	onConnected func()
 	// nameOf reads the name of the number from the store of the device.
 	nameOf func() string
+	// mine gives the ids of this device: its phone JID and its LID. WhatsApp
+	// can give the LID later than the pairing, so each message asks again.
+	mine func() []types.JID
 
 	who     sync.Mutex
 	jid     string // the device JID, as "<phone>:<device>@s.whatsapp.net"
@@ -294,6 +297,9 @@ func (r *relay) onMessage(e *events.Message) bool {
 	} else if facts.timer {
 		r.state.dropped(dropDisappearing)
 		return true
+	}
+	if msg.Op == "new" && r.mine != nil {
+		msg.MentionsMe = tagged(e.Message, r.mine())
 	}
 	b := batch{GroupID: group, Messages: []message{msg}}
 	if msg.Op == "new" {

@@ -83,6 +83,12 @@
         "does": "Shows what needs the member today."
       },
       {
+        "id": "get-started",
+        "label": "Get started steps",
+        "route": "/",
+        "does": "Lists the setup steps that are left, on My Day."
+      },
+      {
         "id": "account-menu",
         "label": "Account menu",
         "route": "/",
