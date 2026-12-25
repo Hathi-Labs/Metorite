@@ -278,6 +278,9 @@ export function emptyNote(to: FieldSpec, value: TakenValue, view: SourceView | u
 
 // -- the words of the form -------------------------------------------------------------
 
+/** Point 5: the record of a change is always fixed. */
+export const FIXED_RECORD_NOTE = "A step always changes one fixed record. The record cannot come from the trigger, so pick it here.";
+
 export const sourceName = (view: SourceView): string => `${view.listing} in ${view.app}`;
 
 /** The line above the values, when the owner can pick a field. */

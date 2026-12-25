@@ -93,7 +93,7 @@ import {
   type ShapeNode,
   type WriterRole,
 } from "../lib/studioWrite";
-import { BAD_FORM, fixedData, whoReads } from "../lib/recordValues";
+import { BAD_FORM, FIXED_RECORD_NOTE, fixedData, whoReads } from "../lib/recordValues";
 import type { RecordWrite, TriggerSpec } from "../lib/types";
 import { useTakenValues, useValueContext, type ValueContext } from "./RecordValues";
 
@@ -167,7 +167,9 @@ export default function StudioWriteForm({
 
   const reason = isOwner ? uneditableReason(config, packageId ? known : undefined, view, fields, !!recordWrite?.values) : null;
   const shape = studioWriteShape(nodeId, nodes, edges);
-  const note = offer ? stepNote(offer.verb, config) : null;
+  // BRAIN-5d-2: a value of the record fills a field, and never the record that the step changes.
+  const refRecord = isOwner && !!recordWrite?.values && recordId.includes("{{");
+  const note = !offer ? null : refRecord && offer.verb === "update" ? FIXED_RECORD_NOTE : stepNote(offer.verb, config);
 
   // BRAIN-5c: a field that links a record picks it by name, as in the app, and
   // stores `{ id }` only. The names of the stored links come from the read door.
@@ -342,7 +344,7 @@ export default function StudioWriteForm({
           door={door}
           object={offer.object}
           canGet={canGetRecord(owned?.actions, offer.object.name)}
-          recordId={recordId}
+          recordId={refRecord ? "" : recordId}
           onPick={(value) => onConfig(recordPatch(value))}
         />
       )}
