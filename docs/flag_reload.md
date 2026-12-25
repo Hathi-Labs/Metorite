@@ -2398,6 +2398,18 @@ tools and the acts that wait for Confirm or a reply code. It keeps the Email ass
 pack is off, or where the member has an MCP server or an API connection. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
+Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
+`app:<package uuid>.<object>.list` or `.get` reads the exported fields as the
+member who uses the app. `*` lists every org, and the default is empty. Empty
+means the catalog lists no export, and the door answers `not_in_catalog`. Its one
+reader is `gateway.routes.studio.flags.app_exports_allowed`, and each request
+asks it.
+
+The door also needs `STUDIO_ORGS`, and a member who does not own the
+other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
+approves the flip.
+
 `STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
 (`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
 owns and the apps installed for them. `GET /studio/packages?scope=seen` then
@@ -3225,7 +3237,8 @@ The scheduler process reads the answers, so `WORKFLOW_SCHEDULER_ENABLED` stays o
 
 The one reader of `WORKFLOW_STUDIO_WRITE_ORGS` is
 `gateway.routes.workflows.core.studio_write_on`. Each record event, each card and
-each write asks it. So a flip to off also stops a write that waits on its card. A
+each write asks it. The catalog of the workflow editor asks it too, and then the
+editor says what starts the step, and which other list stops it. So a flip to off also stops a write that waits on its card. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books

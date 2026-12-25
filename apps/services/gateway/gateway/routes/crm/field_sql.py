@@ -3319,11 +3319,13 @@ def _near_names_sql(names: str, where: str) -> str:
 
 def _holds_word(word: str, name: str) -> bool:
     """True when *name* holds *word* itself, or its plural
-    (``name_match.same_word``). Such a name is no near spelling."""
+    (``name_match.spelt_alike``). Such a name is no near spelling. «Łukasz»
+    does not hold "Lukasz": the raw SQL of ``q`` never finds one by the other,
+    so it stays a near name (task 5427)."""
     from acb_common import name_match
 
-    asked = name_match.words(word)
-    parts = name_match.words(name)
+    asked = name_match.bare_words(word)
+    parts = name_match.bare_words(name)
     return bool(asked) and all(
         any(name_match.same_word(a, part) for part in parts) for a in asked)
 

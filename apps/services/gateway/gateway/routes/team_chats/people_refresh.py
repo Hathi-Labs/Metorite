@@ -25,7 +25,9 @@ _log = get_logger("gateway.team_chats.people_refresh")
 async def refresh(channel_id: Any) -> bool | None:
     """Refresh the people of the linked group, for the org that the caller
     bound. True when they are known now. None when the flag leaves the org out,
-    or when the channel has no open link."""
+    or when the channel has no open link.
+
+    A caller that posts goes on for True ONLY."""
     async with tenant_session() as db:
         asked = await people.ask(db, channel_id)
     if asked is None:

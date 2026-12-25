@@ -58,7 +58,9 @@ class TestTheCap:
         assert decide_assignment(counts([3], 1)).allowed is True
 
     def test_refuses_at_the_cap_with_409_and_never_auto_upgrades(self):
-        d = decide_assignment(counts([3], 3), price_inr=Decimal("600.00"))
+        d = decide_assignment(
+            counts([3], 3), price_inr=Decimal("600.00"), plan_name="Standard"
+        )
 
         assert d.allowed is False
         # 409, not 402: the subscription is coherent, the request is outside its
@@ -71,6 +73,7 @@ class TestTheCap:
         # not authorise.
         assert d.buy_more == {
             "plan_slug": CORE_PLAN_SLUG,
+            "plan_name": "Standard",
             "purchased": 3,
             "assigned": 3,
             "additional_seats_required": 1,

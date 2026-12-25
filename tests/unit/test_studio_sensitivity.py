@@ -49,7 +49,8 @@ def _field(key: str, level: str | None = None, kind: str = "number", **more: Any
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_a2_refuses_each_case_of_the_shared_table(case: dict[str, Any]) -> None:
-    found = validate_manifest({**HEAD, **{k: case[k] for k in ("objects", "actions", "views") if k in case}})
+    keys = ("objects", "actions", "views", "exports")
+    found = validate_manifest({**HEAD, **{k: case[k] for k in keys if k in case}})
     assert sorted({e.path for e in found}) == case["at"], [e.message for e in found]
     assert all(len(e.message.split()) <= 25 and not e.message.endswith("...") for e in found)
 
@@ -153,6 +154,12 @@ def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
         assert sa.holds_mark(sent), sent
     for sent in (None, 1, "", "restricted", f"see {sa.MARK}", [], {sa.MARK: 1}):
         assert not sa.holds_mark(sent), sent
+    # Task 6776. A loop, so a very deep value gives an answer and no error.
+    for leaf, found in ((sa.MARK, True), ("x", False)):
+        deep: object = leaf
+        for n in range(20_000):
+            deep = [deep] if n % 2 else {"k": deep}
+        assert sa.holds_mark(deep) is found
 
 
 #: SHARE-2c. Each call that builds a viewer, by file and function, with the surface that it names.
@@ -182,6 +189,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/invoke.py", "workflow_titles"): ["none"],
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
+    ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
     ("studio/graph_records.py", "open_records"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
