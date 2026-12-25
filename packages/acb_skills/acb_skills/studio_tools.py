@@ -9907,10 +9907,11 @@ _OTHER_APP = "another app"
 
 
 def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
-    """*read* with the UUID of each other app replaced by its name and its owner
+    """*read* with the UUID of each other app replaced by its owner and its name
     (BRAIN-9a), or by "another app" when the answer has no name for it. It is the twin
-    of ``namedApps`` in ``installConsent.ts``. The name comes from the author of that
-    app, so the owner always stands after it, and the name cannot close its quotes."""
+    of ``namedApps`` in ``installConsent.ts``. The author of that app chooses the name, so
+    the owner stands before it (task 6835). The gateway takes each quote and each bracket
+    out of the name (``app_exports.app_names``)."""
     consent_in = read["consent"]
     rows = consent_in.get("app_reads")
     if not isinstance(rows, list):
@@ -9924,7 +9925,7 @@ def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
         if not (isinstance(name, str) and name and isinstance(owner, str) and owner):
             return _OTHER_APP
         plain = name.replace('"', "")
-        return f'"{plain}" (owner {owner})'
+        return f'{owner}\'s app "{plain}"'
 
     named = [{**r, "app": shown(r.get("app"))} if isinstance(r, dict) else r for r in rows]
     widens = read["widens"]

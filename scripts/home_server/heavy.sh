@@ -282,6 +282,9 @@ wait "$child"; rc=$?
 [ "$stopped" = 0 ] || { wait "$child"; rc=$?; }
 # A trap ends `wait` early. Wait again until the command is gone, and keep its own code.
 while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+# When the signal interrupts `wait` in the instant that the command ends, bash 5.2 loses the
+# code for good and gives -1. Report 143, the code of a job that a signal stopped.
+[ "$rc" != -1 ] || rc=143
 ended=$(date +%s)
 # When the kernel kills one process of a scope, systemd stops the whole scope with TERM.
 if [ "$stopped" = 0 ] && { [ "$rc" = 143 ] || [ "$rc" = 137 ]; }; then
