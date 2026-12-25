@@ -93,8 +93,9 @@ pick_runner() {
   local uid
   runner=()
   # A reachable user manager (it may read "degraded"): run in the tests slice.
+  # --foreground: without it, Ctrl-C does not reach a check that hangs.
   if [ "$USE_SYSTEMD" = 1 ] && command -v systemd-run >/dev/null 2>&1 \
-     && timeout 10 systemctl --user show-environment >/dev/null 2>&1; then
+     && timeout --foreground 10 systemctl --user show-environment >/dev/null 2>&1; then
     runner=(systemd-run --user --scope --quiet --collect "--slice=$SLICE" --)
   fi
   CG_PATH="${HEAVY_CGROUP_PATH:-}"
@@ -136,16 +137,20 @@ cgroup_room() {
   done
 }
 
-cgroup_room
-if [ -n "$LIMIT_MB" ]; then
+# set_floor: sets FLOOR_MB from LIMIT_MB. pick_runner can change the limit during the wait.
+set_floor() {
+  FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-4096}"
+  [ -n "$LIMIT_MB" ] || return 0
   # A small limit (a 6 GB container) can never show 6 GB of room. The default floor is then
   # a quarter of the limit, and no floor is over half of it: a wait must be able to end.
   FLOOR_MB=$((LIMIT_MB / 4)); [ "$FLOOR_MB" -gt 6144 ] && FLOOR_MB=6144
-  SLOTS="${HEAVY_SLOTS:-2}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-$FLOOR_MB}"
+  FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-$FLOOR_MB}"
   [ "$FLOOR_MB" -gt $((LIMIT_MB / 2)) ] && FLOOR_MB=$((LIMIT_MB / 2))
-else
-  SLOTS="${HEAVY_SLOTS:-3}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-4096}"
-fi
+  return 0
+}
+
+cgroup_room
+SLOTS="${HEAVY_SLOTS:-$([ -n "$LIMIT_MB" ] && echo 2 || echo 3)}"
 case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy.sh: HEAVY_SLOTS must be a whole number above 0" >&2; exit 2 ;; esac
 
 # The directory is shared by every user: sticky and world-writable, like /tmp.
@@ -204,13 +209,13 @@ while :; do
   sleep "$POLL"
 done
 told=""
-while pick_runner; free_mem; [ "$FREE_MB" -lt "$FLOOR_MB" ]; do
+while pick_runner; free_mem; set_floor; [ "$FREE_MB" -lt "$FLOOR_MB" ]; do
   tell "$FREE_SRC is $FREE_MB MB, under the floor of $FLOOR_MB MB. Waiting."
   sleep "$POLL"
 done
 rm -f "$waiter"
 [ "$had_manager" = 0 ] || [ "${#runner[@]}" -gt 0 ] \
-  || echo "heavy.sh: the systemd manager of this user went away during the wait. The command runs with no slice." >&2
+  || echo "heavy.sh: the systemd manager of this user answered before the wait and does not answer now. The command runs with no slice." >&2
 began=$(date +%s)
 wait_s=$((began - start))
 

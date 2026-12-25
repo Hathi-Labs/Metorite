@@ -45,9 +45,9 @@ def log_rows(tmp: Path) -> list[list[str]]:
     return [ln.split("\t") for ln in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
 
-def start(e, *cmd, **kw):
+def start(e, *cmd, start_new_session=False, **kw):
     return subprocess.Popen(["bash", str(HEAVY), "--", *cmd], env={**e, **kw}, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
+                            stderr=subprocess.PIPE, text=True, start_new_session=start_new_session)
 
 
 def test_three_slots_run_and_a_fourth_job_waits(env):
@@ -634,4 +634,33 @@ def test_a_job_uses_the_user_manager_that_lives_after_the_wait(manager, wait_on,
     _, err = job.communicate(timeout=60)
     assert job.returncode == 7, err
     assert (tmp / "runs").read_text().splitlines() == ["ran systemd" if after else "ran alone"]
-    assert ("went away during the wait" in err) is (before and not after)
+    assert ("does not answer now" in err) is (before and not after)
+
+
+@LINUX
+def test_the_room_and_the_floor_follow_the_new_cgroup(manager):
+    """The manager's limit is full. After its death, the lower limit of this shell counts, with its own floor."""
+    e, tmp, _, up = manager
+    own = next((ln[3:] for ln in Path("/proc/self/cgroup").read_text().splitlines() if ln.startswith("0::")), "/")
+    if own == "/":
+        pytest.skip("this shell has no cgroup of its own")
+    del e["HEAVY_CGROUP_PATH"]
+    uid = os.getuid()
+    limit(tmp, str(28 * GIB), 27 * GIB, level=f"user.slice/user-{uid}.slice/user@{uid}.service")
+    limit(tmp, str(2 * GIB), GIB, level=own.strip("/"))
+    up.touch()
+    job = start(e, "touch", str(tmp / "ran"))
+    assert "is 1024 MB, under the floor of 6144 MB" in job.stderr.readline()
+    up.unlink()
+    _, err = job.communicate(timeout=30)
+    assert job.returncode == 0 and (tmp / "ran").exists(), err
+
+
+def test_ctrl_c_ends_a_wait_with_a_check_that_hangs(manager):
+    e, tmp, _, _up = manager
+    (tmp / "bin" / "systemctl").write_text(f"#!/bin/bash\ntouch {tmp}/asked\nexec sleep 30\n", encoding="utf-8")
+    job = start(e, "touch", str(tmp / "ran"), start_new_session=True)
+    wait_for(tmp / "asked")
+    os.killpg(job.pid, signal.SIGINT)
+    job.communicate(timeout=8)
+    assert job.returncode != 0 and not (tmp / "ran").exists()
