@@ -18,7 +18,10 @@ import {
   interpretSeatAction,
 } from "@/app/settings/billing/lib/manage";
 
+import type { SeatPlan } from "@/app/settings/billing/lib/seats";
+
 import {
+  isCorePlan,
   isSeated,
   type SeatOverviewPayload,
   type SeatRow,
@@ -79,6 +82,15 @@ export const APPLIES_LATER =
   "Applies at the end of the paid period, or now if no paid time is left.";
 
 /**
+ * A higher tier with no free seat on the page. The count can be old, so the
+ * pick stays possible and the Console has the final word.
+ */
+export const FULL_NOW = "No free seat now. If one came free, the move applies now.";
+
+/** A lower tier with no free seat. It needs one only when the move applies. */
+export const FULL_LATER = `${APPLIES_LATER} It needs a free seat then, and none is free now.`;
+
+/**
  * The tiers that this row may move to. An empty list draws no control.
  *
  * It is a courtesy, not the rule. The Console refuses an inactive member, a
@@ -90,16 +102,21 @@ export function tierOptions(
   tiers: readonly SeatTier[],
   change: TierChange | null,
   canManage: boolean,
+  plans: readonly SeatPlan[],
 ): SelectOption[] {
   const present = tierOf(row, tiers);
   if (!canManage || !present || !isTiered(tiers)) return [];
   if (row.status === "suspended" || row.status === "removed") return [];
+  const full = (slug: string) => plans.find((p) => p.plan_slug === slug)?.available === 0;
   return tiers
     .filter((t) => t.plan_slug !== present.plan_slug && t.plan_slug !== change?.to_tier)
     .map((t) => ({
       value: t.plan_slug,
       label: t.display_name,
-      description: t.rank > present.rank ? APPLIES_NOW : APPLIES_LATER,
+      description:
+        t.rank > present.rank
+          ? full(t.plan_slug) ? FULL_NOW : APPLIES_NOW
+          : full(t.plan_slug) ? FULL_LATER : APPLIES_LATER,
     }));
 }
 
@@ -147,35 +164,54 @@ export function cancelTierBody(memberEmail: string) {
   return { member_email: memberEmail };
 }
 
-/** What a tier write says to the admin: the result, or the reason it did not work. */
-export type TierWriteWords =
+/** What a seat write says to the admin: the result, or the reason it did not work. */
+export type SeatWords =
   | { kind: "done"; text: string }
   | { kind: "problem"; text: string };
 
 /** The Console's 403 for a locked organization, in the words of an admin. */
-export const LOCKED_ORG =
-  "This organization is locked, so its seats cannot change now. Nothing changed. " +
-  "Open Billing to see the subscription.";
+export function lockedOrg(who: string): string {
+  return (
+    `This organization is locked, so the seat of ${who} did not change. ` +
+    "Open Billing to see the subscription."
+  );
+}
 
-/** An answer that does not say whether the write happened. */
-export const NOT_CONFIRMED =
-  "The seat service did not confirm the change. Check the tier on this page, then try again.";
+/** An answer that does not say whether the write happened, or no answer. */
+export function notConfirmed(who: string): string {
+  return `The seat service did not confirm the change for ${who}. Check the row, then try again.`;
+}
 
-/** The refusal of a tier door, or null when the door said yes. */
-function refusal(status: number, body: unknown): string | null {
+/** The refusal of a seat door, or null when the door said yes. */
+function refusal(status: number, body: unknown, who: string): string | null {
   const verdict = interpretSeatAction(status, body);
   if (verdict.kind === "ok") return null;
   // The Console's own sentence, from the Console's own numbers.
-  if (verdict.kind === "cap") return buyMoreMessage(verdict.buyMore);
-  if (status >= 500) return NOT_CONFIRMED;
+  if (verdict.kind === "cap") return `No new seat for ${who}. ${buyMoreMessage(verdict.buyMore)}`;
+  if (status >= 500) return notConfirmed(who);
   const detail = (body as { detail?: unknown } | null)?.detail;
   if (status === 403 && typeof detail === "string" && detail.includes("seats are locked")) {
-    return LOCKED_ORG;
+    return lockedOrg(who);
   }
   // `no_seat`, `member_inactive` and `seat_changed` carry a whole sentence.
   const said = (detail as { message?: unknown } | null | undefined)?.message;
   if (typeof said === "string") return said;
-  return typeof detail === "string" ? verdict.message : "The seat did not change. Try again.";
+  // `interpretSeatAction` has words for a text detail and for `holds_another_tier`.
+  const reason = (detail as { reason?: unknown } | null | undefined)?.reason;
+  return typeof detail === "string" || reason === "holds_another_tier"
+    ? verdict.message
+    : `The seat of ${who} did not change. Try again.`;
+}
+
+/**
+ * The sentence for a waiting change that this write replaced or dropped.
+ *
+ * The answer of the Console does not name the old change, so `before` is what
+ * the tab knew. "No longer waits" is true also when somebody else cancelled it.
+ */
+function dropped(before: TierChange | null, now: string | null, tiers: readonly SeatTier[]): string {
+  if (!before || before.to_tier === now) return "";
+  return ` The move to ${before.to_name || planName(before.to_tier, tiers)} no longer waits.`;
 }
 
 /** The words after `POST /seats/tier`. The answer of the server decides them. */
@@ -185,8 +221,9 @@ export function tierWriteWords(
   who: string,
   tiers: readonly SeatTier[],
   day: DayText,
-): TierWriteWords {
-  const problem = refusal(status, body);
+  before: TierChange | null,
+): SeatWords {
+  const problem = refusal(status, body, who);
   if (problem) return { kind: "problem", text: problem };
   const said = (body ?? {}) as {
     changed?: boolean;
@@ -196,23 +233,63 @@ export function tierWriteWords(
     blocked?: boolean;
   };
   const to = planName(said.seat_tier ?? "", tiers);
-  if (said.changed) return { kind: "done", text: `${who} is now on ${to}.` };
-  const from = planName(said.from_tier ?? "", tiers) || "the present tier";
-  if (said.blocked) {
-    return { kind: "done", text: `${who} keeps ${from} until a ${to} seat is free.` };
-  }
+  const from = planName(said.from_tier ?? "", tiers);
+  // An answer that names no tier says nothing that the tab can repeat.
+  if (!to || !from) return { kind: "problem", text: notConfirmed(who) };
   const at = dayOf(said.effective_at, day);
-  if (at) {
-    return { kind: "done", text: `${who} keeps ${from} until ${at}, and then moves to ${to}.` };
-  }
-  return { kind: "done", text: `${who} stays on ${from}.` };
+  const waits = said.blocked === true || at !== null;
+  const drop = dropped(before, waits ? (said.seat_tier ?? null) : null, tiers);
+  let text = `${who} stays on ${from}.`;
+  if (said.changed) text = `${who} is now on ${to}.`;
+  else if (said.blocked) text = `${who} keeps ${from} until a ${to} seat is free.`;
+  else if (at) text = `${who} keeps ${from} until ${at}, and then moves to ${to}.`;
+  return { kind: "done", text: text + drop };
 }
 
 /** The words after `POST /seats/tier/cancel`. */
-export function cancelWriteWords(status: number, body: unknown, who: string): TierWriteWords {
-  const problem = refusal(status, body);
+export function cancelWriteWords(status: number, body: unknown, who: string): SeatWords {
+  const problem = refusal(status, body, who);
   if (problem) return { kind: "problem", text: problem };
   return (body as { cancelled?: unknown } | null)?.cancelled === true
     ? { kind: "done", text: `The change is cancelled. ${who} keeps the present tier.` }
     : { kind: "done", text: `No change was waiting for ${who}.` };
+}
+
+/** The words after `POST /seats/assign`. */
+export function assignWriteWords(status: number, body: unknown, who: string): SeatWords {
+  const problem = refusal(status, body, who);
+  return problem
+    ? { kind: "problem", text: problem }
+    : { kind: "done", text: `${who} now holds a seat.` };
+}
+
+/**
+ * The words after `POST /seats/release`.
+ *
+ * The tab offers "Assign seat" only when the plan on offer is not the Core one
+ * (`canOfferSeat`), so only then may it promise that. A released TIER comes back
+ * at the next sign-in: `_member_seat_tier` takes the tier of an invite that
+ * nobody used yet, else the lowest one, and only when a seat of it is free.
+ */
+export function releaseWriteWords(
+  status: number,
+  body: unknown,
+  who: string,
+  slug: string,
+  offered: string,
+  tiers: readonly SeatTier[],
+  before: TierChange | null,
+): SeatWords {
+  const problem = refusal(status, body, who);
+  if (problem) return { kind: "problem", text: problem };
+  const isTier = tiers.some((t) => t.plan_slug === slug);
+  const free = `${who} holds no ${isTier ? `${planName(slug, tiers)} ` : ""}seat now.`;
+  let next = "They stay on the roster.";
+  if (!isCorePlan(offered)) next = "They stay on the roster and can be reassigned.";
+  else if (isTier) {
+    next =
+      `The next sign-in takes a free ${planName(offered, tiers)} seat, ` +
+      "or the tier of an invite that is not used yet.";
+  }
+  return { kind: "done", text: `${free} ${next}${isTier ? dropped(before, null, tiers) : ""}` };
 }

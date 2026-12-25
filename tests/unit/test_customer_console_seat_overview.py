@@ -480,6 +480,30 @@ class TestTheTiersAndTheWaitingChanges:
         assert [t["display_name"] for t in body["tiers"]] == ["Standard", "Max"]
         assert [(c["to_tier"], c["to_name"]) for c in body["tier_changes"]] == [("pro", "Pro")]
 
+    def test_a_released_seat_hides_its_change(self, client, db, seat_key):
+        """The seat is released and nobody took one again. The release door drops
+        the change, but the two can cross, so the row is left here by hand.
+
+        Mutation: a query with no ``released_at IS NULL`` lists the change.
+        """
+        from sqlalchemy import text
+
+        org = _new_org(client)
+        _grant(db, org, "pro", 1)
+        email = _seated(db, org, "ana")
+        _wait(db, org, email)
+        with db.begin() as c:
+            who = store.identity_id_for_email(c, email=email)
+            c.execute(text(
+                "UPDATE seat_assignment SET released_at = clock_timestamp() "
+                "WHERE organization_id = :o AND user_identity_id = :i"),
+                {"o": org["id"], "i": who})
+            assert store.scheduled_tier_change(
+                c, org_id=org["id"], identity_id=who) is not None
+            assert not store.tier_change_is_current(c, org_id=org["id"], identity_id=who)
+        body = _overview(client, seat_key, actor_email=org["owner"]).json()
+        assert body["tier_changes"] == []
+
     def test_one_query_reads_the_changes_of_any_number_of_members(
         self, client, db, seat_key, monkeypatch
     ):

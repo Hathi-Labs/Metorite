@@ -63,7 +63,7 @@
  * tier the tab looks as it did before.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -75,13 +75,7 @@ import { useMemberZone } from "@/lib/shell/memberZone";
 import { snoozeZone } from "@/lib/shell/reminderBand";
 import { statusAccent } from "@/lib/statusAccent";
 import type { Member } from "@/app/settings/members/types";
-import {
-  assignBody,
-  buyMoreMessage,
-  interpretSeatAction,
-  releaseBody,
-  type Member as BillingMember,
-} from "@/app/settings/billing/lib/manage";
+import { assignBody, releaseBody } from "@/app/settings/billing/lib/manage";
 import { SEAT_COUNTS, type SeatPlan } from "@/app/settings/billing/lib/seats";
 
 import {
@@ -89,40 +83,80 @@ import {
   canOfferSeat,
   interpretOverviewRead,
   isSeated,
-  readSeatOverview,
   tally,
-  type SeatOverviewPayload,
-  type SeatPlaneRead,
   type SeatRow,
-  type SeatTier,
-  type TierChange,
 } from "./lib/seatRoster";
 import {
+  FIRST_LOAD,
+  afterRead,
+  controlAfterWrite,
+  seatData,
+  type SeatPlane,
+  type SeatRead,
+} from "./lib/seatPlane";
+import {
+  assignWriteWords,
   cancelTierBody,
   cancelWriteWords,
   changeFor,
   isTiered,
   planName,
-  readSeatTiers,
+  releaseWriteWords,
   seatBadge,
   tierBody,
   tierOptions,
   tierWriteWords,
   waitingLine,
-  type TierWriteWords,
+  type SeatWords,
 } from "./lib/seatTiers";
 
-/**
- * How the seat plane answered, plus the one state that is not an answer.
- *
- * Distinguished for `launch_surface.md` §8.2's reason, one layer along: an
- * unreachable Console and a Console reporting nobody-has-a-seat look identical
- * in an empty list, and only one of them means the admin should stop and read.
- * The five answered states are `SeatPlaneRead`'s and are decided in
- * `lib/seatRoster.ts`; `loading` is this component's own and means we have not
- * asked yet.
- */
-type PlaneState = SeatPlaneRead | "loading";
+/** The read, in one place. Any failure to answer is `error`, never a throw. */
+export async function readSeats(fetchImpl: typeof fetch = fetch): Promise<SeatRead> {
+  try {
+    // ONE read for both halves (CP-2h slice 1): the Console composes the seat
+    // grid and the roster in a single transaction, so the counts and the rows
+    // cannot disagree the way two independent fetches could.
+    const r = await fetchImpl("/api/org/seats", { cache: "no-store" });
+    const payload: unknown = await r.json().catch(() => null);
+    // Status → state in ONE place, `lib/seatRoster.ts`, because "which
+    // non-2xx is an outage" is a judgement. 503 is this deployment's missing
+    // configuration; 403 and 409 are the Console ANSWERING; only the remainder
+    // is an incident.
+    const state = interpretOverviewRead(r.status, payload);
+    return { state, data: state === "ready" ? seatData(payload, Date.now()) : null };
+  } catch {
+    return { state: "error", data: null };
+  }
+}
+
+/** The four seat writes, each one a gateway hop under `/api/billing/seats/`. */
+type SeatWrite = "assign" | "release" | "tier" | "tier/cancel";
+
+/** Post one write and say what the Console answered. It never throws. */
+export async function postSeat(
+  kind: SeatWrite,
+  body: unknown,
+  words: (status: number, payload: unknown) => SeatWords,
+  fetchImpl: typeof fetch = fetch,
+): Promise<SeatWords> {
+  try {
+    // The gateway-backed pairs — no Console credential, same deployment-key
+    // door as the read. The `/api/billing/` prefix is a name this surface
+    // deliberately did not duplicate under `/api/org/`.
+    const res = await fetchImpl(`/api/billing/seats/${kind}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return words(res.status, await res.json().catch(() => null));
+  } catch {
+    // The connection dropped, so the write may have happened or not.
+    return words(502, null);
+  }
+}
+
+/** Which control started a write, so the focus can go back to it. */
+type RowAct = "assign" | "release" | "move" | "cancel";
 
 export default function SeatsTab({
   members,
@@ -136,73 +170,212 @@ export default function SeatsTab({
   onChanged: () => Promise<void> | void;
 }) {
   const { access } = useAccess();
-  const [plans, setPlans] = useState<SeatPlan[] | null>(null);
-  const [billing, setBilling] = useState<BillingMember[] | null>(null);
-  const [tiers, setTiers] = useState<SeatTier[]>([]);
-  const [changes, setChanges] = useState<TierChange[]>([]);
-  /** When the read came back. A waiting change is due, or not, against this. */
-  const [readAt, setReadAt] = useState(0);
-  const [plane, setPlane] = useState<PlaneState>("loading");
+  const [plane, setPlane] = useState<SeatPlane>(FIRST_LOAD);
+  /** The member whose write runs. One write at a time, for the whole tab. */
   const [busy, setBusy] = useState("");
-  const [message, setMessage] = useState("");
-  const [problem, setProblem] = useState("");
+  const [said, setSaid] = useState<SeatWords | null>(null);
+  /** The write that just ended, for the focus. */
+  const [ended, setEnded] = useState<{ email: string; act: RowAct } | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
 
-  /**
-   * Whether to draw the write controls at all.
-   *
-   * `billing:purchase` on top of the page's admin gate, mirroring
-   * `/settings/billing`. Neither is the boundary: the real authorization is
-   * Console-side, and hiding a control the caller cannot use is a courtesy —
-   * offering one whose only outcome is a 403 is worse.
-   */
-  const canManage = hasCapability(access, "billing:purchase");
+  /** The number of the newest read. The answer of an older one is dropped. */
+  const newest = useRef(0);
 
   const load = useCallback(async () => {
-    setPlane("loading");
-    try {
-      // ONE read for both halves (CP-2h slice 1): the Console composes the seat
-      // grid and the roster in a single transaction, so the counts and the rows
-      // cannot disagree the way two independent fetches could.
-      const r = await fetch("/api/org/seats", { cache: "no-store" });
-      const payload = await r.json().catch(() => null);
-      // Status → state in ONE place, `lib/seatRoster.ts`, because "which
-      // non-2xx is an outage" is a judgement and a judgement inline in a
-      // callback is a judgement no test can reach. 503 is this deployment's
-      // missing configuration; 403 and 409 are the Console ANSWERING; only the
-      // remainder is an incident.
-      const state = interpretOverviewRead(r.status, payload);
-      if (state !== "ready") {
-        setPlans(null);
-        setBilling(null);
-        setPlane(state);
-        return;
-      }
-      const overview = readSeatOverview(payload as SeatOverviewPayload | null);
-      setPlans(overview.plans);
-      setBilling(overview.members);
-      const seatTiers = readSeatTiers(payload as SeatOverviewPayload | null);
-      setTiers(seatTiers.tiers);
-      setChanges(seatTiers.changes);
-      setReadAt(Date.now());
-      setPlane("ready");
-    } catch {
-      setPlans(null);
-      setBilling(null);
-      setPlane("error");
-    }
+    const mine = (newest.current += 1);
+    const read = await readSeats();
+    if (mine === newest.current) setPlane((now) => afterRead(now, read));
   }, []);
 
   useEffect(() => {
-    void load();
+    const run = async () => {
+      await load();
+    };
+    void run();
   }, [load]);
 
-  const rows = useMemo(
-    () => buildSeatRows(members, billing),
-    [members, billing],
-  );
-  const counts = useMemo(() => tally(rows), [rows]);
+  // The write control is disabled while the write runs, so the browser drops the
+  // focus to the page. Give it back to the row, unless the member moved it.
+  useEffect(() => {
+    if (!ended || (document.activeElement && document.activeElement !== document.body)) return;
+    const row = [...(list.current?.querySelectorAll<HTMLElement>("[data-seat-row]") ?? [])].find(
+      (el) => el.dataset.seatRow === ended.email,
+    );
+    if (!row) return;
+    const controls = [...row.querySelectorAll<HTMLButtonElement>("button")];
+    const at = controlAfterWrite(
+      controls.map((el) => ({
+        act: el.closest<HTMLElement>("[data-seat-act]")?.dataset.seatAct,
+        disabled: el.disabled,
+      })),
+      ended.act,
+    );
+    (controls[at] ?? row).focus({ preventScroll: true });
+  }, [ended]);
 
-  const grid: SeatPlan[] = plans ?? [];
+  // The member's saved zone, else the browser's: the zone of every date below.
+  const zone = snoozeZone(useMemberZone());
+
+  const write = async (
+    row: SeatRow,
+    act: RowAct,
+    kind: SeatWrite,
+    body: unknown,
+    words: (status: number, payload: unknown) => SeatWords,
+  ) => {
+    setBusy(row.email);
+    setSaid(null);
+    setEnded(null);
+    setSaid(await postSeat(kind, body, words));
+    // Refetch whatever the outcome — including after a failure, because a
+    // write that failed halfway is exactly when a stale count misleads.
+    await load();
+    setBusy("");
+    setEnded({ email: row.email, act });
+    await onChanged();
+  };
+
+  return (
+    <SeatsView
+      plane={plane}
+      said={said}
+      members={members}
+      loading={loading}
+      busy={busy}
+      zone={zone}
+      listRef={list}
+      /*
+       * `billing:purchase` on top of the page's admin gate, mirroring
+       * `/settings/billing`. Neither is the boundary: the real authorization is
+       * Console-side, and hiding a control the caller cannot use is a courtesy —
+       * offering one whose only outcome is a 403 is worse.
+       */
+      canManage={hasCapability(access, "billing:purchase")}
+      onRetry={() => {
+        // With no rows to keep, the retry shows that it runs.
+        setPlane((now) => (now.data ? now : FIRST_LOAD));
+        void load();
+      }}
+      onDismiss={() => setSaid(null)}
+      onWrite={(...args) => void write(...args)}
+    />
+  );
+}
+
+/** The tab for one state. It fetches nothing, so a test can draw each state. */
+export function SeatsView({
+  plane,
+  said,
+  members,
+  loading,
+  busy,
+  zone,
+  listRef,
+  canManage,
+  onRetry,
+  onDismiss,
+  onWrite,
+}: {
+  plane: SeatPlane;
+  said: SeatWords | null;
+  members: Member[];
+  loading: boolean;
+  busy: string;
+  zone: string;
+  listRef?: React.Ref<HTMLDivElement>;
+  canManage: boolean;
+  onRetry: () => void;
+  onDismiss: () => void;
+  onWrite: (
+    row: SeatRow,
+    act: RowAct,
+    kind: SeatWrite,
+    body: unknown,
+    words: (status: number, payload: unknown) => SeatWords,
+  ) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-4">
+      <SeatsBody
+        view={plane.view}
+        data={plane.data}
+        members={members}
+        loading={loading}
+        busy={busy}
+        zone={zone}
+        listRef={listRef}
+        canManage={canManage}
+        onRetry={onRetry}
+        onWrite={onWrite}
+      />
+      {/* Under the rows, so a result never moves them (M1). It sticks to the
+          foot of the page, so a member far down the list still reads it. The two
+          regions are always there: a screen reader does not say a region that
+          comes with its text. */}
+      <div className="sticky bottom-0 z-10 flex flex-col gap-2">
+        <div role="status">
+          {said?.kind === "done" ? <Said text={said.text} onDismiss={onDismiss} /> : null}
+          {plane.stale ? (
+            <div className="mt-2 flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground first:mt-0">
+              <Icon
+                name="AlertTriangle"
+                size={13}
+                aria-hidden
+                className={`shrink-0 ${statusAccent({ color: "amber" }).text}`}
+              />
+              <span className="flex-1">Could not refresh. This list can be out of date.</span>
+              <Button size="sm" variant="secondary" onClick={onRetry}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
+        </div>
+        <div role="alert">
+          {said?.kind === "problem" ? <Said text={said.text} onDismiss={onDismiss} problem /> : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** What the last write answered. The fill is solid, because the rows scroll behind it. */
+function Said({ text, onDismiss, problem = false }: { text: string; onDismiss: () => void; problem?: boolean }) {
+  return (
+    <div
+      className={`flex items-start gap-2 rounded-lg border bg-card px-3 py-2 text-xs ${
+        problem ? "border-destructive/30 text-destructive" : "border-border text-foreground"
+      }`}
+    >
+      <span className="min-w-0 flex-1 break-words">{text}</span>
+      <button type="button" onClick={onDismiss} aria-label="Dismiss">
+        <Icon name="X" size={13} />
+      </button>
+    </div>
+  );
+}
+
+function SeatsBody({
+  view: plane,
+  data,
+  members,
+  loading,
+  busy,
+  zone,
+  listRef,
+  canManage,
+  onRetry,
+  onWrite,
+}: {
+  view: SeatPlane["view"];
+  data: SeatPlane["data"];
+} & Pick<
+  React.ComponentProps<typeof SeatsView>,
+  "members" | "loading" | "busy" | "zone" | "listRef" | "canManage" | "onRetry" | "onWrite"
+>) {
+  const rows = useMemo(() => buildSeatRows(members, data?.billing ?? null), [members, data]);
+  const counts = useMemo(() => tally(rows), [rows]);
+  const grid: SeatPlan[] = data?.plans ?? [];
+  const tiers = data?.tiers ?? [];
   /**
    * The plan a seat is assigned ON: the first row of the grid.
    *
@@ -211,86 +384,7 @@ export default function SeatsTab({
    * holds one (PLN-5a).
    */
   const plan = grid[0]?.plan_slug ?? "core";
-
-  const act = useCallback(
-    async (row: SeatRow, kind: "assign" | "release") => {
-      setBusy(row.email);
-      setMessage("");
-      setProblem("");
-      try {
-        const body =
-          kind === "assign"
-            ? assignBody(row.email, plan)
-            : releaseBody(row.email, row.seats[0] ?? plan);
-        // The EXISTING gateway-backed write pair — no Console credential, same
-        // deployment-key door as the read. The `/api/billing/` prefix is a name
-        // this slice deliberately did not duplicate under `/api/org/`.
-        const res = await fetch(`/api/billing/seats/${kind}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        const payload = await res.json().catch(() => null);
-        const verdict = interpretSeatAction(res.status, payload);
-        if (verdict.kind === "cap") {
-          // The Console's own sentence, from the Console's own numbers.
-          setProblem(buyMoreMessage(verdict.buyMore));
-        } else if (verdict.kind === "error") {
-          setProblem(verdict.message);
-        } else {
-          setMessage(
-            kind === "assign"
-              ? `${row.displayName} now holds a seat.`
-              : `${row.displayName}'s seat is free. They stay on the roster and can be reassigned.`,
-          );
-        }
-      } catch {
-        setProblem("Could not reach seat management. Nothing was changed.");
-      } finally {
-        setBusy("");
-        // Refetch whatever the outcome — including after a failure, because a
-        // write that failed halfway is exactly when a stale count misleads.
-        await load();
-        await onChanged();
-      }
-    },
-    [load, onChanged, plan],
-  );
-
-  // The member's saved zone, else the browser's: the zone of every date below.
-  const zone = snoozeZone(useMemberZone());
-  const day = useCallback((iso: string) => updateDay(iso, zone), [zone]);
-
-  /** A tier write: post it, show what the Console said, then read it all again. */
-  const writeTier = useCallback(
-    async (
-      email: string,
-      path: "tier" | "tier/cancel",
-      body: unknown,
-      words: (status: number, payload: unknown) => TierWriteWords,
-    ) => {
-      setBusy(email);
-      setMessage("");
-      setProblem("");
-      try {
-        const res = await fetch(`/api/billing/seats/${path}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        const said = words(res.status, await res.json().catch(() => null));
-        (said.kind === "done" ? setMessage : setProblem)(said.text);
-      } catch {
-        // The connection dropped, so the write may have happened or not.
-        setProblem(words(502, null).text);
-      } finally {
-        setBusy("");
-        await load();
-        await onChanged();
-      }
-    },
-    [load, onChanged],
-  );
+  const day = (iso: string) => updateDay(iso, zone);
 
   if (plane === "unconfigured") {
     return (
@@ -334,9 +428,9 @@ export default function SeatsTab({
         icon="AlertTriangle"
         tone="warning"
         title="Could not read seats"
-        body="The seat plane did not answer. Nothing has changed; the Members tab is unaffected."
+        body="The seat plane did not answer. The Members tab is unaffected."
         action={
-          <Button size="sm" variant="secondary" onClick={() => void load()}>
+          <Button size="sm" variant="secondary" onClick={onRetry}>
             Try again
           </Button>
         }
@@ -399,24 +493,6 @@ export default function SeatsTab({
         )}
       </div>
 
-      {message ? (
-        <div className="flex items-start gap-2 rounded-lg border border-border bg-secondary px-3 py-2 text-xs text-muted-foreground">
-          <span className="flex-1">{message}</span>
-          <button onClick={() => setMessage("")} aria-label="Dismiss">
-            <Icon name="X" size={13} />
-          </button>
-        </div>
-      ) : null}
-
-      {problem ? (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <span className="flex-1">{problem}</span>
-          <button onClick={() => setProblem("")} aria-label="Dismiss">
-            <Icon name="X" size={13} />
-          </button>
-        </div>
-      ) : null}
-
       {/* Reaching this list at all means the Console admitted the caller as an
           `owner|admin` of the org, so the old "you can look but not touch"
           reader — a plain member — cannot get here any more; they are the 403
@@ -445,9 +521,11 @@ export default function SeatsTab({
           tab.
         </p>
       ) : (
-        <div className="flex flex-col gap-2">
+        // `scroll-mb` keeps a focused control clear of the result below (M4).
+        <div ref={listRef} className="flex flex-col gap-2 [&_button]:scroll-mb-24">
           {rows.map((row) => {
-            const change = changeFor(row, changes);
+            const change = changeFor(row, data?.changes ?? []);
+            const who = row.displayName;
             return (
               <SeatRowCard
                 key={row.email}
@@ -455,20 +533,30 @@ export default function SeatsTab({
                 canManage={canManage}
                 plan={plan}
                 busy={busy === row.email}
-                onAssign={() => void act(row, "assign")}
-                onRelease={() => void act(row, "release")}
+                locked={busy !== ""}
+                onAssign={() =>
+                  onWrite(row, "assign", "assign", assignBody(row.email, plan), (s, p) =>
+                    assignWriteWords(s, p, who),
+                  )
+                }
+                onRelease={() => {
+                  const slug = row.seats[0] ?? plan;
+                  onWrite(row, "release", "release", releaseBody(row.email, slug), (s, p) =>
+                    releaseWriteWords(s, p, who, slug, plan, tiers, change),
+                  );
+                }}
                 badge={seatBadge(row, tiers)}
-                waiting={change ? waitingLine(change, tiers, day, readAt) : null}
+                waiting={change ? waitingLine(change, tiers, day, data?.readAt ?? 0) : null}
                 blocked={change?.blocked ?? false}
-                moves={tierOptions(row, tiers, change, canManage)}
+                moves={tierOptions(row, tiers, change, canManage, grid)}
                 onMove={(tier) =>
-                  void writeTier(row.email, "tier", tierBody(row.email, tier), (s, p) =>
-                    tierWriteWords(s, p, row.displayName, tiers, day),
+                  onWrite(row, "move", "tier", tierBody(row.email, tier), (s, p) =>
+                    tierWriteWords(s, p, who, tiers, day, change),
                   )
                 }
                 onCancelMove={() =>
-                  void writeTier(row.email, "tier/cancel", cancelTierBody(row.email), (s, p) =>
-                    cancelWriteWords(s, p, row.displayName),
+                  onWrite(row, "cancel", "tier/cancel", cancelTierBody(row.email), (s, p) =>
+                    cancelWriteWords(s, p, who),
                   )
                 }
               />
@@ -486,6 +574,7 @@ export function SeatRowCard({
   canManage,
   plan,
   busy,
+  locked,
   onAssign,
   onRelease,
   badge,
@@ -498,7 +587,10 @@ export function SeatRowCard({
   row: SeatRow;
   canManage: boolean;
   plan: string;
+  /** The write of THIS row runs. */
   busy: boolean;
+  /** A write runs somewhere on the tab, so no row starts another one. */
+  locked: boolean;
   onAssign: () => void;
   onRelease: () => void;
   /** "Unassigned", "Seated" or the name of the tier. */
@@ -521,7 +613,8 @@ export function SeatRowCard({
       <Button
         size="sm"
         variant={seated ? "secondary" : "primary"}
-        disabled={busy}
+        disabled={locked}
+        data-seat-act={seated ? "release" : "assign"}
         onClick={seated ? onRelease : onAssign}
       >
         {busy ? "…" : seated ? "Release" : "Assign seat"}
@@ -529,6 +622,8 @@ export function SeatRowCard({
     ) : null;
   return (
     <div
+      data-seat-row={row.email}
+      tabIndex={-1}
       className={`flex items-center gap-3 rounded-lg border border-border bg-card/40 px-3 py-2.5 ${
         wraps ? "flex-wrap sm:flex-nowrap" : ""
       }`}
@@ -583,7 +678,8 @@ export function SeatRowCard({
             <Button
               size="sm"
               variant="secondary"
-              disabled={busy}
+              disabled={locked}
+              data-seat-act="cancel"
               aria-label={`Cancel change for ${row.displayName}`}
               onClick={onCancelMove}
             >
@@ -591,17 +687,19 @@ export function SeatRowCard({
             </Button>
           ) : null}
           {moves.length > 0 ? (
-            <SelectButton
-              label={`Change tier of ${row.displayName}`}
-              prompt="Change tier"
-              value=""
-              options={moves}
-              onChange={onMove}
-              disabled={busy}
-              align="end"
-              containFocus
-              widthClass="w-[7.5rem]"
-            />
+            <div data-seat-act="move">
+              <SelectButton
+                label={`Change tier of ${row.displayName}`}
+                prompt={busy ? "Saving…" : "Change tier"}
+                value=""
+                options={moves}
+                onChange={onMove}
+                disabled={locked}
+                align="end"
+                containFocus
+                widthClass="w-[7.5rem]"
+              />
+            </div>
           ) : null}
           {seatButton}
         </div>
