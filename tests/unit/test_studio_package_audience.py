@@ -601,3 +601,12 @@ def test_the_winner_and_the_live_rule_have_no_second_copy() -> None:
 
 def test_the_r8_twin_is_in_the_must_run_list() -> None:
     assert "tests/unit/test_studio_package_audience_r8.py" in r8_lists.must_run()
+
+
+@pytest.mark.parametrize("joiner", ["\u200c", "\u200d"])
+def test_a_cut_name_never_ends_with_a_joiner(joiner: str) -> None:
+    """Mutation: cut with no strip -> a share card refuses the long name of a real person -> red."""
+    long = "\u0645" * (audience.MAX_NAME_CHARS - 1) + joiner + "\u0645" * 5
+    assert audience.person_label(long) == "\u0645" * (audience.MAX_NAME_CHARS - 1)
+    whole = "\u0645" + joiner + "\u0645"
+    assert audience.person_label(whole) == whole

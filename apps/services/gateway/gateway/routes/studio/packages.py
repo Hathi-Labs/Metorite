@@ -4038,9 +4038,9 @@ async def check_share(
     those of the act. ``asked`` holds one row for each entry: the person, the
     people to choose from, or one text for nobody. It never repeats the entry.
     ``share_hash`` is a text only when each entry names one person. A share says
-    who has the app now (``shared``, ``opens``), and an unshare what each person
-    ``keeps``. ``roles`` and ``can_save`` hold after the act. A 422 of one entry
-    names its ``position``. The hash is no one-time approval (``share_check``).
+    who has the app now (``shared``, ``opens``) and how each person ``gets`` it after
+    the act. An unshare says what each person ``keeps``. ``roles``, ``can_save`` and
+    ``can_delete`` hold after the act. A 422 of one entry names its ``position``. The hash is no one-time approval (``share_check``).
 
     A read: no lock, no write, no audit row, no message and no log line about a
     person. The DELETE of the share takes no hash, because it only takes a
@@ -4202,7 +4202,12 @@ async def unshare_package(
     share row that the caller made for that person goes. A consent row and
     a share of another member stay. A pause never blocks it. 200 with
     ``{removed: bool}``: ``false`` when the person had no share row. An agent
-    gets 404 (SHARE-3a-3a)."""
+    gets 404 (SHARE-3a-3a).
+
+    SHARE-3a-3b: *email* can also be the ``user_id`` of the check of the unshare,
+    so a caller puts no address in a path that a server logs. An id that names no
+    member of the org answers ``removed: false``, as a person with no share does,
+    so it never says if the person exists."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -4213,8 +4218,9 @@ async def unshare_package(
     # D180.3: the share verb gates each share to others. Fail closed, before a session.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_UNSHARE_RIGHT)
+    member = _member_id(email)
     try:
-        person = promotion.person_address(email, user.email or "")
+        person = None if member else promotion.person_address(email, user.email or "")
     except host_store.InstallError as exc:
         raise _share_refused(user, exc) from None
     async with _tenant_session() as db:
@@ -4224,6 +4230,10 @@ async def unshare_package(
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        if member is not None:
+            person = await host_store.member_address(db, member)
+        if person is None:
+            return {"removed": False}
         try:
             removed = await promotion.unshare_person(
                 db, install_id=install_id, email=person, sharer=user.email or "")
@@ -4236,7 +4246,9 @@ async def unshare_package(
             db, app_id=pid, user_email=user.email, kind="action",
             app_version=target.live_version,
             detail={"op": "package.unshare", "install_id": install_id,
-                    "removed": removed, "person": person})
+                    "removed": removed,
+                    # An id that took nothing names no person: the caller never named one.
+                    **({"person": person} if removed or member is None else {})})
     _log.info("studio.packages.unshared", package_id=pid, removed=removed)
     return {"removed": removed}
 
@@ -4388,15 +4400,22 @@ BAD_PERSON_CURSOR = ("after is the next_after value of the page before. Send it 
                      "leave it out for the first page.")
 
 
+def _member_id(raw: str) -> str | None:
+    """*raw* as the id of a member, or None for any other text."""
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        return None
+
+
 def _person_cursor(raw: str | None) -> str | None:
     """The ``after`` cursor of the audience: the id of a member, or None."""
     if raw is None:
         return None
-    try:
-        return str(uuid.UUID(raw))
-    except ValueError:
+    if (found := _member_id(raw)) is None:
         raise _unprocessable(BAD_PERSON_CURSOR, [
-            {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+            {"path": "after", "message": BAD_PERSON_CURSOR}])
+    return found
 
 
 @router.get("/packages/{package_id}/audience")

@@ -46,6 +46,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._word_check import may_hold
+
 _REPO = Path(__file__).resolve().parents[2]
 
 #: Every file allowed to call ``create_async_engine``, and why.
@@ -148,8 +150,17 @@ def _called_names(path: Path) -> frozenset[str]:
     return frozenset(names)
 
 
+@cache
+def _called_engine_names(path: Path) -> frozenset[str]:
+    """:func:`_called_names`, with no parse of a file that names no constructor."""
+    text = path.read_text(encoding="utf-8-sig")
+    if not may_hold(text, ("create_async_engine", "create_engine")):
+        return frozenset()
+    return _called_names(path)
+
+
 def _calls_create_async_engine(path: Path) -> bool:
-    return "create_async_engine" in _called_names(path)
+    return "create_async_engine" in _called_engine_names(path)
 
 
 def _calls_create_engine(path: Path) -> bool:
@@ -158,7 +169,7 @@ def _calls_create_engine(path: Path) -> bool:
     Exact-match on the identifier, so ``create_async_engine`` — a different
     name, checked by its own allow-list above — never lands here.
     """
-    return "create_engine" in _called_names(path)
+    return "create_engine" in _called_engine_names(path)
 
 
 def test_no_new_async_engines() -> None:
@@ -1179,7 +1190,10 @@ def _factory_open_count(path: Path) -> int:
     would see only the first. AST, not text, so a module that merely NAMES the
     function in prose (as this one does) is never miscounted.
     """
-    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    text = path.read_text(encoding="utf-8-sig")
+    if not may_hold(text, _FACTORY_GETTERS):
+        return 0
+    tree = ast.parse(text, filename=str(path))
     n = 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
