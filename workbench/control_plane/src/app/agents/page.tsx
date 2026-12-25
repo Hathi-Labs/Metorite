@@ -2057,8 +2057,10 @@ function AgentSidePanel({
             self-mutation commits awaiting review, not just github-copilot. */}
         <PendingCommits agentName={agent.name} />
 
+        {/* RSA-3 row M: a retired agent starts no new chat. A built-in one has no
+            Remove either, so it has no row of buttons. */}
+        {(!agent.retired || agent.dynamic) && (
         <div className="flex gap-2 pt-2">
-          {/* RSA-3 row M: a retired agent starts no new chat. */}
           {!agent.retired && (
             <Link
               href={`/chat?agent=${encodeURIComponent(agent.name)}`}
@@ -2088,6 +2090,7 @@ function AgentSidePanel({
             )
           )}
         </div>
+        )}
       </div>
     </div>
   );
