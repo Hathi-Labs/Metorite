@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/one_assistant_context.md`` §10.4, rows A and B. A server
 path, such as the email drafter, needs one fact from the CRM or from Projects. It
 asked ``crm-assistant`` or ``projects-assistant``. For an organization on
-``SPECIALISTS_RETIRED_ORGS`` it calls :func:`ask`.
+``SPECIALISTS_RETIRED_ORGS`` it calls :func:`run_consult`.
 
 The run is a batch run of the orchestrator that holds the read tools of the named
 packs and NO other tool: no platform tool, no hand-off, no MCP server and no API
@@ -22,7 +22,7 @@ from typing import Any
 
 from orchestrator._tool_injection import NoEgressRefused
 
-__all__ = ["CONSULT_PACKS", "ConsultUnavailable", "apply_consult_packs", "ask"]
+__all__ = ["CONSULT_PACKS", "ConsultUnavailable", "apply_consult_packs", "run_consult"]
 
 #: The packs that a consult may name. Each one reads the member's own records.
 #: No email pack is here: its owner reads the text of strangers.
@@ -49,6 +49,21 @@ class ConsultUnavailable(NoEgressRefused):
     A refusal and never a fault, so no retry and no repair follows it."""
 
 
+def _open_packs(slugs: Iterable[str], org: str) -> tuple[str, ...]:
+    """The packs of *slugs* that a consult of *org* can hold, with no read of the
+    network: a pack of :data:`CONSULT_PACKS` that is on for the org and that no admin
+    turned off. A covered org (H-236) holds no Projects pack, as in the chat
+    (``_tool_injection._drop_pack_covered``)."""
+    from acb_skills import tool_packs
+    from orchestrator import _tool_injection as ti
+
+    off = tool_packs.with_followers(ti._load_disabled_skill_families(_AGENT), org)
+    allowed = (tool_packs.packs_on(org) - off) & CONSULT_PACKS
+    if "projects" in allowed and ti._run_covered("projects-assistant", org):
+        allowed = allowed - {"projects"}
+    return tuple(s for s in dict.fromkeys(slugs) if s in allowed)
+
+
 async def apply_consult_packs(
     agents: list[Any], slugs: Iterable[str], run_ctx: dict[str, Any], *, member: str,
 ) -> Any:
@@ -66,9 +81,7 @@ async def apply_consult_packs(
     opts = getattr(agents[0], "default_options", None) if len(agents) == 1 else None
     if not org or not member or not isinstance(opts, dict):
         raise ConsultUnavailable("the consult has no organization, member or agent")
-    off = tool_packs.with_followers(ti._load_disabled_skill_families(_AGENT), org)
-    allowed = tool_packs.packs_on(org) - off
-    wanted = [s for s in dict.fromkeys(slugs) if s in CONSULT_PACKS and s in allowed]
+    wanted = _open_packs(slugs, org)
     run_key = secrets.token_urlsafe(24)
     ctx = {**run_ctx, tool_packs.PACK_RUN_KEY: run_key}
     builds = []
@@ -91,20 +104,21 @@ async def apply_consult_packs(
     return ti.PackApply(builds=tuple(builds), record=record, run_key=run_key)
 
 
-async def ask(slugs: Iterable[str], question: str, *, member: str) -> str:
+async def run_consult(slugs: Iterable[str], question: str, *, member: str) -> str:
     """The answer of the assistant to *question*, or "" for no answer.
 
     *slugs* names packs of :data:`CONSULT_PACKS`. *member* is the member that the
     run acts as. The caller takes it from its own row or session, never from request
     input. The tenant is the bound one. Raises :class:`ConsultUnavailable` before a
-    model call when the run cannot start, and ``AgentRunError`` for a failed run."""
+    model call when the run cannot start, and ``AgentRunError`` for a failed run. A
+    pack that is off, or a covered org, refuses here, before the run writes a row."""
     from acb_common.db import current_tenant
     from acb_skills.egress import NO_EGRESS_KEY
     from acb_skills.write_artifact import artifact_context_scope, derive_artifact_context
     from orchestrator.executor import AgentRunError, run_agent
 
     org, who = current_tenant(), str(member or "").strip()
-    wanted = tuple(s for s in dict.fromkeys(slugs) if s in CONSULT_PACKS)
+    wanted = _open_packs(slugs, org) if org else ()
     if not org or not who or not wanted:
         raise ConsultUnavailable("the consult has no organization, member or pack")
     with artifact_context_scope():

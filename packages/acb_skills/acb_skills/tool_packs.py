@@ -4438,9 +4438,10 @@ def packs_on(org: object) -> frozenset[str]:
 
     The caller passes the bound tenant of the run, never a value from request
     input (R5, ``user_management_contract.md`` R11). Any value other than
-    empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). OA-7c added the
-    one caller, ``orchestrator.executor._start_pack_turn``, and the fence in
-    ``tests/unit/test_tool_packs_registry.py`` names it.
+    empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Its two callers are
+    ``orchestrator.executor._start_pack_turn`` (OA-7c) and
+    ``orchestrator.consult._open_packs`` (RSA-3 row A). The fence in
+    ``tests/unit/test_tool_packs_registry.py`` names both.
     """
     org_id = str(org or "").strip().lower()
     if not org_id:
@@ -4637,7 +4638,8 @@ def specialists_retired_on(org: object) -> bool:
     from request input (R5). The callers are :func:`packs_on` and :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
     ``orchestrator._tool_injection._apply_tool_packs`` and
     ``gateway.routes.agent._refuse_retired_agent`` and ``_stamp_retired`` there
-    (RSA-3 rows H and M). Any value other than
+    (RSA-3 rows H and M), and ``agent_dispatch.run_check`` and
+    ``assignees._agent_rows`` of the Projects routes (row I). Any value other than
     empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
     ``tests/unit/test_specialists_retired.py``.
     """

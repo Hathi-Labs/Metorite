@@ -2347,8 +2347,8 @@ async def _run_consult(agent: str, question: str, user_email: str) -> str:
     For an organization on ``SPECIALISTS_RETIRED_ORGS`` the one assistant answers,
     with the read tools of one pack (``orchestrator.consult``). When that run cannot
     start, such as in a covered organization, the specialist answers as before. The
-    tenant is the bound one and the member is *user_email*, the owner of the mailbox
-    (R5). EM-G11d (UMCC): the question comes from mail text, so each path runs with
+    tenant is the bound one. The member is *user_email*: the member who drafts, or the
+    owner of the mailbox in a background job (R5). EM-G11d (UMCC): the question comes from mail text, so each path runs with
     H-236's no_egress."""
     from acb_common.db import current_tenant
     from acb_skills import tool_packs
@@ -2358,13 +2358,15 @@ async def _run_consult(agent: str, question: str, user_email: str) -> str:
         from orchestrator import consult  # noqa: PLC0415
 
         try:
-            return await consult.ask(
-                (_CONSULT_PACK_OF[agent],), question, member=user_email)
+            async with llm_slot():
+                return await consult.run_consult(
+                    (_CONSULT_PACK_OF[agent],), question, member=user_email)
         except consult.ConsultUnavailable as exc:
             _log.info("email.draft_consult_kept_specialist", agent=agent,
                       reason=str(exc)[:160])
     with _consult_no_egress(user_email):
-        res = await run_agent(agent, {"message": question, "user_email": user_email})
+        async with llm_slot():
+            res = await run_agent(agent, {"message": question, "user_email": user_email})
     if not isinstance(res, dict):
         return ""
     return str(res.get("answer") or res.get("result") or "")
@@ -2462,11 +2464,11 @@ async def _orchestrate_draft(
                     on_activity, kind="consult", status="start",
                     agent=item["agent"], question=item["question"])
                 try:
-                    # EM-T4b: one permit for the consult, the leaf call. The
-                    # bound sits outside the slot, so the slot holds the leaf
-                    # and nothing else, and the wait for a permit counts
-                    # inside the bound (review round 1, finding A).
-                    async with asyncio.timeout(agent_timeout), llm_slot():
+                    # EM-T4b: one permit for the consult, the leaf call, which
+                    # `_run_consult` takes. The bound sits outside the slot, so
+                    # the slot holds the leaf and nothing else, and the wait for
+                    # a permit counts inside the bound (review round 1, finding A).
+                    async with asyncio.timeout(agent_timeout):
                         ans = await _run_consult(
                             item["agent"], item["question"], user_email)
                     if ans.strip():
