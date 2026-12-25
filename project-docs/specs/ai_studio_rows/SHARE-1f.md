@@ -32,7 +32,9 @@ The refusal stays until the page loads again, also when the screen read the reco
 
 ⚠️ A limit: a role that shrinks and grows between two package reads is not noted.
 
-A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to use the page of the record, or to ask the owner. A write that the frame refuses names the field.
+A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to use the page of the record, or to ask the owner.
+
+A write that names a closed or a hidden field gets a refusal that names it. After the rights changed, the words ask for a page load.
 
 **The owner reads these points before the flag goes on.**
 
