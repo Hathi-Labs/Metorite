@@ -91,7 +91,6 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
-    # -- crm-records --
     # -- crm-setup (RSA-2a, task 4564) --
     "crm_apply_setup": ("set up our crm with a sales and a service pipeline",),
     "crm_conversion_mapping": ("show the conversion map of our leads",),

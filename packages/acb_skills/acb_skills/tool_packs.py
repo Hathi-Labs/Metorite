@@ -3730,8 +3730,8 @@ PACKS: dict[str, Pack] = {
     ),
     "crm-more": Pack(
         slug="crm-more",
-        when=("Load for a CRM delete, contacts of a deal, a module record, a rename of "
-              "a record type, saved CRM views, digests or record counts."),
+        when=("Load for a CRM record delete, contacts of a deal, a module record, a "
+              "rename of a record type, CRM views, digests or record counts."),
         rules=_CRM_MORE_RULES,
         references=(_CRM_RECORD_ACT,),
         words=("crm view", "crm views", "view of the leads", "view of the deals", "crm digest",
@@ -4554,18 +4554,25 @@ def seamless_any() -> bool:
 # holds a :class:`PackRun` that is not read-only, in an org that is not
 # covered. ``_tool_injection._apply_tool_packs`` decides the set ONCE for each
 # run and keeps it in :attr:`PackRun.retired`. :func:`packs_on` reads the flag too,
-# for :data:`CRM_SETUP_PACKS`. A
-# run with no record (a shared room, a delegated run, a run with no card, a
-# batch run, an exit of the apply with None) keeps each specialist, until
-# RSA-3 moves those callers. Fence: ``tests/unit/test_specialists_retired.py``.
+# for :data:`CRM_SETUP_PACKS`. A run with no record (a shared room, a delegated
+# run, a run with no card, a batch run, an exit of the apply with None) keeps
+# each specialist, until RSA-3 moves those callers. Fence:
+# ``tests/unit/test_specialists_retired.py``.
+#
+# RSA-3 built two rows. Row H: ``/agent/run`` and ``/agent/run/async`` refuse a run
+# of a retired owner. Row M: ``GET /agent`` marks it, so no picker offers it. Fence:
+# ``tests/unit/test_specialists_retired_callers.py``.
 
 #: The owners whose specialist the chat path retires (RSA-2). CRM joined with
 #: RSA-2a (task 4564): :data:`CRM_SETUP_PACKS` hold the 56 tools that no pack held,
 #: and the same flag turns them on. WhatsApp joined on 2026-12-24 (RSA-2c, task 6749). It owns
 #: no pack: the ``team-chats`` pack holds the real groups, and §10.7 (RSA-2c)
-#: says where each other act of that agent goes.
+#: says where each other act of that agent goes. ``task-manager`` and ``apis-config``
+#: joined with RSA-2d (task 6759). They own no pack either, and §10.7 (RSA-2d) names a home
+#: for each of their tools.
 RETIRED_OWNERS: frozenset[str] = frozenset(
-    {"crm-assistant", "email-assistant", "projects-assistant", "whatsapp-assistant"})
+    {"apis-config", "crm-assistant", "email-assistant", "projects-assistant",
+     "task-manager", "whatsapp-assistant"})
 
 #: B3. The one answer of a failed or refused load, and of a refused hand-off,
 #: for a retired owner. It names no agent and no ``call_agent``.
@@ -4587,7 +4594,8 @@ _CRM_SETUP_LINES: dict[str, str] = {
     "crm-setup": "crm-setup (stages, lost reasons, form fields, business rules)",
     "crm-mapping": "crm-mapping (the Zoho field map and the set-up questions)",
     "crm-sync": "crm-sync (the Zoho sync)",
-    "crm-more": "crm-more (a delete, the contacts of a deal, module records, saved views, counts)",
+    "crm-more": "crm-more (a record delete, the contacts of a deal, module records, a rename of a "
+                "record type, saved views, digests, counts)",
 }
 
 #: The lines of the rules of a pack that send work to the owner by
@@ -4624,10 +4632,12 @@ def specialists_retired_on(org: object) -> bool:
     empty list, an empty *org*, an org that the list does not name and a
     fault in the settings read each give False.
 
-    The caller passes the bound tenant of the run (``current_tenant()``),
-    never a value from request input (R5). The callers are :func:`packs_on` and
-    :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`, and
-    ``orchestrator._tool_injection._apply_tool_packs``. Any value other than
+    The caller passes the bound tenant (``current_tenant()``, or the
+    ``organization_id`` that auth put on the user of the request), never a value
+    from request input (R5). The callers are :func:`packs_on` and :func:`hidden_packs` for :data:`CRM_SETUP_PACKS`,
+    ``orchestrator._tool_injection._apply_tool_packs`` and
+    ``gateway.routes.agent._refuse_retired_agent`` and ``_stamp_retired`` there
+    (RSA-3 rows H and M). Any value other than
     empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
     ``tests/unit/test_specialists_retired.py``.
     """
@@ -6840,10 +6850,11 @@ def _hold_note(owner: str, ctx: Mapping[str, Any] | None = None) -> str:
 #: raises: a forgotten entry would keep a persona line that sends work to a
 #: tool that has left. Fence: ``tests/unit/test_tool_packs_choice.py``.
 #: PAR-2a: the owner of ``org-admin`` has no persona text either.
-#: RSA-2c: neither has the WhatsApp assistant, which owns no pack.
+#: RSA-2c and RSA-2d: neither have the three retired owners of no pack.
 NO_PERSONA_BULLETS: frozenset[str] = frozenset({"crm-assistant", "studio-builder",
                                                  "settings-keeper", "org-admin",
-                                                 "whatsapp-assistant"})
+                                                 "whatsapp-assistant", "task-manager",
+                                                 "apis-config"})
 
 #: OA-8b fix round 1 (P2-2). The owners whose specialist tool STAYS beside a
 #: loaded pack, unless the loader reaches the owner (``via_loader``) or the run
