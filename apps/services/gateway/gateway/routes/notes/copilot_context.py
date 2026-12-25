@@ -92,6 +92,11 @@ class ContextPack:
     #: ``get`` keeps no failed pack in the cache, so the next read builds
     #: again. It is not a layer, so it is not in the prompt.
     failed: bool = field(default=False, compare=False)
+    #: RSA-3 row B: the tenant and the owner of the meeting row, for the agent
+    #: lookups. They come from the row and its bound session (R5), never from
+    #: request input. They are no layer, so they are not in the prompt.
+    org: str = field(default="", compare=False)
+    owner: str = field(default="", compare=False)
 
     @property
     def is_empty(self) -> bool:
@@ -187,6 +192,7 @@ async def _read_local_context(db: Any, meeting_id: str) -> ContextPack:
     ).fetchone()
     if m is None:
         return pack
+    pack.org, pack.owner = current_tenant() or "", m.owner_email or ""
     pack.brief = _clip(m.copilot_brief or "", _MAX_BRIEF_CHARS)
     pack.attendees = attendee_names(m.attendees)
     emails = attendee_emails(m.attendees)
@@ -237,14 +243,47 @@ async def _read_local_context(db: Any, meeting_id: str) -> ContextPack:
 
 # ── Layer 3: ask the other agents (opt-in) ──────────────────────────────────
 
-async def _ask_agent(label: str, agent: str, prompt: str) -> tuple[str, str]:
+#: RSA-3 row B: the pack that answers for each agent of the two tables here.
+_PACK_OF: dict[str, str] = {"projects-assistant": "projects"}
+
+
+async def _lookup(agent: str, prompt: str, org: str, owner: str) -> str:
+    """The answer to one lookup (RSA-3 row B, task 4551).
+
+    For an organization on ``SPECIALISTS_RETIRED_ORGS`` the one assistant answers,
+    with the read tools of one pack (``orchestrator.consult``), as the owner of the
+    meeting. Only the owner reads the context pack and the copilot feed
+    (``load_owned_meeting``), so no other member sees the owner's tasks. The live
+    loop holds no tenant, so *org*, the tenant of the meeting row, is bound here.
+    When that run cannot start, the specialist answers as before."""
+    from acb_skills import tool_packs
+
+    slug = _PACK_OF.get(agent)
+    if slug and owner and tool_packs.specialists_retired_on(org):
+        from acb_common.db import bind_tenant, release_tenant
+        from orchestrator import consult as one_consult
+
+        token = bind_tenant(org)
+        try:
+            return await one_consult.ask((slug,), prompt, member=owner)
+        except one_consult.ConsultUnavailable as exc:
+            _log.info("notes.copilot_consult_kept_specialist", agent=agent,
+                      reason=str(exc)[:160])
+        finally:
+            release_tenant(token)
+    from acb_skills import call_agent
+
+    return await call_agent(agent, prompt)
+
+
+async def _ask_agent(
+    label: str, agent: str, prompt: str, org: str = "", owner: str = "",
+) -> tuple[str, str]:
     """One agent lookup. Never raises — an unavailable or slow agent just
     contributes nothing, which is the whole point of the pack degrading."""
     try:
-        from acb_skills import call_agent
-
         reply = await asyncio.wait_for(
-            call_agent(agent, prompt), timeout=_AGENT_TIMEOUT_S
+            _lookup(agent, prompt, org, owner), timeout=_AGENT_TIMEOUT_S
         )
         body = (reply or "").strip()
         # Agents are told to say NONE rather than narrate an empty result —
@@ -261,15 +300,18 @@ async def _ask_agent(label: str, agent: str, prompt: str) -> tuple[str, str]:
     return label, ""
 
 
-async def _system_context(people: list[str]) -> dict[str, str]:
+async def _system_context(
+    people: list[str], org: str = "", owner: str = "",
+) -> dict[str, str]:
     """Fan out to the business agents in parallel — this happens before the
-    meeting, so the cost is one-off and the latency is hidden."""
+    meeting, so the cost is one-off and the latency is hidden. *org* and *owner*
+    are those of the meeting row (:class:`ContextPack`)."""
     if not people:
         return {}
     who = ", ".join(people)
     results = await asyncio.gather(
         *(
-            _ask_agent(label, agent, prompt.format(people=who))
+            _ask_agent(label, agent, prompt.format(people=who), org, owner)
             for label, agent, prompt in _AGENT_QUERIES
         )
     )
@@ -292,7 +334,7 @@ _CONSULT_PROMPT = (
 )
 
 
-async def consult(question: str) -> dict[str, str]:
+async def consult(question: str, org: str = "", owner: str = "") -> dict[str, str]:
     """Mid-call: ask the business agents ONE specific question the copilot
     decided it needs (spec §5.2 'on-demand retrieval'). Parallel, bounded by
     the same timeout as the pre-meeting fan-out, and never raises — a silent
@@ -302,7 +344,7 @@ async def consult(question: str) -> dict[str, str]:
         return {}
     results = await asyncio.gather(
         *(
-            _ask_agent(label, agent, _CONSULT_PROMPT.format(question=q[:400]))
+            _ask_agent(label, agent, _CONSULT_PROMPT.format(question=q[:400]), org, owner)
             for label, agent in _CONSULT_AGENTS
         )
     )
@@ -337,7 +379,7 @@ async def build(
     try:
         pack = await _local_context(meeting_id, db)
         if deep:
-            pack.systems = await _system_context(pack.attendees)
+            pack.systems = await _system_context(pack.attendees, pack.org, pack.owner)
         _log.info(
             "notes.copilot_context_built",
             meeting_id=meeting_id, deep=deep,

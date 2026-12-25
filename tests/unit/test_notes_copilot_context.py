@@ -232,3 +232,63 @@ def test_the_route_answers_not_failed_for_a_real_pack(monkeypatch) -> None:
     got = _route_answer(monkeypatch, cc.ContextPack(brief="b"))
     assert got["failed"] is False
     assert got["is_empty"] is False
+
+
+# ── RSA-3 row B (task 4551): the one assistant answers, with read tools only ─
+
+_ORG = "0a0a0a0a-0000-4000-8000-0000000000d4"
+
+
+def _paths(monkeypatch, orgs: str, unavailable: bool = False) -> list[tuple]:
+    from acb_common import get_settings
+    from acb_common.db import current_tenant
+    from orchestrator import consult as one
+
+    seen: list[tuple] = []
+
+    async def specialist(agent, _prompt):
+        seen.append(("specialist", agent))
+        return "old"
+
+    async def ask(slugs, _question, *, member):
+        seen.append(("consult", tuple(slugs), member, current_tenant()))
+        if unavailable:
+            raise one.ConsultUnavailable("covered")
+        return "new"
+
+    monkeypatch.setattr("acb_skills.call_agent", specialist, raising=False)
+    monkeypatch.setattr(one, "ask", ask)
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", orgs)
+    return seen
+
+
+def test_both_lookups_ask_as_the_owner_in_the_org_of_the_meeting(monkeypatch) -> None:
+    """The live loop holds no tenant. Mutation: bind none, name no owner, or keep
+    ``call_agent`` with the flag on -> red."""
+    from acb_common.db import current_tenant
+
+    seen = _paths(monkeypatch, _ORG)
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "jane@acme.test")) == {"tasks": "new"}
+    assert asyncio.run(cc._system_context(["Priya"], _ORG, "jane@acme.test")) == {"tasks": "new"}
+    assert seen == [("consult", ("projects",), "jane@acme.test", _ORG)] * 2
+    assert current_tenant() is None, "the bind ends with the lookup"
+    assert {agent for _l, agent in cc._CONSULT_AGENTS} <= set(cc._PACK_OF)
+
+
+def test_the_specialist_answers_with_the_flag_off(monkeypatch) -> None:
+    seen = _paths(monkeypatch, "")
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "jane@acme.test")) == {"tasks": "old"}
+    assert seen == [("specialist", "projects-assistant")]
+
+
+def test_a_consult_that_cannot_start_keeps_the_specialist(monkeypatch) -> None:
+    """Also a meeting with no owner. Mutation: drop the fallback -> red."""
+    seen = _paths(monkeypatch, _ORG, unavailable=True)
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "jane@acme.test")) == {"tasks": "old"}
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "")) == {"tasks": "old"}
+    assert [s[0] for s in seen] == ["consult", "specialist", "specialist"]
+
+
+def test_the_owner_is_no_part_of_the_prompt() -> None:
+    pack = cc.ContextPack(brief="x", org=_ORG, owner="jane@acme.test")
+    assert "jane@acme.test" not in pack.as_prompt() and _ORG not in pack.as_prompt()
