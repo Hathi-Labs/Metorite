@@ -805,12 +805,13 @@ def test_a_template_draft_records_its_text_under_its_own_key() -> None:
     The readers that learn from edits read the bare thread id only."""
     from gateway.routes.email.automation import actions
 
-    src = inspect.getsource(actions._apply_rule_actions)
+    src = inspect.getsource(actions._reply_draft)
     assert "template=bool(tmpl)" in src
     assert "template_draft_key(thread_id) if template" in inspect.getsource(
         drafting._record_rule_draft)
     assert drafting.template_draft_key("t-9") == "template:t-9"
-    for fn in (drafting._learn_from_sent, drafting._resolve_existing_thread_draft):
+    for fn in (drafting._learn_from_sent, drafting._resolve_existing_thread_draft,
+               drafting.look_at_thread_draft):
         assert "template_draft_key" not in inspect.getsource(fn), fn.__name__
 
 

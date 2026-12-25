@@ -307,7 +307,8 @@ def test_the_team_chats_are_emptied(clone) -> None:
     tables = ("team_channel_messages", "team_channel_imports", "team_channel_readers",
               "team_channel_insights", "team_channel_insight_marks",
               "team_channel_forgotten_senders", "team_channel_gaps", "team_chat_wa_links",
-              "team_chat_wa_devices", "team_channel_tags")
+              "team_chat_wa_devices", "team_channel_tags", "team_channel_participants",
+              "team_chat_member_matches")
     with clone.begin() as c:
         cid = c.execute(text(
             "INSERT INTO team_channels (organization_id, kind, provider_id, title, created_by) "
@@ -339,6 +340,14 @@ def test_the_team_chats_are_emptied(clone) -> None:
             "INSERT INTO team_channel_tags (organization_id, channel_id, message_id, how) "
             "SELECT organization_id, channel_id, id, 'mention' FROM team_channel_messages "
             "WHERE channel_id = :c"), seed)
+        # FO-77 (task 5110): a person of the group, and one that an admin matched.
+        c.execute(text(
+            "INSERT INTO team_channel_participants (organization_id, channel_id, address_kind, "
+            "address, source) VALUES (:o, :c, 'wa_id', '919800000001', 'list')"), seed)
+        c.execute(text(
+            "INSERT INTO team_chat_member_matches (organization_id, lid, "
+            "user_id) SELECT :o, '300000000000002@lid', id FROM app_user "
+            "WHERE organization_id = :o LIMIT 1"), seed)
         # TC-L3 (task 6163): the hash of a person whose messages an admin removed.
         c.execute(text(
             "INSERT INTO team_channel_forgotten_senders (organization_id, channel_id, "

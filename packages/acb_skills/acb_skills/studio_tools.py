@@ -8136,7 +8136,7 @@ async def studio_app_read(
 # route's, with the route's message. The approve and the reject ALWAYS show
 # one card, in a clear chat too, because neither move can be undone and the
 # list puts text of another member in the chat. The approve refuses a version
-# whose manifest the chat cannot show whole. The share twin is J2b-3b.
+# whose manifest the chat cannot show whole. The share twin is SHARE-3a-3b.
 
 #: Copies of route and store values. A package cannot import the gateway, so
 #: ``test_studio_package_approval_tools.py`` reads each copy against the real value.
