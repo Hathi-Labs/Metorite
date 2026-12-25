@@ -73,7 +73,7 @@ describe("the roles of one install", () => {
     const html = draw(view(real.empty.body, { changes, problem: { words: UNSURE_WORDS, next: "read" } }));
     expect(text(html)).toContain("Not saved yet.");
     expect(text(html)).toContain("Read again");
-    expect(html.match(/<input[^>]*disabled/g)).toHaveLength(4);
+    expect(html.match(/<input[^>]* disabled=""/g)).toHaveLength(4);
   });
   it("null facts keep the names, and draw no right and no count", () => {
     const html = draw(view({ ...real.save.body, can: null, core: null, changed: null, reach: null },

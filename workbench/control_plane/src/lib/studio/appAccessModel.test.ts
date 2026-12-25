@@ -62,6 +62,9 @@ describe("what a role opens", () => {
       "Everyone who has the app sees these records: Material. To add or change them, a person needs the role App editor.",
       "Nobody but you can open these records now: Job. A newer version of the app has other rules for them, and the people here do not have that version yet."]);
     expect(say("manager", team)).toEqual(["This role does nothing in the app now."]);
+    // Beside a record type that still opens, the role does not say "cannot see" for the one that stopped.
+    const two = { ...team, can: { manager: { ...team.can!.manager, visit: { verbs: ["list"], closed: [], unread: [], noNew: [], where: null } } } };
+    expect(roleWords("manager", two, LABELS)).toEqual({ rows: [{ object: "visit", label: "Visit", words: "Can see. Cannot add, change or delete." }], note: null });
   });
   it("names what a role cannot see, and a role that only adds", () => {
     const can = { manager: {
