@@ -1,0 +1,567 @@
+"""WS-STU BRAIN-5f-3a (task 6855) — each match that ends with no card is stored and told.
+
+Row: ``project-docs/specs/ai_studio_rows/BRAIN-5.md``, section 5f-3a. The real store, event
+door, card, sweeps and task on the scratch cluster, as a NOBYPASSRLS role with two
+organizations. The fixtures are those of ``test_workflows_record_condition_r8.py``. The
+hermetic part is in ``test_workflows_record_loss.py``.
+
+``bash scripts/dev_db.sh``, then ``eval "$(bash scripts/dev_db.sh --export)"``, then
+``uv run pytest tests/unit/test_workflows_record_loss_r8.py -v -rs``. A skip is no pass.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from typing import Any
+
+import pytest
+from acb_common import get_settings
+from gateway.routes.workflows import (
+    park,
+    publish,
+    record_condition,
+    record_loss,
+    record_write,
+    scheduler,
+    service,
+    triggers,
+)
+from sqlalchemy import text
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit import test_studio_workflow_write_r8 as base
+from tests.unit import test_workflows_record_condition_r8 as cond
+from tests.unit.test_studio_workflow_write_r8 import (  # noqa: F401
+    _DB_GATE,
+    OWNER_A,
+    OWNER_B,
+    _drain_runs,
+    _on_app_role,
+    _open,
+    _runs_of,
+    _scan,
+    _sql,
+    c,
+    w,
+    world,
+)
+from tests.unit.test_studio_workflow_write_values_r8 import v  # noqa: F401
+
+#: The dedicated database of this file.
+DB_SUFFIX = "studiowfl"
+UPDATED = cond.UPDATED
+VALUE = "Shut"
+#: Each way to lose a match at the door, with the reason of its row.
+DOOR = {"full": record_write.CAP_REASON, "limit": triggers.RECORD_WINDOW_REASON,
+        "rush": triggers.RUSH_REASON, "paused": triggers.PAUSED_REASON,
+        "start": triggers.START_REASON, "unread": record_condition.FAULT_REASON}
+
+
+def test_this_suite_is_in_the_r8_guard_list() -> None:
+    assert "tests/unit/test_workflows_record_loss_r8.py" in r8_lists.must_run()
+
+
+# ── The helpers ─────────────────────────────────────────────────────────────
+
+
+def _broken(m: Any, how: str, wid: str = "") -> None:
+    """The one fact that loses each match of *wid*, or of each workflow."""
+
+    async def cap(_org: str, one: str, *_a: Any) -> str:
+        return record_write.CAP_REASON if wid in ("", one) else ""
+
+    async def paused(*_a: Any) -> str:
+        return "A connection is missing."
+
+    async def fault(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("lost")
+
+    real = service.start_run
+
+    async def start(**k: Any) -> str:
+        if wid in ("", k["workflow_id"]):
+            raise RuntimeError("no start")
+        return await real(**k)
+
+    {"full": lambda: m.setattr(triggers, "cap_reason", cap),
+     "limit": lambda: m.setattr(triggers, "CRM_EVENT_RUNS_PER_WINDOW", 0),
+     "rush": lambda: m.setattr(service, "MAX_CONCURRENT_RUNS_PER_WORKFLOW", 0),
+     "paused": lambda: m.setattr(publish, "trigger_pause", paused),
+     "start": lambda: m.setattr(triggers, "start_run", start),
+     "unread": lambda: m.setattr(record_condition, "_read", fault)}[how]()
+
+
+def _match(v: Any, **over: Any) -> tuple[str, int | None]:  # noqa: F811
+    """One record that gets the value, and its event. Answers its record and its change."""
+    app = v.intake[v.org_a]
+    rec = cond._write(v, app, "request", {"state": "Open"})[1]
+    wrote = cond._write(v, app, "request", {"state": VALUE}, rec)
+    cond._emit(v, app, "request", wrote, **{"changed": ("state",), **over})
+    return rec, wrote[2]
+
+
+def _lose(v: Any, monkeypatch: Any, how: str, times: int = 1) -> list[tuple[str, int | None]]:  # noqa: F811
+    with monkeypatch.context() as m:
+        _broken(m, how)
+        return [_match(v) for _ in range(times)]
+
+
+def _rows(v: Any, wid: str) -> list[Any]:  # noqa: F811
+    return base._all(v, "SELECT * FROM workflow_runs WHERE workflow_id = CAST(:wid AS uuid) "
+                        "ORDER BY started_at", wid=wid)
+
+
+def _tasks(v: Any, owner: str = OWNER_A) -> list[Any]:  # noqa: F811
+    """The reports, with no card. A card is a task of the same source."""
+    return base._all(v, "SELECT title, description FROM pm_tasks WHERE source = 'automation' "
+                        "AND created_by = :o AND title LIKE '%not processed%' "
+                        "ORDER BY created_at", o=owner)
+
+
+def _ids(v: Any, lost: tuple[str, int | None], why: str) -> dict[str, Any]:  # noqa: F811
+    return {"source": "studio", "event_type": UPDATED, "package_id": v.intake[v.org_a][0],
+            "record_id": lost[0], "change_id": lost[1], record_loss.WHY: why}
+
+
+def _payload(row: Any) -> dict[str, Any]:
+    return {k: x for k, x in row.trigger_payload.items() if k != record_loss.TOLD}
+
+
+def _ago(v: Any, wid: str, key: str, minutes: int) -> None:  # noqa: F811
+    _sql(v, "UPDATE workflow_runs SET trigger_payload = trigger_payload || jsonb_build_object("
+            "CAST(:k AS text), now() - make_interval(mins => :m)) "
+            "WHERE workflow_id = CAST(:wid AS uuid) AND trigger_payload ? :k",
+         k=key, m=minutes, wid=wid)
+
+
+def _told(v: Any, org: str = "") -> int:  # noqa: F811
+    return _on_app_role(v, lambda: record_loss.scan(org or v.org_a))
+
+
+@_DB_GATE
+class TestTheLostMatchesOnARealDatabase:
+    @pytest.fixture(autouse=True)
+    def _a_personal_project(self, v):  # noqa: F811
+        """Two first cards of one person race for the personal project (task 6850)."""
+        if not hasattr(v, "carded"):
+            wid = cond._hear(v, cond._config(v.intake[v.org_a]))
+            _match(v)
+            assert _open(v, wid) == 1
+            _sql(v, "DELETE FROM workflow_triggers")
+            v.carded = True
+        _sql(v, "DELETE FROM workflow_runs")
+        _sql(v, "DELETE FROM pm_tasks WHERE source = 'automation'")
+
+    def _wf(self, v: Any, **over: Any) -> str:  # noqa: F811
+        return cond._hear(v, cond._config(v.intake[v.org_a], **over))
+
+    # ── Each loss has one row and one task ──────────────────────────────
+
+    @pytest.mark.parametrize("how", list(DOOR))
+    def test_a_loss_at_the_door_has_one_row_and_one_task(self, v, monkeypatch, how):  # noqa: F811
+        wid = self._wf(v)
+        lost = _lose(v, monkeypatch, how, 2)
+        rows = _rows(v, wid)
+        assert [(r.status, r.error) for r in rows] == [("cancelled", DOOR[how])] * 2
+        assert [_payload(r) for r in rows] == [_ids(v, x, how) for x in lost]
+        assert VALUE not in json.dumps([dict(r._mapping) for r in rows], default=str)
+        assert _scan(v) == 0
+        [task] = _tasks(v)
+        assert task.title.startswith("2 record changes were not processed: ")
+        assert f"- {record_loss.SAID[how]}: 2" in task.description
+        assert VALUE not in task.description and lost[0][0] not in task.description
+        # A second pass, and a second event of the same change, add nothing.
+        assert _told(v) == 0
+        assert len(_tasks(v)) == 1 and len(_rows(v, wid)) == 2
+
+    def test_the_same_change_two_times_has_one_row(self, v, monkeypatch):  # noqa: F811
+        """Two events of one change at one time, through two real sessions."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        app, wid = v.intake[v.org_a], self._wf(v)
+        rec = cond._write(v, app, "request", {"state": "Open"})[1]
+        wrote = cond._write(v, app, "request", {"state": VALUE}, rec)
+        _broken(monkeypatch, "full")
+
+        async def both() -> None:
+            token = bind_tenant(v.org_a)
+            try:
+                await asyncio.gather(*(v.emit(UPDATED, {
+                    "package_id": app[0], "object": "request", "record_id": rec, "op": "update",
+                    "actor": OWNER_A, "changed": ["state"]}, link=(app[0], rec, wrote[2]))
+                    for _ in range(2)))
+            finally:
+                release_tenant(token)
+
+        _on_app_role(v, both)
+        assert len(_rows(v, wid)) == 1
+
+    def test_a_loss_at_the_gate_keeps_its_run_row(self, v, monkeypatch):  # noqa: F811
+        """A full gate, a fault of the card, and a workflow that is paused at the gate."""
+        async def not_yet(*_a: Any) -> str:
+            return ""
+
+        async def fault(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("no card")
+
+        async def yes(*_a: Any) -> bool:
+            return True
+
+        for how, name, instead in (("full", "OPEN_CARDS_MAX", 0), ("card", "_open_cards", fault),
+                                   ("paused", "_paused", yes)):
+            wid = self._wf(v)
+            with monkeypatch.context() as m:
+                m.setattr(triggers, "cap_reason", not_yet)
+                m.setattr(record_write, name, instead)
+                rec, change = _match(v)
+            [row] = _rows(v, wid)
+            assert row.status == ("failed" if how == "card" else "cancelled")
+            assert (str(row.package_id), str(row.record_id), row.change_id) == (
+                v.intake[v.org_a][0], rec, change)
+            assert row.trigger_payload[record_loss.WHY] == how
+            assert VALUE not in json.dumps(dict(row._mapping), default=str)
+            assert _told(v) == 1 and _told(v) == 0
+            assert f"- {record_loss.SAID[how]}: 1" in _tasks(v)[-1].description
+            _sql(v, "DELETE FROM workflow_triggers")
+        assert len(_tasks(v)) == 3
+
+    def test_a_process_that_stops_during_a_start_is_told_after_the_grace(self, v, monkeypatch):  # noqa: F811
+        async def dead(**_k: Any) -> None:
+            return None
+
+        wid = self._wf(v)
+        with monkeypatch.context() as m:
+            m.setattr(service, "_execute_run", dead)
+            rec, change = _match(v)
+        service._ACTIVE_BY_WORKFLOW.pop(wid, None)
+        assert _told(v) == 0, "the run is live as far as the rows say"
+        assert _on_app_role(v, service.reconcile_orphaned_runs) == 1
+        assert _told(v) == 0, "an old process can still make the card"
+        for minutes, told in ((9, 0), (11, 1), (11, 0)):
+            _sql(v, "UPDATE workflow_runs SET finished_at = now() - make_interval(mins => :m)",
+                 m=minutes)
+            assert _told(v) == told
+        [row] = _rows(v, wid)
+        assert (str(row.record_id), row.change_id) == (rec, change)
+        assert row.trigger_payload[record_loss.WHY] == "cut" and len(_tasks(v)) == 1
+
+    def test_a_cut_after_the_card_is_no_loss(self, v):  # noqa: F811
+        """The process stopped after the yes and the write. The match had its card."""
+        wid = self._wf(v)
+        _match(v)
+        _sql(v, "UPDATE workflow_run_pauses SET status = 'resolved', resolved_at = now()")
+        _sql(v, "UPDATE workflow_runs SET status = 'failed', finished_at = now() - interval "
+                "'1 hour', error = 'interrupted by a platform restart'")
+        assert _told(v) == 0 and _tasks(v) == [] and len(_rows(v, wid)) == 1
+
+    # ── A run that waits with no card ───────────────────────────────────
+
+    def _stuck(self, v: Any, monkeypatch: Any) -> str:  # noqa: F811
+        """The process stopped after the run became ``paused`` and before its card."""
+        async def dead(**_k: Any) -> None:
+            return None
+
+        wid = self._wf(v)
+        with monkeypatch.context() as m:
+            m.setattr(service, "_hold_at_gate", dead)
+            _match(v)
+        # A run with a long first step: it started an hour ago, and it is paused now.
+        _sql(v, "UPDATE workflow_runs SET started_at = now() - interval '1 hour'")
+        assert cond._statuses(v, wid) == ["paused"]
+        return wid
+
+    def test_a_run_with_no_pause_counts_after_ten_minutes(self, v, monkeypatch):  # noqa: F811
+        wid = self._stuck(v, monkeypatch)
+        assert _told(v) == 0 and _told(v) == 0
+        _ago(v, wid, record_loss.SINCE, 9)
+        assert _told(v) == 0 and _tasks(v) == []
+        _ago(v, wid, record_loss.SINCE, 11)
+        assert _told(v) == 1 and _told(v) == 0
+        [row] = _rows(v, wid)
+        assert row.status == "paused" and row.trigger_payload[record_loss.WHY] == "cut"
+        assert f"- {record_loss.SAID['cut']}: 1" in _tasks(v)[0].description
+
+    def test_a_run_that_gets_its_card_in_the_ten_minutes_is_no_loss(self, v, monkeypatch):  # noqa: F811
+        """Also when a later pause of the same run is slow: its ten minutes start again."""
+        wid = self._stuck(v, monkeypatch)
+        assert _told(v) == 0
+        _ago(v, wid, record_loss.SINCE, 11)
+        run = _runs_of(v, wid)[0].id
+        _sql(v, "INSERT INTO workflow_run_pauses (run_id, node_id, reason, status, "
+                "organization_id) VALUES (CAST(:r AS uuid), 'gate', 'approval', 'pending', "
+                "CAST(:o AS uuid))", r=run, o=v.org_a)
+        assert _told(v) == 0
+        _sql(v, "UPDATE workflow_run_pauses SET status = 'resolved', "
+                "resolved_at = now() - interval '1 minute'")
+        assert _told(v) == 0 and _tasks(v) == []
+        _sql(v, "UPDATE workflow_run_pauses SET resolved_at = now() - interval '20 minutes'")
+        _ago(v, wid, record_loss.SINCE, 11)
+        assert _told(v) == 1
+
+    def test_a_run_with_its_card_is_never_told(self, v):  # noqa: F811
+        wid = self._wf(v)
+        _match(v)
+        _sql(v, "UPDATE workflow_runs SET started_at = now() - interval '2 hours'")
+        assert _told(v) == 0 and _open(v, wid) == 1
+        assert record_loss.SINCE not in _rows(v, wid)[0].trigger_payload
+
+    # ── One task ────────────────────────────────────────────────────────
+
+    def test_one_workflow_gets_one_task_in_a_day_with_the_number_of_each_reason(
+            self, v, monkeypatch):  # noqa: F811
+        wid, other = self._wf(v), self._wf(v)
+        for how, times in (("rush", 1), ("start", 3), ("paused", 1)):
+            _lose(v, monkeypatch, how, times)
+        assert _told(v) == 10
+        tasks = _tasks(v)
+        assert len(tasks) == 2
+        for task in tasks:
+            lines = [x for x in task.description.splitlines() if x.startswith("- ")]
+            assert lines == [f"- {record_loss.SAID['start']}: 3",
+                             f"- {record_loss.SAID['paused']}: 1",
+                             f"- {record_loss.SAID['rush']}: 1"]
+        _sql(v, "DELETE FROM workflow_triggers WHERE workflow_id = CAST(:wid AS uuid)", wid=other)
+        _lose(v, monkeypatch, "rush", 2)
+        assert _told(v) == 0 and len(_tasks(v)) == 2, "the day is not over"
+        _ago(v, wid, record_loss.TOLD, 60 * 24 - 5)
+        assert _told(v) == 0
+        _ago(v, wid, record_loss.TOLD, 60 * 24 + 5)
+        assert _told(v) == 2
+        assert len(_tasks(v)) == 3 and _tasks(v)[-1].title.startswith("2 record changes")
+
+    def test_two_sweeps_at_one_time_file_one_task(self, v, monkeypatch):  # noqa: F811
+        """Both real sessions find the workflow. One of them holds its row for the task."""
+        self._wf(v)
+        _lose(v, monkeypatch, "full", 2)
+        real, gate = record_loss._tell, asyncio.Barrier(2)
+
+        async def together(org: str, wid: str) -> int:
+            await asyncio.wait_for(gate.wait(), 30)
+            return await real(org, wid)
+
+        monkeypatch.setattr(record_loss, "_tell", together)
+
+        async def both() -> list[int]:
+            return await asyncio.gather(record_loss.scan(v.org_a), record_loss.scan(v.org_a))
+
+        assert sorted(_on_app_role(v, both)) == [0, 2]
+        assert len(_tasks(v)) == 1
+
+    def test_a_sweep_that_comes_late_files_no_second_task(self, v, monkeypatch):  # noqa: F811
+        """It read its list before the first one committed. A new loss came in between."""
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        assert _on_app_role(v, lambda: record_loss._tell(v.org_a, wid)) == 1
+        _lose(v, monkeypatch, "full")
+        assert _on_app_role(v, lambda: record_loss._tell(v.org_a, wid)) == 0
+        assert len(_tasks(v)) == 1
+
+    def test_the_mark_and_the_task_commit_together(self, v, monkeypatch):  # noqa: F811
+        first, second = self._wf(v), self._wf(v)
+        _lose(v, monkeypatch, "full")
+        real, calls = park.file_owner_report, []
+
+        async def breaks(db: Any, **k: Any) -> str:
+            made = await real(db, **k)
+            calls.append(made)
+            if len(calls) == 1:
+                raise RuntimeError("after the task and before the commit")
+            return made
+
+        monkeypatch.setattr(park, "file_owner_report", breaks)
+        assert _told(v) == 1, "a fault of one workflow does not stop the other one"
+        assert len(_tasks(v)) == 1
+        assert sorted(record_loss.TOLD in _rows(v, x)[0].trigger_payload
+                      for x in (first, second)) == [False, True]
+        assert _told(v) == 1 and len(_tasks(v)) == 2
+
+    def test_an_owner_who_left_gets_nothing_and_the_next_owner_does(self, v, monkeypatch):  # noqa: F811
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        _sql(v, "UPDATE workflows SET owner_email = :e WHERE id = CAST(:wid AS uuid)",
+             e=OWNER_B, wid=wid)
+        assert _told(v) == 0 and _tasks(v, OWNER_B) == []
+        _sql(v, "UPDATE workflows SET owner_email = :e WHERE id = CAST(:wid AS uuid)",
+             e=OWNER_A, wid=wid)
+        assert _told(v) == 1
+        _lose(v, monkeypatch, "full")
+        _ago(v, wid, record_loss.TOLD, 60 * 25)
+        _sql(v, "DELETE FROM workflows WHERE id = CAST(:wid AS uuid)", wid=wid)
+        assert _told(v) == 0 and len(_tasks(v)) == 1, "the workflow is deleted"
+
+    # ── The other workflows ─────────────────────────────────────────────
+
+    def test_a_fault_at_the_start_of_one_workflow_does_not_stop_the_others(self, v, monkeypatch):  # noqa: F811
+        app = v.intake[v.org_a]
+        met = [self._wf(v) for _ in range(3)]
+        plain = [cond._hear(v, cond._plain(cond._config(app))) for _ in range(2)]
+        for bad in (met[0], met[2], plain[0]):
+            _sql(v, "DELETE FROM workflow_runs")
+            with monkeypatch.context() as m:
+                _broken(m, "start", bad)
+                _match(v)
+            got = {x: cond._statuses(v, x) for x in met + plain}
+            lost = ["cancelled"] if bad in met else []
+            assert got == {x: (lost if x == bad else ["paused"]) for x in met + plain}
+
+    # ── What is no loss ─────────────────────────────────────────────────
+
+    def test_a_closed_field_and_a_value_that_is_not_reached_are_no_loss(self, v, monkeypatch):  # noqa: F811
+        app = v.intake[v.org_a]
+        closed = cond._hear(v, cond._config(app, "x", "door_pin"))
+        other = self._wf(v, value="Lost")
+        _match(v, changed=("state", "door_pin"))
+        [said] = _rows(v, closed)
+        assert said.error == record_condition.UNREAD_REASON and said.delivery_key is None
+        assert record_loss.WHY not in said.trigger_payload and _rows(v, other) == []
+        assert _told(v) == 0 and _tasks(v) == []
+
+    def test_a_fault_during_an_edit_of_another_field_is_no_loss(self, v, monkeypatch):  # noqa: F811
+        wid = self._wf(v)
+        with monkeypatch.context() as m:
+            _broken(m, "unread")
+            for changed in (("need",), (), ("need",)):
+                _match(v, changed=changed)
+        [said] = _rows(v, wid)
+        assert said.error == record_condition.UNREAD_REASON
+        assert "record_id" not in said.trigger_payload and _told(v) == 0
+
+    def test_the_real_event_of_the_door_names_the_field(self, v, monkeypatch):  # noqa: F811
+        """The keys in ``changed`` come from the action door, not from this file."""
+        from gateway.routes.studio import invoke
+
+        app = v.intake[v.org_a]
+        payload = invoke._record_payload(
+            base.SimpleNamespace(id=app[0]), base.SimpleNamespace(name="request", id="x"),
+            "update", str(uuid.uuid4()), OWNER_A, sorted({"state": VALUE, "need": "x"}))
+        assert record_condition.names_field([cond._config(app)], payload["changed"])
+
+    # ── The flag, the cost and a trigger with no condition ──────────────
+
+    @pytest.mark.parametrize("how", ["full", "limit", "rush", "paused", "start"])
+    def test_a_trigger_with_no_condition_keeps_its_old_rows(self, v, monkeypatch, how):  # noqa: F811
+        wid = cond._hear(v, cond._plain(cond._config(v.intake[v.org_a])))
+        _lose(v, monkeypatch, how, 2)
+        rows = _rows(v, wid)
+        assert len(rows) == (0 if how in ("paused", "start") else 1)
+        assert all(r.delivery_key is None and set(r.trigger_payload) == {"source", "event_type"}
+                   for r in rows)
+        assert _told(v) == 0 and _tasks(v) == []
+
+    def test_with_the_flag_off_no_statement_goes_out(self, v, monkeypatch):  # noqa: F811
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        monkeypatch.setattr(get_settings(), "workflow_studio_write_orgs", "")
+        with cond._statements() as seen:
+            assert _told(v) == 0
+        assert seen == []
+        with cond._statements() as seen:
+            _scan(v)
+        marks = (record_loss.WHY, record_loss.TOLD, record_loss.SINCE, "'record:")
+        assert seen and [s for s in seen if any(k in s for k in marks)] == []
+        assert record_loss.TOLD not in _rows(v, wid)[0].trigger_payload and _tasks(v) == []
+
+    @pytest.mark.parametrize("plain", [True, False])
+    def test_a_normal_start_sends_no_statement_more(self, v, monkeypatch, plain):  # noqa: F811
+        """The event and the card, with the key of the match and without it."""
+        config = cond._config(v.intake[v.org_a])
+        wid = cond._hear(v, cond._plain(config) if plain else config)
+        app = v.intake[v.org_a]
+
+        def count() -> int:
+            rec = cond._write(v, app, "request", {"state": "Open"})[1]
+            wrote = cond._write(v, app, "request", {"state": VALUE}, rec)
+            with cond._statements() as seen:
+                cond._emit(v, app, "request", wrote, changed=("state",))
+            assert set(cond._statuses(v, wid)) == {"paused"}
+            return len(seen)
+
+        with_it = count()
+        monkeypatch.setattr(record_loss, "key", lambda _link: None)
+        assert count() == with_it
+        print("STATEMENTS", plain, with_it)
+
+    # ── The organizations ───────────────────────────────────────────────
+
+    def _lost_in_b(self, v: Any) -> str:  # noqa: F811
+        """A lost row of org B with the same shape."""
+        wid = str(uuid.uuid4())
+        _sql(v, "INSERT INTO workflows (id, name, owner_email, status, latest_version, "
+                "organization_id) VALUES (CAST(:wid AS uuid), 'Zebra flow', :e, 'published', 1, "
+                "CAST(:o AS uuid))", wid=wid, e=OWNER_B, o=v.org_b)
+        _sql(v, "INSERT INTO workflow_runs (workflow_id, workflow_name, version, trigger_kind, "
+                "trigger_payload, status, delivery_key, organization_id) VALUES "
+                "(CAST(:wid AS uuid), 'Zebra flow', 1, 'event', CAST(:p AS jsonb), 'cancelled', "
+                "'record:x:1', CAST(:o AS uuid))",
+             wid=wid, o=v.org_b, p=json.dumps({record_loss.WHY: "full"}))
+        return wid
+
+    def test_the_sweep_of_one_organization_leaves_the_other_one_alone(self, v, monkeypatch):  # noqa: F811
+        mine, theirs = self._wf(v), self._lost_in_b(v)
+        _lose(v, monkeypatch, "full")
+        before = _rows(v, theirs)
+        assert _told(v) == 1
+        assert _rows(v, theirs) == before and _tasks(v, OWNER_B) == []
+        assert _on_app_role(v, lambda: record_loss._tell(v.org_a, theirs)) == 0
+        assert _told(v, v.org_b) == 1
+        assert len(_tasks(v)) == 1 and len(_tasks(v, OWNER_B)) == 1
+        assert "Zebra" not in _tasks(v)[0].description and len(_rows(v, mine)) == 1
+
+    @pytest.mark.parametrize("fault", ["lost", "slow"])
+    def test_a_fault_in_one_organization_stops_no_other_one(self, v, monkeypatch, fault):  # noqa: F811
+        """And the steps after the sweep still run for the organization with the fault."""
+        self._wf(v)
+        _lose(v, monkeypatch, "full")
+        self._lost_in_b(v)
+        real, waits = record_loss._tenant_session, []
+
+        def session(org: str) -> Any:
+            if org != v.org_a:
+                return real(org)
+            if fault == "lost":
+                raise ConnectionError("lost")
+            return _Slow(real(org))
+
+        after = scheduler._tenant_session
+
+        def seen(org: str) -> Any:
+            waits.append(org)
+            return after(org)
+
+        monkeypatch.setattr(record_loss, "_tenant_session", session)
+        monkeypatch.setattr(record_loss, "SCAN_MAX_S", 1.0)
+        monkeypatch.setattr(scheduler, "_tenant_session", seen)
+        assert _scan(v) == 0
+        assert _tasks(v) == [] and len(_tasks(v, OWNER_B)) == 1
+        assert {v.org_a, v.org_b} <= set(waits)
+
+    # ── No value ────────────────────────────────────────────────────────
+
+    def test_no_row_no_task_and_no_log_holds_the_value(self, v, monkeypatch, capfd, caplog):  # noqa: F811
+        marker, app = f"zq{uuid.uuid4().hex[:10]}", v.intake[v.org_a]
+        wid = self._wf(v, value=marker, field="need")
+        for how in DOOR:
+            rec = cond._write(v, app, "request", {"need": "x"})[1]
+            wrote = cond._write(v, app, "request", {"need": marker}, rec)
+            with monkeypatch.context() as m:
+                _broken(m, how)
+                cond._emit(v, app, "request", wrote, changed=("need",))
+        assert _told(v) == len(DOOR)
+        stored = json.dumps([dict(r._mapping) for r in _rows(v, wid) + _tasks(v)], default=str)
+        assert marker not in stored + "".join(capfd.readouterr()) + caplog.text
+
+
+class _Slow:
+    """A session whose statements wait longer than one pass may take."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    async def __aenter__(self) -> Any:
+        db = await self.inner.__aenter__()
+        await db.execute(text("SELECT pg_sleep(5)"))
+        return db
+
+    async def __aexit__(self, *exc: Any) -> Any:
+        return await self.inner.__aexit__(*exc)

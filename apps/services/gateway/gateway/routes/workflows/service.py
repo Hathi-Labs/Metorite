@@ -120,7 +120,14 @@ from typing import Any
 # Fence: `tests/unit/test_studio_workflow_write_r8.py`.
 from acb_common.db import TenantUnbound, bind_tenant, release_tenant
 from gateway.routes.workflows import conversation as convo
-from gateway.routes.workflows import human_step, park, record_write, stop_flag, unattended
+from gateway.routes.workflows import (
+    human_step,
+    park,
+    record_loss,
+    record_write,
+    stop_flag,
+    unattended,
+)
 from gateway.routes.workflows.core import (
     _get_db,
     _log,
@@ -1261,8 +1268,13 @@ async def record_skipped_run(
     trigger_payload: dict[str, Any],
     reason: str,
     organization_id: str | None = None,
+    delivery_key: str | None = None,
 ) -> str | None:
     """Write a terminal run row for a trigger that fired but could not run.
+
+    *delivery_key* is the key of the record change that got no run (BRAIN-5f-3a,
+    ``record_loss.key``). A second row with that key is not written, and the
+    answer is ``None``.
 
     *organization_id* binds the write (:func:`_run_session`). The scan passes
     the org of the workflow row. An org that is not on the allowlist writes
@@ -1287,13 +1299,15 @@ async def record_skipped_run(
     run_id = str(uuid.uuid4())
     try:
         async with _run_session(organization_id) as db:
-            await db.execute(
+            result = await db.execute(
                 text(
                     """INSERT INTO workflow_runs
                        (id, workflow_id, workflow_name, version, trigger_kind,
-                        trigger_payload, status, error, started_by, finished_at)
+                        trigger_payload, status, error, started_by, finished_at,
+                        delivery_key)
                        VALUES (:id, :wid, :name, :v, :tk, :tp ::jsonb,
-                               'cancelled', :err, 'scheduler', now())"""
+                               'cancelled', :err, 'scheduler', now(), :dk)
+                       ON CONFLICT DO NOTHING RETURNING id"""
                 ),
                 {
                     "id": run_id,
@@ -1303,8 +1317,11 @@ async def record_skipped_run(
                     "tk": trigger_kind,
                     "tp": json.dumps(trigger_payload, default=str),
                     "err": reason[:500],
+                    "dk": delivery_key,
                 },
             )
+            if delivery_key is not None and result.fetchone() is None:
+                return None
     except Exception as exc:  # pragma: no cover - best effort bookkeeping
         _log.warning(
             "workflows.skipped_run_persist_failed",
@@ -1868,7 +1885,8 @@ async def _hold_at_gate(
             owner_of=_workflow_owner, session=_run_session,
         )
         if ended is not None:
-            await _fail_paused_run(run_id, organization_id, ended[1], status=ended[0])
+            await _fail_paused_run(run_id, organization_id, ended[1], status=ended[0],
+                                   lost=record_loss.at_gate(ended[1]))
         return ended
     if not is_wait and await _park_with_decision(
         run_id=run_id,
@@ -2037,18 +2055,22 @@ async def _end_skipped_run(
 
 async def _fail_paused_run(
     run_id: str, organization_id: str | None, error: str, *, status: str = "failed",
+    lost: str | None = None,
 ) -> None:
     """End a paused run as ``failed`` with a plain *error* (STU-E4), or as
     ``cancelled`` when the platform skipped it (*status*, BRAIN-5b). The guard
-    on ``paused`` changes no other state."""
+    on ``paused`` changes no other state. *lost* is the reason for the owner when
+    a record change met a condition (``record_loss``). Each other run ignores it."""
+    mark = "" if lost is None else record_loss.MARK
     try:
         async with _run_session(organization_id) as db:
             await db.execute(
                 text(
-                    "UPDATE workflow_runs SET status = :status, error = :error, "
+                    f"UPDATE workflow_runs r SET status = :status, error = :error{mark}, "
                     "finished_at = now() WHERE id = CAST(:id AS uuid) AND status = 'paused'"
                 ),
-                {"id": run_id, "error": error[:500], "status": status},
+                {"id": run_id, "error": error[:500], "status": status,
+                 **({"lost": lost} if mark else {})},
             )
     except Exception as exc:  # pragma: no cover - best effort persistence
         _log.warning("workflows.paused_fail_failed", run_id=run_id, error=str(exc)[:160])

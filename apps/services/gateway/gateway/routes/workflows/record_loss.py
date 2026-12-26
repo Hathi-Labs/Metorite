@@ -1,0 +1,208 @@
+"""A record change that met the condition of a trigger and got no approval card (BRAIN-5f-3a).
+
+Row: ``project-docs/specs/ai_studio_rows/BRAIN-5.md``, section 5f-3a, task 6855. Each loss keeps
+one row in ``workflow_runs`` with the ids of the workflow, the record and the change. The owner
+of the workflow gets one task for each workflow in 24 hours. Nothing here starts a run.
+
+**The mark of a match** is the ``delivery_key`` of :func:`key`. ``triggers.dispatch_event`` gives
+it to the run of a match and to the row of a lost one, only for a trigger with a condition. So
+one change gives one row, and a run of a trigger with no condition is never read here.
+
+**Two kinds of loss.** The door and the gate know their reason, and they write it as
+:data:`WHY` in ``trigger_payload``. A process that stopped wrote nothing, so the sweep finds it:
+a run that the startup sweep failed before a card, or a run that is ``paused`` with no pending
+pause. Both wait :data:`GRACE_MIN` minutes, because an old process can still make the card. The
+sweep changes no status, so a late card stays valid.
+
+**One task.** :func:`_tell` locks the row of the workflow, marks the rows and files the task in
+one transaction. A second sweep skips the lock, or finds the marks. ``core.studio_write_on`` is
+the one reader of the flag. With an org off the flag, no statement goes out.
+
+No row, task or log holds a value of a record.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+
+from gateway.db import tenant_session as _tenant_session
+from gateway.routes.workflows import park, record_write
+from gateway.routes.workflows.core import _log, studio_write_on
+from sqlalchemy import text
+
+#: The keys that this module adds to ``trigger_payload``.
+WHY, TOLD, SINCE = "not_started", "told_at", "no_card_since"
+
+FULL, LIMIT, RUSH, UNREAD = "full", "limit", "rush", "unread"
+PAUSED, START, CARD, CUT = "paused", "start", "card", "cut"
+
+#: The line of each reason in the task of the owner.
+SAID: dict[str, str] = {
+    FULL: f"{record_write.OPEN_CARDS_MAX} write cards of this workflow already waited for your "
+          "answer",
+    LIMIT: "The workflow was at its limit of runs for record changes",
+    RUSH: "Too many runs were live at the same time",
+    UNREAD: "The condition of the trigger could not be read, so the change possibly met it",
+    PAUSED: "The workflow was paused, because a connection was missing or could not be checked",
+    START: "The run could not start",
+    CARD: "The approval card could not be made. The run history gives the reason",
+    CUT: "The run stopped before its card, for example because the platform restarted",
+}
+
+#: The minutes before a run that stopped with no card counts as a loss.
+GRACE_MIN = 10
+#: The hours between two tasks for one workflow.
+QUIET_H = 24
+#: The most seconds of one pass for one organization. The schedules wait for it.
+SCAN_MAX_S = 20.0
+
+_PREFIX = "record:"
+
+
+def key(link: tuple[str, str, int | None] | None) -> str | None:
+    """The ``delivery_key`` of the match of the change *link*, or None. It holds the id of
+    the record too, so the sender of a webhook cannot guess it and take it first."""
+    return None if link is None or link[2] is None else f"{_PREFIX}{link[1]}:{link[2]}"
+
+
+def at_gate(error: str) -> str:
+    """The reason of a run that ``record_write.hold`` ended with *error*."""
+    known = {record_write.CAP_REASON: FULL,
+             record_write.words(record_write.WORKFLOW_PAUSED): PAUSED}
+    return known.get(error, CARD)
+
+
+# ── The rows ────────────────────────────────────────────────────────────────
+
+#: A run or a lost row of a match. ``started_at`` bounds the scan.
+_MATCH = (
+    f"r.trigger_kind = 'event' AND r.delivery_key LIKE '{_PREFIX}%' "
+    "AND r.organization_id = CAST(:org AS uuid) AND r.started_at > now() - interval '30 days'"
+)
+#: Another run can hold any text in its payload, so only the row of a match is cast.
+_SINCE = (f"CASE WHEN {_MATCH} "
+          f"THEN CAST(r.trigger_payload ->> '{SINCE}' AS timestamptz) END")
+#: The end of the last pause of the run. A later pause has a time of its own.
+_RESUMED = "(SELECT max(p.resolved_at) FROM workflow_run_pauses p WHERE p.run_id = r.id)"
+_NO_CARD_NOW = (
+    "r.status = 'paused' AND NOT EXISTS (SELECT 1 FROM workflow_run_pauses p "
+    "WHERE p.run_id = r.id AND p.status = 'pending')"
+)
+#: The words of ``service.reconcile_orphaned_runs``.
+_RESTARTED = "interrupted by a platform restart"
+_LOST = (
+    f"{_MATCH} AND r.trigger_payload ->> '{TOLD}' IS NULL AND ("
+    f"r.trigger_payload ->> '{WHY}' IS NOT NULL "
+    f"OR (r.status = 'failed' AND r.error = '{_RESTARTED}' "
+    f"    AND r.finished_at < now() - interval '{GRACE_MIN} minutes' "
+    "    AND NOT EXISTS (SELECT 1 FROM workflow_run_pauses p "
+    "                     WHERE p.run_id = r.id AND p.reason = 'approval')) "
+    f"OR ({_NO_CARD_NOW} AND {_SINCE} < now() - interval '{GRACE_MIN} minutes' "
+    f"    AND {_SINCE} >= COALESCE({_RESUMED}, '-infinity')))"
+)
+#: The workflow got no task in the last hours.
+_QUIET = (
+    "NOT EXISTS (SELECT 1 FROM workflow_runs t WHERE t.workflow_id = CAST({wid} AS uuid) "
+    f"AND CASE WHEN {_MATCH.replace('r.', 't.')} "
+    f"THEN CAST(t.trigger_payload ->> '{TOLD}' AS timestamptz) END "
+    f"> now() - interval '{QUIET_H} hours')"
+)
+
+#: No column says when a run became ``paused``. So the first pass that finds it with no
+#: pause writes the time, and a later pause of the same run gets a new time.
+_STAMP_SQL = (
+    "UPDATE workflow_runs r SET trigger_payload = r.trigger_payload "
+    f"|| jsonb_build_object('{SINCE}', now()) "
+    f"WHERE {_MATCH} AND r.trigger_payload ->> '{TOLD}' IS NULL AND {_NO_CARD_NOW} "
+    f"AND (r.trigger_payload ->> '{SINCE}' IS NULL OR {_SINCE} < {_RESUMED})"
+)
+_DUE_SQL = (
+    "SELECT r.workflow_id::text AS workflow_id FROM workflow_runs r "
+    "JOIN workflows w ON w.id = r.workflow_id "
+    f"WHERE {_LOST} AND {_QUIET.format(wid='r.workflow_id')} "
+    "GROUP BY r.workflow_id ORDER BY min(r.started_at)"
+)
+#: The lock of a card is the same one. A workflow that is busy waits for the next pass.
+_LOCK_SQL = (
+    "SELECT name, owner_email FROM workflows WHERE id = CAST(:wid AS uuid) "
+    "FOR NO KEY UPDATE SKIP LOCKED"
+)
+_TELL_SQL = (
+    "UPDATE workflow_runs r SET trigger_payload = r.trigger_payload || jsonb_build_object("
+    f"'{TOLD}', now(), '{WHY}', COALESCE(r.trigger_payload ->> '{WHY}', '{CUT}')) "
+    f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_LOST} AND {_QUIET.format(wid=':wid')} "
+    f"RETURNING r.trigger_payload ->> '{WHY}' AS why"
+)
+
+
+#: For the UPDATE of ``service._fail_paused_run``: the reason, on the run of a match only.
+MARK = (
+    ", trigger_payload = CASE WHEN r.trigger_kind = 'event' "
+    f"AND r.delivery_key LIKE '{_PREFIX}%' THEN r.trigger_payload "
+    f"|| jsonb_build_object('{WHY}', CAST(:lost AS text)) ELSE r.trigger_payload END"
+)
+
+
+# ── The task ────────────────────────────────────────────────────────────────
+
+
+def report(name: str, why: Counter[str]) -> tuple[str, str]:
+    """The title and the text of the task: the reasons and the number of each. Pure."""
+    total = sum(why.values())
+    what = "1 record change was" if total == 1 else f"{total} record changes were"
+    lines = [
+        f"The workflow {record_write._quoted(name)} listens for a value in a record. These "
+        "changes gave a record that value, but the workflow did not finish its work for them.",
+        "",
+        *(f"- {SAID.get(code, SAID[START])}: {n}" for code, n in sorted(
+            why.items(), key=lambda item: (-item[1], item[0]))),
+        "",
+        "The platform does not start them again. The run history of the workflow shows each one. "
+        "To start one again, give the field another value, and then give it the value again.",
+    ]
+    return f"{what} not processed: {record_write.shown(name)}", "\n".join(lines)
+
+
+async def _tell(org: str, workflow_id: str) -> int:
+    """Mark the lost rows of one workflow and file the one task, in one transaction.
+    Answers the number of rows. An owner who left gets nothing, and the rows wait for the
+    next owner."""
+    async with _tenant_session(org) as db:
+        flow = (await db.execute(text(_LOCK_SQL), {"wid": workflow_id})).fetchone()
+        owner = "" if flow is None else str(flow.owner_email or "").strip().lower()
+        if not owner or not await park._owner_in_org(db, owner, org):
+            return 0
+        rows = (await db.execute(text(_TELL_SQL), {"wid": workflow_id, "org": org})).fetchall()
+        if not rows:
+            return 0
+        title, description = report(str(flow.name or ""), Counter(str(r.why) for r in rows))
+        await park.file_owner_report(db, owner=owner, title=title, description=description)
+    _log.info("workflows.lost_matches_told", workflow_id=workflow_id, count=len(rows))
+    await park.bump_owner_my_day(org, owner)
+    return len(rows)
+
+
+async def scan(org: str) -> int:
+    """Tell the owners of *org* about the lost matches. It never raises, so a fault stops
+    no other organization and no schedule. ``scheduler.scan_due_waits`` is the one caller,
+    and *org* comes from its own list. Answers the number of rows that it told."""
+    org = org.strip().lower()
+    if not studio_write_on(org):
+        return 0
+    told = 0
+    try:
+        async with asyncio.timeout(SCAN_MAX_S):
+            async with _tenant_session(org) as db:
+                await db.execute(text(_STAMP_SQL), {"org": org})
+                due = (await db.execute(text(_DUE_SQL), {"org": org})).fetchall()
+            for row in due:
+                try:
+                    told += await _tell(org, row.workflow_id)
+                except Exception as exc:  # one workflow must not hide the others
+                    _log.warning("workflows.lost_matches_tell_failed",
+                                 workflow_id=row.workflow_id, error=type(exc).__name__)
+    except Exception as exc:
+        _log.warning("workflows.lost_matches_org_failed", organization_id=org,
+                     error=type(exc).__name__)
+    return told
