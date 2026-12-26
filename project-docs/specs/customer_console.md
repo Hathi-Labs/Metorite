@@ -9706,8 +9706,13 @@ these calls to the metered door is a billing change, and the owner decides it
 **Done when.** For a closed organization, and for `unknown`, the button makes no
 download and no vendor call, and the note stays `pending`. A later click works.
 
-**Known gap.** The WhatsApp page does not show the words of a refusal. The button
-comes back with no text, as for each earlier refusal. The chat tool does show them.
+**Two limits.** Each Router call has them too.
+
+- A box with an ORG key gets an answer about the organization of the key. It is not
+  about the organization of the member. Use the deployment key on a box with two
+  organizations.
+- A member of two organizations on one box gets the Console's 409, and so `unknown`.
+  A new try does not help that member.
 
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the

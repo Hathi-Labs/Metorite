@@ -1284,6 +1284,7 @@ function Bubble({
   const [captured, setCaptured] = useState(false);
   const [busy, setBusy] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const out = msg.direction === "out";
   const isVoice = msg.kind === "voice" || msg.kind === "audio";
 
@@ -1298,9 +1299,12 @@ function Bubble({
   const doTranscribe = useCallback(async () => {
     if (transcribing) return;
     setTranscribing(true);
+    setRefusal(null);
     const res = await transcribeMessage(msg.id);
     setTranscribing(false);
     if (res.ok) await onReload?.(); // reloads to show the transcript + new intent
+    // The gateway names the reason and the next step (task 6836).
+    else setRefusal(res.error ?? "The voice note was not transcribed. Try again.");
   }, [transcribing, msg.id, onReload]);
 
   return (
@@ -1336,6 +1340,11 @@ function Bubble({
                   Transcribe
                 </button>
               )
+            )}
+            {refusal && (
+              <p className="mt-1 text-[11px] text-destructive" role="alert">
+                {refusal}
+              </p>
             )}
           </div>
         ) : (
