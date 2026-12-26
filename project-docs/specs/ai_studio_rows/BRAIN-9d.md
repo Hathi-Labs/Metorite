@@ -12,6 +12,7 @@ Task: 6777
 
 - **The publish dialog of the page.** `diffExports` of `manifestDiff.ts` gives one line for each record type: "lets other apps read «Bank account» in «Pay»". A field that goes gives "stops other apps from reading". The cut of 12 lines never hides a line of `OPENS`: a role that reads a sensitive field, more than one role together, a lower level, a change of who can see a record type, or an export. A first version shows them too. A label that shows nothing gives the key, and a label that two fields or two record types share gives both.
 - **The answer of an outside publish.** The gateway adds `sync.exported`: each object and field that the new version gives and the live version did not (`app_exports.newly_given`). `studio_publish` of the agent edge passes it on as `exported`. With nothing new, the key is absent. The edge names it only for an organization of `STUDIO_APP_EXPORTS_ORGS`, so set that flag for both units.
+- **The press on a prepared version (STU-MCP S3d).** The card of the owner says "Other apps can read «Title» in «Invoices»" before the press. The outside agent gets `exported` with state `prepared` too.
 
 ## Limits
 

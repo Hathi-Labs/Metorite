@@ -1523,6 +1523,19 @@ Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
 
+`EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS` keeps the last pasted signatures of a
+mailbox (`email_app_master_plan.md` §23.6, SG-3e, task 6757). A draft from
+before an edit of the signature then goes out with one signature. `*` lists
+every org, and the default is empty. Empty stores nothing, and the draft gets
+a second signature, as before. It counts only where
+`EMAIL_SIGNATURE_TEMPLATES_ORGS` also names the org. After a flip back to
+empty, the stored entries stay until the next layout save of the mailbox.
+§23.6 says how to delete them.
+
+Its one reader is `gateway.routes.email.signature.earlier_custom_on`. Each save
+and each send ask it, so a reload applies to the next one. A flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `EMAIL_STALE_LABEL_ORGS` keeps an act of the member on a mail thread when a
 sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
 For each listed org, such a label teaches the label learner nothing. That holds
@@ -2376,6 +2389,13 @@ each call, so a reload applies a change there. The edge reads its flags at
 start, so set the same value for both units and restart the agent edge. Any
 value other than empty is gate `enforcement-flip`.
 
+`SETUP_CHAT_ORGS` lets `home_read` serve the view `setup` in the chat of each
+listed org (`onboarding.md`, OB-5, task 1346). The view names the open setup
+steps and the page of each, and it writes nothing. `*` lists every org, and
+the default is empty. It also needs `HOME_TOOLS_ORGS`. Its one reader is
+`acb_skills.home_tools.setup_view_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
 org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
 a text or a task. With the flag off, it answers 404 with no SQL and no embed
@@ -2395,7 +2415,10 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. The routes
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
-Email and the lookups of the notes copilot run the one assistant with read tools only. Any
+Email and the lookups of the notes copilot run the one assistant with read tools only. A
+WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
+tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
+pack is off, or where the member has an MCP server or an API connection. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
@@ -2654,8 +2677,10 @@ the tool and the inputs, and each route answers 404, to a person too. Its one re
 `acb_auth.agent_oauth.studio_migrate_allowed`, which
 `gateway.routes.studio.flags.data_migrate_allowed` calls. It also needs
 `STUDIO_DATA_HANDOVER_ORGS`, and `flag_flip.py` refuses a flip that opens this
-flag while the two files hold different values of that one. A reload applies a
-change. The flip stays OWNER-GATE (`enforcement-flip`), and it waits for S3c.
+flag while the two files hold different values of that one. S3c adds the restore:
+the flag also opens the restore route, the Restore button of the page and
+`studio_restore_data`. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
@@ -3377,6 +3402,11 @@ it refuses `*`. Add an org only after a named yes for that org.
 <live SHA>` before the release, as in `docs/team_chats_runbook.md` §4. Else the
 old list stays, and an org that you took out stays open. After the release,
 `infra.sh flags` must show `BC_CONNECTOR_ORGS n=<count>`.
+
+`GITHUB_APP_ORGS` has its own key too, `aroh-github-app-orgs` (task 6868).
+`AROH_GITHUB_APP_ORGS` in `gcp.prod.conf` holds the tenant org ids, `none` or
+`all`. The same `infra.sh configure` rule binds it, or the next render writes the
+old list again. `deploy/gcp/GITHUB_APP.md` §3 and §4 hold the steps.
 
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.

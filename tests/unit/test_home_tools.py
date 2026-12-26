@@ -53,12 +53,13 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from acb_common import bind_run_context, get_settings, run_context_scope
+from acb_common import bind_run_context, db, get_settings, run_context_scope
 from acb_skills import ask_tools, egress
 from acb_skills import chat_parity as cp
 from acb_skills import home_tools as ht
@@ -94,6 +95,9 @@ class _User:
     def has_permission(self, permission: str) -> bool:
         return "*" in self.perms or permission in self.perms
 
+    def can_use_feature(self, slug: str) -> bool:
+        return self.has_permission(f"feature:{slug}")
+
 
 ALL_RIGHTS = frozenset({"feature:chat", "feature:approvals", "feature:tasks",
                         "admin:members:read", "admin:settings:manage"})
@@ -114,6 +118,7 @@ class Gateway:
     saved_layout: list[dict[str, Any]] = field(default_factory=list)
     pushes: int = 0
     feed_reads: int = 0
+    setup: list[dict[str, Any]] = field(default_factory=list)
     layout_reads: int = 0
     pref_reads: int = 0
     on_second_read: Any = None
@@ -145,7 +150,7 @@ def _app(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: C901  (o
     from gateway.push import sender
     from gateway.routes import brief_today
     from gateway.routes import shell as shell_pkg
-    from gateway.routes.shell import cache, feed, needs, prefs, search, state
+    from gateway.routes.shell import cache, feed, needs, prefs, search, setup, state
 
     async def _caller(request: Request) -> _User:
         return _User(email=request.headers.get("x-user-email", ""), perms=gw.perms)
@@ -218,6 +223,10 @@ def _app(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: C901  (o
         gw.pushes += 1
         return SimpleNamespace(devices=2, sent=2, removed=0, failed=0)
 
+    async def _setup(_org: str, _member: str, **_checks: Any) -> list[dict[str, Any]]:
+        return copy.deepcopy(gw.setup)
+
+    monkeypatch.setattr(setup, "setup_status", _setup)
     monkeypatch.setattr(feed, "feed_answer", _feed_answer)
     monkeypatch.setattr(my_day_loop, "mark_active", lambda _u: None)
     monkeypatch.setattr(needs, "needs_run", _needs_run)
@@ -271,6 +280,8 @@ def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
     app = _app(gateway, monkeypatch)
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", TOKEN)
     monkeypatch.setattr(get_settings(), "gateway_internal_token", TOKEN, raising=False)
+    # The view `setup` has its own flag (OB-5). The dark test below turns it off.
+    monkeypatch.setattr(get_settings(), "setup_chat_orgs", "*", raising=False)
     monkeypatch.setattr(ht, "_transport", lambda: httpx.ASGITransport(app=app))
     monkeypatch.setattr(egress, "write_must_show_card", _async(False))
     return gateway
@@ -349,7 +360,7 @@ async def test_each_request_carries_the_run_member_and_no_org(gw: Gateway, cards
     """Mutation: send ``X-Organization-Id`` -> red. Mutation: read the memory id
     for the header -> red."""
     with _run():
-        for view in ("feed", "needs", "brief", "prefs"):
+        for view in ("feed", "needs", "brief", "prefs", "setup"):
             assert (await ht.home_read(view))["ok"], view
         assert (await ht.home_read("find", words="rent"))["ok"]
         assert (await ht.home_card(CARD_ID, "dismiss"))["ok"]
@@ -378,7 +389,7 @@ async def test_with_no_verified_member_nothing_is_sent(gw: Gateway, cards: Cards
 def _home_calls() -> list[tuple[str, Any]]:
     """One call of each Home tool, the reads by each view."""
     return [
-        *[(f"home_read:{v}", lambda v=v: ht.home_read(v)) for v in ("feed", "needs", "brief", "prefs")],
+        *[(f"home_read:{v}", lambda v=v: ht.home_read(v)) for v in ("feed", "needs", "brief", "prefs", "setup")],
         ("home_read:find", lambda: ht.home_read("find", words="rent")),
         ("home_card", lambda: ht.home_card(CARD_ID, "dismiss")),
         ("home_prefs", lambda: ht.home_prefs("mutes", '["overdue"]')),
@@ -545,6 +556,141 @@ async def test_the_prefs_read_and_a_bad_view(gw: Gateway) -> None:
     assert got["ok"] and got["count"] == 2
     assert PLANTED in got["block"] and PLANTED not in _outside_block(got)
     assert bad["message"].startswith("The view must be one of")
+
+
+# -- home_read setup (OB-5, onboarding.md §7.1) ----------------------------------------------
+
+_REPO = Path(__file__).resolve().parents[2]
+
+
+def _steps(**status: str) -> list[dict[str, Any]]:
+    from gateway.setup_status import REGISTRY
+
+    return [{"id": s.id, "app": s.app, "status": status.get(s.id, "open"), "done_at": None}
+            for s in REGISTRY]
+
+
+async def test_the_setup_read_lists_the_steps_that_are_not_done(gw: Gateway, cards: Cards) -> None:
+    """Mutation: keep a done step in the list -> red. Mutation: read twice -> red."""
+    gw.setup = _steps(connect_email="done", phone_push="skipped")
+    with _run():
+        got = await ht.home_read("setup")
+    assert gw.handlers() == ["get_setup"] and cards.shown == []
+    assert [(s["id"], s["status"]) for s in got["steps"]] == [
+        ("invite_team", "open"), ("first_project", "open"), ("ask_assistant", "open"),
+        ("org_profile", "open"), ("know_me", "open"), ("phone_push", "skipped")]
+    assert (got["open"], got["done"], got["total"]) == (5, 1, 7)
+    assert "The member checks it and presses the button" in got["note"]
+
+
+async def test_the_setup_read_with_nothing_open_and_with_a_step_it_does_not_know(
+        gw: Gateway) -> None:
+    gw.setup = [*[{**s, "status": "done"} for s in _steps()],
+                {"id": "new_step", "app": "x", "status": "open", "done_at": None}]
+    with _run():
+        got = await ht.home_read("setup")
+    assert got["steps"] == [] and got["note"] == ht.SETUP_DONE_NOTE
+    assert (got["open"], got["done"], got["total"]) == (0, 7, 7)
+
+
+def test_each_step_of_the_registry_has_its_words_in_the_order_of_the_card() -> None:
+    """The title and the order are the card's. Mutation: change a title -> red."""
+    from gateway.setup_status import REGISTRY
+
+    src = (_REPO / "workbench/control_plane/src/lib/shell/getStartedModel.ts").read_text(
+        encoding="utf-8")
+    copy_part = src[src.index("export const STEP_COPY"):src.index("export const STEP_ORDER")]
+    titles = dict(re.findall(r'^  (\w+): \{\n    title: "([^"]+)"', copy_part, re.MULTILINE))
+    assert {k: v["title"] for k, v in ht.SETUP_STEPS.items()} == titles
+    assert set(ht.SETUP_STEPS) == {s.id for s in REGISTRY}
+    order_part = src[src.index("export const STEP_ORDER"):]
+    order = re.findall(r'"(\w+)"', order_part[:order_part.index("];")])
+    assert [i for i in order if i in ht.SETUP_STEPS] == list(ht.SETUP_STEPS)
+
+
+#: The mount that reads each job, and the fields that it takes.
+_JOB_MOUNTS = {"invite": "app/settings/organization/OrganizationAdmin.tsx",
+               "new-project": "app/projects/page.tsx"}
+
+
+@pytest.mark.parametrize("step", [k for k, v in ht.SETUP_STEPS.items() if "open" in v])
+def test_the_page_of_each_step_opens_for_a_member_who_holds_it(step: str) -> None:
+    """A tool test per step. ``show_in_app`` opens the filled link, and the page
+    reads each field that the link names. Mutation: misspell a field -> red."""
+    from urllib.parse import parse_qsl, quote, urlsplit
+
+    from orchestrator import in_app_path as iap
+
+    link = re.sub(r"<\w+>", lambda _m: quote("ann+1@x.test,bo@x.test", safe=""),
+                  ht.SETUP_STEPS[step]["open"])
+    pane = iap.pane_of(link)
+    assert pane is not None
+    held = frozenset({pane.feature} if pane.feature else ())
+    assert iap.refusal(link, held, admin=True) is None
+    query = dict(parse_qsl(urlsplit(link).query))
+    fills = [k[5:] for k in query if k.startswith("fill.")]
+    assert all(query[f"fill.{k}"] == "ann+1@x.test,bo@x.test" for k in fills if k != "by")
+    assert query.get("fill.by", "chat") == "chat"
+    if "do" not in query:
+        assert not fills
+        return
+    src = (_REPO / "workbench/control_plane/src" / _JOB_MOUNTS[query["do"]]).read_text(
+        encoding="utf-8")
+    mount = src[src.index(f'id="{query["do"]}"'):][:900]
+    for name in fills:
+        assert re.search(rf"\bf\.{name}\b", mount), (step, name)
+
+
+async def test_the_setup_view_is_dark_without_its_own_flag(gw: Gateway, monkeypatch) -> None:
+    """Mutation: drop ``setup_view_on`` from ``home_read`` -> red."""
+    monkeypatch.setattr(get_settings(), "home_tools_orgs", "*", raising=False)
+    for value in ("", "another-org"):
+        monkeypatch.setattr(get_settings(), "setup_chat_orgs", value, raising=False)
+        with _run():
+            got = await ht.home_read("setup")
+        assert got["ok"] is False and "setup" not in got["message"]
+    assert gw.calls == []
+    monkeypatch.setattr(get_settings(), "setup_chat_orgs", ORG, raising=False)
+    token = db.bind_tenant(ORG)
+    try:
+        with _run():
+            assert (await ht.home_read("setup"))["ok"]
+    finally:
+        db.release_tenant(token)
+
+
+#: A send of the invite: the workbench route, its mail, or a POST to the exact
+#: gateway route ``/admin/members``. A GET of the roster is not a send.
+_INVITE_SEND = re.compile(
+    r"members/invite|send_invite_email"
+    r"|(?:[\"'](?i:post)[\"']\s*,\s*|_post\(\s*|\.post\(\s*)(?:\w+\s*=\s*)?(?:f?[\"'][^\"']*/admin/members/?[\"']|\w*\.?MEMBERS_PATH\b)",
+)
+
+
+@pytest.mark.parametrize(("line", "is_send"), [
+    ('await oa._send("POST", "/admin/members", body)', True),
+    ('await _send(\n    "POST", MEMBERS_PATH, body)', True),
+    ('await client.post(f"{base}/admin/members", json=b)', True),
+    ('await _send(method="POST", path="/admin/members", body=b)', True),
+    ('await _send("post", "/admin/members", body)', True),
+    ('await _get(MEMBERS_PATH)', False),
+    ('await _send("POST", "/admin/members/requests/x/approve", b)', False),
+])
+def test_the_invite_fence_sees_each_form_of_a_send(line: str, is_send: bool) -> None:
+    assert bool(_INVITE_SEND.search(line)) is is_send
+
+
+def test_no_chat_path_sends_an_invite() -> None:
+    """D-PM-40: the chat fills the form, and a person sends. Mutation: add a tool
+    that posts to the invite route -> red."""
+    assert "POST /api/admin/members/invite" not in cp.COVERED
+    bases = ("packages/acb_skills", "apps/services/orchestrator", "apps/skills", "apps/agents")
+    hits = [p.relative_to(_REPO).as_posix() for base in bases if (_REPO / base).is_dir()
+            for p in (_REPO / base).rglob("*.py")
+            if not {"node_modules", ".venv", "tests"} & set(p.parts)
+            and _INVITE_SEND.search(p.read_text(encoding="utf-8"))]
+    # The parity table names the route as a row that no tool covers.
+    assert hits == ["packages/acb_skills/acb_skills/chat_parity.py"], hits
 
 
 # -- home_card -----------------------------------------------------------------------------
@@ -879,13 +1025,14 @@ def test_the_reader_of_the_flag(monkeypatch, orgs: str, org: Any, want: bool) ->
 # -- home-parity --------------------------------------------------------------------------------
 
 
-#: The 9 rows that a Home tool pays, and the tool of each.
+#: The 10 rows that a Home tool pays, and the tool of each.
 PAID = {
     "GET /api/shell/feed": "home_read",
     "GET /api/shell/needs": "home_read",
     "GET /api/shell/search": "home_read",
     "GET /api/shell/feed/prefs": "home_read",
     "GET /api/brief/today": "home_read",
+    "GET /api/shell/setup": "home_read",
     "POST /api/shell/feed/state": "home_card",
     "PUT /api/shell/feed/prefs": "home_prefs",
     "PUT /api/shell/layout": "home_layout",
