@@ -523,19 +523,30 @@ _VERSION_FIELDS = (
 _VERSION_INSERT_COLUMNS = (
     "INSERT INTO app_versions (app_id, version, manifest, bundle_html, "
     "bundle_sha256, release_notes, scope_set_hash, published_by, review_status, "
-    "files, files_sha256, draft_revision) "
+    "prepared, files, files_sha256, draft_revision) "
     "SELECT CAST(:id AS uuid), COALESCE(MAX(version), 0) + 1, "
-    "CAST(:manifest AS jsonb), '', :sha, :notes, '', :m, 'auto', ")
+    "CAST(:manifest AS jsonb), '', :sha, :notes, '', :m, 'auto', CAST(:prepared AS boolean), ")
 
 #: One statement takes the next number, so it never reads a stale maximum.
 #: The caller holds the package row lock. ``bundle_html`` is '' for a package.
 #: ``:files`` and ``:files_sha`` are both NULL, or both set (SBX-5a).
 #: ``:rev`` is the draft revision that the version holds (G17), or NULL.
+#: ``:prepared`` is TRUE for a version that no person made live yet (STU-MCP S3d), else
+#: NULL. A version row never changes, so the press writes only its ``publish`` audit row.
 _VERSION_INSERT_SQL = (
     _VERSION_INSERT_COLUMNS
     + "CAST(:files AS jsonb), :files_sha, CAST(:rev AS integer) "
     "FROM app_versions WHERE app_id = CAST(:id AS uuid) "
     f"RETURNING app_id::text, {_VERSION_FIELDS}"
+)
+
+#: False for a prepared version ``v`` that nobody made live. No tab ran it and no install
+#: agreed to it, so a rule about the older versions of an app leaves it out. The audit is
+#: read for a prepared version only, so a save of a viewer stays cheap. A retention job on
+#: ``app_audit`` must keep the ``publish`` rows.
+_VERSION_WAS_LIVE = (
+    "(v.prepared IS NOT TRUE OR EXISTS (SELECT 1 FROM app_audit p WHERE p.app_id = v.app_id "
+    "AND p.app_version = v.version AND p.kind = 'publish'))"
 )
 
 #: The INSERT of a rollback (SBX-5a). It copies ``files`` and
@@ -566,7 +577,7 @@ _VERSION_USES_SQL = (
     "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'actions') "
     "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
     f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
-    "AND jsonb_typeof(a.one -> 'uses') = 'string'"
+    f"AND jsonb_typeof(a.one -> 'uses') = 'string' AND {_VERSION_WAS_LIVE}"
 )
 
 #: The paths of the files of version ``:v`` of a package of the member, or
@@ -635,7 +646,8 @@ _VERSION_FILES_SHA_SQL = (
 #: SHARE-2c-2. The objects of each version up to ``:v``, oldest first, with the parts that decide a level:
 #: the fields and the rules. A manifest can leave a level out, or drop the formula that gave it, and the
 #: level stays. So one manifest alone does not say it. The list starts one version before the first level,
-#: and a version with the same parts as the one before it gives no row.
+#: and a version with the same parts as the one before it gives no row. A prepared version that nobody
+#: pressed set no level (STU-MCP S3d).
 _LEVEL_PARTS_SQL = (
     "WITH parts AS (SELECT v.version, (SELECT jsonb_agg(jsonb_build_object('name', o -> 'name', "
     "'rules', o -> 'rules', 'fields', o -> 'fields') ORDER BY n) "
@@ -643,7 +655,7 @@ _LEVEL_PARTS_SQL = (
     "FROM app_versions v JOIN apps a ON a.id = v.app_id "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
-    "AND v.version <= :v), "
+    f"AND v.version <= :v AND {_VERSION_WAS_LIVE}), "
     "steps AS (SELECT version, objects, lag(objects) OVER (ORDER BY version) AS before FROM parts), "
     "leveled AS (SELECT min(version) AS first FROM parts "
     "WHERE jsonb_path_exists(objects, '$[*].fields[*] ? (@.sensitivity != null)')) "
@@ -1810,7 +1822,8 @@ async def lock_create(db: Any, member: str, manifest_id: str) -> None:
 
 async def ever_reads_core(db: Any, package_id: str) -> bool:
     """BRAIN-8b. True when some version of the package *package_id* of the
-    bound org declares a core read (``studio_manifest.reads_core``).
+    bound org declares a core read (``studio_manifest.reads_core``). A
+    prepared version counts from the press on (STU-MCP S3d).
 
     A tab can stay open on an old version after an upgrade, and the door gets
     no version from it that it can trust. So the no-save rule of a viewer asks
@@ -2158,7 +2171,7 @@ def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], package_
 
     *old_views* (STU-MCP S3c) takes a view that reads a restricted field. The field can be
     restricted since the version, and the view must not stop an undo. The door refuses that
-    read, so the view shows no value. The next publish names it."""
+    read, so no value opens. The next save or publish names each such view."""
     held = held_targets(doc)
     if not old_views:
         check_manifest(doc, held=held, package_id=package_id)
@@ -2571,14 +2584,16 @@ async def _check_restored_files(db: Any, m: str, pid: str, live_version: int | N
 async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *,
                           files: tuple[str, str] | None = None,
                           copy_from: int | None = None,
-                          revision: int | None = None) -> PackageVersion:
+                          revision: int | None = None,
+                          prepared: bool = False) -> PackageVersion:
     """Insert version N+1. *files* is the answer of :func:`check_files`, or
     None for no files. *copy_from* copies the files of that version (a
     rollback), and then *files* must be None. *revision* is the draft
-    revision that the version holds (G17), or None."""
+    revision that the version holds (G17), or None. *prepared* marks a version
+    that waits for a person (STU-MCP S3d)."""
     params: dict[str, Any] = {
         "id": pid, "manifest": encoded, "sha": _sha256(encoded), "notes": notes, "m": m,
-        "rev": revision}
+        "rev": revision, "prepared": True if prepared else None}
     if copy_from is not None:
         if files is not None:  # pragma: no cover - a misuse of this private helper
             raise PackageStoreError("A copy takes the files of the old version only.")
@@ -2608,6 +2623,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                           files_expected_hash: str | None = None,
                           studio_held: bool | None = None,
                           name_revision: bool = True,
+                          live: bool = True,
                           via: str = "") -> PackageVersion | None:
     """Publish the draft of the package *package_id* of *member* as version N+1.
 
@@ -2672,6 +2688,9 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     Only :func:`persist_tool` passes False, because a stored tool keeps no
     draft (D187).
 
+    With *live* False (STU-MCP S3d) the version row exists, and the app keeps its
+    live version. :func:`make_live` moves the app to it after a person approves it.
+
     *via* is the stamp of an outside agent (STU-MCP S1), such as
     ``mcp:claude.ai``. The audit detail names it. Empty for a person.
     """
@@ -2703,9 +2722,9 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                     raise CodeRefused(refusal)
             stored = check_draft_files(draft_doc)
         if current.live_version is not None:
-            live = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
+            paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
                 "m": m, "id": pid, "v": current.live_version})).first()
-            if live is not None and is_tool_version(live[0]):
+            if paths is not None and is_tool_version(paths[0]):
                 raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
     encoded = _check_publishable(current.manifest, known, pid)
     revision: int | None = None
@@ -2715,16 +2734,52 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
         revision = await _revision_holding(db, m, pid, current.manifest, encoded,
                                            files=draft_files)
     version = await _append_version(db, m, pid, encoded, note, files=stored,
-                                    revision=revision)
-    await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
+                                    revision=revision, prepared=not live)
+    if live:
+        await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     detail: dict[str, Any] = {
         "version": version.version, "sha256": version.bundle_sha256, "notes": note}
     if revision is not None:
         detail["draft_revision"] = revision
     if via:
         detail["via"] = via
-    await _audit(db, m, pid, version.version, "publish", detail)
+    if live:
+        await _audit(db, m, pid, version.version, "publish", detail)
+    else:
+        await _audit(db, m, pid, version.version, "action", {"op": PREPARE_OP, **detail})
     return version
+
+
+#: STU-MCP S3d. The op of the audit row of a version that is not live yet.
+PREPARE_OP = "package.prepare"
+
+
+async def make_live(db: Any, member: str, package_id: str, version: int, *,
+                    catalog: Mapping[str, str],
+                    studio_held: bool | None = None) -> PackageVersion | None:
+    """Make a prepared *version* of the package of *member* the live one (STU-MCP
+    S3d). It runs the checks of a publish again, because the catalog and the code
+    right can change after :func:`publish_version` wrote the version. The draft
+    stays as it is. Answers None for a missing package or version."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    if await get_package(db, m, pid, for_update=True) is None:
+        return None
+    found = await get_version(db, m, pid, v)
+    if found is None or found.manifest is None:
+        return None
+    _check_publishable(found.manifest, _catalog(catalog), pid)
+    paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {"m": m, "id": pid, "v": v})).first()
+    if paths is not None and holds_screen_files(paths[0]):
+        refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
+        if refusal is not None:
+            raise CodeRefused(refusal)
+    await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": v})
+    await _audit(db, m, pid, v, "publish", {
+        "version": v, "sha256": found.bundle_sha256, "notes": found.release_notes,
+        "prepared": True})
+    return found
 
 
 async def rollback(db: Any, member: str, package_id: str, version: int, *,
@@ -3914,12 +3969,10 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
         raise ApprovalConflict(
             f"The version is {current.review_status}, so you cannot approve it for the "
             "organization. Publish a new version, then install again.", current.review_status)
-    if await _other_rejected(db, pid, current.owner_email):
-        raise SelfApproveClosed(pid)
     found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
     paths = None if found is None else found[0]
     stored = None if found is None or found[1] is None else str(found[1])
-    if is_tool_version(paths):
+    if await _self_closed(db, pid, current.owner_email, paths):
         raise SelfApproveClosed(pid)
     if _review_waits(paths, code_approval, code_screens):
         raise ApprovalConflict(SCREEN_REVIEW_WAITS, None)
@@ -3929,6 +3982,12 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
     moved = await _move_review(db, m, pid, current, move, requested_by,
                                extra={"source": "self", "files_sha256": stored})
     return SelfApproval(version=moved, moved=True)
+
+
+async def _self_closed(db: Any, pid: str, owner: str, paths: Any) -> bool:
+    """True when *owner* may not approve a version with *paths* for the org: the reject
+    guard holds, or the version is a tool."""
+    return await _other_rejected(db, pid, owner) or is_tool_version(paths)
 
 
 async def _other_rejected(db: Any, pid: str, owner: str) -> bool:
@@ -5350,12 +5409,33 @@ async def _install_target(db: Any, member: str, package_id: str,
     if state is None:
         return dataclasses.replace(target, live_missing=True)
     paths = state[1]
-    # PUB-2a: a live version of listing.json alone holds no code. Each other
-    # version with files, an empty map too, stays a code package.
-    holds_code = paths is not None and (not paths or len(code_paths(paths)) > 0)
     return dataclasses.replace(
         target, live_review=None if state[0] is None else str(state[0]),
-        live_holds_code=holds_code, live_screen=holds_screen_files(paths))
+        live_holds_code=_holds_code(paths), live_screen=holds_screen_files(paths))
+
+
+def _holds_code(paths: Any) -> bool:
+    """PUB-2a: a version of listing.json alone holds no code. Each other version with
+    files, an empty map too, is a code package."""
+    return paths is not None and (not paths or len(code_paths(paths)) > 0)
+
+
+async def approval_waits(db: Any, member: str, package_id: str, version: int, *,
+                         org: bool, group: bool, self_install: bool) -> bool:
+    """True when another member must approve *version* of *member* before the installs
+    of the *org* or of a *group* take it (STU-MCP S3d). It is the rule of
+    :func:`self_approve_for_org` and of :func:`lock_for_install`, read before the
+    version is live. *self_install* is the flag of the org. It writes nothing."""
+    m, pid, v = _member(member), _package_id(package_id), _version_number(version)
+    found = await get_version(db, m, pid, v)
+    if found is None or found.review_status == "approved":
+        return False
+    row = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {"m": m, "id": pid, "v": v})).first()
+    paths = None if row is None else row[0]
+    if org:
+        return (not self_install or found.review_status not in SELF_MOVES
+                or await _self_closed(db, pid, m, paths))
+    return group and _holds_code(paths)
 
 
 # --- the kill switch of a package (J3a) --------------------------------------

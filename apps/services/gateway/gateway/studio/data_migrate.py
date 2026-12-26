@@ -72,6 +72,14 @@ _FILES_SQL = (
     f"SELECT id::text FROM studio_backup_files WHERE organization_id = {_BOUND_ORG} "
     "AND backup_id = CAST(:bid AS uuid) AND id = ANY(CAST(:ids AS uuid[]))"
 )
+#: It ends the claim of a job too. A job that prepares lets the rows go between its two
+#: transactions, and it must not store the counts of the rows before this import.
+_WITHDRAW_SQL = (
+    "UPDATE studio_data_backups SET prepared = NULL, migrate_job = NULL, migrate_state = "
+    "CASE WHEN migrate_state IN ('prepared', 'running') THEN NULL ELSE migrate_state END "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) "
+    "AND (prepared IS NOT NULL OR migrate_state = 'running')"
+)
 _CLEAR_SQL = (
     f"DELETE FROM studio_migration_rows WHERE organization_id = {_BOUND_ORG} "
     "AND backup_id = CAST(:bid AS uuid)"
@@ -325,6 +333,8 @@ async def stage(db: Any, member: str, backup: data_backups.Backup, objects: Any,
     locked = (await db.execute(text(_LOCK_SQL), {"bid": backup.id})).first()
     if locked is None or locked[0] is not None:
         raise BackupUsed
+    # S3d: the owner read the counts of the old records, so the version waits no more.
+    await db.execute(text(_WITHDRAW_SQL), {"bid": backup.id})
     live = await objects_store.list_objects(db, backup.package_id)
     draft = _draft(objects, name, live)
     if start_over:
