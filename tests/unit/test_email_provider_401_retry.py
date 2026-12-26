@@ -310,6 +310,39 @@ async def test_a_refresh_in_a_call_that_then_fails_is_stored(kind, wire, monkeyp
     assert json.loads(row["creds"])["refresh_token"] == "r-2"
 
 
+async def test_a_token_store_that_hangs_ends_and_changes_no_answer(monkeypatch):
+    """EM-T4a-4 slice 4a. The limit is longer than the wait for a pool
+    connection, or a busy pool drops a rotated token. Mutation: drop the
+    ``asyncio.timeout`` of ``signed_in_provider``."""
+    from acb_common import get_settings
+
+    assert get_settings().db_pool_timeout < core_mod.TOKEN_STORE_LIMIT_S
+
+    class _Db:
+        async def execute(self, _sql: Any, _params: dict[str, Any]) -> None:
+            await asyncio.sleep(60)
+
+    async def _yes() -> bool:
+        return True
+
+    p = SimpleNamespace(authenticate=_yes, credentials_dirty=lambda: True,
+                        export_credentials=lambda: {"refresh_token": "r-2"})
+    logged: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(core_mod, "_log", SimpleNamespace(
+        warning=lambda event, **kw: logged.append((event, kw))))
+    monkeypatch.setattr(core_mod, "_tenant_session", bind_db(_Db()))
+    monkeypatch.setattr(core_mod, "TOKEN_STORE_LIMIT_S", 0.05)
+
+    async def _call() -> str:
+        async with core_mod.signed_in_provider(
+                p, SimpleNamespace(encrypt=lambda v: v), "acc-1"):
+            return "sent-1"
+
+    assert await asyncio.wait_for(_call(), timeout=5) == "sent-1"
+    assert logged == [("email.creds_persist_failed",
+                       {"account_id": "acc-1", "error": "TimeoutError"})]
+
+
 @KINDS
 async def test_two_401s_at_the_same_time_cause_one_refresh(kind, wire):
     path = f"{kind.prefix}/x"

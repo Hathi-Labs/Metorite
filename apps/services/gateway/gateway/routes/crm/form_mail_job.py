@@ -295,9 +295,10 @@ async def _send(org: str, ready: _Ready) -> str:
         await _hold(org, ready, PAUSE_MAIL_OFF)
         return PAUSE_MAIL_OFF
     try:
-        async with tenant_session(org) as db:
-            await send_plain_as_owner(db, ready.owner, ready.account_id, ready.to,
-                                      ready.subject, ready.body)
+        # No session is open here (EM-T4a-4 slice 4a). The helper opens its own
+        # for the bound tenant, and ``run_tick`` binds *org*.
+        await send_plain_as_owner(ready.owner, ready.account_id, ready.to,
+                                  ready.subject, ready.body)
     except PlainSendNotStarted as exc:
         await _hold(org, ready, exc.code)
         return exc.code

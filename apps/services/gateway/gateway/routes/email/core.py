@@ -387,6 +387,11 @@ async def _persist_rotated_creds(db: Any, store: Any, account_id: str, provider)
 #: forward, a draft and a file.
 SIGN_IN_REFUSED = "Email account authentication failed"
 
+#: The limit of the token store of :func:`signed_in_provider`. It is longer
+#: than the wait for a pool connection (``db_pool_timeout``, 10 s). A shorter
+#: limit drops a rotated token on a busy pool.
+TOKEN_STORE_LIMIT_S = 15.0
+
 
 @asynccontextmanager
 async def signed_in_provider(
@@ -397,7 +402,8 @@ async def signed_in_provider(
 
     Enter it after the session that loaded the mailbox is closed. A refused
     sign-in is 401 with the text *refused*. A new session stores a rotated
-    token, also when the call failed. A failed store never fails the request.
+    token, also when the call failed. A failed store never fails the request,
+    and a store that hangs ends after ``TOKEN_STORE_LIMIT_S``.
     """
     try:
         if not await provider.authenticate():
@@ -406,7 +412,7 @@ async def signed_in_provider(
     finally:
         try:
             if provider.credentials_dirty():
-                async with _tenant_session() as db:
+                async with asyncio.timeout(TOKEN_STORE_LIMIT_S), _tenant_session() as db:
                     await _persist_rotated_creds(db, store, account_id, provider)
         except Exception as exc:  # the type only: the text can hold a token
             _log.warning("email.creds_persist_failed", account_id=account_id,

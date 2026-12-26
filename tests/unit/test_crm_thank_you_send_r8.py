@@ -5,8 +5,8 @@ N8. The static half is ``test_crm_thank_you_send.py``.
 
 Each test makes a real form with an approved mail block through the real
 ``/crm`` routes, posts it through the real door, and runs the real tick of
-``form_mail_job`` as the NON-privileged role. The real ``provider_session``
-runs with its owner predicate. Only the decrypt and the provider are fakes,
+``form_mail_job`` as the NON-privileged role. The real mailbox loader and
+the real ``signed_in_provider`` run, with the owner predicate. Only the decrypt and the provider are fakes,
 so no mail leaves the test (N8). The directory read of ``send_later._member``
 is a fake too, so a test sets a member active or not.
 
@@ -22,6 +22,9 @@ is a fake too, so a test sets a member active or not.
    next try mints a new link. A raise after the send never retries. A stuck
    ``sending`` row fails. A row older than 7 days drops. No forms host holds.
 6. Company B never claims a row of company A.
+7. EM-T4a-4 slice 4a (task 599, ``email_app_master_plan.md`` §10.4.6): no
+   session is open while the provider signs in and sends, and a token store
+   that fails or hangs after the send never ends the row ``failed``.
 
 Without the database these tests SKIP, and the run reads green. A skip is
 not a pass.
@@ -31,6 +34,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -39,8 +44,9 @@ import pytest
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
 
+import asyncpg
 from acb_common import get_settings
-from acb_common.db import bind_tenant, release_tenant
+from acb_common.db import bind_tenant, get_engine, release_tenant, tenant_session
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
@@ -67,20 +73,38 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_crm_thank_you_send_r8.py" in r8_lists.must_run()
 
 
+#: The fake cipher of a rotated token.
+_STORE = SimpleNamespace(encrypt=lambda value: "sealed:" + value)
+
+
 class _Provider:
-    """A fake provider that records each send. No mail leaves the test."""
+    """A fake provider that records each send. No mail leaves the test.
+
+    ``open`` holds each step with the count of the database connections that
+    are out of the pool at that time. ``then`` runs when the mail has gone."""
 
     def __init__(self, state: dict[str, Any]) -> None:
         self.state = state
 
+    def _step(self, name: str) -> None:
+        self.state["open"].append((name, get_engine().sync_engine.pool.checkedout()))
+
     async def authenticate(self) -> bool:
+        self._step("sign-in")
         return bool(self.state["auth"])
 
     def credentials_dirty(self) -> bool:
-        return False
+        return bool(self.state["dirty"])
+
+    def export_credentials(self) -> dict[str, str]:
+        self.state["dirty"] = False
+        return {"refresh_token": "rotated"}
 
     async def send_message(self, **kw: Any) -> str:
+        self._step("send")
         self.state["sends"].append(kw)
+        if self.state["then"] is not None:
+            self.state["then"]()
         if self.state["raise"] is not None:
             raise self.state["raise"]
         return f"provider-{len(self.state['sends'])}"
@@ -97,9 +121,9 @@ def job(mail, monkeypatch):  # noqa: F811 — a fixture
     from gateway.routes.email import core
 
     state: dict[str, Any] = {"auth": True, "raise": None, "sends": [], "inactive": set(),
-                             "audit": []}
+                             "audit": [], "open": [], "dirty": False, "then": None}
     monkeypatch.setattr(get_settings(), "forms_public_base_url", FORMS, raising=False)
-    monkeypatch.setattr(core, "_decrypt_credentials", lambda blob: ({}, None))
+    monkeypatch.setattr(core, "_decrypt_credentials", lambda blob: ({}, _STORE))
     monkeypatch.setattr(core, "_instantiate_provider", lambda name, creds: _Provider(state))
 
     async def orgs() -> list[str]:
@@ -470,3 +494,151 @@ class TestTheRetry:
             "queued", "forms_host_missing", None)
         assert _q(job, "SELECT count(*) AS n FROM mail_optout_links "
                        "WHERE organization_id = CAST(:o AS uuid)", o=a)[0].n == 0
+
+
+# ── EM-T4a-4 slice 4a (task 599): no session across the provider ────────────
+
+#: The errors of a database that goes away after the send.
+_FAULTS = {
+    "no-connection": lambda: asyncpg.exceptions.ConnectionDoesNotExistError("closed"),
+    "refused": lambda: OSError("connect call failed"),
+    "timeout": lambda: TimeoutError(),
+}
+
+
+def _token(p: Any, row: Any) -> str:
+    return str(_q(p, "SELECT credentials_encrypted AS c FROM email_accounts "
+                     "WHERE id = CAST(:m AS uuid)", m=str(row.mailbox_account_id))[0].c)
+
+
+async def _never_again(p: Any, row_id: Any) -> None:
+    """The row has ended: a due time in the past gives no second send."""
+    p.state["raise"], p.state["then"] = None, None
+    _due_now(p, row_id)
+    assert await _tick(p) == {}
+    assert len(p.state["sends"]) == 1
+
+
+@_DB_GATE
+class TestNoSessionAcrossTheProvider:
+    """Mutations (R7). Put the ``signed_in_provider`` block of
+    ``send_plain_as_owner`` inside its session, or give the job its session
+    back: the first test goes red. Use ``provider_session`` again: the tests
+    of the token store go red. Drop the ``asyncio.timeout`` of
+    ``signed_in_provider``: the hung store goes red."""
+
+    async def test_the_sign_in_and_the_send_see_no_open_session(self, job) -> None:
+        _form, row = await _queued(job)
+        job.state["dirty"] = True
+        assert await _tick(job) == {job.org_a: 1}
+        assert job.state["open"] == [("sign-in", 0), ("send", 0)]
+        assert _row(job, row.id).status == "sent"
+        assert _token(job, row).startswith("sealed:") and "rotated" in _token(job, row)
+
+    async def test_the_session_fence_can_fail(self, job) -> None:
+        """The companion: a caller that holds a session shows in the count."""
+        from gateway.routes.email.transport.send import send_plain_as_owner
+
+        _form, row = await _queued(job)
+        bound = bind_tenant(job.org_a)
+        try:
+            async with tenant_engine_scope(_app_dsn(job)), tenant_session(job.org_a):
+                await send_plain_as_owner(_admin_email(job.org_a), str(row.mailbox_account_id),
+                                          "asha@shop.test", "S", "B")
+        finally:
+            release_tenant(bound)
+        assert job.state["open"] == [("sign-in", 1), ("send", 1)]
+
+    @pytest.mark.parametrize("fault", _FAULTS)
+    async def test_a_failed_token_store_after_the_send_keeps_it_sent(
+            self, job, monkeypatch, fault) -> None:
+        from gateway.routes.email import core
+
+        _form, row = await _queued(job)
+        before = _token(job, row)
+        job.state["dirty"] = True
+        tried: list[str] = []
+
+        def _refuse(*_a: Any, **_k: Any) -> Any:
+            tried.append("store")
+            raise _FAULTS[fault]()
+
+        monkeypatch.setattr(core, "_tenant_session", _refuse)
+        assert await _tick(job) == {job.org_a: 1}
+        assert tried == ["store"] and _token(job, row) == before
+        done = _row(job, row.id)
+        assert (done.status, done.error_code) == ("sent", None)
+        await _never_again(job, row.id)
+
+    async def test_a_hung_token_store_after_the_send_keeps_it_sent(
+            self, job, monkeypatch) -> None:
+        """Another session locks the mailbox row, so the real UPDATE waits."""
+        from gateway.routes.email import core
+
+        _form, row = await _queued(job)
+        before = _token(job, row)
+        job.state["dirty"] = True
+        monkeypatch.setattr(core, "TOKEN_STORE_LIMIT_S", 0.5)
+        logged: list[tuple[str, dict[str, Any]]] = []
+        monkeypatch.setattr(core, "_log", SimpleNamespace(
+            warning=lambda event, **kw: logged.append((event, kw))))
+        with job.admin_engine.connect() as lock:
+            def _hold_the_row() -> None:
+                lock.execute(text("SELECT 1 FROM email_accounts WHERE id = CAST(:m AS uuid) "
+                                  "FOR UPDATE"), {"m": str(row.mailbox_account_id)})
+
+            job.state["then"] = _hold_the_row
+            start = time.monotonic()
+            got = await asyncio.wait_for(_tick(job), timeout=20)
+            took = time.monotonic() - start
+            lock.rollback()
+        assert got == {job.org_a: 1} and 0.5 <= took < 10
+        assert logged == [("email.creds_persist_failed", {
+            "account_id": str(row.mailbox_account_id), "error": "TimeoutError"})]
+        assert _token(job, row) == before
+        assert _row(job, row.id).status == "sent"
+        await _never_again(job, row.id)
+
+    async def test_a_raise_of_the_send_stores_the_token_and_never_retries(self, job) -> None:
+        _form, row = await _queued(job)
+        job.state.update({"dirty": True, "raise": OSError("the line dropped")})
+        assert await _tick(job) == {}
+        done = _row(job, row.id)
+        assert (done.status, done.error_code) == ("failed", "send_unknown")
+        assert "rotated" in _token(job, row)
+        await _never_again(job, row.id)
+
+    async def test_a_failed_load_holds_the_row_and_the_next_tick_sends(
+            self, job, monkeypatch) -> None:
+        from gateway.routes.email.transport import send as transport
+
+        _form, row = await _queued(job)
+
+        def _refuse(*_a: Any, **_k: Any) -> Any:
+            raise OSError("connect call failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(transport, "_tenant_session", _refuse)
+            assert await _tick(job) == {}
+        held = _row(job, row.id)
+        assert (held.status, held.error_code) == ("queued", "sign_in_failed")
+        assert job.state["open"] == [] and job.state["sends"] == []
+        _due_now(job, row.id)
+        assert await _tick(job) == {job.org_a: 1}
+
+    async def test_a_mailbox_of_another_member_or_company_sends_nothing(self, job) -> None:
+        from gateway.routes.email.transport.send import PlainSendNotStarted, send_plain_as_owner
+
+        a, b = job.org_a, job.org_b
+        _form, row = await _queued(job, a)
+        account = str(row.mailbox_account_id)
+        for org, owner in ((a, "noah@shop.test"), (a, _admin_email(b)), (b, _admin_email(a))):
+            bound = bind_tenant(org)
+            try:
+                async with tenant_engine_scope(_app_dsn(job)):
+                    with pytest.raises(PlainSendNotStarted) as err:
+                        await send_plain_as_owner(owner, account, "asha@shop.test", "S", "B")
+            finally:
+                release_tenant(bound)
+            assert err.value.code == "mailbox_not_found"
+        assert job.state["open"] == [] and job.state["sends"] == []
