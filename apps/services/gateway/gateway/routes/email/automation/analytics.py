@@ -530,10 +530,13 @@ async def _automation_trust(db: Any, params: dict[str, Any],
     # repairable rows older than the window were invisible. `repairable` mirrors
     # retry_failed_executions EXACTLY (status=FAILED, a rule to replay, and the
     # message neither deleted nor in trash/junk/spam/drafts); `permanent_failures`
-    # is everything else that failed — the message is gone and no replay can help.
+    # counts a failure whose message is gone, so no replay can help. The card says
+    # "moved or deleted" for it.
     # Repair skips a run that stopped in the middle (`STOPPED_SQL`), and a rule
-    # with no action that it runs (`CAN_REPAIR_SQL`). Each is in neither number:
-    # the card says "moved or deleted" for the second one. History shows both.
+    # with no action that it runs (`CAN_REPAIR_SQL`). A failed row with no rule and
+    # a message that we still hold has nothing to replay: a refused cold act
+    # (EM-T4a-3 PR 5), or a rule that the member deleted. Each of the three is in
+    # neither number, because its message did not go. History shows them.
     fail = (await db.execute(text(
         f"""SELECT
               COUNT(*) FILTER (WHERE er.status = 'FAILED'
@@ -542,7 +545,7 @@ async def _automation_trust(db: Any, params: dict[str, Any],
                     ('trash', 'junk', 'spam', 'drafts', 'draft')
                 AND {CAN_REPAIR_SQL}) AS repairable,
               COUNT(*) FILTER (WHERE er.status = 'FAILED' AND NOT (
-                er.rule_id IS NOT NULL AND em.id IS NOT NULL
+                em.id IS NOT NULL
                 AND LOWER(COALESCE(em.folder, '')) NOT IN
                     ('trash', 'junk', 'spam', 'drafts', 'draft'))) AS permanent
             FROM email_executed_rules er

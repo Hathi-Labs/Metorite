@@ -37,7 +37,7 @@ Task: 6611
 3. A core read with `id` or `data` sends nothing.
 4. A page that the byte cap cuts comes back whole, or the read fails with a sentence for the member.
 5. A member with no CRM access sees the sentence, and another cell of the screen still reads.
-6. A viewer has the core reads and no write. A preview shows no sample row for a core read.
+6. A viewer has the core reads and no write of the app store. BRAIN-8c adds two core writes, each after a card. A preview shows no sample row for a core read.
 7. On a real database, a member with the `+editor` role saves nothing in an app that reads the core. The rule still holds after an upgrade that takes the read out. The same app with no core read in any version saves.
 8. The compose check of a tool gap offers no core read.
 9. The captures show a code screen in light and dark, at 1440 and 390.

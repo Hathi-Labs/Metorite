@@ -7,12 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { onJoined } from "./joined";
 import { lensDelegateItem, lensMoveTask, lensOrganize, lensPatchItem } from "./lens";
 
-const NOTICE = "Added b@x.io to the project. Remove them in Share.";
+const NOTICE = "Added Bea Roy to the project. Remove them in Share.";
 const row = { id: "t1", title: "T", project_id: "p1", assignees: [] };
 
 function answers(added: boolean) {
   const extra = added
-    ? { members_added: [{ grant_id: "g1", subject: "b@x.io", project_id: "p1" }] }
+    ? { members_added: [{ grant_id: "g1", subject: "b@x.io", project_id: "p1", name: "Bea Roy" }] }
     : {};
   vi.stubGlobal("fetch", vi.fn(async (url: string) =>
     new Response(JSON.stringify(

@@ -81,6 +81,8 @@
     "agent_sessions",
     "start_agent",
     "stop_agent",
+    "stopped_agents",
+    "restart_agents",
     "answer_agent_question",
     "answer_stand_ins",
     "add_answer_stand_in",

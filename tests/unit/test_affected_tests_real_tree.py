@@ -60,3 +60,32 @@ def test_the_real_composed_path_readers_are_picked() -> None:
     for path, test in cases.items():
         out = sel.gate([path])
         assert out["full"] or f"tests/unit/{test}" in out["files"], path
+
+
+def test_a_change_to_the_chat_text_runs_its_goldens() -> None:
+    """Task 5471. A docstring edit in `documents.py` changes the hash of both
+    suites. The import graph reaches them only through a hub, so it lost them."""
+    out = sel.gate(["packages/acb_skills/acb_skills/documents.py"], _ROOT)
+    assert out["full"] or set(sel.CHAT_TEXT_GOLDENS) <= set(out["files"])
+
+
+def test_each_chat_text_path_selects_the_goldens_and_no_other_does() -> None:
+    for path in (
+        "packages/acb_skills/acb_skills/knowledge_tools.py",
+        "apps/skills/skill-my-tasks/skill_my_tasks/core.py",
+        "apps/agents/agent-email-assistant/agents.py",
+        "apps/services/orchestrator/orchestrator/paste_turns.py",
+        "packages/acb_llm/acb_llm/voice.py",
+    ):
+        assert (_ROOT / path).is_file(), path
+        assert sel.chat_text_goldens([path]) == set(sel.CHAT_TEXT_GOLDENS), path
+    for path in ("project-docs/HANDOFF.md", "apps/services/gateway/gateway/main.py"):
+        assert sel.chat_text_goldens([path]) == set(), path
+
+
+def test_the_chat_text_goldens_and_paths_exist() -> None:
+    """A renamed suite, folder or file must not switch the rule off in silence."""
+    for path in (*sel.CHAT_TEXT_GOLDENS, *sel.CHAT_TEXT_PATHS):
+        assert (_ROOT / path).exists(), path
+    for path in sel.CHAT_TEXT_GOLDENS:
+        assert "tests/unit/golden/" in (_ROOT / path).read_text(encoding="utf-8"), path

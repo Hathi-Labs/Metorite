@@ -1,6 +1,6 @@
 # Onboarding — the first hour of a founder and of a member
 
-**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 and OB-10 are built dark, 2026-12-24.** Verified against code on 2026-11-02, at
+**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 and OB-10 are built dark, 2026-12-24. OB-5 is built dark, 2026-12-25.** Verified against code on 2026-11-02, at
 `origin/main` `a5cbbdee2`. Board row: **WS-OB** (`work_plan.md` §2). Metorite:
 the Onboarding project, epics 669 and 1351. The owner accepted §9 on 2026-11-02,
 recorded as **D150**. The owner accepted §12.10 the same day, recorded as
@@ -167,8 +167,8 @@ defect.
   seam, so RLS binds it (R5).
 - The answer per step is `done`, `open` or `skipped`, with `done_at` from the
   real row where the row has a timestamp.
-- The gateway serves it at `GET /shell/setup`. The chat reads the same
-  function as a tool (OB-5).
+- The gateway serves it at `GET /shell/setup`. The chat reads the same route
+  through `home_read`, view `setup` (OB-5).
 
 ### 7.2 The member's choices
 
@@ -198,7 +198,7 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **HLP-1** | Help → Get started opens the card again. It is part of task 673 | Clears `hidden_at`. One e2e test | AGENT-SAFE · LOW. BUILT 2026-12-24, dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. Fences: `getStartedOpen.test.ts`, `shellNav.test.ts` and `e2e/get-started-card.spec.ts`. The other Help rows of task 673 (guides, what is new, report, contact) wait for their pages and a support address |
 | **OB-2** | One useful answer after the first mail sync (§12.4). Task 671 | A new member who finishes the first sync sees one answer built from that mail | AGENT-SAFE · MEDIUM |
 | **OB-3** | The empty state of each live app teaches (P8), through `components/EmptyState.tsx`. Task 672 | Each live pane has one first act and one "Ask the assistant how". A source test lists the panes | AGENT-SAFE · LOW |
-| **OB-5** | The chat reads `setup_status`, and opens each step's form filled | A tool test per step. The chat never sends an invite itself (D89 jobs, D-PM-40) | AGENT-SAFE · MEDIUM |
+| **OB-5** | The chat reads `setup_status`, and opens each step's form filled | A tool test per step. The chat never sends an invite itself (D89 jobs, D-PM-40) | AGENT-SAFE · MEDIUM. BUILT 2026-12-25 (task 1346), dark behind `SETUP_CHAT_ORGS`, which also needs `HOME_TOOLS_ORGS`. `home_read` has the view `setup`, which calls `GET /shell/setup`. Each step names its page, and `show_in_app` opens it. The jobs `invite` and `new-project` read `fill.` values, as `compose` does, with the shell bar flag. Each filled form says "Filled by AI", takes no focus, and saves only when the member presses its button or Enter in it. It never saves on blur. The space link of the chat says `fill.by=chat`, so a link with no name keeps the same rule. Each filled address shows on its own line, and the button counts them. The chat lists the steps when the member asks for them, so it asks no coach question (§6). `know_me` runs `profile_interview` in the chat. Fences: `test_home_tools.py` and `e2e/shell-jobs.spec.ts` |
 | **OB-6** | `connect_calendar` joins the registry | Waits on CE-10 | AGENT-SAFE · LOW |
 | **OB-7** | An admin sees which members have open steps. It joins SH-8 (task 953) | Waits on SH-8 | AGENT-SAFE · MEDIUM |
 | **OB-10** | Three first asks from the welcome answer, on My Day and in the empty chat (§12.2) | A test for each preset shows three asks. A click sends the ask. No ask needs a connection | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1345), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs `NEXT_PUBLIC_CHAT_FIRST`. Fences: `firstAsks.test.ts` and `e2e/first-asks.spec.ts` |

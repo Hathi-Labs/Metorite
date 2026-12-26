@@ -295,7 +295,7 @@ async def test_the_live_loop_persists_the_fact_and_the_suggestion(
 
     seen: list[str | None] = []
 
-    async def _consult(_q: str) -> dict[str, str]:
+    async def _consult(_q: str, *_meeting: str) -> dict[str, str]:
         seen.append(current_tenant())
         return {"tasks": "List price is 10"}
 

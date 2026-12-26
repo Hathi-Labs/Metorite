@@ -35,6 +35,9 @@ of the draft of an app. It is the one tool of the pack ``studio-look``.
 The version tool (WS-STU BRAIN-4a, task 6662) lists the saved versions of the
 draft of an app and restores one after one card. It is the one tool of the
 pack ``studio-history``.
+The people tool (WS-STU SHARE-3a-3b, task 6701) lists who can use an app, and
+shares or unshares it with people after one card. It is the one tool of the
+pack ``studio-people``.
 
 It never runs as an agent. The name "studio-builder" is in no agent list: not
 the registry, the picker, a specialist tool or the registry block. Only the
@@ -61,6 +64,7 @@ from acb_skills.studio_tools import (
     STUDIO_LOGO_TOOLS,
     STUDIO_LOOK_TOOLS,
     STUDIO_PACKAGE_TOOLS,
+    STUDIO_PEOPLE_TOOLS,
     STUDIO_RECORD_TOOLS,
     STUDIO_REPAIR_TOOLS,
     STUDIO_SHARE_TOOLS,
@@ -86,7 +90,7 @@ _TOOLS = [*STUDIO_TOOLS, *STUDIO_SKILL_TOOLS, *STUDIO_PACKAGE_TOOLS, *STUDIO_REC
           *STUDIO_SHARE_TOOLS,
           *STUDIO_REPAIR_TOOLS, *CUSTOM_APP_TOOLS, *STUDIO_APPROVAL_TOOLS, *STUDIO_VIEW_TOOLS,
           *STUDIO_CODE_TOOLS, *STUDIO_LOOK_TOOLS, *STUDIO_LOGO_TOOLS, *STUDIO_ART_TOOLS,
-          *STUDIO_HISTORY_TOOLS]
+          *STUDIO_HISTORY_TOOLS, *STUDIO_PEOPLE_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

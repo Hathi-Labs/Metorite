@@ -85,7 +85,7 @@ import { workflowDeleteCopy, workflowDeleteUrl } from "@/lib/studio/libraryDelet
 import { refusalNotice } from "@/app/workflows/lib/refusalNotice";
 import { agentLabel } from "@/app/workflows/lib/types";
 import { readOnlyNote } from "@/app/workflows/lib/humanStep";
-import { studioWriteSummary, writerRole } from "@/app/workflows/lib/studioWrite";
+import { offersStudioPicker, startsRecordWrite, studioWriteSummary, writerRole } from "@/app/workflows/lib/studioWrite";
 import { newWorkflowGraph, normalizeTriggerId } from "@/app/workflows/lib/triggerId";
 import type {
   Catalog,
@@ -634,8 +634,10 @@ function EditorInner({ id }: { id: string }) {
         target: e.target,
         sourceHandle: (e.sourceHandle as string | null | undefined) ?? null,
       })),
+      started: startsRecordWrite(triggers),
+      triggers,
     }),
-    [studioRole, detail?.owner_email, nodes, edges],
+    [studioRole, detail?.owner_email, nodes, edges, triggers],
   );
 
   const upstreamIds = useMemo(() => {
@@ -1434,6 +1436,7 @@ function EditorInner({ id }: { id: string }) {
           phone={phone}
           whatsappEvents={catalogOffersWhatsapp(catalog?.event_topics)}
           crmEvents={catalogOffersCrmEvents(catalog?.event_topics)}
+          studioPicker={offersStudioPicker(studioRole, catalog?.record_write)}
         />
       )}
 

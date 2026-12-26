@@ -988,8 +988,7 @@ _AGENT_REGISTRY: list[dict] = [
             "Legacy App Workshop editor. Use it ONLY when the member names an "
             "existing App Workshop app (an index.html app) and asks to change "
             "that app. NEVER use it to build a new app, tracker, board, form "
-            "or tool: AI Studio builds those with the studio tools "
-            "(studio_plan, studio_draft, studio_save)."
+            "or tool: AI Studio builds those."
         ),
         "tags": ["workshop", "legacy"],
         "status": "live",
@@ -2297,6 +2296,24 @@ def _stamp_tier_routing(agents: list[dict]) -> None:
             a["tier_routed"] = False
 
 
+def _stamp_retired(agents: list[dict], org: object) -> None:
+    """Set ``retired`` on each specialist that organization *org* retired (RSA-3 row M).
+
+    The pickers leave a marked entry out (``lib/offeredAgents.ts``). The entry stays,
+    because an open chat of that agent reads its name and its tier from this list. The
+    names are ``tool_packs.RETIRED_OWNERS``, and ``tool_packs.specialists_retired_on``
+    is the ONE reader of the flag. Off the flag no entry gets the key, so the answer
+    stays as it was. *org* is the caller's own organization, never a request field (R5).
+    """
+    from acb_skills import tool_packs as tp
+
+    if not tp.specialists_retired_on(org):
+        return
+    for a in agents:
+        if a.get("name") in tp.RETIRED_OWNERS:
+            a["retired"] = True
+
+
 def _stamp_ring_window(agents: list[dict]) -> None:
     """Set ``context_window`` on each covered entry (task 5883).
 
@@ -2406,6 +2423,7 @@ async def list_agents(
     _stamp_tier_routing(merged)
     # Task 5883: the ring window of a covered agent, from the Router's table.
     _stamp_ring_window(merged)
+    _stamp_retired(merged, getattr(user, "organization_id", None))
 
     # ── Access filter (org access control, enforcement seam 2) ────────────
     # This list feeds both the chat agent picker and the /agents management
@@ -6222,14 +6240,15 @@ def _refuse_retired_agent(agent: str, user: UserContext) -> None:
     """RSA-3 row H. Refuse a batch run of a retired specialist with a 410.
 
     *agent* is the canonical name of :func:`_resolve_agent_for_run`. The refusal
-    comes before the access check, so it writes no row, and it tells only that the
-    caller's own org is on the flag. It holds for a covered org too (§10.4, row H).
+    comes before the access check, so it writes no row. It names no agent. It tells
+    that the caller's own org is on the flag and, for a request with no agent name,
+    that the last run of that thread of the org was a retired one. It holds for a covered org too (§10.4, row H).
     The names are ``tool_packs.RETIRED_OWNERS``, and the switch is
     ``SPECIALISTS_RETIRED_ORGS``, read for the caller's own tenant and never for
     a request field (R5). With the flag empty, each run starts as before. The
     stream route is not here: an old chat of a specialist is row G, and RSA-4
     moves it. Fence: ``tests/unit/test_specialists_retired_callers.py``."""
-    from acb_skills import tool_packs as tp  # noqa: PLC0415
+    from acb_skills import tool_packs as tp
 
     if agent in tp.RETIRED_OWNERS and tp.specialists_retired_on(
         getattr(user, "organization_id", None)

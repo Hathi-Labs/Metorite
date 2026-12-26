@@ -120,6 +120,9 @@ EXEMPT_TOOLS: frozenset[str] = frozenset({
     "narrow_and_read", READ_TOOL,
     # They wait for the member, and their result is the member's answer.
     "ask_questions", "request_confirmation",
+    # The text of a file of a team chat. A person can delete the file, so no
+    # store keeps the text (team_chats.md §7.15.7 item 5). One page fits.
+    "open_team_chat_file",
 })
 
 _REF = re.compile(r"^tr_[0-9a-f]{8}$")

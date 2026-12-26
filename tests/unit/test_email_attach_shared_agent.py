@@ -80,6 +80,7 @@ from gateway.routes.email.transport import send
 from pydantic import ValidationError
 
 from tests.unit import _held_card_fakes as F
+from tests.unit._word_check import may_hold
 
 ORG_A, ORG_B = "3598aaaa-0000-4000-8000-00000000000a", "3598bbbb-0000-4000-8000-00000000000b"
 ALICE, BOB, DAN = "alice@a3598.test", "bob@a3598.test", "dan@a3598.test"
@@ -655,8 +656,10 @@ def test_the_check_and_the_send_refuse_the_same_files(disk) -> None:
 def _calls(name: str) -> list[tuple[str, ast.Call]]:
     out: list[tuple[str, ast.Call]] = []
     for path in sorted(_GATEWAY.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
+        text = path.read_text(encoding="utf-8")
+        if not may_hold(text, (name,)):
+            continue
+        for node in ast.walk(ast.parse(text)):
             if not isinstance(node, ast.Call):
                 continue
             fn = node.func

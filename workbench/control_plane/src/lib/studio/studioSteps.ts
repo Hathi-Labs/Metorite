@@ -243,7 +243,7 @@ const BASE_VERB: Record<string, string> = {
   Read: "read", Checked: "check", Updated: "update", Made: "make", Planned: "plan", Showed: "show",
   Looked: "look", Drafted: "draft", Saved: "save", Wrote: "write", Edited: "edit", Changed: "change",
   Deleted: "delete", Created: "create", Added: "add", Ran: "run", Listed: "list", Asked: "ask",
-  Restored: "restore", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
+  Restored: "restore", Shared: "share", Took: "take", Completed: "complete", Started: "start", Set: "set", Undid: "undo", Built: "build",
 };
 
 /** The words that a step reads with after "Could not" and "Did not", for a tool whose done label reads wrong. */
@@ -251,6 +251,7 @@ const ACT_WORDS: Record<string, string> = {
   studio_publish: "publish the app",
   studio_delete_package: "delete the app",
   studio_record_delete: "delete the record",
+  studio_image_delete: "remove a graphic of the app",
   studio_workflow_publish: "publish the workflow",
 };
 
@@ -563,6 +564,17 @@ function describeOne(
       }
       return { kind: "read", label: `${running ? "Listing" : "Listed"} the versions of the app` };
     }
+    case "studio_app_people": {
+      // SHARE-3a-3b: one tool lists, shares and unshares. A share waits on its card while it runs.
+      const act = str(args.act)?.trim().toLowerCase();
+      if (act === "share") {
+        return { kind: "edit", label: running ? "Sharing the app with people" : "Shared the app with people" };
+      }
+      if (act === "unshare") {
+        return { kind: "edit", label: running ? "Taking back a share of the app" : "Took back a share of the app" };
+      }
+      return { kind: "read", label: `${running ? "Listing" : "Listed"} who can use the app` };
+    }
     case "studio_install_package": {
       // BRAIN-4c: the answer of a member that an install names. Each other act installs the app.
       const act = str(args.act)?.trim().toLowerCase();
@@ -579,6 +591,11 @@ function describeOne(
         return { kind: "edit", label: "Could not make a graphic of the app", status: "failed" };
       }
       return { kind: "edit", label: running ? "Making a graphic of the app" : "Made a graphic of the app", status };
+    case "studio_image_delete":
+      if (!running && callFailed(result, status)) {
+        return { kind: "edit", label: "Could not remove a graphic of the app", status: "failed" };
+      }
+      return { kind: "edit", label: running ? "Removing a graphic of the app" : "Removed a graphic of the app", status };
     case "studio_view_manage": {
       // `op: list` only reads. Any other op changes a view.
       if (str(args.op)?.toLowerCase() === "list") {

@@ -2631,6 +2631,8 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # the tool stays in a held chat.
     "start_agent": _pin("instruction task new_task_title project place"),
     "stop_agent": _pin("run_id"),
+    # FORGE-10b (§14.2). It sends no text: only the ids of the runs on its card.
+    "restart_agents": _pin("place"),
     "assign": _pin("task_id assignees"),
     "comment": _pin("task_id body reply_to"),
     "complete": _pin("task_id include_subtasks"),
@@ -2663,6 +2665,7 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
         "assignee_name due_at defer_until context energy time_estimate_mins steps "
         "reply_subject reply_to_message_id"),
     # The class B tools of projects-bulk.
+    "create_project": _pin("name parent_project_id kind description lead"),
     "create_tasks": _pin("project_id tasks"),
     "edit_comment": _pin("task_id comment_id body"),
     "edit_task": _pin("task_id"),
@@ -2673,7 +2676,6 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # The class B tools of projects-plan, and report_save of projects-reports
     # (PJP-2 moved the report tools out of projects-plan).
     "add_task_ref": _pin("task_id url title"),
-    "create_project": _pin("name parent_project_id kind description lead"),
     "edit_project": _pin("project_id"),
     "link_tasks": _pin("task_id other_task_id link_type"),
     "link_tasks_batch": _pin("links"),
@@ -2923,7 +2925,7 @@ def is_held_card_write(item: Any) -> bool:
 #: (``acb_skills.late_approve``) and no stored call (``acb_skills.stored_call``)
 #: stands for the press. A held chat still keeps them. Fence:
 #: ``tests/unit/test_start_agent_tool.py``.
-PRESS_ONLY_TOOLS: frozenset[str] = frozenset({"start_agent", "stop_agent"})
+PRESS_ONLY_TOOLS: frozenset[str] = frozenset({"start_agent", "stop_agent", "restart_agents"})
 
 
 def is_card_write_tool(item: Any) -> bool:

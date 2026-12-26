@@ -206,6 +206,15 @@ def test_the_next_number_is_one_atomic_statement() -> None:
                 and any(getattr(t, "id", "") == "_REMOVE_COUNTERS_SQL" for t in n.targets))
     inside |= {id(c) for c in ast.walk(gone)}
     assert store._REMOVE_COUNTERS_SQL.startswith("DELETE FROM studio_object_counters ")
+    # STU-MCP S3c: a restore drops the counter of a field that is gone, and never makes
+    # a counter smaller, so no number comes twice.
+    for name in ("_CLEAR_COUNTERS_SQL", "_BACK_COUNTERS_SQL"):
+        back = next(n for n in tree.body if isinstance(n, ast.Assign)
+                    and any(getattr(t, "id", "") == name for t in n.targets))
+        inside |= {id(c) for c in ast.walk(back)}
+    assert "AND NOT EXISTS (SELECT 1 FROM studio_object_fields f " in store._CLEAR_COUNTERS_SQL
+    assert store._BACK_COUNTERS_SQL.endswith(
+        "WHERE studio_object_counters.last_value < EXCLUDED.last_value")
     counter = dict(store._COPY_CHILDREN)["counter"]
     assert counter.startswith("INSERT INTO studio_backup_rows ") and "UPDATE" not in counter
     others = [c.lineno for c in ast.walk(tree) if isinstance(c, ast.Constant)

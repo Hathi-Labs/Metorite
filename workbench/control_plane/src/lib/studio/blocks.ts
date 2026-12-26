@@ -264,6 +264,22 @@ export function plainMarkdown(md: string): string {
     .trim();
 }
 
+/** The ids that a file value holds, one value or many. */
+export const fileIds = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : [v]).flatMap((x) => (isObject(x) && typeof x.id === "string" ? [x.id] : []));
+
+/**
+ * The words for a file value: `{ id }` of a stored file, or a list of them. With `names` (the door puts the file names
+ * of a read there), the member reads each name. Else the member reads that a file is there, or how many, and never an
+ * id. Empty when there is no file.
+ */
+export function fileLabel(value: unknown, names?: RelationNames): string {
+  const ids = fileIds(value);
+  const known = ids.flatMap((id) => (names && Object.hasOwn(names, id) && names[id]?.trim() ? [names[id] as string] : []));
+  if (ids.length > 0 && known.length === ids.length) return known.join(", ");
+  return ids.length === 0 ? "" : ids.length === 1 ? "File attached" : `${ids.length} files`;
+}
+
 function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
   if (v === null || v === undefined) return "";
   switch (f.type) {
@@ -294,7 +310,7 @@ function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
     case "relation":
       return isObject(v) && typeof v.id === "string" && v.id ? relationText(f, v.id, names) : "";
     case "file":
-      return isObject(v) && typeof v.id === "string" ? v.id : "";
+      return fileLabel(v, names);
     case "number":
       return typeof v === "number" ? new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 6 }).format(v) : "";
     case "richText":
@@ -325,6 +341,7 @@ function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
 export function displayValue(f: FieldSpec, v: unknown, names?: RelationNames): string {
   const kept = withheldWord(f, v);
   if (kept !== null) return kept;
+  if (f.type === "file") return fileLabel(v, names);
   if (Array.isArray(v)) return v.map((x) => scalarText(f, x, names)).filter(Boolean).join(", ");
   return scalarText(f, v, names);
 }

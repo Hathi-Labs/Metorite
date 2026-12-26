@@ -38,6 +38,7 @@ from gateway.routes.workflows.core import (
     load_workflow_or_404,
     parse_jsonb,
     router,
+    studio_write_on,
 )
 from gateway.routes.workflows.engine.graph import (
     GraphValidationError,
@@ -85,6 +86,7 @@ async def compile_draft(db: Any, row: Any) -> dict[str, Any]:
             known_modules={str(m.id) for m in ready_modules},
             known_agents=known_agent_names(),
             retired_agents=retired_agent_names(),
+            record_values=studio_write_on(getattr(row, "organization_id", None)),
         )
     except GraphValidationError as exc:
         raise HTTPException(

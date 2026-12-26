@@ -11,11 +11,11 @@
  * characters, loses « and », and stops at 36 characters (the rule of the chat card names).
  */
 import { stableJson } from "./dataDoor";
-import { EVERY, type Levels, packageLevels, rankOf, readersOf } from "./packageLevels";
+import { closedOf, EVERY, type Levels, moreRolesOf, packageLevels, rankOf, readersOf } from "./packageLevels";
 
 export type ChangeKind =
   | "app-name" | "app-purpose"
-  | "reveal-add" | "level-down"
+  | "reveal-add" | "more-roles" | "level-down" | "object-closes"
   | "object-add" | "object-remove" | "object-label" | "object-rules" | "object-access"
   | "field-add" | "field-remove" | "field-label" | "field-type" | "field-required" | "field-optional"
   | "field-options" | "field-other"
@@ -134,6 +134,11 @@ function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] 
   const now = packageLevels(after, was);
   const could = readersOf(before, was);
   const can = readersOf(after, now);
+  // No single line can name a member who reads a computed field only with two roles together.
+  const more: Change[] = moreRolesOf(before, was, after, now).size > 0 ? [{ kind: "more-roles", name: "" }] : [];
+  // A loss too (SHARE-2c-2c): a member with no role no longer sees the records of an open record type that closes.
+  const byName = byKey(list(after), "name");
+  for (const name of closedOf(before, was, after, now)) more.push({ kind: "object-closes", name: shown(byName.get(name)!, "name") });
   return [...byKey(list(after), "name")].flatMap(([name, o]) => {
     const fields = byKey(list(o.fields), "key");
     const word = (k: string) => shown(fields.get(k) ?? { key: k }, "key");
@@ -143,7 +148,7 @@ function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] 
     const lower = Object.entries(now[name]).filter(([k, level]) => rankOf(level) < rankOf(was[name]?.[k]))
       .map(([k, level]): Change => ({ kind: "level-down", name: word(k), in: shown(o, "name"), from: was[name][k], to: level }));
     return [...reveals, ...lower];
-  });
+  }).concat(more);
 }
 
 function diffObjects(out: Change[], before: unknown, after: unknown): void {
@@ -264,6 +269,11 @@ export function diffManifests(before: unknown, after: unknown, levels?: Levels):
 }
 
 const q = (s: string) => `«${s}»`;
+/** `MORE_ROLES` of `studio_sensitivity.py` as an item of the list: a new right that only two roles together give. */
+export const MORE_ROLES = "a member with more than one role can read more";
+
+/** The words of `NO_ROLE_LOSES` of `studio_sensitivity.py`, after the name of a record type that closes. */
+export const NO_ROLE_LOSES = "a person with no role for it no longer sees its records";
 
 /** One change as a plain line, with no capital and no full stop. */
 export function changeLine(c: Change, first = false): string {
@@ -274,6 +284,8 @@ export function changeLine(c: Change, first = false): string {
     case "app-purpose": return "changes the purpose of the app";
     case "reveal-add": return c.to === undefined ? `lets every member who reaches the app read the sensitive field ${n}${inn}`
       : `lets the role ${q(c.to)} read the sensitive field ${n}${inn}`;
+    case "more-roles": return MORE_ROLES;
+    case "object-closes": return `closes ${n}: ${NO_ROLE_LOSES}`;
     case "level-down": return `protects ${n}${inn} less: it goes from ${c.from} to ${c.to}`;
     case "object-add": return first ? `makes the record type ${n}` : `adds the record type ${n}`;
     case "object-remove": return `removes the record type ${n}`;

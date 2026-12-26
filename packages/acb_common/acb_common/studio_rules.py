@@ -615,6 +615,12 @@ def _parse_guard(rule: str, value: Any) -> tuple[Atom, ...]:
     return tuple(_parse_atom(rule, a) for a in value)
 
 
+def parse_guard(rule: str, value: Any) -> tuple[Atom, ...]:
+    """The guard *value* outside a state machine, by the one grammar (BRAIN-5f:
+    the condition of a workflow trigger). Raises :class:`ConstraintError`."""
+    return _parse_guard(rule, value)
+
+
 def _parse_move(rule: str, spec: Any) -> Move:
     if not isinstance(spec, Mapping):
         raise ConstraintError(rule, f"Rule `{rule}`: a move is an object with `from` and `to`.")
@@ -962,6 +968,14 @@ def _fit_atom(rule: Rule, atom: Atom, by_key: Mapping[str, FieldSpec]) -> None:
             raise ConstraintError(
                 rule.name, f"Rule `{rule.name}`: a guard value for field `{field.key}` must be a "
                 "value of that field, written as the store keeps it.")
+
+
+def check_guard_fits(rule: str, guard: Sequence[Atom], fields: Sequence[FieldSpec]) -> None:
+    """Refuse a guard of :func:`parse_guard` that does not fit *fields*, by the
+    rule of a state machine. Raises :class:`ConstraintError`."""
+    by_key = {f.key: f for f in fields}
+    for atom in guard:
+        _fit_atom(Rule(rule, STATE_MACHINE), atom, by_key)
 
 
 def _fit_machine(rule: Rule, by_key: Mapping[str, FieldSpec]) -> None:

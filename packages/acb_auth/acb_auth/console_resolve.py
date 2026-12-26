@@ -691,10 +691,11 @@ async def provision_org_on_console(
 
 # ── The seat-admin client (WS-30 SC-2a / customer_console.md §6 item (h), CP-2h) ─
 #
-# ⚠️ **Still the ONE Console httpx client** (the note above): these three functions
+# ⚠️ **Still the ONE Console httpx client** (the note above): these functions
 # are the gateway's path to the Console's deployment-key `seat_admin` door
 # (`POST /registry/seats`, `/registry/seats/release` and — since CP-2h slice 1,
-# D-SEAT-4 — the READ `/registry/seats/overview`), and they live HERE —
+# D-SEAT-4 — the READ `/registry/seats/overview`, and `/registry/seats/tier` since
+# PLN-3), and they live HERE —
 # beside `_post_provision`/`_post_resolve`, reusing `_new_http_client` /
 # `is_wired` / the settings reads — because a second Console client anywhere is
 # root `CLAUDE.md` §5's defect by name. The gateway route
@@ -883,6 +884,34 @@ async def release_seat_on_console(
             plan_slug=plan_slug,
             source=None,
         ),
+    )
+
+
+async def change_seat_tier_on_console(
+    *, actor_email: str, member_email: str, seat_tier: str
+) -> tuple[int, dict[str, Any]]:
+    """Move a member to another seat tier via the ``seat_admin`` door (PLN-3).
+
+    Returns the Console's ``(status_code, body)`` verbatim; raises
+    :class:`ConsoleSeatWriteUnavailable` on an unwired box or a no-answer status.
+    """
+    if not is_wired():
+        raise ConsoleSeatWriteUnavailable("unwired")
+    return await _post_seat_call(
+        "/registry/seats/tier",
+        {"actor_email": actor_email, "member_email": member_email, "seat_tier": seat_tier},
+    )
+
+
+async def cancel_seat_tier_change_on_console(
+    *, actor_email: str, member_email: str
+) -> tuple[int, dict[str, Any]]:
+    """Cancel the tier change that waits for a member, on the same door (PLN-3b)."""
+    if not is_wired():
+        raise ConsoleSeatWriteUnavailable("unwired")
+    return await _post_seat_call(
+        "/registry/seats/tier/cancel",
+        {"actor_email": actor_email, "member_email": member_email},
     )
 
 
@@ -3513,6 +3542,52 @@ async def transcribe_on_console(
     if not isinstance(body, dict):
         body = {}
     return response.status_code, body
+
+
+#: The yes-or-no question is one read, so a slow Console must not hold a click.
+_AI_ALLOWED_TIMEOUT_SECONDS = 5.0
+
+
+async def ai_allowed_on_console(
+    *,
+    member: str | None = None,
+    member_proven: bool = False,
+    agent: str | None = None,
+    module_slug: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Console's ``POST /v1/ai/allowed`` door: may this org use AI now?
+
+    Task 6836. For a call that goes to a vendor directly, such as speech-to-text
+    (``acb_stt.gate`` is the one caller). It sends no content and no org: the
+    Console finds the org from the credential, or from the proven member.
+
+    Returns ``(status_code, body)`` for EVERY answer. A 200 holds
+    ``{"use_ai": true}``. It raises :class:`ConsoleRouterUnavailable` only when no
+    answer came. The credential path is the chat client's, exactly. There is no
+    retry, because the caller treats "no answer" as "do not spend"."""
+    if not router_is_wired():
+        raise ConsoleRouterUnavailable("unwired")
+    base = get_settings().customer_console_url.strip().rstrip("/")
+    chosen = router_credential()
+    if chosen is None:  # pragma: no cover - `router_is_wired` guards above
+        raise ConsoleRouterUnavailable("unwired")
+    kind, key = chosen
+    _require_proven_member_on_deployment(kind, member, member_proven)
+    headers = {"Authorization": f"Bearer {key}"}
+    headers.update(_attribution_headers(
+        member=member, agent=agent, module_slug=module_slug, run_id=None,
+        member_proven=member_proven,
+    ))
+    try:
+        async with _new_http_client(_AI_ALLOWED_TIMEOUT_SECONDS) as client:
+            response = await client.post(f"{base}/v1/ai/allowed", headers=headers)
+    except Exception as exc:
+        raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    return response.status_code, body if isinstance(body, dict) else {}
 
 
 class ConsoleRouterVerdict(Exception):
