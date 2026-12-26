@@ -182,6 +182,32 @@ async def test_a_feature_or_a_live_flag_that_is_off_hides_the_row(world, monkeyp
     assert "calendar" not in await _rows(_user())
 
 
+LIVE = {
+    "calendar": {"calendar_sync_read": ORG},
+    "crm": {"crm_enabled": True, "crm_orgs": ORG, "crm_mirror": True, "crm_mirror_orgs": ORG},
+    "documents": {"knowledge_enabled": True, "knowledge_orgs": ORG, "knowledge_sources": ORG, "knowledge_source_google": ORG},
+    "import": {},
+}
+
+
+@pytest.mark.parametrize("surface", list(LIVE))
+def test_a_surface_is_live_only_with_the_real_flags_of_its_app(monkeypatch, surface) -> None:
+    """The real ``_live``, against the real readers. No fake stands between them."""
+    for flags in LIVE.values():
+        for name, value in flags.items():
+            monkeypatch.setattr(get_settings(), name, False if value is True else "", raising=False)
+    monkeypatch.setattr(get_settings(), "calendar_sync_members", "", raising=False)
+    monkeypatch.delenv("PROJECTS_IMPORT", raising=False)
+    assert not cs._live(surface, ORG, ME)
+    for name, value in LIVE[surface].items():
+        monkeypatch.setattr(get_settings(), name, value, raising=False)
+    if surface == "import":
+        monkeypatch.setenv("PROJECTS_IMPORT", "1")
+    assert cs._live(surface, ORG, ME)
+    assert [s for s in LIVE if cs._live(s, ORG, ME)] == [surface]
+    assert set(LIVE) | {"mail"} == {s.id for s in cs.SURFACES}
+
+
 async def test_an_org_in_its_own_crm_has_no_crm_row(world) -> None:
     world.native = True
     assert "crm" not in await _rows(_user(ADMIN))

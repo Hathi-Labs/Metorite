@@ -13,7 +13,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 
 const member = (admin: boolean) => ({
   authenticated: true, email: "asha@example.com", name: "Asha Rao", is_active: true, is_admin: admin,
-  features: ["tasks", "projects", "email", "chat", "calendar", "crm"], permissions: [], capabilities: [],
+  features: ["tasks", "projects", "email", "chat", "crm"], permissions: [], capabilities: [],
   roles: [admin ? "admin" : "member"], organization: { id: "org1", slug: "acme", display_name: "Acme" },
 });
 const SESSION = { user: { email: "asha@example.com", name: "Asha Rao" }, expires: "2099-01-01T00:00:00.000Z" };
