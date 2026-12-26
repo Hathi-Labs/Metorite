@@ -127,6 +127,11 @@ STREAM_DEFAULT_MODEL = "tier-balanced"
 #: the call runs, so a much larger cap could refuse an organization that can pay.
 STREAM_MAX_TOKENS = 16_000
 
+#: The kind of work (``acb_llm.jobs``). The model may think, and the chat shows
+#: its thinking. So a body that asks for a very small answer gets the floor of
+#: this job, because the thinking and the answer share the cap.
+STREAM_JOB = "judgement"
+
 STREAM_TEMPERATURE = 0.2
 
 #: The most messages, and the most characters of all of them. The model call
@@ -380,6 +385,7 @@ async def _answer(body: HelperStreamBody, pieces: asyncio.Queue[tuple[str, Any]]
             on_delta=on_delta,
             source="chat",
             feature=STREAM_FEATURE,
+            job=STREAM_JOB,
             first_chunk_s=STREAM_FIRST_PIECE_S,
             idle_s=STREAM_NEXT_PIECE_S,
             total_s=STREAM_WHOLE_S,

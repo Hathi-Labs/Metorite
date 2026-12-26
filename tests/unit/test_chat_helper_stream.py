@@ -35,7 +35,7 @@ from acb_common.settings import get_settings
 from acb_llm import context
 from acb_llm.context import StreamFirstChunkTimeout
 from acb_llm.routed import RoutedRefusal, run_attribution
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from gateway.routes import chat_helper as ch
 
@@ -115,6 +115,15 @@ def test_no_session_member_is_401_and_no_call(fake) -> None:
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("email", [None, "", "  ", "service"])
+def test_the_door_itself_refuses_a_session_with_no_member(email) -> None:
+    """The router gate answers first today. This is the second check, alone."""
+    session = UserContext(email=email, role=UserRole.EMPLOYEE, access=NO_ACCESS)
+    with pytest.raises(HTTPException) as refused:
+        ch._member_of(session)
+    assert refused.value.status_code == 401
+
+
 def test_only_the_session_names_the_member(fake) -> None:
     """A body field, a header and an inherited member change nothing.
 
@@ -157,7 +166,7 @@ def test_the_size_is_clamped(fake, asked, sent) -> None:
     assert call["max_tokens"] == sent
     assert (call["source"], call["feature"]) == ("chat", "chat.direct")
     # A field that the body may not name reaches no call.
-    assert set(call) == {"model", "messages", "max_tokens", "temperature", "source", "feature",
+    assert set(call) == {"model", "messages", "max_tokens", "temperature", "source", "feature", "job",
                          "first_chunk_s", "idle_s", "total_s"}
 
 
@@ -354,8 +363,9 @@ async def test_a_client_that_leaves_closes_the_console_stream(
             up.feed.put_nowait(_chunk("two"))
             await client.next()
         await client.next()
-    while not depl_box.requests:
-        await asyncio.sleep(0.01)
+    async with asyncio.timeout(5):
+        while not depl_box.requests:
+            await asyncio.sleep(0.01)
     assert not up.closed.is_set()
     client.gone.set()
     await asyncio.wait_for(up.closed.wait(), 5)

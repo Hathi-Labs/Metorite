@@ -82,8 +82,8 @@ async def _embed(
     PLN-6c (task 6801). It calls the embed door, which asks the AI Router in
     process as the member of the run. The old call went to the gateway's own
     ``/v1/embeddings`` with the LLM key, and that route refuses the key with 401.
-    The door checks the size (1536) and refuses a
-    zero vector. A box with no Router gets ``None`` too.
+    The door checks the size (1536) and refuses a zero vector. A box with no
+    Router gets ``None`` too.
     """
     if not texts:
         return None
