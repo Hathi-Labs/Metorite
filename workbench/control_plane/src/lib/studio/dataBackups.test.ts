@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  DELETE_FAILED, MAX_POLLS, RESTORE_LONG, RESTORE_REFUSED, RESTORE_UNKNOWN, canRestoreRow, countsLine, deleteBackup, doneLine, expiryLine,
+  DELETE_FAILED, LIST_WAIT_MS, MAX_POLLS, RESTORE_LONG, RESTORE_REFUSED, RESTORE_UNKNOWN, canRestoreRow, countsLine, deleteBackup, doneLine, expiryLine, freshPrepared,
   listBackups, parseBackup, readRestore, restoreBackup, restoreCopy,
 } from "./dataBackups";
 
@@ -100,6 +100,23 @@ describe("the sheet", () => {
     expect(page).toContain("backups.shown ? [{ label: \"Backups\"");
     expect(page.match(/\.\.\.backupItems,/g)).toHaveLength(2);
     expect(page.match(/\{backupsSheet\}/g)).toHaveLength(3);
+  });
+});
+
+describe("the prepared version at the press of Publish (S3d)", () => {
+  const rows = (prepared: number | null) => ({ kind: "rows" as const, canRestore: true, rows: [row({ prepared_version: prepared })] });
+  const never = () => new Promise<void>(() => {});
+  it("reads the list again, so it finds one that came after the page opened", async () => {
+    expect(await freshPrepared(rows(null), async () => rows(5), never)).toBe("b1");
+    expect(await freshPrepared(rows(5), async () => rows(null), never)).toBeNull();
+  });
+  it("does not wait for a slow list, and asks nothing with no backups", async () => {
+    const wait = vi.fn(async () => {});
+    expect(await freshPrepared(rows(5), () => new Promise(() => {}), wait)).toBe("b1");
+    expect(wait).toHaveBeenCalledWith(LIST_WAIT_MS);
+    const load = vi.fn(async () => rows(5));
+    expect(await freshPrepared({ kind: "off" }, load, never)).toBeNull();
+    expect(load).not.toHaveBeenCalled();
   });
 });
 

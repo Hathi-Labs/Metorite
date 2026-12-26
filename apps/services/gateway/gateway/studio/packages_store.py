@@ -5421,11 +5421,12 @@ def _holds_code(paths: Any) -> bool:
 
 
 async def approval_waits(db: Any, member: str, package_id: str, version: int, *,
-                         org: bool, group: bool, self_install: bool) -> bool:
+                         org: bool, group: bool, self_install: bool, code_approval: bool,
+                         code_screens: bool) -> bool:
     """True when another member must approve *version* of *member* before the installs
     of the *org* or of a *group* take it (STU-MCP S3d). It is the rule of
     :func:`self_approve_for_org` and of :func:`lock_for_install`, read before the
-    version is live. *self_install* is the flag of the org. It writes nothing."""
+    version is live. The last three are flags of the org. It writes nothing."""
     m, pid, v = _member(member), _package_id(package_id), _version_number(version)
     found = await get_version(db, m, pid, v)
     if found is None or found.review_status == "approved":
@@ -5434,6 +5435,7 @@ async def approval_waits(db: Any, member: str, package_id: str, version: int, *,
     paths = None if row is None else row[0]
     if org:
         return (not self_install or found.review_status not in SELF_MOVES
+                or _review_waits(paths, code_approval, code_screens)
                 or await _self_closed(db, pid, m, paths))
     return group and _holds_code(paths)
 

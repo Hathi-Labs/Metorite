@@ -1123,6 +1123,8 @@ def test_r8_the_read_of_a_table_that_went_equals_the_restore(world, monkeypatch)
             return (await packages_store.declared_levels(db, OWEN, world.pid, live))["case"]["pay"]
 
     async def go() -> Any:
+        empty = (await _export(world))["backup_id"]
+
         def first(d: Any) -> None:
             _case(d)
             _hr(d, True, "personal")
@@ -1130,17 +1132,12 @@ def test_r8_the_read_of_a_table_that_went_equals_the_restore(world, monkeypatch)
         _ok(await _publish(world, await _draft(world, lambda d: _hr(d, True, None)), None))
         await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "pay": 5})
         bid = (await _export(world))["backup_id"]
-
-        def less(d: Any) -> None:
-            d["objects"] = [o for o in d["objects"] if o["name"] != "case"]
-        _ok(await _publish(world, await _draft(world, less), bid, remove_objects=["case"]))
+        # No migration removes a table with a sensitive field, but a restore can.
+        _ok(await _restore(world, empty, key="empty-001", agent=False))
 
         def again(d: Any) -> None:
             _case(d)
-            d["objects"].remove(next(o for o in reversed(d["objects"]) if o["name"] == "led"))
-            _hr(d, False, "normal")
-            _object(d, "case")["access"] = None
-            _object(d, "case").pop("access")
+            _object(d, "case")["fields"][3]["sensitivity"] = "normal"
         _ok(await _publish(world, await _draft(world, again), None))
         assert await levels() == "normal"
         early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
@@ -1152,7 +1149,8 @@ def test_r8_the_read_of_a_table_that_went_equals_the_restore(world, monkeypatch)
     assert [tuple(r) for r in _admin(
         world, "SELECT f.spec->>'sensitivity' FROM studio_object_fields f JOIN studio_objects o "
                "ON o.id = f.object_id WHERE o.name = 'case' AND f.key = 'pay'")] == [("personal",)]
-    assert early["sync"] == done["sync"] and early["closed_objects"] == done["closed_objects"]
+    assert early["sync"] == done["sync"] == {"revealed": [["case", "hr", "pay"]], "lowered": []}
+    assert early["closed_objects"] == done["closed_objects"] == ["case"]
 
 
 def test_a_computed_level_above_the_store_is_not_named() -> None:

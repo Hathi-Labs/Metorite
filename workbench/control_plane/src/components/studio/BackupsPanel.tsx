@@ -27,6 +27,7 @@ export function useDataBackups(pkg: string) {
     const mine = ++seq.current;
     const got = await listBackups(pkg);
     if (mine === seq.current) setList(got);
+    return got;
   }, [pkg]);
   useEffect(() => { void load(); return () => { seq.current += 1; }; }, [load]);
   return { list, load, shown: list?.kind === "rows" };
@@ -38,7 +39,7 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
   open: boolean; phone: boolean; onClose: () => void; pkg: string;
   /** The member has an edit that is not saved. A restore drops it. */
   dirty: boolean;
-  list: BackupList | null; load: () => Promise<void>;
+  list: BackupList | null; load: () => Promise<BackupList>;
   /** A restore landed. The page reads the draft again. */
   onRestored: () => void;
 }) {

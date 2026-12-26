@@ -660,7 +660,9 @@ async def read_prepared(package_id: str, backup_id: str,
             needs = await store.approval_waits(
                 db, user.email, pid, version.version, org="org" in scopes,
                 group=bool(scopes - {"org"}),
-                self_install=flags.self_install_allowed(user.organization_id))
+                self_install=flags.self_install_allowed(user.organization_id),
+                code_approval=flags.code_approval_allowed(user.organization_id),
+                code_screens=flags.code_screens_allowed(user.organization_id))
     return {"backup_id": bid, "version": _version_out(version), "live_version": live,
             "files_sha256": files, "consent_hash": consent_hash(version.manifest),
             "installs": installs, "app_reads": reads, "apps": apps, "shared_people": shared,
@@ -721,12 +723,16 @@ async def publish_prepared(package_id: str, backup_id: str, request: Request,
 async def list_backups(package_id: str,
                        user: UserContext = Depends(handover_user)) -> dict[str, Any]:
     """The backups of an app of the caller, the newest first. ``can_restore`` says
-    whether the restore is open for the org."""
+    whether the restore is open for the org. A prepared version older than the live one
+    has no ``prepared_version``: a later publish took its place, so no press can publish it."""
     pid = _package_id(package_id)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
         rows = await data_backups.list_backups(db, pid)
-    return {"backups": [_out(b) for b in rows],
+        live = await store.live_version(db, pid) or 0
+    out = [_out(b) for b in rows]
+    return {"backups": [{**b, "prepared_version": None} if (b["prepared_version"] or live) < live else b
+                        for b in out],
             "can_restore": flags.data_migrate_allowed(user.organization_id)}
 
 

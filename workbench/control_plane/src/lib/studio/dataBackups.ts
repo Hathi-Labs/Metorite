@@ -198,6 +198,20 @@ export function expiryLine(b: DataBackup): string | null {
   return `${why}${b.expiresAt ? `Goes on ${day(b.expiresAt)}.` : "Stays until you delete it."}`;
 }
 
+/** The backup whose prepared version waits for the owner (S3d), or null. */
+export const preparedOf = (list: BackupList | null): string | null =>
+  list?.kind === "rows" ? list.rows.find((b) => b.preparedVersion !== null)?.id ?? null : null;
+
+/** How long the press of Publish waits for the list. */
+export const LIST_WAIT_MS = 2_000;
+
+/** The prepared version of now, for the press of Publish: an agent can prepare one while the page is open. A slow
+ * list gives the one that the page knows. An app with no backups for this member asks nothing. */
+export async function freshPrepared(known: BackupList | null, load: () => Promise<BackupList>, wait: (ms: number) => Promise<void> = pause): Promise<string | null> {
+  if (known?.kind === "off") return null;
+  return preparedOf(await Promise.race([load(), wait(LIST_WAIT_MS).then(() => known)]));
+}
+
 /** A backup with no published version cannot come back. */
 export const canRestoreRow = (b: DataBackup): boolean => b.state === "ready" && b.appVersion !== null;
 
