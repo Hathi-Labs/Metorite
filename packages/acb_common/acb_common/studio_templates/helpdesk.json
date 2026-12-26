@@ -40,7 +40,11 @@
         {"key": "author", "type": "text", "label": "Written by"},
         {"key": "author_email", "type": "email", "label": "Email of the writer"},
         {"key": "written_at", "type": "datetime", "label": "Written at"},
-        {"key": "position", "type": "number", "label": "Order"}
+        {"key": "position", "type": "number", "label": "Order"},
+        {"key": "slot", "type": "text", "label": "Place in the ticket", "hot": true}
+      ],
+      "rules": [
+        {"name": "one_entry_at_a_time", "kind": "unique", "fields": ["slot"], "message": "Another entry was added to this ticket at the same time."}
       ]
     }
   ],

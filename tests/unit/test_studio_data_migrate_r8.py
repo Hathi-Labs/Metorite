@@ -319,7 +319,8 @@ def test_r8_a_table_goes_and_its_record_moves_with_its_file(world) -> None:  # n
 def test_r8_a_migration_keeps_each_file_of_a_list_once(world) -> None:  # noqa: F811
     """Task 6735. A sent list that names one file twice stores it once, and the staged row holds it once. A stored
     double of a record that the agent does not send stays. Mutation: drop ``one_of_each_file`` from
-    ``data_migrate.py``, and the staged row goes red. Drop it from ``_compute`` too, and the record goes red."""
+    ``data_migrate.py``, and the staged row goes red. Drop it from ``_compute``, and the record goes red, because
+    the test puts the double back in the staged row before the publish."""
     async def go() -> Any:
         a, b = [await _stage(world.a, OWEN, world.pid, world.inv, "photos", object_key=_key(world.a))
                 for _ in range(2)]
@@ -333,12 +334,14 @@ def test_r8_a_migration_keeps_each_file_of_a_list_once(world) -> None:  # noqa: 
         _ok(await _import(world, bid, sha, [
             {"id": sent, "data": {"title": "S", "photos": [{"id": a}, {"id": a.upper()}]}}]))
         staged = _admin(world, "SELECT data FROM studio_migration_rows WHERE record_id = CAST(:r AS uuid)", r=sent)
+        _admin(world, "UPDATE studio_migration_rows SET data = jsonb_set(data, '{photos}', CAST(:v AS jsonb)) "
+                      "WHERE record_id = CAST(:r AS uuid)", r=sent, v=json.dumps([{"id": a}, {"id": a}]))
         return a, b, sent, left, staged, _ok(await _publish(world, sha, bid))
 
     a, b, sent, left, staged, got = _run(world, go)
     assert got["state"] == "done"
     assert staged[0][0]["photos"] == [{"id": a}]
-    assert _data(world)[sent]["photos"] == [{"id": a}]
+    assert _data(world)[sent] == {"title": "S", "photos": [{"id": a}]}
     assert _data(world)[left]["photos"] == [{"id": b}, {"id": b}]
 
 
