@@ -310,6 +310,19 @@ NOT_OWN_CHAT = ("A member's own memory is read only in that member's own chat, "
                 "and this run is not one. Nothing was read.")
 
 
+#: Task 6171: the answer of ``save_memory`` in a run that a project task started.
+NOT_IN_TASK_RUN = ("Other members write in a project task, so nothing from it goes "
+                   "into one member's own memory. Nothing was saved.")
+
+
+def _in_task_run() -> bool:
+    """True in a run that the assignment of a project task started, and in each
+    run inside it. Only that sink binds ``acb_common.settings.RUN_AGENT``."""
+    from acb_common.settings import RUN_AGENT
+
+    return bool(RUN_AGENT.get())
+
+
 def _own_chat() -> bool:
     """True when the run is the member's own chat (``home_tools._solo_run``,
     the one answer of ``executor.run_is_solo``). A run that cannot say reads
@@ -446,6 +459,11 @@ async def save_memory(fact: str) -> str:
         if not user_id:
             _log.debug("memory_tools.save_memory_no_user_id")
             return "(cannot save memory — no user context)"
+        # The run acts for the assigner, and the words of the task can be of
+        # another member. Fence: tests/unit/test_task_run_memory_r8.py.
+        if _in_task_run():
+            _log.info("memory_tools.save_memory_refused_task_run")
+            return NOT_IN_TASK_RUN
 
         # Mem0 expects message-format input for fact extraction.
         messages = [
