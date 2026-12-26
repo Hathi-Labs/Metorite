@@ -92,7 +92,13 @@ from gateway.studio.objects_store import (
     source_scopes,
     unread_keys,
 )
-from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill, CopyTerms, copy_terms, ever_reads
+from gateway.studio.packages_store import (
+    MAX_APP_SKILLS,
+    AppSkill,
+    CopyTerms,
+    copy_terms,
+    ever_reads,
+)
 
 _log = get_logger(__name__)
 
