@@ -2325,6 +2325,19 @@ async def get_layout_report(
     return {"based_on": sha, "report": report}
 
 
+async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
+                       manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """BRAIN-9d. ``exported``: each field that the publish lets other apps read, and the
+    live version *before* did not. With none, the answer of before, and an app with no
+    export costs no read."""
+    if not manifest.get("exports"):
+        return {}
+    old = None if before is None else await store.get_version(db, user.email, pid, before)
+    rows = await asyncio.to_thread(
+        app_exports.newly_given, None if old is None else old.manifest, manifest)
+    return {"exported": rows} if rows else {}
+
+
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
                          origin: str, *, known: Mapping[str, str] | None = None,
                          first_of: str | None = None,
@@ -2418,7 +2431,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             reach = ({} if tree is None
                      else {"created": True, **await _reach_out(db, user, pid, version.version)})
             answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
-                      "sync": _sync_out(result), **reach}
+                      "sync": {**_sync_out(result), **await _newly_given(
+                          db, user, pid, current.live_version, version.manifest)}, **reach}
             if plan is not None:
                 answer = await _end_move(db, user, migration, plan, objects, answer)
     if result.changed:
