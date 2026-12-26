@@ -432,7 +432,7 @@ export const CHAT_REFUSAL_WORDS = {
     retry: false,
   },
   hiddenReply: {
-    title: "Someone in this chat cannot read an earlier reply",
+    title: "Someone here cannot read a reply",
     body:
       "The assistant could repeat that reply to them, so it does not work in this chat. " +
       "Start a new chat to go on.",

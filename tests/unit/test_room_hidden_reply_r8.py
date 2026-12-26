@@ -9,6 +9,7 @@ Mutations this suite catches (R7):
 * the access of the asker in place of ``folded``;
 * the ``here <= members`` test out of it;
 * ``strict=True`` out of it: a failed read of the participants opens the chat;
+* the raise for a read with no tenant out of ``resolve_session_access``;
 * the call out of ``_guard_run_thread``.
 
 Run::
@@ -112,6 +113,39 @@ async def test_the_people_of_the_run_go_on_after_an_access_change(chats) -> None
     # The change counts for a person who was not in the run.
     _join(w, room, _email("member"))
     assert await _refused(w, room, listed) == 403
+
+
+@_DB_GATE
+async def test_a_later_person_who_is_left_alone_may_not_run_either(chats) -> None:  # noqa: F811
+    """The files and the memory of the chat still hold what the reply made."""
+    from sqlalchemy import text
+
+    w = chats
+    room, listed = await _chat(w)
+    member = _email("member")
+    _join(w, room, member)
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM chat_session_participant WHERE session_id = :s "
+                       "AND subject <> :m"), {"s": room, "m": member})
+    assert await _refused(w, room, member) == 403
+    assert await _refused(w, room, listed) == 403
+
+
+@_DB_GATE
+async def test_a_read_with_no_tenant_starts_no_run(chats) -> None:  # noqa: F811
+    from acb_auth.access import resolve_session_access
+    from acb_common.db import clear_tenant, release_tenant
+
+    w = chats
+    room, listed = await _chat(w)
+    async with _As(w):
+        token = clear_tenant()
+        try:
+            assert (await resolve_session_access(room, listed))[1] == [listed]
+            with pytest.raises(RuntimeError, match="no tenant"):
+                await resolve_session_access(room, listed, strict=True)
+        finally:
+            release_tenant(token)
 
 
 @_DB_GATE

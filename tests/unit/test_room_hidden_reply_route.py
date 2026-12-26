@@ -115,15 +115,35 @@ def test_a_late_answer_keeps_its_card_and_a_late_no_closes_it(
 
 
 def test_a_steer_that_no_run_heard_is_asked_too(world, asked, monkeypatch) -> None:  # noqa: F811
-    """The run died, so ``_apply_turn_decision`` turns the steer into a new run."""
+    """The run died, so ``_apply_turn_decision`` turns the steer into a new run.
+
+    The steers that it took go back, and the claim of the send goes."""
+    from types import SimpleNamespace
+
     from gateway.routes import agent
+    from orchestrator import send_once, steer
 
     world.active = True
+    done: list[Any] = []
 
     async def _starts(*_a: Any, **_k: Any) -> None:
-        return None
+        agent._TAKEN_STEERS.get().append({"id": "s-1", "text": "earlier"})
+
+    async def _give_back(thread_id: str, steers: list[Any], **_k: Any) -> None:
+        done.append((thread_id, [s["id"] for s in steers]))
+
+    class _Claim:
+        async def release(self) -> None:
+            done.append("released")
+
+    async def _begin(*_a: Any) -> Any:
+        return SimpleNamespace(kind=send_once.NEW, claim=_Claim())
 
     monkeypatch.setattr(agent, "_apply_turn_decision", _starts)
+    monkeypatch.setattr(agent, "_send_once_id", lambda **_k: "m-1")
+    monkeypatch.setattr(send_once, "begin", _begin)
+    monkeypatch.setattr(steer, "give_back", _give_back)
     code, _ = _post(_body("t-dead", "Also add a due date"))
     assert code == 403 and asked == ["t-dead"]
+    assert done == [("t-dead", ["s-1"]), "released"]
     assert world.calls == []

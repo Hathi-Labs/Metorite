@@ -2221,8 +2221,9 @@ async def refuse_if_a_reply_is_hidden(session_id: str | None, user: UserContext)
     the history, and what it made is in the files, the memory of the room and
     the parked cards. A run could repeat each of these, so no run starts. A
     reply counts as readable when everybody who is there now was in its run, or
-    when the access that they all hold covers its label. Nothing is refused in
-    a chat of one, and while :func:`reply_label_on` is off. A fault answers 503.
+    when the access that they all hold covers its label. So a person who is alone
+    in the chat and was not in the run needs that access too. Nothing is refused
+    while :func:`reply_label_on` is off. A fault answers 503.
     Fence: ``tests/unit/test_room_hidden_reply_r8.py``.
     """
     if not session_id or not reply_label_on(user.organization_id):
@@ -2236,7 +2237,7 @@ async def refuse_if_a_reply_is_hidden(session_id: str | None, user: UserContext)
         folded, members = await resolve_session_access(
             session_id, user.email or "", strict=True)
         here = {m.strip().lower() for m in members}
-        hidden = len(here) > 1 and any(
+        hidden = any(
             not here <= set(label.get("members") or [])
             and _label_gap(label, "", None, folded, True) for label in labels)
     except Exception as exc:  # the class only
