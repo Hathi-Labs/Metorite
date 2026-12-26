@@ -5,7 +5,7 @@
  */
 import {
   MAX_FILES, NO_VIEWER, changedSince, createdId, filesOf, filesValue, formProblems, holdsReply, isMine, newTicket, nextPlace, ownerChoices,
-  ownerPlan, placeTaken, priorityPlan, replyPlan, replyProblem, repliesOf, savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf,
+  ownerPlan, placeTaken, priorityPlan, replyPlan, settleReplies, replyProblem, repliesOf, savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf,
   type FileItem, type ReplyForm, type TicketForm,
 } from "../data";
 import { isoTime } from "../desk";
@@ -107,6 +107,8 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect(slot({ ...t, replies: [reply(1), reply(3)] }, NOW)).toBe("t1:4");
     expect(nextPlace(saved({ replies: [reply(0), reply(0)] }))).toBe(3);
     expect(nextPlace(saved())).toBe(1);
+    // The stored count holds the place of a reply that this page cannot read.
+    expect(nextPlace(saved({ replies: [reply(1)], storedReplyCount: 4 }))).toBe(5);
     expect([placeTaken("Another entry was added to this ticket at the same time."), placeTaken("You declined the change."), placeTaken(undefined)])
       .toEqual([true, false, false]);
   });
@@ -120,6 +122,11 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect([holds(landed), holds({ ...landed, authorEmail: ASHA.email }), holds({ ...landed, writtenAt: "2026-12-21T10:00:01Z" }),
       holds({ ...landed, body: "Done" }), holds({ ...landed, position: 3 }), holdsReply(t, plan), holdsReply(t, priorityPlan(t, "urgent")!)])
       .toEqual([true, false, false, false, false, false, false]);
+    // Two tries of one reply differ in their time only, so the page keeps both. Mutation: keep the newest try only.
+    const again = replyPlan(t, "reply", "Done.", { ...DEV, now: NOW + 5_000 })!;
+    const after = { ...t, replies: [reply(1), landed] };
+    expect(settleReplies(t, [plan, again])).toEqual({ landed: false, left: [plan, again] });
+    expect([settleReplies(after, [plan, again]), settleReplies(after, [again])]).toEqual([{ landed: true, left: [] }, { landed: false, left: [] }]);
     // A file that the ticket holds already goes once.
     expect(filesValue([file(F1), file("file-2"), file(F1), file(null)])).toEqual([{ id: F1 }, { id: "file-2" }]);
   });

@@ -320,9 +320,9 @@ export interface Author {
   now: number;
 }
 
-/** The place of the next reply. It goes past the last place, also when a reply before it was taken out. */
+/** The place of the next reply. It goes past the last place and the stored count, so a reply that this page cannot read keeps its place. */
 export function nextPlace(form: TicketForm): number {
-  return Math.max(form.replies.length, ...form.replies.map((r) => r.position)) + 1;
+  return Math.max(form.storedReplyCount, form.replies.length, ...form.replies.map((r) => r.position)) + 1;
 }
 
 /**
@@ -338,7 +338,7 @@ export function replyPlan(form: TicketForm, kind: ReplyKind, body: string, by: A
   const position = nextPlace(form);
   const data: Record<string, unknown> = {
     replies: [{ data: { kind, body: body.trim(), author: orNull(by.name) ?? viewerEmail(by), author_email: viewerEmail(by), written_at: at, position, slot: [form.id, position].join(":") } }],
-    reply_count: form.replies.length + 1,
+    reply_count: position,
     last_reply_at: at,
     files: filesValue(files),
   };
@@ -350,11 +350,26 @@ export function replyPlan(form: TicketForm, kind: ReplyKind, body: string, by: A
   return { action: "object:ticket.update", args: { id: form.id, data } };
 }
 
+/** The reply that `plan` sent, or null for another change of the ticket. */
+function lineIn(plan: Plan): Record<string, unknown> | null {
+  const [line] = ((plan.args.data as Record<string, unknown>).replies ?? []) as { data: Record<string, unknown> }[];
+  return line?.data ?? null;
+}
+
 /** True when the ticket holds the reply that `plan` sent: the same place, writer, time and text. */
 export function holdsReply(form: TicketForm, plan: Plan): boolean {
-  const [line] = ((plan.args.data as Record<string, unknown>).replies ?? []) as { data: Record<string, unknown> }[];
-  return !!line && form.replies.some((r) => r.position === line.data.position && r.authorEmail === line.data.author_email
-    && r.writtenAt === sameTime(line.data.written_at) && r.body === line.data.body);
+  const line = lineIn(plan);
+  return !!line && form.replies.some((r) => r.position === line.position && r.authorEmail === line.author_email
+    && r.writtenAt === sameTime(line.written_at) && r.body === line.body);
+}
+
+/**
+ * Sort the tries of a reply whose answer was lost by a fresh read of the ticket. `landed`: one of them is stored. `left`:
+ * the tries that can still land, because their place is free. Each try has its own time, so the page keeps every one.
+ */
+export function settleReplies(form: TicketForm, tries: readonly Plan[]): { landed: boolean; left: Plan[] } {
+  const next = nextPlace(form);
+  return { landed: tries.some((plan) => holdsReply(form, plan)), left: tries.filter((plan) => Number(lineIn(plan)?.position) >= next) };
 }
 
 /** True when the store refused a reply because its place is taken. The words are the message of the rule in the manifest. */

@@ -6,8 +6,8 @@ import {
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  NO_VIEWER, changedSince, createdId, formProblems, holdsReply, isMine, newTicket, nextPlace, ownerChoices, ownerPlan, placeTaken,
-  priorityPlan, replyPlan, repliesOf, savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf, viewerEmail,
+  NO_VIEWER, changedSince, createdId, formProblems, isMine, newTicket, nextPlace, ownerChoices, ownerPlan, placeTaken,
+  priorityPlan, replyPlan, repliesOf, savePlan, settleReplies, statusAfter, statusPlan, ticketFormOf, ticketRowOf, viewerEmail,
   type FileItem, type Person, type Plan, type TicketForm, type TicketRow,
 } from "./data";
 import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
@@ -76,7 +76,7 @@ const same = (a?: TicketForm, b?: TicketForm) => JSON.stringify(a) === JSON.stri
 /** The words of a stale read on the page of a ticket: the reply box starts empty again. */
 const TYPED_LOST = "Any text that you typed in the reply box is not kept, and the files that you attached are not added. Write it again if it is still needed.";
 /** The words of another change that found the lost reply stored. */
-const LATE_REPLY = "Your earlier reply or note is stored too, so the box is empty now. Text that you typed after it is not kept.";
+const lateReplyText = (number: string) => ["Your earlier reply or note on ticket", number, "is stored too, so the reply box of that ticket is empty now. Text and files that you added after it are not kept."].join(" ");
 /** The status filter of the queue: each status, or the work that is open, or all. */
 const OPEN_WORK = "active";
 const ANY = "all";
@@ -106,8 +106,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const { left, card: slow } = useChangesLeft(door, busy);
   // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
   const lost = useRef<LostWrites>(new Map());
-  // The last reply of each ticket whose answer was lost. It can land during another change of the ticket.
-  const lateReply = useRef<Map<string, Plan>>(new Map());
+  // The replies of each ticket whose answer was lost, each try of them. One can land during another change of the ticket.
+  const lateReplies = useRef<Map<string, Plan[]>>(new Map());
+  /** Sort them by a fresh read of the ticket. Answers true when one of them is stored. */
+  const settleLate = (id: string, form: TicketForm): boolean => {
+    const { landed, left: open } = settleReplies(form, lateReplies.current.get(id) ?? []);
+    if (open.length) lateReplies.current.set(id, open);
+    else lateReplies.current.delete(id);
+    return landed;
+  };
   const run = (plan: Plan, at: number) => sendOnce(door, lost.current, String(plan.args.id ?? `new-${at}`), plan, ["number", "customer", "subject", "opened_by_email"], (records ?? []).map((r) => String(r.id)));
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(OPEN_WORK);
@@ -196,8 +203,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const form = await readTicket(door, record);
       if (run !== openRun.current) return;
       if (!failed) lost.current.delete(row.id);
-      // The box starts empty here, so a late reply has no text left to send again.
-      lateReply.current.delete(row.id);
+      // A try that this read does not hold can still land, and the member can type its text again.
+      settleLate(row.id, form);
       show(form, true);
     } catch {
       if (run !== openRun.current) return;
@@ -265,9 +272,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const fresh = await load();
     const record = id ? (fresh ?? []).find((r) => String(r.id) === id) as Record<string, unknown> | undefined : undefined;
     const form = record ? await readTicket(door, record) : null;
-    const sent = id && !reset ? lateReply.current.get(id) : undefined;
-    const landed = !!form && !!sent && holdsReply(form, sent);
-    if (id && (reset || landed)) lateReply.current.delete(id);
+    const landed = !!id && !!form && settleLate(id, form) && !reset;
     setSamplesHidden(false);
     showAfter(form, id, at, reset || landed);
     return landed;
@@ -302,8 +307,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     if (changedSince(open.before, current)) {
       showAfter(current, open.form.id, at, true);
-      lateReply.current.delete(open.form.id);
-      if (current && lost.current.has(open.form.id)) {
+      const landed = !!current && settleLate(open.form.id, current);
+      if (current && (landed || lost.current.has(open.form.id))) {
         lost.current.delete(open.form.id);
         setNotice({ tone: "error", title: ["Check ticket", open.form.number].join(" "), text: STORED_NOW });
         return false;
@@ -382,11 +387,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setLeaving(null);
     setBusy(true);
     setNotice(null);
+    let stored = false;
     try {
       if (!(await checkFresh(TYPED_LOST, at))) return;
       const res = await run(plan, at);
       if (res.unsure) {
-        if (entry && next.id) lateReply.current.set(next.id, plan);
+        if (entry && next.id) lateReplies.current.set(next.id, [...(lateReplies.current.get(next.id) ?? []), plan]);
         if (await checkFresh("", at)) setNotice({ tone: "error", title: "The change may not be saved", text: res.message });
         void load();
         return;
@@ -397,11 +403,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         setNotice(notSaved(res.message, "The change"));
         return;
       }
+      stored = true;
       const landed = await reopen(next.id ?? null, entry, at);
-      setNotice(landed ? { ...done, tone: "error", text: LATE_REPLY } : done);
+      setNotice(landed ? { ...done, tone: "error", text: lateReplyText(open.form.number) } : done);
     } catch {
       if (openRun.current === at) setLeaving(null);
-      setNotice({ tone: "error", title: "The change may not be saved", text: "The connection dropped. Open the queue to check, then try again." });
+      if (stored) {
+        // The write landed, and only the read after it failed. The ticket closes, because a second try would store a reply twice.
+        setOpen((o) => (openRun.current === at ? null : o));
+        setNotice({ ...done, text: "The page could not read the ticket again. Open it from the queue to check it." });
+      } else setNotice({ tone: "error", title: "The change may not be saved", text: "The connection dropped. Open the queue to check, then try again." });
     } finally {
       setBusy(false);
     }
@@ -433,7 +444,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const nextStatus = statusAfter(open.form.status, kind);
     const entry = { key: String(at), kind, body: body.trim(), author: by.name || "You", authorEmail: myEmail, writtenAt: isoTime(at), position: nextPlace(open.form) };
     const next: TicketForm = {
-      ...open.form, replies: [...open.form.replies, entry], storedReplyCount: open.form.replies.length + 1, lastReplyAt: entry.writtenAt,
+      ...open.form, replies: [...open.form.replies, entry], storedReplyCount: nextPlace(open.form), lastReplyAt: entry.writtenAt,
       status: nextStatus, solvedAt: nextStatus === open.form.status ? open.form.solvedAt : "", files: [...open.form.files, ...added],
     };
     const words = kind === "note" ? "The note is added" : kind === "customer" ? "The message of the customer is added" : "The reply is recorded";
