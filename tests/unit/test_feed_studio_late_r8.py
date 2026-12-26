@@ -1025,21 +1025,65 @@ def test_r8_the_closed_records_of_the_member_stay_cheap(late, monkeypatch, old, 
         assert pages < (2_500 if old else 300_000), plans
 
 
+def test_r8_the_date_walk_gives_the_same_records(late, monkeypatch) -> None:
+    """A member with more than LATE_FEW records is read from the date limit. Here
+    the limit is 0, so each read takes that walk. Each filter still binds."""
+    few = objects_store.LATE_FEW
+    small = f"<= {few} THEN false"
+    access = [{"role": "desk", "read": {"where": "watcher = $me"}}]
+
+    async def go() -> Any:
+        pid = await _shared(late, access=access)
+        _role(late, pid, desk=ANA)
+        kept = [await _claim(late, pid, ANA, f"-{d} days", watcher=ANA) for d in (9, 3)]
+        await _claim(late, pid, CY, watcher=ANA)
+        await _claim(late, pid, ANA, watcher=CY)
+        await _claim(late, pid, ANA, watcher=ANA, stage="closed")
+        await _claim(late, pid, ANA, "1 hour", watcher=ANA)
+        await _claim(late, pid, ANA, "-91 days", watcher=ANA)
+        one = _rids(await _cards(late.a, ANA))
+        for name in ("_LATE_TIMERS_SQL", "_LATE_RECORDS_SQL", "_LATE_RECORDS_SCOPED_SQL"):
+            sql = getattr(objects_store, name)
+            assert sql.count(small) == 1
+            monkeypatch.setattr(objects_store, name, sql.replace(small, "<= 0 THEN false"))
+        async with tenant_session(late.a) as db:
+            other = await objects_store.late_timers(db, Viewer(BEN), budget_s=20)
+        return kept, one, _rids(await _cards(late.a, ANA)), other
+
+    kept, one, two, other = _run(late, go)
+    assert one == two == kept and other == ((), False)
+
+
 # ── 14: a timeout ───────────────────────────────────────────────────────────
 
-def test_r8_the_reads_give_the_jit_setting_back(late) -> None:
+def test_r8_the_reads_run_with_no_jit_and_give_the_setting_back(late, monkeypatch) -> None:
+    """A compile of the plan costs 0.3 to 0.6 s, and the walk about 1 ms."""
+    during: list[str] = []
+    real = objects_store._Timed.execute
+
+    async def jit(db: Any) -> str:
+        return (await db.execute(text("SELECT current_setting('jit')"))).scalar_one()
+
+    async def spy(self: Any, statement: Any, params: Any = None) -> Any:
+        if "studio_record_hot pr" in str(statement):
+            during.append(await jit(self._db))
+        return await real(self, statement, params)
+
     async def go() -> Any:
         pid = await _shared(late)
         await _claim(late, pid, ANA)
         async with tenant_session(late.a) as db:
             await db.execute(text("SET LOCAL jit TO DEFAULT"))
-            was = (await db.execute(text("SELECT current_setting('jit')"))).scalar_one()
-            timers, _full = await objects_store.late_timers(db, Viewer(ANA), budget_s=20)
-            return len(timers), was, (await db.execute(
-                text("SELECT current_setting('jit')"))).scalar_one()
+            was = await jit(db)
+            obj = await objects_store.get_object_by_name(db, "claim", package_id=pid)
+            await objects_store.late_timers(db, Viewer(ANA), budget_s=20)
+            await objects_store.late_records(
+                db, Viewer(ANA), objects_store.LateTimer(obj.id, pid, "claim", "sla"),
+                parse_rules([RULE])[0], app=objects_store.OWNER_READ, limit=5, budget_s=20)
+            return was, await jit(db)
 
-    count, was, now = _run(late, go)
-    assert count == 1 and was == now == "on"
+    monkeypatch.setattr(objects_store._Timed, "execute", spy)
+    assert _run(late, go) == ("on", "on") and during == ["off", "off"]
 
 
 def test_r8_a_slow_store_read_meets_its_deadline_and_raises(late, monkeypatch) -> None:
