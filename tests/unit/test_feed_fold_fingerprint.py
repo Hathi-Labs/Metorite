@@ -191,6 +191,12 @@ def _signal_of(kind: str) -> shell.Signal:
     if kind == "idle_work":
         # IDLE-6d: the idle work of the machines, keyed on the day.
         return feed._idle_work_signal(3, 1, NOW)
+    if kind == "record_late":
+        # BRAIN-11: a late Studio record, keyed on the record.
+        from gateway.studio.late_records import LateCard
+
+        return feed._record_late_signal(LateCard("p-1", "claim", "r-1", "Claim 42", NOW.isoformat(),
+                                                 "Acme"))
     if kind == "usage_week":
         # ORG-USAGE-4a: the weekly usage totals, keyed on the Monday of the week.
         return feed._usage_week_signal({"members": 3, "used": 2, "questions": 9,

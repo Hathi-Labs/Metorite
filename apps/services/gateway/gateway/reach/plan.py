@@ -23,7 +23,7 @@ from typing import Any
 from acb_common.brand import product_name
 
 from gateway.reach import exceptions
-from gateway.reach.classes import NOT_ON_WHATSAPP, REACHING, reach_class, reach_kind
+from gateway.reach.classes import OFF_WHATSAPP, REACHING, reach_class, reach_kind
 from gateway.routes.shell import feed_rank
 from gateway.routes.shell.needs import _instant
 
@@ -96,10 +96,10 @@ def entry(card: dict[str, Any]) -> tuple[str, str, str | None]:
 
 def on_whatsapp(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The cards that may go on WhatsApp: each card whose main kind and
-    folded kinds are all outside ``classes.NOT_ON_WHATSAPP`` (D114.7). Each
+    folded kinds are all outside ``classes.OFF_WHATSAPP`` (D114.7). Each
     WhatsApp message reads its cards through this. The chat brief does not."""
     return [c for c in cards
-            if not ({c.get("kind"), *(c.get("folded") or ())} & NOT_ON_WHATSAPP)]
+            if not ({c.get("kind"), *(c.get("folded") or ())} & OFF_WHATSAPP)]
 
 
 def is_open(card: dict[str, Any]) -> bool:

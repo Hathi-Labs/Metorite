@@ -1850,6 +1850,39 @@ describe("the idle_work card kind", () => {
   });
 });
 
+// ── The late Studio record (BRAIN-11, ai_studio_rows/BRAIN-11.md) ───────────
+
+describe("the record_late card kind", () => {
+  // Mutation: drop `record_late` from FEED_KIND_LABELS, and the label case fails.
+  const HREF = "/studio/package-preview?pkg=p-1&ro=claim&rec=r-1";
+  const WIRE = {
+    signal_id: "studio_late:p-1:claim:r-1",
+    app: "studio",
+    source: "studio_late",
+    kind: "record_late",
+    folded: [],
+    group: "needs_you",
+    score: 42,
+    title: "Broken pump",
+    why: "5 days late. For Acme Ltd. Due on 20 Dec.",
+    at: "2026-12-20T09:00:00.000000Z",
+    href: HREF,
+    acts: [{ id: "open-record", label: "Open the record", class: "A", way: "open", href: HREF }],
+  };
+
+  it("reads as one card in Needs you, with one act that opens the record", () => {
+    const [card] = readFeedAnswer({ cards: [WIRE] }).cards;
+    expect(card.kind).toBe("record_late");
+    expect(card.group).toBe("needs_you");
+    expect(card.acts).toHaveLength(1);
+    expect(card.acts[0]).toMatchObject({ id: "open-record", way: "open", href: HREF });
+  });
+
+  it("names its state", () => {
+    expect(FEED_KIND_LABELS.record_late).toBe("Late");
+  });
+});
+
 // ── The weekly usage card (ORG-USAGE-4a, launch_surface.md §12.8) ────────────
 
 describe("the usage_week card kind", () => {

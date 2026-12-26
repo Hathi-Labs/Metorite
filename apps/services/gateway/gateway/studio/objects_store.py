@@ -7867,6 +7867,47 @@ def _bell_reach(app: Any, name: str, rule: Rule) -> tuple[bool, Collection[str] 
     return needed <= keys, keys
 
 
+async def _open_timer(timed: _Timed, app: Any, viewer: Viewer, *, pid: str, oid: str, name: str,
+                      rule: Rule, limit: int,
+                      ) -> tuple[Scope, dict[str, Any], Collection[str] | None, frozenset[str]] | None:
+    """The one check of a timer for *viewer*, or None when the timer gives them
+    no record. The bell (:func:`timers_soon`) and the late read
+    (:func:`late_records`, BRAIN-11) both call it, so one rule decides both.
+
+    It fails closed on each of these: an *app* that does not read the object or
+    a field of the timer (:func:`_bell_reach`), an object whose access changed
+    after the install, a scope that reads no record, a hidden due or person
+    field, and a rule that no longer fits the fields.
+
+    The answer is the scope for :func:`_scoped`, the binds that each read of a
+    timer takes, the keys that a title may use, and the keys that the viewer may
+    not read. A hidden pause field closes nothing here, so the bell keeps its
+    answer, and :func:`late_records` refuses it."""
+    reads, only_keys = _bell_reach(app, name, rule)
+    if not reads:
+        return None
+    try:
+        view = await _view(timed, oid, pid, viewer)
+    except AccessChanged:
+        return None  # SHARE-1a: the read leaves the object out, and the app says why
+    if view is None or not view.scope.reads:
+        return None
+    hidden = view.maybe_hidden()
+    if str(rule.field) in hidden or str(rule.person) in hidden:
+        return None
+    try:
+        check_rules_fit([rule], await _fields(timed, oid), object_name=name)
+    except ConstraintError:
+        return None
+    pause = rule.pause
+    return view.scope, {
+        "oid": oid, "field": str(rule.field), "person": str(rule.person),
+        "me": viewer.email, "n": limit + 1,
+        "pfield": None if pause is None else pause.field,
+        "pvalues": [] if pause is None else list(pause.value),
+    }, only_keys, hidden
+
+
 async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
                       package_of: Callable[[str], Awaitable[Any]],
                       viewer_of: Callable[[Any], Viewer] | None = None) -> TimersSoon:
@@ -7931,30 +7972,13 @@ async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
                 packages[pid] = await package_of(pid)
                 viewers[pid] = who if viewer_of is None else _check_viewer(
                     viewer_of(packages[pid]))
-            reads, only_keys = _bell_reach(packages[pid], name, rule)
-            if not reads:
+            opened = await _open_timer(timed, packages[pid], viewers[pid], pid=pid, oid=oid,
+                                       name=name, rule=rule, limit=limit)
+            if opened is None:
                 continue
-            try:
-                view = await _view(timed, oid, pid, viewers[pid])
-            except AccessChanged:
-                continue  # SHARE-1a: the bell leaves the object out, and the app says why
-            if view is None or not view.scope.reads:
-                continue
-            hidden = view.maybe_hidden()
-            if str(rule.field) in hidden or str(rule.person) in hidden:
-                continue
-            try:
-                check_rules_fit([rule], await _fields(timed, oid), object_name=name)
-            except ConstraintError:
-                continue
-            pause = rule.pause
-            binds: dict[str, Any] = {
-                "oid": oid, "field": str(rule.field), "person": str(rule.person),
-                "me": who.email, "warn": rule.warn_before, "n": limit + 1,
-                "pfield": None if pause is None else pause.field,
-                "pvalues": [] if pause is None else list(pause.value),
-            }
-            sql = _scoped(_TIMER_SOON_SQL, _TIMER_SOON_SCOPED_SQL, view.scope, binds)
+            scope, binds, only_keys, _hidden = opened
+            binds["warn"] = rule.warn_before
+            sql = _scoped(_TIMER_SOON_SQL, _TIMER_SOON_SCOPED_SQL, scope, binds)
             rows = (await timed.execute(text(sql), binds)).all()
             soon = [r for r in rows if not r[2]]
             capped = capped or len(soon) > limit
@@ -7999,6 +8023,205 @@ async def _bell_titles(db: Any, found: Sequence[tuple[Any, ...]],
             if title and title != rid:
                 out[(oid, rid)] = title
     return out
+
+
+# ── The late records of a timer (BRAIN-11) ─────────────────────────────────
+#
+# ``gateway/studio/late_records.py`` is the one caller, for the My Day source
+# ``studio_late``. It reads, and it never writes. A timer joins it when its rule
+# names ``warn_before``, ``person`` and ``pause``. With no pause, a closed record
+# would stay late for all time, so such a timer gives nothing.
+#
+# The bell and this read never hold one timer together: the bell takes a due
+# time after ``now()``, and this read takes one at or before it. Both ask the DB
+# clock.
+#
+# **The order of the walk.** Old closed records grow for all time, and late ones
+# do not. So the walk drops the closed records first, and it reads the due fields
+# of what is left. All timers of one object with one person field and one pause
+# share a walk. The walk starts from the hot rows of the member, so the records
+# of other members cost nothing. A member with more than :data:`LATE_FEW` records
+# starts from the date limit instead, when at most :data:`LATE_FEW` records of
+# the object are due inside it. ``OFFSET 0`` keeps each probe on the primary key,
+# as in :func:`_q_access_probe`.
+
+#: The most timers that the first read lists, before any right is known. When it
+#: reaches this number, the caller writes a log line.
+MAX_TIMER_LIST = 200
+#: A record that is due more than this many days ago gives nothing.
+LATE_LOOKBACK_DAYS = 90
+#: The size at which a walk is large. See the order of the walk above.
+LATE_FEW = 1_000
+_LATE_TIMEOUT_MESSAGE = "The late records took too long to read."
+
+
+def _late_walk(oid: str, person: str, dues: str, paused: str, access: str = "") -> str:
+    """The late records of the member ``:me``, as the rows ``h`` with
+    ``record_id``, ``field_key`` (the due field) and ``v_ts``. Each argument is SQL
+    that this module wrote: the object id, the key of the person field, the array
+    of the due fields, the test that the hot row ``p`` holds a pause value, and the
+    row rule on ``c.record_id``."""
+    mine = (f"FROM studio_record_hot pr WHERE pr.{_OF_ORG} AND pr.object_id = {oid} "
+            f"AND pr.field_key = {person} AND pr.v_text = CAST(:me AS text)")
+    in_time = ("AND d.v_ts > now() - make_interval(days => CAST(:late AS integer)) "
+               "AND d.v_ts <= now()")
+    window = (f"FROM studio_record_hot d WHERE d.{_OF_ORG} AND d.object_id = {oid} "
+              f"AND d.field_key = ANY({dues}) {in_time}")
+    return (
+        "FROM (SELECT CASE WHEN (SELECT count(*) FROM (SELECT 1 "
+        f"{mine} LIMIT {LATE_FEW + 1}) n) <= {LATE_FEW} THEN false "
+        f"ELSE (SELECT count(*) FROM (SELECT 1 {window} LIMIT {LATE_FEW + 1}) n) "
+        f"<= {LATE_FEW} END AS by_date OFFSET 0) pick "
+        f"CROSS JOIN LATERAL (SELECT c.record_id FROM (SELECT pr.record_id {mine} "
+        "AND NOT pick.by_date UNION ALL "
+        f"SELECT DISTINCT d.record_id {window} AND pick.by_date AND EXISTS (SELECT 1 "
+        f"FROM studio_record_hot pr WHERE pr.{_OF_ORG} AND pr.record_id = d.record_id "
+        f"AND pr.field_key = {person} AND pr.object_id IS NOT DISTINCT FROM {oid} "
+        "AND pr.v_text IS NOT DISTINCT FROM CAST(:me AS text) OFFSET 0)) c "
+        "WHERE NOT EXISTS (SELECT 1 FROM studio_record_hot p "
+        f"WHERE p.{_OF_ORG} AND p.record_id = c.record_id AND {paused} OFFSET 0) OFFSET 0) c "
+        "CROSS JOIN LATERAL (SELECT c.record_id, d.field_key, d.v_ts "
+        f"FROM studio_record_hot d WHERE d.{_OF_ORG} AND d.record_id = c.record_id "
+        f"AND d.field_key = ANY({dues}) AND d.object_id IS NOT DISTINCT FROM {oid} "
+        f"{in_time} OFFSET 0) h{access}"
+    )
+
+
+#: The timers of the bound org that hold a late record of the member, in one
+#: statement for all apps. It answers the timers only, and it is no proof that
+#: the member may see a record: :func:`late_records` decides that.
+_LATE_TIMERS_SQL = (
+    "WITH t AS MATERIALIZED (SELECT o.id AS oid, o.package_id, o.name, r.rule ->> 'name' AS rule, "
+    "r.rule ->> 'field' AS due_key, r.rule ->> 'person' AS person, "
+    "r.rule #>> '{pause,field}' AS pfield, r.rule #> '{pause,in}' AS pin "
+    "FROM studio_objects o "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(o.constraints) "
+    "WHEN 'array' THEN o.constraints ELSE CAST('[]' AS jsonb) END) AS r(rule) "
+    f"WHERE o.organization_id = {_BOUND_ORG} "
+    "AND r.rule ->> 'kind' = 'timer' AND jsonb_typeof(r.rule -> 'person') = 'string' "
+    "AND jsonb_typeof(r.rule #> '{pause,in}') = 'array'), "
+    # MATERIALIZED: a join that reads the walk again for each timer costs it again.
+    "found AS MATERIALIZED (SELECT g.oid, g.person, g.pfield, g.pin, late.field_key, late.due "
+    "FROM (SELECT oid, person, pfield, pin, array_agg(DISTINCT due_key) AS dues FROM t GROUP BY oid, person, pfield, pin) g "
+    "CROSS JOIN LATERAL (SELECT h.field_key, min(h.v_ts) AS due "
+    + _late_walk("g.oid", "g.person", "g.dues",
+                 "p.field_key = g.pfield AND g.pin @> to_jsonb(p.v_text)")
+    + " GROUP BY h.field_key) late) "
+    "SELECT t.oid::text, t.package_id::text, t.name, t.rule FROM found f "
+    "JOIN t ON t.oid = f.oid AND t.person = f.person AND t.pfield = f.pfield AND t.pin = f.pin "
+    "AND t.due_key = f.field_key "
+    "ORDER BY f.due, t.package_id, t.name, t.rule LIMIT :n"
+)
+
+
+def _late_sql(access: str) -> str:
+    """The late records of one timer, the oldest due first. *access* is the row
+    rule of C8a, or empty."""
+    walk = _late_walk("CAST(:oid AS uuid)", "CAST(:person AS text)",
+                      "ARRAY[CAST(:field AS text)]",
+                      "p.field_key = CAST(:pfield AS text) "
+                      "AND p.v_text = ANY(CAST(:pvalues AS text[]))", access)
+    return (f"SELECT h.record_id::text, to_char(h.v_ts AT TIME ZONE 'UTC', {_UTC_ISO}) "
+            f"{walk} ORDER BY h.v_ts, h.record_id LIMIT :n")
+
+
+_LATE_RECORDS_SQL = _late_sql("")
+_LATE_RECORDS_SCOPED_SQL = _late_sql(f" WHERE {_q_access_probe('c.record_id')}")
+
+
+#: Postgres guesses a high cost for the lateral walks, and it then compiles the
+#: plan for 0.3 to 0.6 s. The walk itself takes about 1 ms. So ``jit`` is off for
+#: the one statement, and it comes back at once. ⚠️ No bind of these statements may
+#: need a type that asyncpg looks up (``package_host/store._AUDIENCE_PLAN_SQL``): a
+#: look-up inside this window leaves ``jit`` off on the pooled connection.
+_LATE_PLAN_SQL = "SET LOCAL jit = off"
+_LATE_PLAN_END_SQL = "SET LOCAL jit TO DEFAULT"
+
+
+async def _late_rows(timed: _Timed, sql: str, binds: dict[str, Any]) -> Sequence[Any]:
+    """The rows of one late statement, with no compile. An error rolls the
+    SAVEPOINT of :func:`_time_limit` back, and the setting with it."""
+    await timed.execute(text(_LATE_PLAN_SQL), {})
+    rows = (await timed.execute(text(sql), binds)).all()
+    await timed.execute(text(_LATE_PLAN_END_SQL), {})
+    return rows
+
+
+@dataclass(frozen=True)
+class LateTimer:
+    """A timer that holds a late record of the member, by the rules of the
+    newest publish. Ids and names only, and no value of a record."""
+
+    object_id: str
+    package_id: str
+    object_name: str
+    rule: str
+
+
+@dataclass(frozen=True)
+class LateRecord:
+    """One late record. ``due_at`` is ``YYYY-MM-DDTHH:MM:SS.ffffffZ``."""
+
+    record_id: str
+    due_at: str
+
+
+def _late_limit(limit: Any, most: int) -> int:
+    if type(limit) is not int or not 1 <= limit <= most:
+        raise ObjectStoreError(f"limit is 1 to {most}")
+    return limit
+
+
+async def late_timers(db: Any, viewer: Viewer, *, limit: int = MAX_TIMER_LIST,
+                      budget_s: float) -> tuple[tuple[LateTimer, ...], bool]:
+    """BRAIN-11. The timers of the bound org that hold a late record of *viewer*,
+    the oldest due first, and whether the read stopped at *limit*. One statement
+    for all apps, under *budget_s* seconds (:func:`_time_limit`).
+
+    ⚠️ It checks no app and no right. Its answer never reaches a member. The
+    caller passes each timer to :func:`late_records` after its own check of the
+    app."""
+    who, size = _check_viewer(viewer), _late_limit(limit, MAX_TIMER_LIST)
+    deadline = _clock() + max(0.0, float(budget_s))
+    async with _time_limit(db, deadline, _LATE_TIMEOUT_MESSAGE) as timed:
+        rows = await _late_rows(timed, _LATE_TIMERS_SQL, {
+            "me": who.email, "late": LATE_LOOKBACK_DAYS, "n": size + 1})
+    return tuple(LateTimer(str(r[0]), str(r[1]), str(r[2]), str(r[3]))
+                 for r in rows[:size]), len(rows) > size
+
+
+async def late_records(db: Any, viewer: Viewer, timer: LateTimer, rule: Rule, *,
+                       app: InstalledView, limit: int, budget_s: float,
+                       ) -> tuple[tuple[LateRecord, ...], bool]:
+    """BRAIN-11. The late records of one timer that *viewer* may see, the oldest
+    due first, at most *limit*, and whether more wait.
+
+    *app* is the version that runs for the member: the published version for the
+    owner, and the installed version for a viewer. *rule* is the timer of THAT
+    version. Each right comes from :func:`_open_timer`, as for the bell, and the
+    row rule goes into the SQL. A rule with no person, no warn time or no pause
+    gives nothing. A pause field that the viewer may not read gives nothing too,
+    because the card would tell that the record is not in a pause. The statements run under *budget_s* seconds, and a timeout
+    raises ``QueryError`` (``query_timeout``)."""
+    who, size = _check_viewer(viewer), _late_limit(limit, MAX_TIMER_READ)
+    if rule.kind != TIMER or rule.person is None or rule.warn_before is None or rule.pause is None:
+        return (), False
+    oid, pid = _uuid(timer.object_id, "object_id"), _uuid(timer.package_id, "package_id")
+    deadline = _clock() + max(0.0, float(budget_s))
+    async with _time_limit(db, deadline, _LATE_TIMEOUT_MESSAGE) as timed:
+        opened = await _open_timer(timed, app, who, pid=pid, oid=oid, name=timer.object_name,
+                                   rule=rule, limit=size)
+        if opened is None:
+            return (), False
+        scope, binds, _keys, hidden = opened
+        if rule.pause.field in hidden:
+            return (), False
+        binds["late"] = LATE_LOOKBACK_DAYS
+        sql = _scoped(_LATE_RECORDS_SQL, _LATE_RECORDS_SCOPED_SQL, scope, binds)
+        rows = await _late_rows(timed, sql, binds)
+    return tuple(LateRecord(str(r[0]), str(r[1])) for r in rows[:size]), len(rows) > size
+
+
 # --- the lookup tables (C19) ------------------------------------------------
 #
 # A lookup table is a plain object of the same package (a rate card, a price
