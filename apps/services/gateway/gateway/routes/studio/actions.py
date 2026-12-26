@@ -95,7 +95,14 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
-from acb_common.app_manifests import STUDIO_APPS, door_ops, every_app, studio_read_op
+from acb_common.app_manifests import (
+    STUDIO_APPS,
+    STUDIO_WRITE_APPS,
+    door_ops,
+    every_app,
+    studio_read_op,
+    studio_write_op,
+)
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
@@ -148,9 +155,11 @@ def tool_class(read_only: bool, destructive: bool, open_world: bool) -> str:
 
 
 def _manifest_rows(org: str | None = None) -> list[dict[str, Any]]:
-    """The door ops of the apps, and the core reads of BRAIN-8a while
-    ``STUDIO_CORE_READS_ORGS`` holds *org*."""
-    core = STUDIO_APPS if flags.core_reads_allowed(org) else ()
+    """The door ops of the apps, the core reads of BRAIN-8a while
+    ``STUDIO_CORE_READS_ORGS`` holds *org*, and the core writes of BRAIN-8c
+    while ``flags.core_writes_allowed`` holds it."""
+    core = (*(STUDIO_APPS if flags.core_reads_allowed(org) else ()),
+            *(STUDIO_WRITE_APPS if flags.core_writes_allowed(org) else ()))
     rows: list[dict[str, Any]] = []
     for app in (*every_app(), *core):
         if app.door != "ops":
@@ -175,6 +184,18 @@ def is_core_read(action_id: str) -> bool:
     """True when *action_id* is a core read of a Studio app (BRAIN-8a)."""
     app_id, _, op = action_id.partition(".")
     return studio_read_op(app_id, op) is not None
+
+
+def is_core_write(action_id: str) -> bool:
+    """True when *action_id* is a core write of a Studio app (BRAIN-8c)."""
+    app_id, _, op = action_id.partition(".")
+    return studio_write_op(app_id, op) is not None
+
+
+def only_for_apps(action_id: str) -> bool:
+    """True when only an app may name *action_id*: a core read (BRAIN-8a) or a
+    core write (BRAIN-8c). No skill and no chat tool offers one."""
+    return is_core_read(action_id) or is_core_write(action_id)
 
 
 def _integration_rows() -> list[dict[str, Any]]:
@@ -592,9 +613,9 @@ async def list_actions(
         user.email, {str(r["id"]): str(r["class"]) for r in base}, app=only)
     if only is not None:
         return {"actions": _own_titles(mine) if own else mine}
-    # BRAIN-8a: this list shows a core read only to a member with the feature
-    # of its app. The door still asks the app, and the app decides.
-    closed = {app.id for app in STUDIO_APPS
+    # BRAIN-8a: this list shows a core read or write only to a member with the
+    # feature of its app. The door still asks the app, and the app decides.
+    closed = {app.id for app in (*STUDIO_APPS, *STUDIO_WRITE_APPS)
               if not user.has_permission(f"feature:{app.feature}")}
     rows: list[dict[str, Any]] = [
         *(r for r in base if r.get("source") != "manifest" or r.get("app") not in closed),
