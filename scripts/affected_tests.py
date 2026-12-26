@@ -794,131 +794,183 @@ def r8_files(root: Path = ROOT) -> list[str]:
     of them. This rule found all 454. The helper today is ``_tenant_ladder``,
     which holds the gate for about 290 files that name no variable.
     """
+    shared = _texts(sorted((root / TESTS).glob("_*.py")), root)
     helpers = [
-        p.stem
-        for p in sorted((root / TESTS).glob("_*.py"))
-        if any(v in p.read_text(encoding="utf-8", errors="replace") for v in (*R8_VARS, *R8_REDIS_VARS))
+        Path(p).stem for p, body in shared.items() if any(v in body for v in (*R8_VARS, *R8_REDIS_VARS))
     ]
     marks = [re.escape(GATE_DB_MARK), *(re.escape(v) for v in (*R8_VARS, *R8_REDIS_VARS))]
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)
     picked = {t for t, body in tests.items() if found.search(body)}
-    return sorted(picked | _imported_gate_users(tests, picked, found))
+    return sorted(picked | _imported_gate_users(tests, shared, picked, found))
 
 
-_TEST_IMPORT = re.compile(r"\btests\.unit\b.*\btest_|^\s*from\s+\.|^\s*import\s+tests\.unit\.test_", re.MULTILINE)
+_SKIPS = re.compile(r"\bskip(?:if)?\(|\bmark\.skip")
+# A name of a test file: (path, name).
+_Name = tuple[str, str]
+
+
+def _statements(body: list[ast.stmt]) -> list[ast.stmt]:
+    """The statements of a module, with the ones inside a top-level if or try."""
+    out: list[ast.stmt] = []
+    for node in body:
+        out.append(node)
+        for part in ("body", "orelse", "finalbody") if isinstance(node, (ast.If, ast.Try)) else ():
+            out += _statements(getattr(node, part, []))
+        for handler in getattr(node, "handlers", []):
+            out += _statements(handler.body)
+    return out
 
 
 class _Names:
-    """What the top level of one test file defines and imports."""
+    """What one test file or test helper defines and imports."""
 
     def __init__(self, body: str) -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             try:
-                tree = ast.parse(body.lstrip(chr(0xFEFF)))
-            except SyntaxError:
-                tree = ast.Module(body=[], type_ignores=[])
-        self.lines = body.splitlines()
-        self.defs: dict[str, ast.stmt] = {}
-        # Local name -> (test module, its name there). The name is None for a whole module.
-        self.imports: dict[str, tuple[str, str | None]] = {}
-        for node in tree.body:
+                self.tree = ast.parse(body.lstrip(chr(0xFEFF)))
+            except (SyntaxError, ValueError):
+                self.tree = ast.Module(body=[], type_ignores=[])
+        self.lines = body.split("\n")  # Not splitlines(): ast counts the real newlines only.
+        self.defs: dict[str, list[ast.stmt]] = {}  # Two when an if or a try defines it twice.
+        self.names: dict[str, _Name] = {}  # Local name -> the name in the other file.
+        self.modules: dict[str, str] = {}  # Local name -> the path of a whole module.
+        for node in _statements(self.tree.body):
             if isinstance(node, (ast.Assign, ast.AnnAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                self.defs |= {t.id: node for t in targets if isinstance(t, ast.Name)}
+                for t in targets:
+                    if isinstance(t, ast.Name):
+                        self.defs.setdefault(t.id, []).append(node)
             elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                self.defs[node.name] = node
+                self.defs.setdefault(node.name, []).append(node)
             elif isinstance(node, ast.Import):
-                self.imports |= {
-                    a.asname: (a.name.rsplit(".", 1)[1], None)
+                self.modules |= {
+                    a.asname: _test_path(a.name.rsplit(".", 1)[1])
                     for a in node.names
-                    if a.asname and a.name.startswith("tests.unit.test_")
+                    if a.asname and a.name.startswith("tests.unit.")
                 }
             elif isinstance(node, ast.ImportFrom):
                 full = node.module or ""
                 if node.level:
                     full = "tests.unit" + (f".{full}" if full else "")
                 if full == "tests.unit":
-                    self.imports |= {
-                        a.asname or a.name: (a.name, None) for a in node.names if a.name.startswith("test_")
-                    }
-                elif full.startswith("tests.unit.test_"):
-                    module = full.rsplit(".", 1)[1]
-                    self.imports |= {a.asname or a.name: (module, a.name) for a in node.names}
-        self.attributes = (
-            {(n.value.id, n.attr) for n in ast.walk(tree)
-             if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in self.imports}
-            if any(name is None for _, name in self.imports.values()) else set()
-        )
+                    self.modules |= {a.asname or a.name: _test_path(a.name) for a in node.names}
+                elif full.startswith("tests.unit."):
+                    path = _test_path(full.rsplit(".", 1)[1])
+                    self.names |= {a.asname or a.name: (path, a.name) for a in node.names}
 
+    def text(self, name: str) -> str:
+        out: list[str] = []
+        for node in self.defs.get(name, []):
+            first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+            out += self.lines[first - 1 : node.end_lineno]
+        return "\n".join(out)
 
-class _Gates:
-    """Finds the names of the test files that skip for an R8 reason."""
-
-    def __init__(self, tests: dict[str, str], picked: set[str], found: re.Pattern[str]) -> None:
-        self.tests, self.picked, self.found = tests, picked, found
-        self.files: dict[str, _Names] = {}
-        self.memo: dict[tuple[str, str], tuple[bool, bool]] = {}
-
-    def names_of(self, path: str) -> _Names:
-        if path not in self.files:
-            self.files[path] = _Names(self.tests[path])
-        return self.files[path]
-
-    def may_hold(self, path: str) -> bool:
-        """False when the text shows that the file holds and passes on no gate.
-        Then nobody parses it, because a parse of each test file is slow."""
-        return path in self.tests and (path in self.picked or bool(_TEST_IMPORT.search(self.tests[path])))
-
-    def state(self, path: str, name: str) -> tuple[bool, bool]:
-        """(the name reaches an R8 mark, the name is a gate)."""
-        key = (path, name)
-        if key not in self.memo:
-            self.memo[key] = (False, False)  # A cycle ends here.
-            if self.may_hold(path):
-                self.memo[key] = self._read(path, name)
-        return self.memo[key]
-
-    def _read(self, path: str, name: str) -> tuple[bool, bool]:
-        mod = self.names_of(path)
-        if name in mod.imports:
-            module, there = mod.imports[name]
-            return self.state(_test_path(module), there) if there is not None else (False, False)
-        node = mod.defs.get(name)
-        if node is None:
-            return False, False
-        # A class is a gate through its decorators and its bases, not its body.
-        nodes = [*node.decorator_list, *node.bases] if isinstance(node, ast.ClassDef) else [
-            *getattr(node, "decorator_list", []), node]
-        text = "\n".join("\n".join(mod.lines[n.lineno - 1 : n.end_lineno]) for n in nodes)
-        seen = [x for n in nodes for x in ast.walk(n)]
-        uses = {x.id for x in seen if isinstance(x, ast.Name)} | {x.arg for x in seen if isinstance(x, ast.arg)}
-        below = [self.state(path, u) for u in uses - {name}]
-        r8 = bool(self.found.search(text)) or any(r for r, _ in below)
-        skips = any(w in text for w in ("skipif", "pytest.skip(", "mark.skip"))
-        return r8, (r8 and skips) or any(g for _, g in below)
-
-    def used_by(self, path: str) -> bool:
-        """True when the file takes a gate from another test file."""
-        body = self.tests[path]
-        if not _TEST_IMPORT.search(body):
-            return False
-        near = {_test_path(m) for m in re.findall(r"\btest_\w+", body)}
-        if not any(self.may_hold(n) for n in near - {path}):
-            return False
-        mod = self.names_of(path)
-        wanted = {(m, n) for m, n in mod.imports.values() if n is not None}
-        wanted |= {(mod.imports[local][0], attr) for local, attr in mod.attributes}
-        return any(self.state(_test_path(m), n)[1] for m, n in wanted)
+    def uses(self, node: ast.AST) -> tuple[set[str], set[_Name]]:
+        """The local names, and the names of other files, that *node* uses. A
+        fixture is a parameter, or a text (``usefixtures("world")``)."""
+        local: set[str] = set()
+        other: set[_Name] = set()
+        for x in ast.walk(node):
+            if isinstance(x, ast.Name):
+                local.add(x.id)
+            elif isinstance(x, ast.arg):
+                local.add(x.arg)
+            elif isinstance(x, ast.Constant) and isinstance(x.value, str):
+                local.add(x.value)
+            elif isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name) and x.value.id in self.modules:
+                other.add((self.modules[x.value.id], x.attr))
+        return local, other | {self.names[n] for n in local if n in self.names}
 
 
 def _test_path(module: str) -> str:
     return f"{TESTS.as_posix()}/{module}.py"
 
 
-def _imported_gate_users(tests: dict[str, str], picked: set[str], found: re.Pattern[str]) -> set[str]:
+class _Gates:
+    """Finds the names of the test files that skip for an R8 reason."""
+
+    def __init__(
+        self, tests: dict[str, str], shared: dict[str, str], picked: set[str], found: re.Pattern[str]
+    ) -> None:
+        self.texts = texts = {**shared, **tests}
+        self.found = found
+        self.files: dict[str, _Names] = {}
+        self.read: dict[_Name, tuple[bool, bool, set[_Name]]] = {}
+        # A file that names no R8 mark, and names no file that can hold a gate, holds none.
+        # Nobody parses it, because a parse of each test file is slow.
+        near_of = {
+            p: {_test_path(m) for m in re.findall(r"\btest_\w+|(?<=[. ])_\w+", body)} & texts.keys() - {p}
+            for p, body in texts.items()
+            if "tests.unit" in body or "from ." in body
+        }
+        self.may_hold = {p for p, body in texts.items() if p in picked or (p not in tests and found.search(body))}
+        while more := {p for p, near in near_of.items() if p not in self.may_hold and near & self.may_hold}:
+            self.may_hold |= more
+
+    def names_of(self, path: str) -> _Names:
+        if path not in self.files:
+            self.files[path] = _Names(self.texts[path])
+        return self.files[path]
+
+    def _read(self, key: _Name) -> tuple[bool, bool, set[_Name]]:
+        """(its text names an R8 mark, its text skips, the names that it uses)."""
+        if key not in self.read:
+            path, name = key
+            self.read[key] = (False, False, set())
+            mod = self.names_of(path) if path in self.may_hold else None
+            if mod and name in mod.defs:
+                text = mod.text(name)
+                below: set[_Name] = set()
+                for node in mod.defs[name]:
+                    local, other = mod.uses(node)
+                    below |= other | {(path, n) for n in local if n in mod.defs}
+                self.read[key] = (bool(self.found.search(text)), bool(_SKIPS.search(text)), below)
+            elif mod and name in mod.names:
+                self.read[key] = (False, False, {mod.names[name]})
+        return self.read[key]
+
+    def below(self, key: _Name) -> set[_Name]:
+        """*key* and each name that it reaches, over any number of files."""
+        seen, todo = {key}, [key]
+        while todo:
+            more = self._read(todo.pop())[2] - seen
+            seen |= more
+            todo += more
+        return seen
+
+    def is_gate(self, key: _Name) -> bool:
+        """True when *key* reaches a name that skips, and that name reaches an R8 mark."""
+        return any(self._read(k)[1] and any(self._read(m)[0] for m in self.below(k)) for k in self.below(key))
+
+    def used_by(self, path: str) -> bool:
+        """True when the file takes a gate from another file.
+
+        A mark, a test and an ``autouse`` fixture act when the file imports
+        them. Any other name acts only when the file uses it."""
+        if path not in self.may_hold:
+            return False
+        mod = self.names_of(path)
+        for alias, there in mod.modules.items():
+            attrs = set(re.findall(rf"\b{re.escape(alias)}\.(\w+)", self.texts[path]))
+            if any(self.is_gate((there, attr)) for attr in attrs):
+                return True
+        gates = {name: key for name, key in mod.names.items() if self.is_gate(key)}
+        if any(self._acts_alone(name, key) for name, key in gates.items()):
+            return True
+        return bool(gates) and bool(gates.keys() & mod.uses(mod.tree)[0])
+
+    def _acts_alone(self, name: str, key: _Name) -> bool:
+        if name == "pytestmark" or name.startswith(("test_", "Test")):
+            return True
+        return key[0] in self.may_hold and "autouse=True" in self.names_of(key[0]).text(key[1])
+
+
+def _imported_gate_users(
+    tests: dict[str, str], shared: dict[str, str], picked: set[str], found: re.Pattern[str]
+) -> set[str]:
     """The test files that skip through a gate of ANOTHER test file (task 6892).
 
     ``from tests.unit.test_x import pytestmark`` skips the whole file, and the
@@ -928,8 +980,11 @@ def _imported_gate_users(tests: dict[str, str], picked: set[str], found: re.Patt
     A gate is a name that skips for an R8 reason: a ``skipif`` mark, a function
     that calls ``pytest.skip``, or a class or a fixture that uses one of these.
     A name that only holds text or a helper is no gate, so an import of it adds
-    nothing to the release. This follows an import over more than one file."""
-    gates = _Gates(tests, picked, found)
+    nothing to the release. This follows an import over any number of files, and
+    through the ``tests/unit/_*.py`` helpers (*shared*). It reads no star import
+    and no ``import tests.unit.test_x`` without ``as``: the tree has none, and
+    ``ci_unit_guard.py r8-covered`` reports a skip that this misses."""
+    gates = _Gates(tests, shared, picked, found)
     return {t for t in tests if t not in picked and gates.used_by(t)}
 
 

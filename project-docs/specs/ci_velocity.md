@@ -222,7 +222,8 @@ under `infra/postgres/` adds only `test_migration_prefixes.py`. The CLI has
   - a changed module that more than 40 test files import directly.
 - A change under `infra/postgres/` selects every R8 file, plus
   `test_migration_prefixes.py`. CIV-4b widened the R8 rule to
-  `r8_files()`: `_DB_GATE`, an R8 variable, or a helper that names one.
+  `r8_files()`: `_DB_GATE`, an R8 variable, a helper that names one, or a
+  skip that comes from another test file (task 6892).
   `_DB_GATE` alone found 348 of the 454 R8 files.
 - A changed file that is not Python (frontend, docs, config) selects the
   tests whose text names its path. No import tracing for these files.
@@ -422,12 +423,12 @@ nowhere before production.
 - `r8_files()` in `affected_tests.py` is the one rule for an R8 file. The
   file holds `_DB_GATE`, names an R8 variable, or names a
   `tests/unit/_*.py` helper that names one.
-- A file that takes its skip from ANOTHER test file is an R8 file too, over any
-  number of steps (task 6892, 2026-12-26). An example is
-  `from tests.unit.test_x import pytestmark`. An import of a helper or a text
-  adds no file. Fence: `test_r8_files_follow_a_gate_that_another_test_file_holds`.
 - That rule found all 454 files that skipped for an unset R8 variable in
   deploy run 41951395371. `_DB_GATE` alone found 348.
+- A file that takes its skip from ANOTHER test file is an R8 file too, over any
+  number of steps (task 6892, 2026-12-26). An example is
+  `from tests.unit.test_x import pytestmark`. An import of a helper, a text or
+  a fixture that no test uses adds no file. Fence: `test_r8_files_follow_a_gate_that_another_test_file_holds`.
 - `r8_gate_files()` leaves out the process fences. pytest's `--ignore` does
   not drop a file that the command line names.
 - The `test` job, its group, its tip step and its timeout do not change. It
@@ -1055,6 +1056,8 @@ The section "Unit test selection" reads "repair mode" and "tested trees".
 new file can get its database gate by import only, and name no mark. Then
 `--r8` leaves it out. The `test` job skips it, and the R8 gate never runs
 it. On 2026-11-07 the list held each such file, but no fence proved it.
+Since task 6892 (2026-12-26) `r8_files()` follows such an import, and this
+fence still catches a form that it does not read.
 
 **Built:**
 - The `test` job of deploy.yml writes a JUnit report to `junit/test.xml`.

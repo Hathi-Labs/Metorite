@@ -1235,7 +1235,12 @@ _GATED_FILE = (
     "def helper():\n    return GOOD\n\n\n"
     "@pytest.fixture\ndef world():\n    if not _URL:\n        pytest.skip('no database')\n\n\n"
     "@pytest.fixture\ndef live(world):\n    return world\n\n\n"
+    "@pytest.fixture(autouse=True)\ndef always(world):\n    return world\n\n\n"
+    # A line separator inside a text does not move the lines that follow.
+    "ODD = '\u2028\u2028\u2028\u2028\u2028\u2028'\n"
     "@pytestmark\nclass TestReal:\n    pass\n\n\n"
+    "def ring_a():\n    ring_b()\n    pytest.skip('x')\n\n\n"
+    "def ring_b():\n    ring_a()\n    return _URL\n\n\n"
     "class TestPlain:\n    def test_a(self):\n        assert _URL or True\n"
 )
 
@@ -1243,17 +1248,26 @@ _GATED_FILE = (
 @pytest.mark.parametrize("body", [
     # The fault of 2026-12-26: test_customer_console_ai_allowed.py.
     "from tests.unit.test_gated import (  # noqa: F401\n    GOOD,\n    pytestmark,\n)\n",
-    "from tests.unit.test_gated import pytestmark as mark\n",
-    "from .test_gated import _needs\n",
+    "from tests.unit.test_gated import pytestmark as mark\n\n\n@mark\ndef test_a():\n    pass\n",
+    "from .test_gated import _needs\n\npytestmark = _needs\n",
     "from tests.unit import test_gated as g\n\npytestmark = g.pytestmark\n",
     "from . import test_gated\n\npytestmark = test_gated.pytestmark\n",
     "import tests.unit.test_gated as g\n\npytestmark = g.pytestmark\n",
-    "from tests.unit.test_gated import world\n",
-    "from tests.unit.test_gated import live\n",
+    "from tests.unit.test_gated import world\n\n\ndef test_a(world):\n    pass\n",
+    "from tests.unit.test_gated import live\n\n\ndef test_a(live):\n    pass\n",
+    "from tests.unit.test_gated import live\n\npytestmark = pytest.mark.usefixtures('live')\n",
+    "from tests.unit.test_gated import always\n",
     "from tests.unit.test_gated import TestReal\n",
     # Two steps: the file between names no R8 mark.
-    "from tests.unit.test_between import passed_on\n",
+    "from tests.unit.test_between import passed_on\n\npytestmark = [passed_on]\n",
     "from tests.unit.test_between import TestChild\n",
+    "from tests.unit.test_between import by_alias\n\nX = by_alias\n",
+    "from tests.unit.test_between import by_helper as pytestmark\n",
+    "from tests.unit.test_between import in_a_try\n\nX = in_a_try\n",
+    "from tests.unit._middle import passed_on as pytestmark\n",
+    # Two gates that call each other: the order of the search changes nothing.
+    "from tests.unit.test_gated import ring_a\n\nX = ring_a\n",
+    "from tests.unit.test_gated import ring_b\n\nX = ring_b\n",
 ])
 def test_r8_files_follow_a_gate_that_another_test_file_holds(tmp_path: Path, body: str) -> None:
     """Task 6892. The file skips with no database, so the release gate must run it."""
@@ -1262,8 +1276,13 @@ def test_r8_files_follow_a_gate_that_another_test_file_holds(tmp_path: Path, bod
     _write(root, "tests/unit/test_between.py", (
         "from tests.unit.test_gated import TestReal\n"
         "from tests.unit.test_gated import pytestmark as passed_on\n\n\n"
-        "class TestChild(TestReal):\n    pass\n"
+        "class TestChild(TestReal):\n    pass\n\n\n"
+        "from tests.unit import test_gated as w\nby_alias = w.pytestmark\n"
+        "from tests.unit._tenant_ladder import URL\n"
+        "by_helper = pytest.mark.skipif(not URL, reason='no database')\n"
+        "try:\n    in_a_try = w.pytestmark\nexcept ImportError:\n    in_a_try = None\n"
     ))
+    _write(root, "tests/unit/_middle.py", "from tests.unit.test_gated import pytestmark as passed_on\n")
     _write(root, "tests/unit/test_user.py", body)
     assert "tests/unit/test_user.py" in sel.r8_files(root)
 
@@ -1272,6 +1291,8 @@ def test_r8_files_follow_a_gate_that_another_test_file_holds(tmp_path: Path, bod
     # A helper, a text and a plain class of an R8 file need no database.
     "from tests.unit.test_gated import GOOD, helper\n",
     "from tests.unit.test_gated import TestPlain\n",
+    # A gated fixture skips only the test that asks for it.
+    "from tests.unit.test_gated import live, world  # noqa: F401\n",
     # This mark skips for another reason.
     "from tests.unit.test_gated import on_windows\n",
     "from tests.unit import test_gated as g\n\nX = g.helper()\n",
@@ -1300,7 +1321,7 @@ def test_r8_files_find_the_file_that_made_main_red() -> None:
     found = re.compile("_DB_GATE|CUSTOMER_CONSOLE_DATABASE_URL|TENANT_LADDER_DATABASE_URL")
     picked = {t for t, body in tests.items() if found.search(body)}
     assert name not in picked
-    assert name in sel._imported_gate_users(tests, picked, found)
+    assert name in sel._imported_gate_users(tests, {}, picked, found)
 
 
 def test_r8_gate_files_leave_out_the_process_fences(tmp_path: Path) -> None:
