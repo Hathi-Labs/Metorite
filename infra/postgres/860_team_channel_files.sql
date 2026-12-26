@@ -1,5 +1,5 @@
 -- ============================================================================
--- 847_team_channel_files.sql: the photos and the files of a linked WhatsApp
+-- 860_team_channel_files.sql: the photos and the files of a linked WhatsApp
 -- group (FILES-1a, task 6748).
 --
 -- What:

@@ -48,9 +48,9 @@ WHEN = {
         "Load for tasks, projects and my work: find, create, update, assign and complete. "
         "Also for a question on a named project or task."),
     # SW-43c: the plan pack holds the change of an answer to an agent.
-    "projects-plan": "Load for team load, capacity, a timeline, a plan from a goal, task links, repeats, new projects or to change an unread answer.",
+    "projects-plan": "Load for team load, capacity, a timeline, a plan from a goal, task links, repeats, project settings or to change an unread answer.",
     "projects-structure": "Load to change statuses, task types, custom fields, tags, project access, saved views or project templates.",
-    "projects-bulk": "Load for many tasks at once, and to archive, delete, move, merge, attach a file, watch, nudge or undo a change.",
+    "projects-bulk": "Load for new projects or sub-projects, many tasks at once, and to archive, delete, move, merge, attach, watch, nudge or undo.",
     "projects-reminders": (
         'Load for "remind me", or to list, move, snooze or resolve a reminder (not a task). '
         "Also my areas, task inbox and notifications."),
@@ -95,7 +95,7 @@ WHEN = {
         "Load to check the look of the first page of a Studio app against the look rubric."),
     # WS-STU STU-LOGO (task 5588): the one-tool pack of the app logo, of the studio owner.
     "studio-logo": "Load to make or replace the logo of a Studio app.",
-    "studio-art": "Load to make an icon, a banner or a picture of a Studio app.",
+    "studio-art": "Load to make or remove an icon, a banner or a picture of a Studio app.",
     # WS-STU BRAIN-4a (task 6662): the one-tool pack of the saved versions, of the studio owner.
     "studio-history": (
         "Load to list the saved versions of the draft of a Studio app, or to restore one."),

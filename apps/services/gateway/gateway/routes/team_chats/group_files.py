@@ -211,7 +211,7 @@ async def take(org: str, body: dict[str, Any]) -> tuple[str, dict[str, int]]:
 
 async def _sweep_drops(org: str) -> int:
     """Delete the object of each row that went. No wait and no brake: a person
-    asked for each one, and the trigger of migration 847 kept its key."""
+    asked for each one, and the trigger of migration 860 kept its key."""
     async with tenant_session(org) as db:
         keys = await files.drops(db, DROPS_A_PASS)
     gone: list[str] = []

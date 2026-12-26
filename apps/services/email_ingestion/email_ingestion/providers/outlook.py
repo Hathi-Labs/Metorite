@@ -2150,6 +2150,17 @@ class OutlookProvider(BaseEmailProvider):
         patch = await self._retry_on_412(attempt)
         patch.raise_for_status()
 
+    async def message_labels(self, provider_message_id: str) -> set[str] | None:
+        """See the base. ⚠️ Graph gives a moved message a new id, so None can
+        also mean that it moved (:attr:`REKEYS_MESSAGE_IDS`)."""
+        resp = await self._graph_send(
+            "GET", f"/me/messages/{provider_message_id}",
+            params={"$select": "categories"})
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return set(resp.json().get("categories") or [])
+
     # Recurring polls stay shallow (newest pages only) — cheap and enough to
     # catch new mail + recent inbound changes. The one-time deep initial sync
     # pages until the $filter(since) window is exhausted, capped for safety.

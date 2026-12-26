@@ -382,7 +382,8 @@ async def _read_start(
         # closes. The tenant stays bound, so the agents run in the org of
         # the meeting.
         if deep and not pack.systems:
-            pack.systems = await copilot_context._system_context(pack.attendees)
+            pack.systems = await copilot_context._system_context(
+                pack.attendees, pack.org, pack.owner)
         return pack, agenda, cfg, template_key
     except Exception as exc:
         _log.warning("notes.copilot_start_read_failed",
@@ -497,7 +498,7 @@ async def _run(meeting_id: str) -> None:
                     consulted = ["cache"] if answer else []
                 elif consults_left > 0:
                     consults_left -= 1
-                    found = await copilot_context.consult(need)
+                    found = await copilot_context.consult(need, pack.org, pack.owner)
                     answer = "\n".join(
                         f"{label.upper()}: {body}"
                         for label, body in found.items()

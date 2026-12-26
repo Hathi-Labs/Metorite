@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -61,7 +62,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from email_ingestion import persist
 from fastapi import BackgroundTasks
-from gateway.routes.email import core, signature_render
+from gateway.routes.email import core, signature_render, signature_settings
 from gateway.routes.email.automation import (
     actions,
     assistant,
@@ -769,6 +770,19 @@ def _name_box(m: SimpleNamespace, mp: pytest.MonkeyPatch, pasted: bool) -> str:
     return "Asha Rao"
 
 
+def _schedule(m: SimpleNamespace, local: str, people: dict[str, list[str]], seal: str,
+              subject: str) -> None:
+    """The row that ``schedule_draft`` writes, due one minute ago."""
+    with m.admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO email_scheduled_sends (organization_id, account_id, draft_id,"
+            " owner_email, send_at, expect, subject) VALUES (CAST(:o AS uuid),"
+            " CAST(:a AS uuid), CAST(:d AS uuid), :w, now() - interval '1 minute',"
+            " CAST(:e AS jsonb), :s)"),
+            {"o": m.org, "a": m.aid, "d": local, "w": m.owner, "s": subject,
+             "e": json.dumps({**people, "text_digest": seal})})
+
+
 PASTED = pytest.mark.parametrize("pasted", [True, False], ids=["pasted", "layout"])
 
 
@@ -798,14 +812,7 @@ async def test_a_card_and_a_schedule_of_main_send_a_name_in_a_sentence(
         assert left == [want]
         return
     # A stored row of main, as ``schedule_draft`` wrote it.
-    with m.admin.begin() as c:
-        c.execute(text(
-            "INSERT INTO email_scheduled_sends (organization_id, account_id, draft_id,"
-            " owner_email, send_at, expect, subject) VALUES (CAST(:o AS uuid),"
-            " CAST(:a AS uuid), CAST(:d AS uuid), :w, now() - interval '1 minute',"
-            " CAST(:e AS jsonb), 'Quote')"),
-            {"o": m.org, "a": m.aid, "d": local, "w": m.owner,
-             "e": json.dumps({**people, "text_digest": _CALL_SEAL})})
+    _schedule(m, local, people, _CALL_SEAL, "Quote")
 
     async def member(_owner: str, _org: str) -> Any:
         return m.me
@@ -844,3 +851,244 @@ async def test_a_draft_with_a_name_in_a_sentence_gets_one_signature_over_its_sav
     [row] = _drafts(m)
     await _send(m, row.id)
     assert left == [want]
+
+
+# ── SG-3d: a draft from before an edit of the signature ─────────────────────
+
+_NEW_FIELDS = {**_FIELDS, "title": "Head of Sales", "phone": "+91 98450 99999"}
+_NEW_FULL = signature_render.render("classic", _NEW_FIELDS)[1]
+_NEW_SHORT = signature_render.render("compact", _NEW_FIELDS)[1]
+
+
+async def _edit(m: SimpleNamespace, **over: Any) -> dict[str, Any]:
+    """The member saves the signature through the real route."""
+    async with _as_member(m):
+        return await signature_settings.put_signature_settings(
+            signature_settings.SignatureSettingsRequest(**{
+                "account_id": m.aid, "mode": "template", "layout": "classic",
+                "fields": dict(_NEW_FIELDS), "reply_mode": "full", **over}), user=m.me)
+
+
+def _pasted(m: SimpleNamespace, signature: str) -> None:
+    with m.admin.begin() as c:
+        c.execute(text("INSERT INTO email_assistant_settings (account_id, organization_id,"
+                       " signature) VALUES (CAST(:a AS uuid), CAST(:o AS uuid), :s)"),
+                  {"a": m.aid, "o": m.org, "s": signature})
+
+
+_EDITS = {
+    "fields": {},
+    "layout": {"layout": "minimal", "fields": {**_FIELDS, "company": "Contoso Ltd"}},
+    "to-custom": {"mode": "custom"},
+    "then-short": {"reply_mode": "short"},
+    "then-none": {"reply_mode": "none"},
+}
+
+
+@_DB_GATE
+@pytest.mark.parametrize("edit", list(_EDITS))
+@pytest.mark.parametrize("was", ["full", "short"])
+async def test_a_draft_from_before_an_edit_goes_with_the_one_signature_it_shows(
+        m, monkeypatch, was, edit) -> None:
+    """The draft, a save after the edit and the send keep the text that the
+    member sees. A new reply carries the new signature."""
+    _template(m, monkeypatch, was)
+    _pasted(m, "Asha, by hand")
+    left = _sender(m, monkeypatch)
+    await _draft_reply_signed(m, monkeypatch)
+    [row] = _drafts(m)
+    want = _signed("Drafted.", _FORM[was])
+    assert row.body_text == want
+    await _edit(m, **{"reply_mode": was, **_EDITS[edit]})
+    await _save(m, draft_id=row.id, to=[RAVI], subject="Re: Quote", body=want)
+    [saved] = _drafts(m)
+    assert (saved.id, saved.body_text) == (row.id, want)
+    await _send(m, row.id)
+    assert left == [want]
+
+
+@_DB_GATE
+async def test_a_mail_of_the_full_composer_from_before_an_edit_has_one_signature(
+        m, monkeypatch) -> None:
+    """``POST /email/send`` on the real rows: the window opened before the edit."""
+    from gateway.routes.email.transport import send as send_mod
+
+    _template(m, monkeypatch, "full")
+    provider = SimpleNamespace(send_message=AsyncMock(return_value="sent-1"))
+
+    @asynccontextmanager
+    async def session(*_a: Any, **_k: Any) -> Any:
+        yield SimpleNamespace(provider=provider)
+
+    monkeypatch.setattr(send_mod, "provider_session", session)
+    await _edit(m)
+    for form in (_FULL, _NEW_FULL, ""):
+        async with _as_member(m):
+            await send_mod.send_email(send_mod.SendEmailRequest(
+                account_id=m.aid, to=[RAVI], subject="Quote",
+                body_text=_signed("Hi.", form)), BackgroundTasks(), user=m.me)
+    assert [c.kwargs["body_text"] for c in provider.send_message.await_args_list] == [
+        _signed("Hi.", _FULL), _signed("Hi.", _NEW_FULL), _signed("Hi.", _NEW_FULL)]
+
+
+@_DB_GATE
+async def test_a_draft_goes_with_its_signature_after_three_edits(
+        m, monkeypatch) -> None:
+    _template(m, monkeypatch, "full")
+    left = _sender(m, monkeypatch)
+    await _draft_reply_signed(m, monkeypatch)
+    [row] = _drafts(m)
+    for n in range(3):
+        await _edit(m, fields={**_FIELDS, "title": f"Title {n}"})
+    async with _as_member(m):
+        got = await assistant.get_assistant_settings(account_id=m.aid, user=m.me)
+        # The PUT of the free signature answers with the same list.
+        put = await assistant.put_assistant_settings(assistant.AssistantSettingsModel(
+            account_id=m.aid, signature="Asha, by hand"), user=m.me)
+    assert _FULL in got["signature_texts_earlier"]
+    assert _SHORT in got["signature_texts_earlier"]
+    assert put["signature_texts_earlier"] == got["signature_texts_earlier"]
+    assert _FULL not in got["signature_texts_held"]
+    await _send(m, row.id)
+    assert left == [_signed("Drafted.", _FULL)]
+
+
+async def _send_later(m: SimpleNamespace, mp: pytest.MonkeyPatch, local: str,
+                      people: dict[str, list[str]], seal: str) -> None:
+    from gateway.routes.email.automation import send_later
+
+    _schedule(m, local, people, seal, "Re: Quote")
+    mp.setattr(send_later, "_member", AsyncMock(return_value=m.me))
+    async with _as_member(m):
+        [due] = await send_later._claim(m.org)
+        why, _tasks = await send_later._send_one(m.org, due)
+    assert why is None
+
+
+@_DB_GATE
+@pytest.mark.parametrize("path", ["card", "schedule"])
+@pytest.mark.parametrize("was", ["full", "short"])
+async def test_a_card_and_a_schedule_from_before_an_edit_go(m, monkeypatch, was, path) -> None:
+    """The member approved the text with the old signature, and that text goes."""
+    _template(m, monkeypatch, was)
+    left = _sender(m, monkeypatch)
+    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    await _draft_reply_signed(m, monkeypatch)
+    [row] = _drafts(m)
+    people = {**NOBODY, "to": [RAVI]}
+    async with _as_member(m):
+        seal = await held_card.seal_of(m.owner, m.aid, row.id)
+    await _edit(m, reply_mode=was)
+    if path == "card":
+        async with _as_member(m):
+            await held_card._act_draft(
+                {"kind": "draft", "account_id": m.aid, "draft_id": row.id,
+                 "held": people, "seal": seal}, people, BackgroundTasks(), m.me)
+    else:
+        await _send_later(m, monkeypatch, row.id, people, seal)
+    assert left == [_signed("Drafted.", _FORM[was])]
+
+
+_ANSWERS: dict[str, dict[str, Any]] = {
+    "reply": {"kind": "reply"},
+    "reply-all": {"kind": "reply", "cc": ["lee@example.com"]},
+    "forward": {"kind": "forward"},
+}
+
+
+@_DB_GATE
+@pytest.mark.parametrize("fields", [{"name": "Asha Rao", "title": "Sales Lead"}, _FIELDS],
+                         ids=["two", "four"])
+@pytest.mark.parametrize("path", ["send", "later", "composer"])
+@pytest.mark.parametrize("answer", list(_ANSWERS))
+async def test_a_compact_signature_from_before_an_edit_goes_once(
+        m, monkeypatch, answer, path, fields) -> None:
+    """``reply_mode`` ``short``: the save signs the text, the member edits the
+    signature, and the text and the HTML carry the old compact form once."""
+    from gateway.routes.email.transport import send as send_mod
+
+    _template(m, monkeypatch, "short")
+    await _edit(m, fields=fields, reply_mode="short")
+    form, short = signature_render.render("compact", fields)
+    left, extra = _sender(m, monkeypatch), _ANSWERS[answer]
+    people = {**NOBODY, "to": [RAVI], "cc": extra.get("cc", [])}
+    sent: list[dict[str, Any]] = []
+    make = m.box.provider
+
+    def provider() -> Any:
+        box = make()
+        write = box.update_draft.side_effect
+
+        async def update(pmid: str, **kw: Any) -> str:
+            sent.append(kw)
+            return await write(pmid, **kw)
+
+        async def send(**kw: Any) -> str:
+            sent.append(kw)
+            return "sent-1"
+
+        box.update_draft = AsyncMock(side_effect=update)
+        box.send_message = AsyncMock(side_effect=send)
+        box.get_draft_recipients = AsyncMock(return_value=people)
+        return box
+
+    monkeypatch.setattr(m.box, "provider", provider)
+    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    monkeypatch.setattr(send_mod, "provider_session", drafting.provider_session)
+    quote = _FWD if answer == "forward" else _CHAIN
+    want = _signed("Hi.", short, quote)
+    await _save(m, to=[RAVI], subject="Quote", body=_signed("Hi.", "", quote), **extra)
+    [row] = _drafts(m)
+    assert row.body_text == want
+    async with _as_member(m):
+        seal = await held_card.seal_of(m.owner, m.aid, row.id)
+    await _edit(m, reply_mode="short")
+    await _save(m, draft_id=row.id, to=[RAVI], subject="Quote", body=want, **extra)
+    [row] = _drafts(m)
+    assert row.body_text == want
+    sent.clear()
+    if path == "send":
+        await _send(m, row.id)
+    elif path == "later":
+        await _send_later(m, monkeypatch, row.id, people, seal)
+    else:
+        async with _as_member(m):
+            await send_mod.send_email(send_mod.SendEmailRequest(
+                account_id=m.aid, to=[RAVI], subject="Quote", body_text=want, **extra),
+                BackgroundTasks(), user=m.me)
+    if path != "composer":
+        assert left == [want]
+    [mail] = [kw for kw in sent if kw.get("body_html")]
+    assert mail["body_text"] == want
+    assert mail["body_html"].count(form) == 1
+    assert mail["body_html"].count('role="presentation"') == 1
+    assert mail["body_html"].index(form) < mail["body_html"].index("Can you check?")
+
+
+@_DB_GATE
+async def test_an_old_signature_in_the_quote_only_never_drops_the_new_one(
+        m, monkeypatch) -> None:
+    _template(m, monkeypatch, "full")
+    left = _sender(m, monkeypatch)
+    await _edit(m)
+    quote = "Von: Asha\nGesendet: Montag\nAn: Ravi\nBetreff: Quote\n\nHi.\n\n" + _FULL
+    await _save(m, to=[RAVI], subject="Quote", body=f"Fine.\n\n{quote}")
+    [row] = _drafts(m)
+    await _send(m, row.id)
+    assert left[0].count(_NEW_FULL) == 1 and _FULL in left[0]
+
+
+@_DB_GATE
+async def test_known_limit_an_edit_of_a_pasted_signature_gives_a_draft_two(
+        m, monkeypatch) -> None:
+    """The finding of SG-3d, as on main: a pasted signature has no list of
+    earlier forms. Flip this when a slice repairs it."""
+    left = _sender(m, monkeypatch)
+    _pasted(m, "Asha | Old")
+    await _drafts_save(m, monkeypatch)
+    [row] = _drafts(m)
+    with m.admin.begin() as c:
+        c.execute(text("UPDATE email_assistant_settings SET signature = 'Asha | New'"
+                       " WHERE account_id = CAST(:a AS uuid)"), {"a": m.aid})
+    await _send(m, row.id)
+    assert left == ["Edited.\n\nAsha | Old\n\nAsha | New"]

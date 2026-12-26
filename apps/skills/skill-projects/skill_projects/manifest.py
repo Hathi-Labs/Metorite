@@ -672,6 +672,9 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "page_size": "my_work",
         # WS-46 P7 (G18): "what landed on my plate".
         "untriaged": "my_work.untriaged",
+        # RSA-2e: the four lists of My tasks, and the filter by context.
+        "disposition": "my_work.view",
+        "context": "my_work.context",
     },
     # WS-46 P7 (G17)
     ("GET", "/projects/my/areas"): {"include_archived": "my_areas.include_archived"},
@@ -1445,8 +1448,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "position": _ORDER_REASON,
     },
     ("GET", "/projects/my/inbox"): {
-        "disposition": "A chip of the lens. my_work prints the disposition of each row.",
-        "context": "A chip of the lens. my_work prints the context of each row.",
         "include_deferred": (
             "A deferred task leaves the lens until its date, as in the app. list_tasks reads it."
         ),

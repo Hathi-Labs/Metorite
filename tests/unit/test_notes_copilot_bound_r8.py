@@ -195,7 +195,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
         finally:
             sessions["open"] -= 1
 
-    async def _fanout(people: list[str]) -> dict[str, str]:
+    async def _fanout(people: list[str], org: str = "", owner: str = "") -> dict[str, str]:
         calls["fanout"].append((current_tenant(), sessions["open"], list(people)))
         return {"tasks": "Open task"}
 

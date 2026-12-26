@@ -44,6 +44,7 @@ search say to the editor of an org on ``WORKFLOW_STUDIO_WRITE_ORGS``.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import re
@@ -498,9 +499,9 @@ def test_the_editor_of_the_owner_finds_the_two_record_steps(switches) -> None:
 
 
 def test_the_chat_tool_and_the_copilot_get_no_record_step(switches) -> None:
-    """Slice 5e owns the offer of the workflow helper. The chat tool of Mira
-    reads the two routes with no ``record_write``, and the Copilot calls
-    ``search_catalog``."""
+    """The offer of the workflow helper is ``record_offer.py`` (BRAIN-5e), and never
+    the search. The chat tool of Mira reads the two routes with no ``record_write``,
+    and the Copilot calls ``search_catalog``."""
     switches()
     assert _search()["results"] == []
     assert not {n["type"] for n in _catalog()["node_types"]} & {"studio_write", *_RECORD_STEPS}
@@ -514,3 +515,25 @@ def test_the_editor_knows_the_keys_of_the_record_steps() -> None:
     assert [s["type"] for s in catalog_mod.RECORD_WRITE_STEPS] == _RECORD_STEPS
     for key in _RECORD_STEPS:
         assert f'"{key}"' in text, key
+
+
+# ── BRAIN-5d: each check of a workflow asks the flag for the values ──────────
+
+
+def test_each_route_that_checks_a_workflow_asks_the_flag_for_the_values() -> None:
+    """A route that forgets the flag refuses a good step, or checks it in another way than the
+    publish. The helper of Mira asks through its offer (BRAIN-5e): ``record_offer.load``
+    gives None with the org of the row off the flag (``test_workflows_record_offer.py``).
+
+    Mutation: drop ``record_values=`` from one of the five calls -> red."""
+    asks: dict[str, list[str | None]] = {}
+    for path in sorted(Path(catalog_mod.__file__).parent.glob("*.py")):
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id in ("compile_graph", "validate_graph")):
+                given = next((ast.unparse(k.value) for k in call.keywords
+                              if k.arg == "record_values"), None)
+                asks.setdefault(path.name, []).append(given)
+    flag = "studio_write_on(getattr(row, 'organization_id', None))"
+    assert asks == {"copilot.py": ["offer is not None"], "crud.py": [flag], "publish.py": [flag, flag],
+                    "runs.py": [flag]}

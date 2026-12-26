@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/team_chats.md`` §7.15. Code:
 ``gateway/team_channels/files.py``, ``gateway/routes/team_chats/group_files.py``
-and ``gateway/routes/team_chats/wa_door.py``. Migration 847.
+and ``gateway/routes/team_chats/wa_door.py``. Migration 860.
 
 Each request goes through the REAL gateway app and a REAL Postgres, sealed and
 signed by ``_wa_door_kit.py``. The object store is a fake in memory.

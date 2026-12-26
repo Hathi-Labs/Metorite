@@ -88,6 +88,8 @@ TOO_LARGE, TIMED_OUT, STOPPED, FAULT = "too_large", "timed_out", "stopped", "fau
 
 #: The delete of an app meets a copy that runs now.
 BACKUP_RUNS = "A backup of this app is running. Try again in a moment."
+#: An export meets a restore that runs now.
+RESTORE_RUNS = "A restore of this app is running. Try again in a moment."
 
 _JOBS: set[asyncio.Task[None]] = set()
 _GATES: dict[int, asyncio.Semaphore] = {}
@@ -117,11 +119,12 @@ class Backup:
     created_at: Any
     ready_at: Any
     used_at: Any
+    #: None: the backup stays until the owner deletes it (:func:`keep`).
     expires_at: Any
 
 
 _COLUMNS = ("id::text, package_id::text, app_version, reason, state, failure, summary, bytes, "
-            "data_mark, created_at, ready_at, used_at, expires_at")
+            "data_mark, created_at, ready_at, used_at, NULLIF(expires_at, 'infinity') AS expires_at")
 
 #: A row that no job holds now, of one app or of the whole org. The clock is
 #: the clock of the database.
@@ -157,10 +160,13 @@ _ORG_BYTES_SQL = (
     "AND expires_at > now()"
 )
 #: The unused exports of one app, the newest first. A new export may replace them.
+#: A backup that :func:`keep` holds stays until its owner deletes it, so no export
+#: replaces it.
 _UNUSED_SQL = (
     f"SELECT id::text, bytes FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
     "AND package_id = CAST(:pid AS uuid) AND state = 'ready' AND reason = 'export' "
-    "AND used_at IS NULL AND expires_at > now() ORDER BY created_at DESC, id"
+    "AND used_at IS NULL AND expires_at > now() AND expires_at < 'infinity' "
+    "ORDER BY created_at DESC, id"
 )
 _VERSION_SQL = (
     f"SELECT live_version FROM apps WHERE organization_id = {_BOUND_ORG} "
@@ -198,7 +204,7 @@ _RETIRE_SQL = (
     f"UPDATE studio_data_backups SET expires_at = now() WHERE organization_id = {_BOUND_ORG} "
     "AND id = ANY(ARRAY(SELECT id FROM studio_data_backups "
     f"WHERE organization_id = {_BOUND_ORG} AND id = ANY(CAST(:ids AS uuid[])) "
-    "AND used_at IS NULL FOR UPDATE SKIP LOCKED))"
+    "AND used_at IS NULL AND expires_at < 'infinity' FOR UPDATE SKIP LOCKED))"
 )
 #: One audit row for one ready backup, with the counts and the connection.
 _AUDIT_READY_SQL = (
@@ -287,6 +293,10 @@ async def start(db: Any, member: str, package_id: str, *, reason: str = EXPORT,
     When a copy of the app runs already, answer that one with False. The
     caller commits, and then it calls :func:`launch` for a new one."""
     await close_stopped(db, package_id)
+    found = (await db.execute(text(_RUNNING_SQL), {"pid": package_id})).first()
+    if found is not None and found[3] != reason:
+        # A restore holds its row, so the INSERT below would wait for all of it.
+        raise objects_store.StoreBusy(RESTORE_RUNS)
     for _ in range(2):
         row = (await db.execute(text(_START_SQL), {
             "pid": package_id, "reason": reason, "me": member, "via": via,
@@ -295,8 +305,15 @@ async def start(db: Any, member: str, package_id: str, *, reason: str = EXPORT,
             return _backup(row), True
         row = (await db.execute(text(_RUNNING_SQL), {"pid": package_id})).first()
         if row is not None:
+            if row[3] != reason:
+                raise objects_store.StoreBusy(RESTORE_RUNS)
             return _backup(row), False
     raise objects_store.StoreBusy("This app is busy. Try again in a moment.")
+
+
+async def runs(db: Any, package_id: str) -> bool:
+    """True while a copy or a restore of the app runs. It waits for no lock."""
+    return (await db.execute(text(_RUNNING_SQL), {"pid": package_id})).first() is not None
 
 
 async def close_stopped(db: Any, package_id: str | None = None) -> None:
@@ -392,6 +409,15 @@ def launch(organization_id: str, package_id: str, backup_id: str) -> asyncio.Tas
     return task
 
 
+def launch_purge(organization_id: str) -> asyncio.Task[None]:
+    """Delete the ended backups of the org in the background."""
+    task = asyncio.get_running_loop().create_task(
+        _after(organization_id), name="studio-data-purge")
+    _JOBS.add(task)
+    task.add_done_callback(_JOBS.discard)
+    return task
+
+
 def _gate() -> asyncio.Semaphore:
     """One gate for each event loop, because a test runs many loops."""
     loop = id(asyncio.get_running_loop())
@@ -405,7 +431,7 @@ def _sqlstate(exc: DBAPIError) -> str:
     return str(getattr(exc.orig, "sqlstate", "") or getattr(exc.orig, "pgcode", "") or "")
 
 
-async def _beat(organization_id: str, backup_id: str) -> None:
+async def beat(organization_id: str, backup_id: str) -> None:
     """Say that a job holds the backup, or raise :class:`Lost`."""
     async with tenant_session(organization_id) as db:
         if not (await db.execute(text(_BEAT_SQL), {"bid": backup_id})).rowcount:
@@ -415,7 +441,7 @@ async def _beat(organization_id: str, backup_id: str) -> None:
 @contextlib.asynccontextmanager
 async def _turn(organization_id: str, backup_id: str) -> AsyncIterator[None]:
     """One of the :data:`MAX_JOBS` places."""
-    async with queued(_gate(), lambda: _beat(organization_id, backup_id), backup_id):
+    async with queued(_gate(), lambda: beat(organization_id, backup_id), backup_id):
         yield
 
 
@@ -450,7 +476,7 @@ async def run(organization_id: str, package_id: str, backup_id: str) -> None:
         async with _turn(organization_id, backup_id):
             for attempt in range(1, MAX_TRIES + 1):
                 try:
-                    await _beat(organization_id, backup_id)
+                    await beat(organization_id, backup_id)
                     async with asyncio.timeout(BACKUP_TIMEOUT_MS / 1000):
                         await _copy(organization_id, package_id, backup_id)
                     await _after(organization_id)
@@ -496,21 +522,35 @@ async def _copy(organization_id: str, package_id: str, backup_id: str) -> None:
             held -= freed
         if held + size > BACKUP_ORG_BYTES:
             raise _TooLarge(held + size)
-        version = (await db.execute(text(_VERSION_SQL), {"pid": package_id})).scalar_one()
-        mark = await objects_store.data_mark(db, package_id, version)
-        made = await objects_store.copy_to_backup(db, package_id, backup_id)
-        made["file"] = await files_store.copy_files_to_backup(db, package_id, backup_id)
-        objects = [{"id": r[0], "name": r[1], "label": r[2], "fields": r[3],
-                    "records": int(r[4]), "files": int(r[5])}
-                   for r in (await db.execute(text(_SUMMARY_SQL), {"bid": backup_id})).all()]
-        done = await db.execute(text(_READY_SQL), {
-            "bid": backup_id, "version": version, "bytes": size, "mark": mark,
-            "summary": json.dumps({"counts": made, "objects": objects})})
-        if not done.rowcount:
-            raise Lost
-        await db.execute(text(_AUDIT_READY_SQL), {"bid": backup_id})
+        await _write_copy(db, package_id, backup_id, size)
         if old:
             await db.execute(text(_RETIRE_SQL), {"ids": old})
+
+
+async def _write_copy(db: Any, package_id: str, backup_id: str, size: int) -> None:
+    """The rows and the files of the copy, and the state ``ready``."""
+    version = (await db.execute(text(_VERSION_SQL), {"pid": package_id})).scalar_one()
+    mark = await objects_store.data_mark(db, package_id, version)
+    made = await objects_store.copy_to_backup(db, package_id, backup_id)
+    made["file"] = await files_store.copy_files_to_backup(db, package_id, backup_id)
+    objects = [{"id": r[0], "name": r[1], "label": r[2], "fields": r[3],
+                "records": int(r[4]), "files": int(r[5])}
+               for r in (await db.execute(text(_SUMMARY_SQL), {"bid": backup_id})).all()]
+    done = await db.execute(text(_READY_SQL), {
+        "bid": backup_id, "version": version, "bytes": size, "mark": mark,
+        "summary": json.dumps({"counts": made, "objects": objects})})
+    if not done.rowcount:
+        raise Lost
+    await db.execute(text(_AUDIT_READY_SQL), {"bid": backup_id})
+
+
+async def copy_now(db: Any, package_id: str, backup_id: str) -> None:
+    """Fill the backup *backup_id* in the transaction of a restore (STU-MCP S3c). The
+    caller holds the ``apps`` row and the org lock, so no write falls between this
+    copy and the restore. It has no size limit, because nothing may go without it."""
+    size = (await objects_store.data_bytes(db, package_id)
+            + await files_store.render_bytes(db, package_id))
+    await _write_copy(db, package_id, backup_id, size)
 
 
 async def _after(organization_id: str) -> None:
@@ -579,6 +619,47 @@ async def purge_chunk(db: Any, package_id: str, *, limit: int = PURGE_ROWS) -> i
             break
         gone += await _purge_step(db, str(bid), limit - gone)
     return gone
+
+
+_KEEP_SQL = (
+    "UPDATE studio_data_backups SET expires_at = 'infinity' "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:bid AS uuid) AND state = 'ready' "
+    "AND expires_at > now()"
+)
+_LIST_SQL = (
+    f"SELECT {_COLUMNS} FROM studio_data_backups WHERE organization_id = {_BOUND_ORG} "
+    "AND package_id = CAST(:pid AS uuid) AND expires_at > now() "
+    "ORDER BY created_at DESC, id LIMIT :n"
+)
+#: A row that a job holds is not free. The caller then answers busy.
+_END_SQL = (
+    f"UPDATE studio_data_backups SET expires_at = now() WHERE organization_id = {_BOUND_ORG} "
+    "AND id = ANY(ARRAY(SELECT id FROM studio_data_backups "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND id = CAST(:bid AS uuid) AND state <> 'running' FOR UPDATE SKIP LOCKED))"
+)
+#: The most backups that one list gives.
+LIST_MAX = 100
+
+
+async def keep(db: Any, backup_id: str) -> None:
+    """Take the expiry off. No restore can use the backup now, and it may be the only
+    copy, so the owner decides when it goes (STU-MCP S3c)."""
+    await db.execute(text(_KEEP_SQL), {"bid": backup_id})
+
+
+async def list_backups(db: Any, package_id: str) -> list[Backup]:
+    """The backups of the app that still live, the newest first."""
+    await close_stopped(db, package_id)
+    return [_backup(r) for r in (await db.execute(text(_LIST_SQL), {
+        "pid": package_id, "n": LIST_MAX})).all()]
+
+
+async def end(db: Any, package_id: str, backup_id: str) -> bool:
+    """End one backup now, and answer False while a job holds it. The caller commits,
+    and then :func:`drop_expired` deletes the rows."""
+    return bool((await db.execute(text(_END_SQL), {
+        "pid": package_id, "bid": backup_id})).rowcount)
 
 
 async def count(db: Any, package_id: str) -> int:

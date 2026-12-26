@@ -988,8 +988,7 @@ _AGENT_REGISTRY: list[dict] = [
             "Legacy App Workshop editor. Use it ONLY when the member names an "
             "existing App Workshop app (an index.html app) and asks to change "
             "that app. NEVER use it to build a new app, tracker, board, form "
-            "or tool: AI Studio builds those with the studio tools "
-            "(studio_plan, studio_draft, studio_save)."
+            "or tool: AI Studio builds those."
         ),
         "tags": ["workshop", "legacy"],
         "status": "live",

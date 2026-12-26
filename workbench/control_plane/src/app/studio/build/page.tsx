@@ -47,7 +47,9 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
 import CardMenu from "@/components/studio/CardMenu";
+import BackupsSheet, { useDataBackups } from "@/components/studio/BackupsPanel";
 import { usePackageDelete } from "@/components/studio/usePackageDelete";
+import { invalidate } from "@/lib/dataCache";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import RevisionsPanel from "@/components/studio/RevisionsPanel";
 import DraftScreenChecker from "@/components/studio/DraftScreenChecker";
@@ -175,6 +177,10 @@ function Ide({ pkg }: { pkg: string }) {
   const codeFirst = useStudioCodeFirstOn();
   // The same delete as the app page. A deleted app returns to the library.
   const remove = usePackageDelete(pkg, () => router.replace("/studio"));
+  // STU-MCP S3c: the backups of the data. The entry shows only when the server gives the list.
+  const backups = useDataBackups(pkg);
+  const [backupsOpen, setBackupsOpen] = useState(false);
+  const backupItems = backups.shown ? [{ label: "Backups", icon: "DatabaseBackup", onSelect: () => setBackupsOpen(true) }] : [];
   const params = useSearchParams();
   const { isMobile } = useViewMode();
   const rawWatch = useDraftWatch(pkg);
@@ -399,6 +405,7 @@ function Ide({ pkg }: { pkg: string }) {
         {isMobile ? null : OUTSIDE_KIT_LABEL}
       </Button>
       <CardMenu name={draft.name} busy={remove.reading} items={[
+        ...backupItems,
         { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
       ]} />
     </>
@@ -483,6 +490,19 @@ function Ide({ pkg }: { pkg: string }) {
   // saved screen, runs it, and PUTs the result to `/files/check`, so Mira gets an answer with no click.
   // STU-LAND (task 5554): only for an org on STUDIO_CODE_FIRST_ORGS. Off, no hidden check runs, as on main.
   const checker = CODE_SCREENS_ON && codeFirst ? <DraftScreenChecker pkg={pkg} /> : null;
+  // A restore changes the draft, the files, the live version and the records.
+  const onBackupBack = () => {
+    editor.reload();
+    if (FILES_ON) files.reload();
+    invalidate(`studio:package-preview:pkg:${pkg}`);
+    invalidate(`studio:${pkg}:live:`);
+    watch.refresh();
+    setRestores((n) => n + 1);
+  };
+  const backupsSheet = (
+    <BackupsSheet open={backupsOpen} phone={isMobile} onClose={() => setBackupsOpen(false)} pkg={pkg} dirty={editor.dirty || files.dirty}
+      list={backups.list} load={backups.load} onRestored={onBackupBack} />
+  );
   const dialog = (
     <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash} files={filesSeen}
       liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}
@@ -528,12 +548,13 @@ function Ide({ pkg }: { pkg: string }) {
           // STU-RUN-2: the page of an app draws the published version, so the item says so. With none, it draws the draft.
           { label: live ? OPEN_LIVE_APP : "Open app", icon: "ExternalLink", onSelect: () => { if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined)); } },
           { label: OUTSIDE_KIT_LABEL, icon: "Download", onSelect: saveOutsideKit },
+          ...backupItems,
           { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
         ]}
         menuBusy={remove.reading}
         rail={{ open: filesOpen, onToggle: toggleFiles, noun: `the files (${foldKey})` }}
         phone={onePhone} view={phoneView} onView={setPhoneView}
-        dialogs={<>{dialog}{remove.dialog}{checker}</>} />
+        dialogs={<>{dialog}{remove.dialog}{backupsSheet}{checker}</>} />
     );
   }
 
@@ -552,6 +573,7 @@ function Ide({ pkg }: { pkg: string }) {
         {dialog}
         {checker}
         {remove.dialog}
+        {backupsSheet}
       </Frame>
     );
   }
@@ -574,6 +596,7 @@ function Ide({ pkg }: { pkg: string }) {
       {dialog}
       {checker}
       {remove.dialog}
+      {backupsSheet}
     </Frame>
   );
 }

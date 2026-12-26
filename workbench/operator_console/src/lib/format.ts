@@ -379,6 +379,16 @@ export function canActivate(subscriptionStatus: string | null): boolean {
   return subscriptionStatus !== "active";
 }
 
+/**
+ * The seats that ONE price can explain, or null. A price per seat is the revenue
+ * of a month divided by these seats. With seats on two plans that price is false:
+ * the free pilot seats of a second tier would lower it (PLN-5b).
+ */
+export function seatsOnOnePlan(seats: SeatRow[]): number | null {
+  const held = seats.filter((s) => s.purchased > 0);
+  return held.length === 1 ? held[0].purchased : null;
+}
+
 // Overall seats across plans — SEAT counts, never money (the no-summing rule at
 // the top of this file is about paise; seats are not a denomination).
 export function seatsTotals(

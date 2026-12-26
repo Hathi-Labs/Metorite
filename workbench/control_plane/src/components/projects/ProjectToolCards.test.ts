@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 import { unfenced } from "@/lib/fencedText";
 
 import {
+  listLabel,
   VIEW_TOOLS,
   LEGACY_CANCELLED,
   GUARDED_TOOLS,
@@ -482,5 +483,25 @@ describe("the one-card batches of writes.py (2026-10-18)", () => {
       "The 1 task listed above changed. Do not change them again. To retry a row that was not changed, fix it and call update_tasks with that row only.",
     ].join(NL);
     expect(batchNotes(changed)).toEqual([]);
+  });
+});
+
+describe("the title of a my_work read (RSA-2e)", () => {
+  const label = (args: Record<string, unknown>) =>
+    listLabel({ name: "my_work", args } as unknown as Parameters<typeof listLabel>[0]);
+
+  it("names the list that the tool read", () => {
+    expect(label({ view: "waiting" })).toBe("Waiting on other people");
+    expect(label({ view: "NEXT " })).toBe("My Next list");
+    expect(label({ view: "someday" })).toBe("My Someday list");
+    expect(label({ view: "reference" })).toBe("My Reference list");
+    expect(label({ view: "archived" })).toBe("My archive");
+    expect(label({ view: "inbox" })).toBe("My task inbox");
+  });
+
+  it("keeps the title of the assigned list and of new work", () => {
+    expect(label({})).toBe("Assigned to me");
+    expect(label({ view: "assigned" })).toBe("Assigned to me");
+    expect(label({ view: "waiting", untriaged: true })).toBe("New in My tasks");
   });
 });

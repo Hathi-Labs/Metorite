@@ -1252,7 +1252,8 @@ def test_hung_test_fails_within_timeout_and_names_itself(tmp_path):
     r = subprocess.run(
         [sys.executable, "-m", "pytest", str(t), "-q", "-p", "no:cacheprovider",
          "--timeout=2", "-c", str(_ROOT / "pyproject.toml"), "--rootdir", str(tmp_path)],
-        capture_output=True, text=True, timeout=60,
+        # The limit under test is the 2 s above. At a load of 58 the child took over 60 s to start.
+        capture_output=True, text=True, timeout=240,
     )
     assert r.returncode != 0
     assert "Timeout" in r.stdout and "test_sleeps_forever" in r.stdout
@@ -1524,7 +1525,11 @@ def test_the_real_tree_scanners_follow_a_python_change_and_not_a_doc() -> None:
     for path in ("apps/services/gateway/gateway/routes/crm/auto_lead.py", "scripts/gen_artifact_kit.py"):
         out = sel.gate([path])
         for t in scanners:
-            assert out["full"] or f"tests/unit/{t}" in out["files"], (path, t)
+            name = f"tests/unit/{t}"
+            # CIV-33f: the map shows that some of them read nothing below scripts/.
+            left_out = name in sel.scanners_not_reached({name}, [path])
+            assert not left_out or path.startswith("scripts/"), (path, t)
+            assert out["full"] or left_out or name in out["files"], (path, t)
     docs = sel.gate(["project-docs/specs/" + "ci_velocity" + ".md"])
     for t in scanners:
         assert f"tests/unit/{t}" not in docs["files"], t

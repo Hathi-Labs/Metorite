@@ -203,18 +203,24 @@ async def _remember(org_id: Any, row_id: str, content: bytes, keep_s: int) -> No
 # ── The read: with no session open ──────────────────────────────────────────
 
 
-async def read_pending(got: Any) -> Any:
-    """``got`` with its bytes: the read of an IMAP file, if one is due.
+async def read_pending(got: Any, *, db: Any = None) -> Any:
+    """``got`` with its bytes: the provider read, if one is due.
 
     Each caller of ``_fetch_owned_attachment`` calls it, after its session has
-    closed. A file of Gmail or Outlook, a cache hit and a ``stopped`` answer
-    come back as they are.
+    closed. A cache hit and a ``stopped`` answer come back as they are. *db* is
+    only for a caller that still holds its session (``attachments._signed_in``).
     """
-    from gateway.routes.email.transport.attachments import _OwnedAttachment
+    from gateway.routes.email.transport.attachments import (
+        _OwnedAttachment,
+        _PendingFile,
+        _read_file,
+    )
 
-    pending: PendingRead | None = getattr(got, "pending", None)
+    pending: PendingRead | _PendingFile | None = getattr(got, "pending", None)
     if pending is None:
         return got
+    if isinstance(pending, _PendingFile):  # Gmail and Outlook (EM-T4a-4)
+        return await _read_file(got, db)
     read = await read_mail(pending)
     answer = read.files.get(str(got.row.id))
     if answer is None:  # a row that came after the read began

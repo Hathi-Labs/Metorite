@@ -29,6 +29,7 @@ The migration is found by CONTENT, never by number (R1).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -49,7 +50,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._tenant_ladder import exec_ladder_files, tenant_engine_scope
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _seed_account
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
@@ -589,3 +590,176 @@ class TestTheWriterOnRealSql:
         assert _row(promoted.admin_engine, acc) is None
         for kind in sig.SIGNATURE_KINDS:
             assert await _resolve(promoted, promoted.org_b, acc, kind) == _STORED
+
+
+# ── SG-3d: the earlier signatures of a mailbox (§23.3.10) ───────────────────
+
+
+def _earlier(admin_engine, account_id: str):
+    with admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT earlier_renders FROM email_signature_settings "
+            "WHERE account_id = CAST(:a AS uuid)"), {"a": account_id}).scalar()
+
+
+def _entry(**over) -> dict:
+    return {"layout": "classic", "fields": {**_FIELDS, **over}}
+
+
+def _earlier_migration() -> Path:
+    [path] = [p for p in (_ROOT / "infra" / "postgres").glob("[0-9]*_*.sql")
+              if "ADD COLUMN IF NOT EXISTS earlier_renders" in p.read_text(encoding="utf-8")]
+    return path
+
+
+def test_the_earlier_migration_is_expand_only() -> None:
+    sql = "\n".join(line.split("--")[0] for line in _earlier_migration().read_text(
+        encoding="utf-8").splitlines())
+    assert "SET lock_timeout" in sql and "NOT VALID" in sql and "VALIDATE CONSTRAINT" in sql
+    for word in ("DROP", "RENAME", "NOT NULL", "DEFAULT", "UPDATE ", "INSERT "):
+        assert word not in sql.upper().replace("IF NOT EXISTS", ""), word
+
+
+@_DB_GATE
+class TestTheEarlierSignatures:
+
+    def test_the_migration_runs_two_times(self, promoted):  # noqa: F811
+        """From a table with no column, inside one transaction that rolls back."""
+        with promoted.admin_engine.connect() as c:
+            c.execute(text("ALTER TABLE email_signature_settings DROP COLUMN earlier_renders"))
+            for _ in range(2):
+                exec_ladder_files(c, [str(_earlier_migration())])
+                assert tuple(c.execute(text(
+                    "SELECT data_type, is_nullable, column_default"
+                    " FROM information_schema.columns WHERE table_schema = 'public'"
+                    " AND table_name = 'email_signature_settings'"
+                    " AND column_name = 'earlier_renders'")).one()) == ("jsonb", "YES", None)
+                assert c.execute(text(
+                    "SELECT convalidated FROM pg_constraint WHERE conname ="
+                    " 'email_signature_settings_earlier_renders'")).scalars().all() == [True]
+            c.rollback()
+
+    @pytest.mark.parametrize(("value", "ok"), [
+        (None, True), ("[]", True), (json.dumps([{}] * 3), True),
+        # Three entries of the most that the CHECK of ``fields`` lets in.
+        (json.dumps([{"layout": "classic", "fields": {"x": "a" * 16375}}] * 3), True),
+        (json.dumps([{}] * 4), False), ("{}", False), ('"x"', False), ("null", False),
+        (json.dumps(["a" * 51200]), False),
+    ])
+    def test_the_check_holds_the_type_the_count_and_the_size(
+            self, promoted, value, ok):  # noqa: F811
+        _, acc = _box(promoted)
+        _seed_settings(promoted.admin_engine, org=promoted.org_b, account_id=acc)
+
+        def write() -> None:
+            with promoted.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_signature_settings SET earlier_renders ="
+                               " CAST(:v AS jsonb) WHERE account_id = CAST(:a AS uuid)"),
+                          {"v": value, "a": acc})
+        if ok:
+            write()
+        else:
+            with pytest.raises(DBAPIError):
+                write()
+
+    async def _put(self, promoted, acc, owner, entry, **over):  # noqa: F811
+        return await _as(promoted, promoted.org_b, lambda: writer.put_signature_settings(
+            _body(acc, **{**entry, **over}), user=_member(owner, promoted.org_b)))
+
+    async def test_an_edit_keeps_the_old_signature_of_the_bound_tenant(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        _assert_non_priv(app_engine)
+        _flag(monkeypatch, "*")
+        owner, acc = _box(promoted)
+        entries = [_entry(title=f"Title {n}") for n in range(5)]
+        await self._put(promoted, acc, owner, entries[0])
+        await self._put(promoted, acc, owner, entries[0], reply_mode="short")
+        assert _earlier(promoted.admin_engine, acc) is None
+        for entry in entries[1:]:
+            await self._put(promoted, acc, owner, entry)
+        assert _earlier(promoted.admin_engine, acc) == entries[3:0:-1]
+        with app_engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                      {"o": promoted.org_a})
+            assert c.execute(text("SELECT count(*) FROM email_signature_settings "
+                                  "WHERE account_id = CAST(:a AS uuid)"), {"a": acc}).scalar() == 0
+
+    async def test_a_refused_save_keeps_the_list_and_the_row(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        _flag(monkeypatch, "*")
+        owner, acc = _box(promoted)
+        await self._put(promoted, acc, owner, _entry())
+        before = _row(promoted.admin_engine, acc)
+        with pytest.raises(HTTPException):
+            await self._put(promoted, acc, owner,
+                            {"fields": {**_FIELDS, "x": [1e300] * 60}}, mode="custom")
+        assert _row(promoted.admin_engine, acc) == before
+        assert _earlier(promoted.admin_engine, acc) is None
+
+    async def test_old_code_keeps_the_list(self, promoted, app_engine, monkeypatch):  # noqa: F811
+        """The upsert of main names its columns, so it never clears the list."""
+        _flag(monkeypatch, "*")
+        owner, acc = _box(promoted)
+        await self._put(promoted, acc, owner, _entry())
+        await self._put(promoted, acc, owner, _entry(title="Director"))
+        with promoted.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_signature_settings (account_id, organization_id, mode, layout,"
+                " fields, reply_mode) VALUES (CAST(:a AS uuid), CAST(:o AS uuid), 'custom', NULL,"
+                " '{}', 'full') ON CONFLICT (account_id) DO UPDATE SET mode = EXCLUDED.mode,"
+                " layout = EXCLUDED.layout, fields = EXCLUDED.fields, reply_mode ="
+                " EXCLUDED.reply_mode, updated_at = now()"), {"a": acc, "o": promoted.org_b})
+        assert _earlier(promoted.admin_engine, acc) == [_entry()]
+
+    @pytest.mark.parametrize("has_row", [True, False])
+    async def test_two_saves_at_one_time_lose_no_signature(
+        self, promoted, app_engine, monkeypatch, has_row,  # noqa: F811
+    ):
+        """The second save waits at the lock, and then it sees the first one."""
+        _flag(monkeypatch, "*")
+        owner, acc = _box(promoted)
+        if has_row:
+            await self._put(promoted, acc, owner, _entry())
+        locked, go = asyncio.Event(), asyncio.Event()
+        real, calls = sig._next_earlier, []
+
+        def seen(before, **new):
+            calls.append((before.mode, before.fields.get("title")))
+            return real(before, **new)
+
+        monkeypatch.setattr(sig, "_next_earlier", seen)
+
+        async def save(title: str, hold: bool) -> None:
+            async with _tenant_session() as db:
+                if hold:
+                    await db.execute(text(sig.LOCK_SETTINGS_SQL), {"aid": acc})
+                    locked.set()
+                    await go.wait()
+                await sig.save_settings(db, acc, reply_mode="full", mode="template",
+                                        **_entry(title=title))
+
+        async def both() -> None:
+            first = asyncio.create_task(save("First", True))
+            await locked.wait()
+            second = asyncio.create_task(save("Second", False))
+            # The database says that the second save waits for the row.
+            while not _waits(promoted.admin_engine):
+                await asyncio.sleep(0.02)
+            assert calls == []
+            go.set()
+            await asyncio.gather(first, second)
+
+        await asyncio.wait_for(_as(promoted, promoted.org_b, both), 60)
+        assert calls[1] == ("template", "First")
+        assert _earlier(promoted.admin_engine, acc) == [
+            _entry(title="First"), *([_entry()] if has_row else [])]
+
+
+def _waits(admin_engine) -> bool:
+    with admin_engine.connect() as c:
+        return bool(c.execute(text(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            "AND datname = current_database() "
+            "AND query LIKE 'INSERT INTO email_signature_settings%'")).scalar())

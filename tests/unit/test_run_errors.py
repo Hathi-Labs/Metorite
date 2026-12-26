@@ -114,12 +114,13 @@ class TestTheEvent:
     and the no-leak case fails."""
 
     def test_an_unknown_exception_names_no_class_and_no_repr(self):
+        run_id = "9b1d2c3e-aaaa-4bbb-8ccc-dddddddddddd"
         exc = ValueError("('<class \"x.Y\">', APIConnectionError('boom'))")
-        ev = run_error_event(exc, run_id="9b1d2c3e-aaaa")
+        ev = run_error_event(exc, run_id=run_id)
         assert ev["type"] == "RUN_ERROR"
         assert ev["code"] == "unknown"
         assert ev["ref"] == "9b1d2c3e"
-        assert ev["runId"] == "9b1d2c3e-aaaa"
+        assert ev["runId"] == run_id
         # The member-facing fields carry nothing of the exception.
         for field in ("code", "ref"):
             assert "<class" not in ev[field] and "Error" not in ev[field]
@@ -133,8 +134,21 @@ class TestTheEvent:
         assert len(run_error_event(RuntimeError("x" * 9000))["message"]) == 2000
 
     def test_the_ref_is_short_and_readable(self):
-        assert run_ref("3F9C2A1B-77") == "3f9c2a1b"
+        assert run_ref("3F9C2A1B-77aa-4bbb-8ccc-dddddddddddd") == "3f9c2a1b"
         assert re.fullmatch(r"[0-9a-f]{8}", run_ref(None))
+
+    @pytest.mark.parametrize("run_id", [
+        "jo.smith@example.com", "facade.beef@example.com", "+91 98765 43210",
+        "orchestrator:nightly", "3F9C2A1B-77", "\u0436\u0436\u0436", "\ud800",
+    ])
+    def test_a_chosen_run_id_never_shows_in_the_ref(self, run_id):
+        """Task 6818: a caller can choose ``req.run_id``. Mutation: return the
+        first eight letters and digits again, and this fails."""
+        ref = run_ref(run_id)
+        assert re.fullmatch(r"[0-9a-f]{8}", ref)
+        assert ref == run_ref(f" {run_id} ")  # the header drops the spaces
+        plain = "".join(ch for ch in run_id if ch.isalnum()).lower()
+        assert ref != plain[:8] and ref not in plain
 
     def test_the_log_line_carries_the_ref_and_never_the_message(self, monkeypatch):
         from acb_llm import run_errors
@@ -146,7 +160,7 @@ class TestTheEvent:
                 seen.append({"event": event, **kw})
 
         monkeypatch.setattr(run_errors, "_log", _Log())
-        run_error_event(RuntimeError("member words"), run_id="abcdef1234")
+        run_error_event(RuntimeError("member words"), run_id="abcdef12-3400-4bbb-8ccc-dddddddddddd")
         assert seen and seen[0]["ref"] == "abcdef12"
         assert "member words" not in repr(seen)
 

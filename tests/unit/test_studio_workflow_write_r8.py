@@ -714,13 +714,14 @@ async def _make_package(org: str, member: str) -> tuple[str, str]:
 
 
 @pytest.fixture(scope="module")
-def world():
+def world(request):
     """A dedicated phase-4 catalog, a NOBYPASSRLS role, two orgs, a package
-    of each owner, and the workflows that write to them."""
+    of each owner, and the workflows that write to them. A file that borrows
+    this fixture names its own database in ``DB_SUFFIX``."""
     from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
 
     admin_url = make_url(_URL)
-    dedicated = f"{admin_url.database}_studiowf"
+    dedicated = f"{admin_url.database}_{getattr(request.module, 'DB_SUFFIX', 'studiowf')}"
     _clone_promoted_database(admin_url, dedicated)
     ded_admin_url = admin_url.set(database=dedicated)
     eng = create_engine(ded_admin_url, future=True)
@@ -1760,7 +1761,8 @@ def test_a_refusal_ends_cancelled_and_a_fault_ends_failed() -> None:
     from gateway.routes.workflows.engine.runner import _only_refused
 
     for code in record_write.WORDS:
-        assert record_write.is_refusal(code) is (code != record_write.CARD_FAILED)
+        assert record_write.is_refusal(code) is (
+            code not in (record_write.CARD_FAILED, record_write.WRITE_FAILED))
     assert not record_write.is_refusal("no_such_code") and not record_write.is_refusal(None)
     error, ok = {"status": "error"}, {"status": "ok"}
     assert _only_refused(["a"], {"a": error, "b": ok})
