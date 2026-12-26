@@ -68,26 +68,50 @@ export function cleanSignatureHtml(html: string): string {
     // The load list, not the save list: the server removes what a save may
     // not keep, and reports it (D-EM-70). No script and no handler pass.
     ALLOWED_URI_REGEXP: SIG_LOAD_URI,
+    // DOMPurify holds EACH attribute to the list of schemes, unless it is named
+    // here. Without this, `width="120"` is no https address, so a load dropped
+    // it and the logo grew to its full size (SG-3b).
+    ADD_URI_SAFE_ATTR: SIG_ALLOWED_ATTR.filter((a) => a !== "href" && a !== "src"),
     ADD_ATTR: ["target"],
   });
 }
 
 // ── Resizable, draggable image node ───────────────────────────────────────────
 
+/** The size of an image after a drag to `width`. A stored height keeps the ratio
+ *  of the start, because mail apps draw the two numbers as they are. A size that
+ *  gives no ratio loses its height, and the mail app then finds it. */
+export function resizedImage(
+  width: number, start: { width?: unknown; height?: unknown },
+): { width: string; height: string | null } {
+  const [w, h] = [start.width, start.height].map((v) =>
+    /^\d+(\.\d+)?(px)?$/.test(String(v ?? "").trim()) ? parseFloat(String(v)) : 0);
+  return {
+    width: String(width),
+    height: w > 0 && h > 0 ? String(Math.max(1, Math.round((width * h) / w))) : null,
+  };
+}
+
 /** Image node view: click to select, drag the body to move it anywhere in the
  *  signature, drag the corner handle to resize (stored as a width attribute,
- *  which email clients honour). */
+ *  which email clients honour, and a height that keeps the ratio). */
 function ResizableImageView({ node, updateAttributes, selected }: NodeViewProps) {
   const imgRef = useRef<HTMLImageElement>(null);
+  // The size at the load. Each drag takes the ratio from it: at the smallest size
+  // the numbers are too round to give the ratio back.
+  const loaded = useRef<{ src: unknown; width: unknown; height: unknown } | null>(null);
 
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
     const startX = e.clientX;
     const startW = imgRef.current?.offsetWidth ?? 120;
+    const { src, width, height } = node.attrs;
+    if (loaded.current?.src !== src) loaded.current = { src, width, height };
+    const size = loaded.current ?? { width, height };
     const move = (ev: PointerEvent) => {
       const w = Math.max(24, Math.round(startW + (ev.clientX - startX)));
-      updateAttributes({ width: String(w) });
+      updateAttributes(resizedImage(w, size));
     };
     const up = () => {
       window.removeEventListener("pointermove", move);

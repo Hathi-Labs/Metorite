@@ -25329,8 +25329,9 @@ for the three seals, is MERGED as `e1b77461e1` (task 2512, PR 3074), behind the 
 no migration. SG-5b part 1, the kind of a stored draft, is BUILT (task 2513, migration 801).
 SG-5b part 2, the kind at each server writer and at the send of a draft, is BUILT (task 2513,
 no migration). SG-5c, the composers ask by kind, is MERGED as `84492fb68b` (task 2514, PR 4948,
-no migration). SG-3d, the earlier signatures, is BUILT (task 2498, migration 845). SG-3b, SG-3c,
-SG-4 and SG-6 to SG-9 are not built.**
+no migration). SG-3d, the earlier signatures, is BUILT (task 2498, migration 845). SG-3b, the form,
+is BUILT (task 2496), behind the same flag, with no migration. SG-3c, SG-4 and SG-6 to SG-9 are
+not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -25831,6 +25832,12 @@ holds items a, b and d.
 | No public base URL | The upload button is off, with "Image upload is not set up on this server" |
 | Phone width | The same steps, one column. The layouts show as a list |
 | No `people` row for the member | The form starts the name from the session name, else the mailbox address. Each other profile field starts empty |
+| The settings do not load | "Your signature did not load. Try again." with a "Try again" button |
+| The flag is off | The window of before SG-3b, after one request |
+
+SG-3b built each state, with three exceptions. The two company states wait for SG-4: the second row,
+and the `company` half of the third. The `data:` state waits for SG-3c. Until then the editor and the
+save treat a `data:` image as before SG-3b.
 
 #### 23.3.10 The SG-3 slices and routes (spec-auditor, 2026-11-09)
 
@@ -25868,12 +25875,14 @@ already holds each column and CHECK.
 - The form reads the profile through `GET /people/me` (`routes/people/selfservice.py`), and the
   company name through `GET /me` (`routes/admin/me.py`). It needs no new profile route.
 - `people.links` is a JSON object, such as `{"linkedin": "..."}`. The renderer wants a list of
-  `{label, url}`. The form maps the first four keys, and the key becomes the label.
+  `{label, url}`. The form maps the first four that open as a link. The key becomes the label, and
+  the form writes "LinkedIn" and "GitHub" as the brands do.
 - `people.phone` is one column in the private tier. It starts the Phone field only. Mobile
   starts empty. SG-Q3 (answered): the form leaves Phone empty, with a "Use my profile phone"
   button.
 - "Edit as HTML" saves the HTML through `PUT /email/assistant/settings` first. Only then does it
-  set `custom`. A cancel then loses no layout signature.
+  set `custom`. A cancel then loses no STORED signature. An edit that is not saved ends with the
+  window.
 - For a `custom` row, the `html` of the SG-3a PUT answer is the render of the kept layout. The
   send uses the stored HTML. So the form must not show that `html` as the live signature of a
   `custom` row.
@@ -25959,7 +25968,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-2** | The renderer, the five layouts, the signature table (mode, layout, fields, `reply_mode`), the resolver at each reader of 23.3.3, the grep fence, the preview route | HIGH (migration, the send path) | AGENT-SAFE, dark | SG-1 | 2178, merged (`623948e7f`) |
 | **SG-3** | The member form. Four slices (23.3.10) | — | — | SG-2 | 2179 (parent) |
 | **SG-3a** | The writer: `GET` and `PUT /email/signature/settings`, the owner check, the hosted-image rule. No UI, no migration | HIGH (a writer to a FORCE-RLS table, the content of sent mail) | AGENT-SAFE, dark | SG-2 | 2495, built |
-| **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496 |
+| **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496, built |
 | **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497 |
 | **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498, built |
 | **SG-4** | The company signature: the `org_settings` key, the admin section, "Use the company signature" | STANDARD | AGENT-SAFE, dark | SG-2 | 2180 |
@@ -26056,11 +26065,65 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   can refuse a map that passes the size rule. The writer maps 23514 to 422.
 - The writer maps 40P01, 40001 and 55P03 to 409, a class 22 error to 422, and 23503 to 404.
   23503 means that a disconnect removed the mailbox during the save.
-- The UI sends no request to the two routes yet, so `chat_parity.py` needs no row. SG-3b adds
-  the UI calls and the rows.
+- SG-3a added no UI call, so it added no row to `chat_parity.py`. SG-3b added both.
 - Fences: `test_email_signature_writer.py`, `test_email_signature_settings_r8.py`
   (`TestTheWriterOnRealSql`), and a case each in `test_email_owner_scope_fence.py` and
   `test_email_account_ref.py`. 14 mutations went red (first build).
+
+**SG-3b as built (2026-12-26): the form.** These points narrow 23.3.1, 23.3.9 and 23.3.10:
+
+- `SignatureSetup.tsx` is the window, and `SignatureForm.tsx` holds its parts. `signatureForm.ts`
+  holds the logic with no DOM. The editor is the same `SignatureEditor` as before.
+- No answer of today names the flag. So the window sends `GET /email/signature/settings` when it
+  opens, and it shows "Loading your signature…" until the answer. A 404 draws the window of before,
+  after that one request. A member who may not send from
+  the mailbox gets the same 404, and the same window.
+- The gallery draws a grey box for a logo or a photo that the member did not add. Without it, three
+  layouts look the same. The box is in the gallery only, and no save sends it.
+- A mailbox with an own signature opens in the editor, with "Try a layout". A new layout signature
+  starts with Short for replies. A mailbox that has a signature keeps its choice (SG-Q2).
+- For free HTML the reply choice shows Full and None. The free HTML has no short form, so the server
+  sends the full one for `short`.
+- "Edit as HTML" starts from the drawn layout. The editor cannot hold each style of a layout, so an
+  edit can change the spacing and the colours. With no edit, the
+  form sends the drawn HTML unchanged. The server then cleans it, as each HTML save. The clean adds
+  spaces in `style` and removes `role="presentation"`, so the stored bytes differ from the drawing.
+- The line above the editor says what the mail carries now, by the stored mode, and what a save does.
+  When a free signature exists, it says that Save replaces it, and offers "Use my earlier signature".
+- "Dark" is an estimate. It inverts the colours and keeps the pictures, as some mail apps do.
+- The editor dropped `width` and `height` of an image at load, because DOMPurify held each attribute
+  to the list of schemes. SG-3b repaired that. The repair also runs with the flag off.
+- The flag reads `*` in the snapshot of 23.5. So the form can be live at the release, and not dark.
+
+**SG-3b fix round 1 (2026-12-26).** The diff review found these points:
+
+- `signatureWindow.ts` holds the steps of the window as pure functions. A change of a field builds on
+  the state of now, so an upload that ends late erases no text. The uploads live above the form, so a
+  change of the layout loses neither the picture nor its error. Save waits for an
+  upload of the form. A line says so, or shows the error, where the picture has no row.
+- The saved view draws and saves the stored signature only. When the member leaves changes in the
+  form, the view says so, keeps them for Edit, and offers "Drop my changes". A save of the reply
+  choice there keeps the window open while such changes exist.
+- The member's own text and the text drawn from a layout are two drafts. Back brings the own text
+  back. When a changed detail replaces an edit of the drawing, the window says so.
+- During a save, and while a drawing loads, the window locks its fields and its steps. Only the close
+  works then.
+- A drawing keeps the layout and the fields that it came from. A save of the HTML stores those, and
+  not the open changes of the form.
+- **Known gap (task 2642).** Save in the HTML editor does not wait for an image upload of that editor.
+  An image that arrives after the save is not in the signature.
+- "Edit as HTML" asks for the name, as Save does. With each field empty, a save could store an empty
+  signature.
+- After a save of the HTML, the window has no layout view to go back to.
+- A drag of an image in the editor writes the width and a height that keeps the ratio. This repair
+  also runs with the flag off.
+- A member who may only send from a shared mailbox reads the next step at a save of the HTML too.
+- A save drops the forms of the composer first, and then reads them again. A read that began before
+  the save does not put the old forms back. The settings page takes the signature only from that
+  read.
+- `compact` draws Mobile when Phone is empty, so its form shows both fields and says so.
+- **Known limit.** Escape, the close button and a click outside the window end an edit that is not
+  saved. The shared `Modal` does this in each window of the assistant.
 
 **SG-3a fix round 1 (2026-11-22).** The verifier and the diff review found these points:
 
@@ -26460,6 +26523,11 @@ person who flips it names the flag and the box in the same message.
 | A request that names no kind keeps the body of before. A mail that comes back keeps its kind | `src/app/email/lib/composeAssistBody.test.ts`, `src/app/email/lib/sendFailure.test.ts` (SG-5c) |
 | A text from before an edit keeps its one signature in each send, save, card and schedule. In doubt the mail gets the signature of now | `tests/unit/test_email_signature_resolver.py` section 13, `tests/unit/test_email_draft_kind_r8.py` (R8), `signatureCases.json` rows m1 to m9, n1 to n12, o1 to o5 and p1 to p21 (SG-3d) |
 | A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
+| With the flag off, the window sends one request and then draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
+| The form shows the fields that the renderer draws, for each layout | `signatureLayouts.json`, read by `signatureForm.test.ts` and `tests/unit/test_email_signature_render.py` (SG-3b) |
+| The saved view saves the stored signature only. An upload that ends late, a second draft and a failed refresh lose no text and keep no old signature | `src/app/email/lib/signatureWindow.test.ts`, `signatureForm.test.ts` and `signature.test.ts` (SG-3b fix round 1, vitest) |
+| The preview frame runs no script | `src/lib/htmlSinks.test.ts` and `signatureForm.test.ts` (SG-3b) |
+| The editor keeps the size of an image when it loads the HTML, and its ratio after a drag | `src/app/email/components/SignatureEditor.test.ts` (SG-3b) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
 | The preview route answers 404 with the flag off, renders with the renderer of the send, and writes nothing | `tests/unit/test_email_signature_resolver.py` (SG-2) |
@@ -26548,7 +26616,7 @@ decision.
 | **SG-Q3** | `people.phone` is private. A signature goes to people outside the company. Should the form fill Phone from the profile? | No. Leave Phone empty, with a "Use my profile phone" button | SG-3b |
 | **SG-Q4** | A draft written before a signature edit gets two signatures at the send. Fix it now in SG-3d (one migration), or in SG-5? | SG-3d, before any flip of the flag | SG-3d |
 | **SG-Q5** | Warn on a dark logo when 10% or more of it is clear and 50% or more of it is dark? | Yes. The owner may tune the numbers later | SG-3c |
-| **SG-Q6** | Until SG-5, `short` and `none` change only the reply card and a forward with no signature. Should the form show the reply choice with a note, or hide it until SG-5? | Show it, with the note "Replies use this from the next update" | SG-3b |
+| **SG-Q6** | Until SG-5, `short` and `none` change only the reply card and a forward with no signature. Should the form show the reply choice with a note, or hide it until SG-5? | Show it, with the note "Replies use this from the next update". The note was for the time before SG-5. SG-5a to SG-5c merged first, and a reply follows the choice now. So SG-3b shows the choice with no note | SG-3b |
 
 ---
 

@@ -11,7 +11,7 @@
 
 import { getAssistantSettings } from "./api";
 import { canHoldAQuote, earlierEnd, splitTrailingQuote, trailingQuoteStart } from "./quoting";
-import type { MailKind } from "./types";
+import type { AssistantSettings, MailKind } from "./types";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
  *  that a mail of that kind carries none. */
@@ -30,6 +30,10 @@ export const NO_FORMS: SignatureForms = { new: "", reply: "", forward: "", held:
 // Signatures rarely change within a session; cache per account so every
 // composer open doesn't re-fetch the settings row.
 const _cache = new Map<string, SignatureForms>();
+// One number for each account. A save adds one, so a read that began before the
+// save never puts the old forms back in the cache.
+const _saves = new Map<string, number>();
+const savesOf = (accountId: string) => _saves.get(accountId) ?? 0;
 
 /** Client-side fallback rendering for older gateways that don't return
  *  `signature_text` — mirrors the server's html_to_text (br/block tags →
@@ -47,6 +51,47 @@ export function signatureHtmlToText(html: string): string {
   return s.trim();
 }
 
+/** The forms that one settings answer names. */
+function formsOf(s: AssistantSettings | undefined): SignatureForms {
+  const text =
+    (s?.signature_text ?? "").trim() ||
+    signatureHtmlToText((s?.signature || "").trim());
+  const reply = s?.signature_text_reply?.trim() ?? text;
+  const forward = s?.signature_text_forward?.trim() ?? text;
+  const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
+  return {
+    new: text, reply, forward, held: [...new Set(known.filter(Boolean))],
+    earlier: s?.signature_texts_earlier?.filter(Boolean),
+  };
+}
+
+/** Drop the forms of a mailbox. A saved signature calls it at once, so a refresh
+ *  that fails leaves no old signature behind (SG-3b). It answers the number of
+ *  this save. */
+export function dropSignatureForms(accountId: string): number {
+  const save = savesOf(accountId) + 1;
+  _cache.delete(accountId);
+  _saves.set(accountId, save);
+  return save;
+}
+
+/** Read the signature again after a save, so the next composer opens with the
+ *  new one (SG-3b). `apply` gets the answer for the settings page. A later save
+ *  makes the answer old, and then neither the cache nor the page takes it. */
+export async function refreshSignatureForms(
+  accountId: string, apply: (s: AssistantSettings) => void,
+): Promise<void> {
+  const save = dropSignatureForms(accountId);
+  try {
+    const s = await getAssistantSettings(accountId);
+    if (save !== savesOf(accountId)) return;
+    _cache.set(accountId, formsOf(s));
+    apply(s);
+  } catch {
+    // The cache stays empty, so the next composer reads again.
+  }
+}
+
 /** Each form of the account's signature, from one cached read (all "" when
  *  unset or on a failure). An older gateway sends one text, so each kind has it.
  *
@@ -59,19 +104,11 @@ export async function getSignatureForms(
   if (!accountId) return NO_FORMS;
   const hit = fresh ? undefined : _cache.get(accountId);
   if (hit !== undefined) return hit;
+  const saves = savesOf(accountId);
   try {
     const s = await getAssistantSettings(accountId);
-    const text =
-      (s?.signature_text ?? "").trim() ||
-      signatureHtmlToText((s?.signature || "").trim());
-    const reply = s?.signature_text_reply?.trim() ?? text;
-    const forward = s?.signature_text_forward?.trim() ?? text;
-    const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
-    const forms: SignatureForms = {
-      new: text, reply, forward, held: [...new Set(known.filter(Boolean))],
-      earlier: s?.signature_texts_earlier?.filter(Boolean),
-    };
-    _cache.set(accountId, forms);
+    const forms = formsOf(s);
+    if (saves === savesOf(accountId)) _cache.set(accountId, forms);
     return forms;
   } catch {
     // A failed read keeps the forms that the session knows. With none, no
