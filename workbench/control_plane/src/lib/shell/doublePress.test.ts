@@ -8,9 +8,16 @@
  *
  * The runner has no DOM, so a mock of `Button` keeps the props of each button.
  *
- * Mutations, each one red here: take `isSecondPress` out of one button of
+ * A pick in a menu counts as the first press too: the menu closes, and the
+ * second tap lands on the row that was under it.
+ *
+ * Mutations, each one red here: take the note out of `pickItem`, or take
+ * `isSecondPress` out of one button of
  * `FeedCard`, `NeedsYouCard`, `ReminderActs` or `NextActionsCard`.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { createElement, Fragment, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +43,7 @@ vi.mock("./reminderActions", async (orig) => ({
   useReminderActions: () => ({ pending: new Set(), done, snooze: () => {} }),
 }));
 
+import { pickItem } from "@/components/ContextMenu";
 import NextActionsCard from "@/app/tasks/components/NextActionsCard";
 
 import { readFeedAnswer } from "./feed";
@@ -168,5 +176,33 @@ describe.each(surfaces)("the Done of %s", (_name, draw) => {
     acts[0](press(2300, { detail: 0, clientX: 0, clientY: 0 }));
     acts[1](press(2400, { detail: 0, clientX: 0, clientY: 0 }));
     expect(done).toHaveBeenCalledTimes(6);
+  });
+});
+
+describe("a pick in the menu of a feed row on a phone", () => {
+  it("runs, and its second tap does not reach the Done under the menu", () => {
+    const [under] = buttons(feedRows("row"), /^Done: /);
+    const pick = vi.fn();
+    const close = vi.fn();
+    pickItem(press(0), { onSelect: pick }, close);
+    under(press(200));
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(done).not.toHaveBeenCalled();
+    under(press(900));
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs at once after the tap that opened the menu", () => {
+    const pick = vi.fn();
+    pickItem(press(0), { onSelect: pick }, () => {});
+    pickItem(press(100, { detail: 2 }), { onSelect: pick }, () => {});
+    expect(pick).toHaveBeenCalledTimes(2);
+  });
+
+  it("is how the one menu picks an item", () => {
+    const src = readFileSync(join(process.cwd(), "src/components/ContextMenu.tsx"), "utf8");
+    expect(src).toContain("onClick={(e) => pickItem(e, it, onClose)}");
+    expect(src.match(/\.onSelect\(\)/g)).toHaveLength(1);
   });
 });

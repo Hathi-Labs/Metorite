@@ -5,6 +5,7 @@ import { useClampedMenu } from "@/lib/menuClamp";
 import AppIcon from "@/components/Icon";
 import type { ThemedIcon } from "@/components/Icon";
 import { useEffect } from "react";
+import { isSecondPress, type PressEvent } from "@/lib/repeatPress";
 
 /**
  * THE right-click menu (WS-27bd item 5).
@@ -43,6 +44,17 @@ export type CtxItem =
 
 /** The items the arrow keys move between. */
 const MENU_ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
+
+/**
+ * Pick one item, and close the menu. The pick always runs. It notes its press
+ * first: the menu closes at once, so the second tap of a double tap lands on
+ * what was under it, and a guarded Done there must ignore it (task 6714).
+ */
+export function pickItem(e: PressEvent, item: { onSelect: () => void }, onClose: () => void): void {
+  isSecondPress(e);
+  item.onSelect();
+  onClose();
+}
 
 export function ContextMenu({
   x,
@@ -135,10 +147,7 @@ export function ContextMenu({
               type="button"
               role={it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
               aria-checked={it.checked === undefined ? undefined : it.checked}
-              onClick={() => {
-                it.onSelect();
-                onClose();
-              }}
+              onClick={(e) => pickItem(e, it, onClose)}
               className={[
                 "tech-transition flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-secondary",
                 it.danger ? "text-destructive" : "text-foreground",
