@@ -166,7 +166,7 @@ export function openedLines(sync: Record<string, unknown>, ahead?: (table: strin
     const given = (v: unknown, does: string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
       `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${key}»`).join(", ")} in «${ahead(o)}»`);
     return [
-      ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the sensitive field «${key}» in «${ahead(o)}».`),
+      ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}».`),
       ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
       ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
       ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
