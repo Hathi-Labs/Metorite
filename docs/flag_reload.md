@@ -1533,8 +1533,11 @@ With the flag off, no act reads or writes the two columns of the rule. An act
 from before a flip on has no protection. A flip off and on again is safe: each
 status write between the two ends the older act.
 
-⚠️ Do not flip it before part 2b of task 6501 is live. Until then, nobody sends
-a label again that the mail server refused.
+The same flag turns on the sweep of part 2b (`automation/label_sweep.py`). In
+each sync cycle it sends a label again that the mail server refused.
+
+⚠️ Do not flip it before part 2b of task 6501 is on production. §6.6 lists what
+must be true first ("Before the flag goes on").
 
 Its one reader is
 `gateway.routes.email.automation.stale_labels.stale_label_on`. Each sync asks
