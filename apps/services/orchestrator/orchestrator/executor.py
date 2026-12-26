@@ -6819,7 +6819,12 @@ def _bind_run_identity(event_payload: Any, agent_name: str = "") -> Any:
             _bind_memory_user_id,
             _get_memory_user_id,
         )
-        binding = _bind_memory_user_id(_payload_user(event_payload))
+        # Task 6876: a run in a shared chat, and each run inside it, keeps the
+        # memory of the room that the route bound. A member that the payload
+        # names never replaces it, or ``save_memory`` writes the facts of the
+        # room into that member's private memory. An empty name inherits.
+        in_room = _get_memory_user_id().startswith("room:")
+        binding = _bind_memory_user_id("" if in_room else _payload_user(event_payload))
         if not _get_memory_user_id():
             # Not an error: a platform run (cron, reconciler, an event with no
             # person behind it) legitimately has nobody. Logged because the

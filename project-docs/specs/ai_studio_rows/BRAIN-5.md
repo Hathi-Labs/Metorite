@@ -2,9 +2,9 @@
 
 **5a to 5e and 5d-2 are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686 to 6690 and 6774).** The default is empty, and the six slices have no migration. 5d is the server part, and 5d-2 is the editor.
 
-**5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration.
+**5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. **5f-2, the editor of the condition, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6847).**
 
-**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. 5f-2, 5f-3b and 5f-3c are 📋 SPEC'D.
+**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. 5f-3b and 5f-3c are 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -39,7 +39,7 @@ Task: 6538
 | **5d-2** | 6774 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a value of the record |
 | **5e** | 6690 | HIGH | 🔨 BUILT, dark. The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 | **5f-1** | 6821 | HIGH | 🔨 BUILT, dark. A workflow starts only when one field of the record gets one value. Server only |
-| **5f-2** | 6847 | STANDARD, UI | 📋 SPEC'D. The editor sets the condition, and the helper names it. It needs 5f-1 and 5d-2 |
+| **5f-2** | 6847 | STANDARD, UI | 🔨 BUILT, dark. The owner sets the condition in the trigger form, and the helper names it |
 | **5f-3a** | 6855 | HIGH | 🔨 BUILT, dark. The owner is told of each match that ends with no card. Server only |
 | **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
 | **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
@@ -254,7 +254,7 @@ A record change in app A writes one record in app B through a published workflow
 7. **A stored write.** A write with an equal `studio_write_prints` entry stays, for each member. Each member may take it out through the helper.
 8. **A bad write.** The model gets one repair round. A write that is still bad gives no graph, and a plain reply replaces the words of the model. It says that the workflow did not change, because a new code module can stay in the library. The chat tool saves a graph that has issues, so an issue is not enough.
 9. **The values of the record.** The check of the helper takes them for an org on the flag. So the helper can finish an edit of a workflow of 5d.
-10. **No condition from the helper.** A trigger can hold a condition on one field since 5f-1. The helper of Mira cannot set it before 5f-2. The event of a record change names the record and holds no value, so the graph cannot test one. The helper says that each change of a request asks the owner. In a workflow with a Studio write, no other new or changed node may name `{{trigger.record.…}}`. A condition on the stage of a CRM deal stays possible.
+10. **The condition is in the trigger.** The event of a record change names the record and holds no value. So "only when the status is approved" is a condition of the trigger (5f), and the graph cannot hold it. The helper builds the step and names the condition that the owner adds (5f-2). With no condition, it says that each change of a request asks the owner. In a workflow with a Studio write, no other new or changed node may name `{{trigger.record.…}}`. A condition on the stage of a CRM deal stays possible.
 11. **The shape.** The code gives the pair the labels, the approval message and the keys of `studioWritePair` in `studioWrite.ts`. A blank value goes out, and so does a `source` that no value uses.
 12. **The trigger.** The graph cannot hold it, so the code adds the words to the reply. They name the app and the kind of record.
 
@@ -352,11 +352,43 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 - The code reads the record with no lock. A change in the instant of the write comes too late, as in 5d.
 - Each member who reads the workflow reads the value in its trigger, as each other setting.
 
-**Out of scope:** the editor and the helper (5f-2), the message to the owner (5f-3a), the later start (5f-3b) and the repeat (5f-3c). "Or", "is not", a second condition, money, a relation and a deleted record are out too. So is a scan of old records.
+**Out of scope of 5f-1:** the editor and the helper (5f-2), the message to the owner (5f-3a), the later start (5f-3b) and the repeat (5f-3c). "Or", "is not", a second condition, money, a relation and a deleted record are out too. So is a scan of old records.
 
 **Flag and migration.** The flag is `WORKFLOW_STUDIO_WRITE_ORGS`, read by `core.studio_write_on` only. No migration.
 
 **Fences**: `test_workflows_record_condition.py` and `test_workflows_record_condition_r8.py` (R8).
+
+## 5f-2, the editor of the condition
+
+Task 6847. `lib/recordCondition.ts` holds the rules, and `StudioCondition.tsx` draws them in the trigger form. The gateway still decides at the save, at the door and at the write.
+
+**What a person does.** The owner opens the trigger and picks the app and the kind of record. Under them, the form says "Starts on Each change". The owner picks a field, and then a value. The form then reads "Only when Status becomes Approved". A save stores it.
+
+1. **One source of the rules.** `GET /workflows/catalog` sends the types and the events as `record_write.condition`, from `record_condition.offer`. The secret names and the kinds of rule that compute a field come from 5c and 5d-2. The closed fields come from `recordValues.sourceView`, the function of the value picker. So the editor holds no second list.
+2. **The list** holds only a field with one value. The types are `text`, `select`, `number`, `date` and `checkbox`. A computed field, a sensitive field and a secret name are out. So is a field that the owner may not read.
+3. **"Becomes" and "is".** For an updated record, the form says "becomes", and that a record that already has the value starts nothing. For a created record it says "is", and that this event does not hear a later change.
+4. **A condition never leaves in silence.** A trigger that lost its condition would start at each change. So another app, another list or another event keeps the condition, and the form says why it does not fit. A field with no value yet does not save: the gateway answers 422.
+5. **A stored condition that no longer fits** shows its reason and the button "Remove the condition". Examples are a lost field, a lost option, another type and a closed list. A condition that did not change still saves.
+6. **Another member** reads one sentence with the key of the field. This view starts no read and has no control for the condition.
+7. **The cards that wait.** A published workflow can have an approval card that waits. The form says that a new or changed condition ends such a card. After the yes, it writes nothing. A card whose change meets a condition of the workflow still writes. `refusal_at_write` reads the triggers as they are at the write. The sentence does not show when the event is off. It also does not show when another event hears the same change with no condition, because then each card writes.
+8. **The helper.** `record_offer.py` tells the model to name the condition in its reply, with the label of the field and the value. The code adds one sentence about it to the reply. No tool and no key of the graph is new.
+9. **The flag off.** The catalog has no `record_write`, so each screen is as before. A save that changes a trigger sends the stored condition back as it was.
+10. **The focus.** After a choice and after Escape, the focus is on the button that opened the list. "Remove the condition" gives it to the list of fields.
+11. **A save sends the triggers only when they changed.** The gateway replaces them as a whole, and it keeps them when the save has none. So an old tab does not remove a new condition with a change of the name. Another member can save the steps with no 403.
+12. **A new event has a key of its own on the screen.** So its controls stay with it when another trigger leaves. No save sends the key.
+
+**A repair of 5d-2.** "Fixed value" can take its own list off the screen, when the workflow has two sources. The focus then fell to the page. Now it goes to the control of the field.
+
+**The limits that stay.**
+
+- The gateway names the unread fields of an installed app only for an org with `can` in the app answer. For each other org, the list can hold a field that the save then refuses.
+- The form does not say that the source app is paused. The save says it.
+- The helper does not check the name or the value of the condition in the reply of the model. The owner picks both from the lists.
+- The view of another member names the key of the field and not its label, because it starts no read.
+- The date shows in the form of the browser.
+- **The last save of a trigger wins.** The gateway has no version check for a workflow. When the owner changes a trigger in an old tab, that save replaces all triggers. A condition that was set after the tab was opened then goes, with no message.
+
+**Fences**: `recordCondition.test.ts`, `StudioCondition.test.tsx`, `StudioCondition.live.test.tsx`, `saveKeepsDetail.test.ts`, `recordValues.test.ts`, `test_workflows_record_condition_r8.py`, `test_workflows_node_offer.py` and `test_workflows_record_offer.py`. `recordCondition.json` holds the cases, and the two sides run them.
 
 ## 5f-3a, the owner is told of each lost match
 

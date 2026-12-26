@@ -1072,6 +1072,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S3d | 6516 | BUILT 2026-12-24, dark behind `STUDIO_DATA_MIGRATE_ORGS`. The migration of an app that the organization or a group installed: the prepared version, the press of the owner, and the restore of such an app | HIGH, it changes an app of other members | S3c | `tests/unit/test_studio_data_prepared_r8.py` (new, R8): no version goes live before a person presses |
 | S3e | 6739 | The join gives a record view of `data/<object>.json` its object, and `studio_check` names a view that shows nothing, because it names no object or no source. A save still takes such a view. The zip upload checks first, so it asks for the repair | STANDARD, a shared join | S0 | `tests/unit/test_studio_folder.py`: `test_a_view_in_a_data_file_shows_the_object_of_that_file`, `test_the_check_finds_an_object_where_the_page_finds_it` |
 | S3f | 6864 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A restore names each role that reads a sensitive field again, before the press, in the answer and in the audit row. The version that comes back names each stored level | HIGH, who sees a sensitive field | S3d | `tests/unit/test_studio_data_restore_r8.py`: `test_r8_a_restore_says_who_reads_a_sensitive_field_again` (R8). The flip of the flag waits for this slice |
+| S3g | 6869 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A migration names a workflow whose start condition reads a field, a type or an option that goes | STANDARD | S3f | `tests/unit/test_studio_data_prepared_r8.py`: `test_r8_a_start_condition_that_no_record_can_meet_is_stale` (R8) |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
 
 #### The flags
@@ -1222,7 +1223,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 5. **The gates.** The press uses the gates of `POST .../install`: the right `studio:publish`, the consent, and the approval of the version. With `STUDIO_SELF_INSTALL_ORGS` the press of the owner is the approval. Without it, another holder of `studio:publish` approves the prepared version first, and the box asks for that.
 6. **Only a person presses.** An agent, a run and a sandbox call are 403. No edge tool names the two routes (`NEVER_ON_THE_EDGE`).
 7. **The restore.** The owner restores such an app too, and the installs move with it. When the version of the backup is still live, no install moves. An agent gets 409 `installs_behind`. With an org install, the old version needs an earlier approval. The consent holds when each install agreed to the same terms before, by its audit row. A removal of the install ends that agreement. Else the answer is 409 `approval_needed`, and the text says to remove that install first. A restore that leaves a sensitive field out of `exports` asks for other terms, so no install agreed to them before. The answer is then 409 `approval_needed`.
-8. **The workflows.** The answer lists each published workflow with an enabled trigger that starts on a table or a timer that goes. It names only the workflows of this member, and the box counts the others.
+8. **The workflows.** The answer lists each published workflow with an enabled trigger that starts on a table or a timer that goes. It also lists one whose start condition no record can meet: the field goes, a condition can no longer read it, or the value does not fit it (S3g). Each workflow counts once for a table. It names only the workflows of this member, and the box counts the others.
 
 **The restore (S3c).** `studio_restore_data` takes `package_id`, `backup_id`, `tree_sha` and `idempotency_key`. Its route is `POST /studio/packages/{id}/backups/{backup_id}/restore`.
 
@@ -2301,7 +2302,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a to 5f-1 and 5f-3a built, dark, 2026-12-26, task 6855) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a to 5f-3a built, dark, 2026-12-26, task 6855) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
@@ -2312,6 +2313,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9** | 🔨 9a BUILT, dark (2026-12-23, task 6542). 9b BUILT, dark (2026-12-24, task 6660) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-9.md) |
 | **BRAIN-9b** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-24, task 6660) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
 | **BRAIN-9c** | open | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9c.md) |
+| **BRAIN-9d** | 🔨 BUILT (2026-12-25, task 6777) | STD | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9d.md) |
 | **BRAIN-10** | open, three slices, audited 2026-12-24 | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | open, audited 2026-12-25 | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
 

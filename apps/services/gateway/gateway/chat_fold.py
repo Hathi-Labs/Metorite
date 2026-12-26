@@ -505,7 +505,7 @@ async def _run_authority(
 
     token = None
     try:
-        from acb_auth import resolve_session_access
+        from acb_auth import access_label, resolve_session_access
 
         bound = current_tenant()
         if organization_id and bound != str(organization_id):
@@ -519,11 +519,10 @@ async def _run_authority(
         folded, members = await resolve_session_access(thread_id, actor)
         if len(members) < 2:
             return None
-        caps = sorted(
-            c for c in folded.allowed
-            if c.startswith(("integrations:use:", "agents:run:"))
-        )
-        return {"members": sorted(members), "caps": caps}
+        # Task 6875: ``v`` 2 says that the caps are true. The old label read
+        # ``folded.allowed``, which holds the exceptions of one person and is
+        # empty after a fold, so it named nothing.
+        return {"v": 2, "members": sorted(members), **access_label(folded)}
     except Exception:
         # A clearance we could not compute must not become a clearance of
         # "none" — that would mark the turn as freely readable. NULL means

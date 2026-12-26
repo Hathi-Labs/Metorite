@@ -6,9 +6,10 @@ workflow starts only when that field BECOMES that value. ``core.studio_write_on`
 reader of the flag. With an org off the flag, a stored ``when`` starts nothing, because
 ``triggers.event_trigger_matches`` refuses the key.
 
-**Three callers.** ``crud.py`` asks :func:`problem` and :func:`save_problem` at a save.
+**Four callers.** ``crud.py`` asks :func:`problem` and :func:`save_problem` at a save.
 ``triggers.dispatch_event`` asks :func:`starts` for each workflow that hears the event.
 ``record_write.refusal_at_write`` asks :func:`refusal_at_write` before the claim.
+``studio/data_publish.py`` asks :func:`gone` after a migration of the app (STU-MCP S3g).
 
 **"Becomes".** The history row of the write (``change_id``) names the field, its new value
 matches, its old value does not, and the record holds the value now. For a created record,
@@ -87,6 +88,14 @@ _clock = time.monotonic
 # ── The shape ───────────────────────────────────────────────────────────────
 
 
+def offer() -> dict[str, list[str]]:
+    """What the trigger form needs to list only the fields that :func:`save_problem` takes
+    (BRAIN-5f-2): the types and the events. It is the offer and no check. The kinds of rule
+    that compute a field and the secret names are in the same answer (``catalog.py``).
+    Fence: ``recordCondition.json``, which the tests of the gateway and the editor read."""
+    return {"types": sorted(TYPES), "events": sorted(_OP_OF)}
+
+
 def of(config: Any) -> Any:
     """The ``when`` of a trigger config, or None."""
     flt = config.get("filter") if isinstance(config, Mapping) else None
@@ -140,6 +149,19 @@ def _unfit(when: Mapping[str, Any], fields: Iterable[FieldSpec]) -> str | None:
     except ConstraintError:
         return f"The value of the condition is not a value of the field '{when['field']}'"
     return None
+
+
+def gone(when: Any, obj: Any) -> bool:
+    """True when no value of a record of *obj* can meet *when* (STU-MCP S3g). *obj* is the stored
+    list of the app. The field is not there, a rule fills it, a condition may not show it, or the
+    value does not fit it. The rights of the workflow owner are not a part of it. Pure."""
+    from gateway.routes.workflows.record_write import _must_hide
+
+    if not isinstance(when, Mapping) or set(when) != {"field", "value"}:
+        return True
+    field = next((f for f in obj.fields if f.key == when["field"]), None)
+    return (field is None or _must_hide(field, field.key) or field.key in obj.computed
+            or _unfit(when, obj.fields) is not None)
 
 
 async def save_problem(db: Any, *, member: str, org: str, config: dict[str, Any]) -> str | None:

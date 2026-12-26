@@ -43,6 +43,8 @@ Without the database every test SKIPS. A skip is not a pass.
   of ``test_r8_an_export_that_appears_or_changes_during_the_body_read_never_runs`` goes red.
 * M12, the connection need of A. ``invoke._run_export``: drop the call of ``_needs_connection``.
   ``test_r8_an_app_that_waits_for_a_connection_of_the_member_gives_nothing`` goes red.
+* M13 (BRAIN-9d), the live version. ``packages._newly_given``: always read ``before`` as None.
+  ``test_r8_a_publish_names_each_field_that_other_apps_read_now`` goes red.
 """
 
 from __future__ import annotations
@@ -206,6 +208,32 @@ async def _list(w: Any, email: str, body: Any = None, *, org: str | None = None,
 def _titles(answer: tuple[int, Any]) -> list[str]:
     assert answer[0] == 200, answer
     return sorted(r["data"]["title"] for r in answer[1]["records"])
+
+
+def test_r8_a_publish_names_each_field_that_other_apps_read_now(apps) -> None:
+    """BRAIN-9d. The answer of a publish names what is new against the live version: all
+    of it for a first version, one field for one more, and nothing for no change."""
+    w = apps
+
+    def given(*fields: str) -> list[dict[str, Any]]:
+        return [{"object": "item", "fields": list(fields)}]
+
+    async def go() -> list[Any]:
+        mid = _mid()
+        status, made = await _call("create_package", w.a, OWEN, payload=_stock(mid, given("title")))
+        assert status == 200, made
+        pid = str(made["package"]["id"])
+        said = []
+        for fields in (("title",), ("title", "qty"), ("title", "qty"), ("qty",), ("qty", "title")):
+            status, got = await _publish(w, OWEN, pid, _stock(mid, given(*fields)))
+            assert status == 200, got
+            said.append(got["sync"].get("exported"))
+        status, got = await _publish(w, OWEN, pid, _stock(mid, None))
+        assert status == 200, got
+        return [*said, got["sync"].get("exported")]
+
+    assert _run(w, go) == [[["item", "title"]], [["item", "qty"]], None, None,
+                           [["item", "title"]], None]
 
 
 # ── Points 1 to 5: what a read gives ────────────────────────────────────────
