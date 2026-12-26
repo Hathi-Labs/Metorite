@@ -34,6 +34,7 @@ import {
   transcribeMessage,
   unsnoozeChat,
 } from "./lib/api";
+import { transcribeRefusal } from "./lib/transcribeRefusal";
 import {
   STREAMS,
   type WaAccount,
@@ -1284,6 +1285,7 @@ function Bubble({
   const [captured, setCaptured] = useState(false);
   const [busy, setBusy] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const out = msg.direction === "out";
   const isVoice = msg.kind === "voice" || msg.kind === "audio";
 
@@ -1298,9 +1300,11 @@ function Bubble({
   const doTranscribe = useCallback(async () => {
     if (transcribing) return;
     setTranscribing(true);
+    setRefusal(null);
     const res = await transcribeMessage(msg.id);
     setTranscribing(false);
     if (res.ok) await onReload?.(); // reloads to show the transcript + new intent
+    else setRefusal(transcribeRefusal(res.error));
   }, [transcribing, msg.id, onReload]);
 
   return (
@@ -1336,6 +1340,11 @@ function Bubble({
                   Transcribe
                 </button>
               )
+            )}
+            {refusal && (
+              <p className="mt-1 text-[11px] text-destructive" role="alert">
+                {refusal}
+              </p>
             )}
           </div>
         ) : (

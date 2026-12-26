@@ -435,13 +435,101 @@ def test_gate_an_env_guard_name_that_exists_is_full(tmp_path: Path) -> None:
     assert _gate_flag(root, [_GUARD], case)["full"] is True
 
 
+def _edited(path: str, base: str, old: str, new: str) -> tuple[str, dict]:
+    """A diff and the two texts of `path`, with one block of lines replaced."""
+    import difflib
+
+    assert base.count(old) == 1
+    head = base.replace(old, new)
+    body = "".join(difflib.unified_diff(base.splitlines(True), head.splitlines(True), "a", "b", n=0))
+    return f"diff --git a/{path} b/{path}\n{body}", {path: (base, head)}
+
+
 def test_gate_a_modified_line_in_settings_is_full(tmp_path: Path) -> None:
     root = _flag_repo(tmp_path)
-    case = _flag_case('    new_thing_orgs: str = ""')
-    diff = case[0].replace("@@ -3,0 +4,1 @@\n", "@@ -3 +4 @@\n-    model_config = 1\n")
-    out = _gate_flag(root, [_SETTINGS], (diff, case[1]))
+    case = _edited(_SETTINGS, _SETTINGS_BASE, "    model_config = 1\n", '    new_thing_orgs: str = ""\n')
+    out = _gate_flag(root, [_SETTINGS], case)
     assert out["full"] is True
     assert any("settings.py" in r for r in out["reasons"])
+
+
+_LISTED = """class FlagRegistry:
+    # The old one.
+    old_orgs: str = ''
+    # Beside the new thing.
+    new_thing_orgs: str = ''
+
+
+OWNER_ONLY_FLAGS: frozenset[str] = frozenset(\"\"\"
+    old_orgs
+\"\"\".split())
+"""
+
+
+def test_gate_a_comment_of_a_flag_selects_the_tests_that_name_it_and_no_reader(tmp_path: Path) -> None:
+    """Task 3073. 15 of 300 commits of main changed only a comment here, and each went FULL."""
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    _write(root, "packages/pkg/pkg/reader.py", 'v = getattr(settings, "new_thing_orgs", "")\n')
+    _write(root, "tests/unit/test_reader_user.py", "import pkg.reader\n")
+    _write(root, "tests/unit/test_reads_registry.py", 'P = "acb_common/flag_registry.py"\n')
+    _write(root, "tests/unit/test_old_one.py", 'X = "OLD_ORGS"\n')
+    case = _edited(_REGISTRY, _LISTED, "    # Beside the new thing.\n", "    # It is on now.\n    # Two lines.\n")
+    out = _gate_flag(root, [_REGISTRY], case)
+    assert out["full"] is False, out["reasons"]
+    got = {f.rsplit("/", 1)[-1] for f in out["files"]}
+    assert {"test_flag_reader.py", "test_reads_registry.py", "test_settings_x.py", "test_other.py"} <= got
+    assert not {"test_reader_user.py", "test_old_one.py", "test_unrelated.py"} & got
+
+
+def test_gate_a_flag_that_joins_or_leaves_a_list_selects_its_tests_and_its_readers(tmp_path: Path) -> None:
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    _write(root, "packages/pkg/pkg/reader.py", 'v = getattr(settings, "new_thing_orgs", "")\n')
+    _write(root, "tests/unit/test_reader_user.py", "import pkg.reader\n")
+    both = _LISTED.replace("    old_orgs\n", "    new_thing_orgs\n    old_orgs\n")
+    for base, old, new in (
+        (_LISTED, "    old_orgs\n", "    new_thing_orgs\n    old_orgs\n"),
+        (both, "    new_thing_orgs\n    old_orgs\n", "    old_orgs\n"),
+    ):
+        out = _gate_flag(root, [_REGISTRY], _edited(_REGISTRY, base, old, new))
+        assert out["full"] is False, out["reasons"]
+        assert {"tests/unit/test_flag_reader.py", "tests/unit/test_reader_user.py"} <= set(out["files"])
+
+
+@pytest.mark.parametrize("old, new", [
+    ("    old_orgs: str = ''\n", "    old_orgs: str = '*'\n"),  # a default
+    ("    old_orgs: str = ''\n", ""),  # a flag that goes
+    ('    new_thing_orgs: str = \'\'\n', "    new_thing_orgs: str = ''\n    def f(self): return 1\n"),
+    ("OWNER_ONLY_FLAGS: frozenset[str]", "OWNER_FLAGS: frozenset[str]"),  # a list with a new name
+    ('""".split())', '""".upper().split())'),
+    ("class FlagRegistry:", "class FlagRegistry(Base):"),
+    ("    # The old one.\n", "    # The old one.\n    model_config: str = 'x'\n"),
+    ("    # The old one.\n", "    # The old one.\n    broken(\n"),  # does not parse
+])
+def test_gate_any_other_edit_of_the_flag_registry_is_full(tmp_path: Path, old: str, new: str) -> None:
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    assert _gate_flag(root, [_REGISTRY], _edited(_REGISTRY, _LISTED, old, new))["full"] is True
+
+
+def test_gate_another_mode_of_a_flag_file_is_full(tmp_path: Path) -> None:
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    diff = f"diff --git a/{_REGISTRY} b/{_REGISTRY}\nold mode 100644\nnew mode 100755\n"
+    assert _gate_flag(root, [_REGISTRY], (diff, {_REGISTRY: (_LISTED, _LISTED)}))["full"] is True
+
+
+def test_gate_a_flag_beside_another_acb_common_file_has_the_rules_of_that_file(tmp_path: Path) -> None:
+    """The other file was FULL by its prefix once. CIV-33c-3 gave it rules of its own."""
+    root = _flag_repo(tmp_path)
+    other = "packages/acb_common/acb_common/leaflet.py"
+    _write(root, "packages/acb_common/acb_common/__init__.py", "")
+    _write(root, other, "X = 1\n")
+    _write(root, "tests/unit/test_leaflet.py", "from acb_common.leaflet import X\n")
+    out = _gate_flag(root, [_SETTINGS, other], _flag_case('    new_thing_orgs: str = ""'))
+    assert out["full"] is False, out["reasons"]
+    assert {"tests/unit/test_leaflet.py", "tests/unit/test_flag_reader.py"} <= set(out["files"])
 
 
 def test_gate_a_line_that_is_not_a_field_is_full(tmp_path: Path) -> None:

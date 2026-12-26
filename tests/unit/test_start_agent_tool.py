@@ -66,6 +66,12 @@ this file holds one test for each way past the card.
   ``test_a_machine_that_got_another_name_while_the_card_was_open_starts_nothing``.
 * M27. ``stop_agent``: drop the second ``_closed``.
   ``test_a_flag_that_went_off_while_the_stop_card_was_open_stops_nothing``.
+* M28. ``restart_agents``: send each stopped run, and not those of the card.
+  ``test_a_restart_starts_only_the_agents_of_its_card``.
+* M29. ``restart_agents``: take the first of two machines.
+  ``test_a_restart_with_two_machines_gives_a_question``.
+* M30. ``restart_agents``: drop the reads after the press.
+  ``test_a_change_while_the_restart_card_is_open_starts_nothing``.
 """
 
 from __future__ import annotations
@@ -120,8 +126,9 @@ LANE = str(uuid.uuid4())
 HOME = str(uuid.uuid4())
 LAPTOP = str(uuid.uuid4())
 _WAIT = 30
-NAMES = ("agent_places", "start_agent", "agent_sessions", "stop_agent")
-ACTS = ("start_agent", "stop_agent")
+NAMES = ("agent_places", "start_agent", "agent_sessions", "stop_agent", "stopped_agents",
+         "restart_agents")
+ACTS = ("start_agent", "stop_agent", "restart_agents")
 
 
 def _conn(cid: str, name: str, starts: str = "now", *, offer: bool = True, order: int = 0,
@@ -209,13 +216,20 @@ def _session(rid: str = RUN, **over: Any) -> dict[str, Any]:
     }
 
 
+def _lost(number: int, title: str = "Fix the extruder") -> dict[str, Any]:
+    """One stopped agent, as ``GET …/lost-jobs`` gives it (FORGE-10a)."""
+    return {"run_id": str(uuid.uuid4()), "start_id": str(uuid.uuid4()), "task_id": TASK,
+            "agent": "claude", "kind": "work", "ended_at": _ago(3), "title": title,
+            "task_number": number}
+
+
 class Gateway:
     """The fake gateway, and the calls that reached it."""
 
     def __init__(self, monkeypatch: Any, *, places: Any = None, hits: Any = None,
                  runs: Any = None, held: Any = None, run: Any = None, start: Any = None,
                  tree: Any = None, next_cursor: Any = None, task: Any = None,
-                 node: Any = None) -> None:
+                 node: Any = None, stopped: Any = None, again: Any = None) -> None:
         self.places = [list(TWO if places is None else places)]
         #: What the task row and the project say, over the defaults. A list gives
         #: one answer for each read, and the last one stays. A dict that holds
@@ -233,6 +247,9 @@ class Gateway:
         self._node = {"id": PROJ, "name": "Line 2", "kind": "project",
                       "parent_project_id": ROOT, "personal": False}
         self._next = next_cursor
+        #: FORGE-10b: the stopped agents of each machine, by its id, or a status.
+        self.stopped = {HOME: [_lost(1)]} if stopped is None else stopped
+        self.again = again
 
         async def get(path: str, params: Any = None) -> Any:
             assert path == "/agent-access/connections"
@@ -268,6 +285,10 @@ class Gateway:
         if path.startswith("/projects/agent-runs/"):
             row = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
             return {"run": row, "activities": []}
+        if path.endswith("/lost-jobs"):
+            rows = self.stopped.get(path.split("/")[3], 403)
+            return (FakeResponse({"detail": "No."}, rows) if isinstance(rows, int)
+                    else {"jobs": rows})
         if path == "/projects/tree":
             return self._tree
         if path.endswith("/audience"):
@@ -290,6 +311,10 @@ class Gateway:
                                     state="queued",
                                     connection_id=call["json"]["connection_id"]),
                     "created": True}
+        if path.endswith("/lost-jobs"):
+            return self.again or {
+                "starts": [{"run_id": str(uuid.uuid4())} for _ in call["json"]["run_ids"]],
+                "left": 0}
         if path.endswith("/activities"):
             return {"created": True, "activity": {"id": "a"},
                     "run": _session(status="stopping", state="stopping")}
@@ -339,6 +364,8 @@ CALLS: dict[str, Any] = {
     "start_agent": lambda: _start(),
     "agent_sessions": lambda: skill_projects.agent_sessions(),
     "stop_agent": lambda: skill_projects.stop_agent(RUN),
+    "stopped_agents": lambda: skill_projects.stopped_agents(),
+    "restart_agents": lambda: skill_projects.restart_agents(),
 }
 
 
@@ -357,10 +384,11 @@ def _posts(gw: Gateway) -> list[tuple[str, dict[str, Any]]]:
 # ── The registers ───────────────────────────────────────────────────────────
 
 
-def test_the_four_tools_are_registered_and_classed() -> None:
+def test_the_six_tools_are_registered_and_classed() -> None:
     assert set(NAMES) <= set(skill_projects.__all__)
     assert {n: manifest.tool_class(n) for n in NAMES} == {
-        "agent_places": "A", "start_agent": "B", "agent_sessions": "A", "stop_agent": "B"}
+        "agent_places": "A", "start_agent": "B", "agent_sessions": "A", "stop_agent": "B",
+        "stopped_agents": "A", "restart_agents": "B"}
     row = manifest.route_for("POST", f"/projects/tasks/{TASK}/agent-runs")
     assert row is not None and row.tool == "start_agent"
     assert not set(NAMES) & set(manifest.PLANNED)
@@ -1113,6 +1141,139 @@ def test_a_session_that_ended_while_the_card_was_open_gets_no_stop(monkeypatch) 
     assert "while the card was open" in said and writes(gw.calls) == []
 
 
+# ── The restart of the agents that stopped (FORGE-10b, §14.2) ──────────────
+
+BOXES = [_conn(HOME, "metorite-home"), _conn(OFF, "aroh-vj", order=1),
+         _conn(LAPTOP, "Claude Code on Ingenuity", "when_open", order=2)]
+
+
+def test_the_stopped_agents_name_each_machine_and_each_task(monkeypatch) -> None:
+    """An editor sign-in is no machine, so the tool never asks for it."""
+    gw = Gateway(monkeypatch, places=BOXES, stopped={
+        HOME: [_lost(1, "Pay"), _lost(2, "Ship")], OFF: [_lost(3, "Print")]})
+    said = _run(skill_projects.stopped_agents())
+    assert "«metorite-home»: 2 agents stopped" in said and "«aroh-vj»: 1 agent stopped" in said
+    for words in ("#1 «Pay»", "#2 «Ship»", "#3 «Print»", f"/projects?task={TASK}"):
+        assert words in said
+    assert not [c for c in gw.calls if LAPTOP in c["path"]]
+
+
+@pytest.mark.parametrize("tool", ["stopped_agents", "restart_agents"])
+@pytest.mark.parametrize(("stopped", "said"), [
+    ({}, st.NONE_STOPPED), ({HOME: []}, st.NONE_STOPPED), ({HOME: 404}, st.RESTART_OFF)])
+def test_no_stopped_agent_gives_one_sentence_and_no_card(monkeypatch, tool, stopped, said) -> None:
+    """403 is a machine that takes no start. 404 is ``FORGE_ORGS`` off."""
+    gw = Gateway(monkeypatch, stopped=stopped)
+    asked = approve(monkeypatch)
+    assert _run(CALLS[tool]()) == said
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_a_restart_shows_each_task_and_sends_the_runs_of_the_card(monkeypatch) -> None:
+    rows = [_lost(1, "Pay"), _lost(2, "Ship")]
+    gw = Gateway(monkeypatch, stopped={HOME: rows})
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.restart_agents())
+    card = asked[0]["context"].split("\n")
+    assert asked[0]["title"] == "Start these agents again?"
+    assert "machine: «metorite-home» («Starts right away»)" in card
+    assert "stopped agent 1: #1 «Pay»" in card and "stopped agent 2: #2 «Ship»" in card
+    assert _posts(gw) == [(f"/projects/agent-seats/{HOME}/lost-jobs",
+                           {"run_ids": [r["run_id"] for r in rows]})]
+    assert said == "Asked «metorite-home» to start 2 agents again. Starts right away."
+
+
+@pytest.mark.parametrize(("title", "most"), [("Pay", 20), ("word " * 90, 10)])
+def test_a_restart_starts_only_the_agents_of_its_card(monkeypatch, title, most) -> None:
+    """M28. A card has a room. No title is cut, so long titles make it shorter, and
+    the call names no agent that the member did not see."""
+    rows = [_lost(n, title) for n in range(1, 31)]
+    gw = Gateway(monkeypatch, stopped={HOME: rows},
+                 again={"starts": [{"run_id": "x"}], "left": 29})
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.restart_agents())
+    card = asked[0]["context"]
+    shown = sum(line.startswith("stopped agent ") for line in card.split("\n"))
+    ((_path, body),) = _posts(gw)
+    assert 0 < shown <= most and f"{30 - shown} agents more stopped" in card
+    assert body == {"run_ids": [r["run_id"] for r in rows[:shown]]}
+    assert "29 agents of that machine still wait for a new try." in said
+
+
+def test_a_restart_with_two_machines_gives_a_question(monkeypatch) -> None:
+    """M29. With the machine named, the card shows its agents only."""
+    gw = Gateway(monkeypatch, places=BOXES, stopped={HOME: [_lost(1)], OFF: [_lost(3, "Print")]})
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.restart_agents())
+    assert "which one" in said and "«metorite-home»" in said and "«aroh-vj»" in said
+    assert asked == [] and writes(gw.calls) == []
+    _run(skill_projects.restart_agents(place="aroh-vj"))
+    assert len(asked) == 1 and "«Print»" in asked[0]["context"]
+    assert _posts(gw)[0][0] == f"/projects/agent-seats/{OFF}/lost-jobs"
+
+
+@pytest.mark.parametrize("named", ["", "old-server"])
+def test_a_machine_that_is_off_starts_no_stopped_agent(monkeypatch, named) -> None:
+    gw = Gateway(monkeypatch, places=[_conn(OFF, "old-server", "offline")],
+                 stopped={OFF: [_lost(1)]})
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.restart_agents(place=named))
+    assert "is off, so nothing was started" in said and "Ask the member to turn it on." in said
+    assert "another machine" not in said and "/integrations" not in said
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_an_off_machine_never_offers_another_one_for_its_agents(monkeypatch) -> None:
+    """The agents of one machine start again only there."""
+    gw = Gateway(monkeypatch, places=[_conn(HOME, "metorite-home"),
+                                      _conn(OFF, "old-server", "offline", order=1)],
+                 stopped={OFF: [_lost(1)]})
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.restart_agents(place="old-server"))
+    assert "is off, so nothing was started" in said and "«metorite-home»" not in said
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_a_named_machine_with_none_says_which_machine_has_them(monkeypatch) -> None:
+    gw = Gateway(monkeypatch, places=BOXES, stopped={OFF: [_lost(3, "Print")]})
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.restart_agents(place="metorite-home"))
+    assert "No agent stopped on «metorite-home»" in said and "- «aroh-vj»" in said
+    assert said != st.NONE_STOPPED and asked == [] and writes(gw.calls) == []
+
+
+def test_a_restart_on_an_unknown_machine_gives_the_question(monkeypatch) -> None:
+    Gateway(monkeypatch, places=BOXES)
+    assert "No connected machine is called" in _run(skill_projects.restart_agents(place="mars"))
+
+
+@pytest.mark.parametrize("what", ["flag", "machine", "gone"])
+def test_a_change_while_the_restart_card_is_open_starts_nothing(monkeypatch, what) -> None:
+    """M30."""
+    gw = Gateway(monkeypatch)
+
+    async def stub(**_kw: Any) -> bool:
+        if what == "flag":
+            monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", "")
+        else:
+            gw.places = [[_conn(HOME, "metorite-home", "offline")] if what == "machine" else []]
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", stub)
+    said = _run(skill_projects.restart_agents())
+    assert said == st.AGENT_START_OFF or "changed while the card was open" in said
+    assert writes(gw.calls) == []
+
+
+def test_a_restart_says_when_no_agent_started_and_when_the_server_refused(monkeypatch) -> None:
+    Gateway(monkeypatch, again={"starts": [], "left": 0})
+    approve(monkeypatch)
+    assert _run(skill_projects.restart_agents()).startswith("No agent was started.")
+    Gateway(monkeypatch, again=FakeResponse({"detail": "Not your machine."}, 403))
+    said = _run(skill_projects.restart_agents())
+    assert "Not your machine. Nothing was started." in said
+
+
 # ── The flag ────────────────────────────────────────────────────────────────
 
 
@@ -1312,6 +1473,7 @@ def test_no_card_shows_when_no_member_asks(monkeypatch, tool: str) -> None:
 
 @pytest.mark.parametrize(("tool", "args"), [
     ("start_agent", {"instruction": "x", "task": TASK}), ("stop_agent", {"run_id": RUN}),
+    ("restart_agents", {"place": "metorite-home"}),
     # Non-vacuity: a write that may skip its card reads as an act.
     ("comment", {"task_id": TASK, "body": "x"})])
 def test_no_remembered_yes_covers_a_start(tool: str, args: dict[str, Any]) -> None:
@@ -1382,7 +1544,7 @@ def test_a_held_chat_keeps_the_tools_and_their_cards() -> None:
 
 
 def test_a_sub_agent_does_not_hold_the_tools(monkeypatch) -> None:
-    """M14. Each run but the member's own chat loses the four names. The flag is
+    """M14. Each run but the member's own chat loses the six names. The flag is
     on here. ``test_agents_pack_off.py`` holds the flag off."""
     from acb_skills import subagent_contract as sc
     from orchestrator import _tool_injection as ti
@@ -1416,10 +1578,11 @@ def test_only_the_top_chat_run_says_that_it_is_the_members_chat() -> None:
     assert "member_chat=not _delegated_run" in src
 
 
-def test_the_writes_of_the_module_are_the_two_it_needs() -> None:
+def test_the_writes_of_the_module_are_the_three_it_needs() -> None:
     """A new write in the module is a reviewed change."""
     text = (SKILL_DIR / "agent_starts.py").read_text(encoding="utf-8")
-    assert text.count("await post(") == 2
+    assert text.count("await post(") == 3
+    assert 'post(f"/projects/agent-seats/{at.id}/lost-jobs"' in text
     assert 'post(f"/projects/tasks/{tid}/agent-runs"' in text
     assert 'post(f"/projects/agent-runs/{rid}/activities"' in text
     for word in ("archive-approval", "outside-decision", "/resume", "/release", "await put(",
