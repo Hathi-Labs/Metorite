@@ -9626,8 +9626,13 @@ class FindTools(FunctionMiddleware):
                 out.refusals.append(refused)
                 continue
             build = await self._build(slug, dict(ctx), names)
-            built = {tool_name(item): item
-                     for item in _sendable(getattr(build, "tools", None) or ())}
+            try:
+                built = {tool_name(item): item
+                         for item in _sendable(getattr(build, "tools", None) or ())}
+            except Exception as exc:  # MAF makes no schema: nothing of this pack joins
+                _log.warning("tool_packs.find_refused", pack=slug, reason="shape",
+                             error=type(exc).__name__)
+                continue
             if not built:
                 continue
             held = getattr(build, "held", True) is not False

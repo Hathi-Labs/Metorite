@@ -977,6 +977,32 @@ async def test_an_add_tools_error_adds_and_records_nothing(
     assert finder.found == [] and finder.ruled == {} and finder.rule_tokens == 0
 
 
+async def test_a_pack_that_gets_no_schema_leaves_the_search_alone(
+    store, studio, monkeypatch,
+) -> None:
+    """Task 4412. MAF can fail to make the schema of a tool. Mutation: let that
+    error out of ``_gather`` → the search fails for each other pack → red."""
+    real = tp._sendable
+    seen: list[int] = []
+
+    def boom(tools: Any) -> list[Any]:
+        seen.append(len(tools))
+        if len(seen) == 1:
+            raise TypeError("no schema")
+        return real(tools)
+
+    record = _record()
+    live = _dummies(40)
+    with _in_run(record):
+        finder = _finder(record, await _setup(record, live))
+        query, ranked = _query(finder, live, record, STUDIO_ON, limit=2 * tp.FIND_LIMIT)
+        monkeypatch.setattr(tp, "FIND_LIMIT", len(ranked))
+        monkeypatch.setattr(tp, "_sendable", boom)
+        answer = await _find(finder, query, live)
+    assert len(seen) == 2, f"non-vacuity: the query ranks tools of two packs: {answer}"
+    assert answer.startswith("Found") and len(live) > 40, answer
+
+
 async def test_a_mail_owner_never_joins_a_run_with_an_mcp_tool(
     store,
     studio,
