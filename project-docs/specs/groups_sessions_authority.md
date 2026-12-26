@@ -181,13 +181,13 @@ not after:
   in the chat list and no file of a run (`outputs/`). The upload of a member stays. A mail
   takes no such file, and `query_history` gives no such reply. Those two ask only if the
   person was in the run. **Fence:** `tests/unit/test_reply_label_other_readers_r8.py`.
-- **Slice 3, dark, the same flag.** Everybody in the chat reads the answer of a run. So a
-  run leaves out each reply that one person there may not read, whoever asks
-  (`routes/chat.py::replies_hidden_in_room`). While there is one, the store gives the
-  history and not the browser. The run and its helpers open and save no file. A Copilot
-  agent does not run there. `/agent/run`, `/agent/run/async` and `/copilot/chat` answer
-  409. A fault answers 503. **Fences:** `tests/unit/test_room_hidden_replies_r8.py` and
-  `tests/unit/test_room_hidden_replies_route.py`.
+- **Slice 3, dark, the same flag.** Everybody in the chat reads the answer of a run. So no
+  run starts in a chat with a reply that one person there may not read, whoever asks
+  (`routes/chat.py::refuse_if_a_reply_is_hidden`). The answer is 403, and it tells the
+  member to start a new chat. A run could else repeat the reply from the history, the
+  files, the memory of the room or a parked card. A fault answers 503. A stop and a steer
+  of a live run go on. **Fences:** `tests/unit/test_room_hidden_reply_r8.py` and
+  `tests/unit/test_room_hidden_reply_route.py`.
 - Because the room runs at intersection from the moment it *becomes* shared,
   redaction stubs only ever appear for messages that predate a
   participant's joining — the "declare shared mid-conversation" flow

@@ -431,6 +431,13 @@ export const CHAT_REFUSAL_WORDS = {
       "to the assistant. Ask an admin for the access, or start a new chat.",
     retry: false,
   },
+  hiddenReply: {
+    title: "Someone in this chat cannot read an earlier reply",
+    body:
+      "The assistant could repeat that reply to them, so it does not work in this chat. " +
+      "Start a new chat to go on.",
+    retry: false,
+  },
   /** The gateway's 410 `chat_deleted` (task 6075): another tab or device
    *  still shows the chat. Nothing failed, so it draws as a slim notice. */
   deleted: {
@@ -473,6 +480,7 @@ export function refusalWordsFor(view: RunErrorView): RunErrorWords | null {
     if (/\bno_membership\b/.test(view.raw)) return CHAT_REFUSAL_WORDS.noMembership;
     if (/people can read this chat, so no agent runs/.test(view.raw)) return CHAT_REFUSAL_WORDS.roomSize;
     if (/not runnable by every participant/.test(view.raw)) return CHAT_REFUSAL_WORDS.roomAccess;
+    if (/holds a reply that a person in it may not read/.test(view.raw)) return CHAT_REFUSAL_WORDS.hiddenReply;
     return view.code === "permission" && !isRoomRoleRefusal(view.raw) ? CHAT_REFUSAL_WORDS.forbidden : null;
   }
   if (status === 503) return view.code === "connection" ? CHAT_REFUSAL_WORDS.unavailable : null;

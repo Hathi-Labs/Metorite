@@ -2196,56 +2196,58 @@ async def hidden_reply_chats(session_ids: list[str], user: UserContext) -> set[s
         return set(session_ids)
 
 
-def _labelled_replies(
-    session_id: str, organization_id: str | None,
-) -> list[tuple[str, dict[str, Any]]]:
-    """``(id, label)`` of each reply of the chat with a label of ``v`` 2."""
+def _reply_labels(session_id: str, organization_id: str | None) -> list[dict[str, Any]]:
+    """The label of each reply of the chat that has one of ``v`` 2."""
     from acb_graph import tenant_session  # noqa: PLC0415
     from sqlalchemy import text  # noqa: PLC0415
 
     with tenant_session(organization_id) as s:
-        return [(str(r.id), r.authority) for r in s.execute(text(
-            "SELECT id, authority FROM chat_message WHERE session_id = :sid "
-            "AND authority IS NOT NULL AND authority->>'v' = '2'"),
-            {"sid": session_id}).fetchall()]
+        return [r.authority for r in s.execute(text(
+            "SELECT DISTINCT authority FROM chat_message WHERE session_id = :sid "
+            "AND authority->>'v' = '2'"), {"sid": session_id}).fetchall()]
 
 
-async def replies_hidden_in_room(
-    session_id: str | None, user: UserContext,
-) -> frozenset[str]:
-    """The replies of a shared chat that one of its people may not read.
+#: Read by the member, and matched in ``runErrors.ts`` (``hiddenReply``).
+HIDDEN_REPLY_REFUSAL = (
+    "This chat holds a reply that a person in it may not read, so no agent runs "
+    "in it. Start a new chat."
+)
 
-    Task 6875. Everybody in the chat reads the answer of a run. So a run may
-    use only the replies that each person there may read, and not each one that
-    the person who asks may read. A reply counts as readable when everybody who
-    is there now was in its run, or when the access that they all hold covers
-    its label. Nothing is hidden in a chat of one, and while
-    :func:`reply_label_on` is off. A fault answers 503, so no run starts on a
-    guess. Fence: ``tests/unit/test_room_hidden_replies_r8.py``.
+
+async def refuse_if_a_reply_is_hidden(session_id: str | None, user: UserContext) -> None:
+    """Refuse a run in a chat with a reply that one of its people may not read.
+
+    Task 6875. Everybody in the chat reads the answer of a run. The reply is in
+    the history, and what it made is in the files, the memory of the room and
+    the parked cards. A run could repeat each of these, so no run starts. A
+    reply counts as readable when everybody who is there now was in its run, or
+    when the access that they all hold covers its label. Nothing is refused in
+    a chat of one, and while :func:`reply_label_on` is off. A fault answers 503.
+    Fence: ``tests/unit/test_room_hidden_reply_r8.py``.
     """
     if not session_id or not reply_label_on(user.organization_id):
-        return frozenset()
+        return
     try:
-        rows = await asyncio.to_thread(_labelled_replies, session_id, user.organization_id)
-        if not rows:
-            return frozenset()
+        labels = await asyncio.to_thread(_reply_labels, session_id, user.organization_id)
+        if not labels:
+            return
         from acb_auth import resolve_session_access
 
-        folded, members = await resolve_session_access(session_id, user.email or "")
-        if len(members) < 2:
-            return frozenset()
+        folded, members = await resolve_session_access(
+            session_id, user.email or "", strict=True)
         here = {m.strip().lower() for m in members}
-        return frozenset(
-            rid for rid, label in rows
-            if not here <= set(label.get("members") or [])
-            and _label_gap(label, "", None, folded, True))
+        hidden = len(here) > 1 and any(
+            not here <= set(label.get("members") or [])
+            and _label_gap(label, "", None, folded, True) for label in labels)
     except Exception as exc:  # the class only
-        _log.warning("chat.room_hidden_read_failed", error_type=type(exc).__name__)
+        _log.warning("chat.hidden_reply_read_failed", error_type=type(exc).__name__)
         raise HTTPException(
             status_code=503, headers={"Retry-After": "2"},
             detail="We could not check who may read this chat just now. "
                    "Please try again in a moment.",
         ) from None
+    if hidden:
+        raise HTTPException(status_code=403, detail=HIDDEN_REPLY_REFUSAL)
 
 
 async def _held_permissions(

@@ -4778,9 +4778,7 @@ async def _run_sub_agent_streaming(
             derive_artifact_context(
                 agent_name=agent_name,
                 run_id=run_id,
-                # Its own folder holds the files that it made for this chat.
-                workspace_root=(
-                    "" if artifact_context().get("files_closed") else _sub_agent_dir),
+                workspace_root=_sub_agent_dir,
                 instance=_sub_store_instance,
                 integrations=sorted(integrations),
                 integration_warnings=dict(_sub_warnings),
@@ -5287,14 +5285,6 @@ class RunWorkspaceRefused(RuntimeError):
     with no tenant must not fall back to it for its writes, so the run is
     refused before the agent starts. It fails closed, and it writes nothing.
     """
-
-
-#: Task 6875: why a Copilot agent does not run in such a chat. It works on the
-#: folder of the chat with its own shell, so nothing here can close one file.
-FILES_CLOSED = (
-    "This chat holds a reply that a person in it may not read, so this agent "
-    "cannot work with the files here. Start a new chat."
-)
 
 
 # ── Agents for the platform's own admins only (owner, 2026-10-03, §15.4) ────
@@ -8808,9 +8798,6 @@ async def run_agent_stream(
     solo_room: bool | None = None,
     #: Task 6172: every member of the organization may read this chat.
     org_room: bool = False,
-    #: Task 6875: the chat holds a reply that one of its people may not read,
-    #: so the run opens and saves no file. See :data:`FILES_CLOSED`.
-    close_files: bool = False,
     #: PZ-39: ``(reply_id, prompt_id)``, the ids of THIS turn's own rows, set by
     #: the gateway route from its own mint. The greeting decision leaves them
     #: out of the gap. Empty means no decision.
@@ -9445,9 +9432,7 @@ async def run_agent_stream(
                 session_id=thread_id or run_id,
                 agent_name=agent_name,
                 run_id=run_id,
-                # Each file tool, the sandbox and each delegated run read these.
-                workspace_root="" if close_files else _effective_ws,
-                files_closed=close_files,
+                workspace_root=_effective_ws,
                 member_message=_member_words,  # CRM-Q29
                 member_turns=_member_turns,  # WS-67 OA-1
                 **_inherited_constraints,  # WS-67 OA-4
@@ -9685,9 +9670,6 @@ async def run_agent_stream(
             # is labelled "maf", and its factory builds a Copilot agent for
             # an org outside `app_builder:<org>`.
             _run_runtime = "github-copilot" if _is_copilot_sdk else "maf"
-            if close_files and _is_copilot_sdk:
-                # Its CLI reads the folder itself, past each of our tools.
-                raise RunWorkspaceRefused(FILES_CLOSED)
             # WS-43t2: the stored session of a native run. Tier 1 loads it,
             # and Tier 2 reuses it when Tier 1 fails before any output.
             _session_turn: Any = None

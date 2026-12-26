@@ -467,7 +467,6 @@ def _paste_raw_parts(
 
 async def _resume_note_for(
     thread_id: str, member: str, organization_id: str | None,
-    skip: frozenset[str] = frozenset(),
 ) -> str | None:
     """The server's Continue note, built from the thread's saved partial reply.
 
@@ -495,7 +494,7 @@ async def _resume_note_for(
         return None
     last = next((r for r in reversed(rows or []) if r.get("role") == "assistant"), None)
     # A reply that this member may not read has no events, so no note (task 6875).
-    if last is None or last.get("id") in skip or not row_was_interrupted(last):
+    if last is None or not row_was_interrupted(last):
         _log.info("agent.resume_refused_no_marker", thread_id=thread_id[:12])
         return None
     return compose_resume_note(str(last.get("content") or ""))
@@ -1608,7 +1607,7 @@ _STORED_HISTORY_TURNS = 200
 
 def _stored_history(
     thread_id: str, member: str, *, room: Any, organization_id: str | None,
-    current_id: str = "", reader: Any = None, skip: frozenset[str] = frozenset(),
+    current_id: str = "", reader: Any = None,
 ) -> list[dict[str, str]]:
     """The turns of *thread_id* that *member* may read, for the model.
 
@@ -1625,9 +1624,7 @@ def _stored_history(
     model never reads the notice as a turn. *reader* is the member's access,
     for the reply labels (``routes.chat.reader_access``, task 6875). *current_id* is the turn that
     this run sends. It is saved before the run, and it reaches the model as
-    ``message``, so it does not come back as history (WS-51 S4). *skip* holds
-    the replies that another person of the chat may not read
-    (``routes.chat.replies_hidden_in_room``).
+    ``message``, so it does not come back as history (WS-51 S4).
 
     Fences: ``test_chat_prompt_saved_at_start.py`` (R8).
     """
@@ -1642,7 +1639,6 @@ def _stored_history(
         for r in rows
         if r.get("role") in ("user", "assistant")
         and not r.get("redacted")
-        and r.get("id") not in skip
         and str(r.get("content") or "").strip()
         and not (current_id and r.get("id") == current_id)
     ]
@@ -1808,7 +1804,9 @@ async def _guard_run_thread(
 
     await chat_deleted.refuse_if_deleted(room, thread_id, org)  # task 6075
     await _refuse_forward_thread(thread_id, org)
-    await _refuse_hidden_replies(user, thread_id)
+    from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+    await refuse_if_a_reply_is_hidden(thread_id, user)  # task 6875
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
     return room
 
@@ -1846,38 +1844,6 @@ FORWARD_THREAD_REFUSAL = (
     "This chat holds a message that was forwarded on WhatsApp. "
     "Start a new chat to go on in the web app."
 )
-
-
-#: What the model reads in a chat with a reply that one person may not read.
-HIDDEN_REPLIES_NOTE = (
-    "Some earlier replies of this chat are not in your history, because a person "
-    "in the chat may not read them. For the same reason you cannot open or save "
-    "files here. If somebody asks for either, tell them this, and say that a new "
-    "chat with the right people has no such limit."
-)
-
-#: The answer of the run doors that take no history from the store.
-HIDDEN_REPLIES_REFUSAL = (
-    "This chat holds a reply that a person in it may not read. "
-    "Ask in the web chat, or start a new chat."
-)
-
-
-async def _refuse_hidden_replies(user: UserContext, thread_id: str) -> None:
-    """Refuse a run in a chat with a reply that one of its people may not read.
-
-    Task 6875. The stream door leaves such replies out and closes the files.
-    ``/agent/run``, ``/agent/run/async`` and ``/copilot/chat`` take the turns of
-    the caller and open the folder of the chat, so there no run starts.
-    """
-    from gateway.routes.chat import replies_hidden_in_room
-
-    if await replies_hidden_in_room(thread_id, user):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"error": "hidden_replies", "message": HIDDEN_REPLIES_REFUSAL,
-                    "threadId": thread_id},
-        )
 
 
 async def _refuse_forward_thread(thread_id: str | None, organization_id: str | None) -> None:
@@ -3795,9 +3761,6 @@ async def run_agent_stream_endpoint(
     # HERE, before the saved turn and the turn route read the payload. It
     # goes always, so a room run keeps its `room:` memory id.
     _drop_identity_claims(req.payload, user)
-    # Task 6875: the replies that one person of this chat may not read.
-    from gateway.routes.chat import replies_hidden_in_room
-    _hidden_replies = await replies_hidden_in_room(req.thread_id, user)
     _edit_keep = [_new_user_id, req.assistant_message_id or ""]
     # WS-63 D-PZ-37 (the owner, 2026-11-02): the ONE positive mark of a
     # message that the member typed in the message box. Only the composer of
@@ -3884,8 +3847,7 @@ async def run_agent_stream_endpoint(
     # binding of the paste frame (`_raw_parts` below) reads it.
     _client_text = True
     if _resume and req.thread_id:
-        _note = await _resume_note_for(
-            req.thread_id, actor_email, _room_org, _hidden_replies)
+        _note = await _resume_note_for(req.thread_id, actor_email, _room_org)
         if _note is not None:
             req.payload["message"] = _note
             _client_text = False
@@ -3979,6 +3941,16 @@ async def run_agent_stream_endpoint(
                            "Wait for it to end, then edit your message.",
             },
         )
+
+    # Task 6875: only a turn that starts a run. A stop and a steer go on.
+    if _decision.route.name == "ENGAGE":
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        try:
+            await refuse_if_a_reply_is_hidden(req.thread_id, user)
+        except HTTPException:
+            await _release_send_claim()
+            raise
 
     run_id = req.run_id or str(uuid.uuid4())
     user_id: str = getattr(user, "email", "") or "anonymous"
@@ -4210,9 +4182,7 @@ async def run_agent_stream_endpoint(
     # every caller gets the SAME context the browser client would. The browser
     # chat path keeps sending `messages`, so the loader is only consulted on the
     # empty-history case (see acb_llm.assemble_run_context).
-    # Task 6875: the browser sends each reply that ITS member may read, with no
-    # id. So while one is hidden from another person, the store gives the turns.
-    if req.thread_id and (_hidden_replies or not (req.payload.get("messages") or [])):
+    if req.thread_id and not (req.payload.get("messages") or []):
         _hist_uid = (user.email or "").strip() or "anonymous"
         from gateway.routes.chat import reader_access
 
@@ -4222,12 +4192,7 @@ async def run_agent_stream_endpoint(
             _stored_history, thread_id, _hist_uid, room=room,
             organization_id=_room_org, current_id=_new_user_id,
             reader=await reader_access(_hist_uid, _room_org),
-            skip=_hidden_replies,
         )
-        if _hidden_replies:
-            req.payload["messages"] = await asyncio.to_thread(_load_history_from_store)
-            req.payload["system_context"] = "\n\n".join(filter(None, (
-                str(req.payload.get("system_context") or ""), HIDDEN_REPLIES_NOTE)))
 
         req.payload["_history_loader"] = _load_history_from_store
 
@@ -4446,7 +4411,6 @@ async def run_agent_stream_endpoint(
         # other members can read (visibility org or people) is not solo.
         solo_room=room_is_solo(room),
         org_room=room_is_org_readable(room),
-        close_files=bool(_hidden_replies),
         # PZ-39: the ids of this turn's own rows, so the greeting gap leaves
         # them out. The request supplies both ids (`user_message_id` and
         # `assistant_message_id`). A client can only skip rows of its own
