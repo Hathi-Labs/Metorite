@@ -1417,6 +1417,7 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     "/internal/team-chats/ingest",
     "/internal/team-chats/wa-event",
     "/internal/team-chats/voice",
+    "/internal/team-chats/file",
 
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
@@ -2756,9 +2757,11 @@ except Exception:  # pragma: no cover
 
 try:
     # Task 6408 — the model call of the chat suggestions and the compaction,
-    # as the signed-in member, so a deployment-key box can bill it. Shares
-    # /chat's prefix, in its own module. The web app calls it only while its
-    # server flag CHAT_HELPER_VIA_GATEWAY is on.
+    # and of the direct chat mode (task 6800), as the signed-in member, so a
+    # deployment-key box can bill it. Shares /chat's prefix, in its own module.
+    # The web app calls it only while a server flag is on:
+    # CHAT_HELPER_VIA_GATEWAY for the first two, CHAT_DIRECT_VIA_GATEWAY for
+    # the direct mode.
     from gateway.routes.chat_helper import router as _chat_helper_router
 
     app.include_router(_chat_helper_router)

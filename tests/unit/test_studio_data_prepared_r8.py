@@ -674,26 +674,72 @@ def test_r8_the_press_for_a_group_asks_for_a_person_with_the_right(world, monkey
     assert _installs(world) == {OPS: _live(world)}
 
 
-def test_r8_the_stale_workflows_name_only_my_own(world) -> None:  # noqa: F811
-    def graph(name: str, owner: str, flt: dict[str, Any]) -> None:
-        with world.p.admin_engine.begin() as c:
-            from sqlalchemy import text
-            wid = c.execute(text(
-                "INSERT INTO workflows (name, owner_email, organization_id, status) "
-                "VALUES (:n, :o, CAST(:a AS uuid), :s) RETURNING id"),
-                {"n": name, "o": owner, "a": world.a,
-                 "s": "draft" if name == "s3d draft" else "published"}).scalar_one()
+def _workflow(w: Any, name: str, owner: str, *filters: dict[str, Any]) -> None:
+    from sqlalchemy import text
+    with w.p.admin_engine.begin() as c:
+        wid = c.execute(text(
+            "INSERT INTO workflows (name, owner_email, organization_id, status) "
+            "VALUES (:n, :o, CAST(:a AS uuid), :s) RETURNING id"),
+            {"n": name, "o": owner, "a": w.a,
+             "s": "draft" if name == "s3d draft" else "published"}).scalar_one()
+        for flt in filters:
             c.execute(text(
                 "INSERT INTO workflow_triggers (workflow_id, kind, config, organization_id) "
                 "VALUES (:w, 'event', CAST(:c AS jsonb), CAST(:a AS uuid))"),
-                {"w": wid, "a": world.a, "c": json.dumps(
-                    {"source": "studio", "filter": {"package_id": world.pid, **flt}})})
+                {"w": wid, "a": w.a, "c": json.dumps(
+                    {"source": "studio", "filter": {"package_id": w.pid, **flt}})})
 
-    graph("s3d mine", OWEN, {"object": "ticket"})
-    graph("s3d theirs", ANA, {"object": "ticket"})
-    graph("s3d timer", OWEN, {"object": "invoice", "op": "breach", "timer": "gone"})
-    graph("s3d fine", OWEN, {"object": "invoice"})
-    graph("s3d draft", OWEN, {"object": "ticket"})
+
+def test_r8_a_start_condition_that_no_record_can_meet_is_stale(world, monkeypatch) -> None:  # noqa: F811
+    """S3g. The migration removes `kind`, makes `note` a number, takes the option Approved
+    away, makes `pay` sensitive and lets a formula fill `sum`. A workflow with two triggers is
+    there once, and the workflow of Ana has no name. Mutation: no ``when`` in ``stale_triggers`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    def first(d: dict[str, Any]) -> None:
+        _object(d, "invoice")["fields"] += [
+            {"key": "kind", "type": "text"}, {"key": "note", "type": "text"}, {"key": "pay", "type": "number"},
+            {"key": "sum", "type": "number"}, {"key": "base", "type": "number"},
+            {"key": "stage", "type": "select", "options": ["New", "Approved"]}]
+
+    def then(d: dict[str, Any]) -> None:
+        obj = _object(d, "invoice")
+        obj["fields"] = [f for f in obj["fields"] if f["key"] not in ("kind", "note", "pay", "stage")] + [
+            {"key": "note", "type": "number"}, {"key": "pay", "type": "number", "sensitivity": "personal"},
+            {"key": "stage", "type": "select", "options": ["New"]}]
+        obj["rules"] = [*(obj.get("rules") or []), {
+            "name": "total", "kind": "formula", "target": "sum", "rounding": "half_up",
+            "expr": {"fn": "add", "args": [{"ref": "base"}, {"ref": "base"}]}}]
+
+    for name, key, value in (("kind", "kind", "x"), ("note", "note", "x"), ("option", "stage", "Approved"),
+                             ("pay", "pay", 5), ("same", "stage", "New"), ("sum", "sum", 5)):
+        _workflow(world, f"s3d {name}", OWEN, {"object": "invoice", "when": {"field": key, "value": value}})
+    gone = {"object": "invoice", "when": {"field": "kind", "value": "x"}}
+    _workflow(world, "s3d theirs", ANA, gone, gone)
+    _workflow(world, "s3d void", OWEN, {"object": "invoice", "when": None})
+    try:
+        async def go() -> Any:
+            _ok(await _publish(world, await _draft(world, first), None))
+            bid = (await _export(world))["backup_id"]
+            return _ok(await _publish(world, await _draft(world, then), bid))
+
+        got = _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            from sqlalchemy import text
+            c.execute(text("DELETE FROM workflows WHERE name LIKE 's3d %'"))
+    assert got["state"] == data_publish.DONE
+    assert got["stale_workflows"] == [
+        {"object": "invoice", "name": n and f"s3d {n}"}
+        for n in ("kind", "note", "option", "pay", "sum", None, "void")]
+
+
+def test_r8_the_stale_workflows_name_only_my_own(world) -> None:  # noqa: F811
+    _workflow(world, "s3d mine", OWEN, {"object": "ticket"})
+    _workflow(world, "s3d theirs", ANA, {"object": "ticket"})
+    _workflow(world, "s3d timer", OWEN, {"object": "invoice", "op": "breach", "timer": "gone"})
+    _workflow(world, "s3d fine", OWEN, {"object": "invoice"})
+    _workflow(world, "s3d draft", OWEN, {"object": "ticket"})
     try:
         async def go() -> Any:
             bid = (await _export(world))["backup_id"]

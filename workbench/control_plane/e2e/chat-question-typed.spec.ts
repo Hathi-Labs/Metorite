@@ -68,6 +68,10 @@ interface Old {
   noResolve?: boolean;
   /** The server's pending asks: the card's row still waits (a parked card). */
   stillWaits?: boolean;
+  /** Task 6796: the run stays live after its reply until `endRun`. The end of
+   *  a run clears the answered card, so a test that reads the card while the
+   *  run lives must own the time of the end. */
+  holdEnd?: boolean;
 }
 
 async function install(page: Page, card: Card, old: Old = {}) {
@@ -80,6 +84,7 @@ async function install(page: Page, card: Card, old: Old = {}) {
     w.__respond = respond;
     let wake: ((why: string) => void) | null = null;
     const woken = new Promise<string>((r) => { wake = r; });
+    const ended = new Promise<void>((r) => { w.__endRun = () => r(); });
     const enc = new TextEncoder();
     const frame = (e: unknown) => enc.encode(`data: ${JSON.stringify(e)}\n\n`);
     const json = (body: unknown, status = 200) =>
@@ -158,6 +163,7 @@ async function install(page: Page, card: Card, old: Old = {}) {
               }
               await new Promise(() => undefined);
             }
+            if (old.holdEnd) await ended;
             c.enqueue(frame({ type: "done" }));
             c.close();
           },
@@ -190,6 +196,9 @@ async function startTurn(page: Page) {
 
 const chatBodies = (page: Page) =>
   page.evaluate(() => (window as unknown as { __chat: Record<string, unknown>[] }).__chat);
+/** Ends the run of a stub with `holdEnd`. */
+const endRun = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __endRun: () => void }).__endRun());
 const respondBodies = (page: Page) =>
   page.evaluate(() => (window as unknown as { __respond: Record<string, unknown>[] }).__respond);
 
@@ -331,7 +340,7 @@ test.describe("words typed while a question card waits never sit unread", () => 
     };
 
     test("before any typing the box says what it answers, and one tap sends", async ({ page }) => {
-      await install(page, ROOM);
+      await install(page, ROOM, { holdEnd: true });
       const box = await startTurn(page);
       const card = page.locator('[data-elicitation-card="open"]');
       await expect(card).toContainText("Which room do I book?", { timeout: 15_000 });
@@ -370,6 +379,10 @@ test.describe("words typed while a question card waits never sit unread", () => 
       await card.getByRole("button", { name: "Green" }).click();
       await expect.poll(async () => (await respondBodies(page)).length).toBe(1);
       expect((await respondBodies(page))[0]).toMatchObject({ request_id: ROOM.rid, answer: "Green" });
+      // The run writes on and stays live, so the folded card must stay. The
+      // stub ended the run about 250 ms after the tap, and the end of a run
+      // clears the card. A slow machine then looked too late (task 6796).
+      await expect(page.getByText("Booked at the office.").first()).toBeVisible();
       await expect(page.locator('[data-elicitation-card="answered"]')).toHaveCount(1);
       await expect(page.locator("[data-answer-caption]")).toHaveCount(0);
       if (out) {
@@ -381,6 +394,11 @@ test.describe("words typed while a question card waits never sit unread", () => 
           if (ctx.undo) await ctx.undo(page);
         }
       }
+      // The end of the run brings no question back.
+      await endRun(page);
+      await expect(page.locator("[data-elicitation-card]")).toHaveCount(0);
+      await expect(page.locator("[data-answer-caption]")).toHaveCount(0);
+      expect((await respondBodies(page)).length).toBe(1);
     });
 
     // Review of PR 4282, P1-4: a digit picked an option and sent it at once,

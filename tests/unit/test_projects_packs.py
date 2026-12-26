@@ -152,8 +152,8 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # SF-5b triage_verdict with check_known_bug (149), AGA-11 agents_list with
     # agent_recent_runs (151), SW-121c the three stand-in tools (154), and
     # SW-18c approve_agent_work (155). FORGE-W4 the four tools of the hidden
-    # pack of the coding agents (159).
-    assert len(union) == 159 == len(set(union)), "no tool is in two packs"
+    # pack of the coding agents (159). FORGE-10b two more there (161).
+    assert len(union) == 161 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
         assert sf.SKILL_FAMILIES[slug]["owner"] == PA and sf.is_pack(slug)
@@ -748,7 +748,7 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 159  # FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    assert seen == 161  # FORGE-10b (2), FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
     # AP-10a, SF-7a, SF-5b, AGA-11, SW-121c, SW-18c
 
 
