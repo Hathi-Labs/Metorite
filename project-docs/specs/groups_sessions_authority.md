@@ -159,6 +159,10 @@ not after:
   readable. **Fence:** `tests/unit/test_reply_label_r8.py`. A reply
   from the time when the chat had one person has no label, so a later reader sees it. The
   task lists the steps before the flip.
+- **Slice 2, dark, the same flag.** A chat with a hidden reply shows that person no preview
+  in the chat list and no file of a run (`outputs/`). The upload of a member stays. A mail
+  takes no such file, and `query_history` gives no such reply. Those two ask only if the
+  person was in the run. **Fence:** `tests/unit/test_reply_label_other_readers_r8.py`.
 - Because the room runs at intersection from the moment it *becomes* shared,
   redaction stubs only ever appear for messages that predate a
   participant's joining — the "declare shared mid-conversation" flow
