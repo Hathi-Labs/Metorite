@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fetchRoom, isRoomState, isShared, soloRoom } from "./rooms";
+import { capabilityLabel, fetchRoom, isRoomState, isShared, soloRoom } from "./rooms";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -55,5 +55,13 @@ describe("fetchRoom", () => {
     const room = soloRoom("s1", "a@x.test");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(room), { status: 200 })));
     await expect(fetchRoom("s1")).resolves.toEqual(room);
+  });
+});
+
+describe("capabilityLabel", () => {
+  it("names a whole family in words, and never with a star", () => {
+    expect(capabilityLabel("integrations:use:*")).toBe("All connected apps");
+    expect(capabilityLabel("agents:run:*")).toBe("All agents");
+    expect(capabilityLabel("integrations:use:zoho-crm")).toBe("Zoho CRM");
   });
 });

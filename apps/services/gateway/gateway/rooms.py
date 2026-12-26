@@ -117,7 +117,8 @@ class RoomAccess:
 
         A reader who only got in through ``visibility='org'`` is not a member —
         they are a passer-by, and the distinction matters for the participant
-        list and for the intersection fold.
+        list. The intersection fold counts them all the same
+        (``acb_auth.access.resolve_session_access``, task 6173).
         """
         return self.role is not None
 
