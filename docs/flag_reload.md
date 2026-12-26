@@ -1523,6 +1523,19 @@ Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
 
+`EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS` keeps the last pasted signatures of a
+mailbox (`email_app_master_plan.md` §23.6, SG-3e, task 6757). A draft from
+before an edit of the signature then goes out with one signature. `*` lists
+every org, and the default is empty. Empty stores nothing, and the draft gets
+a second signature, as before. It counts only where
+`EMAIL_SIGNATURE_TEMPLATES_ORGS` also names the org. After a flip back to
+empty, the stored entries stay until the next layout save of the mailbox.
+§23.6 says how to delete them.
+
+Its one reader is `gateway.routes.email.signature.earlier_custom_on`. Each save
+and each send ask it, so a reload applies to the next one. A flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `EMAIL_STALE_LABEL_ORGS` keeps an act of the member on a mail thread when a
 sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
 For each listed org, such a label teaches the label learner nothing. That holds
