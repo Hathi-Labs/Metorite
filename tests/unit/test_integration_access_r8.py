@@ -569,19 +569,20 @@ async def test_acc_e_a_chat_open_to_the_organization_is_capped_by_each_member(ns
     from acb_common.db import current_tenant
     from gateway.chat_fold import _run_authority
 
-    def show(visibility: str) -> None:
+    def show(visibility: str, sid: str) -> None:
         with ns.p.admin_engine.begin() as c:
             c.execute(text("UPDATE chat_session SET visibility = :v WHERE id = :s"),
-                      {"v": visibility, "s": room})
+                      {"v": visibility, "s": sid})
 
     room = _room(ns, LISTED_B, [], org=ns.b)
+    show("org", _room(ns, LISTED_B, [], org=ns.b))  # an open chat caps no other chat
     _rules(ns, {"mcp-x": {"subjects": [LISTED_B]}}, org=ns.b)
     for visibility in ("private", "people"):
-        show(visibility)
+        show(visibility, room)
         folded, members = await _fold(ns, room, LISTED_B, ns.b)
         assert members == [LISTED_B] and folded.has(_use("mcp-x")), visibility
 
-    show("org")
+    show("org", room)
     folded, members = await _fold(ns, room, LISTED_B, ns.b)
     assert set(members) == {LISTED_B, MEMBER_B}, members
     assert not folded.has(_use("mcp-x")) and folded.has(_use("zoho-crm"))
