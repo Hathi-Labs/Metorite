@@ -37,7 +37,7 @@ statement, never a read and then a write:
    another press can sit between its claim and its mark (review P2-a).
    A word that mixes scripts refuses, as a held live card does (H-393, review
    P1-b). A newer card that sent the same mail, or an approved twin of the
-   card (HRD-22b ``twin_ran``), stops it and closes its row (review P1-a).
+   card (HRD-22b ``twin_state``), stops it and closes its row (review P1-a).
 2. THE claim: ``pending_ask.move_ask`` moves the row from waiting to
    ``answered`` in ONE Postgres statement. Two presses at the same moment
    race on that row lock, and exactly one gets the row back. The loser never
@@ -113,6 +113,11 @@ NOT_RECORDED = ("This card could not be recorded, so nothing was sent. "
 #: claim no send. The browser draws them in its ``not_sent`` line.
 TAKE_LOST = ("Another card of this mail took the send first, so this card sent nothing. "
              "Check Sent in a few minutes.")
+#: The words when the row of the card has no text to compare with a twin: a
+#: cut payload or an empty title (task 5668). No newer card is known, so the
+#: words name none. The browser draws them in its ``not_sent`` line.
+UNCOMPARED = ("This card is not complete, so it could not be checked and nothing was sent. "
+              "Check Sent before you ask the assistant to draft it again.")
 #: The 503 when the card cannot be checked before any claim. The card stays.
 UNCHECKED = "The card could not be checked, so nothing was sent. Try again."
 
@@ -296,9 +301,11 @@ async def _refuse_newer(org: str, me: str, row: dict[str, Any], kind: str,
     """A stale parked card never sends a mail that a newer card already sent
     (review P1-a). Two witnesses, before any claim:
 
-    1. ``late_approve.twin_ran`` (HRD-22b), as ``_resume_from_row`` asks: a twin
-       of the card (the same title, detail and context, so the same people and
-       subject) was approved after the card was asked, in any chat.
+    1. ``late_approve.twin_state`` (HRD-22b): a twin of the card (the same
+       title, detail and context, so the same people and subject) was approved
+       after the card was asked, in any chat. A row with no text to compare
+       sends nothing too, with its own words (:data:`UNCOMPARED`), because no
+       later press can compare it (task 5668).
     2. ``pending_ask.answered_since``: an approved card of the same chat, after
        this card was asked, sent THE SAME mail (:func:`_mail_key`). A reply to
        another email, or a new mail with another subject or other people, is
@@ -308,14 +315,22 @@ async def _refuse_newer(org: str, me: str, row: dict[str, Any], kind: str,
     My Day drops it and a reload draws no Send. A fault is a 503, and the row
     stays parked. The mark of a card is keyed by its own id, so it cannot see
     a newer card."""
-    from acb_skills.late_approve import twin_ran
+    from acb_skills import late_approve
     from orchestrator import pending_ask
 
     rid = str(row.get("request_id") or "")
-    if await twin_ran(org, me, row):
+    twin = await late_approve.twin_state(org, me, row)
+    if twin == late_approve.TWIN_RAN:
         _log.info("email.card_late_refused", reason="twin_ran")
         await _close_spent(org, me, rid)
         raise refusal(NEWER_ANSWERED)
+    if twin == late_approve.TWIN_UNCOMPARED:
+        _log.info("email.card_late_refused", reason="twin_uncompared")
+        await _close_spent(org, me, rid)
+        raise refusal(NOT_SENT, UNCOMPARED)
+    if twin != late_approve.TWIN_NONE:  # a fault is no answer: the card stays
+        _log.warning("email.card_late_refused", reason="twin_unread")
+        raise HTTPException(status_code=503, detail=UNCHECKED)
     mine = _mail_key(kind, answer)
     try:
         rows = await asyncio.wait_for(asyncio.to_thread(
@@ -474,7 +489,8 @@ async def _take_mail(org: str, me: str, row: dict[str, Any], answer: str,
 
 
 async def _close_spent(org: str, me: str, request_id: str) -> None:
-    """Close the row of a card that a newer card made spent. My Day then drops
+    """Close the row of a card that no press can send: a newer card made it
+    spent, or it has no text to compare. My Day then drops
     it, and a reload draws no Send. A fault only logs: the refusal stands,
     and the next press refuses again. Never raises."""
     from orchestrator import pending_ask

@@ -745,6 +745,7 @@
       "tests/unit/test_studio_connections_whose_r8.py",
       "tests/unit/test_studio_core_names_r4c_r8.py",
       "tests/unit/test_studio_core_names_r8.py",
+      "tests/unit/test_studio_core_writes_r8.py",
       "tests/unit/test_studio_cross_package_relation_r8.py",
       "tests/unit/test_studio_csv_import_r8.py",
       "tests/unit/test_studio_data_backup_r8.py",

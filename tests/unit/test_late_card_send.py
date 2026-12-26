@@ -714,12 +714,72 @@ async def test_a_fault_of_the_newer_read_keeps_the_row_parked(world, monkeypatch
 
 async def test_an_approved_twin_stops_the_stale_card(world) -> None:
     """P1-a, the HRD-22b witness: a twin (the same title and detail) was
-    approved after X was asked, here a Save draft. Mutation: drop ``twin_ran``."""
+    approved after X was asked, here a Save draft. Mutation: drop the
+    refusal of ``TWIN_RAN``."""
     x = await _parked_card(world)
     save = _sent_answer().replace('"action": "send"', '"action": "save"')
     world["rows"].answered("c" * 32, save)
     detail = await _refused(x)
     assert detail["outcome"] == late_card.NEWER_ANSWERED
+    assert world["sends"].mails == []
+    assert world["rows"].rows[x]["state"] == "closed"
+
+
+def break_twin_read(monkeypatch, how: str) -> None:
+    """Make the twin read raise, or hang past its time limit."""
+    import time
+
+    from acb_skills import late_approve
+    from orchestrator import pending_ask
+
+    def broken(*_a: Any, **_k: Any) -> bool:
+        if how == "raise":
+            raise ConnectionError("db down")
+        time.sleep(0.3)
+        return False
+
+    if how == "timeout":
+        monkeypatch.setattr(late_approve, "_OP_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(pending_ask, "twin_approved_since", broken)
+
+
+@pytest.mark.parametrize("how", ["raise", "timeout"])
+async def test_a_fault_of_the_twin_read_keeps_the_card_and_a_second_press_sends(
+    world, monkeypatch, how: str,
+) -> None:
+    """Task 5668: a fault is no answer. The press gets a 503, the row stays
+    parked, and the next press sends once. Mutation: ask ``twin_ran`` again,
+    which reads a fault as "a twin ran", and the row closes with no send."""
+    x = await _parked_card(world)
+    with monkeypatch.context() as m:
+        break_twin_read(m, how)
+        with pytest.raises(HTTPException) as exc:
+            await _press(x)
+        assert exc.value.status_code == 503 and exc.value.detail == late_card.UNCHECKED
+        assert world["rows"].rows[x]["state"] == "parked"
+        assert world["sends"].mails == []
+    out = await _press(x)
+    assert out is not None and out["card"]["action"] == "send"
+    assert len(world["sends"].mails) == 1
+
+
+#: The payloads of a row that no twin read can compare.
+UNCOMPARED = [{"truncated": True, "question": "Email"}, {"title": ""}, {}, None]
+
+
+@pytest.mark.parametrize("payload", UNCOMPARED)
+async def test_a_card_that_cannot_be_compared_sends_nothing_and_says_so(
+    world, payload: Any,
+) -> None:
+    """Task 5668: a cut payload or an empty title has no text to compare. The
+    card sends nothing, and its words name no newer card. Mutation: refuse
+    with ``NEWER_ANSWERED``, or let the card send."""
+    x = await _parked_card(world)
+    world["rows"].rows[x]["payload"] = payload
+    detail = await _refused(x)
+    assert detail["outcome"] == late_card.NOT_SENT
+    assert detail["message"] == late_card.UNCOMPARED
+    assert "newer" not in detail["message"] and "nothing was sent" in detail["message"]
     assert world["sends"].mails == []
     assert world["rows"].rows[x]["state"] == "closed"
 

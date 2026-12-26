@@ -8136,7 +8136,8 @@ What shipped, one layer per line:
   `MembersView`'s `store.org_members` ⋈ `store.live_seats_by_email`, in ONE
   transaction — **two existing models composed, no new SQL, no second seat
   vocabulary (D32.5), no migration**. *(PLN-5a, 2026-12-25, adds two lists beside
-  them: `tiers` and `tier_changes`. `seat_plans.md` §11.2 owns them.)* POST rather than GET so the actor travels
+  them: `tiers` and `tier_changes`. PLN-5b gives the same two lists to the operator
+  in `GET /billing/summary`. `seat_plans.md` §11.2 owns them.)* POST rather than GET so the actor travels
   in the body exactly as the sibling writes send it; a GET would need a header or
   a query string, i.e. a second way to say who is asking on the one axis where a
   second way turns a derivation into an assertion. A `suspended` org can still

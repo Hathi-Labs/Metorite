@@ -21,7 +21,6 @@ Run (real Postgres)::
 """
 from __future__ import annotations
 
-import contextlib
 import types
 
 import pytest
@@ -33,35 +32,34 @@ from fastapi import HTTPException
 from gateway.routes.email.automation import held_card as hc
 from gateway.routes.email.transport import attachments as att
 
+from tests.unit._attachment_provider import put_provider
 from tests.unit._tenant_ladder import tenant_engine_scope
-from tests.unit.test_held_send_files_r8 import _World  # noqa: F401
-from tests.unit.test_held_send_files_r8 import world  # noqa: F401  (fixture)
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
     promoted,
+)
+from tests.unit.test_held_send_files_r8 import (
+    _World,  # noqa: F401
+    world,  # noqa: F401  (fixture)
 )
 
 pytestmark = _DB_GATE
 
 
 class _Provider:
-    def __init__(self, size: int) -> None:
-        self.size = size
+    def __init__(self, state: dict[str, int]) -> None:
+        self.state = state
 
     async def get_attachment(self, message_id: str, attachment_id: str) -> bytes:
-        return b"x" * self.size
+        return b"x" * self.state["size"]
 
 
 @pytest.fixture()
 def provider(monkeypatch):
     state = {"size": 10}
 
-    @contextlib.asynccontextmanager
-    async def fake_session(db, owner, account_id=None, **kw):
-        yield types.SimpleNamespace(provider=_Provider(state["size"]))
-
-    monkeypatch.setattr(att, "provider_session", fake_session)
+    put_provider(monkeypatch, _Provider(state))
     return state
 
 
