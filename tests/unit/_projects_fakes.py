@@ -820,27 +820,6 @@ class FakeProjectsDB:
     async def close(self) -> None:
         self.closed = True
 
-    def _workflow_owner_org(self, args: dict) -> list[Any]:
-        """One workflow owner's organization, or NO ROW.
-
-        No row is the answer for all three misses — the workflow is unknown,
-        its owner is not in the directory, or the owner has no organization —
-        because the caller must refuse identically in every one of them rather
-        than sort them into a default.
-        """
-        owners = {
-            str(w.get("id")): str(w.get("owner_email") or "").lower()
-            for w in self.rows("workflows")
-        }
-        who = owners.get(str(args.get("wid") or ""))
-        if who is None:
-            return []
-        for row in self.rows("app_user"):
-            if str(row.get("email") or "").lower() == who:
-                org = row.get("organization_id")
-                return [SimpleNamespace(organization_id=org)] if org else []
-        return []
-
     async def execute(self, sql: Any, params: dict | None = None) -> _Result:
         statement = " ".join(str(sql).split())
         args = dict(params or {})
@@ -867,14 +846,6 @@ class FakeProjectsDB:
         # reader cannot parse. Fingerprinted on its own alias.
         if "AS report_root" in statement:
             return _Result(self._report_counts(statement, args))
-        # WS-27aa's tenant source for the scheduled lifecycle sweep:
-        # `workflows.owner_email` → `app_user.organization_id`
-        # (`routes/workflows/service._workflow_organization`). Taught
-        # explicitly — a JOIN is not a shape the generic WHERE reader can
-        # parse — and fingerprinted on the JOIN itself, so a caller that stops
-        # resolving through `app_user` stops being answered here.
-        if "FROM workflows w JOIN app_user" in statement:
-            return _Result(self._workflow_owner_org(args))
         # WS-29b's tenant lookup: `X-User-Email` → `app_user.organization_id`.
         # Answered from seeded `app_user` rows when a test has them — the
         # two-tenant tests do — and otherwise from this fake's single
