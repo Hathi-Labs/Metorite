@@ -9,7 +9,7 @@ writes a label in two places, at the mail server and in our copy. A sync
 between the two writes, or one with an older read, finds a difference that no
 member made. The false lesson can come one sync later, so no time decides it.
 A NOTE with a direction does: "Metorite added this label to this mail", or
-"Metorite removed it" (the table ``email_own_label_changes``, migration 853).
+"Metorite removed it" (the table ``email_own_label_changes``, migration 863).
 
 * :func:`note` writes it, in the transaction that changes our copy.
 * :func:`settle` reads it before the learner learns. The label then teaches

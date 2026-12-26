@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** BUILT, NOT MERGED, on branch `mt-b4b3ef46-own-label-change`. Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 853. §6.6.1 holds the design, the criteria and the known limits.
+> **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** BUILT, NOT MERGED, on branch `mt-b4b3ef46-own-label-change`. Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 863. §6.6.1 holds the design, the criteria and the known limits.
 
 > **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** Merged, PR #4899. No flag and no migration. It closes the four cases that task 6635 left open.
 
@@ -1005,7 +1005,7 @@ authenticate.
 
 ### 6.6.1 A label change of Metorite teaches nothing (task 6680, S1)
 
-**Status:** 🔨 BUILT, NOT MERGED. Migration 853. Dark behind `EMAIL_OWN_LABEL_ORGS`, which is
+**Status:** 🔨 BUILT, NOT MERGED. Migration 863. Dark behind `EMAIL_OWN_LABEL_ORGS`, which is
 empty (off) by default. S2 and S3 below are not built.
 
 **The fault.** The label learner compares our copy of a mail with the new read of a sync.
@@ -1114,7 +1114,7 @@ skips "Follow-up" today, because it is in `_CONVERSATION_LOWER`, so S2 changes t
 named list of the fence gets shorter. S3 writes the note before the provider call, in a short
 block of its own. It closes the first two limits, and it waits for the split of task 599.
 
-**Before the flag goes on.** S2 is on production, and the ledger names migration 853. A flip is
+**Before the flag goes on.** S2 is on production, and the ledger names migration 863. A flip is
 OWNER-GATE (`enforcement-flip`).
 
 **Fences.** `tests/unit/test_email_own_labels_r8.py` (R8) holds criteria 1 to 11.
