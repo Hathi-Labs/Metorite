@@ -489,8 +489,10 @@ longest shard of 13 min at 8 shards. Each shard adds about 5 min of setup.
   workflows. Each shard has `timeout-minutes: 45`.
   Since task 6904 (2026-12-27) each job of each workflow has a limit. Without
   one, GitHub stops a hung job after 6 hours. A new limit is about three times
-  the longest measured run. A job with `fetch-depth: 0` gets 45 minutes or more,
-  because a slow checkout took 29 minutes on 2026-12-25.
+  the longest measured run, and at least 10 minutes. A job with `fetch-depth: 0`
+  gets 45 minutes or more, because a slow checkout took 29 minutes on
+  2026-12-25. Two older limits stay lower: `pull-delivery` (30) and
+  `release-record` (5).
   Fence: `tests/unit/test_ci_job_time_limits.py`.
 - The batch shards take the name "Unit batch (shard N/8)". The repair rounds
   of `ci_unit_guard.py` match only "Unit tests (shard N)".
