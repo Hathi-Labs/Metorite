@@ -609,20 +609,23 @@ export function SeatRowCard({
 }) {
   const seated = isSeated(row);
   const canCancel = canManage && waiting !== null;
+  const offers = canManage && canOfferSeat(row, plan);
+  const release = releaseLabel(row.seats[0]);
+  // A long label cuts the name on a phone, so the button takes its own line there.
+  const longLabel = offers && seated && release !== releaseLabel(undefined);
   // With no tier control, the row keeps the one-line layout it always had.
-  const wraps = moves.length > 0 || waiting !== null;
-  const seatButton =
-    canManage && canOfferSeat(row, plan) ? (
-      <Button
-        size="sm"
-        variant={seated ? "secondary" : "primary"}
-        disabled={locked}
-        data-seat-act={seated ? "release" : "assign"}
-        onClick={seated ? onRelease : onAssign}
-      >
-        {busy ? "…" : seated ? releaseLabel(row.seats[0]) : "Assign seat"}
-      </Button>
-    ) : null;
+  const wraps = moves.length > 0 || waiting !== null || longLabel;
+  const seatButton = offers ? (
+    <Button
+      size="sm"
+      variant={seated ? "secondary" : "primary"}
+      disabled={locked}
+      data-seat-act={seated ? "release" : "assign"}
+      onClick={seated ? onRelease : onAssign}
+    >
+      {busy ? "…" : seated ? release : "Assign seat"}
+    </Button>
+  ) : null;
   return (
     <div
       data-seat-row={row.email}
@@ -675,7 +678,7 @@ export function SeatRowCard({
         {badge}
       </span>
 
-      {moves.length > 0 || canCancel ? (
+      {moves.length > 0 || canCancel || longLabel ? (
         <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
           {canCancel ? (
             <Button
