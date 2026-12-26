@@ -5,6 +5,8 @@
  *   GET /api/studio/packages/{id}/install/roles?scope=  the roles of one install, and what each opens
  *   PUT /api/studio/packages/{id}/install/roles         the whole map, with `based_on` of the read
  *
+ * The share with people (SHARE-3a-2a) is in `appShare.ts`. It uses `ask` of this file.
+ *
  * It sends no identity and no org: the proxy and the gateway take both from the session. Only the
  * owner of the app gets an answer.
  *
@@ -35,10 +37,13 @@ const PACKAGE_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 /** The answer of one call. `lost` is no answer, a 5xx, or a 200 that does not read: a save can stand. */
 export type Answer<T> =
   | { kind: "ok"; data: T }
-  | { kind: "off" | "gone" | "refused" | "signedOut" | "changed" | "lost" }
+  | { kind: "off" | "gone" | "refused" | "signedOut" | "lost" }
+  /** A 409. `code` names the reason. A code app that waits for an approval has the version and the state of its review. */
+  | { kind: "changed"; code: string; version: number | null; review: string | null }
   | { kind: "invalid"; code: string; place: { role: string; position: number } | null };
 
-async function ask<T>(call: () => Promise<Response>, parse: (raw: unknown) => T | null): Promise<Answer<T>> {
+/** Send one call and read its answer. The one map from a status of the gateway to a kind. */
+export async function ask<T>(call: () => Promise<Response>, parse: (raw: unknown) => T | null): Promise<Answer<T>> {
   let res: Response;
   try {
     res = await call();
@@ -51,12 +56,16 @@ async function ask<T>(call: () => Promise<Response>, parse: (raw: unknown) => T 
     return data === null ? { kind: "lost" } : { kind: "ok", data };
   }
   const detail = (body as { detail?: unknown } | null)?.detail;
-  const about = (detail && typeof detail === "object" ? detail : {}) as { code?: unknown; place?: { role?: unknown; position?: unknown } | null };
+  const about = (detail && typeof detail === "object" ? detail : {}) as {
+    code?: unknown; place?: { role?: unknown; position?: unknown } | null; version?: unknown; review_status?: unknown;
+  };
   const code = typeof about.code === "string" ? about.code : "";
   if (res.status === 404) return { kind: code === "install_not_found" ? "gone" : "off" };
   if (res.status === 401) return { kind: "signedOut" };
   if (res.status === 403) return { kind: "refused" };
-  if (res.status === 409) return { kind: "changed" };
+  if (res.status === 409) {
+    return { kind: "changed", code, version: typeof about.version === "number" ? about.version : null, review: typeof about.review_status === "string" ? about.review_status : null };
+  }
   if (res.status < 500) {
     const { role, position } = about.place ?? {};
     return { kind: "invalid", code, place: typeof role === "string" && typeof position === "number" ? { role, position } : null };
@@ -77,8 +86,11 @@ export function saveRoles(
   }), parseRoles);
 }
 
-export function readAudience(pkg: string, fetchImpl: typeof fetch = fetch): Promise<Answer<Audience>> {
-  return ask(() => fetchImpl(`/api/studio/packages/${pkg}/audience`, { cache: "no-store" }), parseAudience);
+/** The audience. `after` is `nextAfter` of the page before, and no `after` is the first page. */
+export function readAudience(pkg: string, fetchImpl: typeof fetch = fetch, after: string | null = null): Promise<Answer<Audience>> {
+  return ask(() => (after === null
+    ? fetchImpl(`/api/studio/packages/${pkg}/audience`, { cache: "no-store" })
+    : fetchImpl(`/api/studio/packages/${pkg}/audience?after=${encodeURIComponent(after)}`, { cache: "no-store" })), parseAudience);
 }
 
 /**
@@ -103,15 +115,19 @@ export const NOT_SAVED_WORDS = "The save did not work. Your choice is still here
 export const WAITS_WORDS = "Another change is not saved yet.";
 export const UNSURE_WORDS = "The connection dropped, so we do not know if your change is saved. Read the list again to see.";
 export const REFUSED_WORDS = "You cannot give roles in this app. Ask an admin of your company for the right to publish apps.";
+/** The same refusal in the window that also shares the app (SHARE-3a-2a). */
+export const REFUSED_SHARE_WORDS = "You cannot share this app or give roles. Ask an admin of your company for the right to publish apps.";
+/** The owner took a share back in this window, so the list of the roles is a new one. Nobody else changed it. */
+export const OWN_CHANGE_WORDS = "This list is new, because you changed who has the app. Your last change here is not saved yet, so try again.";
 export const SIGNED_OUT_WORDS = "You are signed out. Sign in again, then open this window.";
 export const GONE_WORDS = "The app is not shared in this way any more. Close this window and open it again.";
 /** A change of a role that the app does not offer any more: a newer version dropped it, or the reserved role writes nothing now. */
 export const roleGoneWords = (roles: readonly string[]): string => (roles.length === 1
   ? roles[0] === EDITOR ? `The role ${roleName(EDITOR)} does nothing in the app now, so this change is not saved.` : `The role ${roleName(roles[0])} is no longer in the app, so this change is not saved.`
   : `The app does not offer the roles ${andList(roles.map(roleName))} any more, so these changes are not saved.`);
-/** After a lost answer the change is not in the list. The save failed, or somebody took the change out again. The words are true for both. */
+/** After a lost answer the change is not in the list. The save failed, or somebody took the change out again. The words are true for both, and for a removal. */
 export const notThereWords = (changes: readonly RoleChange[]): string => (changes.length > 1
-  ? "Your changes are not in the list now. Try again to save them."
+  ? changes.some((c) => c.act === "remove") ? "The list does not show your changes now. Try again to save them." : "Your changes are not in the list now. Try again to save them."
   : changes[0]?.act === "remove" ? "This name is still in the list. Try again to remove it." : "This name is not in the list now. Try again to add it.");
 export const LOAD_WORDS = "The roles did not load.";
 export const SAVED_WORDS = "Saved.";
@@ -169,13 +185,15 @@ export interface RolesFlow {
   retry: () => Promise<void>;
   /** Read the list again, after a lost answer or a save with no facts. */
   readAgain: () => Promise<void>;
+  /** Read the list again after an act of the owner in the other tab. It says nothing about somebody else. */
+  refresh: () => Promise<void>;
   dispose: () => void;
 }
 
 const same = (a: RoleChange, b: RoleChange) => a.role === b.role && a.subject === b.subject;
 
 export function createRolesFlow(
-  pkg: string, scope: string, opts: { onChange: (v: RolesView) => void; fetchImpl?: typeof fetch },
+  pkg: string, scope: string, opts: { onChange: (v: RolesView) => void; fetchImpl?: typeof fetch; share?: boolean },
 ): RolesFlow {
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   let view = FIRST_VIEW;
@@ -183,6 +201,10 @@ export function createRolesFlow(
   /** The map of a save with a lost answer, until a read says if it stands. */
   let sent: Record<string, string[]> | null = null;
   let labelsOf: number | null = null;
+  /** The owner changed the audience after the read of the list, so the hash on the screen can be old. */
+  let old = false;
+  /** Counts the saves and the reads of `refresh`, so an old answer never covers a newer one. */
+  let reads = 0;
 
   const set = (patch: Partial<RolesView>) => {
     if (!alive) return;
@@ -204,7 +226,7 @@ export function createRolesFlow(
   }
 
   /** The words of an answer that ends the dialog of this install. */
-  const stopWords = (kind: Answer<never>["kind"]): string | null => (kind === "signedOut" ? SIGNED_OUT_WORDS : kind === "refused" ? REFUSED_WORDS : kind === "off" || kind === "gone" ? GONE_WORDS : null);
+  const stopWords = (kind: Answer<never>["kind"]): string | null => (kind === "signedOut" ? SIGNED_OUT_WORDS : kind === "refused" ? (opts.share ? REFUSED_SHARE_WORDS : REFUSED_WORDS) : kind === "off" || kind === "gone" ? GONE_WORDS : null);
 
   /** Read the list after a save that did not end well. `lost` is the map of a save with no answer. */
   async function settle(lost: Record<string, string[]> | null): Promise<void> {
@@ -219,6 +241,8 @@ export function createRolesFlow(
       return;
     }
     sent = null;
+    const mine = old;
+    old = false;
     if (lost && sameMap(lost, got.data.map)) {
       await show(got.data, { busy: false, changes: [], problem: null, marks: {}, notice: SAVED_WORDS });
       return;
@@ -226,20 +250,35 @@ export function createRolesFlow(
     const changes = openChanges(got.data, view.changes);
     // A newer version can drop the role of a change. No save takes that change, so it goes, and the words say so.
     const dropped = [...new Set(view.changes.map((c) => c.role).filter((role) => !offersRole(got.data, role)))];
-    const words = [...(dropped.length > 0 ? [roleGoneWords(dropped)] : []), ...(changes.length > 0 ? [lost ? notThereWords(changes) : CHANGED_WORDS] : [])];
+    const words = [...(dropped.length > 0 ? [roleGoneWords(dropped)] : []), ...(changes.length > 0 ? [lost ? notThereWords(changes) : mine ? OWN_CHANGE_WORDS : CHANGED_WORDS] : [])];
     const problem = words.length > 0 ? { words: words.join(" "), next: changes.length > 0 ? "retry" as const : null } : null;
     // After a lost answer, each change is in the list, so the save stands, also when somebody else changed another name.
     await show(got.data, { busy: false, changes, problem, notice: problem ? null : lost ? SAVED_WORDS : SAME_CHANGE_WORDS });
   }
 
   async function save(changes: readonly RoleChange[]): Promise<void> {
+    if (!view.answer || view.busy) return;
+    if (old) {
+      // The read after an act in the other tab did not end. Read first, so the save does not meet its own 409.
+      set({ busy: true, problem: null, notice: null });
+      const got = await readRoles(pkg, scope, fetchImpl);
+      if (got.kind === "ok") {
+        old = false;
+        await show(got.data, {});
+        const gone = [...new Set(changes.map((c) => c.role).filter((role) => !offersRole(got.data, role)))];
+        changes = changes.filter((c) => offersRole(got.data, c.role));
+        if (changes.length === 0) return set({ busy: false, changes: [], problem: { words: roleGoneWords(gone), next: null } });
+      }
+    }
     const answer = view.answer;
-    if (!answer || view.busy) return;
+    reads += 1;
     const map = mapToSend(answer, changes);
     set({ busy: true, changes, problem: null, notice: null, marks: {}, role: changes.at(-1)?.role ?? view.role });
     const got = await saveRoles(pkg, scope, map, answer.hash, fetchImpl);
     if (got.kind === "ok") {
       await show(got.data, { busy: false, changes: [], notice: SAVED_WORDS });
+      // The other tab changed the audience while this save ran, so its hash can be old.
+      if (old) await refresh();
     } else if (got.kind === "changed" || got.kind === "lost") {
       await settle(got.kind === "lost" ? map : null);
     } else if (got.kind === "invalid") {
@@ -263,13 +302,31 @@ export function createRolesFlow(
     set({ changes, marks, notice: null, role, problem: changes.length > 0 ? { words: WAITS_WORDS, next: "retry" } : null });
   }
 
+  async function refresh(): Promise<void> {
+    old = true;
+    // A save, or a list that is not there: the next step of that one reads the list.
+    if (view.busy || sent || view.phase !== "ready") return;
+    const mine = ++reads;
+    const got = await readRoles(pkg, scope, fetchImpl);
+    // A newer read or a save started after this one. A failed read leaves the mark, so the next save reads first.
+    if (got.kind !== "ok" || mine !== reads || view.busy || sent) return;
+    old = false;
+    const changes = openChanges(got.data, view.changes);
+    await show(got.data, { changes, ...(changes.length === 0 ? { problem: null } : {}) });
+  }
+
   return {
     view: () => view,
+    refresh,
     dispose: () => { alive = false; },
     async load() {
       set({ phase: "loading", words: null });
       const got = await readRoles(pkg, scope, fetchImpl);
-      if (got.kind === "ok") return show(got.data, {});
+      if (got.kind === "ok") {
+        await show(got.data, {});
+        if (old) await refresh();
+        return;
+      }
       const words = stopWords(got.kind);
       set(words ? { phase: "stopped", words } : { phase: "error", words: LOAD_WORDS });
     },

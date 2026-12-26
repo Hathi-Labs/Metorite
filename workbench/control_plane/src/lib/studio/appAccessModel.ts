@@ -64,6 +64,22 @@ export interface Install {
   version: number | null;
   older: boolean;
   hidden: string | null;
+  /** The end date, or null for an install that stays. */
+  endsAt: string | null;
+}
+
+/** One person of a share, on the page that the server sent. */
+export interface SharedPerson {
+  id: string;
+  email: string;
+  name: string | null;
+  /** The share is from the reader. False for the share of somebody else, which only that person takes back. */
+  mine: boolean;
+  canUse: boolean;
+  /** `org`, `group`, `copy`, or null for the share itself. */
+  through: string | null;
+  team: string | null;
+  hidden: string | null;
 }
 
 export interface Audience {
@@ -71,6 +87,11 @@ export interface Audience {
   words: readonly string[];
   installs: readonly Install[];
   installsMore: number;
+  paused: boolean;
+  people: readonly SharedPerson[];
+  /** The people after this page, and the cursor that reads them. */
+  peopleMore: number;
+  nextAfter: string | null;
 }
 
 /** The label of each object and field of one version, and if the object has roles of its own. */
@@ -121,13 +142,20 @@ export function parseAudience(raw: unknown): Audience | null {
     if ((kind !== "org" && kind !== "group" && kind !== "private") || typeof i.scope !== "string") return [];
     return [{
       kind, scope: i.scope, name: text(i.name), version: count(i.version), older: i.older_version === true,
-      hidden: i.shows_now === true ? null : text(i.hidden_reason) ?? "not_live",
+      hidden: i.shows_now === true ? null : text(i.hidden_reason) ?? "not_live", endsAt: text(i.ends_at),
     }];
   });
   return {
     liveVersion: count(raw.live_version), words: texts(raw.words).map(shown),
     installs: [...installs.filter((i) => !i.hidden), ...installs.filter((i) => i.hidden)],
     installsMore: count(raw.installs_more) ?? 0,
+    paused: raw.paused === true,
+    people: (Array.isArray(raw.people) ? raw.people.filter(isObject) : []).flatMap((p): SharedPerson[] => (
+      typeof p.user_id !== "string" || typeof p.email !== "string" ? [] : [{
+        id: p.user_id, email: p.email, name: text(p.name), mine: p.shared_by_you === true, canUse: p.can_use === true,
+        through: text(p.through), team: text(p.through_team), hidden: text(p.hidden_reason),
+      }])),
+    peopleMore: count(raw.people_more) ?? 0, nextAfter: text(raw.next_after),
   };
 }
 
@@ -245,10 +273,17 @@ export const CORE_LINE = "Nobody but you can change records here, because this a
 export const PUBLISH_FIRST = "Publish the app first. Then you can give people a role.";
 export const NOT_SHARED = "The app is not shared with anybody now, so there is no role to give.";
 
+/** SHARE-3a-2a. The names of the two tabs. The words of one tab send the reader to the other one by its name. */
+export const OPEN_TAB = "Who can open it";
+export const ROLES_TAB = "What they can do";
+/** The next step of a role that waits for a share, in the window that has the share. */
+export const SHARE_THERE = `Share it under "${OPEN_TAB}".`;
+export const PUBLISH_THEN_SHARE = "Publish the app first. Then you can share it.";
+
 /** The sentences over the roles of one install: who sees records with no role, a CRM app, and the rules that stopped. */
-export function sectionWords(answer: RolesAnswer, labels: Labels): string[] {
+export function sectionWords(answer: RolesAnswer, labels: Labels, share = false): string[] {
   if (!answer.can) return [];
-  if (answer.version === null) return [PUBLISH_FIRST];
+  if (answer.version === null) return [share ? PUBLISH_THEN_SHARE : PUBLISH_FIRST];
   // An object in `changed` opens for no member, so the sentence of the change is the only true one.
   const known = [...labels].filter(([name]) => !answer.changed?.includes(name)).map(([, o]) => o);
   const closed = known.filter((o) => o.restricted).map((o) => o.label);
@@ -315,8 +350,13 @@ const WHY_OTHER = "The role does nothing now.";
 const whyOf = ([person, many, one]: readonly [string, string, string?], crowd: boolean, people: number | null): string =>
   (!crowd ? person : people === 1 && one ? one : many);
 
-/** What the owner reads under one name. `good` is a role that counts. Null when there is nothing to say. */
-export function reachWords(subject: string, reach: Reach | undefined): { words: string; good: boolean } | null {
+/** What the owner reads under one name. `good` is a role that counts. Null when there is nothing to say. With `share`, a missing share names its tab. */
+export function reachWords(subject: string, reach: Reach | undefined, share = false): { words: string; good: boolean } | null {
+  const said = reachSaid(subject, reach);
+  return said && share && reach?.reason === "no_share" ? { ...said, words: `${said.words} ${SHARE_THERE}` } : said;
+}
+
+function reachSaid(subject: string, reach: Reach | undefined): { words: string; good: boolean } | null {
   if (!reach) return null;
   const crowd = kindOf(subject) !== "person";
   const why = reach.reason !== null && Object.hasOwn(WHY, reach.reason) ? whyOf(WHY[reach.reason], crowd, reach.people) || WHY_OTHER : WHY_OTHER;
@@ -338,11 +378,20 @@ export function reachWords(subject: string, reach: Reach | undefined): { words: 
 
 /** The hits of one search: "Everyone who has this app" first, then the directory, without the ones who have the role. */
 export function roleHits(entries: readonly DirectoryEntry[], query: string, current: readonly string[]): SearchHit[] {
-  const seen = new Set(current);
   const out: SearchHit[] = [];
-  if (!seen.has(EVERYONE) && EVERYONE_LABEL.toLowerCase().includes(query.trim().toLowerCase())) {
+  if (!current.includes(EVERYONE) && EVERYONE_LABEL.toLowerCase().includes(query.trim().toLowerCase())) {
     out.push({ id: EVERYONE, name: EVERYONE_LABEL, hint: "Each person who has the app now or gets it later" });
   }
+  return [...out, ...directoryHits(entries, current)];
+}
+
+/** The people of the directory, without `current`. A share with a team or with everyone is not here (SHARE-3a-2b). */
+export const personHits = (entries: readonly DirectoryEntry[], current: readonly string[]): SearchHit[] =>
+  directoryHits(entries.filter((e) => e.kind === "person"), current);
+
+function directoryHits(entries: readonly DirectoryEntry[], current: readonly string[]): SearchHit[] {
+  const seen = new Set(current);
+  const out: SearchHit[] = [];
   for (const e of entries) {
     const id = (e.subject ?? "").trim().toLowerCase();
     if (!id || id === EVERYONE || seen.has(id) || (e.kind === "group") !== id.startsWith("group:")) continue;

@@ -828,6 +828,12 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # SHARE-1g-2 (task 6601): the dialog "Who can use this app" reads who has the app. The list of
     # studio_app_people sends the same GET.
     "GET /api/studio/packages/{}/audience": "studio_app_people",
+    # SHARE-3a-2a (task 6861): the same dialog shares the app with a person and takes the share back. The acts share and
+    # unshare of studio_app_people send each one, after one card. studio_request_approval asks for the approval.
+    "POST /api/studio/packages/{}/share": "studio_app_people",
+    "POST /api/studio/packages/{}/share/check": "studio_app_people",
+    "DELETE /api/studio/packages/{}/share/{}": "studio_app_people",
+    "POST /api/studio/packages/{}/versions/{}/approval": "studio_request_approval",
     # PAR-12: the Tool gaps section of /studio (SBX-1b). studio_list_actions with gaps sends it.
     "GET /api/studio/tool-gaps": "studio_list_actions",
     # STU-K1d (task 2967): the "Start from a ready app" section lists the templates and makes one.

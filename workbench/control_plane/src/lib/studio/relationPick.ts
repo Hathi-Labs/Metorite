@@ -41,9 +41,11 @@ const ANY = "*";
 /** SHARE-1i. No form asks a member for the id of a record. */
 export const NO_PICK_SENTENCE = "You cannot pick a linked record here. Ask the owner of the app.";
 
-/** The label of more than one record, in the case of the author: "Customer" gives "Customers", "NDA" gives "NDAs". */
+/** The label of more than one record, in the case of the author: "Customer" gives "Customers", "NDA" gives "NDAs". "Customers" stays. */
 function manyOf(label: string): string {
   const one = label.trim();
+  // A label that is plural already stays: "Customers", and never "Customerses". A word on "ss", "us" or "is" is singular.
+  if (/[^sui]s$/i.test(one)) return one;
   const many = pluralOf(one);
   return many.startsWith(one.toLowerCase()) ? `${one}${many.slice(one.length)}` : `${one.slice(0, -1)}ies`;
 }

@@ -751,9 +751,10 @@ export function StudioForm({
     });
 
   // SHARE-1i: a required link that the member cannot pick. The check of `submit` refuses it, so Enter sends nothing too.
+  // The field itself says why, so the line at the top names the field only.
   const stuck = fields.flatMap((f) => {
     const words = f.type === "relation" && targets ? noPickWords(pickTarget(f, targets, declared)) : null;
-    return words && blurProblem(all, drafts, f.key, initial, { opened: base, create, locked }) ? [`${labelOf(f)} is required. ${words}`] : [];
+    return words && blurProblem(all, drafts, f.key, initial, { opened: base, create, locked }) ? [`${labelOf(f)} is required.`] : [];
   });
   const blocked = stuck.length > 0 ? `You cannot save this form now. ${stuck.join(" ")}` : undefined;
 

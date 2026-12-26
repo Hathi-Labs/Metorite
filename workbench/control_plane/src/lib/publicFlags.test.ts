@@ -147,6 +147,8 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       "NEXT_PUBLIC_STUDIO_IDE_APP",
       // STORE-1 (task 5573): All apps is the one app store, and /studio links to it. Dark until the owner approves.
       "NEXT_PUBLIC_STUDIO_STORE",
+      // SHARE-3a-2a (task 6861): the window "Who can use this app" shares the app. Dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_SHARE",
       // AROH-8 (task 4947): the design refresh, stage by stage, dark until the owner approves.
       "NEXT_PUBLIC_DESIGN_REFRESH",
       // WS-54 IN-9b: the console draws the result card after an MCP connect.

@@ -33,6 +33,9 @@ export const HIDDEN_RECORDS_SENTENCE = "You cannot see these records. Ask the ow
 export const APP_UPDATE_SENTENCE = "The access rules of this app changed after it was installed. Ask the owner of the app to update it, then try again.";
 /** SHARE-1g-2. The whole app, when some objects need a role and some need an update. */
 export const ROLE_AND_UPDATE_SENTENCE = "You cannot see the records of this app yet. Ask its owner for a role, and to update the app.";
+/** SHARE-3a-2a. The bar of a member who writes nothing, when a newer publish stopped some objects and not the others. `part` is an object that nobody reads now. */
+export const readSomeSentence = (part: boolean): string =>
+  (part ? "You can read a part of this app." : "You can read this app.") + " Ask its owner to update the app, or for a role to change more.";
 /** SHARE-1g-2. The two sentences for the answer of an older gateway, which does not say if the role or the version is the reason. */
 export const UNKNOWN_RECORDS_SENTENCE = "You cannot see the records of this app now. Ask its owner.";
 export const UNKNOWN_HIDDEN_SENTENCE = "You cannot see these records now. Ask the owner of the app.";
