@@ -398,6 +398,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # ignores an old label that a late sync read. It changes which status a
     # label of the mail client sets, so only the operator writes it.
     "EMAIL_STALE_LABEL_ORGS",
+    # email_app_master_plan.md §6.6.1, task 6680: the orgs whose label learner
+    # ignores a label change of Metorite. It changes which rules the learner
+    # teaches, so only the operator writes it.
+    "EMAIL_OWN_LABEL_ORGS",
     # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
     # ON by default. It starts automatic writes in members' mailboxes, so
     # only the operator writes it.

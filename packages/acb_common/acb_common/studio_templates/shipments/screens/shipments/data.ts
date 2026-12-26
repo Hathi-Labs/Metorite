@@ -134,12 +134,12 @@ export function filesOf(value: unknown): FileItem[] {
     .map((id) => ({ key: newKey(), id, name: "", mime: "", size: 0 }));
 }
 
-/** The value of a file field that a write sends: each file with an id. A pick of the preview has none, so it stays out. */
+/** The value of a file field that a write sends: each file with an id, once. A pick of the preview has no id, so it stays out. */
 export function filesValue(files: readonly FileItem[]): { id: string }[] {
-  return files.filter((f): f is FileItem & { id: string } => !!f.id).map((f) => ({ id: f.id }));
+  return [...new Set(files.flatMap((f) => f.id ?? []))].map((id) => ({ id }));
 }
 
-/** The files of `added` that `held` does not hold. The store takes one id twice, and the page would show one file as two. */
+/** The files of `added` that `held` does not hold. Else the page would show one file as two. */
 const notHeld = (added: readonly FileItem[], held: readonly FileItem[]) => added.filter((f) => !f.id || !held.some((h) => h.id === f.id));
 
 export function shipRowOf(row: Record<string, unknown>): ShipRow {

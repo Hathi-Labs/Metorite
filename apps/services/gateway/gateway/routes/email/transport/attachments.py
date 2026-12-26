@@ -16,8 +16,7 @@ import re
 import tempfile
 import threading
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -52,12 +51,13 @@ from gateway.db import TenantUnbound
 from gateway.pdf_render import attachment_disposition
 from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
+    SIGN_IN_REFUSED,
     _log,
-    _persist_rotated_creds,
     _provider_for_account,
     _provider_for_account_any,
     _tenant_session,
     router,
+    signed_in_provider,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from pydantic import BaseModel
@@ -210,38 +210,6 @@ class _PendingFile:
     max_bytes: int | None
 
 
-@asynccontextmanager
-async def _signed_in(
-    provider: Any, store: Any, account_id: str, *, db: Any = None,
-) -> AsyncIterator[Any]:
-    """*provider*, signed in, with NO session open (EM-T4a-4).
-
-    A refused sign-in is 401. ``ProviderSignInUnchecked`` goes up, for the 503
-    of ``main.py``. A new session stores a rotated token, also when the read
-    failed. A failed store never fails the read.
-
-    *db* is for a caller that still holds its own session: a send or a
-    forward. The token then goes into that session, and only after a good
-    read, as ``core.provider_session`` does. A second session there takes a
-    second connection of the pool.
-    """
-    try:
-        if not await provider.authenticate():
-            raise HTTPException(
-                status_code=401, detail="Email account authentication failed")
-        yield provider
-        if db is not None:
-            await _persist_rotated_creds(db, store, account_id, provider)
-    finally:
-        if db is None and provider.credentials_dirty():
-            try:
-                async with _tenant_session() as own:
-                    await _persist_rotated_creds(own, store, account_id, provider)
-            except Exception as exc:  # never fail the read on it
-                _log.warning("email.file.creds_persist_failed", account_id=account_id,
-                             error=type(exc).__name__)
-
-
 async def _fetch_owned_attachment(
     db: Any,
     attachment_id: str,
@@ -369,13 +337,15 @@ async def _bytes_of_row(
         cache_org=org_id if use_cache else None, max_bytes=max_bytes))
 
 
-async def _read_file(got: _OwnedAttachment, db: Any = None) -> _OwnedAttachment:
+async def _read_file(got: _OwnedAttachment) -> _OwnedAttachment:
     """*got* with the bytes of its :class:`_PendingFile`, and the cache write.
 
-    ⚠️ Only ``imap_files.read_pending`` calls it. *db*: see :func:`_signed_in`.
+    ⚠️ Only ``imap_files.read_pending`` calls it, with NO session open.
     """
     row, due = got.row, got.pending
-    async with _signed_in(due.provider, due.store, due.account_id, db=db) as provider:
+    async with signed_in_provider(
+        due.provider, due.store, due.account_id, refused=SIGN_IN_REFUSED,
+    ) as provider:
         content = await provider.get_attachment(
             row.provider_message_id, row.provider_attachment_id
         )
@@ -492,7 +462,7 @@ async def fetch_file_for_account(
             got = replace(got, pending=replace(got.pending, keep_s=BACKGROUND_KEEP_S))
         return await read_pending(got)
     out = io.BytesIO()
-    async with _signed_in(provider, store, acc):
+    async with signed_in_provider(provider, store, acc, refused=SIGN_IN_REFUSED):
         await provider.save_attachment(
             row.provider_message_id, row.provider_attachment_id, out,
             max_bytes=max_bytes)
@@ -1274,7 +1244,9 @@ async def _save_large(
 
     async def _save() -> int:
         try:
-            async with _signed_in(provider, store, account_id):
+            async with signed_in_provider(
+                provider, store, account_id, refused=SIGN_IN_REFUSED,
+            ):
                 return await provider.save_attachment(
                     row.provider_message_id, row.provider_attachment_id, out,
                     max_bytes=MAX_LARGE_TEXT_INPUT_BYTES)
@@ -1708,7 +1680,7 @@ def split_email_attachment_refs(artifacts: Any) -> tuple[list[str], list[Any]]:
 
 
 async def owned_attachment_files(
-    db: Any, user: UserContext, attachment_ids: list[str] | None,
+    user: UserContext, attachment_ids: list[str] | None,
 ) -> list[dict[str, Any]]:
     """The files of mail attachments that the member named by id, as the
     ``[{filename, mime_type, content}]`` of a send (task 5785, copy and paste).
@@ -1720,6 +1692,9 @@ async def owned_attachment_files(
     grants of a shared one), and the organization of the session. An id that the
     member may not read, or that does not exist, is 404 with one sentence, and
     nothing is sent. The caps of the Attach button apply to the whole set.
+
+    ⚠️ Call it with NO session open (EM-T4a-4). Each file gets one short session
+    of its own, and that session closes before the provider call.
     """
     from gateway.routes.email.transport.imap_files import read_pending
 
@@ -1737,9 +1712,10 @@ async def owned_attachment_files(
                 status_code=404,
                 detail="Attachment not found. Remove the pasted file and copy it again.",
             )
-        # The session is the caller's, so it stays open here (a later slice).
-        got = await read_pending(await _fetch_owned_attachment(
-            db, aid, user, max_bytes=MAX_REFERENCED_BYTES), db=db)
+        async with _tenant_session() as db:
+            got = await _fetch_owned_attachment(
+                db, aid, user, max_bytes=MAX_REFERENCED_BYTES)
+        got = await read_pending(got)
         if not got.content:
             raise HTTPException(
                 status_code=422,

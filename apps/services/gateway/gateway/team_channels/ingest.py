@@ -336,6 +336,15 @@ def _row(m: SourceMessage) -> dict[str, Any]:
     }
 
 
+def media_of(m: SourceMessage) -> tuple[str, str] | None:
+    """The key and the name of the file of *m*, as the store holds the two.
+    None for a message with no named file."""
+    name = _opt(m.media_name, MAX_MEDIA_NAME)
+    if m.kind != "media" or name is None:
+        return None
+    return clean_text(m.source_key or "", _MAX_KEY), name
+
+
 _FIELDS: tuple[str, ...] = (
     "source_key", "sent_at", "kind", "sender_label", "sender_address", "sender_id",
     "body", "media_name", "edited", "from_bot", "reply_to_key",
