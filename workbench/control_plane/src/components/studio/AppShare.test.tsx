@@ -132,6 +132,11 @@ describe("the focus after a step", () => {
     expect(focusIds(of({ busy: true }), of(), ids)).toEqual([ids.field, ids.fix, ids.people]);
     expect(draw(of({}, audience("notKeptAudience")))).toContain(`id="${ids.fix}"`);
   });
+  it("a read that took the focus from its button puts it back in the list, and the first read moves nothing", () => {
+    expect(focusIds(of({ reading: true }), of(), ids, true)).toEqual([ids.fix, ids.people]);
+    expect(focusIds(of({ reading: true }), of(), ids)).toBeNull();
+    expect(focusIds(FIRST_SHARE_VIEW, of(), ids, true)).toBeNull();
+  });
   it("Cancel of a removal goes back to its button, and a removal that worked does not", () => {
     const rohan = audience("people").people[1];
     const open = of({ step: { ...step("again"), act: "unshare", who: { email: rohan.email, name: null } } as ShareView["step"] });

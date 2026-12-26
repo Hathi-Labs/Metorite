@@ -346,8 +346,9 @@ export function createShareFlow(
         await Promise.all([check(step.act, step.who, null), read()]);
         return;
       }
-      set({ busy: false, step: PICK, notice: offer === "keep" ? KEPT_WORDS : RESTORED_WORDS });
+      // Read first. Else the act ends beside a button that the read then takes away, and the focus goes with it.
       await read();
+      set({ busy: false, step: PICK, notice: offer === "keep" ? KEPT_WORDS : RESTORED_WORDS });
     },
     cancel() {
       if (view.busy) return;

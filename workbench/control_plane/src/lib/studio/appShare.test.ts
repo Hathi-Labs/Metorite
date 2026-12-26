@@ -200,6 +200,11 @@ describe("a refusal", () => {
     expect(g.flow.view()).toMatchObject({ busy: false, problem: KEEP_FAILED_WORDS });
     await g.flow.fix("keep");
     expect(g.flow.view()).toMatchObject({ busy: false, problem: null, notice: KEPT_WORDS });
+    // The act ends after the list reads again. Before, the focus went to a Keep button that the read then took away.
+    const good = await open({ [LIST]: [real.notKeptAudience, real.people], "POST /keep": [{ status: 200, body: {} }] });
+    await good.flow.fix("keep");
+    const end = good.seen.find((v) => v.notice === KEPT_WORDS)!;
+    expect([end.busy, end.reading, end.found]).toEqual([false, false, good.flow.view().found]);
   });
   it("a Keep or a Restore whose answer was lost, and that did save, says so and offers nothing again", async () => {
     const keep = await open({ [LIST]: [real.notKeptAudience, real.people], "POST /keep": ["drop"] });

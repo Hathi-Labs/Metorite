@@ -207,10 +207,10 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
 /**
  * The ids that can take the focus after a change of the view, the best one first, or null when the focus stays. It moves when
  * the kind of the step changes, and when an act ends: the button that the reader pressed was off while the act ran, so the
- * browser took the focus from it.
+ * browser took the focus from it. `lost` says that nothing has the focus: "Try again" and the pages go off while they read.
  */
-export function focusIds(before: ShareView, now: ShareView, ids: ReturnType<typeof shareIds>): string[] | null {
-  if (before.step.kind === now.step.kind && !(before.busy && !now.busy)) return null;
+export function focusIds(before: ShareView, now: ShareView, ids: ReturnType<typeof shareIds>, lost = false): string[] | null {
+  if (before.step.kind === now.step.kind && !(before.busy && !now.busy)) return lost && before.found && before.reading && !now.reading ? [ids.fix, ids.people] : null;
   if (now.step.kind !== "pick" && now.step.kind !== "stopped") return [ids.panel];
   const { step } = before;
   // After a removal that worked, the button of that person goes with the next read. The field stays.
@@ -226,7 +226,8 @@ export default function AppShare(p: ShareTabProps) {
   const { view } = p;
   const last = useRef<ShareView>(view);
   useEffect(() => {
-    const at = focusIds(last.current, view, shareIds(prefix));
+    const on = document.activeElement;
+    const at = focusIds(last.current, view, shareIds(prefix), !on || on === document.body || on.getAttribute("role") === "dialog");
     last.current = view;
     const to = at?.map((id) => document.getElementById(id)).find((el) => el && !(el as HTMLButtonElement).disabled);
     if (!to) return;
