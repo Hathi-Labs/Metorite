@@ -20,6 +20,10 @@ that honours the ``openai_base_url`` we pass (our gateway /v1, which resolves
 tier aliases via LiteLLM).  The vars are restored immediately after; they stay
 set for the rest of the process.  mem0/graphiti create their LLM client eagerly
 at construction and reuse it, so guarding construction is sufficient.
+
+Since task 6801 ``mem0_client`` replaces the client that mem0 built, so each
+request names the member of its run. The guard stays, because mem0 builds a
+client first, and because graphiti still builds its own chat client.
 """
 from __future__ import annotations
 

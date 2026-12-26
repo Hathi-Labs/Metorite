@@ -119,6 +119,7 @@ MACHINE_SITES: dict[str, str] = {
     GW + "notes/speaker_id.py::infer_speaker_names": "speaker names copied verbatim from the transcript",
     GW + "v1_compat.py::_handle_chat_completions": "the agent /v1 proxy; the agent prompt already holds the voice",
     GW + "chat_helper.py::helper_completion": "transport (task 6408); the web routes build the prompt, as on their /v1 path",
+    GW + "chat_helper.py::_answer": "transport (task 6800); the web route sends the member's own chat, as on its /v1 path",
     GW + "v1_compat.py::_handle_chat_completions.event_generator": "the agent /v1 proxy",
     "apps/services/gateway/gateway/main.py::_prewarm_prompt_cache": "cache warm-up with the agent prompt",
     "packages/acb_llm/acb_llm/client.py::complete": "transport",
@@ -129,8 +130,6 @@ MACHINE_SITES: dict[str, str] = {
     # Task 3541: the routed arm of `_stream_text`. It streams from the Router
     # since task 3542.
     "packages/acb_llm/acb_llm/context.py::_routed_text": "transport to the Router",
-    # Embeddings.
-    GW + "tasks/capability.py::_embed": "embedding",
     # Classifiers, routers and extraction: JSON that code reads.
     GW + "email/automation/drafting.py::_llm_extract_reply_memories": "JSON memories for the drafter",
     GW + "email/automation/drafting.py::_draft_consult_plan": "routing JSON",
