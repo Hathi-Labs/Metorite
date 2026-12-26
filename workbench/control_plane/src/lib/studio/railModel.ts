@@ -79,13 +79,15 @@ export function railFor(
  * is null: the first page of the manifest. A `page` that the address names always wins.
  * `was` is the page that the member already opened this way. It stays while the rail holds it, so a role that widens in
  * an open session does not take the page, and a half filled form, away.
+ * SHARE-1g-2: with `roles`, the member has `can`. An app with no menu then opens on the first row of the rail too, and
+ * never on a page that the rail hides. The owner and the flag off give no `roles`, so they keep the rule above.
  */
 export function landingPage(
   pages: readonly RailPage[], nav: readonly NavSection[] | null | undefined, rail: readonly RailSectionModel[], asked: string | null,
-  was: string | null = null,
+  was: string | null = null, roles = false,
 ): string | null {
   if (asked !== null && pages.some((p) => p.id === asked)) return asked;
-  if (!Array.isArray(nav) || nav.length === 0) return null;
+  if (!roles && (!Array.isArray(nav) || nav.length === 0)) return null;
   if (was !== null && rail.some((s) => s.rows.some((r) => r.page === was))) return was;
   return rail[0]?.rows[0]?.page ?? null;
 }

@@ -44,6 +44,11 @@ export interface CollapsibleSectionProps {
    * section whose content is not countable (a description).
    */
   count?: number | null;
+  /**
+   * How the heading reads (SHARE-1g-2). `quiet` is the small muted label of a side panel. `section` is the size of a
+   * heading in a dialog, for a fold that is a main part of the page.
+   */
+  heading?: "quiet" | "section";
   /** Start folded. The caller owns whether that choice is remembered. */
   defaultOpen?: boolean;
   open?: boolean;
@@ -74,6 +79,7 @@ export function CollapsibleSection({
   label,
   icon,
   count,
+  heading = "quiet",
   defaultOpen = true,
   open,
   onOpenChange,
@@ -104,10 +110,10 @@ export function CollapsibleSection({
 
           The task body's `FieldCell` labels hard-coded `uppercase` until
           2026-10-19. They are sentence case now, so the two agree. */}
-      <h3 className="text-[11px] font-semibold tracking-wide">
+      <h3 className={heading === "section" ? "text-sm font-semibold" : "text-[11px] font-semibold tracking-wide"}>
       <Base.Trigger
         aria-label={ariaLabel}
-        className="cc-control group flex w-full items-center gap-1.5 rounded px-0 py-1 text-left text-muted-foreground hover:text-foreground"
+        className={`cc-control group flex w-full items-center gap-1.5 rounded px-0 py-1 text-left ${heading === "section" ? "text-foreground" : "text-muted-foreground"} hover:text-foreground`}
       >
         {icon ? <Icon name={icon} className="h-3 w-3 shrink-0" /> : null}
         <span>{label}</span>

@@ -120,6 +120,17 @@ describe("rule 1: one date field for every tile", () => {
     expect(html).toContain("By Visit date");
     expect(periodPick()?.label).toBe("Period of the dashboard, by Visit date");
   });
+  // SHARE-1g-2. Mutation: drop the `hidesRecords` of `periodOf`. Red.
+  it("a tile that the member does not see does not take the period from the others", () => {
+    nav.query = "page=home";
+    const views = [{ id: "open", block: "stat", title: "Open visits", source: count("vagg") }, { id: "plain", block: "table", object: "plain", title: "Plain" }];
+    const d = detail({ views, pages: [{ id: "home", layout: "dashboard", regions: { kpis: ["open"], worklist: ["plain"] } }] });
+    const reads = (unread: string[]) => ({ verbs: ["list"], closed: [], unread, noNew: [] });
+    const show = (plain: string[]) => renderToStaticMarkup(createElement(AppFrame, { pkg: "p1", detail: { ...d, access: "viewer" }, door: DOOR, onDeleted: () => {},
+      controls: { owner: false, actions: ACTIONS, can: { visit: reads([]), plain: { ...reads(plain), verbs: plain.length ? [] : ["list"] } } } }));
+    expect(show(["body"])).toContain("data-dashboard-period");
+    expect(show([])).not.toContain("data-dashboard-period");
+  });
   it("a mixed-field dashboard has no control, and ?period= filters nothing", () => {
     const views = [
       { id: "open", block: "stat", title: "Open visits", source: count("vagg") },

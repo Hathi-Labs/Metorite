@@ -92,11 +92,15 @@ function packagePaths(): Map<string, string[]> {
  * layout report of the draft: the owner only. The preview page sends it only with the draft hash
  * that `getPackage` keeps for an owner answer (LOOK-4c-2).
  */
+// SHARE-1g-2: `install/roles` and `audience` name people. The server answers the owner only, and the button sits in the
+// owner bar (`AppAccessDialog.test.tsx`).
+// SHARE-3a-2a: `share`, `share/check` and the removal (`share/<user id>`) name people too. The server answers the owner with
+// `studio:publish` only. The ask for an approval (`versions/<n>/approval`) is the owner's as well.
 // `revisions` (G17, ONE-1c): the history of a draft is owner-only.
 // STU-ART-4: `assets/{name}` with no query makes, uploads and deletes a graphic. The route is the owner's only.
 // STU-FILE Q2 (task 5774): the upload of a file (`objects/<name>/files?field=`) refuses a viewer with 403 `read_only`.
 // `backups` (STU-MCP S3c): `_owned` of `routes/studio/backups.py` gives each caller but the owner the one 404.
-const OWNER_ROUTES = /^\/(backups\$\{rest\}$|assets\/\$\{[^}]+\}$|objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
+const OWNER_ROUTES = /^\/(backups\$\{rest\}$|assets\/\$\{[^}]+\}$|objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}(\/approval)?|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$|install\/roles(\?scope=|$)|audience(\?after=|$)|share$|share\/check$|share\/\$\{[^}]+\}$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the

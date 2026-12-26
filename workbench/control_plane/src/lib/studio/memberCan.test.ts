@@ -28,7 +28,7 @@ import { rowSubject } from "@/components/studio/StudioTable";
 import { displayValue, parseFields } from "./blocks";
 import { bulkActionsFor } from "./bulkAction";
 import type { StudioDataDoor } from "./dataDoor";
-import { NO_ROLE_SENTENCE } from "./doorWords";
+import { APP_UPDATE_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE } from "./doorWords";
 import { newButtons, recordButtons } from "./dialogModel";
 import { CORE_WRITES } from "./doorVet";
 import { withheldWord } from "./fieldLevel";
@@ -115,7 +115,7 @@ describe("package.can", () => {
     expect(mayRun(OWNER, { uses: "logic:poster" })).toBe(true);
   });
   it("the words: the owner sentence with the flag off, and the role sentences with `can`", () => {
-    expect([OFF, READER, WRITER].map(readOnlyWords)).toEqual([READ_ONLY_SENTENCE, NO_ROLE_SENTENCE, ROLE_SENTENCE]);
+    expect([OFF, READER, WRITER].map((who) => readOnlyWords(who))).toEqual([READ_ONLY_SENTENCE, NO_ROLE_SENTENCE, ROLE_SENTENCE]);
     expect([OWNER, OFF, READER, WRITER].map(writesAny)).toEqual([true, false, false, true]);
   });
 });
@@ -214,7 +214,7 @@ describe("a closed field leaves each write", () => {
     // Each check of the block passes the list.
     const src = readFileSync(resolve(__dirname, "../../components/studio/StudioForm.tsx"), "utf-8");
     const calls = src.slice(src.indexOf("export function StudioForm("), src.indexOf("export interface LogicFormViewProps")).match(/(checkForm|blurProblem)\(.*/g) ?? [];
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     for (const c of calls) expect(c).toMatch(/\(all, .*locked \}\)/);
   });
   it("an empty sensitive field reads as empty for a member who reads it, and as hidden for one who does not", () => {
@@ -372,6 +372,19 @@ describe("a code screen of a member with no app of their own", () => {
     expect(await why(ended.d(run("object:line.delete")))).toBe(ROLE_SENTENCE);
     expect(await why(frame(READER, true).d(run("object:job.update")))).toBe(NO_ROLE_SENTENCE);
     expect(ended.ask).not.toHaveBeenCalled();
+  });
+  it("a refusal never says `you can read` to a member who reads nothing, and asks for an update when that helps (SHARE-1g-2)", async () => {
+    const shut = (changed: string | null) => ({ verbs: [], closed: [], no_new: [], changed });
+    const all = (job: string | null) => page({ job: { ...shut(job), unread: JOB.fields!.map((x) => x.key) }, line: { ...shut(null), unread: ["job", "text", "price"] } });
+    for (const [who, words] of [[all(null), NO_RECORDS_SENTENCE], [all("read"), APP_UPDATE_SENTENCE],
+      // This member writes lines, so only the object of the call tells that an update helps.
+      [page({ ...RAW, job: { ...NO_ROLE.job, changed: "write" } }), APP_UPDATE_SENTENCE],
+      // Another object changed, and this one did not.
+      [page({ job: { ...NO_ROLE.job, changed: null }, line: { ...NO_ROLE.line, changed: "read" } }), NO_ROLE_SENTENCE]] as const) {
+      expect(isMemberReason(words)).toBe(true);
+      expect(await why(frame(who, true).d(run("object:job.update")))).toBe(words);
+      expect(await why(frame(who, true).d(pickFile))).toBe(words);
+    }
   });
   it("a second write of one press says what was saved, and a first one that failed says to press again", async () => {
     for (const [first, words] of [[{ ok: true }, SECOND_WRITE_REASON], [{ ok: false, message: "No." }, PRESS_AGAIN_REASON]] as const) {
@@ -542,6 +555,8 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/memberCan.ts", "who.owner || Object.keys(who.can ?? {})", RULE],
     ["lib/studio/memberCan.ts", "return who.owner || !!one &&", RULE],
     ["lib/studio/memberCan.ts", "const who: Rights = { owner: false, can };", RULE],
+    ["lib/studio/appAccessModel.ts", "const who: { owner: false; can: MemberCan }", "a question about a role, to say in words what it reads. No person writes with it"],
+    ["lib/studio/appAccessModel.ts", 'owner: ["This is you. You own the app', "the words for the reason `owner` of the server"],
     ["lib/studio/installConsent.ts", "const owner = isObject(found) ? text(found.owner) : null;", "the address of the owner of another app, on the install card"],
     ["lib/studio/installConsent.ts", "return name && owner ?", "the address of the owner of another app, on the install card"],
     ["lib/studio/packageDraft.ts", 'if (packageAccess(pkg) !== "owner") throw', "a draft has its owner only"],
@@ -647,7 +662,7 @@ describe("no block reads the owner for a write", () => {
     expect(frame).toContain("controls.actions, controls.owner, controls.can),");
     expect(frame).toContain("owner={controls.owner} can={controls.can} tab=");
     expect(frame).toContain("rights={screenRights}");
-    expect(frame).toContain("({ ...controls, childOf: linesOf(detail.objects) })");
+    expect(frame).toContain("({ ...controls, childOf: linesOf(detail.objects), objects: detail.objects })");
     expect(frame).toContain("writesAny(controls) || said ? null");
     expect(src("components/studio/StudioRecord.tsx").match(/owner=\{owner\} can=\{can\}/g)).toHaveLength(3);
   });

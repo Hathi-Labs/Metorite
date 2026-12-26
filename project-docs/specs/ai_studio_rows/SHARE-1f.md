@@ -34,6 +34,21 @@ The refusal stays until the page loads again, also when the screen read the reco
 
 A code screen of such a member opens no approval card, because the server refuses each one. So the answer of `changesLeft` counts no card. A save whose click ended says "Press Save again". A second save of one press says that the first one was saved. A delete from a code screen says to use the page of the record, or to ask the owner.
 
+**A member who does not read an object (SHARE-1g-2, 2026-12-25).** No screen tells this member that the object is empty. `hidesRecords` of `memberCan.ts` asks `mayRead`, the same question as the rail.
+
+- With no page in the address, the app opens on the first page that the rail shows to this member. This holds with a menu and with none (`landingPage`). The owner and the flag off keep the rule of task 6781.
+- A member who reads nothing gets one sentence: "You cannot see the records of this app yet. Ask its owner for a role." The bar says no other sentence. In an app that uses CRM or project data, or what another app exports, a page with a code screen still draws. That data needs no role of this app.
+- Each block of such an object says: "You cannot see these records. Ask the owner of the app for a role." It makes no read. So it draws no filter, no count and no "yet". This holds for a table, a board, a chart, a stat, a detail, a calendar, a tree and a PDF block. It holds also for a related table and a sheet of lines.
+- The activity of a record leaves out the comments that the member does not read.
+- **A link that the member cannot pick (SHARE-1i, task 6851).** No form asks a member for the id of a record. A stored link shows as text, or as "Restricted" or "Hidden". With no link, the field says "You cannot see Customers, so you cannot pick one here." It then says whom to ask for what.
+- A required link that the member cannot pick stops the form. The form says so at the top, and the save button is off.
+- **An app that needs an update.** `can` holds `changed` for each object. `read` means that a newer publish changed its access, so the door answers `app_changed` for each act. `write` means the same for the writes that the role has, because the access of a roll-up parent changed. Null means none. Each sentence above is then the one of the door: "The access rules of this app changed after it was installed. Ask the owner of the app to update it, then try again."
+- An older gateway sends no `changed`. The screen then says "You cannot see these records now. Ask the owner of the app." This is true for both reasons.
+- The words ask for an update only when an update helps. An object that did not change asks for a role, also when another object changed. When some objects need a role and some an update, the one sentence of the app names both.
+- `write` also marks an object of lines with no write action of its own, when a save of its parent would write it.
+- ⚠️ A limit: a row rule can show no record to a member who reads the object. The table then says "No jobs yet", as for an empty table. `can` names no row rule, and the read answers only the count of the rows that the member sees. So the screen cannot tell the two apart.
+- ⚠️ A limit: a code screen draws its own words for an empty list.
+
 **What a code screen answers for a key of a write:**
 
 - An update that names a key which the member does not read now gets a refusal that names the field.
