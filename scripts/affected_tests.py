@@ -476,9 +476,11 @@ def scan_entry_counts(entry: object, root: Path = ROOT) -> bool:
 
 def scan_hits(entry: dict, changed: list[str]) -> bool:
     """True when a changed file is one that the test read, or is below a folder that it listed,
-    or is a Python file in the folder of a module that it loaded."""
+    or is a Python file in the folder of a module that it loaded. ``files`` also holds each path
+    that the test looked for and did not find. That can be a folder."""
     return any(
         c in entry["files"]
+        or any(c.startswith(f"{f}/") for f in entry["files"])
         or (c.endswith(".py") and os.path.dirname(c) in entry["loads"])
         or any(d == "." or c.startswith(f"{d}/") for d in entry["scan"])
         for c in changed

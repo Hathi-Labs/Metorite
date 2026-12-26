@@ -1676,7 +1676,8 @@ lists and each file that it reads. The result is `tests/scan_map.json`.
 - No changed file is in a folder that it listed, and it read no changed file.
 - No changed Python file is beside a module that it loaded. A test can load a router by a name
   from a manifest, and no import rule sees that. The modules that every test loads do not count.
-- The change deletes no file. Python reports no event when a test asks if a file exists.
+- The change adds no path that the test looked for and did not find.
+- The change deletes no file. The map does not hold the paths that a test only asked for.
 - The test is not in `python.safety`. Those files run on each pull request, as before.
 
 In each other case the test runs. A test that starts another process always runs,

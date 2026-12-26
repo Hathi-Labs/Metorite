@@ -23,7 +23,8 @@ night with ``--minutes``.
 manifest and check its routes. The modules that EVERY test loads (the fixtures of
 ``tests/conftest.py`` load them) are the ``baseline`` of the map, and they do not count.
 
-**What an entry can miss.** An app module can name the next file that a test reads. When that
+**What an entry can miss.** A test can depend on a module of the baseline that no import rule ties
+to it. After a git merge of two maps with another baseline, a new entry can miss a load. And an app module can name the next file that a test reads. When that
 module changes, the test runs in that pull request, but the entry does not age. A later change to
 the newly named file can then leave the test out. Main's batch still runs it.
 """
@@ -89,7 +90,7 @@ def entry(test: str, seen: dict, root: Path = ROOT, base: dict | None = None) ->
     if set(seen["outcomes"]) != {"passed"}:
         return None
     scan = ["."] if seen["child"] else tops(seen["folders"])
-    # A file that the test made and removed again is no part of the repo. A file that it only
+    # A file that the test made and removed again is no part of the repo. A path that it only
     # looked for stays in the list, because a change can add it.
     own = {f for f in seen["written"] if not (root / f).exists()}
     below = [f for f in seen["files"] if f not in own and not affected_tests.scan_hits({"scan": scan, "files": [], "loads": []}, [f])]

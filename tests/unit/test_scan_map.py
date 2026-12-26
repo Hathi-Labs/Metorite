@@ -344,6 +344,39 @@ def test_the_recorder_sees_a_listing_and_a_read_through_a_helper(tmp_path):
     assert {"pkg/mod.py", "tests/unit/_look.py"} <= set(seen["loads"]), "but it is a load"
 
 
+def test_the_recorder_sees_what_is_not_there_a_worker_thread_and_a_file_run_by_path(tmp_path):
+    """test_tally_bridge_run5.py asserts that a fixture does not exist. A new fixture turns it
+    red, and the first map left it out (verifier of PR 5101)."""
+    root = tmp_path / "repo"
+    _write(root, "src/a.py")
+    _write(root, "lib/one.py")
+    _write(root, "apps/agents.py")
+    seen = _record(root, """
+import asyncio, os, importlib.util
+from pathlib import Path
+
+def test_a():
+    assert not Path("fixtures/R03b.xml").exists() and not os.path.isdir("nowhere")
+    assert not os.access("no_access.txt", os.R_OK) and Path("lib/one.py").exists()
+    async def look():
+        await asyncio.to_thread(os.listdir, "src")
+        await asyncio.to_thread(Path("lib/one.py").read_text)
+    asyncio.run(look())
+    spec = importlib.util.spec_from_file_location("x", "apps/agents.py")
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+""")
+    assert seen["outcomes"] == {"passed": 1}
+    assert seen["files"] == ["fixtures/R03b.xml", "lib/one.py", "no_access.txt", "nowhere"]
+    assert seen["folders"] == ["src"] and "apps/agents.py" in seen["loads"]
+
+
+def test_a_scanner_runs_when_a_file_comes_below_a_folder_that_was_not_there(repo):
+    _save(repo, {SCANNER: _entry(repo, files=["nowhere"])})
+    _write(repo, "nowhere/new.json")
+    _write(repo, "nowhere2.json")
+    assert _left_out(repo, "nowhere2.json") and not _left_out(repo, "nowhere/new.json")
+
+
 def test_an_app_module_that_only_calls_the_lister_at_import_is_no_source(tmp_path):
     """The one that lists is a source, and so is a function that picks the folder."""
     root = tmp_path / "repo"
