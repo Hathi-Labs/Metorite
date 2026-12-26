@@ -325,7 +325,6 @@ from acb_common.secret_shapes import (
     holds_code_key_shape,
     looks_like_secret,
 )
-from acb_common.studio_fields import NORMAL
 from acb_common.studio_folder import split_folder, tree_sha
 from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
@@ -576,19 +575,16 @@ _VERSION_USES_SQL = (
 #: the ``exports`` of the live version, the ``exports`` of each version, and the stored level
 #: of each field that has one. A paused, an archived or a deleted app and an app of another org
 #: give no row, and an app with no live version gives no live ``exports``, so the check fails
-#: closed. It runs as the
-#: system, with no viewer, and :func:`copy_terms` never leaves the server. The ids go as text,
-#: because a ``uuid[]`` starts a type lookup of asyncpg, and the share check may start none.
+#: closed. It runs as the system, with no viewer, and :func:`copy_terms` never leaves the
+#: server. The ids go as text, because a ``uuid[]`` starts a type lookup of asyncpg, and the
+#: share check may start none.
 _COPY_TERMS_SQL = (
     "/* copy_terms */ SELECT CAST(a.id AS text), "
     "(SELECT l.manifest -> 'exports' FROM app_versions l WHERE l.organization_id = a.organization_id "
     "AND l.app_id = a.id AND l.version = a.live_version), "
     "(SELECT jsonb_agg(DISTINCT v.manifest -> 'exports') FROM app_versions v "
     "WHERE v.organization_id = a.organization_id AND v.app_id = a.id), "
-    "(SELECT jsonb_agg(jsonb_build_array(o.name, f.key)) FROM studio_objects o "
-    "JOIN studio_object_fields f ON f.organization_id = o.organization_id AND f.object_id = o.id "
-    "WHERE o.organization_id = a.organization_id AND o.package_id = a.id "
-    f"AND COALESCE(f.spec ->> 'sensitivity', '{NORMAL}') <> '{NORMAL}') "
+    f"{objects_store.HELD_LEVELS_SQL} "
     f"FROM apps a WHERE a.organization_id = {_BOUND_ORG} "
     "AND a.id IN (SELECT CAST(i AS uuid) FROM unnest(CAST(:ids AS text[])) AS i) "
     "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"

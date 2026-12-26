@@ -348,8 +348,8 @@ def may_save(viewer: Viewer, object_name: str, core: bool) -> bool:
 
 async def door_saves(db: Any, app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
     """BRAIN-8b. :func:`may_save` for one object, for the action door and the upload.
-    It reads the versions, also those of another app, only when the roles write the object, so a refused write of
-    a viewer with no such role costs no query."""
+    It reads the versions, also those of another app, only when the roles write the
+    object, so a refused write of a viewer with no such role costs no query."""
     return may_write(viewer, object_name) and may_save(
         viewer, object_name, await core_app(db, app, viewer.email))
 

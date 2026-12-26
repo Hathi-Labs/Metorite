@@ -656,6 +656,16 @@ _SHARE_OBJECT_SQL = (
     "AND package_id = CAST(:pid AS uuid) FOR KEY SHARE"
 )
 
+#: BRAIN-9c. The object and the key of each field of the app ``a`` that holds a level now, as
+#: one list. It is a part of ``packages_store._COPY_TERMS_SQL``, and it stands here because only
+#: this module names these tables in SQL.
+HELD_LEVELS_SQL = (
+    "(SELECT jsonb_agg(jsonb_build_array(o.name, f.key)) FROM studio_objects o "
+    "JOIN studio_object_fields f ON f.organization_id = o.organization_id AND f.object_id = o.id "
+    "WHERE o.organization_id = a.organization_id AND o.package_id = a.id "
+    f"AND COALESCE(f.spec ->> 'sensitivity', '{NORMAL}') <> '{NORMAL}')"
+)
+
 #: SHARE-2b. The stored level of each sensitive field of the object ``o``, as a
 #: JSON object, or NULL. It is a part of a statement that runs anyway, so an
 #: object with no sensitive field costs no statement more.
