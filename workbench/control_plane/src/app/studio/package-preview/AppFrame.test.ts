@@ -32,7 +32,12 @@ vi.mock("next-auth/react", () => ({
   useSession: () => ({ data: { user: { name: "Asha Rao", email: "asha@example.com" } }, status: "authenticated" }),
 }));
 vi.mock("@/components/AppShell", () => ({ useMobileDrawer: () => ({ open: () => {}, close: () => {} }) }));
-vi.mock("@/lib/studio/useRailCounts", () => ({ useRailCounts: () => new Map() }));
+/** The rows of the rail that the frame asks a count for. */
+const counted = vi.hoisted(() => ({ rows: [] as Array<{ page: string; source: unknown }> }));
+vi.mock("@/lib/studio/useRailCounts", () => ({ useRailCounts: (_door: unknown, rows: Array<{ page: string; source: unknown }>) => {
+  counted.rows = rows;
+  return new Map();
+} }));
 /**
  * The server render always says "not in a frame". This switch stands for the hidden frame of the
  * layout probe (LOOK-4b-3). The real `emptyProbeOn` still reads the key.
@@ -210,6 +215,69 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     expect(times(html, NO_RECORDS)).toBe(1);
     expect(html).not.toMatch(/data-stub-filter-bar|data-stub-node|aria-label="(Hide|Show) the pages"|data-page|yet\.<\/p><p/);
     expect(nodes).toHaveLength(0);
+  });
+  // A code screen can show CRM deals and open an approval card for each member, whatever the role is (BRAIN-8c).
+  // Mutation 1: ask `pageObject` for a page with a code screen too. "draws" turns red.
+  // Mutation 2: answer false for `core`. "no words above it" turns red.
+  // Mutation 3: drop the core actions from `core`. "own data only" turns red.
+  it("a code screen of core data draws for a member who reads nothing, with no words above it", () => {
+    const board = { id: "deals", block: "code", screen: "deals", title: "Deals" };
+    const withCode = (cells: object[], core: boolean) => ({
+      ...TWO, views: [...TWO.views, board], pages: [{ id: "a", title: "Deals", cells }],
+      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses: "crm.list_deals" }] : [])],
+    }) as unknown as PackageDetail;
+    const table = { view: "jobs" };
+    const screen = { view: "deals" };
+    const codeOf = (cells: object[], core: boolean, can: object | null = NONE) => {
+      codeCells.length = 0;
+      return show("pkg=p1", can ?? undefined, false, withCode(cells, core));
+    };
+    codeFlag.on = true;
+    try {
+      const mixed = codeOf([screen, table], true);
+      expect(codeCells).toHaveLength(1);
+      expect(times(mixed, HIDDEN)).toBe(1);
+      expect(mixed).not.toContain(NO_RECORDS);
+      const alone = codeOf([screen], true);
+      expect(codeCells).toHaveLength(1);
+      expect(alone).not.toMatch(/You cannot see|You can read/);
+      // own data only: the screen draws, and the bar says why it is empty.
+      expect(times(codeOf([screen], false), NO_RECORDS)).toBe(1);
+      expect(codeCells).toHaveLength(1);
+      // The control case: a table only still gives the calm sentence.
+      expect(times(codeOf([table], true), NO_RECORDS)).toBe(1);
+      expect(codeCells).toHaveLength(0);
+      // The flag of the roles off: the page as before.
+      expect(codeOf([screen, table], true, null)).not.toMatch(/You cannot see/);
+    } finally {
+      codeFlag.on = false;
+    }
+    // The client flag of the code view off: the code cell shows nothing, so the calm sentence stays.
+    expect(times(codeOf([screen, table], true), NO_RECORDS)).toBe(1);
+  });
+  // Mutation 4: drop `usesCore` from `objectOf`. "opens on the page that the member reads" turns red.
+  // Mutation 5: drop `hidesRecords` from `countRows`. "asks no count" turns red.
+  it("a page with a code screen and a hidden table asks no count, and is first only when the app reads core data", () => {
+    const app = (core: boolean) => ({
+      ...TWO, views: [...TWO.views, { id: "own", block: "code", screen: "own", title: "Own" }],
+      pages: [{ id: "p1", title: "Screen", cells: [{ view: "own" }, { view: "jobs" }] }, { id: "p2", title: "Materials", cells: [{ view: "materials" }] }],
+      nav: [{ title: "", rows: [{ page: "p1", label: "Screen", count: true }, { page: "p2", label: "Materials", count: true }] }],
+      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses: "crm.list_deals" }] : [])],
+    }) as unknown as PackageDetail;
+    codeFlag.on = true;
+    try {
+      expect(page(show("pkg=p1", MIXED, false, app(false)))).toBe("Materials");
+      expect(counted.rows.map((x) => x.page)).toEqual(["p2"]);
+      expect(page(show("pkg=p1", MIXED, false, app(true)))).toBe("Screen");
+      expect(counted.rows.map((x) => [x.page, x.source === null])).toEqual([["p1", true], ["p2", false]]);
+      // The owner, a reader and the roles off: each row has its count.
+      for (const [can, owner] of [[undefined, true], [undefined, false], [{ job: READS, material: READS }, false]] as const) {
+        show("pkg=p1", can, owner, app(true));
+        expect(counted.rows.map((x) => [x.page, x.source === null])).toEqual([["p1", false], ["p2", false]]);
+      }
+    } finally {
+      codeFlag.on = false;
+    }
   });
   it("a member whose app needs an update reads that, once, and no word of a role", () => {
     const UPDATE = "Ask the owner of the app to update it, then try again.";
