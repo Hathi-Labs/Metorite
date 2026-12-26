@@ -978,6 +978,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_progress_notice.py.
     chat_progress_notice_orgs: str = ""
 
+    # ── Hide a reply from a later reader (groups_sessions_authority.md §4) ──
+    #
+    # `chat_reply_label_orgs` (task 6875) lists the organization ids where a
+    # person who joined a chat later sees a notice in place of a reply that a
+    # run made with access they do not hold, or `*` for each one. Empty means
+    # off: the reply shows in full. Each new reply of a shared chat stores its
+    # label in both states. The one reader is
+    # `gateway.routes.chat.reply_label_on`. A `*_ORGS` key, so a SIGHUP reload
+    # applies it (`docs/flag_reload.md`). The flip is the owner's act, after a
+    # preview, because people then see less.
+    # Fences: tests/unit/test_reply_label_r8.py, tests/unit/test_flag_reload.py.
+    chat_reply_label_orgs: str = ""
+
     # ── A card stores its call (RESUME-1a, chat_run_continuity.md §4.12.4) ──
     #
     # CHAT_RESUME_ORGS: a comma list of organization ids, or `*`. Empty is
@@ -3263,7 +3276,8 @@ class FlagRegistry(BaseSettings):
     # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses
     # it. `*` opens every org. Empty, the default, opens none: the catalog
     # holds no export, and the door answers `not_in_catalog`. Reader:
-    # `gateway.routes.studio.flags.app_exports_allowed`. A SIGHUP reload applies
+    # `acb_auth.agent_oauth.studio_exports_allowed`, for the gateway (through
+    # `routes.studio.flags.app_exports_allowed`) and the agent edge. A SIGHUP reload applies
     # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
     # declares such a read saves no record for a member who is not its owner
     # (`studio_manifest.reads_core`). Fences: tests/unit/test_studio_exports.py
@@ -4203,6 +4217,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     chat_packs_batch_orgs
     chat_paste_frame_orgs
     chat_pin_tool_orgs
+    chat_reply_label_orgs
     chat_voice_orgs
     crm_cutover_orgs
     crm_decide_orgs
