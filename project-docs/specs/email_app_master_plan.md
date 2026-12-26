@@ -104,7 +104,7 @@
 >
 > **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
 >
-> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, is BUILT, NOT MERGED, on branch `mt-630d7371-part2b`. Migrations 814 and 846, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 11 (R8).
+> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, MERGED (#4959, `4ce49d649d`). Its races with other work on the thread (task 6797) are repaired, BUILT, NOT MERGED, on branch `mt-ee84380a-sweep-races`. Migrations 814 and 846, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b and task 6797 on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 13 (R8).
 >
 > **Dated 2026-11-26, the chat asks which draft (task 3977, §18.13).** Merged in #2878, dark behind `CHAT_DRAFT_CHOICE_ORGS`, and task 4026 closes the gaps before the flip (§18.13.2). A trash of a draft reads Drafts, and the answer names each draft that stays.
 >
@@ -853,8 +853,9 @@ Limits that stay:
   or when the repairs of one sync took 5 s already. The last repair that started
   before that ends its own try. The status stands in both cases.
 
-**The sweep that pushes again (part 2b).** 🔨 BUILT, NOT MERGED. `automation/label_sweep.py`
-owns it. The loop of each mailbox runs it once in each cycle, after the follow-up scan.
+**The sweep that pushes again (part 2b).** ✅ MERGED (#4959), dark. The repair of its
+races (task 6797) is BUILT, NOT MERGED. `automation/label_sweep.py` owns it. The loop of each
+mailbox runs it once in each cycle, after the follow-up scan.
 With the flag off it opens no session.
 
 - **What it takes.** An open act that is older than 20 minutes. The waits of the longest
@@ -872,14 +873,32 @@ With the flag off it opens no session.
   Busy message rows, a busy status row, a newer act, or new mail in the thread: it
   sends nothing. A row that shows no status label gets the new one after the send. A
   sync can have read that mail since the first read.
+- **It keeps off the work of the rules (task 6797).** A rule puts its label on at the
+  mail server first. The app stores it later, and the status comes last.
+  - **A mail that came after the act.** It was received and stored after the act, so the
+    act replaced no label on it. The sweep never writes that mail. An old status label
+    there, which the app does not show, counts as a third one.
+  - **A mail that is older than the act.** It wears an old label, and the rules can have
+    it in work. The sweep then sends nothing for the thread, and it counts no try. "In
+    work" is one of two things. The mail is in the inbox, no rule took it, and it was
+    stored in the last 4 hours. Or the rules took it after the act, in the last 4 hours.
+    "Process past emails" writes the status long after it took the mail.
+  - **The limit of 4 hours.** A mail that the rules never take does not stop the sweep for
+    ever. When Auto-run is off, such a mail can delay the repair for 4 hours. The act
+    stays open meanwhile, so no sync undoes the status.
 - **Then the send.** It reads the message again right before the write. When the labels
   changed since the first read, it does not write, and it tries again later.
+- **Then the look (task 6797).** It locks the rows of the thread and reads the status
+  again. While another writer holds them, it tries for 15.7 s. "Process past emails" sends
+  its labels and then commits, so its status is not readable before. When the rows stay
+  busy, the act stays open, and no try counts. When a newer write came during the sends,
+  `converge` runs once.
 - **Then the mark**, for the stamp of the claim only. It comes when
   all of these are true. Each message answered, or it is deleted. No write was refused.
   No label changed between the two reads of a message. No old label stays beside a
   third one. A draft that the mail server does not know counts as deleted. So no old
   label that the sweep saw can come back in the next sync.
-  `labels_before` and `classified_at` stay. When a newer write came during the sends, `converge` runs once.
+  `labels_before` and `classified_at` stay.
 - **The end.** After a refusal it waits 1, 4, 12 and 24 hours. After 6 tries it stops.
   It logs `email.label_sweep_gave_up` after a fault of the mail server. It logs
   `email.label_sweep_ended` when the member or a moved mail is the reason. Migration 846 stores the count in `labels_tries`
@@ -887,6 +906,12 @@ With the flag off it opens no session.
   act. The act stays open, because a closed one lets the next sync undo the status.
 - **The limits of one cycle.** It takes 10 threads for each mailbox, the oldest first.
   It starts no new thread after 60 s. A 401 or a 429 stops the sweep and counts nothing.
+- **A stop in the middle of the sends (task 6797).** The look runs first. When a newer
+  status came, a label of the old act can stay at the mail server, and `converge` cannot
+  send. So `stale_labels.open_again` makes the newer status an open act, with the status
+  labels of the old act in `labels_before`. No sync learns them, and a later sweep takes
+  them off. A label of that list that the member sets by hand before then goes off
+  once.
 
 🔴 **The sweep only replaces. When it is unsure, the member wins.** The app can be
 behind the member, so the labels at the mail server decide, message by message.
@@ -957,13 +982,33 @@ The cases that stay:
 - **A late label job.** The sweep closed an act, and a job of an OLDER act still runs
   after 20 minutes. That job can put its label on the mail server last. Main has that
   race between two jobs too.
-- **A rule on new mail during the sends (task 6797).** The sends land after the last label
-  call of the rules job, and before the job commits. The mail server then shows the old
-  label on the old mail and the new label on the new mail. The next sync can learn the old
-  label as a choice of the member, and the status of the rule is lost. With
-  `EMAIL_MARK_DONE_ORGS` on, any commit after the sends is late enough. With it off, the
-  commit must come more than about 1 s after them. The rules job holds no row during a
-  webhook or a draft, so the sweep can also plan in the middle of a run.
+- **A rule on new mail during the sends.** Closed. The rules job commits the status, and
+  then it sends the labels of the thread (`label_settle.settle_step`). A commit before the
+  look: the sweep sees the newer status, and it runs `converge`. A commit after the look:
+  the label step of the job sends after the sweep, so it takes the label of the act off the
+  old mail. The rules job holds no row during a webhook or a draft, so the sweep can also
+  plan in the middle of a run. It then leaves the mail in work alone, as above.
+- **"Process past emails" that stays in its block for more than 15.7 s after its label
+  calls.** That job sends its labels before its commit. The look gives up then, and the
+  old label can stay on the old mail. The next sync learns it, and the status of the job
+  is lost. A mail server that answers slowly on a long thread can do this. Task 599
+  (EM-T4a-4) ends it, because that job then commits before it sends.
+- **A rule that comes to a mail more than 4 hours after its sync.** The mail is also
+  older than the act. The sweep can take the label of that rule off between two moments:
+  the label call of the rule, and the stamp that says that the rules took the mail. A run
+  that only sets labels does that in less than a second. A webhook or a draft in the same
+  run makes it longer. "Process past emails" and the Apply of one mail hold the row after
+  the label call, so there it is only the moment between that call and its write in the
+  app.
+- **A run of "Process past emails" that lasts more than 4 hours after it took a mail.** It
+  writes the status of each thread at its end. After 4 hours the sweep takes the label of
+  that mail for the old one.
+- **A cleanup label on a mail that came to the mail server just before the act, and that
+  the sync stored just after it.** The sweep takes the mail for a moved one. When a rule
+  put a Newsletter on it more than 4 hours ago, and the act took a Newsletter off, the
+  sweep takes that label off.
+- **A stop in the middle of the sends while a writer holds the rows for more than
+  15.7 s.** The sweep does not see the newer status, so nothing opens it again.
 - **The mail server refuses for ever.** After about 3 days the old label stays there,
   until the next act of the member.
 
@@ -984,7 +1029,11 @@ pipeline for new mail runs. That run asks no model and runs no rule.
    fault can log it on a healthy mailbox. So can a Gmail label with no name. Many
    threads of one mailbox in a day are a fault to repair first.
    `email.label_sweep_ended` is no fault of a mailbox.
-4. Task 6797 is merged and on production. It repairs the race of a rule on new mail.
+4. Task 6797 is on production. It repairs the races with the rules, with "Process past
+   emails" and with a stop in the middle of the sends.
+5. Task 599 moved the labels of "Process past emails" after its commit. Until then a run
+   that is in its block for more than 15.7 s after its label calls can lose a status. To
+   flip earlier, the owner accepts that case.
 
 **Fences.** `tests/unit/test_email_mark_done.py` holds the flag, and the statement with
 the flag off. `tests/unit/test_email_mark_done_r8.py` holds the hold and each race of

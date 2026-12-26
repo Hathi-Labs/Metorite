@@ -301,6 +301,40 @@ async def mark_pushed(
                      error_type=type(exc).__name__)
 
 
+async def open_again(account_id: str, act: Any, now: Any) -> None:
+    """The label sweep sent labels of *act*, the mail server then refused the
+    mailbox, and the newer status *now* owns the thread (task 6797). A label of
+    *act* can stay at the server. The next sync would learn it, and the sweep
+    takes only an open act. So *now* becomes an open act that replaced the status
+    labels of *act*, and a later sweep takes them off.
+
+    - A cleanup label of *act* is not added: a rule can have put it on since.
+    - A newer act of the member that is still open keeps its own list too.
+    - The stamp names *now*, so a write that is newer again changes nothing.
+
+    The caller read the flag. It is one UPDATE in a transaction of its own."""
+    from gateway.routes.email.automation import mark_done
+
+    if now is None:
+        return
+    ours = {_label_of(act.status), *(act.labels_before or ())}
+    old = sorted(ours & {*mark_done._CONVERSATION_LABELS}
+                 - {_label_of(now.status), _FOLLOW_UP})
+    if not old:
+        return
+    async with _tenant_session() as db:
+        await db.execute(text(f"SET LOCAL lock_timeout = {_MARK_LOCK_MS}"))
+        await db.execute(text(
+            "UPDATE email_thread_status SET labels_before = ARRAY("
+            "  SELECT DISTINCT unnest(CAST(:old AS text[]) || CASE "
+            "    WHEN labels_pushed_at = classified_at THEN labels_before END)), "
+            "labels_pushed_at = classified_at "
+            "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
+            "AND classified_at = CAST(:at AS timestamptz)"
+        ), {"aid": account_id, "tid": act.thread_id, "old": old,
+            "at": now.classified_at})
+
+
 # ── The verdict of a sync ────────────────────────────────────────────────────
 
 #: The rows of ``:tids`` with an act. ``late``: the LAST write is that act, and
