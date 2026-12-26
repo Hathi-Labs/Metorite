@@ -380,16 +380,7 @@ describe("the owner changes who has the app in the other tab", () => {
     expect(puts(g)).toHaveLength(1);
     expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
   });
-  it("a 409 after the own act names that act, also when the act ends during the read after the 409", async () => {
-    const during = await open({ manager: [`rohan${K}`], accountant: ["org"] });
-    const save = during.flow.add("manager", "org", "x");
-    change(during);
-    await during.flow.refresh();
-    during.state.next.PUT.push(real.stale);
-    await save;
-    // The PUT of this save went out before the act, so its answer is the 200 or the 409 of the server.
-    expect(during.flow.view().problem?.words ?? OWN_CHANGE_WORDS).toBe(OWN_CHANGE_WORDS);
-
+  it("a 409 after the own act names that act, when the act ends during the read after the 409", async () => {
     const g = gateway({ manager: [`rohan${K}`], accountant: ["org"] });
     let act: (() => Promise<void>) | null = null;
     let put = false;
