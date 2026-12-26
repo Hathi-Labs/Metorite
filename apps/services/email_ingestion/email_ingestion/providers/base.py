@@ -1342,6 +1342,16 @@ class BaseEmailProvider(ABC):
         """
         return None
 
+    async def message_labels(self, provider_message_id: str) -> set[str] | None:
+        """The label names that the message wears at the provider NOW, or None
+        when the provider says that the message does not exist. Any other
+        failure raises.
+
+        The sweep of refused labels asks this before it writes (task 6501), so
+        it never writes over a label that the member set in the mail client.
+        The default is for a provider with no labels: none are worn."""
+        return set()
+
     # True only where fetch_label_assignments below is really implemented.
     # Callers MUST branch on this rather than on an empty result: "{}" from a
     # provider that cannot read labels back is indistinguishable from "{}"

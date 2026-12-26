@@ -1,6 +1,6 @@
 """STU BRAIN-9a (task 6542): a Studio app reads what another Studio app exports.
 
-Spec: ``project-docs/specs/ai_studio_rows/BRAIN-9.md``. The real reads are in
+Spec: ``project-docs/specs/ai_studio_rows/BRAIN-9.md``, and ``BRAIN-9b.md`` for the page. The real reads are in
 ``test_studio_exports_r8.py``. The grammar and the manifest rules are in
 ``test_studio_manifest.py``, and the consent is in ``test_studio_consent.py``.
 """
@@ -12,14 +12,21 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from acb_common import get_settings, studio_sensitivity
+from acb_common import get_settings, studio_query, studio_sensitivity
 from acb_common.db import bind_tenant, release_tenant
 from acb_common.env_guard import PLATFORM_ENV_NAMES
 from acb_common.no_person import no_person_scope
+from acb_common.paging import PAGE_MAX
 from acb_common.studio_consent import consent, widens
 from acb_common.studio_fields import stored_field
 from acb_common.studio_folder import unbound_views
-from acb_common.studio_manifest import exported_fields, parse_uses, reads_core, validate_manifest
+from acb_common.studio_manifest import (
+    EXPORT_OPS,
+    exported_fields,
+    parse_uses,
+    reads_core,
+    validate_manifest,
+)
 from acb_skills import studio_tools as st
 from gateway.routes.studio import actions, invoke, skills
 from gateway.studio import app_exports, app_index, package_search
@@ -71,6 +78,8 @@ def test_an_agent_and_a_run_with_no_person_read_no_export():
     assert invoke._export_refusal(_user(), REF) is None
     assert invoke._export_refusal(_user(agent=object()), REF) == invoke.OUTSIDE_AGENT
     assert invoke._export_refusal(_user(is_agent=True), REF) == invoke.OUTSIDE_AGENT
+    assert invoke._export_refusal(_user(run_agent="orchestrator"), REF) == invoke.OUTSIDE_AGENT
+    assert invoke._export_refusal(_user(sandbox=object()), REF) == invoke.OUTSIDE_AGENT
     with no_person_scope():
         assert invoke._export_refusal(_user(), REF) == invoke.SOURCE_NOT_OPEN
     assert invoke._export_refusal(_user(is_agent=True), parse_uses("object:item.list")) is None
@@ -270,6 +279,108 @@ def test_the_levels_of_an_app_are_computed_once_for_all_its_exports(monkeypatch)
     assert app_exports._open_now(doc, stored, names) == dict.fromkeys(names, frozenset({"a"}))
     assert len(seen) == 2
     assert app_exports._open_now(doc, [], names) == {}
+
+
+@pytest.mark.parametrize("now", [
+    ("relation", {"to": "row"}), ("file", {}), ("relation", {"to": "row", "lines": "item"}),
+    # The code reads `lines` too, and not the type alone.
+    ("text", {"lines": "item"})], ids=["relation", "file", "lines", "lines alone"])
+async def test_a_stored_type_that_no_export_gives_closes_the_field(monkeypatch, now):
+    """BRAIN-9b. The version of the member says `note` is a text, and the store holds it as
+    another type now. It leaves the answer, the filter and the sort, and the refusal of the
+    filter is that of a key that does not exist.
+    Mutation: drop ``- refused`` in ``app_exports._normal`` -> red."""
+    kind, spec = now
+    fields = [{"key": "title", "type": "text"}, {"key": "note", "type": "text"}]
+    doc = {"objects": [{"name": "item", "fields": fields}],
+           "exports": [{"object": "item", "fields": ["title", "note"]}]}
+    held = SimpleNamespace(id="o1", name="item", constraints=(), access=None, fields=(
+        stored_field("title", "text", {}, False), stored_field("note", kind, spec, False)))
+    asked = []
+
+    async def _reach(*_a):
+        app = SimpleNamespace(manifest=doc, version=2)
+        return SimpleNamespace(paused=False, app=app, owned=None)
+
+    async def _stored(*_a, **_k):
+        return [held]
+
+    async def _obj(*_a, **_k):
+        return held
+
+    async def _hidden(*_a, **_k):
+        return frozenset()
+
+    async def _page(*_a, **kw):
+        asked.append((kw["filter"], kw["sort"]))
+        rec = SimpleNamespace(id="r1", data={"title": "Saw", "note": {"id": "secret"}})
+        return SimpleNamespace(records=[rec], total=1, total_at_least=None, offset=0, limit=25,
+                               line=None)
+
+    monkeypatch.setattr(app_exports, "reach_package", _reach)
+    monkeypatch.setattr(app_exports._viewer, "row_viewer", lambda *_a, **_k: "ana")
+    for name, fake in (("list_objects", _stored), ("get_object_by_name", _obj),
+                       ("query_hidden_keys", _hidden), ("query_records", _page)):
+        monkeypatch.setattr(app_exports.objects_store, name, fake)
+
+    got = await app_exports.reach(None, member="ana@x.test", org=ORG, package_id=STOCK,
+                                  object_name="item")
+    assert got is not None and got.fields == {"title"}
+    page = await app_exports.list_page(None, got, {})
+    assert page is not None and page["records"] == [{"id": "r1", "data": {"title": "Saw"}}]
+
+    async def refusal(body):
+        with pytest.raises(studio_query.QueryError) as no:
+            await app_exports.list_page(None, got, body)
+        return no.value.code
+
+    for key in ("note", "nope"):
+        assert await refusal({"filter": [{"field": key, "op": "eq", "value": "x"}]}) == (
+            studio_query.FIELD_UNKNOWN), key
+        assert await refusal({"sort": {"field": key, "dir": "asc"}}) == (
+            studio_query.FIELD_UNKNOWN), key
+    assert asked == [(None, None)]
+
+
+#: BRAIN-9b. Ids that one side could take alone: each verb of an object, each part of the
+#: grammar at its edge, and an id with more text before or after it.
+_IDS = [
+    *(f"app:{STOCK}.item.{op}" for op in ("list", "get", "aggregate", "tree", "history", "runs", "render",
+                                           "create", "update", "delete", "count", "List", "")),
+    "app:ABCDEFab-cdef-4333-8444-0123456789aF.item.get", f"app:{STOCK[:-1]}g.item.list", f"app:{STOCK[:-1]}.item.list",
+    f"app:{STOCK}0.item.list", f"app:{STOCK.replace('-', '')}.item.list", "app:stock.item.list",
+    f"app:{STOCK}.{'a' * 48}.list", f"app:{STOCK}.{'a' * 49}.list", f"app:{STOCK}.i_2.get",
+    f"app:{STOCK}.Item.list", f"app:{STOCK}.2item.list", f"app:{STOCK}._item.list",
+    f"app:{STOCK}.it-em.list", f"app:{STOCK}..list", f"app:{STOCK}.list", f"app:{STOCK}.item",
+    f"app:{STOCK}.item.list.get", f"app:{STOCK}.item.list ", f" app:{STOCK}.item.list",
+    f"app:{STOCK}.item.list\n", f"App:{STOCK}.item.list", f"{STOCK}.item.list",
+    f"object:app:{STOCK}.item.list", f"app:{STOCK}.item.list|get", f"app:{STOCK}.\u0131tem.list",
+]
+
+
+def test_the_page_and_the_server_take_the_same_export_ids():
+    """BRAIN-9b. ``EXPORT_READ`` of ``doorVet.ts`` opens an export to a screen, and the
+    manifest grammar opens it to the door. Mutation: add ``aggregate`` to ``EXPORT_OPS``, or
+    to the pattern of the page -> red."""
+    src = (ROOT / "workbench/control_plane/src/lib/studio/doorVet.ts").read_text(encoding="utf-8")
+    (page,) = re.findall(r"^const EXPORT_READ = /\^(.+)\$/;$", src, re.MULTILINE)
+    verbs = re.search(r"\(\?:([a-z|]+)\)$", page)
+    assert verbs is not None and tuple(verbs.group(1).split("|")) == EXPORT_OPS
+    # The JavaScript `$` with no flag matches at the end only, so `fullmatch` is its twin.
+    taken = {i for i in _IDS if re.fullmatch(page, i)}
+    assert taken == {i for i in _IDS if (ref := parse_uses(i)) and ref.source == "app_export"}
+    assert len(taken) == 5
+
+
+def test_the_page_sends_the_keys_and_the_page_size_of_the_door():
+    """BRAIN-9b. A key or a size that only one side knows gives a screen no rows, or fewer
+    rows with no word."""
+    src = (ROOT / "workbench/control_plane/src/lib/studio/realDoor.ts").read_text(encoding="utf-8")
+    keys = re.search(r"EXPORT_LIST_KEYS: readonly string\[\] = \[(.*?)\];", src)
+    size = re.search(r"export const EXPORT_PAGE = (\d+);", src)
+    assert keys is not None and size is not None
+    assert set(re.findall(r'"([a-z_]+)"', keys.group(1))) == invoke.LIST_INPUT_KEYS
+    assert int(size.group(1)) == PAGE_MAX
 
 
 def test_the_publish_refuses_an_export_of_a_field_that_takes_a_level():

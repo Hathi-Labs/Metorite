@@ -313,6 +313,12 @@ class Caller:
     organization_status: str = "trial"
     #: Attribution only. Never used to select rows, never used to authorise.
     member: str | None = None
+    #: True when the holder of the API key says that it verified the member's
+    #: signed proof (H-73, PLN-6a). :func:`_says_proven` says what that is worth.
+    #: The usage row records it, and nothing else reads it yet. It is False
+    #: when nobody proved the name in :attr:`member`, so a name alone can never
+    #: draw an allowance (``seat_plans.md`` §4 rule 9).
+    member_proven: bool = False
     agent: str | None = None
     module_slug: str | None = None
     run_id: str | None = None
@@ -673,6 +679,17 @@ def _build_id_of(raw: str | None) -> str | None:
         ) from None
 
 
+def _says_proven(x_cc_member: str | None, x_cc_member_proven: str | None) -> bool:
+    """True when the call names a member AND says that the gateway proved it.
+
+    ⚠️ It is a claim of the KEY HOLDER. The deployment arm also asks for a
+    membership row, of any status, so a suspended member passes. The org-key arm
+    asks for none. So an allowance needs its own check of an active member with a
+    live seat, on both arms (PLN-7). A browser never reaches this door.
+    """
+    return bool((x_cc_member or "").strip()) and (x_cc_member_proven or "").strip() == "1"
+
+
 def organization_from_key(
     authorization: Annotated[str | None, Header()] = None,
     x_cc_member: Annotated[str | None, Header()] = None,
@@ -681,6 +698,7 @@ def organization_from_key(
     x_cc_run: Annotated[str | None, Header()] = None,
     x_cc_run_ceiling: Annotated[str | None, Header()] = None,
     x_cc_build: Annotated[str | None, Header()] = None,
+    x_cc_member_proven: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """Resolve the calling organization from its API key, gated on ``can_use_ai``.
 
@@ -700,6 +718,7 @@ def organization_from_key(
     return replace(
         caller,
         member=x_cc_member,
+        member_proven=_says_proven(x_cc_member, x_cc_member_proven),
         agent=x_cc_agent,
         module_slug=x_cc_module,
         run_id=x_cc_run,
@@ -716,7 +735,8 @@ def organization_from_key_or_deployment(
     x_cc_module: Annotated[str | None, Header()] = None,
     x_cc_run: Annotated[str | None, Header()] = None,
     #: "1" when the gateway VERIFIED the member's signed proof (H-73). The
-    #: deployment arm requires it. The org arm ignores it.
+    #: deployment arm requires it. The org arm records it on the usage row and
+    #: refuses nothing (PLN-6a).
     x_cc_member_proven: Annotated[str | None, Header()] = None,
     #: AUTO-8b-2b. Both arms parse it with :func:`_run_ceiling_of`.
     x_cc_run_ceiling: Annotated[str | None, Header()] = None,
@@ -781,6 +801,7 @@ def organization_from_key_or_deployment(
             authorization, x_cc_member, x_cc_agent, x_cc_module, x_cc_run,
             x_cc_run_ceiling=x_cc_run_ceiling,
             x_cc_build=x_cc_build,
+            x_cc_member_proven=x_cc_member_proven,
         )
 
     prefix, secret = parsed
@@ -847,7 +868,7 @@ def _proven_member(
     # session-verified or server-derived member (H-73), and it refuses to send
     # an unproven member on this arm too. This is the second of the two locks.
     # The org arm needs neither: its organization is fixed by the key.
-    if (x_cc_member_proven or "").strip() != "1":
+    if not _says_proven(x_cc_member, x_cc_member_proven):
         _log.warning("deployment_key.member_unproven", extra={"key_prefix": prefix})
         raise HTTPException(
             status_code=403,
@@ -986,6 +1007,7 @@ def _caller_for_member(
             key_prefix=prefix,
             organization_status=org_status,
             member=x_cc_member,
+            member_proven=True,  # `_proven_member` refused every other call
             agent=agent,
             module_slug=module_slug,
             run_id=x_cc_run,
@@ -1001,6 +1023,7 @@ def _caller_for_member(
         key_prefix=prefix,
         organization_status=org_status,
         member=x_cc_member,
+        member_proven=True,  # `_proven_member` refused every other call
         agent=x_cc_agent,
         module_slug=x_cc_module,
         run_id=x_cc_run,

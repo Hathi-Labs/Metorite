@@ -18,6 +18,9 @@ A Save by a member who is not the owner may not add or change a
 
 A Save of a graph with an agent step that names a retired assistant gets 422
 ``graph_invalid`` (WFC-5): ``refuse_retired_agents``.
+
+A Save that adds or changes the condition of a record trigger needs the flag, the
+owner of the workflow and a field that fits (BRAIN-5f): ``_check_conditions``.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.workflows import unattended
+from gateway.routes.workflows import record_condition, unattended
 from gateway.routes.workflows.core import (
     AUTHOR_GATE,
     HOOK_PATH,
@@ -174,10 +177,14 @@ async def duplicate_workflow(
     enabled — safe to copy verbatim because triggers only fire for PUBLISHED
     workflows, and the copy starts as a draft with no versions). The webhook
     hook token is always regenerated: it is a credential, never cloned.
+
+    BRAIN-5f: a trigger with a condition goes to another owner only when that
+    owner may store it. Else the copy has no such trigger.
     """
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
         triggers = await load_triggers(db, workflow_id)
+        triggers = await _conditions_for_copy(db, row, user, triggers)
         name = f"{row.name} (copy)"[:120]
         new = (
             await db.execute(
@@ -317,6 +324,7 @@ async def update_workflow(
             ).fetchall()
             if not _is_author(row, user):
                 await _refuse_foreign_studio_trigger(db, workflow_id, body.triggers)
+            await _check_conditions(db, row, user, old_triggers, body.triggers)
             # STB-6c: a Save that arms a trigger of a workflow with a version
             # (published or disabled) needs workflows:publish.
             refuse_live_arming(
@@ -486,6 +494,10 @@ def _studio_event_keys(triggers: list[tuple[str, dict[str, Any], bool]]) -> set[
     }
 
 
+FOREIGN_STUDIO_TRIGGER = "Only the author of this workflow can add or change a Studio trigger."
+_UNKNOWN_FILTER_KEY = "Unknown trigger filter key '{key}'"
+
+
 async def _refuse_foreign_studio_trigger(
     db: Any, workflow_id: str, new: list[Any]
 ) -> None:
@@ -513,8 +525,68 @@ async def _refuse_foreign_studio_trigger(
     if wanted - old:
         raise HTTPException(
             status_code=403,
-            detail="Only the author of this workflow can add or change a Studio trigger.",
+            detail=FOREIGN_STUDIO_TRIGGER,
         )
+
+
+def _config_key(config: dict[str, Any]) -> str:
+    """One trigger config as a text to compare, with no server half."""
+    return json.dumps({k: v for k, v in config.items() if k != TIMER_ARM_KEY},
+                      sort_keys=True, default=str)
+
+
+async def _check_conditions(
+    db: Any, row: Any, user: Any, old: list[Any], new: list[TriggerSpec],
+) -> None:
+    """Refuse a new or changed condition on a record trigger that may not be
+    stored (BRAIN-5f). A trigger that is stored already passes with the flag off
+    too, so each other part of the workflow still saves. A Save with no condition
+    sends no statement.
+
+    422 for an org off ``WORKFLOW_STUDIO_WRITE_ORGS``, for a field that the owner
+    may not test and for a value that does not fit. 403 for a member who is not
+    the owner, also for a trigger that is off: the check reads the app as the
+    owner, so its answer would tell another member which fields that app has."""
+    wanted = [t for t in new if t.kind == "event" and record_condition.has(t.config)]
+    if not wanted:
+        return
+    stored = {_config_key(parse_jsonb(r.config, {}) or {}) for r in old if r.kind == "event"}
+    org = str(getattr(row, "organization_id", "") or "")
+    for trig in wanted:
+        if _config_key(trig.config) in stored:
+            continue
+        if not studio_write_on(org):
+            raise HTTPException(status_code=422, detail=_UNKNOWN_FILTER_KEY.format(
+                key=record_condition.WHEN))
+        if not _is_author(row, user):
+            raise HTTPException(status_code=403, detail=FOREIGN_STUDIO_TRIGGER)
+        wrong = await record_condition.save_problem(
+            db, member=str(row.owner_email).strip().lower(), org=org, config=trig.config)
+        if wrong is not None:
+            raise HTTPException(status_code=422, detail=f"{wrong}.")
+
+
+async def _conditions_for_copy(
+    db: Any, row: Any, user: Any, triggers: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The *triggers* that a copy for *user* takes (BRAIN-5f). A copy of the own
+    workflow takes each one. For another owner, a condition passes the check of a
+    Save as that owner, or its trigger stays out. It never comes without its
+    condition, because it would then start at each change."""
+    if _is_author(row, user):
+        return triggers
+    org = str(getattr(row, "organization_id", "") or "")
+    out: list[dict[str, Any]] = []
+    for trig in triggers:
+        if trig["kind"] == "event" and record_condition.has(trig["config"]) and (
+                not studio_write_on(org)
+                or record_condition.problem(trig["config"]) is not None
+                or await record_condition.save_problem(
+                    db, member=str(_uid(user)).strip().lower(), org=org,
+                    config=trig["config"]) is not None):
+            continue
+        out.append(trig)
+    return out
 
 
 #: The 403 of a Save in which a member who is not the owner adds or changes a
@@ -679,9 +751,15 @@ def _validate_event_filter(config: dict[str, Any]) -> None:
     if source == FORM_EVENT_SOURCE:
         _validate_form_filter(flt, FORM_FILTER_KEYS)
         return
+    if record_condition.has(config):
+        # BRAIN-5f: `_check_conditions` asks the flag and the fields later.
+        wrong = record_condition.problem(config)
+        if wrong is not None:
+            raise HTTPException(status_code=422, detail=f"{wrong}.")
+        flt = {k: v for k, v in flt.items() if k != record_condition.WHEN}
     for key, val in flt.items():
         if key not in RECORD_FILTER_KEYS:
-            raise HTTPException(status_code=422, detail=f"Unknown trigger filter key '{key}'")
+            raise HTTPException(status_code=422, detail=_UNKNOWN_FILTER_KEY.format(key=key))
         if not isinstance(val, str) or not val.strip() or val != val.strip():
             raise HTTPException(status_code=422, detail=f"Trigger filter '{key}' must be a text")
         if key == "op" and val not in ("create", "update", "delete", BREACH_OP):

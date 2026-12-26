@@ -2100,11 +2100,12 @@ class FlagRegistry(BaseSettings):
     # leaves alone an old label that a sync read before the label push of the
     # member's own act ended, or `*` for each one. Empty means off, the
     # default: the learner acts as before. Then no act reads or writes the
-    # two columns of the rule. The one reader is
+    # columns of the rule. The same list turns on the sweep that sends a
+    # refused label again (`automation/label_sweep.py`). The one reader is
     # `gateway.routes.email.automation.stale_labels.stale_label_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change with
     # no restart. A value on a box is an `enforcement-flip`.
-    # Fence: tests/unit/test_email_mark_done_r8.py, section 9.
+    # Fence: tests/unit/test_email_mark_done_r8.py, sections 9 to 11.
     email_stale_label_orgs: str = ""
 
     # ── The counterpart of each mail thread (MIQ-9a, task 5663) ─────────────
@@ -3451,8 +3452,10 @@ class FlagRegistry(BaseSettings):
     # where a publish may give a field a new `sensitivity`, or a grant a new
     # `reveal`. `*` opens every org. Empty opens none, and such a publish is
     # refused. A stored level binds with the flag on or off. DO NOT open it
-    # before SHARE-2c-1 and SHARE-2c-2a, 2b and 2c are on each box: older code
+    # before SHARE-2c-1 and SHARE-2c-2a to 2d are on each box: older code
     # gives a value to the chat and the search, or titles a card with it.
+    # It depends on STUDIO_APP_ROLES_ORGS: with no roles, no grant gives a value
+    # to a person, and Mira says nothing of a level (`sensitive_words_on`).
     # Reader: `acb_common.studio_flags.field_sensitivity_on`. A SIGHUP reload
     # applies a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio_rows/SHARE-2.md.

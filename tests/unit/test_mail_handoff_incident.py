@@ -254,6 +254,16 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "tool needs MAF_CODING_SCOPE, and the grant needs "
         "SANDBOX_EGRESS_ENABLED. A WhatsApp run denies its card. Finding: "
         "WhatsApp has no way to open the network of a sandbox."),
+    ("packages/acb_skills/acb_skills/tool_packs.py",
+     "These tools only make changes that WhatsApp cannot make"): (
+        "BATCH_WRITES_ONLY, the answer of load_skill_tools in a WhatsApp turn "
+        "that retired its specialists, for a pack with no read tool and no "
+        "act. The member hears that the change goes in the web app."),
+    ("packages/acb_skills/acb_skills/tool_packs.py",
+     "WHATSAPP TOOLS. {held}Call load_skill_tools"): (
+        "BATCH_LOADER_RULES, a rule of the same turn. The acts of ALLOWED_ACTS "
+        "park behind Confirm there, email follows its own rule, and any other "
+        "change goes in the web app."),
     # ── Content, or a note, that a WhatsApp turn can read ──
     ("packages/acb_skills/acb_skills/home_tools.py",
      "A card cannot show it, so nothing was sent"): (

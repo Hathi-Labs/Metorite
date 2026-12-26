@@ -182,6 +182,7 @@ def test_a_refusal_inside_the_run_ends_its_row(run: Any, monkeypatch: Any) -> No
     assert run.seen == []
     assert [r.action for r in rows] == ["agent_run_start", "agent_run_error"]
     assert rows[1].payload["error_class"] == "consult_refused"
+    assert rows[1].organization_id == ORG, "the end row carries the tenant"
     assert rows[1].payload["run_id"] == rows[0].payload["run_id"]
 
 
@@ -204,6 +205,7 @@ def test_a_consult_that_runs_out_of_time_ends_its_row(run: Any, monkeypatch: Any
         asyncio.run(ask())
     assert [r.action for r in rows] == ["agent_run_start", "agent_run_error"]
     assert rows[1].payload["error_class"] == "consult_cancelled"
+    assert rows[1].organization_id == ORG, "the end row carries the tenant"
 
 
 # ── The email drafter ───────────────────────────────────────────────────────

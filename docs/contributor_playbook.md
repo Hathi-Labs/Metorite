@@ -167,6 +167,8 @@ the full loop:
 2. GitHub `pr-check` passed.
 3. In the PR's worktree, run `bash scripts/premerge.sh`. On exit 1, merge
    `origin/main` into the branch, push, and wait for `pr-check` again.
+   On exit 75 the checks passed and a release freeze is on. Wait for its end, run
+   `git fetch origin main`, and run premerge again when main moved.
    Then read its block "READ BEFORE gh pr merge" (task 5619), if it prints one.
    A `NEW` line is a process fence that this merge turns red on main. Fix it
    on the branch first. An `OLD` line fails on main already. An `UNPROVEN`

@@ -1100,6 +1100,17 @@ def _whatsapp_tool_call(fn: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) 
     return tool_call(fn, args, kwargs)
 
 
+def _whatsapp_repeat() -> str | None:
+    """``acb_skills.whatsapp_acts.repeated_act`` for the call that
+    :func:`_whatsapp_tool_call` named, or None (task 6849). Without the module no
+    approval exists, so nothing can repeat."""
+    try:
+        from acb_skills.whatsapp_acts import repeated_act
+    except Exception:
+        return None
+    return repeated_act()
+
+
 def _card_call(fn: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     """``acb_skills.ask_tools.card_call`` for one tool call (task 3130).
 
@@ -1337,6 +1348,11 @@ def _gate_injected_tool(fn: Any) -> Any:
             # outside a WhatsApp run with writes on. Task 3130: the act key
             # of each card that this call draws.
             with _whatsapp_tool_call(fn, args, kwargs), _card_call(fn, args, kwargs):
+                # Task 6849: the approved WhatsApp act a second time, for example
+                # in the retry after a rate limit. The body never starts.
+                repeated = _whatsapp_repeat()
+                if repeated is not None:
+                    return repeated
                 _forget_card_marks()
                 result = await fn(*args, **kwargs)
             # Task 3595: an approved card whose tool said "the act ran" at
@@ -1396,6 +1412,8 @@ def _install_floor_shapes(tools: Iterable[Any]) -> None:
 #: The answers of :func:`_whatsapp_untrusted_answer` (``whatsapp_acts``).
 _WA_APPROVED = "approved"
 _WA_PARKED = "parked"
+_WA_REPEAT_PARKED = "repeat_parked"
+_WA_REPEAT = "repeat"
 _WA_TOO_LONG = "too_long"
 
 #: The most characters of the call's view on the web card: the context limit
@@ -1409,6 +1427,10 @@ def _whatsapp_hold_text(verdict: str | None, tool_name: str) -> str | None:
     when the verdict does not hold it (approved, or no WhatsApp form)."""
     if verdict == _WA_PARKED:
         return _whatsapp_parked_text()
+    if verdict in (_WA_REPEAT_PARKED, _WA_REPEAT):  # task 6852
+        from acb_skills.whatsapp_acts import EGRESS_REPEAT_PARKED_TEXT, EGRESS_REPEAT_TEXT
+
+        return EGRESS_REPEAT_PARKED_TEXT if verdict == _WA_REPEAT_PARKED else EGRESS_REPEAT_TEXT
     if verdict == _WA_TOO_LONG:
         from acb_skills.egress import call_too_long_text
 
@@ -6165,28 +6187,32 @@ def _pack_base_names(
     return names | (injected - withheld)
 
 
-def _read_only_build(build: PackBuild | None) -> PackBuild | None:
+def _read_only_build(
+    build: PackBuild | None, acts: frozenset[str] = frozenset(),
+) -> PackBuild | None:
     """G2 (task 3494): *build* with its read tools only
-    (``tool_packs.batch_read_tools``, which fails closed), or None."""
+    (``tool_packs.batch_read_tools``, which fails closed), or None. RSA-3 row
+    E: it keeps the tools of *acts* too (``tool_packs.batch_acts``)."""
     if build is None:
         return None
     from acb_skills import tool_packs
 
-    return dataclasses.replace(build, tools=tuple(tool_packs.batch_read_tools(build.tools)))
+    return dataclasses.replace(build, tools=tuple(tool_packs.batch_read_tools(build.tools, acts)))
 
 
 def _turn_persona(
     persona: str, loaded: Sequence[tuple[str, bool]], bullets: Mapping[str, str],
     via: Iterable[str], build_ctx: Mapping[str, Any], *, skills: Sequence[Any],
     builds: Sequence[PackBuild], read_only: bool, retired: frozenset[str] = frozenset(),
-    offered: Sequence[str] = (),
+    offered: Sequence[str] = (), acts: frozenset[str] = frozenset(),
 ) -> str | None:
     """The persona of a pack turn, or None when the swap fails.
 
     ``tool_packs.persona_for`` for the web chat. G2 (task 3494): a WhatsApp
     turn (*read_only*) swaps out no delegation text, so the persona keeps
     its bytes, and ``tool_packs.batch_rules`` follows it. That one line names
-    the packs and no write tool.
+    the packs and no write tool. RSA-3 row E: a turn that retires owners
+    loses their text as RSA-2 does, and its line names the acts of *acts*.
 
     RSA-2: each owner of *retired* loses its delegation text too, and the
     other persona lines that name it (``agents.RETIRED_PERSONA_SWAPS``). A
@@ -6196,7 +6222,16 @@ def _turn_persona(
     from acb_skills import tool_packs
 
     if read_only:
-        rules = tool_packs.batch_rules(b.slug for b in builds)
+        rules = tool_packs.batch_rules((b.slug for b in builds), acts, loader=bool(retired))
+        try:
+            # RSA-3 row E: no line may name an owner that the run retires.
+            persona = tool_packs.swap_retired_text(
+                tool_packs.persona_for(persona, (), bullets, retired=retired),
+                retired, _retired_swaps()[0]) if retired else persona
+        except RuntimeError as exc:
+            _log.error("executor.packs_refused", reason="retired_persona_swap",
+                       error=str(exc)[:200])
+            return None
         return f"{persona.rstrip(chr(10))}\n\n{rules}\n" if rules else persona
     try:
         text = tool_packs.persona_for(persona, loaded, bullets, via, build_ctx, skills=skills,
@@ -6229,20 +6264,22 @@ def _retired_owners(org: str, *, read_only: bool) -> frozenset[str]:
     none.
 
     *org* is the bound tenant of the run (``current_tenant()``), never a
-    request field (R5, B7). A read-only WhatsApp turn retires none (B2b),
-    and neither does a covered org (B2a, row K of §10.4): its Projects
+    request field (R5, B7). A read-only WhatsApp turn keeps the owners of
+    ``tool_packs.BATCH_KEPT_OWNERS`` (RSA-3 row E, B2b). A covered org keeps
+    each owner (B2a, row K of §10.4): its Projects
     specialist is the one path that the sandbox pins, so RSA-Q5 keeps it,
     and the set acts for no owner there. ``_run_covered`` fails closed, so a
     fault of the broker keeps each specialist. With the flag off it asks
     nothing more."""
     from acb_skills import tool_packs
 
-    if read_only or not tool_packs.specialists_retired_on(org):
+    if not tool_packs.specialists_retired_on(org):
         return frozenset()
     if _run_covered("projects-assistant", org):
         _log.info("executor.specialists_kept", reason="covered")
         return frozenset()
-    return tool_packs.RETIRED_OWNERS
+    return tool_packs.RETIRED_OWNERS - (
+        tool_packs.BATCH_KEPT_OWNERS if read_only else frozenset())
 
 
 def _log_retired(record: Any, pool: Sequence[Any]) -> None:
@@ -6395,6 +6432,11 @@ async def _apply_tool_packs(
     # tenant. Nothing changes on the agent until the last exit with None is
     # behind (B9), so such an exit keeps every specialist.
     retired = _retired_owners(org, read_only=read_only)
+    # RSA-3 row E: a WhatsApp turn that retires owners may hold the acts that
+    # park behind Confirm. It gets the load tool, because a pack is then the
+    # one path to the work of those owners. It gets no ``find_tools``.
+    acts = tool_packs.batch_acts(org) if read_only and retired else frozenset()
+    offer_loader = bool(retired) if read_only else offer_loader
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
     # its parent off, as it is on where the pack flag names its parent. STU-LAND:
     # with the org, a code-first pack follows its parent too (CODE_FIRST_FOLLOWS).
@@ -6413,7 +6455,7 @@ async def _apply_tool_packs(
     if read_only:
         allow -= tool_packs.WEB_CHAT_PACKS
     # RSA-2a: the four CRM set-up packs take the place of the CRM assistant. A run that
-    # keeps it (a covered org, a WhatsApp turn) holds none of them.
+    # keeps it (a covered org) holds none of them.
     if "crm-assistant" not in retired:
         allow -= frozenset(tool_packs.CRM_SETUP_PACKS)
     # WS-STU F3: the published skills that the words of this turn name. G2: a
@@ -6462,7 +6504,7 @@ async def _apply_tool_packs(
     # setup needs the choice, so it runs later: when it gives no finder (an
     # agent that is no MAF ``Agent``, or a fault), the count is one high,
     # which errs on the safe side.
-    search_on = offer_loader and tool_packs.tool_search_on(org)
+    search_on = offer_loader and not read_only and tool_packs.tool_search_on(org)
     if search_on:
         base += 1
     # SBX-5b4 (``agent_sandbox.md`` §12.6 decision 15, blocker 11): with the
@@ -6472,8 +6514,8 @@ async def _apply_tool_packs(
     user_tools = len(_BUILD_TOOLS) if _build_gate_open(
         agent_name, run_ctx, pack_turn=search_on and not read_only) else 0
     base += user_tools
-    # G2: in a read-only turn the specialist of each owner stays.
-    specialists = {} if read_only else _specialist_counts(pool)
+    # G2: in a read-only turn that retires no owner, each specialist stays.
+    specialists = {} if read_only and not retired else _specialist_counts(pool)
     # TOF-1b: the code packs that each skill of the turn brings. A turn with no
     # skill makes no map, and ``choose`` then gives the choice of F3.
     skill_map = _skill_pack_map(turn, agent, agent_name=agent_name, tool_scope=tool_scope,
@@ -6522,7 +6564,7 @@ async def _apply_tool_packs(
         build = await _pack_tools(slug, build_ctx, holds=holds)
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
-        build = _read_only_build(build) if read_only else build
+        build = _read_only_build(build, acts) if read_only else build
         if _asked_for(choice, slug, turn.words):
             _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
@@ -6552,7 +6594,7 @@ async def _apply_tool_packs(
     named = {name for s in skills for name in s.tools}
     needs = [b.slug for b in builds if named & {_tool_name(t) for t in b.tools}]
     draft = tool_packs.PackRun.of(turn, choice, loaded, skills=skill_slugs, needs=needs,
-                                  read_only=read_only, retired=retired)
+                                  read_only=read_only, retired=retired, acts=acts)
     kept = [t for t in pool if _delegates_to(t) not in draft.replaced]
     current = base + len(added) - (len(pool) - len(kept))
     plan = tool_packs.LoaderPlan()
@@ -6588,7 +6630,7 @@ async def _apply_tool_packs(
     persona = _turn_persona(
         str(opts.get("instructions") or ""), loaded, bullets, via, build_ctx,
         skills=skills, builds=builds, read_only=read_only, retired=retired,
-        offered=plan.offered)
+        offered=plan.offered, acts=acts)
     # RSA-2: the copy of ``delegate_to_agent`` with no retired name. A failed
     # swap takes the same exit as a failed persona swap.
     tool_swaps = _retired_tool_swaps(pool, retired) if persona is not None else None
@@ -6601,7 +6643,7 @@ async def _apply_tool_packs(
     # off too (``tool_packs.retired_off_line``).
     record = tool_packs.PackRun.of(
         turn, choice, loaded, via, offered=plan.offered, skills=skill_slugs, needs=needs,
-        read_only=read_only, retired=retired,
+        read_only=read_only, retired=retired, acts=acts,
         retired_off=tool_packs.retired_off_slugs(flag_on, disabled, retired))
     replaced = frozenset(record.replaced)
     # OA-8f: the count that the run sends once this apply is done: the base
@@ -6634,9 +6676,11 @@ async def _apply_tool_packs(
     # Fix round 1: the "Delegatable agents" block of the injection leaves out
     # an owner that the run may not hand off to, and only such an owner.
     # OA-7i: an owner that the loader replaces is one of them. RSA-2: so is
-    # each retired owner.
+    # each retired owner. The record names no via owner for a WhatsApp turn, because
+    # the hand-off of such an owner stays open there (RSA-3 row E).
     with contextlib.suppress(Exception):
-        setattr(agent, PACK_REFUSED_ATTR, frozenset(record.refusals) | via | record.retired)
+        setattr(agent, PACK_REFUSED_ATTR,
+                frozenset(record.refusals) | record.via_loader | record.retired)
     # OA-7h counts each ``executor.packs_loaded`` line before the first model
     # call as a pack load, so only a turn that built a pack logs it. The facts
     # of the plan ride on their own event (OA-7i fix round 1).
@@ -8186,9 +8230,31 @@ async def _plan_pack_loader(
 # provider live in ``acb_skills.tool_packs``. This seam puts the provider on
 # the view of the run, and gives the middleware :func:`_pack_tools`, the SAME
 # guarded builder as layer (a). Only :func:`_apply_tool_packs` with
-# ``offer_loader`` calls it, and only ``executor._apply_pack_turn`` passes
-# that, so rooms, WhatsApp and delegated runs never get the tool. Fence:
+# ``offer_loader`` calls it. ``executor._apply_pack_turn`` passes that for the
+# web chat, and a WhatsApp turn sets it where it retires its specialists (RSA-3
+# row E). So rooms and delegated runs never get the tool. Fence:
 # ``tests/unit/test_load_skill_tools.py``.
+
+
+def _load_builder(record: Any) -> Any:
+    """The builder of ``load_skill_tools`` for the run of *record*. RSA-3 row
+    E: a WhatsApp turn loads the read tools and the acts of a pack only
+    (:func:`_read_only_build`), as layer (a) does there. A pack of writes
+    alone loads nothing, and its answer names the web app."""
+    from acb_skills.tool_packs import BATCH_WRITES_ONLY
+
+    if not getattr(record, "read_only", False):
+        return _build_pack_for_load
+    acts = frozenset(record.acts)
+
+    async def build(slug: str, ctx: Mapping[str, Any], holds: frozenset[str]) -> Any:
+        whole = await _build_pack_for_load(slug, ctx, holds)
+        kept = _read_only_build(whole, acts)
+        if kept is not None and whole.tools and not kept.tools:
+            return dataclasses.replace(kept, empty_note=BATCH_WRITES_ONLY)
+        return kept
+
+    return build
 
 
 async def _build_pack_for_load(
@@ -8325,7 +8391,7 @@ def _offer_pack_loader(
         # is the bound tenant of the record (R5), never a request field.
         loader = tool_packs.LoadSkillTools(
             offered=offered, run_key=applied.run_key, record=applied.record,
-            build=_build_pack_for_load, index=index,
+            build=_load_builder(applied.record), index=index,
             multi=tool_packs.seamless_on(getattr(applied.record, "org", "")),
             # Task 6023: the description then drops the note of a mail pack.
             mail_joins=bool(getattr(plan, "mail_joins", False)),

@@ -2502,8 +2502,9 @@ async def _apply_pack_turn(
     check, which the MCP lookahead of the loader plan reads.
 
     G2 (task 3494): *read_only* is the WhatsApp turn of the batch path. It
-    offers no loader and no ``find_tools``, and the apply keeps the read
-    tools of each pack only.
+    offers no ``find_tools``, and the apply keeps the read tools of each pack
+    only. RSA-3 row E: where the turn retires its specialists, the apply
+    itself offers the loader and adds the acts that park behind Confirm.
     """
     if task is None:
         return None
@@ -2674,7 +2675,7 @@ def _pack_finder(agent: Any) -> Any | None:
 def _pack_loader_offer(agent: Any) -> tuple[str, ...]:
     """The packs that the run still offers to load (layer (b)), for the pack
     items of the turn-kind request (WS-67 OA-7f). Empty when the run has no
-    loader, so a room, a WhatsApp run and a run with the flag off send none.
+    loader, so a room and a run with the flag off send none.
     Each pack is one that layer (a) did not load and that fits the caps."""
     loader = _pack_loader(agent)
     return tuple(loader.offered) if loader is not None else ()
@@ -6855,7 +6856,10 @@ class _BatchRunInputs:
     ``None`` on any of the three means the first attempt failed before that
     step, and the retry then fails closed (nothing). *step* (HRD-1b) is the
     mode of the answer to an unknown tool name. The run decides it before
-    the first attempt, so the retry answers the same way.
+    the first attempt, so the retry answers the same way. *packs* is the
+    holder of a WhatsApp turn that retired its specialists (RSA-3 row E). The
+    retry applies it again, because the packs are then the one path to the
+    work. For any other run it is None, and the retry holds no pack.
     """
 
     repo_name: str | None = None
@@ -6864,6 +6868,7 @@ class _BatchRunInputs:
     run_tools: frozenset[str] | None = None
     integrations: frozenset[str] | None = None
     step: bool = False
+    packs: _BatchPacks | None = None
 
 
 @dataclasses.dataclass
@@ -6909,8 +6914,8 @@ class _BatchPacks:
     the bound org, the chat thread, the session's member, the solo answer
     and the delegation answer. *run_ctx* is the server's run context of the
     pack build. :func:`_assemble_batch_agents` fills *applied*, and the run
-    binds its keys after ``bind_artifact_context``. A retry passes no
-    holder, so it holds no pack tool."""
+    binds its keys after ``bind_artifact_context``. A retry passes a
+    holder only for a turn that retired its specialists (:func:`_retry_packs`)."""
 
     organization_id: str
     thread_id: str
@@ -6920,6 +6925,8 @@ class _BatchPacks:
     run_ctx: dict[str, Any]
     is_authorized: Any = None
     applied: Any = None
+    #: The read of the turn (:func:`_start_pack_turn`), once for all attempts.
+    read: asyncio.Future[Any] | None = None
     #: RSA-3 row A: the packs of a consult run (``orchestrator.consult``). With
     #: one, the run holds the read tools of these packs and nothing else.
     consult: tuple[str, ...] = ()
@@ -6978,6 +6985,20 @@ def _batch_packs_for_run(
     )
 
 
+def _retry_packs(packs: _BatchPacks | None) -> _BatchPacks | None:
+    """The holder that a self-anneal retry applies again, or None (RSA-3 row E).
+
+    Only a WhatsApp turn that retired its specialists has one. Such a retry
+    with no pack and no loader has no path to that work. The copy starts with
+    nothing applied, so the retry makes its own run key and record. It keeps
+    *read*, so the retry chooses the packs that the first attempt chose. A
+    pack that the model loaded in the first attempt is then on offer again."""
+    record = getattr(getattr(packs, "applied", None), "record", None)
+    if packs is None or not getattr(record, "retired", None):
+        return None
+    return dataclasses.replace(packs, applied=None)
+
+
 def _bind_batch_packs(packs: _BatchPacks | None) -> None:
     """G2 (task 3494): put the run key and the read-only record of an applied
     WhatsApp pack turn into the run binding, after ``bind_artifact_context``.
@@ -6997,14 +7018,15 @@ async def _apply_batch_packs(
     The read starts here and the apply awaits it at once, so no task outlives
     a fault before it. It is the batch twin of the stream path's two calls,
     through the same :func:`_start_pack_turn` and :func:`_apply_pack_turn`.
-    Never raises."""
-    task = _start_pack_turn(
+    A retry uses the read of the first attempt again, so the member's turn
+    counts once. Never raises."""
+    packs.read = packs.read or _start_pack_turn(
         agent_name, packs.organization_id, packs.thread_id, member=packs.member,
         delegated=packs.delegated, solo_room=packs.solo_room, batch_thread=False,
         shows_cards=False, whatsapp=True,
     )
     return await _apply_pack_turn(
-        task, agents, packs.run_ctx, agent_name=agent_name,
+        packs.read, agents, packs.run_ctx, agent_name=agent_name,
         tool_scope=_job_tool_scope(agent_name, loaded.config.get("tool_scope") or None),
         agent_config=loaded.config, is_authorized=packs.is_authorized, read_only=True,
     )
@@ -7016,8 +7038,9 @@ def _close_consult_run(
 ) -> None:
     """RSA-3 row A: write the end row of a consult run that gives no answer.
 
-    A failure, a refusal inside the run and a timeout each come here, so no consult
-    leaves an ``agent_run_start`` row with no end. Fence: ``test_consult_run.py``."""
+    A failure, a refusal inside the run and a timeout each come here, so none of them
+    leaves an ``agent_run_start`` row with no end. A load fault keeps the rows of each
+    batch run. Fence: ``test_consult_run.py``."""
     record(
         AuditEvent(
             actor=f"agent:{agent_name}",
@@ -7064,7 +7087,7 @@ async def _assemble_batch_agents(
 
     *packs* (G2, task 3494) gives a WhatsApp turn the read tools of its
     packs, at the place of the stream path: after the overrides and before
-    the scope and the injection. A retry passes none.
+    the scope and the injection. A retry passes :func:`_retry_packs`.
 
     HRD-1b: the first agent goes on a view that answers a call of an unknown
     tool name (:func:`_unknown_tool_view`). *step* is the mode of that
@@ -7650,6 +7673,7 @@ async def _run_agent_inner(
             # The retry narrows to what this attempt holds (never a union).
             _anneal_inputs = dataclasses.replace(
                 _anneal_inputs, held=_held_tool_names(agents), run_tools=_run_tools,
+                packs=_retry_packs(_batch_packs),
             )
             # WS-43n: the label OR the object, as the stream path decides. A
             # repo agent that declares no runtime is labelled "maf" (§15.5).
@@ -12001,10 +12025,13 @@ async def _self_anneal(
                     _set_memory_permission(lambda _permission: False)
                 except Exception:
                     pass
+            packs = (dataclasses.replace(inputs.packs, applied=None)
+                     if inputs.packs is not None else None)
             agents, _md_spec, run_tools = await _assemble_batch_agents(
                 loaded, agent_name=agent_name,
                 no_egress=no_egress,  # H-236
                 held=inputs.held,
+                packs=packs,  # RSA-3 row E: a turn that retired its specialists
                 step=inputs.step,  # HRD-1b: the first attempt's mode
             )
             # ``run_tools`` (§14.10): the retry ALWAYS binds its own, the part
@@ -12015,6 +12042,7 @@ async def _self_anneal(
             derive_artifact_context(
                 run_tools=run_tools & (inputs.run_tools or frozenset()),
             )
+            _bind_batch_packs(packs)  # the run key and the record of this retry
             return await _run_with_maf_agent(
                 agents,
                 agent_name=agent_name,
