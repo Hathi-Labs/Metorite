@@ -3,8 +3,8 @@
 Spec: ``project-docs/specs/team_chats.md`` §7.15. Migrations 860 and 861.
 
 This module is the ONE writer and the ONE reader of ``team_channel_files``.
-A trigger writes ``team_channel_file_drops``, and only :func:`forget_drops`
-deletes from it.
+A trigger writes ``team_channel_file_drops``, and :func:`drop_key` adds the key
+of a put that failed. Only :func:`forget_drops` deletes from it.
 
 Rules that must stay true:
 
@@ -25,12 +25,14 @@ Rules that must stay true:
 
 Fences: ``tests/unit/test_team_chats_files_r8.py``,
 ``tests/unit/test_team_chats_file_types.py``,
-``tests/unit/test_team_chats_files_read_r8.py``.
+``tests/unit/test_team_chats_files_read_r8.py``,
+``tests/unit/test_team_chats_files_export_r8.py``.
 """
 
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -50,6 +52,9 @@ MAX_BYTES = 16 * 1024 * 1024
 #: The most bytes of the files of one org, with the bytes in Postgres and with
 #: the object store on (§7.15.1 item 3).
 ORG_BYTES_POSTGRES = 500 * 1024 * 1024
+#: An export stops here with the bytes in Postgres, so the live number keeps
+#: its room (§7.15.9 item 9).
+EXPORT_BYTES_POSTGRES = 400 * 1024 * 1024
 ORG_BYTES_STORE = 5 * 1024 * 1024 * 1024
 MAX_NAME = 255
 OCTETS = "application/octet-stream"
@@ -255,11 +260,114 @@ SELECT object_key
  LIMIT CAST(:n AS integer)
 """
 
+_DROP_KEY_SQL = f"""
+INSERT INTO team_channel_file_drops (organization_id, object_key)
+VALUES ({_BOUND_ORG}, CAST(:key AS text))
+ON CONFLICT DO NOTHING
+"""
+
 _FORGET_DROPS_SQL = f"""
 DELETE FROM team_channel_file_drops
  WHERE organization_id = {_BOUND_ORG}
    AND object_key = ANY(CAST(:keys AS text[]))
 """
+
+
+# ── The messages of an export that want their file (FILES-6a, §7.15.9) ───────
+
+#: The most entries of one list.
+EXPORT_PAGE = 1000
+
+
+def export_wanted_sql(*, listed: bool) -> str:
+    """The messages of an export with no file that may get one, by their name.
+    With *listed* they are the ones of the export that came in now. Else it is
+    the one message ``:mid``. The two forms share each condition, so the door
+    takes no file that the list would leave out.
+
+    * A name that two messages hold places no file.
+    * A sticker, a voice note and a contact card do not come.
+    * A message past the period of its group waits for the hourly delete.
+    * The live number may hold the same photo, or its delete, in that minute.
+      The export then brings no second copy.
+
+    An import just wrote the rows, so the database has no counts of them. Each
+    ``NOT IN`` reads its rows one time into a hash, also with a bad guess. A
+    ``NOT EXISTS`` read them one time for each message. No column of a
+    ``NOT IN`` is ever null. ``IS TRUE`` keeps the list of the export a hash
+    too. An ``= ANY(array)`` is one only while the plan knows the array, and a
+    connection forgets it after five runs. A hash needs a guess under
+    ``work_mem`` times 2, about 149,000 names at 4 MB. An export has 100,000
+    messages at most.
+    """
+    pick = ("""((m.source_key || E'\\n' || m.media_name) IN (
+        SELECT unnest(CAST(:media AS text[])))) IS TRUE"""
+            if listed else "m.id = CAST(:mid AS uuid)")
+    return f"""
+SELECT m.id::text, m.media_name
+  FROM (SELECT o.id, o.source_key, o.media_name, o.sent_at, o.seq,
+               count(*) OVER (PARTITION BY o.media_name) AS same_name
+          FROM team_channel_messages o
+         WHERE o.organization_id = {_BOUND_ORG}
+           AND o.channel_id = CAST(:cid AS uuid)
+           AND o.source = 'export'
+           AND o.kind = 'media'
+           AND o.media_name IS NOT NULL) m
+ WHERE {pick}
+   AND m.same_name = 1
+   AND m.sent_at >= COALESCE((
+        SELECT now() - c.keep_days * interval '1 day' FROM team_channels c
+         WHERE c.organization_id = {_BOUND_ORG}
+           AND c.id = CAST(:cid AS uuid)), '-infinity'::timestamptz)
+   AND m.media_name !~* '[.](webp|opus|vcf)$'
+   AND m.id NOT IN (
+        SELECT f.message_id FROM team_channel_files f
+         WHERE f.organization_id = {_BOUND_ORG}
+           AND f.channel_id = CAST(:cid AS uuid))
+   AND date_trunc('minute', m.sent_at) NOT IN (
+        SELECT date_trunc('minute', l.sent_at) FROM team_channel_messages l
+         WHERE l.organization_id = {_BOUND_ORG}
+           AND l.channel_id = CAST(:cid AS uuid)
+           AND l.source = 'trial'
+           AND (l.kind = 'deleted' OR l.id IN (
+                SELECT f.message_id FROM team_channel_files f
+                 WHERE f.organization_id = {_BOUND_ORG}
+                   AND f.channel_id = CAST(:cid AS uuid)
+                   AND f.state = 'stored')))
+ ORDER BY m.sent_at DESC NULLS FIRST, m.seq DESC
+ LIMIT CAST(:n AS integer)
+"""
+
+
+async def wanted_of_export(db: Any, channel: ReadableChannel, media: Iterable[tuple[str, str]],
+                           ) -> tuple[list[tuple[str, str]], bool]:
+    """The message and the name of each file that an export can bring now, the
+    newest first, and whether there are more. *media* holds the key and the
+    name of each file of that export. A name that comes two times in it brings
+    nothing."""
+    media = list(media)
+    times = Counter(name for _, name in media)
+    alone = [(key, name) for key, name in media if times[name] == 1]
+    if not alone:
+        return [], False
+    rows = (await _execute(db, export_wanted_sql(listed=True), {
+        "cid": channel.id, "media": [f"{key}\n{name}" for key, name in alone],
+        "n": EXPORT_PAGE + 1})).all()
+    return [(r[0], r[1]) for r in rows[:EXPORT_PAGE]], len(rows) > EXPORT_PAGE
+
+
+async def export_target(db: Any, channel: ReadableChannel, message_id: str,
+                        ) -> tuple[str, str] | None:
+    """The id and the name of the file of the message *message_id*, while it
+    still wants one from an export. None for each other message, and for a bad
+    id. The id is the one of the row, because a caller can write one id in more
+    than one way."""
+    mid = _channel_uuid(message_id)
+    if mid is None:
+        return None
+    row = (await _execute(db, export_wanted_sql(listed=False),
+                          {"cid": channel.id, "mid": mid, "n": 1})).first()
+    return None if row is None else (row[0], row[1])
 
 
 async def wanted(db: Any, channel_id: Any, source: str, keys: Iterable[str]) -> dict[str, Wanted]:
@@ -332,6 +440,11 @@ async def holds_objects(db: Any) -> bool:
 async def drops(db: Any, limit: int) -> list[str]:
     """The oldest keys whose row went."""
     return [str(r[0]) for r in (await _execute(db, _DROPS_SQL, {"n": limit})).all()]
+
+
+async def drop_key(db: Any, key: str) -> None:
+    """Give the sweep one key that no row names, and that may have an object."""
+    await _execute(db, _DROP_KEY_SQL, {"key": key})
 
 
 async def forget_drops(db: Any, keys: Sequence[str]) -> None:

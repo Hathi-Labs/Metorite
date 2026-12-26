@@ -49,24 +49,26 @@ class TestTheSplit:
 
 class TestOneReader:
     def test_the_send_and_the_draft_split_before_the_workspace_reader(self) -> None:
-        for fn in (send.send_email, drafting.upsert_draft):
+        for fn, read in ((send.send_email, "owned_attachment_files("),
+                         (drafting.upsert_draft, "_pasted_files(")):
             src = inspect.getsource(fn)
             assert "split_email_attachment_refs(" in src
-            assert src.index("split_email_attachment_refs(") < src.index("owned_attachment_files(")
+            assert src.index("split_email_attachment_refs(") < src.index(read)
+        assert "await owned_attachment_files(" in inspect.getsource(drafting._pasted_files)
 
     def test_the_bytes_come_through_the_one_owned_fetch(self) -> None:
         src = inspect.getsource(att.owned_attachment_files)
         assert "_fetch_owned_attachment(" in src
         assert "provider_session" not in src and "get_attachment" not in src
 
-    async def test_too_many_ids_are_refused_before_any_read(self) -> None:
-        class Db:
-            async def execute(self, *a, **k):  # pragma: no cover - must not run
-                raise AssertionError("no query")
+    async def test_too_many_ids_are_refused_before_any_read(self, monkeypatch) -> None:
+        def _opened() -> None:  # pragma: no cover - must not run
+            raise AssertionError("no session")
 
+        monkeypatch.setattr(att, "_tenant_session", _opened)
         with pytest.raises(HTTPException) as e:
             await att.owned_attachment_files(
-                Db(), types.SimpleNamespace(email="a@x.io", organization_id="o"),
+                types.SimpleNamespace(email="a@x.io", organization_id="o"),
                 [f"id-{n}" for n in range(att.MAX_REFERENCED_FILES + 1)])
         assert e.value.status_code == 422
 
@@ -76,9 +78,8 @@ def test_non_uuid_id_is_404_not_500():
 
     import pytest
     from fastapi import HTTPException
-
     from gateway.routes.email.transport.attachments import owned_attachment_files
 
     with pytest.raises(HTTPException) as e:
-        asyncio.run(owned_attachment_files(object(), object(), ["abc"]))
+        asyncio.run(owned_attachment_files(object(), ["abc"]))
     assert e.value.status_code == 404

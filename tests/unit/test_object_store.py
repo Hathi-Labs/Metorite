@@ -146,6 +146,25 @@ def test_a_malformed_key_is_refused(org_a, key: str) -> None:
         store.check_key(key)
 
 
+async def test_a_put_keeps_the_key_of_its_caller(cfg, org_a, monkeypatch) -> None:
+    """A caller that must delete after a failed put makes the key first. The
+    key then gets the same check as each other key."""
+    puts: list[str] = []
+
+    def put(key: str, data: bytes, content_type: str) -> store.StoredObject:
+        puts.append(key)
+        return store.StoredObject(key, len(data), content_type, "")
+
+    monkeypatch.setattr(store, "_sync_put_bytes", put)
+    mine = store.new_key("tasks")
+    assert (await store.put_bytes("tasks", b"x", key=mine)).key == mine and puts == [mine]
+    other_org = store.new_key("tasks").replace(ORG_A, ORG_B)
+    for bad in (other_org, store.new_key("notes"), "x", ""):
+        with pytest.raises(store.ObjectKeyRefused):
+            await store.put_bytes("tasks", b"x", key=bad)
+    assert puts == [mine]
+
+
 async def test_every_read_checks_the_tenant_before_any_call(cfg, org_a, monkeypatch) -> None:
     """A foreign key fails before the store is asked, so nothing leaks."""
     called: list[str] = []
