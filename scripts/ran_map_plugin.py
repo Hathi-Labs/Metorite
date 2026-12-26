@@ -12,7 +12,7 @@ What it does not see:
 - the text of a module (a constant, a decorator). A module runs once in a process, in the first
   test file that imports it, so that would name one test file and hide the others,
 - a child process. ``child`` names the programs, so that a reader can leave such a test out,
-- a call that a cache of an earlier test file in the same process answered.
+- a call that a cache or a session fixture of an earlier test file in the same process made.
 
 It must never break a test. So ``_start`` raises nothing, and when another tool holds the
 monitoring slot, the plugin records nothing.
@@ -25,8 +25,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import platform
 import sys
+import uuid
 from pathlib import Path
 
 ENV = "SHARD_RAN_DIR"
@@ -97,4 +97,5 @@ def pytest_unconfigure(config):
         "child": {t: sorted(p) for t, p in _child.items()},
     }
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"ran-{platform.node()}-{os.getpid()}.json").write_text(json.dumps(out), encoding="utf-8")
+    # The machines of GitHub share one host name, and two shards can have the same process id.
+    (folder / f"ran-{uuid.uuid4().hex}.json").write_text(json.dumps(out), encoding="utf-8")

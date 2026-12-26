@@ -836,17 +836,20 @@ jobs:
           path: test_durations.json
           retention-days: 14
 
-      # CIV-33g (task 6870). The files that each test file ran. A shadow: no gate reads it.
-      # `scripts/ran_map.py report` compares it with the gate.
+      # CIV-33g (task 6870). The files that each test file ran. A shadow: no gate reads it, so
+      # it never fails this job. `scripts/ran_map.py report` compares it with the gate.
       - name: Write the map of the files that each test ran
+        continue-on-error: true
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.full == 'true' }}
         run: python3 scripts/ran_map.py merge --records junit --out ran_map.json
 
       - if: ${{ needs.changes.result == 'success' && needs.changes.outputs.full == 'true' }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ran-map
           path: ran_map.json
+          if-no-files-found: ignore
           retention-days: 14
 
   # BO-23. The backup and restore scripts shipped on 2026-08-03 and had never

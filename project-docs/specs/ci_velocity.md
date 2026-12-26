@@ -1697,17 +1697,19 @@ Most scan tests list all of `apps/` or `packages/`, so an app change keeps them.
 
 **Fence:** `tests/unit/test_scan_map.py`.
 
-**The map of what each test runs (CIV-33g, task 6870). Slice 1 is built 2026-12-26, and it is a
-shadow.** In the import graph, almost every test reaches almost every module. On a sample of 40
+**The map of what each test runs (CIV-33g, task 6870).** Slice 1 is built 2026-12-26. It is a
+shadow. In the import graph, almost every test reaches almost every module. On a sample of 40
 test files and 24 commits, the gate picked 78% of the test time. Only 27% of the time ran a
 function in a changed file. The gate also left out tests that did run one.
 
 - Each FULL run of pr-check loads `scripts/ran_map_plugin.py`. It records the files of the repo
   that run a function in each test file. The run keeps one map as the artifact `ran-map` for 14 days.
 - `scripts/ran_map.py report --map ran_map.json` compares the gate with the map for the last
-  commits of main.
-- No gate reads the map. Slice 2 needs 7 days of maps and a count of the misses: a test that
-  went red on main and that the map leaves out.
+  commits of main. It counts the commits that the map cannot answer for. Examples are a migration,
+  a data file and a module with no function.
+- The recorder sees functions only. A change of a constant or a decorator has to keep the gate.
+- No gate reads the map. Slice 2 needs 7 days of maps and a count of the misses.
+  A miss is a test that went red on main and that the map leaves out.
 
 **Fence:** `tests/unit/test_ran_map.py`.
 

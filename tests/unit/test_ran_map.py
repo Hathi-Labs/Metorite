@@ -92,7 +92,7 @@ def test_a():
     got = _record(small)
     assert got["ran"]["tests/unit/test_child.py"] == []
     [name] = got["child"]["tests/unit/test_child.py"]
-    assert ran_map.CODE_CHILD.match(name)
+    assert name not in ran_map.SAFE_CHILD
 
 
 def test_the_plugin_does_nothing_when_the_slot_is_taken(small: Path) -> None:
@@ -107,6 +107,7 @@ TESTS = {t: "" for t in ("ran", "not_ran", "new", "child", "fence", "outside")} 
 
 def _mapped(verdict: dict, changed: tuple[str, ...] = ("app/shared.py",)) -> set[str]:
     ran = {t: set() for t in TESTS if t != "new"} | {"ran": {"app/shared.py"}, "outside": {"app/shared.py"}}
+    ran["elsewhere"] = {"app/other.py"}
     return ran_map.with_map(list(changed), verdict, ran, {"child"}, TESTS, {"fence"})
 
 
@@ -114,6 +115,16 @@ def test_the_map_drops_only_a_test_that_the_import_graph_picked() -> None:
     picked = {"full": False, "reasons": [], "files": sorted(set(TESTS) - {"outside"})}
     assert _mapped(picked) == set(TESTS) - {"not_ran"}
     assert "not_ran" in _mapped(picked, ("app/shared.py", "not_ran")), "a changed test file runs"
+
+
+@pytest.mark.parametrize("path", [
+    "infra/postgres/99_x.sql", "app/no_function.py", "packages/acb_common/acb_common/x.schema.json",
+])
+def test_the_pick_of_the_gate_stays_when_the_map_is_blind(path: str) -> None:
+    """The recorder names no migration, no data file and no module without a function."""
+    picked = {"full": False, "reasons": [], "files": ["not_ran", "ran"]}
+    assert _mapped(picked, ("app/shared.py", path)) == {"not_ran", "ran", "outside"}
+    assert "not_ran" not in _mapped(picked, ("app/shared.py", "docs/x.md", "tests/unit/test_x.py"))
 
 
 def test_the_map_answers_a_full_run_of_the_import_graph_and_no_other() -> None:
@@ -132,6 +143,9 @@ def test_the_words_of_the_full_reasons_are_the_ones_of_the_gate() -> None:
 def test_merge_writes_one_map(tmp_path: Path) -> None:
     _write(tmp_path, "a/ran-x-1.json", json.dumps({"ran": {"t1": ["b.py"], "t2": []}, "child": {}}))
     _write(tmp_path, "b/ran-x-2.json", json.dumps({"ran": {"t1": ["a.py"]}, "child": {"t1": ["git"]}}))
+    # A shadow must not turn a green run red: a broken record is left out.
+    for i, bad in enumerate(['{"ran": {}}{', "[]", '{"ran": {"t9": ["z.py"]}}', '{"ran": {"t9": 3}, "child": {}}', ""]):
+        _write(tmp_path, f"b/ran-bad-{i}.json", bad)
     assert ran_map.main(["merge", "--records", str(tmp_path), "--out", str(tmp_path / "map.json")]) == 0
     got = json.loads((tmp_path / "map.json").read_text(encoding="utf-8"))
     assert got == {"files": ["a.py", "b.py"], "ran": {"t1": [0, 1], "t2": []}, "child": {"t1": ["git"]}}
@@ -151,3 +165,16 @@ def test_a_full_run_of_pr_check_records_and_keeps_the_map() -> None:
     full = "${{ needs.changes.result == 'success' && needs.changes.outputs.full == 'true' }}"
     assert steps[at]["if"] == steps[at + 1]["if"] == full
     assert steps[at + 1]["with"]["name"] == "ran-map"
+    assert steps[at]["continue-on-error"] is steps[at + 1]["continue-on-error"] is True
+
+
+def test_two_shards_with_one_host_name_and_one_process_id_keep_both_records(tmp_path, monkeypatch) -> None:
+    """The machines of GitHub share one host name, and the shards put their records in one folder."""
+    import ran_map_plugin as plugin
+
+    monkeypatch.setattr(sys.monitoring, "set_events", lambda *a: None)
+    monkeypatch.setattr(sys.monitoring, "free_tool_id", lambda *a: None)
+    for _ in range(2):
+        monkeypatch.setattr(plugin, "_folder", tmp_path)
+        plugin.pytest_unconfigure(None)
+    assert len(list(tmp_path.glob("ran-*.json"))) == 2
