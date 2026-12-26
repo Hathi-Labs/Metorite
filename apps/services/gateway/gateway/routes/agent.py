@@ -4259,7 +4259,10 @@ async def run_agent_stream_endpoint(
         "model": req.model,
         # Task 6075: the sweep never makes a deleted chat again.
         "chatHadRow": _chat_had_row,
-        **({"startLabel": _start_label} if _start_label else {}),  # task 6875
+        # Task 6875: the caps and the denials, and no names, because the hash of
+        # these records is not one tenant's. The sweep then hides the reply from
+        # each reader without that access. The row of the mint keeps the names.
+        **({"startLabel": {**_start_label, "members": []}} if _start_label else {}),
         # RESUME-2b, P2-1: the sweep of a same-reply run that died never
         # writes part one over either (chat_recovery).
         **({"sameReplyFallbackId": _same_reply_fallback}

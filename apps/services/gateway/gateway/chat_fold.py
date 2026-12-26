@@ -581,7 +581,7 @@ async def _same_label_as_row(
     The tests are the tests of the gateway's check at the Approve
     (``routes.agent._same_label_as_park``), read again at the end of the run:
 
-    * *authority*, the label of the fold now, equals the row's label.
+    * *authority*, the label of part two, equals the row's label.
     * No participant joined after the row (``ReplyTurn.late_join``).
     * With no label, the room of *member* is still solo. The read of the
       label fails open to no label, so this room read is the backstop.
@@ -813,8 +813,8 @@ async def persist_final_assistant_message(
                 _log.info("chat_fold.same_reply_nothing_new", thread_id=thread_id[:12])
                 return None
             if target == message_id:
-                # Review round 2, P1: part two ran at the intersection of
-                # NOW. The row keeps its first label for ever, so part two
+                # Review round 2, P1: part two ran at its own
+                # intersection. The row keeps its first label for ever, so part two
                 # goes into it only when its label is the row's label.
                 if _authority is _NOT_READ:
                     _authority = await _run_authority(

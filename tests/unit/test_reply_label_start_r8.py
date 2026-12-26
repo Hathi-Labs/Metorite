@@ -17,6 +17,7 @@ Run::
 """
 from __future__ import annotations
 
+import contextlib
 import uuid
 from typing import Any
 
@@ -104,9 +105,11 @@ async def test_a_person_who_joins_during_the_run_is_not_in_the_label(
     assert (row.get("redacted") is True) is (minted or folded)
 
 
+@pytest.mark.parametrize("dead_run", [False, True])
 def test_the_route_gives_the_one_label_to_the_mint_the_fold_and_the_record(
-    world, monkeypatch,  # noqa: F811
+    world, monkeypatch, dead_run,  # noqa: F811
 ) -> None:
+    """Also for a steer that no live run heard, which starts a run."""
     from gateway import chat_fold
     from gateway.routes import agent, chat
     from orchestrator import stream_relay
@@ -128,13 +131,49 @@ def test_the_route_gives_the_one_label_to_the_mint_the_fold_and_the_record(
         yield {"type": "RUN_STARTED", "threadId": thread_id}
         await kw["on_complete"]()
 
+    async def _starts(*_a: Any, **_k: Any) -> None:
+        return None
+
+    if dead_run:
+        world.active = True
+        monkeypatch.setattr(agent, "_apply_turn_decision", _starts)
     monkeypatch.setattr(chat, "refuse_if_a_reply_is_hidden", _check)
     monkeypatch.setattr(agent, "_mint_run_row_bounded", _mint)
     monkeypatch.setattr(chat_fold, "persist_final_assistant_message", _persist)
     monkeypatch.setattr(stream_relay, "run_detached", _run)
     code, _ = _post(_body("t-room", "Hello"))
     assert code == 200
-    assert seen == {"mint": label, "fold": label, "record": label}
+    # The hash of the run records is not one tenant's, so no email goes there.
+    assert seen == {"mint": label, "fold": label, "record": {**label, "members": []}}
+
+
+async def test_part_two_of_a_reply_compares_the_label_of_its_start(monkeypatch) -> None:
+    """RESUME-2b: the row of part one takes part two only with the same label."""
+    from gateway import chat_fold, run_trace
+    from orchestrator import stream_relay
+
+    compared: list[Any] = []
+
+    async def _replay(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return _events()
+
+    async def _same(_tid: str, _mid: str, authority: Any, *_a: Any) -> bool:
+        compared.append(authority)
+        raise RuntimeError("the test ends here")
+
+    async def _no_trace(**_k: Any) -> None:
+        return None
+
+    label = {"v": 2, "members": ["a", "b"], "caps": [], "denied": []}
+    monkeypatch.setattr(stream_relay, "replay_events", _replay)
+    monkeypatch.setattr(run_trace, "record_run_trace", _no_trace)
+    monkeypatch.setattr(chat_fold, "same_reply_events", lambda ev, *_a, **_k: (ev, "m"))
+    monkeypatch.setattr(chat_fold, "_same_label_as_row", _same)
+    with contextlib.suppress(RuntimeError):
+        await chat_fold.persist_final_assistant_message(
+            "t", "m", user_id="a", run_id="r-1", organization_id=_ORG, holds_mail=False,
+            same_reply_fallback_id="fb", start_label=label)
+    assert compared == [label]
 
 
 async def test_the_sweep_of_a_dead_run_writes_the_label_of_its_record(monkeypatch) -> None:
