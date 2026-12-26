@@ -61,6 +61,22 @@ function view(rows: OrgUsageRow[], over: Partial<OrgUsageView> = {}): Partial<Or
   };
 }
 
+describe("the price of a seat", () => {
+  const how = (o: OrgRow) => fleetMoney([o], view([usage("a")]), NOW).rows[0].money!.seats.how;
+  const line = (plan_slug: string, purchased: number) =>
+    ({ plan_slug, purchased, assigned: 0, available: purchased, oversubscribed: false });
+
+  it("is said for seats on one plan, and a plan with no seats does not count", () => {
+    expect(how(org("a", 500_000, 10))).toContain("10 seats × ₹500 a month");
+    expect(how({ ...org("a", 500_000), seats: [line("core", 10), line("pro", 0)] })).toContain("10 seats × ₹500");
+  });
+  it("is not said when free pilot seats of a second tier would make it false", () => {
+    const said = how({ ...org("a", 500_000), seats: [line("core", 10), line("pro", 5)] });
+    expect(said).toContain("₹5,000 a month");
+    expect(said).not.toMatch(/seats ×|333/);
+  });
+});
+
 describe("fleetMoney", () => {
   const fleet = fleetMoney(
     [org("a", 100_000), org("b", 0)],
