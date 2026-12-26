@@ -335,8 +335,7 @@ export default function TeamChats() {
   } else {
     const pane = open ? (
       <GroupPane
-        // An admin who loses the group keeps the pane. A new one holds no photo and no name.
-        key={`${open.id}:${opened}:${open.can_read}`}
+        key={`${open.id}:${opened}`}
         chat={open}
         me={access.email}
         isMobile={isMobile}

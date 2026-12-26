@@ -198,10 +198,6 @@ describe("/api/team-chats", () => {
     gateway.answer = () => Promise.reject(new Error("http://gw.test/secret"));
     const res = await call("GET", path, "", inTab);
     expect([res.status, await res.text()]).toEqual([502, "This file did not open. Try again in a minute."]);
-    gateway.signedIn = false;
-    const out = await call("GET", path, "", inTab);
-    expect([out.status, await out.text()]).toEqual([401, "You are signed out. Sign in, and open the file again."]);
-    gateway.signedIn = true;
   });
 
   it("a photo that the page stops also stops the call to the gateway, and no other call does", async () => {

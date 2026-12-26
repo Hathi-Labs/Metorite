@@ -48,7 +48,10 @@ export default function MessageFile(props: Props) {
     return (
       <span className="inline-flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
         <Icon name="CircleAlert" size={14} className="shrink-0" aria-hidden />
-        <span className="min-w-0 italic [overflow-wrap:anywhere]">{view.words}</span>
+        <span className="min-w-0 italic [overflow-wrap:anywhere]">
+          {view.name ? `${view.name}: ` : ""}
+          {view.words}
+        </span>
       </span>
     );
   }

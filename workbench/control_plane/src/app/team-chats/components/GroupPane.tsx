@@ -109,6 +109,10 @@ export default function GroupPane({
     loader.whenGone(() => gone.current());
     return () => loader.close();
   }, [loader]);
+  // An admin who is taken off the readers keeps this pane, and no photo of it.
+  useEffect(() => {
+    if (!chat.can_read) loader.close();
+  }, [loader, chat.can_read]);
 
   // One read when the group opens says if it has a file. A link to WhatsApp says
   // nothing about that: the files can be off for the company.

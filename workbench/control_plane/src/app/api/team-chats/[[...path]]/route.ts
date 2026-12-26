@@ -108,14 +108,7 @@ function fileAnswer(res: Response): NextResponse {
 function fileWordsAnswer(code: unknown, status: number): NextResponse {
   // A person who lost the group gets the words of a file that went: no try helps.
   const known = code === "no_chat" ? "no_file" : typeof code === "string" ? code : "";
-  return wordsAnswer(fileWords(known), status);
-}
-
-/** The words for a person who opens a file in a tab and is not signed in. */
-const SIGN_IN = "You are signed out. Sign in, and open the file again.";
-
-function wordsAnswer(words: string, status: number): NextResponse {
-  return new NextResponse(words, {
+  return new NextResponse(fileWords(known), {
     status,
     headers: { ...NO_STORE, "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
   });
@@ -148,10 +141,8 @@ async function jsonBody(req: NextRequest): Promise<string | NextResponse> {
 
 async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<NextResponse> {
   const me = await requireIdentity();
+  if (me instanceof NextResponse) return me;
   const { path = [] } = await ctx.params;
-  const isFile = isFilePath(method, path);
-  const inTab = isFile && req.headers.get("sec-fetch-dest") === "document";
-  if (me instanceof NextResponse) return inTab ? wordsAnswer(SIGN_IN, me.status) : me;
   const refused = refuseUnsafePath(path);
   if (refused) return refused;
 
@@ -159,6 +150,8 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
   // A new group, or a later file of one. Each other POST is JSON.
   const isUpload =
     method === "POST" && (path.length === 0 || (path.length === 2 && path[1] === "import"));
+  const isFile = isFilePath(method, path);
+  const inTab = isFile && req.headers.get("sec-fetch-dest") === "document";
   const extra: Record<string, string> = {};
   let body: BodyInit | undefined;
   if (isUpload) {

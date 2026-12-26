@@ -55,11 +55,6 @@ describe("what a message shows", () => {
     expect(messageView(msg({ kind: "media", body, media_name, file }))).toEqual({ quiet: null, icon: null, text });
   });
 
-  it("a file that did not come keeps its name, so the person can find it in WhatsApp", () => {
-    const file = { id: "f", state: "too_large", kind: null, mime: null, size: null } as const;
-    expect(messageView(msg({ kind: "media", body: "Film.mp4", media_name: "Film.mp4", file })).text).toBe("Film.mp4");
-  });
-
   it.each([
     [undefined, "", "Voice note, not brought in"],
     [null, "", "Voice note, not brought in"],

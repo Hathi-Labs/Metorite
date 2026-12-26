@@ -57,7 +57,7 @@ const LOST: Readonly<Record<string, string>> = {
 /** What a message shows of its file. `lost` is a line with no button. */
 export type FileView =
   | { how: "picture" | "tab" | "download"; name: string; icon: string; size: string | null }
-  | { how: "lost"; words: string };
+  | { how: "lost"; name: string; words: string };
 
 /** What a file shows of its message. */
 export type FileOf = Pick<ChatMessage, "media_name" | "sender" | "sent_at">;
@@ -68,7 +68,10 @@ function givenName(m: Pick<ChatMessage, "media_name">): string {
 }
 
 export function fileView(m: Pick<ChatMessage, "media_name">, file: ChatFile): FileView {
-  if (file.state !== "stored") return { how: "lost", words: LOST[file.state] ?? LOST.failed };
+  if (file.state !== "stored") {
+    // The name helps the person to find the file in WhatsApp.
+    return { how: "lost", name: givenName(m), words: LOST[file.state] ?? LOST.failed };
+  }
   const { icon } = KINDS[file.kind ?? "document"] ?? KINDS.document;
   return {
     // The stored type decides, and never the name.

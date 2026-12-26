@@ -1172,10 +1172,10 @@ FILES-6 is in §7.15.9.
 
 **The demo of 4b.** The reader opens the tab "Files" and sees all files of the group. "Go to the message" opens the message of one.
 
-1. **In a message (4a).** A PNG, a JPEG, a GIF and a WebP show as a picture, with the whole caption under it. A caption that is only the name of the file does not show two times. A file that did not come keeps it, so the person can find the file in WhatsApp. The rule reads `mime`, never `kind` or the name. Each other stored file is one row: an icon, the name and the size. A voice note stays as it is.
+1. **In a message (4a).** A PNG, a JPEG, a GIF and a WebP show as a picture, with the whole caption under it. A caption that is only the name of the file does not show two times. The rule reads `mime`, never `kind` or the name. Each other stored file is one row: an icon, the name and the size. A voice note stays as it is.
 2. **The box of a picture (4a)** is always 240 by 240 px. The picture stands whole in it, with no crop. The loading box, the "Show" button and the failed box have the same size, so the thread never moves.
 3. **Names (4a).** The name is `media_name` of the message. A file with no name shows "Photo", "Video", "Audio" or "File". A null sender shows "Someone", and a null time shows no time. The page takes out of a name each mark that turns the direction of the text. The size comes from `readableSize`.
-4. **A file that did not come (4a)** has one quiet line and no button. The line replaces the label of today:
+4. **A file that did not come (4a)** has one quiet line and no button. The line starts with the name of the file, when it has one, so the person can find it in WhatsApp. The line replaces the label of today:
 
    | State | The line |
    |---|---|
@@ -1184,7 +1184,7 @@ FILES-6 is in §7.15.9.
    | `failed` | "This file did not arrive. Open it in WhatsApp." |
    | No `file` | The label of today, such as "Photo or file, not brought in" |
 
-5. **What a tap does (4a).** A photo opens in a dialog, with its name, its sender, its time and a Download button. A PDF opens in a new tab, through a link with `noopener noreferrer`. Each other type downloads, audio and video too. A download goes through the loader and `saveBlob`, so a refusal shows our words. When the gateway gives no PDF, its tab shows the same words, as plain text and not as JSON. A person who is signed out gets a line that says so. The dialog closes when another tab of the group shows.
+5. **What a tap does (4a).** A photo opens in a dialog, with its name, its sender, its time and a Download button. A PDF opens in a new tab, through a link with `noopener noreferrer`. Each other type downloads, audio and video too. A download goes through the loader and `saveBlob`, so a refusal shows our words. When the gateway gives no PDF, its tab shows the same words, as plain text and not as JSON. The dialog closes when another tab of the group shows.
 6. **The loader (4a).** One loader in `lib/files.ts` serves the thread, the tab and the dialog.
    - It uses `fetch` with `no-store`, and it makes a blob address. An `<img>` with the address of the route cannot show a refusal, and nothing can queue it.
    - One picture loads by itself at a time. The second place is for a tap, and a tap goes first. So the loader has two requests at most. The gateway gives a member two places (§7.15.6).

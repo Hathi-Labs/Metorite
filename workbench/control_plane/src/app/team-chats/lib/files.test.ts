@@ -65,12 +65,12 @@ describe("what a file shows", () => {
     const line = (state: ChatFile["state"]) =>
       fileView(named("a.mp4"), file({ state, kind: null, mime: null, size: null }));
     expect(line("too_large")).toEqual({
-      how: "lost", words: "This file is too large to keep here. Open it in WhatsApp.",
+      how: "lost", name: "a.mp4", words: "This file is too large to keep here. Open it in WhatsApp.",
     });
     expect(line("org_full")).toEqual({
-      how: "lost", words: "There was no room to keep this file. Open it in WhatsApp.",
+      how: "lost", name: "a.mp4", words: "There was no room to keep this file. Open it in WhatsApp.",
     });
-    expect(line("failed")).toEqual({ how: "lost", words: "This file did not arrive. Open it in WhatsApp." });
+    expect(line("failed")).toEqual({ how: "lost", name: "a.mp4", words: "This file did not arrive. Open it in WhatsApp." });
   });
 
   it("the line of a photo leaves out what is not known", () => {

@@ -134,6 +134,9 @@ describe("the file of a message (team_chats.md §7.15.8)", () => {
       expect(out).toContain("WhatsApp.");
       expect(out).not.toMatch(/<(?:button|a)\b/);
     }
+    const lost = { state: "failed", kind: null, mime: null, size: null } as const;
+    expect(html(lost, "Film.mp4")).toContain("Film.mp4: This file did not arrive.");
+    expect(html(lost, null)).toContain(">This file did not arrive.");
   });
 
   it("a search result names a file that has no caption, and shows a caption alone", () => {
