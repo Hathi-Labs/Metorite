@@ -18,4 +18,4 @@ WorkingDirectory=%h/Metorite
 ExecStartPre=/usr/bin/git fetch origin main
 ExecStartPre=/usr/bin/git switch --detach origin/main
 ExecStart=/usr/bin/env python3 scripts/refresh_test_durations.py --pr
-TimeoutStartSec=15min
+TimeoutStartSec=30min
