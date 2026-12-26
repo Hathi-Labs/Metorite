@@ -62,6 +62,13 @@ def wired(monkeypatch):
         return team_chat_mark.CLEAR
 
     monkeypatch.setattr(team_chat_mark, "chat_state", no_team_chat)
+
+    # Task 6173: then it asks who reads the chat. That check is R8-tested in
+    # ``test_private_memory_in_rooms_r8.py``, and here the chat is the member's own.
+    async def own_chat(_user: Any, _sid: str) -> bool:
+        return True
+
+    monkeypatch.setattr(memory, "_own_chat_only", own_chat)
     return SimpleNamespace(memory=memory, mem0=mem0, asked=asked, forwards=forwards)
 
 

@@ -650,6 +650,17 @@ async def test_the_copilot_door_refuses_before_it_builds_an_agent(
         raise _Built
 
     monkeypatch.setattr(agents, "build_orchestrator_agent", build)
+    # Task 6173: the room check of this door reads a database. It is R8-tested
+    # in ``test_private_memory_in_rooms_r8.py``.
+    import acb_auth
+    from gateway.routes import agent as routes_agent
+
+    async def passes(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(acb_auth, "assert_can_run_agent_in_session", passes)
+    monkeypatch.setattr(routes_agent, "_guard_run_thread", passes)
+    monkeypatch.setattr(routes_agent, "_resolve_room", lambda *_a: None)
     (door,) = [r for r in main.app.routes if getattr(r, "path", "") == "/copilot/chat"]
     body = AGUIRequest.model_validate(
         {"messages": [{"role": "user", "content": "Summarise that"}], key: "wa-thread-1"})

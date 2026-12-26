@@ -134,6 +134,11 @@ another's view (§10.2.4 case 1). The room's own compartment
 session reads and writes. Preferences (tone, formatting — the `prefs:` split)
 remain per-typer and are injected as rendering hints, not content.
 
+Task 6173 (2026-12-26): each path to a member's private memory asks `rooms.room_is_solo`.
+The save on close, `POST /copilot/chat` and the stored native session ask it too. The save on
+close also skips a chat that holds a message of another member. **Fence:**
+`tests/unit/test_private_memory_in_rooms_r8.py`.
+
 **Background runs are unchanged.** Cron/webhook/reconciler runs have no
 participants and keep their current behaviour, for the reasons
 `executor._integration_authorizer` already documents: starving them on an
