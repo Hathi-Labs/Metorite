@@ -548,6 +548,9 @@ def access_line(line: str, names: _Names, workflows: Mapping[str, str] | None = 
     m = re.fullmatch(r"Shows the field `([^`.]*)\.([^`]*)` to every member who reaches the app\.", line)
     if m:
         return f"Every member who reaches the app can read the sensitive field {_field(m, names)}"
+    m = re.fullmatch(r"Lets the role `([^`]*)` change the records of `([^`]*)`\.", line)
+    if m:
+        return f"The role {_plain(m.group(1))} can now change the records of {names.of('table', m.group(2))}"
     m = re.fullmatch(r"Lowers the level of the field `([^`.]*)\.([^`]*)` from (\w+) to (\w+)\.", line)
     if m:
         return f"The field {_field(m, names)} is less protected: it goes from {m.group(3)} to {m.group(4)}"

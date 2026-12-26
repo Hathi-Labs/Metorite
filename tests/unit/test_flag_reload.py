@@ -431,6 +431,7 @@ _READERS = {
     "TEAM_CHATS_DAY_PUSH_ORGS": (
         "gateway.team_channels.flags", "team_chats_day_push_allowed",
     ),
+    "TEAM_CHATS_FILES_ORGS": ("gateway.team_channels.flags", "team_chats_files_allowed"),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TEAM_CHATS_REPLY_ORGS": ("gateway.team_channels.flags", "team_chats_reply_allowed"),
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
@@ -474,6 +475,7 @@ _NEEDS = {
     "STUDIO_SEARCH_DEFAULT_ORGS": ("STUDIO_FIELD_SENSITIVITY_ORGS", "STUDIO_SEARCH_ORGS"),
     "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
     "TEAM_CHATS_DAY_PUSH_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_FILES_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_REPLY_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }
@@ -622,6 +624,21 @@ def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -
     assert fr.reload_flags().applied == ("CHAT_NO_SHRINK_ORGS",)
     assert no_shrink_mode("acme") == ON
     assert no_shrink_mode(None) == "off"
+
+
+def test_chat_reply_label_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 6875, groups_sessions_authority.md §4."""
+    from gateway.routes.chat import reply_label_on
+
+    assert fr.reloadable("CHAT_REPLY_LABEL_ORGS")
+    monkeypatch.setenv("CHAT_REPLY_LABEL_ORGS", "")
+    get_settings.cache_clear()
+    assert not reply_label_on("acme")
+    env(**{**_START, "CHAT_REPLY_LABEL_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CHAT_REPLY_LABEL_ORGS",)
+    assert reply_label_on("acme")
+    assert not reply_label_on("globex")
+    assert not reply_label_on(None)
 
 
 def test_chat_pin_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

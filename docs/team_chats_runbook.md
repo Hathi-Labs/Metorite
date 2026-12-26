@@ -121,6 +121,15 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 | `unknown_reader`, `inactive_reader`, `no_readers` | 422 | A person on the list is not an active member, or the list is empty. |
 | `store_failed` | 503 | "That did not save. Try again in a minute." |
 
+The codes of the files of a group (`team_chats.md` §7.15.6). `team_chats.file_send_slow` means that a reader did not take a file in 120 seconds. The server then also writes "ASGI callable returned without completing response". A line under 1.1 Mbit/s is too slow for a file of 16 MB.
+
+| Code | Status | What it means |
+|---|---|---|
+| `no_file` | 404 | The file is gone, or it is of another group. A delete, a Forget, the end of the period or a Disconnect removes it. |
+| `no_bytes` | 409 | Metorite has the message and not the file. `state` says why: `too_large` (over 16 MB), `org_full` (the company is at its limit) or `failed`. |
+| `store_failed` | 503 | The bucket is off or does not answer. The log line is `team_chats.file_read_failed`. |
+| `busy` | 503 | Too many files open at one time: 2 for a member, 4 for a company, 8 in total. Try again in a moment. |
+
 ## 6a. Connect WhatsApp: the settings and the door (TC-WA-1)
 
 `project-docs/specs/team_chats.md` §7.12 owns the design. The link service `apps/services/wa_group_trial` holds one linked device for each org. It calls the gateway on loopback, and the gateway calls it on loopback.
@@ -129,6 +138,7 @@ What to tell the admin for each `code` of `team_chats.import_refused`. These wor
 |---|---|---|
 | `TEAM_CHATS_CONNECT_ORGS` | empty | The flag. A comma list of org ids, or `*`. An org needs `TEAM_CHATS_ORGS` too. A reload applies a change. Only the owner flips it (`work_plan.md` §6 D4). |
 | `TEAM_CHATS_VOICE_ORGS` | empty | The flag of the voice notes (`team_chats.md` §7.11). A comma list of org ids, or `*`. An org needs the two flags above too. On, the audio goes to a speech service, and the org pays. A reload applies a change. Only the owner flips it. |
+| `TEAM_CHATS_FILES_ORGS` | empty | The flag of the photos and the files (`team_chats.md` §7.15). A comma list of org ids. An org needs the first two flags too. On, the gateway keeps each photo and file of a linked group. With `OBJECT_STORE_ENABLED` off, the bytes go to Postgres, so never set `*` then. Before the first flip, read `VmHWM` of the link service with a paired device and one file of 16 MB. It must stay under 400 MB. A reload applies a change. Only the owner flips it. |
 | `TEAM_CHATS_REPLY_ORGS` | empty | The flag of the answers of Mira in a group (`whatsapp_assistant_channel.md` §19.3, FO-71b). A comma list of org ids, or `*`. An org needs the first two flags too. Off, the gateway stores no tag. A reload applies a change. Only the owner flips it. |
 | `WA_GROUP_TRIAL_SECRET` | empty | The key of the wire. The service holds the same value. Empty closes the door, and the control client calls nothing. |
 | `WA_GROUP_TRIAL_CONTROL` | `http://127.0.0.1:8096` | The control address of the service. The client refuses an address that is not loopback. |
@@ -255,3 +265,14 @@ A good answer does all of these:
 - It never says that nobody said that, when the search stopped early.
 
 Then a colleague who is not on the list asks question 1. Mira must say that they read no such group. Nothing in the answer may hint that messages exist.
+
+## The files of the groups (FILES-1a)
+
+These log lines need a person. Each one holds the org id and counts.
+
+| Line | What it means | What to do |
+|---|---|---|
+| `team_chats.files_orphans_kept` | The bucket holds objects that no row names. The sweep keeps them. | Ask first if the database was restored or if it is a reduced copy. Bring the rows back then. Else delete the objects under `<org>/team-chats/` by hand. |
+| `team_chats.files_purge_incomplete` | The purge of an org ended, and some of its objects may stay. | Delete the objects under `<org>/team-chats/` by hand. No later sweep visits that org. |
+| `team_chats.files_kept_after_disconnect` | The number is out, but the photos and the files of the org stay. | Find the cause in the logs of the database. Then delete the rows of `team_channel_files` of that org. The sweep deletes the objects. |
+| `team_chats.files_clock_skew` | The clock of the bucket is more than 5 minutes ahead of the database. | Fix the clock. The sweep keeps the orphans until then. |

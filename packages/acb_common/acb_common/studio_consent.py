@@ -787,6 +787,27 @@ def _viewer_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
         out.append(f"Adds the role `{item}`.")
 
 
+def _writers(manifest: Any) -> dict[str, set[str]]:
+    """The roles that write each object, by its name. A role whose ``write`` this module cannot
+    read is a writer too (fail closed). An object with no ``access`` has none: an install lets
+    only its editors write it (``studio_access.EDITOR``)."""
+    return {o["name"]: {g["role"] for g in _list(o, "access")
+                        if isinstance(g, Mapping) and isinstance(g.get("role"), str)
+                        and g.get("write") not in (None, False)}
+            for o in _list(manifest, "objects")
+            if isinstance(o, Mapping) and isinstance(o.get("name"), str)}
+
+
+def _writer_lines(old: Any, new: Any, out: list[str]) -> None:
+    """Each role that gets the right to write an object of *old* (task 6814), also with the first
+    ``access`` list of the object. A new object has a line for each of its fields. No part of the
+    consent hash holds these lines, because the hash covers the whole list."""
+    before = _writers(old)
+    for name, roles in sorted(_writers(new).items()):
+        out += [f"Lets the role `{role}` change the records of `{name}`."
+                for role in sorted(roles - before.get(name, roles))]
+
+
 def _runtime_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
     if _rank(b["kind"]) > _rank(a["kind"]):
         out.append(f"Runs member code: the runtime goes from `{a['kind']}` to `{b['kind']}`.")
@@ -859,6 +880,7 @@ def widens(old: Any, new: Any, levels: Levels | None = None,
     _send_lines(a, b, out)
     _connection_lines(a["connections"], b["connections"], out)
     _viewer_lines(a["viewers"], b["viewers"], out)
+    _writer_lines(old, new, out)
     for item in sorted(set(b["knowledge"]) - set(a["knowledge"])):
         out.append(f"The skill reads the knowledge `{item}`.")
     _hook_lines(a["hooks"], b["hooks"], out)

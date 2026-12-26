@@ -37,6 +37,8 @@ def _sources() -> Iterator[tuple[Path, str]]:
     # TC-WA-1 (task 4485, §7.12.1): the device, the links and the holes.
     ("team_chat_wa_devices", "wa_link.py"), ("team_chat_wa_links", "wa_link.py"),
     ("team_channel_gaps", "ingest.py"),
+    # FILES-1a (task 6748, §7.15): a trigger writes `team_channel_file_drops`.
+    ("team_channel_files", "files.py"),
     # FO-71b (task 6168): who tagged Mira.
     ("team_channel_tags", "tags.py"), ("team_channel_answers", "answers.py"),
     # FO-77 (task 5110): the people of a linked group.

@@ -738,6 +738,18 @@ def _texts(groups: list[dict[str, Any]], *, reach: bool | None = None) -> dict[s
             for g in groups}
 
 
+def test_the_card_names_the_role_that_can_now_change_the_records() -> None:
+    """Task 6814. Mutation: drop the pattern of ``Lets the role`` from ``access_line`` -> red, because the
+    card then says the internal name of the table."""
+    table = {"name": "leave_request", "label": "Leave requests", "fields": [{"key": "t", "type": "text"}]}
+    old = {"roles": ["hr"], "objects": [table]}
+    new = {"roles": ["hr"], "objects": [{**table, "access": [{"role": "hr", "read": "all", "write": "all"}]}]}
+    names = pc._Names(new)
+    assert [pc.access_line(line, names) for line in widens(old, new)] == [
+        f"The role hr can now change the records of {names.of('table', 'leave_request')}"]
+    assert "leave_request" not in names.of("table", "leave_request")
+
+
 def test_each_line_of_new_reach_is_a_row() -> None:
     """Each line of ``studio_consent.widens`` is a row that no count can hide. Mutation: drop ``reach`` from
     a row of ``_data_rows`` or of ``_other_rows`` -> red."""

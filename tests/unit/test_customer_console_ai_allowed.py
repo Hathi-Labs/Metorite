@@ -3,6 +3,10 @@
 Spec: ``project-docs/specs/customer_console.md`` §6A.10d. The door has no rule of
 its own: ``ServingCaller`` refuses a closed organization, as on each door that
 serves AI. It writes no usage row and no credit row.
+
+R8, on ``CUSTOMER_CONSOLE_DATABASE_URL``. The imported ``pytestmark`` skips without it.
+⚠️ Keep the name here: ``affected_tests.py --r8`` reads the text of this file, and it
+puts only a file that names it into the release gate (task 6877).
 """
 from __future__ import annotations
 

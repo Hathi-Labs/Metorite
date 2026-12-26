@@ -897,12 +897,13 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Coding agents",
         "summary": (
             "Start a coding agent on a machine of the member, see the agents "
-            "that work, and stop one."
+            "that work, stop one, and start the stopped ones again."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to start a coding "
             "agent on a machine of the member, to list the machines and the "
-            "agent sessions, and to stop a session. Each start and each stop "
+            "agent sessions, to stop a session, and to start the agents again "
+            "that stopped before they finished. Each start and each stop "
             "asks the member first. The pack is hidden until the organization "
             "is on AGENT_CHAT_START_ORGS. "
             "A run loads a pack only where tool packs are on, so until then "
@@ -913,6 +914,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_sessions",
             "start_agent",
             "stop_agent",
+            "stopped_agents",
+            "restart_agents",
         ),
         "owner": "projects-assistant",
         "core": False,
@@ -1770,7 +1773,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "description": (
             "A tool pack: the group chats of the company, for the main assistant to load "
             "when a turn asks what people said, promised, asked or decided in a group. "
-            "The four tools only read, and each member reads only the groups that an "
+            "The five tools only read, and each member reads only the groups that an "
             "admin named the member for. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1779,6 +1782,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "search_team_chats",
             "read_team_chat",
             "team_chats_day",
+            "open_team_chat_file",
         ),
         "owner": "org-admin",
         "core": False,
