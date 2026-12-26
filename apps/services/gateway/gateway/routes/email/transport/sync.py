@@ -103,7 +103,10 @@ async def _learn_from_label_changes(
     looks unmoved. ``stale_labels`` judges a stale status label (task 6501).
 
     ⚠️ A pattern can still be wrong, an EXCLUDE pattern too. Four races of our
-    own label writes are open, as before task 6640:
+    own label writes are open while ``EMAIL_OWN_LABEL_ORGS`` is off. With it on,
+    ``own_labels.settle`` takes such a label out of ``label_moves`` before this
+    runs (task 6680). The limits are in ``email_app_master_plan.md`` §6.6.1. The
+    races:
 
     * A sync reads the mail before our push, and it erases our label here. The
       next sync brings the label back: a false add.
@@ -251,6 +254,9 @@ async def learn_from_label_change_events(
     """
     if not changes:
         return
+    # Task 6680: a label that Metorite changed is no act of the member.
+    from gateway.routes.email.automation import own_labels
+    await own_labels.settle(account_id, changes, started_at)
     # Task 3995: a conversation label that changed on a thread whose labels
     # the member owns is stale. It goes again, and the learner below learns
     # nothing from it. The learner reacts to rule labels only, so this runs

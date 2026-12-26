@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 222
+-- Tables in this phase: 223
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -607,6 +607,13 @@ ALTER TABLE email_newsletters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_newsletters FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_newsletters_tenant_isolation ON email_newsletters;
 CREATE POLICY email_newsletters_tenant_isolation ON email_newsletters
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE email_own_label_changes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_own_label_changes FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_own_label_changes_tenant_isolation ON email_own_label_changes;
+CREATE POLICY email_own_label_changes_tenant_isolation ON email_own_label_changes
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

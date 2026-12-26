@@ -554,8 +554,11 @@ async def test_with_the_flag_off_no_statement_changes(
     tail = [s for s in on if _TABLE not in s]
     extra = _minus(tail, off)
     assert _minus(off, tail) == []
-    assert all("set_config" in s for s in extra), extra
-    assert len(extra) == 2, "one short block for each sync"
+    # One savepoint for each of the three notes, and one short block for each
+    # of the two syncs.
+    assert sorted(s.split()[0] for s in extra) == [
+        *["RELEASE"] * 3, *["SAVEPOINT"] * 3, *["SELECT"] * 2], extra
+    assert sum("set_config" in s for s in extra) == 2
 
 
 def _minus(a: list[str], b: list[str]) -> list[str]:
