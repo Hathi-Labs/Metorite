@@ -92,6 +92,9 @@ export interface Audience {
   /** The people after this page, and the cursor that reads them. */
   peopleMore: number;
   nextAfter: string | null;
+  /** The people who use the app only through a private copy, and the people of a share whose account is not active. */
+  copies: number;
+  noAccess: number;
 }
 
 /** The label of each object and field of one version, and if the object has roles of its own. */
@@ -155,7 +158,7 @@ export function parseAudience(raw: unknown): Audience | null {
         id: p.user_id, email: p.email, name: text(p.name), mine: p.shared_by_you === true, canUse: p.can_use === true,
         through: text(p.through), team: text(p.through_team), hidden: text(p.hidden_reason),
       }])),
-    peopleMore: count(raw.people_more) ?? 0, nextAfter: text(raw.next_after),
+    peopleMore: count(raw.people_more) ?? 0, nextAfter: text(raw.next_after), copies: count(raw.private_copies) ?? 0, noAccess: count(raw.people_without_access) ?? 0,
   };
 }
 

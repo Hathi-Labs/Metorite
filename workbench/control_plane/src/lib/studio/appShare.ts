@@ -27,10 +27,12 @@ import {
   type Act, type Card, type CardPerson,
   ASK_FAILED_WORDS, CANNOT_ASK_WORDS, CHECK_FAILED_WORDS, KEEP_FAILED_WORDS, KEPT_WORDS, MOVED_WORDS, NOBODY_WORDS, NOTHING_SENT_WORDS,
   NOT_REMOVED_YET_WORDS, NOT_SHARED_YET_WORDS, NOT_THERE_WORDS, NO_ACCOUNT_WORDS, NO_COPY_WORDS, OTHER_SHARER_WORDS, PAUSED_FOR_YOU_WORDS, RESTORED_WORDS,
-  RESTORE_FAILED_WORDS, UNSURE_REMOVE_WORDS, UNSURE_SHARE_WORDS, YOURSELF_WORDS, approvalWords, archivedWords, askedWords, endsWords,
+  RESTORE_FAILED_WORDS, UNSURE_REMOVE_WORDS, UNSURE_SHARE_WORDS, YOURSELF_WORDS, approvalWords, archivedWords, askedWords, blockOf, endsWords, hasOtherWays,
   parseCheck, removedWords, sharedAlready, sharedWords,
 } from "./appShareModel";
-import { createLifetimeFlow, getLifetime, keepPackage, restorePackage } from "./packageLifetime";
+import { invalidate } from "@/lib/dataCache";
+
+import { type LifetimeInstall, type LifetimeWrite, createLifetimeFlow, keepPackage, lifetimeKey, parseInstall, restorePackage } from "./packageLifetime";
 
 const JSON_HEAD = { "Content-Type": "application/json" };
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -57,6 +59,15 @@ export function askApproval(pkg: string, version: number, fetchImpl: typeof fetc
   return ask(() => fetchImpl(`/api/studio/packages/${pkg}/versions/${version}/approval`, { method: "POST" }), (raw) => (isObject(raw) ? true : null));
 }
 
+/** The own copy of the reader, or null for no copy. `getLifetime` gives one answer for "no copy" and for a read that failed. */
+function readOwnCopy(pkg: string, fetchImpl: typeof fetch): Promise<Answer<{ install: LifetimeInstall | null }>> {
+  return ask(() => fetchImpl(`/api/studio/packages/${pkg}/lifetime`, { cache: "no-store" }), (raw) => {
+    if (!isObject(raw) || !("install" in raw)) return null;
+    const install = parseInstall(raw);
+    return install || raw.install === null ? { install } : null;
+  });
+}
+
 // ── The flow ───────────────────────────────────────────────────────────────
 
 /** The person of an act, as the reader picked them. */
@@ -81,8 +92,8 @@ export type Step =
 export interface ShareView {
   /** The last audience that read, or why there is none. */
   found: Answer<Audience> | null;
-  /** The own copy of the reader is archived. `until` is the last day of a restore. */
-  archived: { until: string | null } | null;
+  /** The own copy of the reader is archived. `until` is the last day of a restore. "unknown": the read of that failed. */
+  archived: { until: string | null } | "unknown" | null;
   /** The cursor of the page on the screen. */
   after: string | null;
   /** The last read failed, so the list on the screen can be old. */
@@ -123,7 +134,11 @@ export function createShareFlow(
   pkg: string, opts: { onChange: (v: ShareView) => void; onDone?: () => void; fetchImpl?: typeof fetch },
 ): ShareFlow {
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
-  const life = createLifetimeFlow(pkg, { onChange: () => {}, keep: (p) => keepPackage(p, fetchImpl), restore: (p) => restorePackage(p, fetchImpl) });
+  /** The last answer of Keep or Restore. The flow of the bar keeps the sentence only, and the status decides here too. */
+  let wrote: LifetimeWrite = { kind: "ok" };
+  const life = createLifetimeFlow(pkg, {
+    onChange: () => {}, keep: async (p) => (wrote = await keepPackage(p, fetchImpl)), restore: async (p) => (wrote = await restorePackage(p, fetchImpl)),
+  });
   let view = FIRST_SHARE_VIEW;
   let alive = true;
   /** The newest page read and the newest act. An answer of an older one changes nothing. */
@@ -138,11 +153,17 @@ export function createShareFlow(
     opts.onChange(view);
   };
 
-  /** The end of a restore, when the own copy of the reader is archived. */
-  async function archivedNow(): Promise<{ until: string | null } | null> {
-    const got = await getLifetime(pkg, fetchImpl);
-    return got.kind === "bar" && got.install.state === "archived" ? { until: got.install.restore_until } : null;
+  /** The own copy of the reader, when the audience has none. An archived copy is not in the audience. */
+  async function archivedNow(): Promise<ShareView["archived"]> {
+    const got = await readOwnCopy(pkg, fetchImpl);
+    if (got.kind !== "ok") return "unknown";
+    if (!got.data.install) return null;
+    // A copy in another state came back after the read of the audience. A new read shows it.
+    return got.data.install.state === "archived" ? { until: got.data.install.restore_until } : "unknown";
   }
+
+  /** Does the app reach people in a way that is not the own copy? With no audience that is not known, and the words name the copy. */
+  const others = (): boolean => view.found?.kind !== "ok" || hasOtherWays(view.found.data);
 
   async function read(after: string | null = want): Promise<void> {
     const mine = ++page;
@@ -178,11 +199,14 @@ export function createShareFlow(
     switch (got.code) {
       case "not_kept": {
         const own = view.found?.kind === "ok" ? view.found.data.installs.find((i) => i.kind === "private") : undefined;
-        return no(endsWords(own?.endsAt ?? null), "keep");
+        return no(endsWords(own?.endsAt ?? null, others(), own?.hidden === "ended"), "keep");
       }
       case "not_active": {
-        const archived = await archivedNow();
-        return archived ? no(archivedWords(archived.until), "restore") : no(PAUSED_FOR_YOU_WORDS);
+        const copy = await readOwnCopy(pkg, fetchImpl);
+        if (copy.kind !== "ok") return copy.kind === "changed" ? again(CHECK_FAILED_WORDS) : refuse(copy, act, who);
+        if (!copy.data.install) return no(NO_COPY_WORDS);
+        if (copy.data.install.state === "archived") return no(archivedWords(copy.data.install.restore_until, others()), "restore");
+        return copy.data.install.state === "paused" ? no(PAUSED_FOR_YOU_WORDS) : again(CHECK_FAILED_WORDS);
       }
       case "not_published":
       case "draft": return no(PUBLISH_THEN_SHARE);
@@ -194,6 +218,29 @@ export function createShareFlow(
       case "consent_changed": return again(MOVED_WORDS);
       default: return again(CHECK_FAILED_WORDS);
     }
+  }
+
+  /**
+   * Keep or Restore did not answer well. Read what stands: a lost answer can hide a write that worked, and another tab can be
+   * first. True when the copy has the state that the press asks for. Else the view says why not.
+   */
+  async function stands(offer: "keep" | "restore"): Promise<boolean> {
+    const status = wrote.kind === "error" ? wrote.status : 0;
+    const shut = ({ 401: "signedOut", 403: "refused", 404: "gone" } as const)[status];
+    // `act` and `who` are for a card only, and these three answers stop the window.
+    if (shut) { set({ busy: false, step: await refuse({ kind: shut }, "share", { email: "", name: null }) }); return false; }
+    await read();
+    const now = view.found?.kind === "ok" && !view.old ? view.found.data : null;
+    const own = now?.installs.find((i) => i.kind === "private");
+    if (own && (offer === "restore" || own.endsAt === null)) {
+      invalidate(lifetimeKey(pkg));
+      return true;
+    }
+    const why = status > 0 && status < 500 ? life.state().problem : null;
+    const same = !now || view.archived === "unknown" || blockOf(now, view.archived)?.offer === offer;
+    // Something else stands now, for example an app with no copy. The block of the list says it.
+    set(same ? { busy: false, problem: why ?? (offer === "keep" ? KEEP_FAILED_WORDS : RESTORE_FAILED_WORDS) } : { busy: false, step: PICK });
+    return false;
   }
 
   /** The act stands. Say it, and read what it changed. */
@@ -288,12 +335,13 @@ export function createShareFlow(
         const { version, act, who } = step;
         const got = await askApproval(pkg, version, fetchImpl);
         if (got.kind === "lost") return set({ busy: false, problem: ASK_FAILED_WORDS });
+        if (got.kind !== "ok" && got.kind !== "changed" && got.kind !== "invalid") return set({ busy: false, step: await refuse(got, act, who) });
         // Somebody approved it while the words were on the screen.
         if (got.kind === "changed" && got.review === "approved") return check(act, who, null);
         const words = got.kind === "ok" ? askedWords(version) : got.kind === "changed" && got.review === "rejected" ? approvalWords(version, "rejected") : CANNOT_ASK_WORDS;
         return set({ busy: false, step: { ...step, words, offer: null } });
       }
-      if (!(await life.press(offer))) return set({ busy: false, problem: offer === "keep" ? KEEP_FAILED_WORDS : RESTORE_FAILED_WORDS });
+      if (!(await life.press(offer)) && !(await stands(offer))) return;
       if (offer === "keep" && step.kind === "refused") {
         await Promise.all([check(step.act, step.who, null), read()]);
         return;

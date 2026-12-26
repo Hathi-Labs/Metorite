@@ -15,8 +15,8 @@ import real from "./__fixtures__/appShare.json";
 import { REFUSED_SHARE_WORDS, SIGNED_OUT_WORDS } from "./appAccess";
 import { type ShareView, createShareFlow } from "./appShare";
 import {
-  ASK_FAILED_WORDS, CHECK_FAILED_WORDS, KEEP_FAILED_WORDS, KEPT_WORDS, MOVED_WORDS, NOBODY_WORDS, NOTHING_SENT_WORDS, NOT_REMOVED_YET_WORDS, NOT_SHARED_YET_WORDS, NOT_THERE_WORDS,
-  OTHER_SHARER_WORDS, UNSURE_SHARE_WORDS, YOURSELF_WORDS,
+  ASK_FAILED_WORDS, CHECK_FAILED_WORDS, KEEP_FAILED_WORDS, KEPT_WORDS, MOVED_WORDS, NOBODY_WORDS, NO_COPY_WORDS, NOTHING_SENT_WORDS, NOT_REMOVED_YET_WORDS, NOT_SHARED_YET_WORDS, NOT_THERE_WORDS,
+  OTHER_SHARER_WORDS, RESTORED_WORDS, UNSURE_SHARE_WORDS, YOURSELF_WORDS,
 } from "./appShareModel";
 
 type Reply = { status: number; body: unknown } | "drop";
@@ -195,17 +195,71 @@ describe("a refusal", () => {
     expect(g.count(SHARE)).toBe(0);
   });
   it("Keep from the list, and a Keep that fails", async () => {
-    const g = await open({ "POST /keep": ["drop", { status: 200, body: {} }] });
+    const g = await open({ [LIST]: [real.notKeptAudience], "POST /keep": ["drop", { status: 200, body: {} }] });
     await g.flow.fix("keep");
     expect(g.flow.view()).toMatchObject({ busy: false, problem: KEEP_FAILED_WORDS });
     await g.flow.fix("keep");
     expect(g.flow.view()).toMatchObject({ busy: false, problem: null, notice: KEPT_WORDS });
   });
+  it("a Keep or a Restore whose answer was lost, and that did save, says so and offers nothing again", async () => {
+    const keep = await open({ [LIST]: [real.notKeptAudience, real.people], "POST /keep": ["drop"] });
+    await keep.flow.fix("keep");
+    expect(keep.flow.view()).toMatchObject({ busy: false, problem: null, notice: KEPT_WORDS });
+    const back = await open({ [LIST]: [real.archivedAudience, real.notKeptAudience], "GET /lifetime": [real.archivedLife], "POST /restore": ["drop"] });
+    await back.flow.fix("restore");
+    expect(back.flow.view()).toMatchObject({ busy: false, problem: null, notice: RESTORED_WORDS, archived: null });
+    // Another tab restored it first: a real refusal, and the same end.
+    const tab = await open({ [LIST]: [real.archivedAudience, real.notKeptAudience], "GET /lifetime": [real.archivedLife], "POST /restore": [no(409, "state_refused")] });
+    await tab.flow.fix("restore");
+    expect(tab.flow.view()).toMatchObject({ problem: null, notice: RESTORED_WORDS });
+  });
+  it("a Restore that comes too late gives the reason of the server", async () => {
+    const late: Reply = { status: 409, body: { detail: { code: "restore_closed", message: "The time to restore this install has ended." } } };
+    const g = await open({ [LIST]: [real.archivedAudience], "GET /lifetime": [real.archivedLife], "POST /restore": [late] });
+    await g.flow.fix("restore");
+    expect(g.flow.view()).toMatchObject({ busy: false, problem: "The time to restore this install has ended.", notice: null });
+  });
+  it("a Keep of an app that somebody archived meanwhile leaves the card, and the block says what stands", async () => {
+    const g = await open({ [CHECK]: [real.notKept], [LIST]: [real.notKeptAudience, real.archivedAudience], "GET /lifetime": [real.archivedLife], "POST /keep": [no(409, "state_refused")] });
+    await g.flow.start("share", PRIYA);
+    await g.flow.fix("keep");
+    expect(g.flow.view()).toMatchObject({ busy: false, step: { kind: "pick" }, problem: null, notice: null, archived: { until: expect.any(String) } });
+  });
+  it.each([[401, SIGNED_OUT_WORDS], [403, REFUSED_SHARE_WORDS], [404, NOT_THERE_WORDS]])("a %s on Keep, Restore or the ask stops the window with its reason", async (status, words) => {
+    const bad: Reply = { status, body: { detail: "x" } };
+    const g = await open({ [LIST]: [real.notKeptAudience], "POST /keep": [bad] });
+    await g.flow.fix("keep");
+    expect(g.flow.view()).toMatchObject({ busy: false, step: { kind: "stopped", words } });
+    const ask = await refused(real.codeWaits, { "POST /versions/1/approval": [bad] });
+    await ask.flow.fix("approval");
+    expect(ask.flow.view()).toMatchObject({ busy: false, step: { kind: "stopped", words } });
+  });
+  it("a failed read of the end date is not known, and never a copy that is gone or paused", async () => {
+    for (const bad of ["drop", { status: 503, body: {} }] as Reply[]) {
+      const g = await open({ [LIST]: [real.archivedAudience], "GET /lifetime": [bad, real.archivedLife] });
+      expect(g.flow.view().archived).toBe("unknown");
+      await g.flow.read();
+      expect(g.flow.view().archived).toEqual({ until: expect.any(String) });
+      expect((await refused(real.archived, { "GET /lifetime": [bad] })).step()).toMatchObject({ kind: "again", words: CHECK_FAILED_WORDS });
+    }
+    const none = await open({ [LIST]: [real.archivedAudience], "GET /lifetime": [{ status: 200, body: { install: null } }] });
+    expect(none.flow.view().archived).toBeNull();
+    expect((await refused(real.archived, { "GET /lifetime": [{ status: 200, body: { install: null } }] })).step()).toMatchObject({ kind: "refused", words: NO_COPY_WORDS });
+  });
+  it.each(["org", "group"])("with a %s install, a refusal speaks of the own copy", async (kind) => {
+    const wide = { ...real.teamPeople.body.installs[1], scope_kind: kind };
+    const kept = { status: 200, body: { ...real.notKeptAudience.body, installs: [...real.notKeptAudience.body.installs, wide] } };
+    expect((await refused(real.notKept, { [LIST]: [kept] })).step()).toMatchObject({ offer: "keep", words: expect.stringMatching(/^Your own copy of this app ends on/) });
+    const old = { status: 200, body: { ...real.archivedAudience.body, installs: [wide] } };
+    expect((await refused(real.archived, { [LIST]: [old], "GET /lifetime": [real.archivedLife] })).step()).toMatchObject({ offer: "restore", words: expect.stringMatching(/^Your own copy of this app is archived/) });
+  });
   it("an archived app offers Restore, and an app that is paused for the reader does not", async () => {
     const yes = await refused(real.archived, { "GET /lifetime": [real.archivedLife] });
     expect(yes.step()).toMatchObject({ kind: "refused", offer: "restore" });
-    const live = { ...real.archivedLife, body: { install: { ...real.archivedLife.body.install, state: "active" } } };
-    expect((await refused(real.archived, { "GET /lifetime": [live] })).step()).toMatchObject({ kind: "refused", offer: null });
+    const as = (state: string) => ({ "GET /lifetime": [{ ...real.archivedLife, body: { install: { ...real.archivedLife.body.install, state } } }] });
+    expect((await refused(real.archived, as("paused"))).step()).toMatchObject({ kind: "refused", offer: null, words: "Your own copy of this app is paused, so you cannot share it now." });
+    // The copy came back between the two answers. Another press reads again.
+    expect((await refused(real.archived, as("active"))).step()).toMatchObject({ kind: "again", words: CHECK_FAILED_WORDS });
   });
   it("the audience of an archived app names the last day of a restore", async () => {
     const g = await open({ [LIST]: [real.archivedAudience], "GET /lifetime": [real.archivedLife] });

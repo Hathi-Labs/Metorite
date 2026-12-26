@@ -367,4 +367,17 @@ describe("the owner changes who has the app in the other tab", () => {
     await g.flow.refresh();
     expect(g.flow.view().changes).toHaveLength(1);
   });
+  it("a change of the audience during the first read of a save is not lost, so the save meets no 409", async () => {
+    const g = await open({ manager: [`rohan${K}`], accountant: ["org"] });
+    g.state.next.GET.push("drop");
+    await g.flow.refresh();
+    // The answer of the first read is older than the act in the other tab.
+    g.state.next.GET.push({ status: 200, body: { ...real.empty.body, role_map: g.state.map, map_hash: hashOf(g.state.map) } });
+    const save = g.flow.add("manager", "org", "x");
+    change(g);
+    await g.flow.refresh();
+    await save;
+    expect(puts(g)).toHaveLength(1);
+    expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
+  });
 });

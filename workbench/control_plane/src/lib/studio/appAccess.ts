@@ -230,8 +230,13 @@ export function createRolesFlow(
 
   /** Read the list after a save that did not end well. `lost` is the map of a save with no answer. */
   async function settle(lost: Record<string, string[]> | null): Promise<void> {
+    let mine = old;
+    old = false;
     const got = await readRoles(pkg, scope, fetchImpl);
+    // The other tab can change the audience while this read runs. Then the list can be old already.
+    mine ||= old;
     if (got.kind !== "ok") {
+      old = mine;
       const words = stopWords(got.kind);
       if (words) set({ phase: "stopped", words, busy: false });
       else {
@@ -241,8 +246,6 @@ export function createRolesFlow(
       return;
     }
     sent = null;
-    const mine = old;
-    old = false;
     if (lost && sameMap(lost, got.data.map)) {
       await show(got.data, { busy: false, changes: [], problem: null, marks: {}, notice: SAVED_WORDS });
       return;
@@ -258,12 +261,16 @@ export function createRolesFlow(
 
   async function save(changes: readonly RoleChange[]): Promise<void> {
     if (!view.answer || view.busy) return;
-    if (old) {
+    if (old) set({ busy: true, problem: null, notice: null });
+    // Another act can end while this read runs, so the mark goes before each read and not after it.
+    for (let turn = 0; old && turn < 3; turn += 1) {
       // The read after an act in the other tab did not end. Read first, so the save does not meet its own 409.
-      set({ busy: true, problem: null, notice: null });
+      old = false;
       const got = await readRoles(pkg, scope, fetchImpl);
-      if (got.kind === "ok") {
-        old = false;
+      if (got.kind !== "ok") {
+        old = true;
+        break;
+      } else {
         await show(got.data, {});
         const gone = [...new Set(changes.map((c) => c.role).filter((role) => !offersRole(got.data, role)))];
         changes = changes.filter((c) => offersRole(got.data, c.role));

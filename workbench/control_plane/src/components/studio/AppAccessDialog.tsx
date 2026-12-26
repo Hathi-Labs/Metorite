@@ -46,6 +46,7 @@ import {
   NOT_SHARED, OPEN_TAB, PUBLISH_FIRST, PUBLISH_THEN_SHARE, ROLES_TAB, SHARE_THERE, andList, entriesOf, installHiddenWords, kindOf, personHits,
   reachWords, roleHits, roleName, roleWords, sectionWords, shown, shownRoles, subjectName,
 } from "@/lib/studio/appAccessModel";
+import { hasCapability } from "@/lib/access";
 import { type ShareFlow, type ShareView, FIRST_SHARE_VIEW, createShareFlow } from "@/lib/studio/appShare";
 import { SHARE_ON } from "@/lib/studio/shareFlag";
 
@@ -382,7 +383,7 @@ const SHARE_TABS = [{ id: "open", label: OPEN_TAB }, { id: "roles", label: ROLES
 export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: string; onClose: () => void }) {
   const { access } = useAccess();
   // An admin role holds the right as a pattern, so the capabilities of the server decide, and not the raw list.
-  const mayShare = !access.authenticated || access.capabilities.includes("studio:publish");
+  const mayShare = !access.authenticated || hasCapability(access, "studio:publish");
   const me = access.email.trim().toLowerCase();
   const [view, setView] = useState<ShareView>(FIRST_SHARE_VIEW);
   const flow = useRef<ShareFlow | null>(null);

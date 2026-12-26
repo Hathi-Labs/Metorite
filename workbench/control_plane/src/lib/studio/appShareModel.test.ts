@@ -62,6 +62,8 @@ describe("a card of a share", () => {
   it("a paused app: not known, and never a no", () => {
     expect(say(card("paused"))).toEqual(["The app is paused, so nobody can use it now. What this person can do after the pause is not known yet."]);
     expect(say(card("pausedUnshare"))).toEqual(["The app is paused, so nobody can use it now. If this person keeps it after the pause is not known yet."]);
+    // If the share comes first after the pause is not known, so no note promises a version.
+    expect(cardNotes(card("paused")).join(" ")).not.toContain("new version");
     expect(card("paused").person).toMatchObject({ roles: null, canSave: null, canDelete: null, opens: null, gets: null });
   });
   it("a share that is there already has nothing to press", () => {
@@ -83,6 +85,21 @@ describe("a card of a removal", () => {
   it("a person who keeps the app through a team", () => {
     expect(say(card("teamKeeps"))[0]).toBe("This person keeps the app through the team Operations.");
     expect(removedWords(card("teamKeeps").person!)).toBe("Your share with Arjun Pillai is gone. This person still has the app in another way.");
+  });
+  it("a role by name that also comes from a team or from everyone: the card says that it comes back, and nothing against that", () => {
+    const both = say(person(card("unshareRole"), { lost: ["accountant"], back: ["accountant"], namedRole: true }));
+    expect(both).toEqual(["This person cannot open the app any more.", "This person loses the role Accountant.", "If you share the app again, this person gets the role Accountant back."]);
+    // The person keeps each role now, and still loses the entry by name.
+    const NAMED = "You gave this person a role by name. It goes too, and a new share does not bring it back.";
+    expect(say(person(card("unshareRole"), { lost: [], back: [], namedRole: true }))).toContain(NAMED);
+    expect(say(person(card("pausedUnshare"), { namedRole: true }))).toContain(NAMED);
+  });
+  it("a person who keeps the app, or loses it, with no AI Studio cannot open it now", () => {
+    const NOW = "This person has no AI Studio, so cannot open the app now.";
+    const keeps = person(card("teamKeeps"), { hasStudio: false });
+    expect(say(keeps)).toEqual(["This person keeps the app through the team Operations.", NOW]);
+    expect(removedWords(keeps.person!)).toBe("Your share with Arjun Pillai is gone. This person still has the app in another way, but has no AI Studio, so cannot open it now.");
+    expect(say(person(card("unshareRole"), { hasStudio: false, lost: [], back: [], namedRole: false }))).toEqual([NOW, "Your share goes."]);
   });
   it("an account that is not active", () => {
     expect(say(person(card("unshareRole"), { active: false }))[0]).toBe("This account is not active now. Your share goes.");
@@ -121,10 +138,25 @@ describe("the list and the field", () => {
     expect(blockOf(page("notKeptAudience"), null)).toMatchObject({ offer: "keep", words: expect.stringMatching(/^This app ends on .+\. Keep it first\. Then you can share it\.$/) });
     expect(blockOf(page("archivedAudience"), { until: null })).toEqual({ offer: "restore", words: "This app is archived, so nobody can open it." });
     expect(blockOf(page("archivedAudience"), null)).toMatchObject({ offer: null });
-    expect(blockOf({ liveVersion: null, installs: [] }, null)).toEqual({ offer: null, words: "Publish the app first. Then you can share it." });
+    expect(blockOf(page("archivedAudience"), "unknown")).toEqual({ offer: "read", words: "We could not read if your own copy of this app is archived. Try again." });
+    expect(blockOf({ ...page("people"), liveVersion: null, installs: [] }, null)).toEqual({ offer: null, words: "Publish the app first. Then you can share it." });
     expect(blockOf(page("pausedAudience"), null)).toBeNull();
+    expect(endsWords("2026-12-05T10:00:00Z", false, true)).toMatch(/^This app ended on /);
     expect(endsWords("x")).toBe("This app has an end date. Keep it first. Then you can share it.");
     expect(archivedWords("2026-12-05T10:00:00Z")).toMatch(/You can restore it until .*2026\.$/);
+  });
+  it.each(["org", "group"])("with a %s install too, the words speak of the own copy, and never of the app", (kind) => {
+    const team = page("teamPeople").installs.find((i) => i.kind === "group")!;
+    const wide = { ...team, kind, scope: kind === "org" ? "org" : team.scope } as typeof team;
+    const own = page("notKeptAudience").installs[0];
+    const ends = blockOf({ ...page("notKeptAudience"), installs: [wide, own] }, null)!;
+    expect(ends).toMatchObject({ offer: "keep", words: expect.stringMatching(/^Your own copy of this app ends on /) });
+    const old = blockOf({ ...page("archivedAudience"), installs: [wide] }, { until: "2027-01-25T10:00:00Z" })!;
+    expect(old).toMatchObject({ offer: "restore", words: expect.stringMatching(/^Your own copy of this app is archived, so you cannot share it\. You can restore it until /) });
+    for (const b of [ends, old]) expect(b.words).not.toMatch(/nobody|^This app/);
+  });
+  it("somebody with a private copy still opens the app, so the words do not say that nobody can", () => {
+    expect(blockOf({ ...page("archivedAudience"), copies: 1 }, { until: null })!.words).not.toContain("nobody");
   });
   it("the words of an approval, in each state of the review", () => {
     expect(approvalWords(2, "auto")).toBe("Version 2 holds program code, so another person with the right to publish apps must approve it first. Then you can share the app.");

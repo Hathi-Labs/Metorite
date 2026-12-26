@@ -166,18 +166,26 @@ function shareFacts(p: CardPerson, card: Card, on: boolean | null): Fact[] {
   return [...out, ...rightsWords(p, on)];
 }
 
+const NO_STUDIO_NOW = "This person has no AI Studio, so cannot open the app now.";
+
 function removeFacts(p: CardPerson, card: Card, on: boolean | null): Fact[] {
   const out: Fact[] = [];
   const lost = (p.lost ?? []).filter((r) => !p.back?.includes(r));
+  const shut = p.active && !card.paused && !p.hasStudio;
   if (!p.active) out.push({ words: "This account is not active now. Your share goes." });
   else if (card.paused) out.push({ words: "The app is paused, so nobody can use it now. If this person keeps it after the pause is not known yet.", warn: true });
   else if (p.keeps) out.push({ words: `This person keeps the app ${wayWords(p.keeps, card.version)}` });
+  else if (shut) out.push({ words: NO_STUDIO_NOW, warn: true }, { words: "Your share goes." });
   else out.push({ words: "This person cannot open the app any more." });
+  if (shut && p.keeps) out.push({ words: NO_STUDIO_NOW, warn: true });
   // With the roles off, the card says no word about them. A person with a role to lose proves that they are on.
   if (on === false || (on === null && !p.lost?.length)) return out;
   if (p.active && !card.paused && p.lost?.length) out.push({ words: `This person loses ${rolesWords(p.lost)}.` });
   if (p.active && !card.paused && p.back?.length) out.push({ words: `If you share the app again, this person gets ${rolesWords(p.back)} back.` });
-  if (p.namedRole) {
+  // The entry by name always goes. When each lost role also comes from a team or from everyone, a new share brings the role
+  // back, so a word about the entry would say the opposite.
+  const allBack = p.active && !card.paused && !!p.lost?.length && lost.length === 0;
+  if (p.namedRole && !allBack) {
     out.push({ words: lost.length > 0 && p.active && !card.paused ? `A new share does not bring back ${rolesWords(lost)}.`
       : "You gave this person a role by name. It goes too, and a new share does not bring it back." });
   }
@@ -195,7 +203,8 @@ export function cardNotes(card: Card): string[] {
   const quiet = `${productName()} sends no message about this.`;
   if (card.act === "unshare") return [quiet];
   if (sharedAlready(card)) return [];
-  const front = !!card.person?.gets && card.person.gets.through !== "share";
+  // For a paused app the way after the pause is not known, so no note promises a version.
+  const front = card.person?.gets?.through !== "share";
   return [
     ...(front ? [] : ["This person gets each new version when you publish it. If a new version holds program code, somebody must approve it first. The app may not run for this person until then."]),
     "This person sees real records only, and not your sample rows.",
@@ -227,30 +236,40 @@ export const UNSURE_REMOVE_WORDS = "The connection dropped, so we do not know if
 export const CHECK_FAILED_WORDS = "We could not read what this changes. Nothing changed. Try again.";
 export const NOBODY_WORDS = "This person has no active account in your company, so you cannot share the app with them.";
 export const NO_ACCOUNT_WORDS = "This account is not in your company any more, so your share opens nothing.";
-export const YOURSELF_WORDS = "This is you. You own the app, so you can always open it.";
+export const YOURSELF_WORDS = "This is you, and you own the app. You need no share.";
 export const OTHER_SHARER_WORDS = "Somebody else shared this app with this person already, so you cannot add your share.";
 export const NO_COPY_WORDS = "Your own copy of this app is gone, so you cannot share it. Publish the app again. Then you can share it.";
-export const PAUSED_FOR_YOU_WORDS = "The app is paused for you, so you cannot share it now.";
+export const PAUSED_FOR_YOU_WORDS = "Your own copy of this app is paused, so you cannot share it now.";
 export const NOT_THERE_WORDS = "This app is not there any more, or it is not yours now. Close this window.";
 export const LIST_OLD_WORDS = "The list below did not load again, so it can be old.";
 export const LIST_FAILED_WORDS = "We could not load who can use this app.";
-export const KEEP_FAILED_WORDS = "The app still has its end date. Try again.";
-export const RESTORE_FAILED_WORDS = "The app is still archived. Try again.";
+export const KEEP_FAILED_WORDS = "The end date is still there. Try again.";
+export const RESTORE_FAILED_WORDS = "The restore did not work. Try again.";
 export const ASK_FAILED_WORDS = "We could not ask for the approval. Try again.";
 export const CANNOT_ASK_WORDS = "Nobody can approve this version here. Ask the assistant in AI Studio what to change.";
-export const KEPT_WORDS = "The app has no end date now, so you can share it.";
-export const RESTORED_WORDS = "The app is back.";
+export const KEPT_WORDS = "The end date is gone.";
+export const RESTORED_WORDS = "The restore worked.";
+export const LIFE_FAILED_WORDS = "We could not read if your own copy of this app is archived. Try again.";
 
-/** The app ends on a date, so a share comes after "Keep". */
-export function endsWords(endsAt: string | null): string {
+/**
+ * Does somebody else have the app in a way that is not the copy of the reader? Then the end date, the archive and the pause
+ * of that copy say nothing about the app, so the words speak of "your own copy".
+ */
+export const hasOtherWays = (a: Pick<Audience, "installs" | "installsMore" | "copies">): boolean =>
+  a.installs.some((i) => i.kind !== "private") || a.installsMore > 0 || a.copies > 0;
+
+const copyName = (own: boolean): string => (own ? "Your own copy of this app" : "This app");
+
+/** The copy of the reader ends on a date, so a share comes after "Keep". `own` is `hasOtherWays`. */
+export function endsWords(endsAt: string | null, own = false, ended = false): string {
   const day = dayText(endsAt);
-  return `${day ? `This app ends on ${day}.` : "This app has an end date."} Keep it first. Then you can share it.`;
+  return `${copyName(own)} ${day ? `${ended ? "ended" : "ends"} on ${day}.` : "has an end date."} Keep it first. Then you can share it.`;
 }
 
-/** The app is archived, so a share comes after "Restore". */
-export function archivedWords(until: string | null): string {
+/** The copy of the reader is archived, so a share comes after "Restore". */
+export function archivedWords(until: string | null, own = false): string {
   const day = dayText(until);
-  return `This app is archived, so nobody can open it.${day ? ` You can restore it until ${day}.` : ""}`;
+  return `${copyName(own)} is archived, so ${own ? "you cannot share it" : "nobody can open it"}.${day ? ` You can restore it until ${day}.` : ""}`;
 }
 
 /** A version with code that nobody approved. `review` is the state of its review. */
@@ -269,23 +288,25 @@ export function sharedWords(p: CardPerson): string {
 }
 
 /** After a removal, and for a share that was gone already. */
-export function removedWords(p: { name: string | null; email: string; keeps?: Way | null }): string {
-  return `Your share with ${personName(p)} is gone.${p.keeps ? " This person still has the app in another way." : ""}`;
+export function removedWords(p: { name: string | null; email: string; keeps?: Way | null; hasStudio?: boolean }): string {
+  return `Your share with ${personName(p)} is gone.${!p.keeps ? "" : ` This person still has the app in another way${p.hasStudio === false ? ", but has no AI Studio, so cannot open it now" : ""}.`}`;
 }
 
 /** What stands in the place of the field, from the audience. Null when the reader can share now. */
 export interface Block {
   words: string;
-  offer: "keep" | "restore" | null;
+  /** `read` reads the audience again. */
+  offer: "keep" | "restore" | "read" | null;
 }
 
 /**
  * What stands in front of the next share, from the audience: a version, the own copy of the reader, and its end date.
- * `until` is there for an archived copy: the last day of a restore, or null with no date.
+ * `until` is there for an archived copy: the last day of a restore, or null with no date. "unknown" is a read that failed.
  */
-export function blockOf(a: Pick<Audience, "liveVersion" | "installs">, archived: { until: string | null } | null): Block | null {
+export function blockOf(a: Pick<Audience, "liveVersion" | "installs" | "installsMore" | "copies">, archived: { until: string | null } | "unknown" | null): Block | null {
   if (a.liveVersion === null) return { words: PUBLISH_THEN_SHARE, offer: null };
   const own = a.installs.find((i) => i.kind === "private");
-  if (!own) return archived ? { words: archivedWords(archived.until), offer: "restore" } : { words: NO_COPY_WORDS, offer: null };
-  return own.endsAt === null ? null : { words: endsWords(own.endsAt), offer: "keep" };
+  if (!own && archived === "unknown") return { words: LIFE_FAILED_WORDS, offer: "read" };
+  if (!own) return archived && archived !== "unknown" ? { words: archivedWords(archived.until, hasOtherWays(a)), offer: "restore" } : { words: NO_COPY_WORDS, offer: null };
+  return own.endsAt === null ? null : { words: endsWords(own.endsAt, hasOtherWays(a), own.hidden === "ended"), offer: "keep" };
 }

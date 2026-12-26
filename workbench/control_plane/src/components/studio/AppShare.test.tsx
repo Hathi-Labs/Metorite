@@ -14,7 +14,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import AppAccessButton, { RolesPart } from "@/components/studio/AppAccessDialog";
-import { type ShareTabProps, ShareTab, shareIds } from "@/components/studio/AppShare";
+import { type ShareTabProps, ShareTab, focusIds, shareIds } from "@/components/studio/AppShare";
 import real from "@/lib/studio/__fixtures__/appShare.json";
 import { REFUSED_SHARE_WORDS } from "@/lib/studio/appAccess";
 import { type Audience, parseAudience } from "@/lib/studio/appAccessModel";
@@ -115,6 +115,36 @@ describe("the card", () => {
   it("a name of another person is text", () => {
     const body = JSON.parse(JSON.stringify(real.shareNew.body).replaceAll("Priya Nair", "<img src=x>"));
     expect(draw(card(body))).not.toContain("<img");
+  });
+});
+
+describe("the focus after a step", () => {
+  const ids = shareIds("t");
+  const step = (kind: "again" | "refused") => ({ kind, act: "share", who, words: "x", settle: true, offer: "keep", version: null }) as ShareView["step"];
+  it("the end of an act moves it also when the kind of the step stays", () => {
+    for (const v of [card(real.shareNew.body), of({ step: step("again") }), of({ step: step("refused") })]) {
+      expect(focusIds({ ...v, busy: true }, v, ids)).toEqual([ids.panel]);
+      expect(focusIds(v, { ...v, busy: true }, ids)).toBeNull();
+      expect(focusIds(v, v, ids)).toBeNull();
+    }
+  });
+  it("Keep and Restore from the block go to the field, or to the button that is still there", () => {
+    expect(focusIds(of({ busy: true }), of(), ids)).toEqual([ids.field, ids.fix, ids.people]);
+    expect(draw(of({}, audience("notKeptAudience")))).toContain(`id="${ids.fix}"`);
+  });
+  it("Cancel of a removal goes back to its button, and a removal that worked does not", () => {
+    const rohan = audience("people").people[1];
+    const open = of({ step: { ...step("again"), act: "unshare", who: { email: rohan.email, name: null } } as ShareView["step"] });
+    expect(focusIds(open, of(), ids)![0]).toBe(ids.remove(rohan.id));
+    expect(focusIds(open, of({ notice: "gone" }), ids)![0]).toBe(ids.field);
+  });
+  it("a copy that did not read offers Try again", () => {
+    expect(buttons(draw(of({ archived: "unknown" }, audience("archivedAudience"))))).toEqual(["Try again"]);
+  });
+  it("a share of an account that is not active counts, so the list does not say that there is none", () => {
+    const none = { ...audience("people"), people: [] };
+    expect(text(draw(of({}, none)))).toContain("You share the app with no single person yet.");
+    expect(text(draw(of({}, { ...none, noAccess: 1 })))).not.toContain("no single person");
   });
 });
 

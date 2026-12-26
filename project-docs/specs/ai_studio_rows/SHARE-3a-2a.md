@@ -52,6 +52,8 @@ Out: teams and Everyone (SHARE-3a-2b), a new route, a server change, the transfe
 **Refusals.**
 
 - Not kept: offer "Keep". Archived: offer "Restore".
+- The end date, the archive and the pause belong to the own copy of the owner. When somebody has the app in another way, the words say "your own copy", and never "this app".
+- After a failed "Keep" or "Restore", the window reads again and says what stands. A read that fails is "not known", and offers "Try again".
 - Not published: "Publish the app first. Then you can share it."
 - A code app with no approval: offer "Ask for approval".
 - No right: "You cannot share this app or give roles. Ask an admin of your company for the right to publish apps." The window reads the right from the capabilities of the session. A 403 of the server gives the same words.

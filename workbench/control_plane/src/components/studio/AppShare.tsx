@@ -116,7 +116,7 @@ function Panel({ step, view, rolesOn, panelId, onPress, onAgain, onFix, onCancel
 }
 
 /** The ids of the parts that take the focus. */
-export const shareIds = (prefix: string) => ({ panel: `${prefix}-panel`, field: `${prefix}-field`, people: `${prefix}-people`, remove: (user: string) => `${prefix}-remove-${user}` });
+export const shareIds = (prefix: string) => ({ panel: `${prefix}-panel`, field: `${prefix}-field`, people: `${prefix}-people`, fix: `${prefix}-fix`, remove: (user: string) => `${prefix}-remove-${user}` });
 
 /** The tab, from one state. It holds no call, so a test draws each state. */
 export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }) {
@@ -158,7 +158,7 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
           {stopped === null && view.notice ? <p aria-hidden className="break-words text-sm text-success">{view.notice}</p> : null}
           {stopped === null && block ? (
             <Asked words={block.words} problem={view.problem} button={block.offer ? (
-              <Button type="button" variant="secondary" size="sm" className={TOUCH} loading={view.busy} onClick={() => p.onFix(block.offer as Offer)}>{OFFERS[block.offer]}</Button>
+              <Button id={ids.fix} type="button" variant="secondary" size="sm" className={TOUCH} loading={view.busy || (block.offer === "read" && view.reading)} onClick={() => (block.offer === "read" ? p.onReadAgain() : p.onFix(block.offer as Offer))}>{block.offer === "read" ? "Try again" : OFFERS[block.offer]}</Button>
             ) : null} />
           ) : null}
           {stopped === null && !block ? (
@@ -189,7 +189,7 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
                 );
               })}
             </ul>
-          ) : stopped === null && !block ? <p className="text-sm text-muted-foreground">You share the app with no single person yet.</p> : null}
+          ) : stopped === null && !block && data.noAccess === 0 ? <p className="text-sm text-muted-foreground">You share the app with no single person yet.</p> : null}
           {data.nextAfter !== null || view.after !== null ? (
             <div className="flex flex-wrap gap-2">
               {view.after !== null ? <Button variant="secondary" size="sm" className={TOUCH} disabled={view.reading} onClick={() => p.onPage(null)}>Back to the first people</Button> : null}
@@ -204,25 +204,34 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
   );
 }
 
-/** The tab with its ids. When a step ends, the focus goes to the card, or back to the control that opened it. */
+/**
+ * The ids that can take the focus after a change of the view, the best one first, or null when the focus stays. It moves when
+ * the kind of the step changes, and when an act ends: the button that the reader pressed was off while the act ran, so the
+ * browser took the focus from it.
+ */
+export function focusIds(before: ShareView, now: ShareView, ids: ReturnType<typeof shareIds>): string[] | null {
+  if (before.step.kind === now.step.kind && !(before.busy && !now.busy)) return null;
+  if (now.step.kind !== "pick" && now.step.kind !== "stopped") return [ids.panel];
+  const { step } = before;
+  // After a removal that worked, the button of that person goes with the next read. The field stays.
+  const user = step.kind !== "pick" && step.kind !== "stopped" && step.act === "unshare" && !now.notice && now.found?.kind === "ok"
+    ? now.found.data.people.find((x) => x.email === step.who.email)?.id : undefined;
+  return [...(user ? [ids.remove(user)] : []), ids.field, ids.fix, ids.people];
+}
+
+/** The tab with its ids. When a step or an act ends, the focus goes to the card, or back to the control that opened it. */
 export default function AppShare(p: ShareTabProps) {
   const prefix = useId();
   const ids = shareIds(prefix);
-  const { step } = p.view;
-  const last = useRef<Step>(step);
+  const { view } = p;
+  const last = useRef<ShareView>(view);
   useEffect(() => {
-    const before = last.current;
-    last.current = step;
-    if (before.kind === step.kind) return;
-    const { panel, field, people, remove } = shareIds(prefix);
-    const user = before.kind !== "pick" && before.kind !== "stopped" && before.act === "unshare" && p.view.found?.kind === "ok"
-      ? p.view.found.data.people.find((x) => x.email === before.who.email)?.id : undefined;
-    const at = step.kind !== "pick" && step.kind !== "stopped" ? [panel]
-      // After a removal that worked, the button of that person goes with the next read. The field stays.
-      : [...(user && !p.view.notice ? [remove(user)] : []), field, people];
-    const to = at.map((id) => document.getElementById(id)).find((el) => el && !(el as HTMLButtonElement).disabled);
-    to?.focus({ preventScroll: true });
-    (to?.closest("section") ?? to)?.scrollIntoView({ block: "nearest" });
-  }, [step, prefix, p.view.found, p.view.notice]);
+    const at = focusIds(last.current, view, shareIds(prefix));
+    last.current = view;
+    const to = at?.map((id) => document.getElementById(id)).find((el) => el && !(el as HTMLButtonElement).disabled);
+    if (!to) return;
+    to.focus({ preventScroll: true });
+    (to.closest("section") ?? to).scrollIntoView({ block: "nearest" });
+  }, [view, prefix]);
   return <ShareTab {...p} ids={ids} />;
 }
