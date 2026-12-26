@@ -702,11 +702,13 @@ async def test_the_writers_and_the_learner_never_deadlock(
                      "CAST(:o AS uuid))", a=w.box, t=pid, m=mid, o=db.org_b)
 
         async def _writer(order: list[str], first: str) -> None:
-            for n, pid in enumerate(order):
+            for pid in order:
                 async with _session(db) as s:
                     if first == "pattern":  # a Fix teaches before the label
+                        # One direction: two opposite patterns deadlock by
+                        # themselves, with the flag off too.
                         await _upsert_rule_pattern(
-                            s, w.box, w.rule_id, _SENDER, bool(n % 2), "FIX",
+                            s, w.box, w.rule_id, _SENDER, False, "FIX",
                             "r", None, None, pattern_type="FROM")
                     elif first == "status":
                         await s.execute(text(

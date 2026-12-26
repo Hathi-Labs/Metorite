@@ -111,20 +111,24 @@ async def note(
 
 
 #: The open notes of the mails of a sync, oldest first, and each note of the
-#: mailbox that is 30 days old. ``old``: the sync began more than 10 minutes
-#: after the note, so its push landed long ago, or it never will.
+#: mailbox that is 30 days old, with no ``pid``. ``old``: the sync began more
+#: than 10 minutes after the note, so its push landed long ago, or it never
+#: will. Two halves, because one OR read each mail of the mailbox.
 _OPEN = text("""
     SELECT n.message_id, n.label, n.removed, n.created_at,
            m.provider_message_id AS pid,
            COALESCE(n.created_at < CAST(:started AS timestamptz)
-                                   - interval '10 minutes', false) AS old,
-           n.created_at < now() - interval '30 days' AS expired
+                                   - interval '10 minutes', false) AS old
+      FROM email_messages m
+      JOIN email_own_label_changes n ON n.message_id = m.id
+     WHERE m.account_id = CAST(:aid AS uuid)
+       AND m.provider_message_id = ANY(CAST(:pids AS text[]))
+     UNION ALL
+    SELECT n.message_id, n.label, n.removed, n.created_at, NULL, true
       FROM email_own_label_changes n
-      JOIN email_messages m ON m.id = n.message_id
      WHERE n.account_id = CAST(:aid AS uuid)
-       AND (m.provider_message_id = ANY(CAST(:pids AS text[]))
-            OR n.created_at < now() - interval '30 days')
-     ORDER BY n.created_at
+       AND n.created_at < now() - interval '30 days'
+     ORDER BY created_at
 """)
 
 #: ``SKIP LOCKED``: a writer that holds the row gives it a new time, so the
@@ -185,7 +189,7 @@ async def settle(
             notes: dict[str, dict[str, list[Any]]] = {}
             for row in rows:
                 notes.setdefault(row.pid, {}).setdefault(row.label, []).append(row)
-            ended = {n for n in rows if n.expired}
+            ended = {n for n in rows if n.pid is None}
             for message, _old in changes:
                 mine = notes.get(message.provider_message_id, {})
                 for label, found in mine.items():
