@@ -190,6 +190,9 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # 2026-09-23, CP-13a — the fifth serving door (§6A.14). It takes
     # `ServingCaller`, so a `{resolve}` key meets the same 403.
     "/v1/decide": "serve",
+    # 2026-12-26, task 6836 — "may this organization use AI now?". It takes
+    # `ServingCaller`, so a `{resolve}` key meets the same 403.
+    "/v1/ai/allowed": "serve",
     # 2026-10-17, CP-EMB — the sixth serving door (§6A.16). It takes
     # `ServingCaller` too, so a `{resolve}` key meets the same 403.
     "/v1/embeddings": "serve",
