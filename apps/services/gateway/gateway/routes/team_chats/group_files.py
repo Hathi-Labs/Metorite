@@ -32,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import timedelta
 from typing import Any
 
@@ -43,6 +43,7 @@ from gateway.team_channels import files, ingest, wa_link
 from gateway.team_channels.flags import team_chats_files_allowed
 from gateway.team_channels.store import TeamChannelError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 _log = get_logger("gateway.team_chats.files")
 
@@ -50,6 +51,8 @@ SOURCE = "trial"
 #: The files of one org in one UTC day (§7.15.3 item 7).
 FILES_A_DAY = 300
 CAP = "team_chats.files"
+#: The SQLSTATE of a lock that did not come in its time.
+_NO_LOCK = "55P03"
 
 #: An object that no row names is an orphan after this time. :func:`take` puts
 #: the object first and writes its row a moment later.
@@ -153,6 +156,52 @@ async def _delete(org: str, key: str) -> bool:
     return True
 
 
+async def _give_to_sweep(org: str, key: str) -> None:
+    try:
+        async with tenant_session(org) as db:
+            await files.drop_key(db, key)
+    except (SQLAlchemyError, TeamChannelError, OSError) as exc:  # then it is an orphan
+        _log.warning("team_chats.files_drop_failed", organization_id=org,
+                     error=type(exc).__name__)
+
+
+async def keep(org: str, data: bytes, new: files.NewFile,
+               record: Callable[[str | None, bytes | None], Awaitable[bool]]) -> bool:
+    """Put the bytes in their one home, and then write the row with *record*.
+    True when the row is there. The live number and an export share this step.
+
+    *record* gets the key of the object, or the bytes on a box with no store. An
+    object whose row did not come goes at once. A statement that failed also
+    has no row: the store gives it as a ``TeamChannelError``, and a lock that did
+    not come in its time is one too. Each other fault of the database leaves the
+    object to the sweep: the commit may have worked, and then a row names it.
+
+    A put that failed may have left its object. The sweep gets its key, and
+    does not count it as an orphan.
+    """
+    if not object_store.enabled():
+        return await record(None, data)
+    key = object_store.new_key(files.SLUG, organization_id=org)
+    try:
+        await object_store.put_bytes(files.SLUG, data, content_type=new.mime, key=key,
+                                     organization_id=org, max_bytes=files.MAX_BYTES)
+    except object_store.ObjectStoreError:
+        await _give_to_sweep(org, key)
+        raise
+    try:
+        kept = await record(key, None)
+    except TeamChannelError:
+        await _delete(org, key)
+        raise
+    except SQLAlchemyError as exc:
+        if getattr(getattr(exc, "orig", None), "sqlstate", None) == _NO_LOCK:
+            await _delete(org, key)
+        raise
+    if not kept:
+        await _delete(org, key)
+    return kept
+
+
 async def take(org: str, body: dict[str, Any]) -> tuple[str, dict[str, int]]:
     """Take one body of the door. Gives a fixed code and counts for its log
     line. A fault of the database goes to the caller."""
@@ -189,21 +238,15 @@ async def take(org: str, body: dict[str, Any]) -> tuple[str, dict[str, int]]:
     if opened is None:
         return await end("failed")
     data, new = opened
-    if not in_store:
-        kept = await _record(org, body, link, want, "stored", new, content=data)
-        return "file_stored" if kept else "file_gone", {"bytes": new.size if kept else 0}
+
+    async def record(key: str | None, content: bytes | None) -> bool:
+        return await _record(org, body, link, want, "stored", new, key, content)
 
     try:
-        put = await object_store.put_bytes(files.SLUG, data, content_type=new.mime,
-                                           organization_id=org, max_bytes=files.MAX_BYTES)
+        kept = await keep(org, data, new, record)
     except object_store.ObjectStoreError as exc:
         _log.warning("team_chats.files_put_failed", error=type(exc).__name__)
         return await end("failed")
-    # A fault of the database leaves the object to the sweep: the commit may have
-    # worked, and then a row names it.
-    kept = await _record(org, body, link, want, "stored", new, key=put.key)
-    if not kept:
-        await _delete(org, put.key)
     return "file_stored" if kept else "file_gone", {"bytes": new.size if kept else 0}
 
 

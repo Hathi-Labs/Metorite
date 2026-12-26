@@ -150,6 +150,8 @@ PAIRS = {
     # FILES-2 (task 6748): the files of one group, and the bytes of one file.
     ("GET", "/team-chats/{chat_id}/files"),
     ("GET", "/team-chats/{chat_id}/files/{file_id}/content"),
+    # FILES-6a (task 6839): one file of an export.
+    ("POST", "/team-chats/{chat_id}/files/{message_id}"),
 }
 #: Each route with a body. The search is one of them, and it is a read.
 BODIES = [p for p in sorted(PAIRS) if p[0] != "GET"]

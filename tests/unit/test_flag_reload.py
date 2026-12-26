@@ -626,6 +626,21 @@ def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -
     assert no_shrink_mode(None) == "off"
 
 
+def test_chat_reply_label_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 6875, groups_sessions_authority.md §4."""
+    from gateway.routes.chat import reply_label_on
+
+    assert fr.reloadable("CHAT_REPLY_LABEL_ORGS")
+    monkeypatch.setenv("CHAT_REPLY_LABEL_ORGS", "")
+    get_settings.cache_clear()
+    assert not reply_label_on("acme")
+    env(**{**_START, "CHAT_REPLY_LABEL_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CHAT_REPLY_LABEL_ORGS",)
+    assert reply_label_on("acme")
+    assert not reply_label_on("globex")
+    assert not reply_label_on(None)
+
+
 def test_chat_pin_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-CO CO-11, chat_organization.md §18. The reload list holds the key,
     and the one reader of the pin switch sees a change with no restart."""
