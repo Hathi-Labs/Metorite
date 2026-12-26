@@ -77,6 +77,10 @@ def test_no_sentence_says_more_than_the_platform_knows() -> None:
         title, body = record_loss.report("Pay", why)
         assert "not fully processed" in title
         assert "gave a record that value, or possibly did." in body
+        # A trigger that hears only new records never hears a second value of the field.
+        assert "only for a new change that its trigger listens for" in body
+        assert "If it listens for updated records, give the field another value" in body
+        assert "If it listens only for new records, do the work of the workflow by hand." in body
     assert "nobody knows if" in record_loss.SAID["unread"]
     assert "card" not in record_loss.SAID["cut"]
 

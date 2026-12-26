@@ -191,7 +191,8 @@ async def member_reads_state(
 ) -> bool | None:
     """The answer of :func:`member_reads_package`, with a fault kept apart (BRAIN-5f-3a).
     True or False is an answer, and None is a fault. *studio_held* comes from
-    :func:`members_studio_state`. Never raises, and opens no session."""
+    :func:`members_studio_state`. With a fault there, a package that the member does not
+    find is still a no. Never raises, and opens no session."""
     who = str(member or "").strip().lower()
     try:
         pid = str(uuid.UUID(str(package_id)))
@@ -199,10 +200,10 @@ async def member_reads_state(
         return False
     if "@" not in who or studio_held is False:
         return False
-    if studio_held is None:
-        return None
     try:
-        return await _find_package(db, who, pid, organization_id) is not None
+        if await _find_package(db, who, pid, organization_id) is None:
+            return False  # also a no when nobody knows about Studio
+        return True if studio_held else None
     except Exception as exc:  # a fault, never a no
         _log.warning("studio.access.read_check_failed", error=type(exc).__name__)
         return None

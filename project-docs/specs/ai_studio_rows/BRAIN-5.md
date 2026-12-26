@@ -358,6 +358,8 @@ Verified against code on 2026-12-26. Task 6855. `routes/workflows/record_loss.py
    - **The app is asked again.** Before a task, the sweep asks if the present owner may read the app of each row. All reasons follow this one rule, because 5b tells a person nothing about a closed app.
    - **Yes:** the task counts the row. **A fault:** the row waits for a later pass, and the other rows go out now.
    - **No:** the row loses its reason and its `delivery_key`, so it is a plain row of 5f-1. It gets no `told_at`, so it starts no 24 hours. No later owner hears of it.
+   - **Who sees what after a fault.** The door writes the row in the history of the workflow, with ids and no value. Only a person who may see that workflow sees it there. A person who may not read the app gets no task, whatever read broke at the door. When only the read about Studio broke, the door still asks for the app, and a closed app leaves no row.
+   - **The advice of the task.** Another value and then the value again helps only a trigger for updated records. For a trigger for new records only, the task says to do the work by hand.
    - **The order.** The right to Studio is asked with no session open. The apps are read before the lock. A new owner in between waits for the next pass.
 8. **One start that breaks** does not stop the other workflows of the same change. This holds with the flag off too.
 9. **No value** of a record is in a row, a task or a log.

@@ -646,14 +646,52 @@ class TestTheLostMatchesOnARealDatabase:
         return row.delivery_key is None and not {
             record_loss.WHY, record_loss.SINCE, record_loss.TOLD} & set(row.trigger_payload)
 
-    def test_an_owner_who_lost_the_app_is_not_told_after_a_fault_at_the_door(self, v, monkeypatch):  # noqa: F811
-        """The door could not ask, and the sweep can. The plain row starts no 24 hours."""
-        monkeypatch.setattr(get_settings(), "package_host_orgs", "")
-        wid = self._wf(v)
+    @pytest.mark.parametrize("where", ["feature", "package", "installs", "version", "second"])
+    def test_an_owner_who_lost_the_app_is_not_told_after_a_fault_at_the_door(
+            self, v, monkeypatch, where):  # noqa: F811
+        """The door could not ask, and the sweep can. The plain row starts no 24 hours.
+        With a fault about Studio only, the door still finds that the app is closed."""
+        from gateway.package_host import viewer
+
+        if where != "installs":
+            monkeypatch.setattr(get_settings(), "package_host_orgs", "")
+        wid, real = self._wf(v), triggers._tenant_session
         self._give(v, wid, values.PUBLISHER)
+        opened: list[str] = []
+
+        def second_breaks(org: str) -> Any:
+            opened.append(org)
+            if len(opened) == 2:
+                raise ConnectionError("no session")
+            return real(org)
+
+        async def lost(*_a: Any, **_k: Any) -> Any:
+            raise ConnectionError("lost")
+
+        app = v.intake[v.org_a]
+        rec = cond._write(v, app, "request", {"state": "Open"})[1]
+        wrote = cond._write(v, app, "request", {"state": VALUE}, rec)
         with monkeypatch.context() as m:
-            _no_access(m, "feature")
-            _match(v)
+            if where == "installs":
+                m.setattr(viewer, "installed_app", lost)
+            elif where == "second":
+                m.setattr(triggers, "_tenant_session", second_breaks)
+            elif where == "version":
+                # The version of another workflow breaks before this one is asked.
+                first = cond._hear(v, cond._config(app))
+                asked = record_condition.asked
+                m.setattr(record_condition, "asked", lambda *a: dict(sorted(
+                    asked(*a).items(), key=lambda item: item[0] != first)))
+                m.setattr(triggers, "_event_match", lost)
+            else:
+                _no_access(m, where)
+            cond._emit(v, app, "request", wrote, changed=("state",))
+        if where == "version":
+            assert _rows(v, first)[0].trigger_payload[record_loss.WHY] == "unread"
+            _sql(v, "DELETE FROM workflows WHERE id = CAST(:wid AS uuid)", wid=first)
+        if where == "feature":
+            assert _rows(v, wid) == []
+            return
         assert _rows(v, wid)[0].trigger_payload[record_loss.WHY] == "unread"
         assert _told(v) == 0 and _tasks(v, values.PUBLISHER) == []
         assert self._is_plain(_rows(v, wid)[0])
@@ -785,6 +823,13 @@ class TestTheLostMatchesOnARealDatabase:
                 _told(v)
             assert bool(seen) is sends, now
         assert _told(v, v.org_b) == 1, "each organization has its own time"
+        at[0] = 1000.0
+        _told(v, v.org_b)
+        for now, sends in ((1204.0, False), (1205.0, True)):
+            at[0] = now
+            with cond._statements() as seen:
+                _told(v)
+            assert bool(seen) is sends, "a pass of B does not move the time of A"
 
     # ── The flag, the cost and a trigger with no condition ──────────────
 

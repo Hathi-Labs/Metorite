@@ -183,8 +183,10 @@ def report(name: str, why: Counter[str]) -> tuple[str, str]:
             why.items(), key=lambda item: (-item[1], item[0]))),
         "",
         "The platform does not start the workflow again for it. The run history of the workflow "
-        "has a row for each change. To start the workflow again, give the field another value, "
-        "and then give it the value again.",
+        "has a row for each change. The workflow starts again only for a new change that its "
+        "trigger listens for. If it listens for updated records, give the field another value, "
+        "and then give it the value again. If it listens only for new records, do the work of "
+        "the workflow by hand.",
     ]
     return f"{what} not fully processed: {record_write.shown(name)}", "\n".join(lines)
 
