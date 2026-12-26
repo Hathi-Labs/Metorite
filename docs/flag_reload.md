@@ -640,6 +640,14 @@ asks it at the start of each run, so a reload applies to the next run. A
 reload that takes an org off the list while a long WhatsApp run works gives
 that run the short stale time. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`CHAT_REPLY_LABEL_ORGS` hides a reply from a person who joined the chat later
+and who does not hold the access of its run (`groups_sessions_authority.md` §4,
+task 6875). `*` lists every org, and the default is empty. Its one reader is
+`gateway.routes.chat.reply_label_on`. The message read, the stored history of a
+run, the chat list, the files of a chat, a mail attachment from a chat and
+`query_history` ask it on each call, so a reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), after the owner preview.
+
 `CHAT_RESUME_ORGS` turns on the stored call of a card
 (`chat_run_continuity.md` §4.12.4 item 1, RESUME-1a). For each listed org, the
 row of a plain confirmation card of a listed write keeps the call that the
@@ -2433,8 +2441,11 @@ Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
 `app:<package uuid>.<object>.list` or `.get` reads the exported fields as the
 member who uses the app. `*` lists every org, and the default is empty. Empty
 means the catalog lists no export, and the door answers `not_in_catalog`. Its one
-reader is `gateway.routes.studio.flags.app_exports_allowed`, and each request
-asks it.
+reader is `acb_auth.agent_oauth.studio_exports_allowed`, and each request asks
+it. The gateway calls it through `routes.studio.flags.app_exports_allowed`. The
+agent edge asks it too, so set the flag for both units (BRAIN-9d). Before the
+flip, list each live version that holds `exports` for the owner. The flip opens
+those exports at once, and an outside publish named none of them before it.
 
 The door also needs `STUDIO_ORGS`, and a member who does not own the
 other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
@@ -3101,6 +3112,18 @@ empty.
 
 Its one reader is `gateway.team_channels.flags.team_chats_day_push_allowed`. The
 send step asks it again, so a reload also stops a push that is planned. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
+`TEAM_CHATS_FILES_ORGS` keeps the photos and the files of a linked WhatsApp
+group for each listed org (`team_chats.md` §7.15, FILES-1a). It needs
+`TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. Off, no file is asked for,
+and the door of the files answers a signed 404. The files of before stay, and
+the sweep of the removed files reads no flag. `*` lists every org, and the
+default is empty. Never set `*` while `OBJECT_STORE_ENABLED` is off, because the
+bytes then go to Postgres.
+
+Its one reader is `gateway.team_channels.flags.team_chats_files_allowed`. The
+gateway asks it again before it writes a file, so a reload applies at once. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when

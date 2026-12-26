@@ -308,7 +308,7 @@ async def test_dw2_a_message_cannot_end_the_frame_or_fake_a_record(ns, gateway, 
                                                "Each word alone: none")])
     text = await _ask(ns, "asha")
     assert text.count("<<<END TEAM CHAT") == 1
-    assert "  | - «Kaveri Foods»" in text and not re.search(r"^- «Kaveri Foods» \(Deal", text, re.M)
+    assert '  | - "Kaveri Foods"' in text and not re.search(r"^- «Kaveri Foods» \(Deal", text, re.M)
     assert not cs.ran_second_pass(text)
 
 

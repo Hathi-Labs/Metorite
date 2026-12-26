@@ -93,6 +93,9 @@ machine, the Foreman reports a dead job as ``ended`` with the result ``lost``.
     GET  /projects/agent-seats/{connection_id}/lost-jobs   the jobs to start again
     POST /projects/agent-seats/{connection_id}/lost-jobs   one press starts them
 
+FORGE-10b: the press names the runs that the person saw, and it starts no other
+one. A job with no sign of life for :data:`RECOVER_MAX_AGE_DAYS` days is too old.
+
 The press makes each new run through :func:`start_answer_run` too, with the
 seat, the CLI and the kind of the old order and the reason ``restarted``.
 Fence: ``tests/unit/test_forge_recover_r8.py``.
@@ -102,7 +105,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Annotated, Any
+from uuid import UUID
 
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
@@ -1305,7 +1309,7 @@ async def sync_orders(
 RESTARTED = "restarted"
 #: The fixed system line on the old run of a recover press (§14.2 C7).
 RESTARTED_TEXT = branded(
-    "The agent stopped when its machine restarted. A new run goes on with this work."
+    "The agent stopped before it finished. A new run goes on with this work."
     " Metorite closed this run.")
 #: The result of a job whose process is gone after a restart (§4.10). Only the
 #: Foreman reports it. Silence of a machine is never this word.
@@ -1316,6 +1320,11 @@ RECOVER_RUN_STATUSES: tuple[str, ...] = tuple(
     s for s in ANSWER_RUN_STATUSES if s != "awaiting")
 #: The most jobs of one read or one press: the most jobs of one report (§4.2).
 RECOVER_MAX = 64
+#: The age limit of a lost job (FORGE-10b, §14.2 C10). The age counts from the
+#: last sign of life: the last act of an agent on the run, else the order.
+#: ``ended_at`` is the time of the report, so a machine that was off for a month
+#: reports an old job with a new ``ended_at``.
+RECOVER_MAX_AGE_DAYS = 7
 
 _RECOVER_STATUSES_SQL = ", ".join(f"'{s}'" for s in RECOVER_RUN_STATUSES)
 
@@ -1324,20 +1333,39 @@ _RECOVER_STATUSES_SQL = ", ".join(f"'{s}'" for s in RECOVER_RUN_STATUSES)
 #: :data:`_LAST_ORDER_SQL`), of this seat and member, and stored ``ended`` with
 #: the result ``lost``. The run is of the member, and its status is in
 #: :data:`RECOVER_RUN_STATUSES`. No agent acted on it after the end, and its
-#: task is not closed (the rule of Resume).
+#: task is not closed (the rule of Resume). It is not older than
+#: :data:`RECOVER_MAX_AGE_DAYS`. ``GREATEST`` leaves a null out.
 _LOST_SQL = (
-    "SELECT s.id, s.run_id, s.task_id, s.agent, s.kind, s.ended_at"
+    "SELECT s.id, s.run_id, s.task_id, s.agent, s.kind, s.ended_at,"
+    "       t.title, t.task_number"
     "  FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    "  JOIN pm_tasks t ON t.id = r.task_id"
     f" WHERE {_MINE_SQL} AND s.state = '{ORDER_ENDED}' AND s.result = '{RESULT_LOST}'"
     "   AND r.task_id IS NOT NULL AND lower(r.member_email) = s.member_email"
     f"  AND r.status IN ({_RECOVER_STATUSES_SQL})"
     "   AND (r.last_agent_activity_at IS NULL OR r.last_agent_activity_at <= s.ended_at)"
+    "   AND GREATEST(s.made_at, r.last_agent_activity_at)"
+    f"      > now() - interval '{RECOVER_MAX_AGE_DAYS} days'"
     f"  AND NOT {task_closed_sql('r')}"
     "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_starts n WHERE n.run_id = s.run_id"
     "        AND (n.made_at > s.made_at OR (n.made_at = s.made_at AND n.id < s.id)))"
 )
 _LOST_JOBS_SQL = f"{_LOST_SQL} ORDER BY s.run_id LIMIT {TAKE_READ_MAX}"
 _LOST_ONE_SQL = f"{_LOST_SQL} AND s.run_id = CAST(:rid AS uuid)"
+#: The lost jobs among the runs that the press names (§14.2 C9).
+_LOST_NAMED_SQL = (f"{_LOST_SQL} AND s.run_id = ANY(CAST(:rids AS uuid[]))"
+                   f" ORDER BY s.run_id LIMIT {RECOVER_MAX}")
+
+
+class RestartLostIn(BaseModel):
+    """``POST /projects/agent-seats/{id}/lost-jobs`` (FORGE-10b, §14.2 C9). The
+    member and the tenant never come from this body (R5). A run id opens
+    nothing: the press starts it only when the read of the seat would list it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The runs that the person saw. The press starts no other one.
+    run_ids: Annotated[list[UUID], Field(min_length=1, max_length=RECOVER_MAX)]
 
 
 async def _recover_seat(db: Any, user: UserContext, seat: str) -> str:
@@ -1351,12 +1379,18 @@ async def _recover_seat(db: Any, user: UserContext, seat: str) -> str:
     return me
 
 
-async def _lost_jobs(db: Any, vis: Any, *, seat: str, me: str) -> list[Any]:
+async def _lost_jobs(db: Any, vis: Any, *, seat: str, me: str,
+                     named: list[UUID] | None = None) -> list[Any]:
     """At most :data:`RECOVER_MAX` lost jobs of *seat*, in the order of the run
-    ids. Each task passes the visibility of the person, and its project is not
-    archived (``forge_checks.member_sees_project``)."""
+    ids. With *named*, only those among these runs. Each task passes the
+    visibility of the person, and its project is not archived
+    (``forge_checks.member_sees_project``)."""
     out: list[Any] = []
-    for row in (await db.execute(text(_LOST_JOBS_SQL), {"seat": seat, "me": me})).fetchall():
+    binds: dict[str, Any] = {"seat": seat, "me": me}
+    if named is not None:
+        binds["rids"] = [str(n) for n in named]
+    sql = _LOST_JOBS_SQL if named is None else _LOST_NAMED_SQL
+    for row in (await db.execute(text(sql), binds)).fetchall():
         if len(out) >= RECOVER_MAX:
             break
         if await member_sees_project(db, vis, str(row.task_id)) is not None:
@@ -1368,8 +1402,9 @@ async def _lost_jobs(db: Any, vis: Any, *, seat: str, me: str) -> list[Any]:
 async def list_lost_jobs(
     connection_id: str, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """The jobs that ended when the machine of an own seat restarted, and that
-    one press starts again (FORGE-10a). It writes nothing.
+    """The agents of an own seat that stopped before they finished, and that one
+    press starts again (FORGE-10a). It writes nothing. A person must see what
+    they start, so each row names its task (FORGE-10b).
 
     404 with the flag off. 403 ``member_only`` for a signed agent, and
     ``not_your_machine`` for a seat that is not a live seat of the caller.
@@ -1384,14 +1419,19 @@ async def list_lost_jobs(
     return {"jobs": [{
         "start_id": str(r.id), "run_id": str(r.run_id), "task_id": str(r.task_id),
         "agent": r.agent, "kind": r.kind, "ended_at": _iso(r.ended_at),
+        "title": r.title, "task_number": r.task_number,
     } for r in rows]}
 
 
 @router.post("/agent-seats/{connection_id}/lost-jobs", dependencies=_GATES)
 async def restart_lost_jobs(
-    connection_id: str, user: UserContext = Depends(get_current_user),
+    connection_id: str, body: RestartLostIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """One press starts each lost job of an own seat again (FORGE-10a).
+    """One press starts the lost jobs that the person saw again (FORGE-10a).
+
+    ``run_ids`` names them (FORGE-10b). A job that got lost after the person
+    looked stays, and ``left`` counts it. A named run that is not a lost job of
+    this seat gets nothing, and the answer does not name it.
 
     :func:`start_answer_run` makes each new run and its order. It locks the
     run first and tests the job again, so a second press at the same moment
@@ -1410,7 +1450,7 @@ async def restart_lost_jobs(
     async with _tenant_session() as db:
         me = await _recover_seat(db, user, seat)
         vis = await resolve_visibility(db, user)
-        for row in await _lost_jobs(db, vis, seat=seat, me=me):
+        for row in await _lost_jobs(db, vis, seat=seat, me=me, named=body.run_ids):
             new = await start_answer_run(db, str(row.run_id), member=me, lost_at=seat)
             order = await order_of_run(db, new, on=True) if new is not None else None
             if order is not None:
