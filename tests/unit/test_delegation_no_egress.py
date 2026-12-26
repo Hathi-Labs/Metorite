@@ -194,6 +194,8 @@ EXPECTED_OPEN_WORLD = frozenset({
     # a start leaves Metorite for a machine that holds a shell. A covered run
     # never holds it.
     "start_agent",
+    # FORGE-10b (§14.2): a restart opens the same machine again.
+    "restart_agents",
 })
 
 #: Registry entries that live in another repo. CI cannot read their tools,
@@ -1022,12 +1024,13 @@ def test_a_covered_run_holds_no_coding_agent_tool_on_the_flag(
 ) -> None:
     """FORGE-W4 (metorite_forge.md section 11.5). A covered run reads member data
     in a sandbox, and an agent on a machine of the member is a way out of it. So
-    with AGENT_CHAT_START_ORGS on, a covered chat run holds none of the four
-    tools, the two reads too. A run of an org that the sandbox does not cover
+    with AGENT_CHAT_START_ORGS on, a covered chat run holds none of the six
+    tools, the three reads too. A run of an org that the sandbox does not cover
     holds them. Mutation: drop the cover from ``_member_chat_tools_open`` -> red."""
     from acb_common.settings import get_settings
 
-    four = {"agent_places", "agent_sessions", "start_agent", "stop_agent"}
+    six = {"agent_places", "agent_sessions", "start_agent", "stop_agent",
+           "stopped_agents", "restart_agents"}
     _register_every_annotation()
     monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", "*")
     pa = _Model([_say("ok")])
@@ -1035,7 +1038,7 @@ def test_a_covered_run_holds_no_coding_agent_tool_on_the_flag(
     _run_parent(org)
     offered = _offered(pa.bodies[0])
     assert ("run_command" in offered) is covered, "non-vacuity: the cover of the run"
-    assert offered & four == (set() if covered else four)
+    assert offered & six == (set() if covered else six)
     if covered:
         assert offered == COVERED_PROJECTS_TOOLS, sorted(offered - COVERED_PROJECTS_TOOLS)
 
