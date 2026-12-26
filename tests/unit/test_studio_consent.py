@@ -364,6 +364,26 @@ def test_a_bulk_action_counts_its_action_and_no_bulk_changes_nothing() -> None:
     assert consent(raw)["sends"]["unknown"] == ["5"]
 
 
+def test_a_role_that_gets_to_write_is_named_also_with_the_first_access_list() -> None:
+    """Task 6814. `note` is open, so an install lets only its editors write it. Mutations: no
+    ``_writer_lines`` -> the first assert is red. ``_writers`` that ignores ``write`` -> the
+    second is red."""
+    def note(*grants: dict) -> dict:
+        return _m(objects=[_m()["objects"][0], {
+            "name": "note", "fields": [{"key": "t", "type": "text"}], **({"access": list(grants)} if grants else {})}])
+
+    read, write = {"role": "clerk", "read": "all"}, {"role": "clerk", "read": "all", "write": "all"}
+    assert validate_manifest(note(write)) == []
+    assert widens(note(), note(write)) == ["Lets the role `clerk` change the records of `note`."]
+    assert widens(note(), note(read)) == [], "a first list that only limits a read asks nothing"
+    assert widens(note(write), note(read)) == ["Changes who can see `note`."]
+    assert widens(note(write), note(write)) == []
+    # A new object has its own lines, and a shape that nobody can read counts as a write.
+    assert not [x for x in widens(_m(objects=[_m()["objects"][0]]), note(write)) if x.startswith("Lets")]
+    assert widens(note(), note({"role": "clerk", "read": "all", "write": {"where": "x"}}))
+    assert consent_hash(note(write)) != consent_hash(note(read))
+
+
 def test_a_link_a_grant_change_knowledge_and_a_hook_widen() -> None:
     linked = _m(objects=[
         {"name": "order", "access": [{"role": "clerk", "read": "all"}],
@@ -379,7 +399,8 @@ def test_a_link_a_grant_change_knowledge_and_a_hook_widen() -> None:
          "access": [{"role": "clerk", "read": "all", "write": "all"}]},
         {"name": "note", "fields": [{"key": "t", "type": "text"}]},
     ])
-    assert widens(_m(), regrant) == ["Changes who can see `order`."]
+    assert widens(_m(), regrant) == [
+        "Changes who can see `order`.", "Lets the role `clerk` change the records of `order`."]
     known = _m(skill={"description": "d", "knowledge": ["handbook"]})
     assert widens(_m(), known) == ["The skill reads the knowledge `handbook`."]
     hooked = _m(extends="crm", contributes={"jobs": [{"verb": "x"}]}, overrides=[{"a": 1}])
