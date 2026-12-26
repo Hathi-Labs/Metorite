@@ -689,7 +689,7 @@ async def read_prepared(package_id: str, backup_id: str,
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
             # SHARE-2c-2: what the press opens, as the answer of a publish names it (`exported`: BRAIN-9d).
             "sync": {k: v for k, v in waits["answer"]["sync"].items()
-                     if k in ("revealed", "lowered", "exported")},
+                     if k in ("revealed", "lowered", "exported", "copied")},
             # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.
             "closed_objects": closed_objects(*sides), "more_roles": _more_roles(*sides),
             "stale_views": waits["stale_views"],

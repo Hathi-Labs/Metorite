@@ -42,7 +42,12 @@ from typing import Any
 from acb_common import studio_query
 from acb_common.studio_access import SURFACE_EXPORT, AccessChanged, Viewer
 from acb_common.studio_fields import NORMAL, RESTRICTED, FieldSpec
-from acb_common.studio_manifest import EXPORT_OPS, EXPORT_REFUSED_TYPES, exported_fields
+from acb_common.studio_manifest import (
+    EXPORT_OPS,
+    EXPORT_REFUSED_TYPES,
+    copy_allowed,
+    exported_fields,
+)
 from acb_common.studio_rules import stored_rules
 from acb_common.studio_sensitivity import LevelObject, package_levels, raw_levels
 
@@ -117,12 +122,15 @@ def _names(manifest: Mapping[str, Any]) -> list[str]:
                               if isinstance(e, Mapping) and isinstance(e.get("object"), str)))
 
 
-def newly_given(before: Mapping[str, Any] | None, after: Mapping[str, Any]) -> list[list[str]]:
+def newly_given(before: Mapping[str, Any] | None, after: Mapping[str, Any],
+                copy: bool = False) -> list[list[str]]:
     """BRAIN-9d. Each object and field that *after* lets other apps read and *before*
-    did not, sorted. *before* None is a first version. Pure. ⚠️ Run it in a thread, as
+    did not, sorted. With *copy*, only the entries with the mark count: what other apps can
+    keep a copy of (BRAIN-9c). *before* None is a first version. Pure. ⚠️ Run it in a thread, as
     :func:`_open_now`."""
     def given(manifest: Mapping[str, Any] | None) -> set[tuple[str, str]]:
-        names = _names(manifest) if manifest else []
+        names = [n for n in (_names(manifest) if manifest else [])
+                 if not copy or copy_allowed((manifest or {}).get("exports"), n, frozenset())]
         said = raw_levels(manifest) if names and manifest else {}
         return {(n, k) for n in names for k in exported_fields(manifest, n, said) or ()}
     return [list(row) for row in sorted(given(after) - given(before))]

@@ -84,6 +84,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from acb_common import BOX_TOKEN_RE, app_manifests, get_settings
 from acb_common import brand as _brand
+from acb_common.studio_flags import app_exports_on
 
 # ── Scopes (spec §8) ────────────────────────────────────────────────────────
 
@@ -1088,12 +1089,11 @@ def studio_migrate_allowed(organization_id: object) -> bool:
 
 def studio_exports_allowed(organization_id: object) -> bool:
     """True when ``STUDIO_APP_EXPORTS_ORGS`` holds *organization_id* or ``*``
-    (BRAIN-9a). The ONE reader of the flag, for both units. The edge names the
-    exports of a publish only then (BRAIN-9d), and
-    ``gateway.routes.studio.flags.app_exports_allowed`` calls it. Fence:
+    (BRAIN-9a). For the edge, which names the exports of a publish only then
+    (BRAIN-9d). The one reader of the setting is
+    ``acb_common.studio_flags.app_exports_on``. Fence:
     ``tests/unit/test_flag_reload.py``."""
-    return _studio_listed(getattr(get_settings(), "studio_app_exports_orgs", ""),
-                          organization_id)
+    return app_exports_on(organization_id)
 
 
 def studio_handover_any() -> bool:
