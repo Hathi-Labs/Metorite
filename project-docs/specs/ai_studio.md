@@ -2299,7 +2299,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9b** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-24, task 6660) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
 | **BRAIN-9c** | open | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9c.md) |
 | **BRAIN-10** | open, three slices, audited 2026-12-24 | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
-| **BRAIN-11** | 🔨 BUILT, dark until `MY_DAY_PROVIDERS` lists `studio_late` (2026-12-26, task 6597). Task 6860 before the flip | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
+| **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
