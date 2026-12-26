@@ -7,7 +7,8 @@ queries. The card (OB-2) and the chat (OB-5) read the same function.
 The org and the member come from the session (R5, R11). The request names
 neither. The route needs no feature, as ``/shell/feed/prefs`` needs none, and
 each step carries its own audience. A signed agent has no setup list, so it
-gets 404. No caller reads the route yet, so it is dark by having no reader.
+gets 404. The card reads it, and so does the chat tool ``home_read`` (OB-5).
+Each of the two has its own flag.
 
 Fence: ``tests/unit/test_setup_status_r8.py`` and
 ``tests/unit/test_setup_status_source.py``.

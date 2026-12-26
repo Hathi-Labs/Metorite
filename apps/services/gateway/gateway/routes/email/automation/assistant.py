@@ -531,6 +531,9 @@ async def put_assistant_settings(
         # marker AND a value. The upsert keeps a stamp that exists (COALESCE),
         # so no body clears it, and a body with no marker leaves it as it is.
         choice = req.auto_run_choice is True and req.auto_run is not None
+        # SG-3e: a draft from before this save can hold the old signature.
+        from gateway.routes.email.signature import keep_pasted
+        await keep_pasted(db, req.account_id, signature)
         saved = (await db.execute(text(
             """INSERT INTO email_assistant_settings
                  (account_id, about, signature, auto_run, auto_run_chosen_at,

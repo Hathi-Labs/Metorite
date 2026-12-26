@@ -607,13 +607,27 @@ def templates_on(org: object = None) -> bool:
     *org* defaults to the bound tenant, and no request field reaches it (R5).
     It fails closed: a fault, or no tenant under a list of ids, reads as off.
     """
+    return _flag_holds("email_signature_templates_orgs", org)
+
+
+def earlier_custom_on(org: object = None) -> bool:
+    """True when the list of earlier signatures also holds PASTED ones (SG-3e).
+    THE reader of ``EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS``, in the form of
+    :func:`templates_on`.
+
+    It counts only where :func:`templates_on` is true, because the resolver
+    reads no row without that flag. Off, nothing stores or reads an ``{html}``
+    entry."""
+    return templates_on(org) and _flag_holds("email_signature_earlier_custom_orgs", org)
+
+
+def _flag_holds(name: str, org: object) -> bool:
+    """True when the org list of the setting *name* holds *org*."""
     try:
         from acb_common import get_settings
         from acb_common.assistant_profile import _parse_orgs
 
-        orgs = _parse_orgs(
-            str(getattr(get_settings(), "email_signature_templates_orgs", "") or ""),
-            star=True)
+        orgs = _parse_orgs(str(getattr(get_settings(), name, "") or ""), star=True)
         if not orgs or "*" in orgs:
             return bool(orgs)
         if org is None:
@@ -1005,10 +1019,44 @@ def _drawn(layout: Any, fields: Any) -> tuple[str, str] | None:
 
 #: The most entries of ``earlier_renders``. The CHECK of the column has it too.
 EARLIER_MAX = 3
+#: The most bytes of ``earlier_renders`` as text, from the same CHECK.
+EARLIER_BYTES = 51200
 
 
-def _entries_of(value: Any) -> list[dict[str, Any]]:
-    """The ``{layout, fields}`` entries of ``earlier_renders``, newest first."""
+def _pasted_html(value: Any) -> str:
+    """A pasted signature through the clean of a save (D-EM-70), or ``""``. A
+    signature from before SG-1 was never cleaned, and a stored entry gets no
+    more trust. Plain text stays, because the send escapes it."""
+    if not isinstance(value, str) or not _looks_html(value):
+        return value if isinstance(value, str) else ""
+    try:
+        return clean_signature_html(value)
+    except Exception:
+        _log.warning("email.signature_earlier_not_readable")
+        return ""
+
+
+#: A contact fact in the visible text of a signature: six digits or more in one
+#: line, an ``@``, or an address that starts with ``www.`` or ``http``. A bare
+#: ``contoso.com`` is none, because ``v.kumar`` and ``Dr.med`` look the same.
+_CONTACT_FACT = re.compile(
+    r"(?:[0-9](?:[^\S\n]|[-+.()/\u2010-\u2013])*){6}|@|(?<![^\W_])(?i:www\.|https?://)[^\W_]")
+
+
+def _pasted_text(signature: str) -> str:
+    """The text of an old PASTED signature that can count, or ``""`` (SG-3e).
+
+    It needs two lines or more, and a contact fact in the text. A member and
+    the AI also type "Best regards," above a name, and a match there drops the
+    signature of now. An image, or an address that only a link holds, is no
+    fact, because the typed lines look the same without it."""
+    seen = signature_text(signature)
+    return seen if "\n" in seen and _CONTACT_FACT.search(seen.translate(_PLAIN)) else ""
+
+
+def _entries_of(value: Any, *, pasted: bool = False) -> list[dict[str, Any]]:
+    """The entries of ``earlier_renders``, newest first: ``{layout, fields}``,
+    and ``{html}`` with ``pasted`` (:func:`earlier_custom_on`)."""
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -1016,7 +1064,8 @@ def _entries_of(value: Any) -> list[dict[str, Any]]:
             return []
     if not isinstance(value, list):
         return []
-    return [{"layout": e.get("layout"), "fields": _fields_of(e.get("fields"))}
+    return [{"html": _pasted_html(e["html"])} if pasted and "html" in e
+            else {"layout": e.get("layout"), "fields": _fields_of(e.get("fields"))}
             for e in value if isinstance(e, dict)][:EARLIER_MAX]
 
 
@@ -1028,13 +1077,18 @@ def _with_earlier(forms: SignatureForms, value: Any) -> SignatureForms:
     A form of ONE line is here only when the renderer put its separator between
     two values, as in the compact "Ravi Kumar · Lead". Any other line can
     be a name, and a member also ends a text with a name: "Thanks,", and "Ravi
-    Kumar" under it. The settings answer names the texts of this list, so the
-    composer follows."""
+    Kumar" under it. :func:`_pasted_text` holds the rule of a pasted one.
+    The settings answer names the texts of this list, so the composer
+    follows."""
     from gateway.routes.email.signature_render import SHORT_LAYOUT, joins_values
 
     known = {signature_text(f) for f in forms.held()} | {""}
     found: dict[str, str] = {}
-    for entry in _entries_of(value):
+    for entry in _entries_of(value, pasted=earlier_custom_on()):
+        if "html" in entry:
+            if (seen := _pasted_text(entry["html"])) not in known:
+                found.setdefault(seen, entry["html"])
+            continue
         drawn = _drawn(entry["layout"], entry["fields"]) or ()
         for form, layout in zip(drawn, (entry["layout"], SHORT_LAYOUT), strict=False):
             if (seen := signature_text(form)) not in known and (
@@ -1106,7 +1160,8 @@ async def resolve_signature(db: Any, account_id: str, kind: str) -> str:
 
 # ── The row of one mailbox: the read and the one write (WS-17 SG-3a) ────────
 
-#: The ONE write of ``email_signature_settings`` (§23.3.10). The column default
+#: The write of a layout save (§23.3.10). :data:`SAVE_EARLIER_SQL` and
+#: :data:`CLEAR_PASTED_SQL` write the list alone. The column default
 #: gives ``organization_id`` from the bound tenant, and the policy WITH CHECK
 #: refuses any other org, so no request field reaches the tenant (R5). The
 #: caller has proved manage access to the mailbox in the same session.
@@ -1131,8 +1186,33 @@ LOCK_SETTINGS_SQL = (
     "RETURNING mode, layout, fields, earlier_renders")
 
 
+def _entry_texts(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The texts of one entry, or None when it can find no draft: a layout that
+    does not render, or a pasted signature that never counts
+    (:func:`_pasted_text`)."""
+    if "html" in entry:
+        seen = _pasted_text(entry["html"])
+        return (seen,) if seen else None
+    drawn = _drawn(entry["layout"], entry["fields"])
+    return drawn and tuple(signature_text(f) for f in drawn)
+
+
+def _distinct(
+    entries: list[dict[str, Any]], new: tuple[str, ...] | None,
+) -> list[dict[str, Any]]:
+    """``entries`` with no two of one text, and none with the text of ``new``."""
+    seen: set[tuple[str, ...] | None] = {None, new}
+    kept = []
+    for entry in entries:
+        if (of_entry := _entry_texts(entry)) not in seen:
+            seen.add(of_entry)
+            kept.append(entry)
+    return kept[:EARLIER_MAX]
+
+
 def _next_earlier(
     before: Any, *, mode: str, layout: str | None, fields: Mapping[str, Any],
+    pasted: str | None = None,
 ) -> list[dict[str, Any]]:
     """The ``earlier_renders`` after a save, newest first (SG-3d). ``before``
     is the row that the save replaces.
@@ -1140,21 +1220,124 @@ def _next_earlier(
     The old signature goes in when it was live and its TEXT goes away: an
     edit, another layout, or a change to ``custom``. A new logo or colour
     keeps the text, so the text still finds the current form. No two entries
-    have one text, and none has the text of the new signature."""
-    def texts(of_layout: Any, of_fields: Any) -> tuple[str, ...] | None:
-        drawn = _drawn(of_layout, of_fields)
-        return drawn and tuple(signature_text(f) for f in drawn)
+    have one text, and none has the text of the new signature.
 
-    entries = _entries_of(getattr(before, "earlier_renders", None))
+    ``pasted`` (SG-3e) is the pasted signature that a move to a layout
+    replaces, or ``""``. None is the flag off, and then no ``{html}`` entry
+    stays."""
+    entries = _entries_of(getattr(before, "earlier_renders", None), pasted=pasted is not None)
     if getattr(before, "mode", None) == "template":
         entries.insert(0, {"layout": before.layout, "fields": _fields_of(before.fields)})
-    seen = {None, texts(layout, fields) if mode == "template" else None}
-    kept = []
-    for entry in entries:
-        if (of_entry := texts(entry["layout"], entry["fields"])) not in seen:
-            seen.add(of_entry)
-            kept.append(entry)
-    return kept[:EARLIER_MAX]
+    if pasted:
+        entries.insert(0, {"html": _pasted_html(pasted)})
+    return _distinct(entries, _entry_texts({"layout": layout, "fields": fields})
+                     if mode == "template" else None)
+
+
+#: The bytes of each entry, as the CHECK of the column counts them. Postgres
+#: writes a number or a character in its own way, so Python cannot count them.
+_ENTRY_BYTES_SQL = (
+    "SELECT octet_length(e.value::text) AS n FROM jsonb_array_elements("
+    "CAST(:earlier AS jsonb)) WITH ORDINALITY AS e(value, at) ORDER BY e.at")
+
+
+async def _fitting(db: Any, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``entries`` without the ones that the CHECK of the column would refuse,
+    so a save never fails because of the list (SG-3e). An entry that does not
+    fit alone goes out. Then the oldest go out until the list fits. Three
+    layout entries always fit."""
+    if not any("html" in entry for entry in entries):
+        return entries
+    rows = (await db.execute(text(_ENTRY_BYTES_SQL), {
+        "earlier": json.dumps(entries, allow_nan=False)})).fetchall()
+    # Each entry has ", " or a bracket beside it.
+    sized = [(entry, int(row.n) + 2) for entry, row in zip(entries, rows, strict=True)]
+    kept = [pair for pair in sized if pair[1] <= EARLIER_BYTES]
+    while sum(n for _, n in kept) > EARLIER_BYTES:
+        kept.pop()
+    if len(kept) < len(sized):
+        _log.warning("email.signature_earlier_too_large", dropped=len(sized) - len(kept))
+    return [entry for entry, _ in kept]
+
+
+#: The read of the pasted signature that a save replaces (SG-3e). It locks the
+#: row, so a second save waits, and then it reads what the first one wrote.
+LOCK_STORED_SQL = STORED_SIGNATURE_SQL + " FOR UPDATE"
+
+#: The write of the list alone. It names no other column of the row.
+SAVE_EARLIER_SQL = (
+    "UPDATE email_signature_settings SET earlier_renders = CAST(:earlier AS jsonb) "
+    "WHERE account_id = CAST(:aid AS uuid)")
+
+#: Takes each ``{html}`` entry out of the list. The layout entries stay, and no
+#: row is made.
+CLEAR_PASTED_SQL = (
+    "UPDATE email_signature_settings SET earlier_renders = ("
+    "SELECT jsonb_agg(e.value ORDER BY e.at) FROM jsonb_array_elements(earlier_renders) "
+    "WITH ORDINALITY AS e(value, at) WHERE e.value -> 'html' IS NULL) "
+    "WHERE account_id = CAST(:aid AS uuid) "
+    "AND jsonb_path_exists(earlier_renders, '$[*].html')")
+
+
+async def keep_pasted(db: Any, account_id: str, new: str | None) -> None:
+    """Put the pasted signature that a save replaces into ``earlier_renders``
+    (SG-3e). THE one seam of each writer of ``email_assistant_settings.signature``.
+
+    ``PUT /email/assistant/settings`` calls it before its upsert, in the same
+    transaction, after its check of the mailbox. ``new`` is the signature that
+    the upsert stores.
+
+    * With the flag off, it runs no SQL.
+    * A member who clears the signature wants it gone. With no text and no
+      image in ``new``, each ``{html}`` entry goes out, and nothing goes in.
+    * In a ``template`` mailbox no mail carried the pasted signature, so
+      nothing goes in. :func:`save_settings` kept the one that was live, at
+      the move to the layout.
+    * It keeps the old signature only when its TEXT goes away. A new link or
+      image keeps the text, so the text still finds the signature of now.
+    * The lock of the stored row comes first, and then the lock of
+      :func:`save_settings`. A clear takes both too, so a move to a layout at
+      the same time never stores the signature that the clear takes away.
+      A mailbox with no row in
+      ``email_signature_settings`` gets the default one, which reads as no row
+      does. A clear of a stored signature makes that row too. Any other save
+      with nothing to keep makes no row.
+    * It runs in a savepoint. A fault leaves the list as it was, and the save
+      goes on. A clear that fails has its own log event, because the entries
+      stay. The next empty save takes them out."""
+    if not earlier_custom_on():
+        return
+    clear = False
+    try:
+        shown = _pasted_html(new)
+        now = (signature_text(shown),)
+        clear = not now[0] and "<img" not in shown
+        async with db.begin_nested():
+            row = (await db.execute(text(LOCK_STORED_SQL), {"aid": account_id})).fetchone()
+            old = {"html": _pasted_html(getattr(row, "signature", None))}
+            if clear:
+                if signature_text(old["html"]) or "<img" in old["html"]:
+                    await db.execute(text(LOCK_SETTINGS_SQL), {"aid": account_id})
+                await db.execute(text(CLEAR_PASTED_SQL), {"aid": account_id})
+                return
+            if (_entry_texts(old) or now) == now:
+                return
+            before = (await db.execute(text(LOCK_SETTINGS_SQL), {"aid": account_id})).fetchone()
+            if getattr(before, "mode", None) == "template":
+                return
+            entries = _entries_of(getattr(before, "earlier_renders", None), pasted=True)
+            earlier = await _fitting(db, _distinct([old, *entries], now))
+            await db.execute(text(SAVE_EARLIER_SQL), {
+                "aid": account_id,
+                "earlier": json.dumps(earlier, allow_nan=False) if earlier else None})
+    except Exception as exc:
+        if clear:
+            from acb_common.db import current_tenant
+
+            _log.warning("email.signature_clear_failed", account_id=str(account_id),
+                         org=current_tenant(), error=type(exc).__name__)
+            return
+        _log.warning("email.signature_earlier_not_kept", error=type(exc).__name__)
 
 
 def no_row_settings() -> dict[str, Any]:
@@ -1192,9 +1375,21 @@ async def save_settings(
     caller. It has checked the flag, the body and the mailbox. A value that a
     CHECK of migration 393 refuses raises the driver's error, and the route
     maps it to a 4xx. The signature that this save replaces goes into
-    ``earlier_renders`` in the same transaction, under the lock of the row."""
+    ``earlier_renders`` in the same transaction, under the lock of the row. On
+    a move from ``custom`` to a layout that is the pasted one (SG-3e). A fault
+    of that part leaves the list with the layout entries only, which always
+    fit, and the save goes on."""
     before = (await db.execute(text(LOCK_SETTINGS_SQL), {"aid": account_id})).fetchone()
     earlier = _next_earlier(before, mode=mode, layout=layout, fields=fields)
+    if earlier_custom_on():
+        leaves = getattr(before, "mode", None) == "custom" and mode != "custom"
+        try:
+            async with db.begin_nested():
+                pasted = await stored_signature(db, account_id) if leaves else ""
+                earlier = await _fitting(db, _next_earlier(
+                    before, mode=mode, layout=layout, fields=fields, pasted=pasted))
+        except Exception as exc:
+            _log.warning("email.signature_earlier_not_kept", error=type(exc).__name__)
     row = (await db.execute(text(SAVE_SETTINGS_SQL), {
         "aid": account_id, "mode": mode, "layout": layout,
         "fields": json.dumps(dict(fields), allow_nan=False), "reply_mode": reply_mode,
