@@ -108,7 +108,7 @@ const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go
 
 /** Start the restore, or read the job of `key`, until it ends. */
 export async function restoreBackup(
-  pkg: string, id: string, key: string,
+  pkg: string, id: string, key: string, liveVersion: number,
   deps: { fetchImpl?: typeof fetch; wait?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
 ): Promise<RestoreEnd> {
   const { fetchImpl = fetch, wait = pause, signal } = deps;
@@ -118,7 +118,7 @@ export async function restoreBackup(
     let body: unknown;
     try {
       const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}/restore`), {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }), signal,
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, live_version: liveVersion }), signal,
       });
       status = res.status;
       body = await res.json().catch(() => null);
@@ -150,14 +150,21 @@ export async function restoreBackup(
   return { kind: "unknown", message: RESTORE_LONG };
 }
 
-/** What a restore of this backup opens and closes, for the owner to read before the press (S3f). Null when the read failed. */
-export async function readRestore(pkg: string, id: string, fetchImpl: typeof fetch = fetch): Promise<SensitiveChange | null> {
+/** What a restore opens and closes, and the live version that it is true for. The press sends that version. */
+export interface RestoreChange extends SensitiveChange { liveVersion: number }
+
+/** Read what a restore of this backup opens and closes, for the owner before the press (S3f). Else the words of the failure. */
+export async function readRestore(pkg: string, id: string, fetchImpl: typeof fetch = fetch): Promise<RestoreChange | string> {
   try {
     const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}`));
     const body: unknown = res.ok ? await res.json().catch(() => null) : null;
-    return isObject(body) && isObject(body.restore) ? opensAndCloses(body.restore, "ahead") : null;
+    if (isObject(body) && isObject(body.restore) && typeof body.restore.live_version === "number") {
+      return { ...opensAndCloses(body.restore, "ahead"), liveVersion: body.restore.live_version };
+    }
+    // The backup can be gone. A 5xx says nothing, so its words are ours.
+    return (res.status >= 400 && res.status < 500 ? plain(serverMessage(await res.json().catch(() => null))) : null) ?? OPENS_FAILED;
   } catch {
-    return null;
+    return OPENS_FAILED;
   }
 }
 
@@ -206,10 +213,11 @@ export const preparedOf = (list: BackupList | null): string | null =>
 export const LIST_WAIT_MS = 2_000;
 
 /** The prepared version of now, for the press of Publish: an agent can prepare one while the page is open. A slow
- * list gives the one that the page knows. An app with no backups for this member asks nothing. */
+ * or failed list gives the one that the page knows. An app with no backups for this member asks nothing. */
 export async function freshPrepared(known: BackupList | null, load: () => Promise<BackupList>, wait: (ms: number) => Promise<void> = pause): Promise<string | null> {
   if (known?.kind === "off") return null;
-  return preparedOf(await Promise.race([load(), wait(LIST_WAIT_MS).then(() => known)]));
+  const got = await Promise.race([load(), wait(LIST_WAIT_MS).then(() => known)]);
+  return preparedOf(got?.kind === "failed" ? known : got);
 }
 
 /** A backup with no published version cannot come back. */

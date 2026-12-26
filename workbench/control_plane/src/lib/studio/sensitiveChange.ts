@@ -10,7 +10,7 @@ import { cleanName, NO_ROLE_LOSES } from "./manifestDiff";
 import { openedLines } from "./publish";
 
 export interface SensitiveChange {
-  /** Each role that reads a sensitive field, and each level that goes down. */
+  /** Each role, or set of roles, that reads a sensitive field, and each level that goes down. */
   opens: string[];
   /** The open tables that take roles: a person with no role loses the records. */
   closes: string[];
@@ -34,9 +34,13 @@ export function opensAndCloses(raw: Record<string, unknown>, when: "ahead" | "do
   const sync = isObject(raw.sync) ? raw.sync : {};
   const labelled = (v: unknown): unknown[] =>
     list(v).map((r) => (Array.isArray(r) && typeof r[0] === "string" ? [named(r[0]), ...r.slice(1)] : r));
+  // No role reads these alone, so no line above names them.
+  const both = list(raw.more_roles).filter((r): r is [string, string] => Array.isArray(r) && r.length === 2 && r.every((x) => typeof x === "string"))
+    .map(([table, key]) => (when === "ahead" ? `A member with more than one role will read the field «${key}» in «${named(table)}».`
+      : `A member with more than one role reads the field «${key}» in «${named(table)}» now.`));
   return {
-    opens: when === "ahead" ? openedLines(sync, named)
-      : openedLines({ revealed: labelled(sync.revealed), lowered: labelled(sync.lowered) }),
+    opens: [...(when === "ahead" ? openedLines(sync, named)
+      : openedLines({ revealed: labelled(sync.revealed), lowered: labelled(sync.lowered) })), ...both],
     closes: list(raw.closed_objects).filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => `«${named(t)}» ${when === "ahead" ? "closes" : "closed"}: ${NO_ROLE_LOSES}.`),
   };

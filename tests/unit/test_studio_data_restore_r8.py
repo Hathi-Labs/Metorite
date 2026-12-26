@@ -1111,6 +1111,50 @@ def test_r8_a_restore_says_who_reads_a_sensitive_field_again(world, monkeypatch)
     assert detail["revealed"] == ["case.hr.pay"]
 
 
+def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> None:  # noqa: F811
+    """S3f. `total` adds two personal fields, and `hr` and `boss` read one each. The backup reveals
+    `total` to `hr`, who still needs both. So no role reads it alone, and a member with both roles does.
+    A restore also refuses when a newer version went live after the read. Mutation: no
+    ``more_roles`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    def table(total: bool) -> Any:
+        def change(d: Any) -> None:
+            d["objects"] = [o for o in d["objects"] if o["name"] != "wage"]
+            d["objects"].append({
+                "name": "wage", "fields": [
+                    {"key": "a", "type": "number", "sensitivity": "personal"},
+                    {"key": "b", "type": "number", "sensitivity": "personal"}, {"key": "total", "type": "number"}],
+                "rules": [{"name": "sum", "kind": "formula", "target": "total", "rounding": "half_up",
+                           "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "b"}]}}],
+                "access": [{"role": "hr", "read": "all", "reveal": ["a", *(["total"] if total else [])]},
+                           {"role": "boss", "read": "all", "reveal": ["b"]}]})
+            d["roles"] = sorted({*d.get("roles", []), "hr", "boss"})
+        return change
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, table(True)), None))
+        bid = (await _export(world))["backup_id"]
+        live = _ok(await _publish(world, await _draft(world, table(False)), None))["version"]["version"]
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        mark = _state(world)
+        old = await _call(world.a, OWEN, _route, package_id=world.pid, backup_id=bid,
+                          request=_Body({"key": "restore-old", "live_version": live - 1}))
+        bad = await _call(world.a, OWEN, _route, package_id=world.pid, backup_id=bid,
+                          request=_Body({"key": "restore-bad", "live_version": True}))
+        assert _state(world) == mark
+        done = _ok(await _call(world.a, OWEN, _route, package_id=world.pid, backup_id=bid,
+                               request=_Body({"key": "restore-new", "live_version": live})))
+        return live, early["restore"], old, bad, done
+
+    live, early, old, bad, done = _run(world, go)
+    assert early["live_version"] == live
+    assert early["sync"] == done["sync"] == {"revealed": [], "lowered": []}
+    assert early["more_roles"] == done["more_roles"] == [["wage", "total"]]
+    _no(old, "app_changed")
+    assert bad.status_code == 422
+
+
 def test_r8_the_read_of_a_table_that_went_equals_the_restore(world, monkeypatch) -> None:  # noqa: F811
     """S3f. The table went after the backup and came back with no level, then the backup of the
     old version comes back. The version names the level of the store, so ``declared_levels`` never

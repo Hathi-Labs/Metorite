@@ -432,9 +432,9 @@ describe("/studio/build", () => {
     expect(read("components/ShellSheets.tsx")).toContain("{versions}");
   });
   it("publishes from Share through the one dialog, with its block", () => {
-    expect(page).toContain("publishBlock={block} onPublish={() => { void openPublish(); }}");
+    expect(page).toContain("publishBlock={block} onPublish={openPublish}");
     // S3f: a version that an agent prepared after the page opened comes first in the box.
-    expect(page).toContain("setPrepared(await freshPrepared(backups.list, backups.load));\n    setPublishOpen(true);");
+    expect(page).toContain("void freshPrepared(backups.list, backups.load).then(setPrepared);");
     const sheets = read("components/ShellSheets.tsx");
     expect(sheets).toContain("disabled={block !== null}");
     expect(sheets).toContain('<InstallConsent pkg={pkg} scope="org" />');

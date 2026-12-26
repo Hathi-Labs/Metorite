@@ -181,12 +181,13 @@ function Ide({ pkg }: { pkg: string }) {
   // STU-MCP S3c: the backups of the data. The entry shows only when the server gives the list.
   const backups = useDataBackups(pkg);
   const [backupsOpen, setBackupsOpen] = useState(false);
-  /** The prepared version that the Publish box shows (S3d). Read at the press, so the box never swaps under the pointer. */
-  const [prepared, setPrepared] = useState<string | null>(null);
-  const openPublish = async () => {
+  /** The prepared version that the Publish box shows (S3d). Read at the press, and undefined while that read runs, so the draft never shows first. */
+  const [prepared, setPrepared] = useState<string | null | undefined>(null);
+  const openPublish = () => {
     setPublishProblems([]);
-    setPrepared(await freshPrepared(backups.list, backups.load));
+    setPrepared(undefined);
     setPublishOpen(true);
+    void freshPrepared(backups.list, backups.load).then(setPrepared);
   };
   const backupItems = backups.shown ? [{ label: "Backups", icon: "DatabaseBackup", onSelect: () => setBackupsOpen(true) }] : [];
   const params = useSearchParams();
@@ -401,7 +402,7 @@ function Ide({ pkg }: { pkg: string }) {
       <Badge tone={live ? "success" : "warning"} size="xs">{live ? `Live v${draft.liveVersion}` : "Draft"}</Badge>
       <Button variant="primary" size={isMobile ? "icon" : "sm"} icon="Rocket" disabled={block !== null}
         aria-label={block ? `Publish. ${block}` : "Publish"} title={block ?? "Publish the saved draft"}
-        onClick={() => { void openPublish(); }}>
+        onClick={openPublish}>
         {isMobile ? null : "Publish"}
       </Button>
       <Button variant="secondary" size="sm" icon="ExternalLink" href={previewHref(pkg, object ?? undefined)}>
@@ -545,7 +546,7 @@ function Ide({ pkg }: { pkg: string }) {
         panel={{ problems: problems.filter((x) => !isEmptyHint(x)), connections: panel.lines, missing: panel.missing, failure: panel.failure, onRetry: refreshConns, retrying }}
         problemCount={problemCount - problems.filter(isEmptyHint).length} problemsOpen={problemsOpen} onProblemsOpen={setProblemsOpen}
         change={changeBar} changed={change.landed !== null} versions={versions}
-        publishBlock={block} onPublish={() => { void openPublish(); }}
+        publishBlock={block} onPublish={openPublish}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
         onAppView={() => {
           const qs = switchedQuery(params.toString());

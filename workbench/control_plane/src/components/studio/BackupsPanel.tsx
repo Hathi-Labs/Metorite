@@ -14,23 +14,27 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Modal from "@/components/ui/Modal";
 import {
-  EMPTY_LINE, LIST_FAILED, OPENS_FAILED, canRestoreRow, countsLine, deleteBackup, deleteCopy, doneLine, expiryLine, listBackups,
-  readRestore, restoreBackup, restoreCopy, titleLine, type BackupList, type DataBackup,
+  EMPTY_LINE, LIST_FAILED, canRestoreRow, countsLine, deleteBackup, deleteCopy, doneLine, expiryLine, listBackups,
+  readRestore, restoreBackup, restoreCopy, titleLine, type BackupList, type DataBackup, type RestoreChange,
 } from "@/lib/studio/dataBackups";
-import type { SensitiveChange } from "@/lib/studio/sensitiveChange";
 
 /** The backups of an app. `shown` is false until the list says that this member may see them. */
 export function useDataBackups(pkg: string) {
   const [list, setList] = useState<BackupList | null>(null);
+  const [shown, setShown] = useState(false);
   const seq = useRef(0);
   const load = useCallback(async () => {
     const mine = ++seq.current;
     const got = await listBackups(pkg);
-    if (mine === seq.current) setList(got);
+    if (mine === seq.current) {
+      setList(got);
+      // A failed read says nothing about the right, so the menu entry stays.
+      if (got.kind !== "failed") setShown(got.kind === "rows");
+    }
     return got;
   }, [pkg]);
   useEffect(() => { void load(); return () => { seq.current += 1; }; }, [load]);
-  return { list, load, shown: list?.kind === "rows" };
+  return { list, load, shown };
 }
 
 type Asked = { act: "restore" | "delete"; row: DataBackup; key: string };
@@ -48,7 +52,7 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState<{ message: string; lines: string[] } | null>(null);
   /** What the restore opens and closes. Null until the server said it, and then the press restores nothing. */
-  const [change, setChange] = useState<SensitiveChange | null>(null);
+  const [change, setChange] = useState<RestoreChange | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   useEffect(() => () => stop.current?.abort(), []);
@@ -72,8 +76,8 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
     const got = await readRestore(pkg, row.id);
     if (run.signal.aborted) return;
     setChecking(false);
-    setChange(got);
-    if (!got && !keep) setProblem({ message: OPENS_FAILED, lines: [] });
+    if (typeof got !== "string") setChange(got);
+    else if (!keep) setProblem({ message: got, lines: [] });
   }
 
   const close = () => {
@@ -98,7 +102,7 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
       await load();
       return;
     }
-    const end = await restoreBackup(pkg, asked.row.id, asked.key, { signal: run.signal });
+    const end = await restoreBackup(pkg, asked.row.id, asked.key, change?.liveVersion ?? 0, { signal: run.signal });
     if (run.signal.aborted) return;
     setBusy(false);
     if (end.kind === "done") {
@@ -163,7 +167,7 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
       </Modal>
       <ConfirmDialog open={asked !== null} title={copy?.title ?? "Restore this backup?"} subject={copy?.subject} body={copy?.body ?? ""}
         note={copy?.note} confirmLabel={restore ? "Restore" : "Delete backup"} icon={restore ? "History" : "Trash2"}
-        defaultFocus="cancel" busy={busy}
+        defaultFocus="cancel" busy={busy} confirmDisabled={checking}
         onCancel={() => { if (!busy) close(); }} onConfirm={() => { void confirm(); }}>
         {checking ? <p role="status" className="text-xs text-muted-foreground">Checking what this restore opens.</p> : null}
         {restore && change && change.opens.length + change.closes.length > 0 ? (

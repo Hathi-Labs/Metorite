@@ -11297,6 +11297,7 @@ _RESTORE_CODES: Mapping[str, str] = {
     "key_used": "This idempotency_key named another restore. Send a new one.",
     "restore_stopped": "The restore stopped. Send a new idempotency_key to try again." + _STILL,
     "batch_open": "A batch of this app is open. Let it end in Studio, then try again." + _STILL,
+    "app_changed": "A new version of this app went live." + _STILL,
     "installs_behind": "The organization or a group installed this app, so the member restores it"
                        " and not an agent. Ask the member to open the app in Studio and to press"
                        " Restore in Backups." + _STILL,
@@ -11355,6 +11356,8 @@ _STUDIO_RESTORE_OUTPUT: dict[str, Any] = _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
     # S3f. Who can read a sensitive field again, as a publish says it.
     "revealed": _STUDIO_PUBLISH_OUTPUT["properties"]["revealed"],
+    "more_roles": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
     "stale_views": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
 })
@@ -11401,6 +11404,7 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
         "unindexed": [{k: shaped(u.get(k), _OBJECT_NAME_RE) for k in ("object", "field")}
                       for u in _dicts(out.get("unindexed"))],
         "revealed": _sync_rows(out, "revealed", ("object", "role", "field")),
+        "more_roles": _sync_rows({"sync": out}, "more_roles", ("object", "field")),
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
                          "name": untrusted(v.get("name")) or untrusted("")}
                         for v in _dicts(out.get("stale_views"))],
@@ -11421,7 +11425,8 @@ STUDIO_RESTORE_DATA = Tool(
         " done. The draft of now stays in the history of Studio. kept_objects names each"
         " append-only table, which keeps the rows of now. unindexed names each field that came"
         " back without its index, because the organization has no room for it. revealed names"
-        " each sensitive field that a role can read again. Tell the member about each one."
+        " each sensitive field that a role can read again, and more_roles each one that a person"
+        " with two roles or more can read again. Tell the member about each one."
         + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_RELEASE,

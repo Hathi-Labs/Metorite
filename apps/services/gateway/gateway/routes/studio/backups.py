@@ -35,7 +35,12 @@ from acb_auth import UserContext, get_current_user
 from acb_common.db import mark_background, release_background
 from acb_common.studio_consent import consent as consent_of
 from acb_common.studio_consent import consent_hash, widens
-from acb_common.studio_sensitivity import closed_objects, raw_opened, with_levels
+from acb_common.studio_sensitivity import (
+    closed_objects,
+    raw_more_roles,
+    raw_opened,
+    with_levels,
+)
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
@@ -214,7 +219,14 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
     labels = {o["name"]: o.get("label") or o["name"]
               for m in (after, live) for o in (m or {}).get("objects") or []}
     return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered]},
+            "more_roles": _more_roles(old, new),
             "closed_objects": closed_objects(old, new), "labels": labels}
+
+
+def _more_roles(old: Any, new: Any) -> list[list[str]]:
+    """Each table and sensitive field that only a member with two roles or more reads in *new*, and
+    did not read in *old*. No line of ``revealed`` names it, because no role reads it alone."""
+    return [list(pair) for pair in sorted(raw_more_roles(old, new))]
 
 
 async def _restore_opens(db: Any, user: UserContext, pid: str,
@@ -231,7 +243,7 @@ async def _restore_opens(db: Any, user: UserContext, pid: str,
         now = await objects_store.list_objects(db, pid)
         rows, stay = await objects_store.rows_after(db, now, backup.id)
     fitted = objects_store.fit_to_rows(old.manifest, _objects_of(live), rows, now, stay)
-    return _opens(live and live.manifest, now, fitted.manifest, rows)
+    return {"live_version": number, **_opens(live and live.manifest, now, fitted.manifest, rows)}
 
 
 def _objects_of(version: store.PackageVersion | None) -> Sequence[Any]:
@@ -386,8 +398,10 @@ async def import_records(package_id: str, backup_id: str, request: Request,
 
 # ── the restore (S3c) ────────────────────────────────────────────────────────
 
-BAD_RESTORE = ("The body is {\"tree_sha\", \"key\"}. The key has 8 to 128 letters, digits and "
-               ". _ : -.")
+BAD_RESTORE = ("The body is {\"tree_sha\", \"key\", \"live_version\"}. The key has 8 to 128 letters, "
+               "digits and . _ : -. The live version is a whole number, or it is not there.")
+APP_CHANGED = ("A new version of this app went live after you read what this restore opens, so nothing "
+               "changed. Read it again, then press Restore.")
 RESTORE_SLOW = ("The restore took longer than {seconds} seconds, so nothing changed. The app holds "
                 "too many records for one restore, or it is busy.")
 RESTORE_STOPPED = "The restore stopped, and nothing changed. Try again."
@@ -424,6 +438,9 @@ async def restore_backup(package_id: str, backup_id: str, request: Request,
     tree, key = _based_on(body.get("tree_sha"), "$.tree_sha"), body.get("key")
     if not isinstance(key, str) or not _IMPORT_KEY.fullmatch(key):
         raise _unprocessable(BAD_RESTORE)
+    seen = body.get("live_version")
+    if seen is not None and type(seen) is not int:
+        raise _unprocessable(BAD_RESTORE)
     if tree is None and user.agent is not None:
         raise _unprocessable(AGENT_NAMES_TREE, [
             {"path": "$.tree_sha", "message": AGENT_NAMES_TREE}])
@@ -443,7 +460,7 @@ async def restore_backup(package_id: str, backup_id: str, request: Request,
             raise _move_refused(exc) from None
     if made:
         task = asyncio.get_running_loop().create_task(
-            _restore_job(user, backup, job.id, tree), name="studio-data-restore")
+            _restore_job(user, backup, job.id, tree, seen), name="studio-data-restore")
         _RESTORES.add(task)
         task.add_done_callback(_RESTORES.discard)
         await asyncio.wait({task}, timeout=MOVE_WAIT_SECONDS)
@@ -460,7 +477,7 @@ async def restore_backup(package_id: str, backup_id: str, request: Request,
 
 
 async def _restore_job(user: UserContext, backup: data_backups.Backup, job_id: str,
-                       tree: str | None) -> None:
+                       tree: str | None, seen: int | None) -> None:
     """The job. It never raises, but for a cancel. A refusal goes on its row."""
     org, seconds = str(user.organization_id), data_restore.RESTORE_TIMEOUT_MS / 1000
     token = mark_background()
@@ -470,7 +487,7 @@ async def _restore_job(user: UserContext, backup: data_backups.Backup, job_id: s
             await data_backups.beat(org, job_id)
             async with asyncio.timeout(seconds):
                 await _still_allowed(user)
-                await _restore(user, backup, job_id, tree, time.monotonic() + seconds)
+                await _restore(user, backup, job_id, tree, seen, time.monotonic() + seconds)
         return
     except data_backups.Lost:
         return  # a later call closed the row
@@ -499,9 +516,10 @@ def _field_label(objects: Sequence[Mapping[str, Any]], table: str, key: str) -> 
 
 
 async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
-                   tree: str | None, deadline: float) -> None:
+                   tree: str | None, seen: int | None, deadline: float) -> None:
     """The whole restore, in one transaction. The lock order is the ``apps`` row, then
-    the org, then the backup."""
+    the org, then the backup. *seen* is the live version that the owner read the opened fields
+    of (:func:`_restore_opens`). Only a publish changes a right or a level, so it is enough."""
     pid, via = backup.package_id, _agent_via(user) or None
     known, held = await _catalog(user), await _studio_held(user)
     async with _tenant_session() as db:
@@ -510,6 +528,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
             package = await store.get_package(db, user.email, pid, for_update=True)
             if package is None:
                 raise await _no_draft(db, user, pid)
+            if seen is not None and seen != package.live_version:
+                raise data_publish.Refused("app_changed", APP_CHANGED)
             if tree is not None:
                 await store.name_draft_tree(db, user.email, pid, tree)
             await data_restore.begin(db, backup, job_id)
@@ -649,8 +669,7 @@ async def read_prepared(package_id: str, backup_id: str,
             labels = {o["name"]: o.get("label") for m in (version.manifest, now and now.manifest)
                       for o in (m or {}).get("objects") or []}
             stored = _stored_levels(await objects_store.list_objects(db, pid))
-            closes = closed_objects(with_levels(now and now.manifest, stored),
-                                    with_levels(version.manifest, stored))
+            sides = with_levels(now and now.manifest, stored), with_levels(version.manifest, stored)
             changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
             scopes = {i["scope"] for i in installs}
             reads = consent_of(version.manifest).get("app_reads", [])
@@ -672,7 +691,7 @@ async def read_prepared(package_id: str, backup_id: str,
             "sync": {k: v for k, v in waits["answer"]["sync"].items()
                      if k in ("revealed", "lowered")},
             # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.
-            "closed_objects": closes,
+            "closed_objects": closed_objects(*sides), "more_roles": _more_roles(*sides),
             "stale_views": waits["stale_views"],
             "stale_workflows": waits["stale_workflows"], "data_changed": changed,
             "review_status": version.review_status, "needs_approval": needs,
