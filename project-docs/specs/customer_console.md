@@ -9706,8 +9706,11 @@ these calls to the metered door is a billing change, and the owner decides it
 **Done when.** For a closed organization, and for `unknown`, the button makes no
 download and no vendor call, and the note stays `pending`. A later click works.
 
-**Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers and the list of
-callers that do not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
+**Known gap.** The WhatsApp page does not show the words of a refusal. The button
+comes back with no text, as for each earlier refusal. The chat tool does show them.
+
+**Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
+each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
 button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
 
 ### 6A.11 The vendor feed — upstream facts, fetched instead of typed (2026-08-30)

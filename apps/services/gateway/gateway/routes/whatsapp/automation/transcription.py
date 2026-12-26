@@ -243,7 +243,10 @@ WORDS_ORG_CLOSED = (
     "Your organization is suspended or closed, so the voice note was not transcribed. "
     "Ask an owner or an admin of your organization to contact support."
 )
-WORDS_NOT_CHECKED = "The voice note was not transcribed. Try again in a few minutes."
+WORDS_NOT_CHECKED = (
+    "The voice note was not transcribed. Try again in a few minutes. "
+    "If this continues, ask an admin of your organization to contact support."
+)
 
 
 async def _refuse_a_closed_org(message_id: str, user: UserContext) -> None:

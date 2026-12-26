@@ -6,8 +6,8 @@ Spec: ``project-docs/specs/customer_console.md`` §6A.10d.
   the Console's fixed lifecycle 403 closes it. Each other answer is "unknown".
 * ``stt-gate-request``: the question carries the proven member and no body.
 * ``stt-gate-unwired``: a box with no Console opens the gate only in dev.
-* ``stt-gate-callers``: a file that resolves a speech provider asks the gate, or
-  a named row below says why it does not yet.
+* ``stt-gate-callers``: a function that starts a paid speech call asks the gate,
+  or a named row below says who asks for it, or which slice will.
 """
 from __future__ import annotations
 
@@ -24,11 +24,26 @@ from tests.unit.test_console_resolve_transcribe import DEPLOYMENT_KEY, MEMBER, O
 
 _REPO = Path(__file__).resolve().parents[2]
 
-#: Callers that spend and do not ask yet. Remove a row when its slice lands.
+_GW = "apps/services/gateway/gateway/routes"
+_VOICE = f"{_GW}/whatsapp/automation/transcription.py"
+
+#: The names that start a paid speech call of the platform.
+SPENDERS = {"resolve_stt_provider", "transcribe_message", "_issue_live_token"}
+#: The names that ask the gate.
+ASKERS = {"stt_access", "_refuse_a_closed_org"}
+
+#: Functions that reach a spender through a caller that asked already.
+ASKED_BY_THE_CALLER = {
+    (_VOICE, "transcribe_message"): "its callers ask, before the download",
+    (_VOICE, "_transcribe_in_session"): "transcribe_voice_note asks first",
+}
+#: Functions that spend and do not ask yet. Remove a row when its slice lands.
 NOT_YET = {
-    "apps/services/gateway/gateway/routes/notes/pipeline.py":
-        "task 6836 slice 2: meetings, behind a flag",
-    "apps/services/gateway/gateway/routes/whatsapp_channel/readback.py":
+    (_VOICE, "transcribe_pending"): "slice 1b: the loop. WHATSAPP_ENRICHMENT stays off until then",
+    (f"{_GW}/notes/pipeline.py", "run_transcription"): "slice 2: meeting recordings, behind a flag",
+    (f"{_GW}/notes/live.py", "live_token"): "slice 2: the browser captions, behind a flag",
+    (f"{_GW}/notes/live.py", "bot_live_token"): "slice 3: the captions of the meeting bot",
+    (f"{_GW}/whatsapp_channel/readback.py", "transcribe"):
         "no app code calls it yet. It asks when it gets a caller and a payer",
 }
 #: The seam itself.
@@ -105,23 +120,43 @@ async def test_a_box_with_no_console_opens_only_in_dev(monkeypatch, dev, want):
     assert await _ask() is want
 
 
-def _calls(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    return {getattr(n.func, "id", getattr(n.func, "attr", ""))
-            for n in ast.walk(tree) if isinstance(n, ast.Call)}
+def _names(node: ast.AST) -> set[str]:
+    """Each name that *node* reads. A name that is read counts, called or not,
+    so ``run = resolve_stt_provider`` does not hide a spender."""
+    return {getattr(n, "id", getattr(n, "attr", ""))
+            for n in ast.walk(node) if isinstance(n, (ast.Name, ast.Attribute))}
 
 
-def test_each_caller_of_the_speech_provider_asks_the_gate():
-    bare, asks = set(), set()
+def _bare_functions(source: str) -> list[str]:
+    """The functions of *source* that reach a spender and ask nothing."""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                assert a.name not in SPENDERS or a.asname is None, (
+                    f"{a.name} is imported under another name, which hides it from this fence")
+    return [n.name for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _names(n) & SPENDERS and not _names(n) & ASKERS]
+
+
+def test_each_function_that_spends_asks_the_gate():
+    found = set()
     for root in ("apps", "packages"):
         for path in (_REPO / root).rglob("*.py"):
             rel = path.relative_to(_REPO).as_posix()
             if rel.startswith(_SEAM) or "/.venv/" in rel or "/node_modules/" in rel:
                 continue
-            if "resolve_stt_provider" not in path.read_text(encoding="utf-8"):
-                continue
-            calls = _calls(path)
-            if "resolve_stt_provider" in calls:
-                (asks if "stt_access" in calls else bare).add(rel)
-    assert bare == set(NOT_YET), "ask acb_stt.stt_access() before the download"
-    assert asks == {"apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py"}
+            source = path.read_text(encoding="utf-8-sig")
+            if any(name in source for name in SPENDERS):
+                found |= {(rel, fn) for fn in _bare_functions(source)}
+    assert found == set(ASKED_BY_THE_CALLER) | set(NOT_YET), (
+        "a function starts a paid speech call and does not ask acb_stt.stt_access() first")
+
+
+def test_the_fence_sees_a_second_function_and_a_new_name():
+    asks = "async def a():\n    await stt_access()\n    await resolve_stt_provider()\n"
+    assert _bare_functions(asks) == []
+    assert _bare_functions(asks + "async def b():\n    await resolve_stt_provider()\n") == ["b"]
+    with pytest.raises(AssertionError, match="another name"):
+        _bare_functions("from acb_stt import resolve_stt_provider as r\n")
