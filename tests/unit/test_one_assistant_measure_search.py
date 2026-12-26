@@ -1587,8 +1587,9 @@ def test_mutation_the_heading_rule_removed_lets_the_bare_bullet_pass(
 #: 2026-12-06 it had 6 tokens of room on 3.12, and one text change on main
 #: (CAPS-4) turned main red. With each injected description cleaned, the room
 #: was about 570 tokens on 3.12 and 720 on 3.13. On 2026-12-11 main had exactly
-#: 400 on 3.12. Task 6040 cut words that the model does not need, so it is 651
-#: there, and 630 with ``ATTACHMENT_OCR`` on. A change that eats it must raise
+#: 400 on 3.12. Task 6040 cut words that the model does not need, so it was 651
+#: there, and 630 with ``ATTACHMENT_OCR`` on. On 2026-12-26 it was down to 417
+#: with OCR on, and task 4412 dropped the echo titles of each schema: 1,960. A change that eats it must raise
 #: the budget (spec §4.2.9) or cut tool text, and say which in its PR.
 CAP_TURN4_MARGIN = 400
 
@@ -1632,3 +1633,76 @@ def test_each_tool_description_is_clean_on_every_python() -> None:
     for tool in (tool_packs.clean_descriptions(normalize_tools([probe]))[0],
                  _as_agent_tools([probe])[0]):
         assert tool.description == "Count the drafts.\n\nArgs:\n    x: a number."
+
+
+def test_a_schema_loses_only_the_titles_that_repeat_a_name() -> None:
+    """Task 4412. Pydantic adds a title to each argument, made from its name.
+    Mutations: ``_no_echo`` drops every ``title`` -> the argument that is named
+    ``title`` and the written title go -> red. ``clean_descriptions`` skips the
+    schema -> red. It writes on the input -> red."""
+    import enum
+    import json
+    from typing import Annotated
+
+    from agent_framework._tools import normalize_tools
+    from pydantic import BaseModel, Field
+
+    class Kind(enum.Enum):
+        A = "a"
+
+    class Row(BaseModel):
+        due_at: str = ""
+        kind: Kind = Kind.A
+
+    def probe(title, about_me="About Me", rows=None, cap=3):  # noqa: ANN001, ANN202
+        """Count."""
+        return 0
+
+    # Real types: this file reads annotations late, and MAF cannot find a local class.
+    note = {"title": str, "about_me": str, "rows": list[Row] | None,
+                            "cap": Annotated[int, Field(title="Hard limit")]}
+    probe.__annotations__ = note
+
+    raw = normalize_tools([probe])[0]
+    before = json.dumps(raw.parameters())
+    assert '"title": "About Me"' in before and '"title": "Due At"' in before  # the control
+    tool = tool_packs.clean_descriptions([raw])[0]
+    schema = tool.parameters()
+    assert schema["properties"]["title"] == {"type": "string"}
+    assert schema["properties"]["about_me"] == {"type": "string", "default": "About Me"}
+    assert schema["properties"]["cap"]["title"] == "Hard limit"
+    assert schema["$defs"]["Row"]["properties"]["due_at"] == {"type": "string", "default": ""}
+    assert "title" not in schema["$defs"]["Row"] and "title" not in schema["$defs"]["Kind"]
+    assert schema["required"] == ["title"]
+    assert "title" not in schema
+    # What the model gets is the same schema, and the shared tool keeps its own.
+    assert tool.to_json_schema_spec()["function"]["parameters"] == schema
+    assert json.dumps(raw.parameters()) == before
+    assert tool.input_model is raw.input_model
+
+
+def test_a_schema_that_came_as_a_mapping_keeps_each_title() -> None:
+    """Task 4412. The schema of an MCP server or a data tool is not ours.
+    Mutation: ``_plain_schema`` reads every tool -> red."""
+    from agent_framework import FunctionTool
+
+    given = {"type": "object", "properties": {"name": {"type": "string", "title": "Name"}}}
+    raw = FunctionTool(name="outside", description="Outside.", func=None, input_model=given)
+    assert tool_packs.clean_descriptions([raw])[0].parameters() == given
+
+
+def test_a_tool_of_a_real_pack_sends_no_echo_title() -> None:
+    """Task 4412, on the real packs, through the seam of the run builder.
+    Mutation: ``_as_agent_tools`` skips ``clean_descriptions`` -> red."""
+    from acb_skills import skill_families
+    from orchestrator import _tool_injection as ti
+
+    module = ti._pack_owner_module("projects-assistant")
+    slugs = [s for s in skill_families.pack_slugs()
+             if skill_families.SKILL_FAMILIES[s].get("owner") == "projects-assistant"]
+    tools = [t for s in slugs for t in ti._as_agent_tools(
+        list(ti._owner_pack_tools(s, "projects-assistant", module)))]
+    assert len(tools) > 20, "non-vacuity"
+    for tool in tools:
+        for name, prop in tool.parameters().get("properties", {}).items():
+            assert prop.get("title") != name.title().replace("_", " "), (tool.name, name)
