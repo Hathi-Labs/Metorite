@@ -2,7 +2,9 @@
 
 **5a to 5e and 5d-2 are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686 to 6690 and 6774).** The default is empty, and the six slices have no migration. 5d is the server part, and 5d-2 is the editor.
 
-**5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. 5f-2, 5f-3a, 5f-3b and 5f-3c are 📋 SPEC'D.
+**5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration.
+
+**5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. 5f-2, 5f-3b and 5f-3c are 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -38,11 +40,11 @@ Task: 6538
 | **5e** | 6690 | HIGH | 🔨 BUILT, dark. The workflow helper of Mira can add the step. It adds create actions only, never a delete |
 | **5f-1** | 6821 | HIGH | 🔨 BUILT, dark. A workflow starts only when one field of the record gets one value. Server only |
 | **5f-2** | 6847 | STANDARD, UI | 📋 SPEC'D. The editor sets the condition, and the helper names it. It needs 5f-1 and 5d-2 |
-| **5f-3a** | 6855 | HIGH | 📋 SPEC'D, first of the three. The owner is told of each match that ends with no card |
+| **5f-3a** | 6855 | HIGH | 🔨 BUILT, dark. The owner is told of each match that ends with no card. Server only |
 | **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
 | **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
 
-The flag flip waits for 5f-3a and 5f-3b. It also waits for task 6850, the race of two first cards that make the personal project of one person.
+The flag flip waits for 5f-3b. It also waits for task 6850, the race of two first cards that make the personal project of one person.
 
 ## 5a, the stop limit
 
@@ -223,7 +225,7 @@ A record change in app A writes one record in app B through a published workflow
 7. **A stored write.** A write with an equal `studio_write_prints` entry stays, for each member. Each member may take it out through the helper.
 8. **A bad write.** The model gets one repair round. A write that is still bad gives no graph, and a plain reply replaces the words of the model. It says that the workflow did not change, because a new code module can stay in the library. The chat tool saves a graph that has issues, so an issue is not enough.
 9. **The values of the record.** The check of the helper takes them for an org on the flag. So the helper can finish an edit of a workflow of 5d.
-10. **No condition on the record.** The event of a record change names the record and holds no value. So "only when the status is approved" is not built. The helper says that each change of a request asks the owner. In a workflow with a Studio write, no other new or changed node may name `{{trigger.record.…}}`. A condition on the stage of a CRM deal stays possible.
+10. **No condition from the helper.** A trigger can hold a condition on one field since 5f-1. The helper of Mira cannot set it before 5f-2. The event of a record change names the record and holds no value, so the graph cannot test one. The helper says that each change of a request asks the owner. In a workflow with a Studio write, no other new or changed node may name `{{trigger.record.…}}`. A condition on the stage of a CRM deal stays possible.
 11. **The shape.** The code gives the pair the labels, the approval message and the keys of `studioWritePair` in `studioWrite.ts`. A blank value goes out, and so does a `source` that no value uses.
 12. **The trigger.** The graph cannot hold it, so the code adds the words to the reply. They name the app and the kind of record.
 
@@ -264,8 +266,8 @@ Verified against code on 2026-12-25. This section is slice 5f-1, task 6821. `rou
 6. **The order at the door.** First the trigger matches. Then the owner may hear the event, and the condition holds. Then come the pause, the limit of 5a, the cap of 5b and the start.
 7. **Two triggers.** One true condition starts one run. A matching trigger with no condition starts the run at each change.
 8. **The cost.** The reads of one event have their own sessions and one deadline of 1 second. The workflows of one owner share one read. A lost connection stops one workflow only.
-9. **The history.** A change that does not match writes no row. A condition that cannot be read writes one plain row in 60 seconds. A paused workflow writes no such row, because the door asks for the pause first.
-10. **A match with no free place** writes one row for each change. The row holds the ids of the app, the record and the history row. The limit of 5a, the cap of 5b and a rush of runs give such a row. 5f-3a tells the owner, and 5f-3b builds the later start from it. A match that meets the cap at the gate has a run row with the same three ids.
+9. **The history.** A change that does not match writes no row. A condition that cannot be read writes one plain row in 60 seconds. A paused workflow writes no such row. 5f-3a gives a row to a read that broke, when the write named the field.
+10. **A match with no free place** writes one row for each change. The row holds the ids of the app, the record and the history row. The limit of 5a, the cap of 5b and a rush of runs give such a row. 5f-3a adds the pause and the faults and tells the owner, and 5f-3b builds the later start. A match that meets the cap at the gate has a run row with the same three ids.
 11. **The write asks again**, in its own transaction and before the claim. The card does not ask. One enabled trigger must answer for the run:
    - Its condition became true in the change that started the run (`workflow_runs.change_id`).
    - Its field holds the value now, or the last change of the field is an earlier write of this same run. The history row names the run (`via_id`).
@@ -314,8 +316,8 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 - More than one page of later history rows (`PAGE_MAX`) reads as "a later change". The door then starts nothing, and an earlier write of the run does not count.
 - A trigger on `studio.record.created` only can lose a match. The record is created as approved, goes to pending, and comes back before the door reads the first event. The later change is an update, and this trigger does not hear it.
 - A match that finds no free place at the door does not start later before 5f-3b. One that meets the cap at the gate waits for 5f-3c.
-- A match of a paused workflow is lost and writes no row, as each event of a paused workflow.
-- A fault or a timeout can lose a match. The plain row does not name the record.
+- A match of a paused workflow is lost. Since 5f-3a, it has a row and the owner hears of it.
+- A fault or a timeout can lose a match. Since 5f-3a, the row names the record, and the owner hears of it.
 - The change that brings a record into the rows of an owner with a row rule shows no old value. So it starts nothing.
 - A stored condition whose field changed its type or lost its option starts nothing, and the plain row says so.
 - The code reads the record with no lock. A change in the instant of the write comes too late, as in 5d.
@@ -326,3 +328,49 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 **Flag and migration.** The flag is `WORKFLOW_STUDIO_WRITE_ORGS`, read by `core.studio_write_on` only. No migration.
 
 **Fences**: `test_workflows_record_condition.py` and `test_workflows_record_condition_r8.py` (R8).
+
+## 5f-3a, the owner is told of each lost match
+
+Verified against code on 2026-12-26. Task 6855. `routes/workflows/record_loss.py` holds it.
+
+**What a person gets.** Twelve claims become approved while 5 cards wait. The owner gets one task: "12 record changes were not processed: Payments". It names each reason and its number.
+
+1. **What a loss is.** A record change met the condition of a trigger, and it got no approval card. Each loss has one row with the ids of the workflow, the record and the change.
+
+| Reason | Where the row comes from |
+|---|---|
+| 5 cards wait | A skipped row at the door, or the run row at the gate |
+| The stop limit of 5a, or a rush | A skipped row |
+| The read of the condition broke or took too long | A skipped row, only when `changed` names the field of the condition |
+| The workflow is paused, or its connections could not be checked | A skipped row at the door, or the run row at the gate |
+| A fault in `start_run`, or a count of 5a that could not be read | A skipped row |
+| The card was refused or could not be made | The run row. Its error gives the reason |
+| The process stopped before the card | The run row. The sweep finds it |
+
+2. **The mark of a match** is the `delivery_key` with the ids of the record and the change. The run and the skipped row of a match have it. So one change gives one row, also with two events at one time. A trigger with no condition has no key.
+3. **The code of the reason** is `trigger_payload.not_started`.
+4. **A process that stopped** wrote no reason. Two kinds of rows count after 10 minutes: a run that the startup sweep failed before a card, and a run that is `paused` with no pending pause. The first pass that sees a paused run writes the time (`no_card_since`), because no column holds it. A later pause of the run gets a new time.
+5. **The status stays.** The sweep ends no run, so an old process can still make its card. 5f-3c ends such a run and starts it again.
+6. **The sweep** is `record_loss.scan`, in the org loop of `scan_due_waits`. For an organization on the flag, a pass with no loss sends two statements in one session. One pass takes at most 20 seconds, and a fault stops one workflow or one organization only.
+7. **The task.** `park.file_owner_report` files it for the present owner of the workflow. One workflow gives one task in 24 hours. The mark `told_at` and the task commit together, under a lock on the row of the workflow. A loss in those hours waits for the next task.
+8. **One start that breaks** does not stop the other workflows of the same change. This holds with the flag off too.
+9. **No value** of a record is in a row, a task or a log.
+
+**What is no loss.** A field or an app that is closed to the owner keeps the plain row of 5f-1. A value that the change did not reach has no row.
+
+**The limits that stay.**
+
+- A stop between the commit of the record and its event, and a database that is down, leave no row (5f-4).
+- A run that a second gateway started stays `running` when that gateway stops. The next start of the main gateway ends it, and the owner hears of it then.
+- A run that fails in a step before its approval is no loss of this slice. The run history and the auto-disable show it.
+- A loss of an owner who left waits for the next owner. After 30 days, nobody hears of it. The workflow history keeps the row.
+- When the read of the condition broke, nobody knows if the value was reached. The task says so.
+
+**Out of scope:** `queued` rows and a later start (5f-3b), and a new start after a restart (5f-3c).
+
+```bash
+uv run pytest tests/unit/test_workflows_record_loss.py tests/unit/test_workflows_record_loss_r8.py -q
+uv run mypy apps/services/gateway/gateway/routes/workflows/record_loss.py
+```
+
+**Fences**: `test_workflows_record_loss.py` and `test_workflows_record_loss_r8.py` (R8).
