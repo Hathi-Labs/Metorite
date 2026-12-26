@@ -90,8 +90,12 @@ def test_the_executor_gives_no_folder_to_the_run_or_its_helpers() -> None:
 
 async def test_a_file_tool_refuses_with_no_folder() -> None:
     from acb_skills.write_artifact import (
-        artifact_context, bind_artifact_context, derive_artifact_context,
-        enter_artifact_context, reset_artifact_context, write_artifact,
+        artifact_context,
+        bind_artifact_context,
+        derive_artifact_context,
+        enter_artifact_context,
+        reset_artifact_context,
+        write_artifact,
     )
 
     token = enter_artifact_context()
