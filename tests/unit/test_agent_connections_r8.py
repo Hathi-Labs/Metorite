@@ -22,6 +22,7 @@ whose gateway client points at the same gateway app.
   The flag off gives 404. An organization off the allowlist can still list
   and revoke.
 * **A8** each revoke writes one audit row.
+* **FORGE-8c** (``metorite_forge.md`` §11.4) ``TestAMachineWithAForeman``.
 
 The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass. Run::
 
@@ -656,3 +657,118 @@ class TestTheStore:
     async def test_an_empty_member_filter_is_a_caller_bug(self, live):
         with pytest.raises(ValueError):
             await agent_tokens.list_connections(live.org_a, member_email=" ")
+
+
+# ── FORGE-8c: a machine that runs the Foreman ───────────────────────────────
+
+
+def _box(seeder: _Seeder, member: str, name: str, *scopes: str) -> str:
+    """A live box token of *member* that called a moment ago."""
+    return str(seeder.one(
+        "INSERT INTO agent_connection (organization_id, member_email, client_id,"
+        " client_name, client_origin, scopes, pinned_projects, include_personal,"
+        " expires_at, credential, last_used_at) VALUES (CAST(:o AS uuid), :m, :client,"
+        " :name, :origin, CAST(:s AS text[]), CAST('{}' AS uuid[]), false,"
+        " now() + interval '1 day', 'box', now()) RETURNING id",
+        o=seeder.org, m=member, client=agent_oauth.BOX_CLIENT_ID, name=name,
+        origin=ORIGIN, s=list(scopes)))
+
+
+def _health(seeder: _Seeder, member: str, cid: str, foreman: str = "now()") -> None:
+    """The machine record of *cid*. *foreman* is the last sync, or NULL."""
+    seeder.one(
+        "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+        f" foreman_seen_at) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), :m, {foreman})"
+        " RETURNING connection_id", o=seeder.org, c=cid, m=member)
+
+
+@pytest.fixture
+def machines(live, monkeypatch):
+    """The box tokens of three members, in two organizations."""
+    a, b = live.a, live.b
+    m = SimpleNamespace(
+        agents=_box(a, MEMBER, "vj-pc", "projects:read", "projects:write"),
+        seat=_box(a, MEMBER, "vj-pc", "box:runner"),
+        reporter=_box(a, MEMBER, "vps", "box:runner"),
+        silent=_box(a, MEMBER, "new-box", "box:runner"),
+        stolen=_box(a, MEMBER, "not-mine", "box:runner"),
+        other=_box(a, OTHER, "other-pc", "box:runner"),
+        b=_box(b, MEMBER_B, "b-pc", "box:runner"))
+    _health(a, MEMBER, m.seat)
+    _health(a, MEMBER, m.reporter, "NULL")
+    # A record that names another member. No writer makes one today.
+    _health(a, OTHER, m.stolen)
+    _health(a, OTHER, m.other)
+    _health(b, MEMBER_B, m.b)
+    monkeypatch.setattr(get_settings(), "forge_orgs", live.org_a)
+    yield m
+    for seeder in (a, b):
+        with seeder.engine.begin() as c:
+            c.execute(text("DELETE FROM agent_connection WHERE id = ANY(CAST(:i AS uuid[]))"),
+                      {"i": list(vars(m).values())})
+
+
+async def _offered(world, email: str) -> set[str]:
+    got = await _as(world, email, "GET", MEMBER_LIST)
+    assert got.status_code == 200, got.text
+    return {r["id"] for r in got.json()["connections"] if r["place"]["offer"]}
+
+
+class TestAMachineWithAForeman:
+
+    async def test_the_member_gets_one_row_for_the_own_machine(self, live, machines) -> None:
+        """The seat is offered, and the agent token of the same machine is not.
+        A reporter with no Foreman, a token with no record and a record of
+        another member give no row."""
+        assert await _offered(live, MEMBER) == {machines.seat}
+        rows = (await _as(live, MEMBER, "GET", MEMBER_LIST)).json()["connections"]
+        place = next(r["place"] for r in rows if r["id"] == machines.seat)
+        assert (place["name"], place["starts"]) == ("vj-pc", "now")
+
+    async def test_each_member_gets_the_own_machine_only(self, live, machines) -> None:
+        assert await _offered(live, OTHER) == {machines.other}
+        rows = _ids(await _as(live, OTHER, "GET", MEMBER_LIST))
+        assert machines.seat not in rows and machines.b not in rows
+        # The flag holds org A alone, so org B reads as before.
+        assert await _offered(live, MEMBER_B) == set()
+
+    async def test_the_reads_name_the_member_and_the_tenant(self, live, machines) -> None:
+        """The two reads stand alone: each id of another member and of another
+        organization gives nothing, also when the caller passes it."""
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.routes import box_health
+
+        async def go() -> dict[str, Any]:
+            scope = bind_tenant(live.org_a)
+            try:
+                return await box_health.own_seats(MEMBER, list(vars(machines).values()))
+            finally:
+                release_tenant(scope)
+        assert set(await _in_scope(live, go)) == {machines.seat}
+
+    async def test_with_the_flag_off_the_answer_is_as_before(
+            self, live, machines, monkeypatch) -> None:
+        """Off, no read of a machine runs, and the agent token is the offered row."""
+        from gateway.routes import box_health
+
+        real, calls = box_health.own_seats, []
+
+        async def seen(*args: Any) -> Any:
+            calls.append(args)
+            return await real(*args)
+
+        monkeypatch.setattr(box_health, "own_seats", seen)
+        monkeypatch.setattr(get_settings(), "forge_orgs", "")
+        assert await _offered(live, MEMBER) == {machines.agents}
+        assert await _offered(live, OTHER) == set()
+        assert calls == []
+
+    async def test_a_failed_read_of_the_machines_keeps_the_list(
+            self, live, machines, monkeypatch) -> None:
+        from gateway.routes import box_health
+
+        async def boom(*_: Any) -> Any:
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(box_health, "own_seats", boom)
+        assert await _offered(live, MEMBER) == {machines.agents}

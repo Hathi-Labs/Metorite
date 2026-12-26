@@ -134,7 +134,11 @@ from gateway.routes.projects.core import (
     resolve_visibility_for,
     router,
 )
-from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES, task_closed_sql
+from gateway.routes.projects.filters import (
+    AGENT_RUN_OPEN_STATUSES,
+    BOUND_ORG_SQL,
+    task_closed_sql,
+)
 from gateway.routes.projects.forge_checks import (
     CLI_KEY_PATTERN,
     FIX_NEEDS_PINNED_CONNECTION,
@@ -473,6 +477,35 @@ _FIX_CONNECTION_SQL = (
 _CHILD_PROJECTS_SQL = (
     "SELECT c.id FROM pm_projects c WHERE c.parent_project_id = CAST(:pid AS uuid)"
 )
+
+
+#: FORGE-8c (§11.4). The box connection that claimed the newest claimed order
+#: of each seat, for the one row of a machine. A claim moves the run from the
+#: seat to the connection of the agent (``agent_runs.take_seat_run``).
+#: ``pm_agent_runs_member`` (organization, member, created_at) serves it.
+_SEAT_AGENTS_SQL = (
+    "SELECT DISTINCT ON (s.seat_connection_id)"
+    "       CAST(s.seat_connection_id AS text) AS seat,"
+    "       CAST(r.connection_id AS text) AS agent"
+    "  FROM pm_agent_runs r JOIN pm_agent_run_starts s ON s.run_id = r.id"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND s.member_email = :me"
+    "   AND r.created_at >= :since AND r.task_id IS NOT NULL"
+    "   AND s.seat_connection_id = ANY(CAST(:seats AS uuid[]))"
+    "   AND r.connection_id = ANY(CAST(:boxes AS uuid[]))"
+    " ORDER BY s.seat_connection_id, s.made_at DESC, s.id DESC"
+)
+
+
+async def seat_agents(me: str, seats: list[str], boxes: list[str], since: Any) -> dict[str, str]:
+    """FORGE-8c. For each of *seats*, the one of *boxes* that claimed its
+    newest claimed order since *since*. *me* is the member of the session.
+    Display data only: it hides a second row, and it opens nothing."""
+    async with _tenant_session() as db:
+        rows = (await db.execute(text(_SEAT_AGENTS_SQL), {
+            "me": me.strip().lower(), "seats": seats, "boxes": boxes,
+            "since": since})).fetchall()
+    return {row.seat: row.agent for row in rows}
 
 
 def one_starter_clause(user: UserContext) -> str | None:

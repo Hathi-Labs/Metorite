@@ -89,6 +89,20 @@ describe("the agents a member can ask", () => {
     expect(askableConnections(rows).map((r) => r.id)).toEqual(["first", "late"]);
   });
 
+  it("offers a machine with a runner token only when the server offers it (FORGE-8c)", () => {
+    const place = (offer: boolean) => ({
+      name: "vj-pc", detail: "Server", starts: "now", starts_text: "Starts right away", offer, order: 0,
+    });
+    const runner = (id: string, over: object) => conn({ id, scopes: ["box:runner"], credential: "box", ...over });
+    const rows = [
+      runner("seat", { place: place(true) }),
+      runner("reporter", { place: place(false) }),
+      runner("old-gateway", {}),
+      conn({ id: "reader", scopes: ["projects:read"], place: place(true) }),
+    ];
+    expect(askableConnections(rows).map((r) => r.id)).toEqual(["seat"]);
+  });
+
   it("keeps the order of an old gateway that sends no place", () => {
     expect(askableConnections([conn({ id: "b" }), conn({ id: "a" })]).map((r) => r.id)).toEqual(["b", "a"]);
   });
