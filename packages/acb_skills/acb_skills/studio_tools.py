@@ -111,7 +111,6 @@ from acb_common.studio_access import (
     AccessError,
     Grant,
     parse_access,
-    reach_by_role,
     same_access,
 )
 from acb_common.studio_consent import RULE_REACH, consent
@@ -152,7 +151,21 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_patch import PatchError, apply_patch
 from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
-from acb_common.studio_sensitivity import EVERY, Levels, rank, raw_readers, with_levels
+from acb_common.studio_sensitive_rules import SENSITIVE_EXAMPLE, SENSITIVE_RULES
+from acb_common.studio_sensitivity import (
+    EVERY,
+    MORE_ROLES,
+    NO_ROLE_LOSES,
+    Levels,
+    closed_objects,
+    names_level,
+    rank,
+    raw_levels,
+    raw_more_roles,
+    raw_reach,
+    raw_readers,
+    with_levels,
+)
 
 from acb_skills import studio_publish_card
 from acb_skills.hidden_text import body_hidden_problem, find_hidden, hidden_problem, strip_hidden
@@ -565,7 +578,8 @@ def outline_text(manifest: Any, fence: bool = False, levels: Levels | None = Non
         *([_line("Who reads a sensitive field", [
             f"{'every member' if role == EVERY else _name(role, fence)} reads {_name(f'{obj}.{key}', fence)}"
             for obj, role, key in seen])]
-          if (seen := raw_readers(with_levels(manifest, levels or {}))) else []),
+          if (seen := raw_readers(held := with_levels(manifest, levels or {}))) else []),
+        *([MORE_ROLES] if raw_more_roles(None, held) else []),
         _line("Actions", _names(manifest.get("actions"), "id", fence)),
         _line("Views", _names(manifest.get("views"), "id", fence)),
         *_frame_lines(manifest, fence),
@@ -1253,7 +1267,7 @@ def plan_card_text(manifest: Any, held: bool = False,
                    audience: str | None = None,
                    files: list[str] | None = None,
                    first: bool = False, since: Iterable[str] = (),
-                   levels: Levels | None = None) -> str:
+                   levels: Levels | None = None, closes: Iterable[str] = ()) -> str:
     """The text of the plan card: the outline, the count of parts, the line of
     the tables, the cost line, and what approval does.
 
@@ -1266,11 +1280,13 @@ def plan_card_text(manifest: Any, held: bool = False,
     (:func:`files_card_lines`) of a plan with a package (G16b). With *first*
     (an org on ``STUDIO_CODE_FIRST_ORGS``), the last line says that a publish
     shows its own card. *since* is what changed since the last card of this
-    app (:func:`_build_card`)."""
+    app (:func:`_build_card`). *closes* names each live object that the plan takes from a
+    person with no role (:func:`_plan_app`)."""
     note = added_actions_line(added or [], skipped)
     changed = [f"- «{line}»" for line in since]
     return "\n".join([
         outline_text(manifest, fence=True, levels=levels),
+        *(f"{_name(name, True)}: {NO_ROLE_LOSES}." for name in closes),
         f"Parts: {parts_count(manifest)}",
         structure_line(manifest),
         runtime_line(manifest),
@@ -1344,14 +1360,14 @@ async def studio_plan(manifest: dict[str, Any],
         return card
     doc, added, skipped = card.doc, card.added, card.skipped
     try:
-        levels = await _app_levels(at or pid, doc)
+        levels, closes = await _plan_app(at or pid, doc)
     except _Refused as exc:
         return _refusal(str(exc))
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
     context = plan_card_text(doc, held=held, added=added, skipped=skipped, pieces=pieces,
                              audience=audience, files=lines, first=first, since=card.since,
-                             levels=levels)
+                             levels=levels, closes=closes)
     if lines and len(context) > CARD_CLIP:
         # G16b decision B: a card that the channel cuts could hide a file.
         return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
@@ -1581,7 +1597,21 @@ def _describe_fields() -> dict[str, Any]:
         },
         "computed": _describe_computed(),
         "notes": _NOTES_RULE,
+        # SHARE-2c-2c. Off the two flags this part says nothing of it (``sensitive_words_on``).
+        **({"sensitive": {"rules": list(SENSITIVE_RULES), "example": json.loads(SENSITIVE_EXAMPLE)}}
+           if _sensitive_words_on() else {}),
     }
+
+
+def _sensitive_words_on() -> bool:
+    """``studio_flags.sensitive_words_on`` for the org of the run. The org is :func:`_run_org`, never an
+    argument (R5). It fails closed."""
+    try:
+        from acb_common.studio_flags import sensitive_words_on
+
+        return sensitive_words_on(_run_org() or None)
+    except Exception:  # never teach a key that the publish refuses
+        return False
 
 
 #: D22b-2. The one rule line of the comments of a record (D22b-1). It names
@@ -4464,7 +4494,9 @@ async def _app_of_plan(pid: str | None, doc: dict[str, Any]
     rows = listed.data.get("packages") if listed.ok and isinstance(listed.data, dict) else None
     same = [p for p in (rows if isinstance(rows, list) else [])
             if isinstance(p, dict) and p.get("manifest_id") == doc.get("id")]
-    return None, any(p.get("live_version") for p in same), _skill_path(same[0].get("id")) if same else None
+    # Two apps with this manifest id: no read says which one, so :func:`_plan_app` asks for the app.
+    return None, any(p.get("live_version") for p in same), (
+        _skill_path(same[0].get("id")) if len(same) == 1 else None)
 
 
 # ── A late "Build it" (the code-first flow, task 6012) ──────────────────────
@@ -4870,26 +4902,57 @@ def _levels_in(reply: _Reply) -> dict[str, dict[str, str]]:
 
 #: SHARE-2c-2. The plan card would hide who can read a sensitive field.
 _PLAN_LEVELS_UNREAD = "Studio could not read the app, so no plan card shows. Call studio_plan once more."
+#: SHARE-2c-2c. A manifest id is not unique, and the levels of the wrong app would mislead the member.
+_PLAN_TWO_APPS = ("The member has more than one app with this manifest id, so no card was shown. Ask the member "
+                  "which app to change, and call studio_plan with its package_id. For a new app, use another id.")
 
 
-async def _app_levels(pid: str | None, doc: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """The stored levels of the app *pid* of a plan, else of the app of the member with the manifest id of
-    *doc*. A plan that leaves out a level and the ``access`` opens a field and names neither, so each plan
-    asks. An app that is not there has none. Raise :class:`_Refused` for another failed read: this card can
-    be the only one that the member approves, so it does not show without the levels."""
+async def _plan_app(pid: str | None, doc: dict[str, Any]) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """What a plan card must know of the app that it changes: the stored levels, and each object that is open
+    in the LIVE version and takes an ``access`` (:func:`closed_objects`). The app is *pid* of a plan, else of the app of this build (:func:`_bound_package`),
+    else of the app of the member with the manifest id of *doc*. That id is not unique, so with two such
+    apps no card shows and Mira asks for the app. A plan that leaves out a level and the ``access`` opens
+    a field and names neither, so each plan asks. An app that is not there has none. Raise
+    :class:`_Refused` for another failed read: this card can be the only one that the member approves, so
+    it does not show without them."""
+    if not pid and (bound := _bound_package()[0]):
+        reply = await _pkg_get(f"{PACKAGES_PATH}/{bound}")
+        if not reply.ok and reply.status != 404:
+            raise _Refused(_PLAN_LEVELS_UNREAD)
+        stored = _package_of(reply).get("manifest")
+        if isinstance(stored, dict) and stored.get("id") == doc.get("id"):
+            return await _plan_facts(bound, reply, doc)
     if not pid:
         listed = await _pkg_get(PACKAGES_PATH)
         rows = listed.data.get("packages") if isinstance(listed.data, dict) else None
         if not listed.ok and listed.status != 404:
             raise _Refused(_PLAN_LEVELS_UNREAD)
-        pid = next((_skill_path(p.get("id")) for p in (rows if isinstance(rows, list) else [])
-                    if isinstance(p, dict) and p.get("manifest_id") == doc.get("id")), None)
+        same = [_skill_path(p.get("id")) for p in (rows if isinstance(rows, list) else [])
+                if isinstance(p, dict) and p.get("manifest_id") == doc.get("id")]
+        if len(same) > 1:
+            raise _Refused(_PLAN_TWO_APPS)
+        pid = same[0] if same else None
     if not pid:
-        return {}
+        return {}, []
     reply = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
     if not reply.ok and reply.status != 404:
         raise _Refused(_PLAN_LEVELS_UNREAD)
-    return _levels_in(reply)
+    return await _plan_facts(pid, reply, doc)
+
+
+async def _plan_facts(pid: str, reply: _Reply, doc: dict[str, Any]) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """The two answers of :func:`_plan_app` from the read *reply* of the package *pid*. It reads the live
+    version only when the plan can close an object of an app with a level."""
+    levels, live = _levels_in(reply), _package_of(reply).get("live_version")
+    now = with_levels(doc, levels)
+    shuts = any(isinstance(o, dict) and o.get("access") is not None for o in doc.get("objects") or ())
+    if not live or not shuts or not (levels or names_level(now)):
+        return levels, []
+    read = await _pkg_get(f"/studio/packages/{pid}/versions/{live}")
+    found = read.data.get("version") if read.ok and isinstance(read.data, dict) else None
+    if not isinstance(found, dict) or not isinstance(found.get("manifest"), dict):
+        raise _Refused(_PLAN_LEVELS_UNREAD)
+    return levels, closed_objects(with_levels(found["manifest"], levels), now)
 
 
 def _detail(reply: _Reply) -> Any:
@@ -9103,10 +9166,22 @@ _CORE_READ_WORDS = {
 }
 
 
-def _core_reads(ops: list[str]) -> tuple[list[str], list[str]]:
-    """The words of the core reads of *ops*, each once, and the other ops."""
+#: BRAIN-8c: what a core write of another app does, in words. The twin is
+#: ``CORE_WRITE_WORDS`` in ``installWords.ts``.
+_CORE_WRITE_WORDS = {
+    "crm.update_deal": "Changes CRM deals",
+    "projects.create_task": "Adds project tasks",
+}
+_CORE_WRITE_HOW = "after an approval each time, with the access of the person who uses it."
+
+
+def _core_reads(ops: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The words of the core reads and of the core writes of *ops*, each once,
+    and the other ops."""
     reads = dict.fromkeys(_CORE_READ_WORDS[o] for o in ops if o in _CORE_READ_WORDS)
-    return list(reads), [o for o in ops if o not in _CORE_READ_WORDS]
+    writes = dict.fromkeys(_CORE_WRITE_WORDS[o] for o in ops if o in _CORE_WRITE_WORDS)
+    return list(reads), list(writes), [
+        o for o in ops if o not in _CORE_READ_WORDS and o not in _CORE_WRITE_WORDS]
 
 
 def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
@@ -9146,7 +9221,7 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         read_lines.append(f"{_pand([plural(o) for o in reads])}.")
     if _pnames(consent.get("links")):
         read_lines.append(f"Records of other apps: {_pnames(consent.get('links'))}.")
-    core, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
+    core, core_writes, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
     if core:
         read_lines.append(f"With the access of the person who uses it: {', '.join(core)}.")
     apps: dict[str, list[str]] = {}
@@ -9162,6 +9237,7 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         if isinstance(row, dict) and isinstance(row.get("object"), str):
             verbs = list(dict.fromkeys(_PLAIN_VERBS.get(o, _pname(o)) for o in _plist(row.get("ops"))))
             changes.append(f"{_pcap(_pand(verbs or ['changes']))} {noun(row['object'])}.")
+    changes.extend(f"{words}, {_CORE_WRITE_HOW}" for words in core_writes)
     if not _consent_empty(get("hooks")):
         changes.append("Adds parts to the shell or to other apps.")
 
@@ -9907,10 +9983,11 @@ _OTHER_APP = "another app"
 
 
 def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
-    """*read* with the UUID of each other app replaced by its name and its owner
+    """*read* with the UUID of each other app replaced by its owner and its name
     (BRAIN-9a), or by "another app" when the answer has no name for it. It is the twin
-    of ``namedApps`` in ``installConsent.ts``. The name comes from the author of that
-    app, so the owner always stands after it, and the name cannot close its quotes."""
+    of ``namedApps`` in ``installConsent.ts``. The author of that app chooses the name, so
+    the owner stands before it (task 6835). The gateway takes each quote and each bracket
+    out of the name (``app_exports.app_names``)."""
     consent_in = read["consent"]
     rows = consent_in.get("app_reads")
     if not isinstance(rows, list):
@@ -9924,7 +10001,7 @@ def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
         if not (isinstance(name, str) and name and isinstance(owner, str) and owner):
             return _OTHER_APP
         plain = name.replace('"', "")
-        return f'"{plain}" (owner {owner})'
+        return f'{owner}\'s app "{plain}"'
 
     named = [{**r, "app": shown(r.get("app"))} if isinstance(r, dict) else r for r in rows]
     widens = read["widens"]
@@ -15341,11 +15418,6 @@ def _rev_secret(word: str, item: Any) -> str:
                    for level, keys in held.items() if keys)
 
 
-def _rev_levels(item: Any) -> dict[str, str]:
-    """The level of each field of a record type, by key."""
-    return {k: _rev_level(f) for k, f in _rev_fields(item).items()}
-
-
 def _rev_seen(keys: Iterable[str], levels: dict[str, str]) -> str:
     """The names of *keys*. Each sensitive one shows, with its level, and a count tells the rest."""
     every = sorted(keys)
@@ -15396,11 +15468,32 @@ def _rev_field_words(before: dict[str, int], after: dict[str, int], old: dict[st
     return said
 
 
-def _rev_access_lines(label: str, now: Any, back: Any) -> list[tuple[int, str]]:
-    """The lines of a changed ``access`` of one record type (C8a, SHARE-2). For each
+class _RevSeen:
+    """Who reads what in ONE version of an app, for the lines of a restore. ``raw_reach`` has the one rule
+    of the publish card too. It takes the whole version, because the inputs of a computed field are often in
+    another record type."""
+
+    def __init__(self, app: dict[str, Any]) -> None:
+        self.levels, self.reach = raw_levels(app), raw_reach(app)
+        self.filled: dict[str, set[str]] = {}
+        for item in app["objects"] if isinstance(app.get("objects"), list) else []:
+            rules = item.get("rules") if isinstance(item, dict) else None
+            self.filled[_rev_name(item)] = {
+                str(r.get("target")) for r in (rules if isinstance(rules, list) else [])
+                if isinstance(r, dict) and r.get("kind") in (
+                    studio_rules.FORMULA, studio_rules.ROLLUP, studio_rules.LOOKUP)}
+
+
+#: The version of now, and the version that comes back.
+_RevPair = tuple[_RevSeen, _RevSeen]
+
+
+def _rev_access_lines(label: str, name: str, now: Any, back: Any, seen: _RevPair) -> list[tuple[int, str]]:
+    """The lines of who reads the record type *name* (C8a, SHARE-2). For each
     role, and for every person with the app, compare what it reads before and
     after. Each gain opens, and each loss closes. An access that does not parse
-    counts as one that opens.
+    counts as one that opens. A computed field can open with an equal ``access``,
+    because its inputs decide it too.
 
     The right to change records (SHARE-1a, ``studio_access.scope_for``): an open
     type gives it to the owner and to the role ``EDITOR`` only. A type with
@@ -15409,50 +15502,65 @@ def _rev_access_lines(label: str, now: Any, back: Any) -> list[tuple[int, str]]:
         a, b = parse_access(now.get("access")), parse_access(back.get("access"))
     except AccessError:
         return [(REV_OPENS, f"{label}: who can see it changes back")]
-    old, new = _rev_levels(now), _rev_levels(back)
+    old, new = (s.levels.get(name, {}) for s in seen)
+    before, after = (s.reach.get(name, {}) for s in seen)
     if same_access(a, b):
         # Each changed level has a line of its own. That line does not tell that a role with
         # the right now reads the value in the chat, where it read the mark of a restricted one.
+        # Nor does a line tell that an input of a computed field opened.
+        filled = seen[0].filled.get(name, set()) | seen[1].filled.get(name, set())
         told = {k for k in old.keys() & new.keys()
-                if (old[k], new[k]) == (studio_fields.RESTRICTED, studio_fields.PERSONAL)}
-        if a is None or not told:
+                if (a is not None and (old[k], new[k]) == (studio_fields.RESTRICTED, studio_fields.PERSONAL))
+                or (k in filled and any(before.get(r, {}).get(k) != after.get(r, {}).get(k)
+                                        for r in before.keys() | after.keys()))}
+        if not told:
             return []
         old, new = ({k: levels[k] for k in told} for levels in (old, new))
-    before, after = reach_by_role(a, old), reach_by_role(b, new)
+    each_was, each_will = before.get("", {}), after.get("", {})
     was, will = {g.role: g for g in a or ()}, {g.role: g for g in b or ()}
-    more: list[str] = [f"{_REV_ALL}, not only some roles", _REV_EDITORS] if b is None else []
+    more: list[str] = [f"{_REV_ALL}, not only some roles", _REV_EDITORS] if b is None and a is not None else []
     less: list[str] = ([f"only some roles, not {_REV_ALL}",
-                        "an app editor needs a role to change records"] if a is None else [])
+                        "an app editor needs a role to change records"] if a is None and b is not None else [])
     for role in [*after, *(x for x in before if x and x not in after)]:
         who = f"role {_shown(role)}" if role else _REV_ALL
         if b is not None and role not in will:
-            less.append(f"{who} loses its access")
+            less += [f"{who} loses its access"] if a is not None else []
             continue
         rows: tuple[list[str], list[str]] = ([], [])
-        fresh = a is not None and role not in was
+        # An open record type can have a row for a role with no grant there (``reach``). It is no new reader:
+        # the line of every person with the app says so.
+        fresh = a is not None and role not in was and (not role or role in will)
         if role in was and role in will:
             rows = _rev_row_words(was[role], will[role])
         elif fresh and role:
             rows = ([_rev_rows(will[role])], [])
-        elif a is None and will[role].write:
+        elif role in will and will[role].write:
             rows = (["can now change records"], [])
-        elif b is None and role and was[role].write:
+        elif role in was and was[role].write:
             rows = ([], ["can no longer change records"])
-        gets, loses = _rev_field_words(
-            before.get(role, before.get("", {})), after.get(role, after.get("", {})), old, new, fresh)
+        had, has = before.get(role, each_was), after.get(role, each_will)
+        gets, loses = _rev_field_words(had, has, old, new, fresh)
         if b is None and role:
-            gets = []  # The line of every person with the app says it.
+            # The line of every person with the app says the rest. A role reads more in an open record
+            # type only through a computed field over a closed one.
+            own = {k for k, v in has.items() if v > each_will.get(k, 0)}
+            gets = _rev_field_words({k: had[k] for k in own if k in had}, {k: has[k] for k in own},
+                                    old, new, fresh)[0]
+            if a is None:
+                own = {k for k, v in had.items() if v > each_was.get(k, 0)}
+                loses = _rev_field_words({k: had[k] for k in own}, {k: has[k] for k in own if k in has},
+                                         old, new, fresh)[1]
         more += [f"{who} {w}" for w in [*rows[0], *gets]]
         less += [f"{who} {w}" for w in [*rows[1], *loses]]
     return [(at, f"{label}, access {verb}: {', '.join(words)}") for at, verb, words in
             ((REV_OPENS, "opens", more), (REV_GUARDS, "closes", less)) if words]
 
 
-def _rev_comes(word: str, item: Any) -> tuple[int, str]:
+def _rev_comes(word: str, name: str, item: Any, seen: _RevPair | None) -> tuple[int, str]:
     """The place and the words of a part that comes back. A record type names who
     reads it, and the sensitive fields that each role gets."""
     secret = _rev_secret(word, item)
-    if word != "Record type":
+    if word != "Record type" or seen is None:
         return REV_OPENS if secret else REV_PLAIN, f"comes back{secret}"
     try:
         grants = parse_access(item.get("access")) if isinstance(item, dict) else None
@@ -15460,10 +15568,9 @@ def _rev_comes(word: str, item: Any) -> tuple[int, str]:
         return REV_OPENS, f"comes back, and who can see it is not clear{secret}"
     if grants is None:
         return REV_OPENS, f"comes back, open to {_REV_ALL}, {_REV_EDITORS}{secret}"
-    levels = _rev_levels(item)
-    reach = reach_by_role(grants, levels)
+    levels, reach = seen[1].levels.get(name, {}), seen[1].reach.get(name, {})
     words = [f"role {_shown(g.role)} {w}" for g in grants for w in
-             [_rev_rows(g), *_rev_field_words({}, reach[g.role], {}, levels, True)[0]]]
+             [_rev_rows(g), *_rev_field_words({}, reach.get(g.role, {}), {}, levels, True)[0]]]
     return REV_OPENS, f"comes back{secret}, {', '.join(words)}"
 
 
@@ -15497,7 +15604,8 @@ def _rev_write_lines(label: str, a: dict[str, Any], b: dict[str, Any]) -> tuple[
     return told, out
 
 
-def _rev_change(word: str, label: str, a: Any, b: Any) -> list[tuple[int, str]]:
+def _rev_change(word: str, label: str, name: str, a: Any, b: Any,
+                seen: _RevPair | None) -> list[tuple[int, str]]:
     """The lines of one item that is in both versions and differs. The level of a
     field and the ``access`` of a record type each get a line of their own."""
     if word == "Connection":  # A name alone is a connection with no other key.
@@ -15510,7 +15618,7 @@ def _rev_change(word: str, label: str, a: Any, b: Any) -> list[tuple[int, str]]:
         told.add("sensitivity")
         at = REV_OPENS if rank(levels[1]) < rank(levels[0]) else REV_GUARDS
         out.append((at, f"{label}: level {levels[0]} now, {levels[1]} after"))
-    if word == "Record type" and (lines := _rev_access_lines(label, a, b)):
+    if seen is not None and (lines := _rev_access_lines(label, name, a, b, seen)):
         told.add("access")
         out += lines
     if word == "Record type":
@@ -15532,10 +15640,11 @@ def _rev_change(word: str, label: str, a: Any, b: Any) -> list[tuple[int, str]]:
     return out
 
 
-def _rev_part_lines(word: str, now: Any, back: Any) -> list[tuple[int, str]]:
+def _rev_part_lines(word: str, now: Any, back: Any, seen: _RevPair | None = None) -> list[tuple[int, str]]:
     """One line for each item of a list that a restore adds, removes or changes,
     each with its place on the card. A changed record type gets one line for
-    each of its fields that differs."""
+    each of its fields that differs. *seen* holds who reads what in the version of now and in the one that
+    comes back, for the record types only."""
     a, b = _rev_named(now), _rev_named(back)
     if a is None or b is None:
         # No line can name a level or an access here, so the card always shows this one.
@@ -15546,10 +15655,12 @@ def _rev_part_lines(word: str, now: Any, back: Any) -> list[tuple[int, str]]:
         label = f"{word} {_shown(_clip(name, 60))}"
         if name in a and name in b:
             if a[name] != b[name]:
-                out += _rev_change(word, label, a[name], b[name])
+                out += _rev_change(word, label, name, a[name], b[name], seen)
+            elif seen is not None:  # A computed field can read another record type, which did change.
+                out += _rev_access_lines(label, name, a[name], b[name], seen)
             continue
         if name in b:
-            at, what = _rev_comes(word, b[name])
+            at, what = _rev_comes(word, name, b[name], seen)
         else:
             secret = _rev_secret(word, a[name])
             at, what = REV_GUARDS if secret else REV_PLAIN, f"goes away{secret}"
@@ -15580,7 +15691,8 @@ def _rev_app_lines(now: dict[str, Any], back: dict[str, Any]) -> list[tuple[int,
                     for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)] or [
                         (REV_PLAIN, "Setting «shell»: changes back")]
             continue
-        out += (_rev_part_lines(words[key], a, b) if key in words
+        seen = (_RevSeen(now), _RevSeen(back)) if key == "objects" else None
+        out += (_rev_part_lines(words[key], a, b, seen) if key in words
                 else [(REV_PLAIN, f"Setting {_shown(_clip(key, 40))}: changes back")])
     return sorted(out, key=lambda x: x[0])
 
@@ -15792,11 +15904,12 @@ _PPL_UNSAFE_NAME = "a name that cannot be shown safely"
 _PPL_PAUSED = ("Paused: The app is paused, so nobody can use it now. Who has it now, and what each "
                "person may do in it after the pause, is not known.")
 _PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who keeps it after the "
-                    "pause, and which roles go, is not known.")
+                    "pause, and which {other}roles go, is not known.")
 #: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
-_PPL_LATER = ("Later: A role that you gave to a person by name on your share does not come back "
-              "with a new share.")
-_PPL_NAMED_ROLE = "A role that you gave to this person by name on your share goes too"
+_PPL_LATER = "Later: A new share does not bring back an entry in the role list of your share."
+#: It names the list, because the install of a team has a list of its own. It says no more
+#: about the role, because a team install in front can stop the role of the share.
+_PPL_NAMED_ROLE = "Your entry for this person in the role list of your share goes"
 #: Why an install or a person does not get the app now (``audience.py``), in plain words.
 _PPL_WHY = {
     "app_paused": "the app is paused", "install_paused": "the install is paused",
@@ -15942,9 +16055,13 @@ def _and_list(parts: list[str]) -> str:
 
 
 def _ppl_rights(p: dict[str, Any]) -> str:
-    """What the roles of a person let them do with the records. ``can_save`` and
-    ``can_delete`` each stand alone, and the app still checks each record."""
-    return {(False, False): "cannot add, edit or delete records",
+    """What the roles of a person let them do with the records, after "and" or "but".
+    ``can_save`` and ``can_delete`` each stand alone, and the app still checks each
+    record. A role that saves nothing says so of the app, because the role has a name
+    such as «editor»."""
+    if p["roles"] and not p["can_save"] and not p["can_delete"]:
+        return "but this app lets them add, edit or delete no records"
+    return "and " + {(False, False): "cannot add, edit or delete records",
             (True, False): "may add or edit some records, but cannot delete any",
             (False, True): "may delete some records, but cannot add or edit any",
             (True, True): "may add, edit and delete some records"}[p["can_save"], p["can_delete"]]
@@ -15977,8 +16094,8 @@ def _ppl_share_words(p: dict[str, Any], live: Any, paused: bool) -> str:
         out.append("Has a share from you already, so nothing changes")
     elif opens is not None:
         out.append(f"After the share, gets it {_ppl_way(gets, live)}")
-    out.append(f"Gets {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-               else f"Gets no role, and {_ppl_rights(p)}")
+    out.append(f"Gets {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
+               else f"Gets no role, {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 
@@ -16001,8 +16118,8 @@ def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
     if p["named_role"] and not set(p["roles_lost"] or []) - set(p["roles_back"] or []):
         out.append(_PPL_NAMED_ROLE)
     if not paused and p["keeps"] is not None:
-        out.append(f"Keeps {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-                   else f"Has no role then, and {_ppl_rights(p)}")
+        out.append(f"Keeps {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
+                   else f"Has no role then, {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 
@@ -16032,13 +16149,14 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
 def _ppl_unshare_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
     from acb_common.brand import product_name
 
-    live, paused = data["version"], data["paused"]
+    live, paused, people = data["version"], data["paused"], data["people"]
+    named = any(p["named_role"] for p in people)
     return [
         ("app", f"App: {_ppl_safe(data.get('app_name'), 'an app with no name', strict=False)}"),
-        *([("paused", _PPL_PAUSED_BACK)] if paused else []),
+        *([("paused", _PPL_PAUSED_BACK.format(other="other " if named else ""))] if paused else []),
         *((f"person{n}", f"Person {n}: {_ppl_unshare_words(p, live, paused)}")
-          for n, p in enumerate(data["people"], start=1)),
-        *([("later", _PPL_LATER)] if any(p["named_role"] for p in data["people"]) else []),
+          for n, p in enumerate(people, start=1)),
+        *([("later", _PPL_LATER)] if named else []),
         ("message", f"Message: {product_name()} sends them no message."),
     ]
 

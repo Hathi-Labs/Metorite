@@ -526,6 +526,8 @@ def test_the_sweep_drops_a_change_that_outlived_its_seat(paid, eng):
                           "WHERE organization_id = :o"), {"o": org.id})
     org.make_due()
     assert org.sweep() == ["stale"]
+    assert org.audits("seat.tier_dropped") == [
+        ("system", {"email": email, "from": "pro", "to": "core"})], "the admin can read why"
     assert org.tiers(email) == ["pro"]
     assert org.waiting(email) is None
 
@@ -578,6 +580,20 @@ def test_a_full_lower_tier_keeps_the_seat_and_tries_again(make_org, eng):
     assert org.tiers(email) == ["core"]
 
 
+def test_one_pass_frees_the_lower_tier_first(make_org):
+    """The changes of one org share one period end. The member who leaves Pro
+    must go before the member who waits for that Pro seat, in the same pass."""
+    org = make_org(pro=1, top=1)
+    org.paid_until(20)
+    waits_for_pro, leaves_pro = org.member("max"), org.member("pro")
+    org.move(waits_for_pro, "pro")
+    org.move(leaves_pro, "core")
+    org.make_due()
+    assert org.sweep() == ["applied", "applied"]
+    assert (org.tiers(waits_for_pro), org.tiers(leaves_pro)) == (["pro"], ["core"])
+    assert org.audits("seat.tier_blocked") == []
+
+
 def test_a_locked_org_waits(paid, eng):
     org, email = paid
     org.move(email, "core")
@@ -623,6 +639,74 @@ def test_two_sweeps_at_once_apply_the_change_once(paid, eng):
     assert said == ["gone"]
     assert org.tiers(email) == ["core"]
     assert len(org.audits()) == 1
+
+
+def test_a_cancel_waits_for_a_sweep_that_is_open(paid, eng):
+    """The admin learns the truth: the sweep won, so nothing was cancelled."""
+    from customer_console import main
+
+    org, email = paid
+    org.move(email, "core")
+    org.make_due()
+    said: list[dict] = []
+    t = threading.Thread(target=lambda: said.append(org.cancel(email).json()), daemon=True)
+    with eng.connect() as conn:
+        trans = conn.begin()
+        who = org.store.ensure_identity(conn, email=email)
+        assert main._apply_due_tier_change(
+            conn, org_id=org.id, identity_id=who, email=email) == "applied"
+        t.start()
+        t.join(timeout=1.5)
+        waited = t.is_alive()
+        trans.commit()
+    t.join(timeout=30)
+    assert waited, "the cancel did not wait for the sweep"
+    assert said and said[0]["cancelled"] is False
+    assert org.tiers(email) == ["core"]
+
+
+def test_a_purge_takes_a_waiting_change_with_it(paid):
+    org, email = paid
+    org.move(email, "core")
+    for target in ("cancelled", "deleted"):
+        r = org.client.post("/orgs/lifecycle", headers=_OP,
+                            json={"org_slug": org.slug, "target": target})
+        assert r.status_code == 200, r.text
+    assert org.waiting(email) == "core", "the purge must find a row, or this proves nothing"
+    r = org.client.post("/orgs/purge", headers=_OP,
+                        json={"org_slug": org.slug, "confirm": org.slug})
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"]["seat_tier_change"] == 1
+    assert org.waiting(email) is None
+
+
+def test_the_loop_applies_a_due_change_after_a_pass_that_failed(paid, monkeypatch):
+    import asyncio
+
+    from customer_console import main
+
+    org, email = paid
+    org.move(email, "core")
+    org.make_due()
+    real, passes, naps = main._sweep_tier_changes_once, [], []
+
+    def sweep():
+        passes.append(1)
+        if len(passes) == 1:
+            raise RuntimeError("no database")
+        return real()
+
+    async def nap(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(main, "_sweep_tier_changes_once", sweep)
+    monkeypatch.setattr(main.asyncio, "sleep", nap)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main._tier_change_sweeper())
+    assert naps == [main.TIER_CHANGE_SWEEP_EVERY_SECONDS] * 2
+    assert org.tiers(email) == ["core"]
 
 
 def test_one_bad_change_does_not_stop_the_next(make_org, monkeypatch):
