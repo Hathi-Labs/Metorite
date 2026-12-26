@@ -13,7 +13,7 @@ Gate: AGENT-SAFE. After SHARE-1f-2 and SHARE-3a-3a
 - **`map_hash`** is a hash of the scope, the installed version and the stored map.
 - **`based_on`** is optional in the PUT. The store compares it with the hash under the row lock, before each other check. A difference is 409 `roles_changed`, and nothing is written. A value that is not 64 hex digits is 422, and a null is such a value. With no `based_on`, the PUT works as before.
 - **`can`** is `{"<role>": {"<object>": {verbs, closed, unread, no_new, where}}}`. It is `viewer.can_do` for a viewer with only that role, on the version of this install. `where` names the person field of the row rule, or is null.
-- **`core`** is true when the app reads CRM records or tasks in any version (`viewer.core_app`). Then no role writes, and `can` holds no write verb.
+- **`core`** is true when the app reads CRM records, tasks or the records of another app in any version (`viewer.core_app`). Then no role writes, and `can` holds no write verb.
 - **`changed`** names each object whose roles a newer version changed. The door answers `app_changed` for it, so no role opens it until the install has the new version.
 - **`gone`** names each stored role that the installed version does not have. A save with a role of `gone` is 422 `unknown_role`. A save that leaves it out works.
 - **`reach`** says for each subject of the map if the role counts. A person gives `{name, opens, reason, studio}`. A team and `org` give `{name, opens, reason, gets, people}`.

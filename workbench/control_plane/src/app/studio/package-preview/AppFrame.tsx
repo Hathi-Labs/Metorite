@@ -823,7 +823,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // SHARE-1g-2: a member who reads nothing, with no page in the address and no row in the rail, gets one calm sentence.
   const nothing = pageParam === null && !opened && sections.length === 0 && seesNothing(controls, detail.objects);
   const words = readOnlyWords({ ...controls, objects: detail.objects });
-  // SHARE-1g-2: a code screen of CRM or project data works with no role of the app, so the bar does not say "you cannot see".
+  // SHARE-1g-2: a code screen of outside data works with no role of the app, so the bar does not say "you cannot see".
   const core = seesNothing(controls, detail.objects) && usesOutside(controls.actions) && drawsCode(built.page, detail.views);
   const said = nothing || core || !!controls.can && cells.some((c) => {
     const v = detail.views.find((x) => x.id === c.view);

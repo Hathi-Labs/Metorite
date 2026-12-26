@@ -271,7 +271,7 @@ export function shownRoles(answer: RolesAnswer): string[] {
     || !answer.can || Object.values(answer.can[role] ?? {}).some(writes));
 }
 
-export const CORE_LINE = "Nobody but you can change records here, because this app reads CRM records or tasks.";
+export const CORE_LINE = "Nobody but you can change records here, because this app reads CRM records, tasks or the records of another app.";
 
 export const PUBLISH_FIRST = "Publish the app first. Then you can give people a role.";
 export const NOT_SHARED = "The app is not shared with anybody now, so there is no role to give.";
