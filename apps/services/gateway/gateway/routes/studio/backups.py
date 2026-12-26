@@ -554,12 +554,13 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
             old = await store.get_version(db, user.email, pid, was)
             if old is None or old.manifest is None:
                 raise data_publish.Refused("no_version", data_restore.NO_VERSION)
+            # Before the rows come back, because the box read the levels then too (BRAIN-9e).
+            history = await store.copy_history(db, pid)
             done = await data_restore.put_back(db, backup)
             fitted = objects_store.fit_to_rows(
                 old.manifest, _objects_of(live), await objects_store.list_objects(db, pid),
                 before, done.stay)
             installed = await _installed(db, user, pid, package.live_version) if made else []
-            history = await store.copy_history(db, pid)
             try:
                 version = (await store.rollback(db, user.email, pid, was, catalog=known,
                                                 author=_draft_author(user), fitted=fitted.manifest,
