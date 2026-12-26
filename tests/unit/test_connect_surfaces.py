@@ -208,6 +208,12 @@ def test_a_surface_is_live_only_with_the_real_flags_of_its_app(monkeypatch, surf
     assert set(LIVE) | {"mail"} == {s.id for s in cs.SURFACES}
 
 
+async def test_the_calendar_row_needs_the_router_of_its_consent(world) -> None:
+    """Both consents come back to ``/email/oauth/{provider}/callback``."""
+    assert "calendar" not in await _rows(_user(features=("tasks",)))
+    assert "calendar" in await _rows(_user(features=("tasks", "email")))
+
+
 async def test_an_org_in_its_own_crm_has_no_crm_row(world) -> None:
     world.native = True
     assert "crm" not in await _rows(_user(ADMIN))
@@ -240,11 +246,11 @@ def test_the_step_shows_only_with_the_flag_and_a_surface_of_the_member(world, mo
         return [s.id for s in visible_steps(
             ORG, ME, permission=lambda _p: False, feature=lambda f: f in features)]
 
-    assert cs.STEP_ID in _ids("tasks")
+    assert cs.STEP_ID in _ids("tasks", "email")
     assert cs.STEP_ID not in _ids("email")  # mail has its own step
     assert cs.STEP_ID not in _ids("crm", "projects")  # only an admin can do these
     monkeypatch.setattr(get_settings(), "connect_surfaces_orgs", "", raising=False)
-    assert cs.STEP_ID not in _ids("tasks")
+    assert cs.STEP_ID not in _ids("tasks", "email")
 
 
 def test_each_connector_is_in_the_one_list_with_the_same_scope() -> None:

@@ -40,6 +40,8 @@ from typing import Any
 from acb_common.db import tenant_session
 from sqlalchemy import text
 
+from gateway.connections.store import CONNECTED_BY_MEMBER_SQL
+
 #: The tenant that the session binds. Each statement names it beside RLS.
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
@@ -134,14 +136,9 @@ REGISTRY: tuple[Step, ...] = (
     Step(
         "connect_surfaces", "settings", None, None,
         # One surface beside mail that this member connected (OB-15a): a
-        # calendar or a Drive of their own, or the CRM of the org.
-        # The states of the panel come from the registry read model.
-        "SELECT count(*) AS n, min(created_at) AS done_at "
-        "FROM integration_connections "
-        f"WHERE organization_id = {_BOUND_ORG} AND status <> 'disconnected' "
-        "AND ((scope_kind = 'member' AND lower(member_email) = lower(:m) "
-        "AND provider IN ('google_calendar', 'outlook_calendar', 'google_drive')) "
-        "OR (scope_kind = 'org' AND provider = 'zoho' AND lower(connected_by) = lower(:m)))",
+        # calendar or a Drive of their own, or the CRM of the org. The store holds
+        # the statement, because only the store names its table.
+        CONNECTED_BY_MEMBER_SQL,
         offered=_connect_surfaces_offered,
     ),
 )
