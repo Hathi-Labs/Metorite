@@ -1555,7 +1555,7 @@ async def test_the_long_read_on_and_off_the_list(mods, app_engine, monkeypatch) 
     # (pr-check, run 43531251343). So another session holds a lock on the
     # records, and each read under the short cap waits until Postgres cancels
     # it. The route maps the cancel to 503 as it does for a slow aggregate.
-    # The long read (180 s) runs after the lock, and it succeeds.
+    # The long read (180 s) runs after the lock.
     from gateway.routes.crm import flags as crm_flags
 
     with held_lock(mods.admin_engine, "crm_module_records"):
@@ -1573,6 +1573,15 @@ async def test_the_long_read_on_and_off_the_list(mods, app_engine, monkeypatch) 
         other = await _call(mods, _admin(mods.org_b), "GET", _path(**query))
         assert other.status_code == 503, other.text
         assert "long_read" not in other.json()["detail"]
+    # The long read waits 500 ms in Postgres, which is past the short cap. So it
+    # succeeds only when ``long_read`` lifts the limit of its statements.
+    real_mirrored = aggregate_route.mirrored_modules
+
+    async def slow(db: Any, *args: Any, **kwargs: Any) -> Any:
+        await db.execute(text("SELECT pg_sleep(0.5)"))
+        return await real_mirrored(db, *args, **kwargs)
+
+    monkeypatch.setattr(aggregate_route, "mirrored_modules", slow)
     long = await _call(mods, _admin(a), "GET", _path(**query, long_read="true"))
     assert long.status_code == 200, long.text
     assert long.json()["total"] == 350.5
