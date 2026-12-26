@@ -201,15 +201,16 @@ async def test_restore_only_touches_messages_the_provider_reports() -> None:
 
     provider = MagicMock()
     provider.authenticate = AsyncMock(return_value=True)
+    provider.credentials_dirty.return_value = False
     provider.fetch_label_assignments = AsyncMock(return_value={
         "pm-1": ["Newsletter"],
         "pm-2": ["Marketing", "Receipt"],
         "pm-3": ["Newsletter"],
     })
 
-    with patch.object(c, "_tenant_session", bind_db(_DB())), \
+    session = bind_db(_DB())
+    with patch.object(c, "_tenant_session", session), \
             patch.object(c, "_instantiate_provider", MagicMock(return_value=provider)), \
-            patch.object(c, "_persist_rotated_creds", AsyncMock()), \
             patch("acb_llm.key_store.get_key_store",
                   MagicMock(return_value=MagicMock(decrypt=MagicMock(
                       return_value="{}")))):
@@ -225,6 +226,8 @@ async def test_restore_only_touches_messages_the_provider_reports() -> None:
     # mailbox scale the per-message version is tens of thousands of round-trips
     # and the route times out on exactly the mailbox that needs repairing.
     assert len(updates) == 2
+    # EM-T4a-4: one session for the credential, and one for the writes.
+    assert session.calls == [1, 1]
     assert res["messages"] == 3
     assert res["labels"] == 3      # Newsletter, Marketing, Receipt
     assert res["updated"] == 2
@@ -575,6 +578,7 @@ async def test_restore_reports_auth_failure_instead_of_wiping() -> None:
 
     provider = MagicMock()
     provider.authenticate = AsyncMock(return_value=False)
+    provider.credentials_dirty.return_value = False
 
     with patch.object(c, "_tenant_session", bind_db(_DB())), \
             patch.object(c, "_instantiate_provider", MagicMock(return_value=provider)), \

@@ -49,9 +49,9 @@ import httpx
 import pytest
 from acb_auth.roles import UserContext, UserRole
 from fastapi import HTTPException
-from gateway.routes.email.transport import attachments as att_mod
 from gateway.routes.email.transport import forward as fwd
 
+from tests.unit._attachment_provider import put_provider
 from tests.unit._sql_match import hits
 
 REPO = Path(__file__).resolve().parents[2]
@@ -152,10 +152,6 @@ class _Harness:
                 h.fetched.append(aid)
                 return h.files[aid]
 
-        @asynccontextmanager
-        async def _att_session(*_a: Any, **_k: Any):
-            yield SimpleNamespace(provider=_AttProvider())
-
         class _SendProvider:
             forwards_natively = native
             last_refused = frozenset(refused)
@@ -183,7 +179,7 @@ class _Harness:
 
         monkeypatch.setattr(fwd, "_tenant_session", _tenant_session)
         monkeypatch.setattr(fwd, "provider_session", _send_session)
-        monkeypatch.setattr(att_mod, "provider_session", _att_session)
+        put_provider(monkeypatch, _AttProvider())
 
 
 def _user(email: str = OWNER) -> UserContext:
