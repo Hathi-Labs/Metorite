@@ -132,6 +132,23 @@ export function mergeServerRows(
  * itself when the server's row holds nothing new.
  */
 export function growRow(local: ChatMessage, rm: ChatMessage): ChatMessage {
+  // The server decides on each read if this reader may see the reply (task
+  // 6875). When that changes, the server's row takes the whole place: nothing of
+  // the old text stays under a notice, and no notice stays on a text.
+  if (!!rm.redacted !== !!local.redacted) {
+    return {
+      ...local,
+      ...rm,
+      toolEvents: rm.toolEvents,
+      customEvents: rm.customEvents,
+      reasoningBlocks: rm.reasoningBlocks,
+      progressLines: rm.progressLines,
+      segments: rm.segments,
+      redacted: rm.redacted,
+      redactedCaps: rm.redactedCaps,
+      streaming: false,
+    };
+  }
   // Custom events count: the run-boundary fold persists generative_ui and
   // artifact cards that this client may never have seen (dropped SSE).
   // Authorship arriving for the first time is news too: an optimistic local

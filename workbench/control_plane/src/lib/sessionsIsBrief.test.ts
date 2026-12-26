@@ -126,3 +126,14 @@ describe("no client save sends the brief mark", () => {
     }
   });
 });
+
+describe("the preview of a chat that others read (task 6875)", () => {
+  it("goes when the server gives none, and stays in a chat of one", async () => {
+    upsertSession(local("shared", { lastPreview: "Old words" }));
+    upsertSession(local("own", { lastPreview: "My words" }));
+    serve([row("shared", { participantCount: 2, visibility: "people" }), row("own")]);
+    const merged = await fetchAndMergeSessionsFromDb();
+    expect(merged.find((s) => s.id === "shared")?.lastPreview).toBeUndefined();
+    expect(merged.find((s) => s.id === "own")?.lastPreview).toBe("My words");
+  });
+});

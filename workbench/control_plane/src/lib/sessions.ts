@@ -1191,6 +1191,11 @@ export async function fetchAndMergeSessionsFromDb(): Promise<ChatSession[]> {
       s.visibility = r.visibility;
       s.isOwner = r.isOwner;
       s.participantCount = r.participantCount;
+      // Task 6875: no preview from the server for a chat that others read can
+      // mean that this member may not read its last reply.
+      if (r.lastPreview == null && ((r.participantCount ?? 0) > 1 || (r.visibility ?? "private") !== "private")) {
+        s.lastPreview = undefined;
+      }
       // CF-5: a member turn seen here stays true. The server's answer can
       // lag a save by one list, and the fact never goes back to false.
       if (r.hasUserMessage !== undefined) s.hasUserMessage = s.hasUserMessage || r.hasUserMessage;

@@ -2086,7 +2086,9 @@ export default function AgentChat({
     if (counted === 0) return;
     onActivityRef.current({
       firstUserMessage: firstUser ? wordsOfMessage(firstUser.content) : undefined,
-      lastPreview: lastAssistant?.content,
+      // The notice of a hidden reply is for this reader only, and the preview
+      // belongs to the whole chat.
+      lastPreview: lastAssistant?.redacted ? undefined : lastAssistant?.content,
       messageCount: counted,
     });
   }, [messages]);
