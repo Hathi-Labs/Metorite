@@ -116,6 +116,70 @@ def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> Non
                      gateway / "team_chat_insights_job.py"}
 
 
+#: A name that leads to the text, the items or the day of a group: the two
+#: tables, the modules that read them, the chat tools and the routes.
+_GROUP_DATA = re.compile(
+    r"team_channel_(?:messages|insights?)\b"
+    r"|team_channels(?:\.|\s+import\s+\(?[\w\s,]*?\b)(?:chat_messages|insights|my_day)\b"
+    r"|routes\.team_chats(?:\.|\s+import\s+\(?[\w\s,]*?\b)(?:reads|my_day)\b"
+    r"|team_chats_day\b|team_chat_(?:tools|rows)\b|/team-chats\b")
+
+#: Every module that may name them, beside the package and the routes of Team
+#: chats. None of them writes memory, the graph, Knowledge or a profile. Add a
+#: module here only when that stays true for it (D251).
+_MAY_NAME_GROUP_DATA = {
+    # The chat tools, and the lists that name a tool, a route or a page.
+    "apps/agents/agent-org-admin/agents.py",
+    "apps/services/orchestrator/orchestrator/agents.py",
+    "apps/services/orchestrator/orchestrator/executor.py",
+    "apps/services/orchestrator/orchestrator/in_app_path.py",
+    *(f"packages/acb_skills/acb_skills/{name}.py" for name in (
+        "chat_parity", "company_search_tools", "skill_families", "subagent_contract",
+        "team_chat_rows", "team_chat_tools", "tool_packs", "whatsapp_group_tools")),
+    *(f"apps/services/gateway/gateway/{name}.py" for name in (
+        "main", "reach/push_message", "routes/shell/intent", "team_chat_insights_job",
+        "team_chat_words")),
+    # The settings and the flags.
+    "packages/acb_auth/acb_auth/secret_check.py",
+    "packages/acb_common/acb_common/flag_registry.py",
+    "packages/acb_common/acb_common/settings.py",
+}
+
+
+def test_no_writer_of_memory_knowledge_or_a_profile_reads_a_group() -> None:
+    """D251 and done-when 7 of CH-TEAM-4 (FO-75, task 5108). A summary of a
+    group stays in the chat of the member. The list is closed: a new module
+    that names the data of a group fails here, and so does each writer."""
+    routes = _PACKAGE.parent / "routes" / "team_chats"
+    found = {p.relative_to(_ROOT).as_posix() for p, src in _sources()
+             if _PACKAGE not in p.parents and routes not in p.parents
+             and _GROUP_DATA.search(src)}
+    assert found == _MAY_NAME_GROUP_DATA
+    # Each writer that we know is a real file, and it is not on the list.
+    for name in ("packages/acb_skills/acb_skills/knowledge_tools.py",
+                 "packages/acb_skills/acb_skills/memory_tools.py",
+                 "packages/acb_skills/acb_skills/profile_tools.py",
+                 "packages/acb_memory/acb_memory/mem0_client.py",
+                 "packages/acb_memory/acb_memory/graphiti_client.py",
+                 "apps/services/gateway/gateway/person_skills.py",
+                 "apps/services/gateway/gateway/routes/memory.py",
+                 "apps/services/gateway/gateway/routes/knowledge/pages.py",
+                 "apps/services/gateway/gateway/routes/people/profile.py"):
+        assert (_ROOT / name).is_file() and name not in found, name
+
+
+@pytest.mark.parametrize("line", [
+    "SELECT body FROM team_channel_messages", "from gateway.team_channels import insights",
+    "from gateway.team_channels import (\n    flags,\n    chat_messages,\n)",
+    "import gateway.team_channels.my_day",
+    "from gateway.routes.team_chats.reads import read_team_chat",
+    "from gateway.routes.team_chats import reads", 'client.get("/team-chats/day")',
+    "from acb_skills.team_chat_tools import team_chats_day"])
+def test_the_pattern_finds_each_way_to_a_group(line: str) -> None:
+    assert _GROUP_DATA.search(line)
+    assert not _GROUP_DATA.search("from gateway.team_channels.flags import team_chats_allowed")
+
+
 def test_no_kind_of_the_feed_is_a_team_chat() -> None:
     from gateway.routes.shell import feed_rank
 

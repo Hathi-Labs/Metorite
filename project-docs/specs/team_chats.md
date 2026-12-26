@@ -65,7 +65,7 @@ Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp 
 
 | Id | Decision | Why |
 |---|---|---|
-| **D-TCH-1** | The store is a new table. FO-46 (task 4449) merges into TC-2a, and FO-75 (task 5108) merges into TC-3b | No table fits. `whatsapp_bot_messages` (238) holds no text. A `wa_chats` row needs a `wa_accounts` row, and an org account must be `cloud_api` (562). TR3 and TR9 also ban the trial from each `wa_*` table |
+| **D-TCH-1** | The store is a new table. FO-46 (task 4449) merges into TC-2a, and FO-75 (task 5108) merges into TC-9b | No table fits. `whatsapp_bot_messages` (238) holds no text. A `wa_chats` row needs a `wa_accounts` row, and an org account must be `cloud_api` (562). TR3 and TR9 also ban the trial from each `wa_*` table |
 | **D-TCH-2** | D271 widens D251. A member may search and ask, and not only get a summary | The owner's words above. The rest of D251 stays: memory, Knowledge, the graph and a profile keep no group message |
 | **D-TCH-3** | **The bound group decides a post. The reader list decides a read.** The reader list names people, and it is not a group. An owner or an admin who is not named reads nothing | The owner's words. A group shows its name and its members in the share picker, the People chart and the project grants. So a group would tell the company who reads which chat |
 | **D-TCH-4** | The pause for an unknown participant (`front_office_apps.md` §2.7 rule 7) binds a POST. It does not bind a read in Metorite | The rule exists so that company facts never reach a stranger. A read in Metorite goes to a named member only |
@@ -870,7 +870,7 @@ TC-9b (task 6321) adds a fourth tool to the pack `team-chats`. Its fences are th
    - `apps/agents/agent-org-admin/config.json` and `instructions.md`.
    - `tests/unit/test_pack_requests.py`, the `NAMES` of `test_team_chats_pack.py` and `test_team_chats_pack_r8.py`, `test_tool_packs_registry.py`, and `tests/fences.json` for the new R8 file.
    - The docstrings that say "three tools".
-10. **The words that load the pack.** `gateway/team_chat_words.py` adds "my groups", "daily brief", "WhatsApp summary" and "group summary". "What happened today" alone loads nothing new, because My Day owns it.
+10. **The words that load the pack.** The pack `team-chats` in `tool_packs.py` adds "my groups", "daily brief", "WhatsApp summary" and "group summary". FO-75 (task 5108) adds "happened on WhatsApp" with a time word, such as "today". "What happened today" alone loads nothing new, because My Day owns it.
 11. **No model call in the tool.** The turn of Mira costs as any chat turn.
 
 #### 7.13.3 TC-9c, done when

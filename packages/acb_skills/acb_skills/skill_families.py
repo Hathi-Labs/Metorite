@@ -570,7 +570,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Plan projects: analytics, team capacity, who fits a task, "
             "conflicts, a task table, a timeline, a plan from a goal, task "
-            "links, repeat rules, new projects and project settings."
+            "links, repeat rules and project settings."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to plan, for "
@@ -578,7 +578,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "It holds the five analytics reads, the team's capacity, who "
             "fits a task, plan conflicts, the task table, the "
             "timeline, a plan from a goal, links between tasks, repeat "
-            "rules, and a new project with its settings. It also lists the "
+            "rules, and the settings of a project with its GitHub "
+            "repository. It also lists the "
             "agent requests that wait for the member, and it takes back or "
             "changes the member's answer to an agent. The reports are in "
             "projects-reports. A run loads a pack "
@@ -596,7 +597,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             # beside the list of the agent requests. It takes the last room of
             # the pack in the sticky-pack case (test_projects_packs.py).
             "change_agent_answer",
-            "create_project",
             "edit_project",
             "find_conflicts",
             "fit_for_task",
@@ -609,6 +609,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "recurrence",
             "remove_task_ref",
             "render_timeline",
+            "set_project_github_repo",
             "set_recurrence",
             "task_dataset",
             "team_capacity",
@@ -673,7 +674,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "projects-bulk": {
         "label": "Projects bulk and guarded acts",
         "summary": (
-            "Many tasks at once, and the acts that are hard to undo: "
+            "New projects and sub-projects, many tasks at once, and the acts "
+            "that are hard to undo: "
             "create, file, merge or bulk-edit tasks, archive, restore, "
             "move or delete a task or a project, comments and attachments, "
             "a nudge, a revert, watch, and the edit forms."
@@ -681,7 +683,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "description": (
             "A tool pack: the Projects Assistant's own tools for bulk work "
             "and for guarded acts, for the main assistant to load when a "
-            "turn needs them. It holds the tools to create, file, merge and "
+            "turn needs them. It holds the tool to make a space, a folder, a "
+            "project or a sub-project, and the tools to create, file, merge and "
             "bulk-edit tasks, to archive, restore, move and delete a task "
             "or a project, to edit or delete a comment or an attachment, "
             "a nudge, a revert, a watch, and the edit forms. "
@@ -694,6 +697,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "attach_to_task",
             "bulk_update",
             "convert_folder_to_project",
+            # Task 6857: beside create_tasks, so one pack makes a whole plan.
+            "create_project",
             "create_tasks",
             "delete_attachment",
             "delete_comment",
@@ -707,7 +712,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_led_projects",
             "nudge_task",
             "revert_activity",
-            "set_project_github_repo",
             "unarchive_project",
             "unarchive_task",
             "update_tasks",

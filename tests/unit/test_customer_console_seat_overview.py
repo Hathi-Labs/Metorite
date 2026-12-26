@@ -431,6 +431,51 @@ class TestTheTiersAndTheWaitingChanges:
         assert [p["plan_slug"] for p in body["plans"]] == ["core", "pro"]
         assert body["tier_changes"] == []
 
+    def test_the_operator_summary_gives_the_same_two_lists(self, client, db, seat_key):
+        """PLN-5b: ``GET /billing/summary`` answers what the customer reads.
+
+        Org B holds Max and a change too, and neither shows for A.
+        """
+        a, b = _new_org(client), _new_org(client)
+        _grant(db, a, "pro", 2)
+        _wait(db, a, _seated(db, a, "ana"), blocked=True)
+        _grant(db, b, "max", 1)
+        _wait(db, b, _seated(db, b, "bo", "max"), held="max")
+
+        def summary(org: dict) -> dict:
+            r = client.get("/billing/summary", headers=OP, params={"org_slug": org["slug"]})
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        for org in (a, b):
+            mine = _overview(client, seat_key, actor_email=org["owner"]).json()
+            seen = summary(org)
+            assert seen["tiers"] == mine["tiers"]
+            assert seen["tier_changes"] == mine["tier_changes"]
+            assert seen["seats"] == mine["plans"]
+        assert summary(a)["tiers"] == [STANDARD, PRO]
+        assert [(c["member_email"], c["blocked"]) for c in summary(a)["tier_changes"]] == [
+            (f"ana@{a['slug']}.example", True)]
+
+    def test_the_operator_summary_offers_each_tier_and_says_what_is_on_sale(
+        self, client, db
+    ):
+        """An org with one tier still reads all three, for the seat count (PLN-5b)."""
+        from sqlalchemy import text
+
+        org = _new_org(client)
+        body = client.get(
+            "/billing/summary", headers=OP, params={"org_slug": org["slug"]}).json()
+        assert body["tiers"] == [STANDARD]
+        with db.begin() as c:
+            sold = dict(c.execute(text("SELECT slug, active FROM plan_catalog")).all())
+        assert body["tier_offers"] == [
+            {**STANDARD, "on_sale": sold["core"]},
+            {**PRO, "on_sale": sold["pro"]},
+            {"plan_slug": "max", "display_name": "Max", "rank": 3, "on_sale": sold["max"]},
+        ]
+        assert sold["core"] is True and sold["pro"] is False
+
     def test_a_live_seat_with_no_grant_names_its_tier(self, client, db, seat_key):
         org = _new_org(client)
         _seated(db, org, "ana")

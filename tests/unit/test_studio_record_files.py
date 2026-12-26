@@ -760,7 +760,7 @@ def test_each_sql_text_is_a_module_constant() -> None:
         assert call.args[0].id in names, call.args[0].id
 
 
-_TABLE_REF = re.compile(r"\b(?:FROM|UPDATE)\s+(?:studio_record_files|app_audit)\b")
+_TABLE_REF = re.compile(r"\b(?:FROM|UPDATE)\s+(?:studio_record_files|studio_backup_files|app_audit)\b")
 
 
 def test_each_upload_statement_names_the_bound_org() -> None:
@@ -779,8 +779,8 @@ def test_each_upload_statement_names_the_bound_org() -> None:
         if sql.startswith("INSERT INTO studio_record_files"):
             columns = sql[sql.index("(") + 1:sql.index(")")]
             assert "organization_id" not in columns, name
-            # STU-MCP S3b-2: the rows that go back come from a backup of the bound org.
-            reads = "studio_backup_files b" in sql
+            # STU-MCP S3b-2 and S3c: the rows that go back come from a backup of the bound org.
+            reads = "studio_backup_files" in sql
             assert sql.count(bound) == reads, name
             continue
         refs = len(_TABLE_REF.findall(sql))
@@ -857,7 +857,10 @@ def test_no_statement_updates_the_name_type_or_size() -> None:
     assert {k: v for k, v in hits.items() if v} == {}
     updates = [n for n, sql in _sql_constants().items() if re.search(r"\bUPDATE\b", sql)]
     assert sorted(updates) == ["_CLAIM_SQL", "_DROP_RELEASED_SQL", "_DROP_STALE_SQL",
-                               "_RELEASE_SQL"]
+                               "_RELEASE_SQL", "_RENEW_RENDERS_SQL"]
+    # STU-MCP S3c: a restore gives a render the number of the new version, and nothing else.
+    assert files_store._RENEW_RENDERS_SQL.startswith(
+        "UPDATE studio_record_files f SET app_version = CAST(:version AS integer) FROM ")
 
 
 @pytest.mark.parametrize("name", ["_DROP_STALE_SQL", "_DROP_RELEASED_SQL"])

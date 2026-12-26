@@ -1052,13 +1052,21 @@ def _is_utf8(value: str) -> bool:
 
 def _holds_nul(value: Any) -> bool:
     """True when *value*, or any string inside a list or a dict of it, holds
-    a NUL character (``\\x00``). Dict keys count too."""
-    if isinstance(value, str):
-        return "\x00" in value
-    if isinstance(value, list):
-        return any(_holds_nul(item) for item in value)
-    if isinstance(value, dict):
-        return any(_holds_nul(k) or _holds_nul(v) for k, v in value.items())
+    a NUL character (``\\x00``). Dict keys count too.
+
+    Task 6799. It is a loop, never a call to itself: it reads the input before
+    the gateway checks the depth, so a very deep value must give an answer."""
+    rest = [value]
+    while rest:
+        item = rest.pop()
+        if isinstance(item, str):
+            if "\x00" in item:
+                return True
+        elif isinstance(item, list):
+            rest.extend(item)
+        elif isinstance(item, dict):
+            rest.extend(item)
+            rest.extend(item.values())
     return False
 
 
@@ -1487,7 +1495,7 @@ class Tool:
     #: STU-MCP S3a (§6.9). True for ``studio_export_data``. It shows only for an
     #: organization of ``agent_oauth.studio_handover_allowed``.
     studio_data: bool = False
-    #: STU-MCP S3b. True for ``studio_import_data``. It shows only for an
+    #: STU-MCP S3b, S3c. True for ``studio_import_data`` and ``studio_restore_data``. They show only for an
     #: organization of ``agent_oauth.studio_migrate_allowed``.
     studio_migrate: bool = False
     #: STU-MCP S3b-2. A sentence that the text gains for an organization of
@@ -1562,7 +1570,8 @@ REPLACE_INPUT = "replace"
 #: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
 #: publish that migrates records. An answer holds the outputs only after such a call.
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
-                          "record_problems", "problem_count", "stale_views", "revealed", "lowered"})
+                          "record_problems", "problem_count", "stale_views", "stale_workflows",
+                          "revealed", "lowered"})
 
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
@@ -10562,9 +10571,6 @@ _MIGRATE_CODES: Mapping[str, str] = {
     "draft_is_live": "This draft is live already, so it needs no migration." + _NOTHING,
     "batch_open": "A batch of this app is open. Let it end in Studio, then make a new backup."
                   + _NOTHING,
-    "installs_behind": "The organization or a group installed this app, and that install keeps the"
-                       " old version. The old version cannot run on the new tables. Ask the member"
-                       " to remove these installs in Studio first." + _NOTHING,
     "too_large": "This app holds too much data for one migration." + _NOTHING,
     "too_slow": "The migration took too long, so it stopped. Try once more later. When it"
                 " stops again, the app holds too many records for one migration." + _NOTHING,
@@ -10627,7 +10633,7 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
 
 # S3b-2. No one is required: an answer holds them only after a call with backup_id.
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
-    "state": {"type": "string", "enum": ["running", "done", "refused"]},
+    "state": {"type": "string", "enum": ["running", "done", "refused", "prepared"]},
     "migrated": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL,
         **{k: {"type": "integer"} for k in ("kept", "changed", "added", "removed")}})},
@@ -10636,6 +10642,8 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {
         "field": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA})},
     "problem_count": {"type": "integer"},
     "stale_views": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
+    "stale_workflows": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
     # SHARE-2c-2. Who can read a sensitive field now. The role `*` is each member who reaches the app.
     "revealed": {"type": "array", "items": _object(
@@ -10714,6 +10722,9 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
                          "name": untrusted(v.get("name")) or untrusted("")}
                         for v in _dicts(body.get("stale_views"))],
+        "stale_workflows": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
+                             "name": untrusted(v.get("name")) or untrusted("")}
+                            for v in _dicts(body.get("stale_workflows"))],
     }
 
 
@@ -10794,6 +10805,9 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     number = version.get("version") if isinstance(version, dict) else None
     if not isinstance(number, int) or isinstance(number, bool):
         raise ToolError(TEXT_BUSY)
+    if move and out.get("state") == "prepared":
+        return {**_publish_refused(pid, "not_valid", []), "reason": None, "version": number,
+                **_migrate_out("prepared", out)}
     behind = out.get("installs_behind")
     shared = out.get("shared_people")
     screens = out.get("unchecked_screens")
@@ -10828,8 +10842,14 @@ _MIGRATE_NOTE = (
     " nothing changes. With state running, repeat the same call until state is done."
     " record_problems names each record that does not fit. Name a table in remove_objects only"
     " when the member agrees that its records go. stale_views lists the saved views that name a"
-    " table or a field that is gone. revealed names each sensitive field that a role can read now,"
-    " and lowered each field that is less protected. Tell the member about them.")
+    " table or a field that is gone, and stale_workflows lists such workflows. An empty name is"
+    " a workflow of another member. revealed names each sensitive field that a role can read now,"
+    " and lowered each field that is less protected. With state prepared, that starts at the"
+    " press. Tell the member about them. State prepared"
+    " says that the organization or a group installed the app: the version waits, and nothing is"
+    " live. Ask the member to open studio_url and to press Publish there. You cannot do it for"
+    " them. When a record changes before the press, Studio refuses it, and nothing changes. Then"
+    " start again from a new backup.")
 
 STUDIO_PUBLISH = Tool(
     name="studio_publish",
@@ -11263,6 +11283,158 @@ STUDIO_IMPORT_DATA = Tool(
     run=_studio_import_data,
     # The route reads a raw body and no model, as PUT .../tree does.
     edge_inputs=frozenset({"tree_sha", "object", "records", "start_over", "idempotency_key"}),
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    studio=True,
+    studio_migrate=True,
+)
+
+
+# studio_restore_data (STU-MCP S3c, ai_studio.md §6.9, task 6509)
+
+STUDIO_RESTORE_ROUTE = "/studio/packages/{package_id}/backups/{backup_id}/restore"
+
+_STILL = " Nothing changed."
+#: The codes of the restore route, each with its fixed text.
+_RESTORE_CODES: Mapping[str, str] = {
+    "no_version": "This backup has no published version of the app, so no restore can use it."
+                  + _STILL,
+    "backup_runs": "A backup or a restore of this app runs now. Try again in a minute.",
+    "key_used": "This idempotency_key named another restore. Send a new one.",
+    "restore_stopped": "The restore stopped. Send a new idempotency_key to try again." + _STILL,
+    "batch_open": "A batch of this app is open. Let it end in Studio, then try again." + _STILL,
+    "installs_behind": "The organization or a group installed this app, so the member restores it"
+                       " and not an agent. Ask the member to open the app in Studio and to press"
+                       " Restore in Backups." + _STILL,
+    "append_only": "An append-only table came or changed after this backup, and it does not fit the"
+                   " old version. Its records may not go." + _STILL,
+    "org_full": "The organization has no room for the tables, the records or the indexes of the"
+                " backup."
+                + _STILL,
+    "too_slow": "The restore took too long, so it stopped. Try once more later, with a new"
+                " idempotency_key." + _STILL,
+    "not_published": "The backup breaks a rule of the tables of today." + _STILL,
+    "objects_out_of_sync": "The rules of today refuse the tables of the old version, so the backup"
+                           " stays until the member deletes it. You can still read it with"
+                           " studio_export_data." + _STILL,
+    "sandbox_tool_publish_refused": "The rules of today refuse the files of the old version, so"
+                                    " the backup stays until the member deletes it." + _STILL,
+}
+TEXT_RESTORE_REFUSED = (
+    "The rules of today refuse the old version, so the backup stays until the member deletes it."
+    " You can still read it with studio_export_data." + _STILL)
+
+_STUDIO_RESTORE_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {**_PACKAGE_ID_INPUT,
+                       "description": "The app of this member. An id from studio_pull."},
+        "backup_id": {"type": "string", "pattern": _UUID_PATTERN,
+                      "description": "The backup that comes back: one of studio_export_data, or a"
+                                     " before_backup_id of this tool."},
+        "tree_sha": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                     "description": "The tree_sha of the draft of now, from studio_pull. The"
+                                    " restore replaces that draft."},
+        "idempotency_key": {
+            "type": "string", "pattern": idempotency.KEY_PATTERN,
+            "description": "A new key for each restore. The same key reads the restore that it"
+                           " started, and starts no second one."},
+    },
+    "required": ["package_id", "backup_id", "tree_sha", "idempotency_key"],
+    "additionalProperties": False,
+}
+
+_STUDIO_RESTORE_OUTPUT: dict[str, Any] = _object({
+    "state": {"type": "string", "enum": ["running", "done"]},
+    "package_id": {"type": "string"},
+    "backup_id": {"type": "string"},
+    "before_backup_id": {"type": ["string", "null"]},
+    "version": {"type": ["integer", "null"]},
+    "created": {"type": "boolean"},
+    "studio_url": {"type": "string"},
+    "records": {"type": "integer"},
+    "files": {"type": "integer"},
+    "removed_records": {"type": "integer"},
+    "removed_objects": {"type": "array", "items": _SHAPED_OR_NULL},
+    "kept_objects": {"type": "array", "items": _SHAPED_OR_NULL},
+    "unindexed": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
+    "stale_views": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
+})
+
+
+def _names_out(value: Any) -> list[str | None]:
+    return [shaped(n, _OBJECT_NAME_RE) for n in value] if isinstance(value, list) else []
+
+
+async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_restore_data``: one POST that starts the job, or reads it. The key
+    names the job, so a repeat never starts a second one."""
+    pid, bid = str(args["package_id"]), str(args["backup_id"])
+    try:
+        answer = await gateway_write(
+            ctx.key, ctx.caller.lookup, "POST", STUDIO_RESTORE_ROUTE,
+            json_body={"tree_sha": str(args["tree_sha"]), "key": str(args["idempotency_key"])},
+            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session)
+    except GatewayUnreachable:
+        raise ToolError(TEXT_BUSY) from None
+    except RouteRefused:
+        raise ToolError(TEXT_BAD_REQUEST) from None
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    known = {**_BACKUP_CODES, **_RESTORE_CODES}.get(code) if isinstance(code, str) else None
+    if known is not None and answer.status in (404, 409):
+        raise ToolError(known)
+    if answer.status == 422:
+        raise ToolError(TEXT_RESTORE_REFUSED)
+    out = _studio_answer(answer, saves=True)
+    if not isinstance(out, dict) or out.get("state") not in ("running", "done"):
+        raise ToolError(TEXT_BUSY)
+    version = out.get("version") if isinstance(out.get("version"), dict) else {}
+    counts = out.get("counts") if isinstance(out.get("counts"), dict) else {}
+    return {
+        "state": out["state"], "package_id": pid, "backup_id": bid,
+        "before_backup_id": _id(out.get("before_backup_id")),
+        "version": _whole(version.get("version")), "created": out.get("created") is True,
+        "studio_url": studio_url(pid),
+        "records": _whole(counts.get("record")) or 0, "files": _whole(counts.get("file")) or 0,
+        "removed_records": _whole(out.get("removed_records")) or 0,
+        "removed_objects": _names_out(out.get("removed_objects")),
+        "kept_objects": _names_out(out.get("kept_objects")),
+        "unindexed": [{k: shaped(u.get(k), _OBJECT_NAME_RE) for k in ("object", "field")}
+                      for u in _dicts(out.get("unindexed"))],
+        "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
+                         "name": untrusted(v.get("name")) or untrusted("")}
+                        for v in _dicts(out.get("stale_views"))],
+    }
+
+
+STUDIO_RESTORE_DATA = Tool(
+    name="studio_restore_data",
+    title="Put a Studio app back to a backup",
+    description=(
+        "Put a Studio app of this member back to a backup: its version, its tables, its records,"
+        " their history and its files. Call it only when the member asks for it, because each"
+        " change since the backup goes from the app: removed_records counts the records that"
+        " the backup does not have. The people who use the app get the old version at once. The"
+        " restore first makes a backup of now, and before_backup_id names it, so you can undo"
+        " the restore with this tool. It is one step: all of it comes back, or nothing changes."
+        " With state running, repeat the same call with the same idempotency_key until state is"
+        " done. The draft of now stays in the history of Studio. kept_objects names each"
+        " append-only table, which keeps the rows of now. unindexed names each field that came"
+        " back without its index, because the organization has no room for it."
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_RELEASE,
+    input_schema=_STUDIO_RESTORE_INPUT,
+    output_schema=_STUDIO_RESTORE_OUTPUT,
+    route=STUDIO_RESTORE_ROUTE,
+    params={"package_id": "package_id", "backup_id": "backup_id"},
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_restore_data,
+    # The route reads a raw body and no model, as PUT .../tree does.
+    edge_inputs=frozenset({"tree_sha", "idempotency_key"}),
     method="POST",
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
@@ -17948,6 +18120,7 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # shows only for an organization of studio_folder_allowed. None publishes.
     STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH, STUDIO_PUBLISH, STUDIO_EXPORT_DATA,
     STUDIO_IMPORT_DATA,
+    STUDIO_RESTORE_DATA,
     # CIV-14b: one image onto a task. It shows only for an organization of
     # `mcp_image_upload_orgs`, and the gateway reads the flag too.
     UPLOAD_TASK_IMAGE,
@@ -18041,8 +18214,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     ``agent_oauth.studio_publish_allowed`` too (STU-MCP S1).
     ``studio_export_data`` only for one of
     ``agent_oauth.studio_handover_allowed`` (STU-MCP S3a), and
-    ``studio_import_data`` only for one of
-    ``agent_oauth.studio_migrate_allowed`` (S3b)."""
+    ``studio_import_data`` and ``studio_restore_data`` only for one of
+    ``agent_oauth.studio_migrate_allowed`` (S3b and S3c)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):

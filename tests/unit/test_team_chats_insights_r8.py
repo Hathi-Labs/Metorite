@@ -618,7 +618,9 @@ async def test_a_long_group_goes_on_in_a_new_job(ns, console, monkeypatch) -> No
     async with tenant_engine_scope(ns.dsn):  # an import finds the job that waits
         await job.after_import(ns.a, chat)
     assert _rows(ns.p, ns.a, waits, k=job.KIND) == [(True,)]
-    _admin(ns.p, ns.a, "UPDATE jobs SET run_at = now() WHERE state = 'queued'")
+    # A minute back: the job reads the clock of Python, which can be behind the database.
+    _admin(ns.p, ns.a, "UPDATE jobs SET run_at = now() - interval '1 minute' "
+                       "WHERE state = 'queued'")
     assert await _tick(ns, seed=False) == {"done": 1}
     assert len(console.calls) == 3 and _state(ns, chat)[0] == _top(ns, chat)
 

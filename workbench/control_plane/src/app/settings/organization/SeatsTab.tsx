@@ -101,9 +101,11 @@ import {
   changeFor,
   isTiered,
   planName,
+  releaseLabel,
   releaseWriteWords,
   seatBadge,
   tierBody,
+  tierRow,
   tierOptions,
   tierWriteWords,
   waitingLine,
@@ -373,9 +375,9 @@ function SeatsBody({
   "members" | "loading" | "busy" | "zone" | "listRef" | "canManage" | "onRetry" | "onWrite"
 >) {
   const rows = useMemo(() => buildSeatRows(members, data?.billing ?? null), [members, data]);
-  const counts = useMemo(() => tally(rows), [rows]);
   const grid: SeatPlan[] = data?.plans ?? [];
   const tiers = data?.tiers ?? [];
+  const counts = tally(rows.map((row) => tierRow(row, tiers)));
   /**
    * The plan a seat is assigned ON: the first row of the grid.
    *
@@ -523,7 +525,8 @@ function SeatsBody({
       ) : (
         // `scroll-mb` keeps a focused control clear of the result below (M4).
         <div ref={listRef} className="flex flex-col gap-2 [&_button]:scroll-mb-24">
-          {rows.map((row) => {
+          {rows.map((all) => {
+            const row = tierRow(all, tiers);
             const change = changeFor(row, data?.changes ?? []);
             const who = row.displayName;
             return (
@@ -545,7 +548,7 @@ function SeatsBody({
                     releaseWriteWords(s, p, who, slug, plan, tiers, change),
                   );
                 }}
-                badge={seatBadge(row, tiers)}
+                badge={seatBadge(all, tiers)}
                 waiting={change ? waitingLine(change, tiers, day, data?.readAt ?? 0) : null}
                 blocked={change?.blocked ?? false}
                 moves={tierOptions(row, tiers, change, canManage, grid)}
@@ -606,20 +609,23 @@ export function SeatRowCard({
 }) {
   const seated = isSeated(row);
   const canCancel = canManage && waiting !== null;
-  // With no tier control, the row keeps the one-line layout it always had.
-  const wraps = moves.length > 0 || waiting !== null;
-  const seatButton =
-    canManage && canOfferSeat(row, plan) ? (
-      <Button
-        size="sm"
-        variant={seated ? "secondary" : "primary"}
-        disabled={locked}
-        data-seat-act={seated ? "release" : "assign"}
-        onClick={seated ? onRelease : onAssign}
-      >
-        {busy ? "…" : seated ? "Release" : "Assign seat"}
-      </Button>
-    ) : null;
+  const offers = canManage && canOfferSeat(row, plan);
+  const release = releaseLabel(row.seats[0]);
+  // A long label cuts the name on a phone, so the button takes its own line there.
+  const longLabel = offers && seated && release !== releaseLabel(undefined);
+  // With a plain label and no tier control, the row keeps the one-line layout.
+  const wraps = moves.length > 0 || waiting !== null || longLabel;
+  const seatButton = offers ? (
+    <Button
+      size="sm"
+      variant={seated ? "secondary" : "primary"}
+      disabled={locked}
+      data-seat-act={seated ? "release" : "assign"}
+      onClick={seated ? onRelease : onAssign}
+    >
+      {busy ? "…" : seated ? release : "Assign seat"}
+    </Button>
+  ) : null;
   return (
     <div
       data-seat-row={row.email}
@@ -672,7 +678,7 @@ export function SeatRowCard({
         {badge}
       </span>
 
-      {moves.length > 0 || canCancel ? (
+      {moves.length > 0 || canCancel || longLabel ? (
         <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
           {canCancel ? (
             <Button

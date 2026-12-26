@@ -503,14 +503,17 @@ async def _fetch_files(
 
     The stored sizes are checked against :data:`MAX_FORWARD_BYTES` before any
     fetch, and the fetched bytes after each one (413). A file with no bytes
-    stops the forward with 422.
+    stops the forward with 422. The session of the send stays open here.
     """
+    from gateway.routes.email.transport.imap_files import read_pending
+
     _check_stored_sizes(chosen)
     attachments: list[dict[str, Any]] = []
     total = 0
     for f in chosen:
         with _provider_refusal():
-            got = await _fetch_owned_attachment(db, str(f.id), user)
+            got = await read_pending(
+                await _fetch_owned_attachment(db, str(f.id), user), db=db)
         total = _add_file(attachments, total, got)
     return attachments, total
 

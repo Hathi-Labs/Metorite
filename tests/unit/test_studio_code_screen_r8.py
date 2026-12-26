@@ -607,6 +607,7 @@ from acb_common import tenant_redis  # noqa: E402
 from acb_common.tenant_redis import TenantRedis  # noqa: E402
 from gateway.routes.studio import click_write  # noqa: E402
 
+from tests.unit._door_clock import hold_door_clock  # noqa: E402
 from tests.unit.test_studio_click_write import _Raw  # noqa: E402
 
 CLICK_KEY = "r8-click-direct-key-" + "k" * 30
@@ -772,6 +773,7 @@ def test_the_cap_of_a_member_refuses_a_click_write(world, app_engine, clicks_on,
     A write that the cap refused claims no key."""
     _assert_non_priv(app_engine)
     ana = _user("ana", world.a, publish_right=True)
+    hold_door_clock(monkeypatch)
     monkeypatch.setattr(click_write, "WINDOWS", (click_write.door_limiter.Window("minute", 60, 1),))
     card = {"data": {"site": "Capped", "assignee": ana.email}}
 

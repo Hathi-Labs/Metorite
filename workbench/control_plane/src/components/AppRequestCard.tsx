@@ -29,6 +29,10 @@
  * 2.1 MB)" in server words only. The name of each file is a value: one row under the mark, with the label of
  * its field (`card.files`). The card never shows a file id.
  *
+ * BRAIN-8c (task 6612): a Studio app that changes a CRM deal or adds a project task. The gateway reads the names with
+ * the access of the member (`card.change`), so the card shows the deal, the stage and the project by name, and the
+ * old value beside the new one. Each of them is a value under the mark, never a part of the title.
+ *
  * A new card ignores a click for `ARM_MS`, as the approval card of the chat
  * does, so the second click of a double click never decides a card that the
  * member did not see.
@@ -48,18 +52,26 @@ import {
   REQUEST_HINT,
   REQUEST_TITLE,
   askLine,
+  askingAppRow,
   askerMark,
   canDecide,
+  cardChange,
+  changeRows,
   expiryText,
   payloadRows,
+  NO_EFFECT_STATES,
+  PROJECT_READERS_LINE,
   REFUSED_FILE_LINE,
   refusedFiles,
   stateWords,
   type AppRequest,
   type AppRequestDecision,
   type AppRequestState,
+  type PayloadRow,
   type RequestAsker,
 } from "@/lib/appRequest";
+import { useMemberZone } from "@/lib/shell/memberZone";
+import { snoozeZone } from "@/lib/shell/reminderBand";
 
 const STATE_TONE: Record<AppRequestState, BadgeTone> = {
   awaiting: "primary",
@@ -68,7 +80,40 @@ const STATE_TONE: Record<AppRequestState, BadgeTone> = {
   done: "success",
   refused: "warning",
   expired: "neutral",
+  unknown: "warning",
 };
+
+/** BRAIN-8c. A text with more characters than this, or with a line break, stacks as "Was" and "Now". */
+const LONG_VALUE = 48;
+const isLong = (v: string) => v.length > LONG_VALUE || v.includes("\n");
+
+/**
+ * BRAIN-8c. The old value and the new value, in the pattern of `CardFieldValue`: the old value muted, an arrow, the
+ * new value. A long text stacks. Both show whole, as text.
+ */
+function ChangeValues({ row }: { row: PayloadRow & { old: string } }) {
+  if (isLong(row.old) || isLong(row.value)) {
+    return (
+      <span className="flex min-w-0 flex-col gap-1.5">
+        <span className="text-muted-foreground">
+          <span className="block text-[11px]">Was</span>
+          <CardFieldValue value={row.old} fenced={false} />
+        </span>
+        <span>
+          <span className="block text-[11px] text-muted-foreground">Now</span>
+          <CardFieldValue value={row.value} fenced={false} />
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
+      <span className="min-w-0 break-words text-muted-foreground">{row.old}</span>
+      <Icon name="ArrowRight" size={12} className="shrink-0 text-muted-foreground" aria-label="changes to" />
+      <CardFieldValue value={row.value} fenced={false} />
+    </span>
+  );
+}
 
 export interface AppRequestCardProps {
   request: AppRequest;
@@ -95,6 +140,8 @@ export interface AppRequestCardProps {
    * Only the cell of a screen passes it. Each other host keeps the default, `agent`.
    */
   asker?: RequestAsker;
+  /** BRAIN-8c. The zone that a time shows in. Default: the saved zone of the member, else the zone of the browser. */
+  zone?: string;
   /** The clock of the expiry, for a test. */
   now?: number;
 }
@@ -108,15 +155,21 @@ export function AppRequestCardView({
   note = null,
   act = null,
   asker = "agent",
+  zone,
   now = Date.now(),
   armed,
 }: AppRequestCardProps & { armed: boolean }) {
   const open = canDecide(request, now);
   // A Studio card hides the stamp of its record (`if_match`): the spend checks it, and a member cannot act on it.
-  const rows = payloadRows(request.call, request.card.files, { version: request.source !== "studio" });
+  // BRAIN-8c: a change of a CRM deal or a new task shows by name, with the old values, in place of the raw call.
+  const change = cardChange(request);
+  const rows = change ? [...askingAppRow(request), ...changeRows(change, zone)]
+    : payloadRows(request.call, request.card.files, { version: request.source !== "studio" });
   // STU-FILE Q3 (verifier P2-B): a change that names a file of no upload of the member will be refused.
   const refused = refusedFiles(request);
   const hard = request.class === "C";
+  // BRAIN-8c: only a screen of an app asks for a core write, so its values are text of the app in each host.
+  const writer: RequestAsker = change ? "app" : asker;
   const decide = (decision: AppRequestDecision) => {
     if (armed && !busy) onDecide(decision);
   };
@@ -134,7 +187,7 @@ export function AppRequestCardView({
               {request.card.title || request.op}
             </p>
             <p className="mt-0.5 break-words text-[11px] text-muted-foreground">{askLine(request, asker)}</p>
-            {request.card.class_line && (
+            {request.card.class_line && !NO_EFFECT_STATES.has(request.state) && (
               <p
                 className={`mt-0.5 flex items-start gap-1 break-words text-[11px] ${hard ? "text-warning" : "text-muted-foreground"}`}
                 data-app-request-class={request.class ?? ""}
@@ -147,8 +200,8 @@ export function AppRequestCardView({
 
           <div data-app-request-payload="">
             <p className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground">
-              <Icon name={ASKER_ICON[asker] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
-              {askerMark(asker)}
+              <Icon name={ASKER_ICON[writer] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
+              {askerMark(writer)}
             </p>
             <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
               {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}
@@ -169,15 +222,26 @@ export function AppRequestCardView({
                           </li>
                         ))}
                       </ul>
+                    ) : row.old !== undefined ? (
+                      <ChangeValues row={{ ...row, old: row.old }} />
                     ) : (
                       <CardFieldValue value={row.value} fenced={false} />
                     )}
+                    {row.hint ? <span className="mt-0.5 block text-[11px] text-muted-foreground">{row.hint}</span> : null}
                   </dd>
                 </div>
               ))}
             </dl>
           </div>
 
+          {open && change?.notes?.length ? (
+            <ul className="space-y-0.5 text-[11px] text-muted-foreground" data-app-request-notes="">
+              {change.notes.map((n) => <li key={n} className="break-words">{n}</li>)}
+            </ul>
+          ) : null}
+          {open && change?.kind === "create" ? (
+            <p className="break-words text-[11px] text-muted-foreground" data-app-request-readers="">{PROJECT_READERS_LINE}</p>
+          ) : null}
           {open && refused ? (
             <p role="status" className="flex items-start gap-1 break-words text-[11px] text-warning" data-app-request-refused="">
               <Icon name="AlertTriangle" size={12} className="mt-px shrink-0" />
@@ -245,9 +309,10 @@ export function AppRequestCardView({
 
 export default function AppRequestCard(props: AppRequestCardProps) {
   const [armed, setArmed] = useState(false);
+  const saved = useMemberZone();
   useEffect(() => {
     const t = setTimeout(() => setArmed(true), ARM_MS);
     return () => clearTimeout(t);
   }, []);
-  return <AppRequestCardView {...props} armed={armed} />;
+  return <AppRequestCardView {...props} zone={props.zone ?? snoozeZone(saved)} armed={armed} />;
 }

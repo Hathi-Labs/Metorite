@@ -371,7 +371,7 @@ async def call_agent(agent_name: str, message: str) -> str:
 
         # Fallback: no active stream — batch path (background runs, webhooks).
         try:
-            from orchestrator.executor import run_agent  # noqa: PLC0415
+            from orchestrator.executor import _resolve_sub_agent_org, run_agent  # noqa: PLC0415
             result = await asyncio.wait_for(
                 run_agent(
                     agent_name,
@@ -379,6 +379,8 @@ async def call_agent(agent_name: str, message: str) -> str:
                     {"message": head_task(message), "mode": "sub_task"},
                     run_id=run_id,
                     model=_parent_model,
+                    # R5: the sub-run acts in its parent's organization (task 4542).
+                    organization_id=_resolve_sub_agent_org(),
                 ),
                 timeout=_SUB_AGENT_TIMEOUT,
             )
@@ -565,13 +567,15 @@ async def _run_branch(
                 return agent_name, f"Sub-task failed: {exc}"
         # Fallback: no parent stream
         try:
-            from orchestrator.executor import run_agent  # noqa: PLC0415
+            from orchestrator.executor import _resolve_sub_agent_org, run_agent  # noqa: PLC0415
             result = await asyncio.wait_for(
                 run_agent(
                     agent_name,
                     {"message": head_task(message), "mode": "sub_task"},
                     run_id=run_id,
                     model=model,
+                    # R5: the sub-run acts in its parent's organization (task 4542).
+                    organization_id=_resolve_sub_agent_org(),
                 ),
                 timeout=timeout,
             )
@@ -1179,7 +1183,7 @@ async def call_agent_background(agent_name: str, message: str) -> str:
     # Capture the parent tier now (the detached task runs after we return).
     _parent_model = _parent_run_model()
     try:
-        from orchestrator.executor import run_agent  # noqa: PLC0415
+        from orchestrator.executor import _resolve_sub_agent_org, run_agent  # noqa: PLC0415
         # Extend the chain BEFORE create_task (the task copies this context),
         # then reset — the parent's own context is unchanged.
         _tok = _delegation_chain.set(_chain_with(agent_name))
@@ -1201,6 +1205,8 @@ async def call_agent_background(agent_name: str, message: str) -> str:
                     {"message": head_task(message), "mode": "background_sub_task"},
                     run_id=run_id,
                     model=_parent_model,
+                    # R5: the sub-run acts in its parent's organization (task 4542).
+                    organization_id=_resolve_sub_agent_org(),
                     # WS-63 PZ-2 (personalization.md §5.1): the task copies
                     # this context, solo bit too, and its answer goes to the
                     # inbox and not to the member's solo chat. So it is never

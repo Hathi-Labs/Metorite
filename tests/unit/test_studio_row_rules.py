@@ -635,7 +635,8 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # BRAIN-9a adds the read of an export of another app: each read passes the
     # Viewer of that other app.
     # BRAIN-5d (task 6689) adds the values of the record that started a run: each
-    # read passes the viewer of the workflow owner (``row_viewer``).
+    # read passes the viewer of the workflow owner (``row_viewer``). The condition of
+    # BRAIN-5f reads through the same class, so it is no path of its own.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/studio/app_exports.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
@@ -1326,7 +1327,7 @@ _VIEWERS_WITH_ROLES = {
     ("apps/services/gateway/gateway/package_host/viewer.py", "row_viewer"),
     ("apps/services/gateway/gateway/studio/objects_store.py", "reader_hidden_keys"),
     # SHARE-2c-2. It asks who CAN read a field, for the card of a publish. It reads no record.
-    ("packages/acb_common/acb_common/studio_sensitivity.py", "readers"),
+    ("packages/acb_common/acb_common/studio_sensitivity.py", "_needs"),
 }
 
 

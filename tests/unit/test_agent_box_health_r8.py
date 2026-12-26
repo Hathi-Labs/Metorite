@@ -130,6 +130,7 @@ from tests.unit import test_mcp_edge_writes as w
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
 from tests.unit.test_mcp_edge_task_writes import _FakeRedis
+from tests.unit._warm_gateway import warm
 
 _REPO = Path(__file__).resolve().parents[2]
 _MIGRATIONS = _REPO / "infra" / "postgres"
@@ -839,7 +840,7 @@ def live_app(monkeypatch, world):
     invalidate_access()
     with world.admin.begin() as c:
         c.execute(text("DELETE FROM agent_box_health"))
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

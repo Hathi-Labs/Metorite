@@ -846,6 +846,26 @@ class TestTheAsk:
         assert _text(result) == text
         assert _sent(asking, "POST", "/testdoor/items") == []
 
+    @pytest.mark.parametrize("levels", [600, 5_000])
+    @pytest.mark.parametrize("leaf", ["x", "a\x00b"])
+    async def test_a_very_deep_value_gives_words_and_no_error(self, asking, levels, leaf):
+        """Task 6799. The edge sends a very deep value on, and the gateway
+        refuses it with ``bad_args``, so the agent reads the limit. A NUL at
+        that depth is refused with no request. Mutation: call ``_holds_nul``
+        from itself."""
+        asking.gateway.answers[ASK] = (422, {"detail": {"error": "bad_args", "message": "evil"}})
+        value: Any = leaf
+        for n in range(levels):
+            value = [value] if n % 2 else {"k": value}
+        result = await _write({"app": "testdoor", "op": "make_item",
+                               "args": {"name": "x", "meta": value}, "idempotency_key": KEY})
+        if leaf == "x":
+            assert _text(result) == tools.TEXT_REQUEST_UNSHOWABLE
+            assert len(_sent(asking, *ASK)) == 1
+        else:
+            assert _text(result) == tools.text_nul("args")
+            assert asking.gateway.requests == []
+
     @pytest.mark.parametrize("version", ["v3", "2026-11-11 10:00", "123", "2026-11-11T10:00Z\n"])
     async def test_a_version_that_the_send_refuses_is_refused_before_the_ask(
             self, asking, version):
@@ -1499,3 +1519,14 @@ def test_the_ask_refuses_a_float_that_jsonb_changes(value, refused):
     from gateway import app_requests as gateway_requests
 
     assert gateway_requests._unshowable({"v": value}) is refused
+
+
+def test_both_agent_texts_name_the_depth_limit_of_the_gateway():
+    """Task 6799. The edge and the Studio chat replace the text of the
+    gateway, so each one types the limit by hand."""
+    from acb_skills import studio_tools
+    from gateway import app_requests as gateway_requests
+
+    words = f"{gateway_requests.MAX_CALL_DEPTH} levels of lists and objects"
+    assert f"at most {words}" in tools.TEXT_REQUEST_UNSHOWABLE
+    assert f"more than {words}" in studio_tools.WRITE_REFUSALS["bad_args"]

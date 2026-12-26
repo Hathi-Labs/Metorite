@@ -210,3 +210,160 @@ def test_the_route_answers_not_failed_for_a_real_pack(monkeypatch) -> None:
     got = _route_answer(monkeypatch, cc.ContextPack(brief="b"))
     assert got["failed"] is False
     assert got["is_empty"] is False
+
+
+# ── RSA-3 row B (task 4551): the one assistant answers, with read tools only ─
+
+_ORG = "0a0a0a0a-0000-4000-8000-0000000000d4"
+
+
+def _paths(monkeypatch, orgs: str, unavailable: bool = False) -> list[tuple]:
+    from acb_common import get_settings
+    from acb_common.db import current_tenant
+    from orchestrator import consult as one
+
+    seen: list[tuple] = []
+
+    async def specialist(agent, _prompt):
+        seen.append(("specialist", agent))
+        return "old"
+
+    async def ask(slugs, _question, *, member):
+        seen.append(("consult", tuple(slugs), member, current_tenant()))
+        if unavailable:
+            raise one.ConsultUnavailable("covered")
+        return "new"
+
+    monkeypatch.setattr("acb_skills.call_agent", specialist, raising=False)
+    monkeypatch.setattr(one, "run_consult", ask)
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", orgs)
+    return seen
+
+
+def test_both_lookups_ask_as_the_owner_in_the_org_of_the_meeting(monkeypatch) -> None:
+    """The live loop holds no tenant. Mutation: bind none, name no owner, or keep
+    ``call_agent`` with the flag on -> red."""
+    from acb_common.db import current_tenant
+
+    seen = _paths(monkeypatch, _ORG)
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "jane@acme.test")) == {"tasks": "new"}
+    assert asyncio.run(cc._system_context(["Priya"], _ORG, "jane@acme.test")) == {"tasks": "new"}
+    assert seen == [("consult", ("projects",), "jane@acme.test", _ORG)] * 2
+    assert current_tenant() is None, "the bind ends with the lookup"
+    assert {agent for _l, agent in cc._CONSULT_AGENTS} <= set(cc._PACK_OF)
+
+
+def test_the_specialist_answers_with_the_flag_off(monkeypatch) -> None:
+    seen = _paths(monkeypatch, "")
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "jane@acme.test")) == {"tasks": "old"}
+    assert seen == [("specialist", "projects-assistant")]
+
+
+def test_a_consult_that_cannot_start_keeps_the_specialist(monkeypatch) -> None:
+    """Also a meeting with no owner. Mutation: drop the fallback -> red."""
+    seen = _paths(monkeypatch, _ORG, unavailable=True)
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "jane@acme.test")) == {"tasks": "old"}
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "")) == {"tasks": "old"}
+    assert [s[0] for s in seen] == ["consult", "specialist", "specialist"]
+
+
+def test_the_owner_is_no_part_of_the_prompt() -> None:
+    pack = cc.ContextPack(brief="x", org=_ORG, owner="jane@acme.test")
+    assert "jane@acme.test" not in pack.as_prompt() and _ORG not in pack.as_prompt()
+
+
+def test_the_tenant_leaves_with_the_lookup(monkeypatch) -> None:
+    """``consult`` runs each lookup in a task of its own, so only a direct call shows
+    a bind that stays. Mutation: drop ``release_tenant`` of ``_lookup`` -> red."""
+    from acb_common.db import current_tenant
+
+    async def after(unavailable: bool) -> object:
+        _paths(monkeypatch, _ORG, unavailable=unavailable)
+        await cc._lookup("projects-assistant", "Which tasks?", _ORG, "jane@acme.test")
+        return current_tenant()
+
+    assert asyncio.run(after(False)) is None
+    assert asyncio.run(after(True)) is None, "also after a refusal"
+
+
+def test_the_pack_takes_the_org_and_the_owner_from_the_row() -> None:
+    """Mutation: set no owner or no org in ``_local_context`` -> red."""
+    from types import SimpleNamespace
+
+    from acb_common.db import bind_tenant, release_tenant
+
+    row = SimpleNamespace(title="t", attendees=[], copilot_brief="b",
+                          owner_email="jane@acme.test")
+
+    class _Db:
+        async def execute(self, *_a, **_kw):
+            return SimpleNamespace(fetchone=lambda: row)
+
+    async def read() -> cc.ContextPack:
+        token = bind_tenant(_ORG)
+        try:
+            return await cc._local_context(_Db(), "m")
+        finally:
+            release_tenant(token)
+
+    pack = asyncio.run(read())
+    assert (pack.org, pack.owner) == (_ORG, "jane@acme.test")
+
+
+def test_the_copilot_hands_both_lookups_the_org_and_the_owner(monkeypatch) -> None:
+    """The real ``_read_start`` and the real ``_run``, with one window that asks.
+    Mutation: call ``_system_context`` or ``consult`` with no org and owner -> red."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from gateway.routes.notes import copilot, copilot_agenda, live, live_transcript
+    from gateway.routes.notes import settings as notes_settings
+
+    pack = cc.ContextPack(brief="b", attendees=["Priya"], org=_ORG, owner="jane@acme.test")
+    cfg = SimpleNamespace(copilot_sensitivity="normal")
+    seen: list[tuple] = []
+
+    def gives(value):
+        async def fn(*_a, **_kw):
+            return value
+        return fn
+
+    @asynccontextmanager
+    async def session():
+        yield object()
+
+    async def fan_out(people, *meeting):
+        seen.append(("fan-out", tuple(people), *meeting))
+        return {"tasks": "one"}
+
+    async def consult(question, *meeting):
+        seen.append(("consult", question, *meeting))
+        return {}
+
+    async def transcript(_mid):
+        yield {"text": "x"}
+
+    window = SimpleNamespace(text="What is open for Priya?")
+    monkeypatch.setattr(live, "job_meeting_org", gives(_ORG))
+    monkeypatch.setattr(copilot, "_tenant_session", session)
+    monkeypatch.setattr(copilot, "_deep_context", gives(True))
+    monkeypatch.setattr(notes_settings, "load_for_meeting_strict", gives((cfg, None)))
+    monkeypatch.setattr(notes_settings, "effective_instructions", lambda *_a: "")
+    monkeypatch.setattr(copilot_agenda, "get_agenda_strict", gives([]))
+    monkeypatch.setattr(cc, "get", gives(pack))
+    monkeypatch.setattr(cc, "_system_context", fan_out)
+    monkeypatch.setattr(cc, "consult", consult)
+    monkeypatch.setattr(live_transcript, "subscribe", transcript)
+    monkeypatch.setattr(copilot, "Windower", lambda: SimpleNamespace(push=lambda _s: window))
+    monkeypatch.setattr(copilot, "RollingState",
+                        lambda: SimpleNamespace(note_window=lambda _w: None))
+    monkeypatch.setattr(copilot, "gate", lambda *_a, **_kw: SimpleNamespace(consider=True))
+    monkeypatch.setattr(copilot, "_decide", gives((True, "topic", "Which tasks?", 1)))
+    monkeypatch.setattr(copilot, "_craft", gives((None, 0)), raising=False)
+    mid = "cop-row-b"
+    try:
+        asyncio.run(copilot._run(mid))
+    finally:
+        copilot._BUSES.pop(mid, None)
+    assert seen == [("fan-out", ("Priya",), _ORG, "jane@acme.test"),
+                    ("consult", "Which tasks?", _ORG, "jane@acme.test")]

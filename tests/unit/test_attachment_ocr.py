@@ -94,6 +94,7 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 # The chat tool's tenant dir and the email route's harness. One harness each,
 # reused, never copied. `ws` is a fixture and is used by name.
+from tests.unit._attachment_provider import put_provider  # noqa: E402
 from tests.unit.test_email_attachment_text import (  # noqa: E402, F401
     ATT_ID,
     ORG_A,
@@ -1800,7 +1801,6 @@ class TestFixRoundThree:
         in its own session. It ends in the bytes cache, so the next read is
         served from it and fetches nothing. Before the fix, each try fetched
         again and timed out again."""
-        from contextlib import asynccontextmanager
 
         _fake_child(monkeypatch, _ok_child(text="ocr words"))
         h = _Harness(monkeypatch, filename="big.pdf", payload=_scan([["x"]]))
@@ -1812,13 +1812,9 @@ class TestFixRoundThree:
                 await asyncio.sleep(0.8)
                 return h.payload
 
-        @asynccontextmanager
-        async def _session(*_args: Any, **_kwargs: Any):
-            yield SimpleNamespace(provider=_SlowProvider())
-
         from fastapi import HTTPException
 
-        monkeypatch.setattr(route, "provider_session", _session)
+        put_provider(monkeypatch, _SlowProvider())
         monkeypatch.setattr(route, "FETCH_TIMEOUT_S", 0.2)
         with pytest.raises(HTTPException) as refused:
             await _text()
@@ -1922,9 +1918,8 @@ class TestTheSessionFaultsWithOcr:
         monkeypatch.setattr(get_settings(), "attachment_ocr", True, raising=False)
 
     def test_no_organization_is_the_403_of_main(self, monkeypatch, handlers_client) -> None:  # noqa: F811
-        from acb_common.db import TenantUnbound
-
         import gateway.main as gw_main
+        from acb_common.db import TenantUnbound
 
         # The directory says that this person has no organization (task 6025).
         monkeypatch.setattr(gw_main, "identity_has_no_org", lambda _email: True)
@@ -1969,7 +1964,6 @@ class TestTheSessionFaultsWithOcr:
 
 def _slow_provider(monkeypatch: pytest.MonkeyPatch, payload: bytes, seconds: float) -> list[int]:
     """A provider that takes *seconds* for each file. Each call is counted."""
-    from contextlib import asynccontextmanager
 
     calls: list[int] = []
 
@@ -1979,11 +1973,7 @@ def _slow_provider(monkeypatch: pytest.MonkeyPatch, payload: bytes, seconds: flo
             await asyncio.sleep(seconds)
             return payload
 
-    @asynccontextmanager
-    async def _session(*_args: Any, **_kwargs: Any):
-        yield SimpleNamespace(provider=_SlowProvider())
-
-    monkeypatch.setattr(route, "provider_session", _session)
+    put_provider(monkeypatch, _SlowProvider())
     return calls
 
 

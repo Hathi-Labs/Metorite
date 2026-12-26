@@ -68,6 +68,7 @@ from gateway.routes.email.core import (
     _provider_for_account_any,
     _tenant_session,
     router,
+    signed_in_provider,
 )
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -843,41 +844,43 @@ async def restore_provider_labels(account_id: str) -> dict[str, Any]:
             ), {"id": account_id})).fetchone()
             if not acc:
                 return out
-            import json  # noqa: PLC0415
+        import json  # noqa: PLC0415
 
-            from acb_llm.key_store import get_key_store  # noqa: PLC0415
-            store = get_key_store()
-            creds = json.loads(store.decrypt(acc.credentials_encrypted))
-            provider = _instantiate_provider(acc.provider, creds)
-            # Say so BEFORE authenticating: on a provider that can't list messages
-            # per label, an empty result is indistinguishable from "your mailbox
-            # has no labels". Reporting the latter tells a user with thousands of
-            # labelled messages that they have none — the opposite of the truth
-            # this repair path exists to restore.
-            if not getattr(provider, "SUPPORTS_LABEL_READBACK", False):
-                out["error"] = "unsupported"
-                out["provider"] = acc.provider
-                return out
-            if not await provider.authenticate():
-                out["error"] = "auth-failed"
-                return out
-
-            assignments = await provider.fetch_label_assignments()
-            out["messages"] = len(assignments)
-            out["labels"] = len({lbl for v in assignments.values() for lbl in v})
-            # Group by label-set and write one statement per DISTINCT set rather
-            # than one per message. A mailbox has a handful of label combinations
-            # and tens of thousands of messages, so this is ~20 round-trips instead
-            # of 40,000 — the difference between a route that returns and one that
-            # times out on exactly the large mailbox that needs it most.
-            # Same canonicalisation the sync ingest applies (renamed labels map to
-            # their new names, the "Uncategorized" indicator is dropped) — this
-            # repair writes raw provider label sets, so without it a restore would
-            # resurrect exactly the stale names ingest exists to retire.
-            from email_ingestion.persist import _canon_categories  # noqa: PLC0415
-            by_labels: dict[tuple[str, ...], list[str]] = {}
-            for pmid, labels in assignments.items():
-                by_labels.setdefault(tuple(_canon_categories(labels)), []).append(pmid)
+        from acb_llm.key_store import get_key_store  # noqa: PLC0415
+        store = get_key_store()
+        creds = json.loads(store.decrypt(acc.credentials_encrypted))
+        provider = _instantiate_provider(acc.provider, creds)
+        # Say so BEFORE authenticating: on a provider that can't list messages
+        # per label, an empty result is indistinguishable from "your mailbox
+        # has no labels". Reporting the latter tells a user with thousands of
+        # labelled messages that they have none — the opposite of the truth
+        # this repair path exists to restore.
+        if not getattr(provider, "SUPPORTS_LABEL_READBACK", False):
+            out["error"] = "unsupported"
+            out["provider"] = acc.provider
+            return out
+        try:
+            async with signed_in_provider(provider, store, account_id):
+                assignments = await provider.fetch_label_assignments()
+        except HTTPException:  # the 401 of a refused sign-in
+            out["error"] = "auth-failed"
+            return out
+        out["messages"] = len(assignments)
+        out["labels"] = len({lbl for v in assignments.values() for lbl in v})
+        # Group by label-set and write one statement per DISTINCT set rather
+        # than one per message. A mailbox has a handful of label combinations
+        # and tens of thousands of messages, so this is ~20 round-trips instead
+        # of 40,000 — the difference between a route that returns and one that
+        # times out on exactly the large mailbox that needs it most.
+        # Same canonicalisation the sync ingest applies (renamed labels map to
+        # their new names, the "Uncategorized" indicator is dropped) — this
+        # repair writes raw provider label sets, so without it a restore would
+        # resurrect exactly the stale names ingest exists to retire.
+        from email_ingestion.persist import _canon_categories  # noqa: PLC0415
+        by_labels: dict[tuple[str, ...], list[str]] = {}
+        for pmid, labels in assignments.items():
+            by_labels.setdefault(tuple(_canon_categories(labels)), []).append(pmid)
+        async with _tenant_session() as db:
             for labels_key, pmids in by_labels.items():
                 res = await db.execute(text(
                     "UPDATE email_messages SET categories = :cats, updated_at = now() "
@@ -885,10 +888,9 @@ async def restore_provider_labels(account_id: str) -> dict[str, Any]:
                     "AND categories IS DISTINCT FROM :cats"
                 ), {"aid": account_id, "pmids": pmids, "cats": list(labels_key)})
                 out["updated"] += res.rowcount or 0
-            await _persist_rotated_creds(db, store, account_id, provider)
-            _log.info("email.restore_labels", account_id=account_id, **{
-                k: v for k, v in out.items() if isinstance(v, int)})
-            return out
+        _log.info("email.restore_labels", account_id=account_id, **{
+            k: v for k, v in out.items() if isinstance(v, int)})
+        return out
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.restore_labels_failed", account_id=account_id,
                      error=str(exc)[:200])

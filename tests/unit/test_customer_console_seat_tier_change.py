@@ -187,6 +187,105 @@ def test_the_operator_has_the_same_door(make_org):
     assert len(org.audits()) == 1
 
 
+# ── The operator arm (PLN-5b) ───────────────────────────────────────────────
+
+
+def _operator(eng, role: str) -> tuple[str, dict[str, str]]:
+    """``(email, headers)`` of a person of our staff with a live session."""
+    from datetime import UTC, datetime, timedelta
+
+    from customer_console import operator_sessions, store
+
+    email = f"{role}-{uuid.uuid4().hex[:8]}@staff.example"
+    now = datetime.now(UTC)
+    issued = operator_sessions.issue(now=now)
+    with eng.begin() as conn:
+        who = conn.execute(text(
+            "INSERT INTO operator (email, role) VALUES (:e, :r) RETURNING id"),
+            {"e": email, "r": role}).scalar_one()
+        store.operator_session_insert(
+            conn, operator_id=str(who), prefix=issued.prefix, key_hash=issued.key_hash,
+            expires_at=now + timedelta(hours=1))
+    return email, {"Authorization": f"Bearer {issued.token}"}
+
+
+def test_the_audit_rows_name_the_operator_who_signed_in(paid, eng):
+    """Schedule, cancel and move: each row names the person, not ``operator``."""
+    org, email = paid
+    who, headers = _operator(eng, "editor")
+    ask = {"org_slug": org.slug, "member_email": email}
+
+    r = org.client.post(_DOOR, headers=headers, json={**ask, "seat_tier": "core"})
+    assert r.status_code == 200, r.text
+    assert org.waiting(email) == "core"
+    r = org.client.post(_DOOR + "/cancel", headers=headers, json=ask)
+    assert r.json() == {"cancelled": True}
+    assert org.waiting(email) is None
+    org.paid_until(None)
+    r = org.client.post(_DOOR, headers=headers, json={**ask, "seat_tier": "core"})
+    assert r.json()["changed"] is True
+
+    for action in ("seat.tier_schedule", "seat.tier_cancel", "seat.tier_change"):
+        assert [actor for actor, _ in org.audits(action)][-1] == who, action
+
+
+@pytest.mark.parametrize("path", [_DOOR, _DOOR + "/cancel"])
+def test_who_may_not_use_the_operator_arm(paid, eng, path):
+    """A viewer, no token, and each credential of the customer. Nothing changes."""
+    org, email = paid
+    assert org.move(email, "core").status_code == 200  # a change waits
+    ask = {"org_slug": org.slug, "member_email": email}
+    if path == _DOOR:
+        ask["seat_tier"] = "pro"
+
+    def answer(headers: dict[str, str]) -> int:
+        return org.client.post(path, headers=headers, json=ask).status_code
+
+    _, viewer = _operator(eng, "viewer")
+    live = org.client.post(
+        "/keys", headers=_OP, json={"org_slug": org.slug, "label": "t"}).json()["token"]
+    assert answer(viewer) == 403
+    assert answer({}) == 401
+    # The key of the organization, and the key of its box with a named org.
+    assert answer({"Authorization": f"Bearer {live}"}) == 401
+    assert answer({"Authorization": f"Bearer {org.key}"}) == 400
+    # The operator names no actor: the row names the session.
+    _, editor = _operator(eng, "editor")
+    ask["actor_email"] = org.owner
+    assert answer(editor) == 400
+
+    assert org.waiting(email) == "core"
+    assert org.tiers(email) == ["pro"]
+    assert org.audits("seat.tier_cancel") == []
+
+
+def test_the_operator_never_touches_org_a_through_org_b(make_org, eng):
+    """One person is in both orgs. A write that names B leaves A as it was."""
+    a, b = make_org(pro=1), make_org(pro=1)
+    a.paid_until(30)
+    both = a.member("pro")
+    alone = a.member("core")
+    with eng.begin() as conn:
+        who = a.store.identity_id_for_email(conn, email=both)
+        conn.execute(text(
+            "INSERT INTO org_membership (organization_id, user_identity_id, status) "
+            "VALUES (:o, :i, 'active')"), {"o": b.id, "i": who})
+        assert a.store.try_assign_seat(
+            conn, org_id=b.id, plan_slug="pro", identity_id=who, source="plan")
+    assert a.move_as_operator(both, "core").status_code == 200
+    assert a.waiting(both) == "core"
+
+    r = b.client.post(_DOOR + "/cancel", headers=_OP, json={
+        "org_slug": b.slug, "member_email": both})
+    assert r.json() == {"cancelled": False}
+    assert b.move_as_operator(both, "core").json()["changed"] is True
+    assert b.move_as_operator(alone, "pro").status_code == 404
+
+    assert a.waiting(both) == "core"
+    assert (a.tiers(both), a.tiers(alone)) == (["pro"], ["core"])
+    assert b.tiers(both) == ["core"]
+
+
 def test_a_second_press_changes_nothing_and_writes_no_audit_row(make_org):
     org = make_org(pro=1)
     email = org.member()
@@ -526,6 +625,8 @@ def test_the_sweep_drops_a_change_that_outlived_its_seat(paid, eng):
                           "WHERE organization_id = :o"), {"o": org.id})
     org.make_due()
     assert org.sweep() == ["stale"]
+    assert org.audits("seat.tier_dropped") == [
+        ("system", {"email": email, "from": "pro", "to": "core"})], "the admin can read why"
     assert org.tiers(email) == ["pro"]
     assert org.waiting(email) is None
 
@@ -578,6 +679,20 @@ def test_a_full_lower_tier_keeps_the_seat_and_tries_again(make_org, eng):
     assert org.tiers(email) == ["core"]
 
 
+def test_one_pass_frees_the_lower_tier_first(make_org):
+    """The changes of one org share one period end. The member who leaves Pro
+    must go before the member who waits for that Pro seat, in the same pass."""
+    org = make_org(pro=1, top=1)
+    org.paid_until(20)
+    waits_for_pro, leaves_pro = org.member("max"), org.member("pro")
+    org.move(waits_for_pro, "pro")
+    org.move(leaves_pro, "core")
+    org.make_due()
+    assert org.sweep() == ["applied", "applied"]
+    assert (org.tiers(waits_for_pro), org.tiers(leaves_pro)) == (["pro"], ["core"])
+    assert org.audits("seat.tier_blocked") == []
+
+
 def test_a_locked_org_waits(paid, eng):
     org, email = paid
     org.move(email, "core")
@@ -623,6 +738,74 @@ def test_two_sweeps_at_once_apply_the_change_once(paid, eng):
     assert said == ["gone"]
     assert org.tiers(email) == ["core"]
     assert len(org.audits()) == 1
+
+
+def test_a_cancel_waits_for_a_sweep_that_is_open(paid, eng):
+    """The admin learns the truth: the sweep won, so nothing was cancelled."""
+    from customer_console import main
+
+    org, email = paid
+    org.move(email, "core")
+    org.make_due()
+    said: list[dict] = []
+    t = threading.Thread(target=lambda: said.append(org.cancel(email).json()), daemon=True)
+    with eng.connect() as conn:
+        trans = conn.begin()
+        who = org.store.ensure_identity(conn, email=email)
+        assert main._apply_due_tier_change(
+            conn, org_id=org.id, identity_id=who, email=email) == "applied"
+        t.start()
+        t.join(timeout=1.5)
+        waited = t.is_alive()
+        trans.commit()
+    t.join(timeout=30)
+    assert waited, "the cancel did not wait for the sweep"
+    assert said and said[0]["cancelled"] is False
+    assert org.tiers(email) == ["core"]
+
+
+def test_a_purge_takes_a_waiting_change_with_it(paid):
+    org, email = paid
+    org.move(email, "core")
+    for target in ("cancelled", "deleted"):
+        r = org.client.post("/orgs/lifecycle", headers=_OP,
+                            json={"org_slug": org.slug, "target": target})
+        assert r.status_code == 200, r.text
+    assert org.waiting(email) == "core", "the purge must find a row, or this proves nothing"
+    r = org.client.post("/orgs/purge", headers=_OP,
+                        json={"org_slug": org.slug, "confirm": org.slug})
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"]["seat_tier_change"] == 1
+    assert org.waiting(email) is None
+
+
+def test_the_loop_applies_a_due_change_after_a_pass_that_failed(paid, monkeypatch):
+    import asyncio
+
+    from customer_console import main
+
+    org, email = paid
+    org.move(email, "core")
+    org.make_due()
+    real, passes, naps = main._sweep_tier_changes_once, [], []
+
+    def sweep():
+        passes.append(1)
+        if len(passes) == 1:
+            raise RuntimeError("no database")
+        return real()
+
+    async def nap(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(main, "_sweep_tier_changes_once", sweep)
+    monkeypatch.setattr(main.asyncio, "sleep", nap)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main._tier_change_sweeper())
+    assert naps == [main.TIER_CHANGE_SWEEP_EVERY_SECONDS] * 2
+    assert org.tiers(email) == ["core"]
 
 
 def test_one_bad_change_does_not_stop_the_next(make_org, monkeypatch):
