@@ -431,6 +431,7 @@ _READERS = {
     "TEAM_CHATS_DAY_PUSH_ORGS": (
         "gateway.team_channels.flags", "team_chats_day_push_allowed",
     ),
+    "TEAM_CHATS_FILES_ORGS": ("gateway.team_channels.flags", "team_chats_files_allowed"),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TEAM_CHATS_REPLY_ORGS": ("gateway.team_channels.flags", "team_chats_reply_allowed"),
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
@@ -474,6 +475,7 @@ _NEEDS = {
     "STUDIO_SEARCH_DEFAULT_ORGS": ("STUDIO_FIELD_SENSITIVITY_ORGS", "STUDIO_SEARCH_ORGS"),
     "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
     "TEAM_CHATS_DAY_PUSH_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_FILES_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_REPLY_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }
