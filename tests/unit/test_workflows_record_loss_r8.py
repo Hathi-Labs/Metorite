@@ -612,6 +612,163 @@ class TestTheLostMatchesOnARealDatabase:
             _sql(v, "UPDATE user_permission_override SET effect = 'allow'")
         assert _rows(v, wid) == []
 
+    @pytest.mark.parametrize("studio", [True, False])
+    def test_a_no_that_the_door_has_stays_a_no_when_the_session_breaks(self, v, monkeypatch, studio):  # noqa: F811
+        """The answer about Studio comes before the session. Only an owner with Studio has
+        no answer when the session does not open."""
+        wid, app = self._wf(v), v.intake[v.org_a]
+        rec = cond._write(v, app, "request", {"state": "Open"})[1]
+        wrote = cond._write(v, app, "request", {"state": VALUE}, rec)
+        real, opened = triggers._tenant_session, []
+
+        def second_breaks(org: str) -> Any:
+            opened.append(org)
+            if len(opened) == 2:
+                raise ConnectionError("no session")
+            return real(org)
+
+        monkeypatch.setattr(triggers, "_tenant_session", second_breaks)
+        try:
+            if not studio:
+                _sql(v, "UPDATE user_permission_override SET effect = 'deny'")
+            cond._emit(v, app, "request", wrote, changed=("state",))
+        finally:
+            _sql(v, "UPDATE user_permission_override SET effect = 'allow'")
+        assert len(opened) == 2 and len(_rows(v, wid)) == int(studio)
+
+    # ── The rights of the present owner at the task ─────────────────────
+
+    def _give(self, v: Any, wid: str, owner: str) -> None:  # noqa: F811
+        _sql(v, "UPDATE workflows SET owner_email = :e WHERE id = CAST(:wid AS uuid)",
+             e=owner, wid=wid)
+
+    def _is_plain(self, row: Any) -> bool:
+        return row.delivery_key is None and not {
+            record_loss.WHY, record_loss.SINCE, record_loss.TOLD} & set(row.trigger_payload)
+
+    def test_an_owner_who_lost_the_app_is_not_told_after_a_fault_at_the_door(self, v, monkeypatch):  # noqa: F811
+        """The door could not ask, and the sweep can. The plain row starts no 24 hours."""
+        monkeypatch.setattr(get_settings(), "package_host_orgs", "")
+        wid = self._wf(v)
+        self._give(v, wid, values.PUBLISHER)
+        with monkeypatch.context() as m:
+            _no_access(m, "feature")
+            _match(v)
+        assert _rows(v, wid)[0].trigger_payload[record_loss.WHY] == "unread"
+        assert _told(v) == 0 and _tasks(v, values.PUBLISHER) == []
+        assert self._is_plain(_rows(v, wid)[0])
+        self._give(v, wid, OWNER_A)
+        assert _told(v) == 0, "no later pass finds it"
+        _lose(v, monkeypatch, "full")
+        assert _told(v) == 1 and _tasks(v)[0].title.startswith("1 record change was")
+
+    @pytest.mark.parametrize("how", ["full", "cut"])
+    def test_a_new_owner_without_the_app_hears_nothing_of_it(self, v, monkeypatch, how):  # noqa: F811
+        monkeypatch.setattr(get_settings(), "package_host_orgs", "")
+        if how == "cut":
+            wid = self._stuck(v, monkeypatch)
+            assert _told(v) == 0
+            _ago(v, wid, record_loss.SINCE, 11)
+        else:
+            wid = self._wf(v)
+            _lose(v, monkeypatch, how)
+        [before] = _rows(v, wid)
+        self._give(v, wid, values.PUBLISHER)
+        assert _told(v) == 0 and _tasks(v, values.PUBLISHER) == [] and _tasks(v) == []
+        [row] = _rows(v, wid)
+        assert self._is_plain(row) and (row.status, row.error) == (before.status, before.error)
+        self._give(v, wid, OWNER_A)
+        assert _told(v) == 0 and _tasks(v) == []
+
+    def test_a_yes_a_no_and_a_fault_of_one_workflow_go_three_ways(self, v, monkeypatch):  # noqa: F811
+        """Three apps of one workflow. The fault breaks a statement, as a real one does."""
+        from gateway.studio import packages_store
+
+        monkeypatch.setattr(get_settings(), "package_host_orgs", "")
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        mine, shut, bad = v.intake[v.org_a][0], v.slips[0], v.desk[0]
+        for app in (shut, bad):
+            _sql(v, "INSERT INTO workflow_runs (workflow_id, version, trigger_kind, status, "
+                    "trigger_payload, delivery_key, organization_id) SELECT workflow_id, "
+                    "version, trigger_kind, status, trigger_payload || jsonb_build_object("
+                    "'package_id', CAST(:app AS text)), 'record:x:' || CAST(:app AS text), "
+                    "organization_id FROM workflow_runs WHERE trigger_payload ->> 'package_id' "
+                    "= :mine", app=app, mine=mine)
+        real = packages_store.get_package
+
+        async def breaks(db: Any, member: str, pid: str, **k: Any) -> Any:
+            if pid == bad:
+                await db.execute(text("SELECT 1 / 0"))
+            return await real(db, member, pid, **k)
+
+        def row(app: str) -> Any:
+            return next(r for r in _rows(v, wid) if r.trigger_payload["package_id"] == app)
+
+        with monkeypatch.context() as m:
+            m.setattr(packages_store, "get_package", breaks)
+            assert _told(v) == 1
+        assert [t.title.split(" record")[0] for t in _tasks(v)] == ["1"]
+        assert record_loss.TOLD in row(mine).trigger_payload and self._is_plain(row(shut))
+        assert row(bad).trigger_payload[record_loss.WHY] == "full" and row(bad).delivery_key
+        assert record_loss.TOLD not in row(bad).trigger_payload
+        assert _told(v) == 0, "the day is not over"
+        _ago(v, wid, record_loss.TOLD, 60 * 25)
+        assert _told(v) == 1 and len(_tasks(v)) == 2
+
+    def test_a_fault_about_studio_leaves_each_row_for_a_later_pass(self, v, monkeypatch):  # noqa: F811
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        with monkeypatch.context() as m:
+            _no_access(m, "feature")
+            assert _told(v) == 0 and _tasks(v) == []
+        assert _rows(v, wid)[0].trigger_payload[record_loss.WHY] == "full"
+        assert _told(v) == 1
+
+    def test_a_new_owner_during_the_questions_gets_the_next_pass(self, v, monkeypatch):  # noqa: F811
+        """The rights are asked with no session open and before the lock. An owner who
+        comes in between has other rights, so this pass tells and closes nothing."""
+        from gateway.studio import access
+
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        session, state, reads = (
+            record_loss._tenant_session, access.members_studio_state, access.member_reads_state)
+        live: list[int] = []
+        noted: list[bool] = []
+
+        class Counted:
+            def __init__(self, org: str) -> None:
+                self.inner = session(org)
+
+            async def __aenter__(self) -> Any:
+                live.append(1)
+                return await self.inner.__aenter__()
+
+            async def __aexit__(self, *exc: Any) -> Any:
+                live.pop()
+                return await self.inner.__aexit__(*exc)
+
+        async def asked(members: Any, org: str) -> Any:
+            noted.append(live == [])
+            got = await state(members, org)
+            self._give(v, wid, values.PUBLISHER)
+            return got
+
+        with cond._statements() as seen, monkeypatch.context() as m:
+            async def before_the_lock(*a: Any, **k: Any) -> Any:
+                noted.append(not any("SKIP LOCKED" in s for s in seen))
+                return await reads(*a, **k)
+
+            m.setattr(record_loss, "_tenant_session", Counted)
+            m.setattr(access, "members_studio_state", asked)
+            m.setattr(access, "member_reads_state", before_the_lock)
+            assert _told(v) == 0
+        assert noted == [True, True] and _tasks(v) == [] and _tasks(v, values.PUBLISHER) == []
+        assert _rows(v, wid)[0].trigger_payload[record_loss.WHY] == "full"
+        self._give(v, wid, OWNER_A)
+        assert _told(v) == 1
+
     # ── The clock of the sweep ──────────────────────────────────────────
 
     def test_one_organization_has_one_pass_in_ten_minutes(self, v, monkeypatch):  # noqa: F811
@@ -705,7 +862,8 @@ class TestTheLostMatchesOnARealDatabase:
                 "trigger_payload, status, delivery_key, organization_id) VALUES "
                 "(CAST(:wid AS uuid), 'Zebra flow', 1, 'event', CAST(:p AS jsonb), 'cancelled', "
                 "'record:x:1', CAST(:o AS uuid))",
-             wid=wid, o=v.org_b, p=json.dumps({record_loss.WHY: "full"}))
+             wid=wid, o=v.org_b, p=json.dumps({
+                 record_loss.WHY: "full", "package_id": v.intake[v.org_b][0]}))
         return wid
 
     def test_the_filter_alone_keeps_the_other_organization_out(self, v, monkeypatch):  # noqa: F811
@@ -718,7 +876,9 @@ class TestTheLostMatchesOnARealDatabase:
                 return [r.workflow_id for r in conn.execute(due, {"org": org})]
 
             def told(org: str, wid: str) -> int:
-                return len(conn.execute(tell, {"org": org, "wid": wid}).fetchall())
+                apps = [app[0] for app in v.intake.values()]
+                return len(conn.execute(
+                    tell, {"org": org, "wid": wid, "apps": apps}).fetchall())
 
             assert found(v.org_a) == [mine] and found(v.org_b) == [theirs]
             assert told(v.org_a, theirs) == 0 and told(v.org_b, mine) == 0

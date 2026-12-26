@@ -440,8 +440,10 @@ async def _heard(
     state = await access.members_studio_state(
         [row.owner_email for row, _ in asked.values()], org) if asked else {}
     matches: list[tuple[Any, dict[str, Any], Any]] = []
-    #: The workflows of *asked* with no answer yet. Each real answer takes one out.
-    unsure = {wid: row for wid, (row, _) in asked.items()}
+    #: The workflows of *asked* with no answer yet. Each real answer takes one out, and an
+    #: owner without Studio is a "no" already, also when the reads below break.
+    unsure = {wid: row for wid, (row, _) in asked.items()
+              if state.get(str(row.owner_email or "").strip().lower(), False) is not False}
     fault: Exception | None = None
     try:
         async with _tenant_session(org) as db:

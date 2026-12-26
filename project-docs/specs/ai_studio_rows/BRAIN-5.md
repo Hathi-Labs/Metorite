@@ -350,11 +350,15 @@ Verified against code on 2026-12-26. Task 6855. `routes/workflows/record_loss.py
 2. **The mark of a match** is the `delivery_key` with the ids of the record and the change. The run and the skipped row of a match have it. So one change gives one row, also with two events at one time. A trigger with no condition has no key.
 3. **The code of the reason** is `trigger_payload.not_started`.
    - **A read that broke.** An update counts when `changed` names the field. A create always counts, because the store fills a first state that the event does not name.
-   - **The rights of the owner.** A fault counts as a read that broke. A real "no" stays silent, as in 5b.
+   - **The rights of the owner.** A fault counts as a read that broke. A real "no" stays silent, as in 5b, also when a later read breaks.
 4. **A process that stopped** wrote no reason. Two kinds of rows count after 10 minutes: a run that the startup sweep failed before a card, and a run that is `paused` with no pending pause. The first pass that sees a paused run writes the time (`no_card_since`), because no column holds it. A later pause of the run gets a new time.
 5. **The status stays.** The sweep ends no run, so an old process can still make its card. 5f-3c ends such a run and starts it again.
 6. **The sweep** is `record_loss.scan`, in the org loop of `scan_due_waits`. One organization on the flag has one pass in 10 minutes for each process, and the first pass comes at once. No index holds these rows. A pass with no loss sends two statements in one session. One pass takes at most 20 seconds, and a fault stops one workflow or one organization only.
-7. **The task.** `park.file_owner_report` files it for the present owner of the workflow. One workflow gives one task in 24 hours. The mark `told_at` and the task commit together, under a lock on the row of the workflow. A loss in those hours waits for the next task. An owner who is not an active member gets no task.
+7. **The task.** `park.file_owner_report` files it for the present owner of the workflow. One workflow gives one task in 24 hours. The mark `told_at` and the task commit together, under a lock on the row of the workflow. A loss in those hours waits for the next task. An owner who is not an active member gets no task, and the rows wait.
+   - **The app is asked again.** Before a task, the sweep asks if the present owner may read the app of each row. All reasons follow this one rule, because 5b tells a person nothing about a closed app.
+   - **Yes:** the task counts the row. **A fault:** the row waits for a later pass, and the other rows go out now.
+   - **No:** the row loses its reason and its `delivery_key`, so it is a plain row of 5f-1. It gets no `told_at`, so it starts no 24 hours. No later owner hears of it.
+   - **The order.** The right to Studio is asked with no session open. The apps are read before the lock. A new owner in between waits for the next pass.
 8. **One start that breaks** does not stop the other workflows of the same change. This holds with the flag off too.
 9. **No value** of a record is in a row, a task or a log.
 
@@ -365,7 +369,7 @@ Verified against code on 2026-12-26. Task 6855. `routes/workflows/record_loss.py
 - A stop between the commit of the record and its event, and a database that is down, leave no row (5f-4).
 - A run that a second gateway started stays `running` when that gateway stops. The next start of the main gateway ends it, and the owner hears of it then.
 - A run that fails in a step before its approval is no loss of this slice. The run history and the auto-disable show it.
-- A loss of an owner who left waits for the next owner. After 30 days, nobody hears of it. The workflow history keeps the row.
+- A loss of an owner who left waits for the next owner who may read the app. After 30 days, nobody hears of it. The workflow history keeps the row.
 - When the read of the condition broke, nobody knows if the value was reached. The task says so.
 
 **Out of scope:** `queued` rows and a later start (5f-3b), and a new start after a restart (5f-3c).

@@ -131,6 +131,20 @@ _DUE_SQL = (
     f"WHERE {_LOST} AND {_QUIET.format(wid='r.workflow_id')} "
     "GROUP BY r.workflow_id ORDER BY min(r.started_at)"
 )
+#: The app of a match: a run has a column for it, and a skipped row has only its payload.
+_APP = "COALESCE(CAST(r.package_id AS text), r.trigger_payload ->> 'package_id', '')"
+_APPS_SQL = (
+    f"SELECT w.owner_email, {_APP} AS app FROM workflow_runs r "
+    "JOIN workflows w ON w.id = r.workflow_id "
+    f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_LOST} GROUP BY 1, 2 ORDER BY 2"
+)
+#: The present owner may not read the app, so the row is no loss for this person. It keeps
+#: its ids and its error. Without the key it is the plain row of 5f-1, and no pass finds it.
+_CLOSE_SQL = (
+    "UPDATE workflow_runs r SET delivery_key = NULL, trigger_payload = "
+    f"r.trigger_payload - '{WHY}' - '{SINCE}' "
+    f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_LOST} AND {_APP} = ANY(CAST(:apps AS text[]))"
+)
 #: The lock of a card is the same one. A workflow that is busy waits for the next pass.
 _LOCK_SQL = (
     "SELECT name, owner_email FROM workflows WHERE id = CAST(:wid AS uuid) "
@@ -139,7 +153,8 @@ _LOCK_SQL = (
 _TELL_SQL = (
     "UPDATE workflow_runs r SET trigger_payload = r.trigger_payload || jsonb_build_object("
     f"'{TOLD}', now(), '{WHY}', COALESCE(r.trigger_payload ->> '{WHY}', '{CUT}')) "
-    f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_LOST} AND {_QUIET.format(wid=':wid')} "
+    f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_LOST} AND {_APP} = ANY(CAST(:apps AS text[])) "
+    f"AND {_QUIET.format(wid=':wid')} "
     f"RETURNING r.trigger_payload ->> '{WHY}' AS why"
 )
 
@@ -174,16 +189,43 @@ def report(name: str, why: Counter[str]) -> tuple[str, str]:
     return f"{what} not fully processed: {record_write.shown(name)}", "\n".join(lines)
 
 
+def _who(owner: object) -> str:
+    return str(owner or "").strip().lower()
+
+
 async def _tell(org: str, workflow_id: str) -> int:
     """Mark the lost rows of one workflow and file the one task, in one transaction.
     Answers the number of rows. An owner who left gets nothing, and the rows wait for the
-    next owner."""
+    next owner.
+
+    A person hears nothing about an app that they may not read (BRAIN-5b), whatever the
+    reason of the loss is. So each app is asked again for the present owner. A "no" makes
+    its rows plain. A fault leaves them for a later pass, and the other rows go out now.
+    The Studio right is asked with no session open, because the resolver opens its own. The
+    apps are read before the lock, so no card waits for them."""
+    from gateway.studio import access
+
     async with _tenant_session(org) as db:
+        lost = (await db.execute(text(_APPS_SQL), {"wid": workflow_id, "org": org})).fetchall()
+    owner = _who(lost[0].owner_email) if lost else ""
+    if not owner:
+        return 0
+    held = (await access.members_studio_state([owner], org)).get(owner)
+    async with _tenant_session(org) as db:
+        may = {row.app: await access.member_reads_state(
+            db, member=owner, package_id=row.app, organization_id=org, studio_held=held)
+            for row in lost}
         flow = (await db.execute(text(_LOCK_SQL), {"wid": workflow_id})).fetchone()
-        owner = "" if flow is None else str(flow.owner_email or "").strip().lower()
-        if not owner or not await park._owner_in_org(db, owner, org):
+        # A new owner has other rights. The next pass asks for that person.
+        if (flow is None or _who(flow.owner_email) != owner
+                or not await park._owner_in_org(db, owner, org)):
             return 0
-        rows = (await db.execute(text(_TELL_SQL), {"wid": workflow_id, "org": org})).fetchall()
+        closed = [app for app, answer in may.items() if answer is False]
+        if closed:
+            await db.execute(text(_CLOSE_SQL), {"wid": workflow_id, "org": org, "apps": closed})
+        rows = (await db.execute(text(_TELL_SQL), {
+            "wid": workflow_id, "org": org,
+            "apps": [app for app, answer in may.items() if answer]})).fetchall()
         if not rows:
             return 0
         title, description = report(str(flow.name or ""), Counter(str(r.why) for r in rows))
