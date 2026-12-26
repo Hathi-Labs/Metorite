@@ -2067,6 +2067,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
 
+    # ── A label change of Metorite teaches nothing (task 6680, S1) ──────────
+    #
+    # `email_own_label_orgs` lists the organization ids whose label writes
+    # leave a note, so the label learner does not take them for an act of the
+    # member (email_app_master_plan.md §6.6.1), or `*` for each one. Empty
+    # means off, the default: no note is read or written, and each statement
+    # is the one of before. The one reader is
+    # `gateway.routes.email.automation.own_labels.own_label_on`, and it fails
+    # closed. The name ends in `_orgs`, so a SIGHUP applies a change with no
+    # restart. A value on a box is an `enforcement-flip`, and it waits for
+    # slice S2. Fences: tests/unit/test_email_own_labels.py and
+    # tests/unit/test_email_own_labels_r8.py.
+    email_own_label_orgs: str = ""
+
     # ── The chat keeps the original file of an email (FILES-1, task 5624) ───
     #
     # `email_save_attachment_orgs` lists the organization ids whose

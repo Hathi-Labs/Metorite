@@ -1509,6 +1509,22 @@ Its one reader is
 each job asks it, so a reload applies to the next one. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`EMAIL_OWN_LABEL_ORGS` stops the label learner from learning a label change that
+Metorite made (`email_app_master_plan.md` §6.6.1, task 6680). For each listed org,
+a label write leaves a note in `email_own_label_changes`, and the next sync reads
+it. `*` lists every org, and the default is empty. Empty reads and writes no note.
+
+A flip off keeps the open notes. After a flip on again, each one can judge one
+more sync, and then it ends. A label write from before a flip on has no note.
+
+⚠️ Do not flip it before slice S2 of task 6680 is on production. Before S2, a
+status write can still teach a false exclude pattern.
+
+Its one reader is
+`gateway.routes.email.automation.own_labels.own_label_on`. Each label write and
+each sync ask it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `EMAIL_SAVE_ATTACHMENT_ORGS` gives `read_email_attachment` the argument
 `save_file` (task 5624, FILES-1). For each listed org, `save_file` puts the
 original file of one attachment of the member's own mail into the chat's input
