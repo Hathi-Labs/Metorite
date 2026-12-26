@@ -76,7 +76,7 @@ A PDF or a chat from before a raise keeps the old value. A rule bound, a rule co
 - **2b, the right:** `scope_for`, roll-up sources, writes, filters, history and refusal texts.
 - **2c, the surfaces:** `Viewer.surface`, the door, chat, search, logic, PDF, `[restricted]` and the fences.
 
-2c has three parts, the server (2c-1), the screens (2c-2a) and the saved views, the publish check and the guide (2c-2b). Only all three let the flag go on. Stop and report if a part grows past 800 lines.
+2c has five parts. They are the server (2c-1), the screens (2c-2a) and the saved views with the publish check (2c-2b). The words of Mira (2c-2c) and the MCP answer (2c-2d) follow. Only all five let the flag go on. Stop and report if a part grows past 800 lines.
 
 ## The readers (origin/main, 2026-12-23)
 

@@ -99,6 +99,7 @@ from gateway.routes.email.transport import attachments as m  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 from tests.unit import _xlsx_build as xb  # noqa: E402
+from tests.unit._attachment_provider import put_provider  # noqa: E402
 
 #: The head of an RTF file, built with no escape in the source.
 _RTF_HEAD = b"{" + bytes([92]) + b"rtf1"
@@ -234,15 +235,11 @@ class _Harness:
                 harness.provider_calls += 1
                 return harness.payload
 
-        @asynccontextmanager
-        async def _provider_session(*_a: Any, **_k: Any):
-            yield SimpleNamespace(provider=_Provider())
-
         def _get_tenant_redis(*, binary: bool = False) -> TenantRedis:
             return TenantRedis(harness.redis if binary else harness.text_redis)
 
         monkeypatch.setattr(m, "_tenant_session", _tenant_session)
-        monkeypatch.setattr(m, "provider_session", _provider_session)
+        put_provider(monkeypatch, _Provider())
         monkeypatch.setattr(m, "get_tenant_redis", _get_tenant_redis)
 
 
@@ -1638,11 +1635,7 @@ def fake_provider(monkeypatch) -> dict[str, Any]:
             state["calls"] += 1
             return b"the contract of member A"
 
-    @asynccontextmanager
-    async def _provider_session(*_a: Any, **_k: Any):
-        yield SimpleNamespace(provider=_Provider())
-
-    monkeypatch.setattr(m, "provider_session", _provider_session)
+    put_provider(monkeypatch, _Provider())
     monkeypatch.setattr(m, "get_tenant_redis", lambda *, binary=False: TenantRedis(redis))
     state["redis"] = redis
     return state

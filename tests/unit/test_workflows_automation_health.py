@@ -69,13 +69,10 @@ def _install(monkeypatch, module, db: _ScriptedDb) -> None:
 
     ``publish`` is member-reached and converted: its seam is the
     ``_tenant_session`` context manager (commit on clean exit, like the real
-    wrapper). ``service`` is the unattended run lifecycle and mostly still
-    acquires via ``_get_db`` (H4) — the health check commits its own writes
-    there.
+    wrapper). ``service`` is the unattended run lifecycle. It binds the org of
+    the run, and it keeps ``_get_db`` for two tenant-discovery reads.
 
-    ⚠️ **Both, never "whichever" — a module can hold both, and `service` does
-    since WS-27aa** (`_pm_lifecycle_sweeper` resolves on `_get_db` and then
-    binds `_tenant_session(org)`). The earlier `if hasattr(...): return` form
+    ⚠️ **Both, never "whichever", because a module can hold both.** The earlier `if hasattr(...): return` form
     stopped patching `_get_db` the moment the second name appeared, and four
     health tests went looking for a real Postgres on 127.0.0.1:5432 — failing
     with `Connect call failed`, which reads as an environment problem rather
@@ -110,6 +107,12 @@ def _failures(n: int) -> list[SimpleNamespace]:
 
 
 @pytest.fixture(autouse=True)
+def _listed_org(monkeypatch):
+    """Only an org on ``WORKFLOW_UNATTENDED_ORGS`` can auto-disable."""
+    monkeypatch.setattr(service.unattended, "org_allowed", lambda org: org == "org-1")
+
+
+@pytest.fixture(autouse=True)
 def _quiet_activity(monkeypatch):
     """The activity feed is best-effort Redis; record calls instead."""
     calls: list[dict] = []
@@ -125,6 +128,7 @@ def _evaluate(**kw: Any) -> bool:
     params: dict[str, Any] = {
         "trigger_kind": "schedule",
         "status": "failed",
+        "organization_id": "org-1",
         **kw,
     }
     return asyncio.run(
@@ -242,10 +246,10 @@ def test_losing_the_disable_race_reports_no_disable(monkeypatch, _quiet_activity
 def test_a_database_failure_never_breaks_the_run(monkeypatch) -> None:
     """Health is bookkeeping; it runs in the run's finally block."""
 
-    async def boom() -> Any:
+    def boom(_org: str) -> Any:
         raise RuntimeError("pool exhausted")
 
-    monkeypatch.setattr(service, "_get_db", boom)
+    monkeypatch.setattr(service, "_tenant_session", boom)
     assert _evaluate() is False
 
 
@@ -320,6 +324,7 @@ def test_start_run_hands_the_trigger_kind_to_the_executor(monkeypatch, _clean_ru
     async def go() -> None:
         await service.start_run(
             workflow_id="w1",
+            organization_id="org-1",
             workflow_name="Lead intake",
             version=1,
             serialized={},
@@ -470,3 +475,10 @@ def test_rollback_resets_the_health_window(monkeypatch) -> None:
 
     update = next(s for s in db.statements if "SET status = 'published'" in s)
     assert "health_since = now()" in update
+
+
+@pytest.mark.parametrize("org", [None, "org-2"])
+def test_a_run_with_no_org_or_an_unlisted_org_disables_nothing(monkeypatch, org) -> None:
+    db = _ScriptedDb([_failures(service.AUTO_DISABLE_AFTER), None])
+    _install(monkeypatch, service, db)
+    assert _evaluate(organization_id=org) is False

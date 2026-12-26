@@ -225,7 +225,7 @@ stated values, **and** the baseline test set still passes.
 ## H2 · Convert 561 session-acquisition sites to `tenant_session()` · 🟢 AGENT-SAFE · **the long pole**
 
 > **2026-12-24, task 566 S1.** The figures below are old. `H2_OPEN_SITES` in
-> `test_db_engine_seam.py` names the **7** sites that are left, each with its
+> `test_db_engine_seam.py` names the **5** sites that are left, each with its
 > slice (S0). The five sites of `routes/apps` moved. They were broken, not only unbound: each app
 > action was a 404, and each publish approval changed no row. Fence:
 > `test_app_actions_bound_r8.py`. The slices that are left are on task 566.
@@ -1043,8 +1043,8 @@ phase-4 policies it currently writes unowned rows or fails.
 > it runs as a scheduled `/workflows` node — and it is tenant-bound two ways: it **refuses**
 > without an explicit `organization_id` (`TenantUnbound`, `automation.py:362-368`) and its
 > roots query is org-scoped (`automation.py:376-383`); its one caller
-> `routes/workflows/service.py::_pm_lifecycle_sweeper` (`:244`, `:284-288`) resolves the org
-> from the workflow owner's `app_user` row (a stored fact, R11) and opens
+> `routes/workflows/service.py::_pm_lifecycle_sweeper` (`:244`, `:284-288`) takes the org
+> of the run (a stored fact, R11, and required since task 566 S4) and opens
 > `_tenant_session(org)` for the sweep. `routes/projects` holds ZERO unbound sites (H2 note
 > above). No fence added for Part B (no code change).
 

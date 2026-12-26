@@ -127,7 +127,7 @@ class Mailbox:
     calls: list[str] = field(default_factory=list)
     signed_in: bool = True
     dirty: bool = False
-    #: The sessions of the two modules that are open now.
+    #: The sessions of the counted modules that are open now.
     open_sessions: int = 0
 
     async def authenticate(self) -> bool:
@@ -145,8 +145,12 @@ class Mailbox:
         return out.write(got)
 
     async def get_attachment(self, _mail: str, pid: str) -> bytes:
+        assert self.open_sessions == 0, "a session is open across the fetch"
         self.calls.append(pid)
-        return self.files[pid]
+        got = self.files[pid]
+        if isinstance(got, BaseException):
+            raise got
+        return got
 
     def credentials_dirty(self) -> bool:
         return self.dirty
@@ -161,16 +165,17 @@ class Store:
         return "sealed:" + value
 
 
-def mailbox(monkeypatch: Any, **files: Any) -> Mailbox:
-    """Put a fake provider behind the loader of a background job, and count
-    each open session of the job and of the fetch."""
+def mailbox(monkeypatch: Any, *, also: tuple[Any, ...] = (), **files: Any) -> Mailbox:
+    """Put a fake provider behind the two loaders, and count each open session
+    of the job, of the fetch and of the modules *also*."""
     box = Mailbox(files=files)
 
-    async def _loader(_db: Any, _account: str) -> tuple[Any, Any, str]:
+    async def _loader(_db: Any, _account: str, *_user: str) -> tuple[Any, Any, str]:
         return box, Store(), "x"
 
     monkeypatch.setattr(att_mod, "_provider_for_account_any", _loader)
-    for module in (job, att_mod):
+    monkeypatch.setattr(att_mod, "_provider_for_account", _loader)
+    for module in (job, att_mod, *also):
         real = module._tenant_session
 
         @asynccontextmanager
