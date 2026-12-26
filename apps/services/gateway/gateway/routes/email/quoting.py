@@ -162,6 +162,59 @@ def trailing_quote_start(text: str, *, from_block_quotes: bool = False) -> int:
     return sum(len(x) + 1 for x in lines[:start])
 
 
+# ── Who wrote the quoted mails (WS-MIQ MIQ-9p, D-EM-80) ──────────────────────
+
+#: How much of a body :func:`quoted_senders` reads, in characters.
+HEADERS_IN = 8000
+_SENDER_LINE = re.compile(r"From\s?:", re.IGNORECASE)
+_HEADER_LINE = re.compile(r"(?:Sent|Date|To|Subject|Cc)\s?:", re.IGNORECASE)
+_SAYS_WROTE = re.compile(r"\bwrote:$", re.IGNORECASE)
+_SAYS_ON = re.compile(r"On\b", re.IGNORECASE)
+#: Each run has a bound, so a long line with no "@" reads in linear time.
+_ADDRESS = re.compile(
+    r"[^\s<>()\[\]{}:;,\"'|@]{1,64}@([\w-]{1,63}(?:\.[\w-]{1,63}){1,8})")
+
+
+def quoted_senders(text: str) -> frozenset[str] | None:
+    """The address of the writer of each mail that ``text`` quotes or forwards, in
+    lower case. Empty: no header. None: a header names a writer and gives no address,
+    so the list is not complete.
+
+    Two shapes: a "From:" line with another header line in the next 4 lines, and a line
+    that ends with "wrote:", which a client can break into three. ">", "*" and spaces
+    can stand before each one, and a second forward is only one more header.
+
+    ⚠️ Any sender can write such a header. Never use the answer as an identity."""
+    # A cut address is never read: its line has no other header line under it.
+    head = (text or "")[:HEADERS_IN]
+    raw = head.split("\n")
+    found: set[str] = set()
+    for i, low in enumerate(head.lower().split("\n")):
+        if "from" not in low and "wrote" not in low:
+            continue  # Most lines, so one mail reads in much less than 1 ms.
+        first = max(i - 2, 0)
+        lines = [x.replace("*", "").strip("> \t\r\u00a0") for x in raw[first:i + 5]]
+        at = i - first
+        line = lines[at]
+        if _SENDER_LINE.match(line):
+            if not any(_HEADER_LINE.match(x) for x in lines[at + 1:]):
+                continue
+            under = "" if _HEADER_LINE.match(lines[at + 1]) else lines[at + 1]
+            said = line if _ADDRESS.search(line) else under
+        elif _SAYS_WROTE.search(line):
+            start = next((j for j in range(at, -1, -1) if _SAYS_ON.match(lines[j])), at)
+            said = " ".join(lines[start:at + 1])
+            if start == at and not _SAYS_ON.match(line) and not _ADDRESS.search(line):
+                continue  # "As he wrote:" is prose.
+        else:
+            continue
+        addresses = {m.group(0).lower() for m in _ADDRESS.finditer(said)}
+        if not addresses:
+            return None
+        found |= addresses
+    return frozenset(found)
+
+
 # HTML containers that begin a quoted block, most reliable first (quoting.ts
 # findQuoteBoundary), as (the start of the tag, a mark inside the tag). Regex
 # rather than a DOM parse: the gateway has no HTML parser dependency, and an

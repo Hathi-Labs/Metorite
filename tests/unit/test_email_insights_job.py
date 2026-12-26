@@ -70,6 +70,7 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -2671,6 +2672,163 @@ class TestTheStoredText:
         assert rows == {(False, "INV-204", 5000), *([(True, None, 5000)] if at else [])}
         async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
             assert (await job.count_unread(db, w.box.aid, None, None)).gave_up == int(bool(at))
+
+    #: Two vendors: the address in the header, and the name in the bill (MIQ-9p).
+    _FIRMS = (("ar@acme.test", "Acme Pvt Ltd"), ("ar@brown.test", "Brown Steel"))
+
+    @staticmethod
+    def _forward(firm: str, words: str) -> str:
+        return f"FYI\n\nFrom: N <{firm}>\nSent: Monday\nTo: asha@t14b.test\n\n{words}"
+
+    async def test_two_vendors_through_a_colleague_give_both_amounts(self, w, monkeypatch):
+        """Task 6793 through the real job, the real route and the real tool. The answer
+        and the log name the colleague and no address of a header."""
+        async def _llm(name, messages, *, max_tokens, feature=None, **_kw):
+            said = messages[-1]["content"]
+            line = re.search(r"^Invoice (INV-\d+)? ?of (.+) for (INR [\d,]+)$", said, re.M)
+            return {"facts": [{"type": "invoice", "quote": line[0], "ref": line[1],
+                               "counterpart": line[2], "amount": line[3], "due_on": None,
+                               "direction": "payable"}]}, "", name
+        Model(monkeypatch)
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
+        asha = f"asha{_SUFFIX}"
+        for ref, inr in (("INV-1 ", "5,000"), ("", "700")):
+            for address, name in self._FIRMS:
+                _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, sender=asha,
+                         body=self._forward(address, f"Invoice {ref}of {name} for INR {inr}"))
+        for _read in (1, 2):
+            assert (await self._run(w)).read == 4
+            facts = _facts(w.p.admin_engine, w.box.aid)
+            assert sorted((f["counterpart"], int(f["amount"])) for f in facts) == [
+                ("Acme Pvt Ltd", 700), ("Acme Pvt Ltd", 5000),
+                ("Brown Steel", 700), ("Brown Steel", 5000)]
+            assert {f["counterpart_email"] for f in facts} == {asha}
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+        out = await self._answer(w, monkeypatch)
+        assert "11400.00" in out.replace(",", "")
+        assert not re.search(r"ar@|(acme|brown)\.test", out + repr(w.log))
+
+    @pytest.mark.parametrize("seed", range(16))
+    async def test_random_forwards_lose_no_order(self, w, monkeypatch, seed):
+        """Two vendors, two colleagues and the vendors themselves, in few threads and with
+        one amount, so the rules meet often. A mail can have no header, and a bill can have
+        no name. The model knows the vendor and the name of each mail, and it checks each
+        write, because a fact that joined a row leaves no trace:
+
+        * Each fact of the mail has its own row, or a NAMED row that can hold it: near, with
+          the same number, and not PROVEN to be of the other vendor.
+        * A row with a number never goes. A plain row goes only when the number of this mail
+          can take it. The mail and the row of the number are both not proven to be of the
+          other vendor, and one number never takes two vendors.
+
+        * In an even seed, a number takes the plain bill of its own vendor.
+
+        One source can give its fact two times. A second read can lose the name. The model keeps the name of the first read."""
+        rng = random.Random(seed)
+        Model(monkeypatch)
+        given: dict[str, Any] = {}
+
+        async def _file(_aid, att, _stats=None):
+            return att
+
+        async def _facts_of(source, _domains, _stats):
+            ref, kind, amount = given[re.search(r"#[0-9a-f]+#", source.text)[0]]
+            fact = store.Fact(
+                fact_type=kind, title="Bill", quote=f"{ref} {amount}", confidence=0.9, ref=ref,
+                direction="payable", counterpart=given["name"], amount=Decimal(amount),
+                currency="INR")
+            if rng.random() < 0.6:
+                return [fact]
+            # A summary and a table: one order two times, and one of them can lose the name.
+            again = replace(fact, ref=ref and rng.choice([ref, ref.replace("-", " ")]),
+                            counterpart=rng.choice([given["name"], None]))
+            return rng.sample([fact, again], 2)
+        monkeypatch.setattr(job, "_read_file", _file)
+        monkeypatch.setattr(job, "_extract", _facts_of)
+
+        def token(*fact: Any) -> str:
+            key = f"#{uuid.uuid4().hex}#"
+            given[key] = fact
+            return key
+
+        mails, truth = [], {}
+        for n in range(26):
+            pair = n < 2 and seed % 2 == 0  # A plain bill, and then its number.
+            firm = 0 if pair else rng.randrange(2)
+            address, name = self._FIRMS[firm]
+            direct = not pair and rng.random() < 0.25
+            header = pair or rng.random() < 0.7
+            name = name if pair or rng.random() < 0.8 else None
+            kind = "invoice" if pair else rng.choice(["invoice"] * 3 + ["credit_note"])
+            ref, amount = rng.choice([None, None, "INV-1", "INV 1", "INV-2"]), 100
+            ref = (None, "INV-1")[n] if pair else ref
+            body = token(None if rng.random() < 0.5 else ref, kind, amount)
+            body = f"{body}\n{self._forward(address, '')}" if header and not direct else body
+            sender = address if direct else f"{rng.choice(['asha', 'ravi'])}{_SUFFIX}"
+            mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body,
+                           sender=sender)
+            at = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=rng.randint(0, 200))
+            thread = "t" if pair else rng.choice(["t", "t", "t", "u", None, mid])
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET received_at = :at, thread_id = :t, "
+                               "internet_message_id = :i WHERE id = CAST(:m AS uuid)"),
+                          {"at": at, "t": thread, "m": mid,
+                           "i": rng.choice([None, f"<{mid}@x.test>"])})
+            files = [job._FileText(self._add_file(w, mid), "b.pdf", token(ref, kind, amount),
+                                   cut=False, ocr=False)]
+            truth[mid] = SimpleNamespace(
+                kind=kind, no=ref and ref[-1], firm=firm if direct or header else None,
+                name=name, thread=thread, at=at)
+            mails.append((mid, job._Mail(mid, "s", sender, at, body, True), files))
+
+        def apart(a: Any, b: Any) -> bool:
+            """Two proofs: the vendors and the names are known, and they differ."""
+            return None not in (a.firm, b.firm, a.name, b.name) and a.firm != b.firm
+
+        def stored() -> dict[Any, Any]:
+            return {r["id"]: SimpleNamespace(
+                **{**vars(truth[str(r["message_id"])]), "no": r["ref"] and r["ref"][-1]},
+                mid=str(r["message_id"])) for r in _facts(w.p.admin_engine, w.box.aid)}
+
+        rows, taken = {}, 0
+        for read in (1, 2):
+            rng.shuffle(mails)
+            if read == 1 and seed % 2 == 0:  # A number then finds plain bills to take.
+                pair = list(truth)[:2]
+                mails.sort(key=lambda m: (truth[m[0]].no is not None, m[0] not in pair))
+            for mid, row, files in mails:
+                me = truth[mid]
+                given["name"] = me.name if read == 1 or rng.random() < 0.6 else None
+                async with _as_app(w.p, w.p.org_a):
+                    await job._one_message(w.box.aid, row, files, None, job.BatchStats())
+                before, rows = rows, stored()
+                if read == 1 and seed % 2 == 0 and mid == pair[1]:
+                    assert not any(r.mid == pair[0] and r.no is None for r in rows.values())
+                now = SimpleNamespace(**{**vars(me), "name": given["name"]})
+                assert any(r.mid == mid or (
+                    r.kind == me.kind and me.no in (None, r.no) and not apart(now, r)
+                    and (r.no or (me.thread and r.thread == me.thread) or abs(r.at - me.at) <= timedelta(21)))
+                    for r in rows.values()), ("no row holds it", now)
+                gone = [r for i, r in before.items() if i not in rows]
+                taken += len(gone)
+                for r in gone:
+                    assert r.no is None and me.no and r.kind == me.kind, ("a row went", r)
+                    if r.mid == mid:  # The sources of one mail are one vendor.
+                        continue
+                    assert r.thread == me.thread and not apart(me, r), ("another vendor", r)
+                    assert any(g.no == me.no and g.kind == me.kind and not apart(g, r)
+                               for g in rows.values()), ("no number holds it", r)
+                assert not any(apart(a, b) for a in gone for b in gone), "one number, two vendors"
+            # Task 6571: a number of a known vendor has one row. Two credits can be parts.
+            known = [(r.no, r.firm) for r in rows.values()
+                     if r.no and r.kind == "invoice" and None not in (r.firm, r.name)]
+            assert len(known) == len(set(known))
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+        assert taken or seed % 2  # Else the rule of the delete is not in the test.
 
     @pytest.mark.parametrize("seed", [*range(6), 116])
     @pytest.mark.parametrize("apart", [True, False], ids=["apart", "mixed"])
