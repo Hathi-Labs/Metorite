@@ -381,8 +381,8 @@ export function changeLine(c: Change, first = false): string {
   }
 }
 
-/** The changes that let somebody read more. The cut of {@link shownCount} hides none of them. */
-const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "level-down", "export-add"]);
+/** The changes that can let somebody read more. {@link shownCount} hides none of them. Add each new kind that opens data. */
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "more-roles", "level-down", "object-access", "export-add"]);
 
 /** How many changes `diffLines` shows: `limit`, or more when a change that opens data stands after it. */
 export const shownCount = (changes: Change[], limit: number): number =>

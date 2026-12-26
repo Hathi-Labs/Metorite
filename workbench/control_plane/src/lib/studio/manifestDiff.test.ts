@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cleanName, diffLines, diffManifests, NO_ROLE_LOSES } from "./manifestDiff";
+import { cleanName, diffLines, diffManifests, NO_ROLE_LOSES, shownCount, type Change } from "./manifestDiff";
 import { packageLevels } from "./packageLevels";
 
 const base = () => ({
@@ -53,6 +53,16 @@ describe("what other apps read (BRAIN-9d)", () => {
     const said = diffLines(diffManifests(null, doc), 12, true);
     expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
     expect(said.slice(14)).toEqual(["and 14 more changes"]);
+  });
+  it.each(["reveal-add", "more-roles", "level-down", "object-access", "export-add"] as const)("never cuts a %s line, which can open data", (kind) => {
+    const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
+    const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
+    const changes = [...plain(12), opens, ...plain(3)];
+    const said = diffLines(changes, 12);
+    expect(shownCount(changes, 12)).toBe(13);
+    expect(said).toHaveLength(14);
+    expect(said[12]).toBe(diffLines([opens], 1)[0]);
+    expect(said[13]).toBe("and 3 more changes");
   });
   it("takes a record type that goes from the version that had it, and survives a broken export", () => {
     const gone = edit((m) => { m.objects = m.objects.filter((o) => o.name !== "units"); });
