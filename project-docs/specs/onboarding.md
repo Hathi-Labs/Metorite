@@ -378,17 +378,21 @@ connect flow.
 `connect_surfaces` and `GET /shell/connect`. `gateway.connect_surfaces` answers
 who connects each row, its state and its page. The states come from
 `integrations_connections.build_rows`, and the pages from `setup_href_for`. A
-member reads their own connections and those of the org only. A row shows when
-the connect flow of its app is on for the org. An org in the CRM of Metorite has
-no CRM row. The import has no state, and only a member who may import sees it.
+member reads their own connections and those of the org only.
+
+A row shows when the connect flow of its app is on for the org. An org in the
+CRM of Metorite has no CRM row. The import has no state, and only a member who may import sees it.
 
 The rank of each preset is in `connectWorkModel.ts`. The step ticks when the
 member connected one surface beside mail. Fences: `test_connect_surfaces.py`,
 `test_connect_surfaces_r8.py`, `connectWorkModel.test.ts` and
 `e2e/connect-work.spec.ts`.
 
-**Left for OB-15b.** "Ask my team to connect", with one nudge for each member
-inside the D110 limit. The panel from the chat, and from a step that is done.
+The setup read of the chat (`home_read`) names the same rows with their pages.
+
+**Left for OB-15b (task 6902).** "Ask my team to connect", with one nudge for
+each member inside the D110 limit. The panel opens from the chat, and from a
+step that is done.
 
 **Two gates.** An admin enables an org-level connection. Each member connects
 their own mail and calendar. A member never sees an org-level act that they

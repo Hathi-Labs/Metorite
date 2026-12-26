@@ -112,7 +112,8 @@ VIEWS = ("feed", "needs", "brief", "closeout", "find", "prefs", "setup")
 SETUP_STEPS: dict[str, dict[str, str]] = {
     "connect_email": {"title": "Connect your email", "open": "/email?connect=1"},
     "connect_surfaces": {"title": "Connect your work",
-                         "how": "The list is on Home, in Get started. It opens no page."},
+                         "how": "The list is on Home, in Get started. Open the page of one of "
+                                "its rows. A row with no page is the admin's to connect."},
     "invite_team": {
         "title": "Invite your team",
         "open": "/settings/organization?do=invite&fill.emails=<addresses>&fill.name=<name>"},
@@ -124,6 +125,12 @@ SETUP_STEPS: dict[str, dict[str, str]] = {
     "know_me": {"title": "Tell the assistant how you work",
                 "how": "Offer profile_interview here. It opens no page."},
     "phone_push": {"title": "Get notifications on your phone", "open": "/people/me"},
+}
+#: The rows of "Connect your work" (OB-15a), with the titles of ``SURFACE_COPY`` in
+#: ``connectWorkModel.ts``.
+SURFACE_TITLES: dict[str, str] = {
+    "mail": "Email", "calendar": "Calendar", "whatsapp": "WhatsApp", "crm": "Zoho CRM",
+    "documents": "Google Drive", "import": "Import from ClickUp",
 }
 #: The acts of a card, and the action that the route takes for each.
 CARD_ACTS: dict[str, str] = {
@@ -658,6 +665,18 @@ async def _read_prefs(member: str) -> dict[str, Any]:
     return _framed("HOME SETTINGS", rows, PREFS_NOTE, view="prefs", count=len(rows))
 
 
+async def _read_surfaces(member: str) -> list[dict[str, Any]]:
+    """The rows of "Connect your work", from the route of its panel (OB-15a).
+
+    The server names who connects each row, its state and its page. A failed read
+    gives no rows, and the other setup steps still answer."""
+    status, data = await _send("GET", "/shell/connect", member)
+    rows = data.get("surfaces") if status == 200 and isinstance(data, dict) else None
+    return [{"title": SURFACE_TITLES[r["id"]], "who": r.get("who"), "state": r.get("state"),
+             **({"open": r["href"]} if r.get("href") else {})}
+            for r in rows or [] if isinstance(r, dict) and r.get("id") in SURFACE_TITLES]
+
+
 async def _read_setup(member: str) -> dict[str, Any]:
     """The setup steps of the member, from the route of the Get started card.
 
@@ -673,6 +692,9 @@ async def _read_setup(member: str) -> dict[str, Any]:
     known = [i for i in SETUP_STEPS if i in state]
     steps = [{"id": i, "status": state[i], **SETUP_STEPS[i]} for i in known
              if state[i] != "done"]
+    for step in steps:
+        if step["id"] == "connect_surfaces" and step["status"] == "open":
+            step["surfaces"] = await _read_surfaces(member)
     open_count = sum(1 for s in steps if s["status"] == "open")
     return {"ok": True, "view": "setup", "steps": steps, "open": open_count,
             "done": len(known) - len(steps), "total": len(known),

@@ -26,8 +26,7 @@ const SURFACES = [
   { id: "documents", who: "you", state: "unknown", href: "/knowledge/sources" },
 ];
 
-async function setup(page: Page, opts: { failFirst?: boolean } = {}) {
-  let reads = 0;
+async function setup(page: Page, held: { down: boolean } = { down: false }) {
   await page.addInitScript(() => {
     for (const k of ["cc-shell-bar", "cc-shell-nav", "cc-my-day", "cc-get-started-card"]) localStorage.setItem(k, "1");
   });
@@ -36,8 +35,7 @@ async function setup(page: Page, opts: { failFirst?: boolean } = {}) {
     const json = (body: unknown, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === "/api/shell/connect") {
-      reads += 1;
-      return opts.failFirst && reads === 1 ? json({ error: "connect_unavailable" }, 502) : json({ surfaces: SURFACES });
+      return held.down ? json({ error: "connect_unavailable" }, 502) : json({ surfaces: SURFACES });
     }
     if (path === "/api/shell/setup")
       return json({ steps: [
@@ -91,10 +89,12 @@ for (const [where, width, height] of [["desktop", 1440, 900], ["phone", 390, 844
 
 test("a failed read says so, and Try again draws the rows", async ({ page }) => {
   test.setTimeout(120_000);
-  const act = await setup(page, { failFirst: true });
+  const held = { down: true };
+  const act = await setup(page, held);
   await act.click();
   const panel = page.getByTestId("connect-work");
   await expect(panel.getByRole("alert")).toContainText("This list did not load.");
+  held.down = false;
   await panel.getByRole("button", { name: "Try again" }).click();
   await expect(panel.locator("li")).toHaveCount(5);
   await expect(panel.getByRole("alert")).toHaveCount(0);
