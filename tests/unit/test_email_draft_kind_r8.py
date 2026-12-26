@@ -1118,11 +1118,14 @@ def _wire_mail(m: SimpleNamespace, mp: pytest.MonkeyPatch,
         box.update_draft = AsyncMock(side_effect=update)
         box.send_message = AsyncMock(side_effect=send)
         box.get_draft_recipients = AsyncMock(return_value=people)
+        # A send signs in with the real helper (EM-T4a-4). No test reaches Microsoft.
+        box.authenticate = AsyncMock(return_value=True)
+        box.credentials_dirty = lambda: False
         return box
 
     mp.setattr(m.box, "provider", provider)
     mp.setattr(core, "provider_session", drafting.provider_session)
-    mp.setattr(send_mod, "provider_session", drafting.provider_session)
+    put_sender(mp, send_mod, provider())
     return sent
 
 
