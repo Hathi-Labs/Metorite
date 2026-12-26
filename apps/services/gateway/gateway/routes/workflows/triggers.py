@@ -39,7 +39,7 @@ from typing import Any
 # loop over each org: an event of org A would then start B's workflow.
 from acb_common.db import current_tenant
 from gateway.core_events import CRM_SOURCE
-from gateway.routes.workflows import conversation, unattended
+from gateway.routes.workflows import conversation, record_condition, unattended
 from gateway.routes.workflows.catalog import CHANNEL_SOURCE
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, studio_write_on
 from gateway.routes.workflows.record_write import CAP_REASON, cap_reason
@@ -59,6 +59,8 @@ from sqlalchemy import text
 #: The keys of the ``filter`` of a Studio trigger (STU-E3). The payload of
 #: ``studio.record.*`` holds ids and names, never a field value. ``timer``
 #: names the rule of a timer trigger (STU-E9a), with ``op`` = :data:`BREACH_OP`.
+#: The key ``when`` (BRAIN-5f) is not here on purpose: only
+#: ``record_condition.py`` reads it, for an org on the flag.
 RECORD_FILTER_KEYS = ("package_id", "object", "op", "timer")
 
 #: The keys of the ``filter`` of a Studio form trigger (STU-E3-2a, source
@@ -331,23 +333,34 @@ async def _crm_event_storm(org: str, workflow_id: str, source: str,
     return ""
 
 
-async def _record_skip(org: str, row: Any, source: str, event_type: str, reason: str) -> None:
+async def _record_skip(
+    org: str, row: Any, source: str, event_type: str, reason: str,
+    lost: tuple[str, str, int | None] | None = None,
+) -> None:
     """Write ONE ``cancelled`` row for a skipped event in each window, so the
-    run history says why a run is missing. Best effort, never raises."""
+    run history says why a run is missing. Best effort, never raises.
+
+    BRAIN-5f: *lost* is the package, the record and the history row of a change
+    that met the condition of the trigger and found no free place. Such a change
+    does not come again, so EACH one writes its row, and the row names the three
+    ids. It holds no value and no title."""
     from gateway.routes.workflows.service import record_skipped_run
 
     window = (3600 if reason in (STORM_DAY_REASON, RECORD_DAY_REASON, CAP_REASON)
               else CRM_EVENT_WINDOW_SECONDS)
+    ids = {} if lost is None else {
+        "package_id": lost[0], "record_id": lost[1], "change_id": lost[2]}
     try:
-        async with _tenant_session(org) as db:
-            seen = (await db.execute(text(_SKIP_SEEN_SQL), {
-                "wid": str(row.workflow_id), "err": reason, "secs": window})).scalar() or 0
-        if int(seen):
-            return
+        if lost is None:
+            async with _tenant_session(org) as db:
+                seen = (await db.execute(text(_SKIP_SEEN_SQL), {
+                    "wid": str(row.workflow_id), "err": reason, "secs": window})).scalar() or 0
+            if int(seen):
+                return
         await record_skipped_run(
             workflow_id=str(row.workflow_id), workflow_name=row.name,
             version=int(row.latest_version), trigger_kind="event",
-            trigger_payload={"source": source, "event_type": event_type},
+            trigger_payload={"source": source, "event_type": event_type, **ids},
             reason=reason, organization_id=org)
     except Exception as exc:
         _log.warning("workflows.event_skip_record_failed", workflow_id=str(row.workflow_id),
@@ -380,6 +393,32 @@ def _candidates(
         listed.add(str(row.workflow_id))
         candidates.append(row)
     return candidates
+
+
+async def _conditions_met(
+    org: str, link: tuple[str, str, int | None] | None, source: str, event_type: str,
+    payload: dict[str, Any], matches: list[Any], asked: dict[str, Any],
+) -> list[Any]:
+    """The *matches* that start a run (BRAIN-5f): each workflow outside *asked*,
+    and each one of *asked* whose condition the change met. A condition that was
+    not met writes no row. One that could not be read starts nothing, and one
+    plain row in a window says so. A paused workflow writes no row at all."""
+    if not asked:
+        return matches
+    met = await record_condition.starts(
+        org, link, str(payload.get("object") or ""),
+        [(str(row.workflow_id), str(row.owner_email or "").strip().lower(),
+          asked[str(row.workflow_id)][1])
+         for row, _, _ in matches if str(row.workflow_id) in asked])
+    out: list[Any] = []
+    for match in matches:
+        answer = met.get(str(match[0].workflow_id), record_condition.YES)
+        if answer == record_condition.YES:
+            out.append(match)
+        elif answer == record_condition.UNREAD and not await _event_paused(
+                org, str(match[0].workflow_id), match[2]):
+            await _record_skip(org, match[0], source, event_type, record_condition.UNREAD_REASON)
+    return out
 
 
 async def has_event_workflow(
@@ -448,6 +487,10 @@ async def dispatch_event(
         async with _tenant_session(org) as db:
             rows = (await db.execute(text(_EVENT_WORKFLOWS_SQL))).fetchall()
         candidates = _candidates(rows, source, event_type, payload)
+        # BRAIN-5f: the workflows that hear this change only with a condition. The
+        # matcher above refuses their triggers, so an org off the flag starts none.
+        asked = record_condition.asked(org, rows, candidates, source, event_type, payload)
+        candidates += [row for row, _ in asked.values()]
         # The access of each DISTINCT author, asked once and outside any
         # session: the resolver opens a session of its own.
         studio_held: dict[str, bool] = {}
@@ -463,15 +506,18 @@ async def dispatch_event(
                     match = await _event_match(db, row, org, source)
                     if match is not None:
                         matches.append(match)
-        # The session is closed before `start_run`: the run opens its own.
+        # The session is closed before `start_run`: the run opens its own. The
+        # reads of the conditions have their own sessions too.
+        matches = await _conditions_met(org, link, source, event_type, payload, matches, asked)
         for row, serialized, facts in matches:
+            lost = link if str(row.workflow_id) in asked else None
             if await _event_paused(org, str(row.workflow_id), facts):
                 continue
             reason = (await _crm_event_storm(org, str(row.workflow_id), source, event_type)
                       or await cap_reason(org, str(row.workflow_id), source, event_type,
                                           serialized))
             if reason:
-                await _record_skip(org, row, source, event_type, reason)
+                await _record_skip(org, row, source, event_type, reason, lost)
                 continue
             try:
                 run_id = await start_run(
@@ -519,7 +565,7 @@ async def dispatch_event(
                     workflow_id=str(row.workflow_id),
                     error=str(exc),
                 )
-                await _record_skip(org, row, source, event_type, RUSH_REASON)
+                await _record_skip(org, row, source, event_type, RUSH_REASON, lost)
     except Exception as exc:
         _log.warning(
             "workflows.event_dispatch_failed",
