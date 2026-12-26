@@ -9709,10 +9709,10 @@ download and no vendor call, and the note stays `pending`. A later click works.
 **Two limits.** Each Router call has them too.
 
 - A box with an ORG key gets an answer about the organization of the key. It is not
-  about the organization of the member. Use the deployment key on a box with two
-  organizations.
+  about the organization of the member. A box with two organizations needs the
+  deployment key and `CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY`, and no ORG key.
 - A member of two organizations on one box gets the Console's 409, and so `unknown`.
-  A new try does not help that member.
+  A new try does not help that member. A deleted organization does not count.
 
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the

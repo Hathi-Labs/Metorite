@@ -34,6 +34,7 @@ import {
   transcribeMessage,
   unsnoozeChat,
 } from "./lib/api";
+import { transcribeRefusal } from "./lib/transcribeRefusal";
 import {
   STREAMS,
   type WaAccount,
@@ -1303,8 +1304,7 @@ function Bubble({
     const res = await transcribeMessage(msg.id);
     setTranscribing(false);
     if (res.ok) await onReload?.(); // reloads to show the transcript + new intent
-    // The gateway names the reason and the next step (task 6836).
-    else setRefusal(res.error ?? "The voice note was not transcribed. Try again.");
+    else setRefusal(transcribeRefusal(res.error));
   }, [transcribing, msg.id, onReload]);
 
   return (
