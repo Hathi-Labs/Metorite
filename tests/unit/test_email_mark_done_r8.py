@@ -6062,7 +6062,8 @@ async def test_the_member_wins_over_the_sweep(
     The member can set the third label on an OLD Outlook mail before the sweep
     sends. The sync learns it, and that ends the act. The newest mail still
     wears the refused old label, so the learner tells the server the labels of
-    each message (task 6797, R2)."""
+    each message (task 6797, R2). The status that the member set last then stands
+    through five more reads of each mail (task 6778)."""
     for point in _POINTS:
         for gesture in ("nothing", "marketing_off", "third", "all_off",
                         "third_on_an_old_one"):
@@ -6093,8 +6094,7 @@ async def test_the_member_wins_over_the_sweep(
                 await _at_point(w, monkeypatch, point, change)
                 sent = [a for _p, a, _r in w.server.calls]
                 await _later(db, w)
-                if not gesture.startswith("third"):
-                    await _stands(db, w, case)
+                await _stands(db, w, case)
             assert {lab for a in sent for lab in a} <= {"Needs Reply"}, case
             old = [w.server.remote[_pmid(db, o)] for o in w.others]
             status, here, there = w.state()
@@ -7760,7 +7760,7 @@ async def test_the_learner_repairs_only_after_an_open_act(
 
         async def counted(*a, **kw):
             calls.append(kw.get("only"))
-            await real(*a, **kw)
+            return await real(*a, **kw)
 
         monkeypatch.setattr(mark_done, "converge", counted)
         await w.sync()
@@ -8486,3 +8486,380 @@ async def test_a_mailbox_that_goes_before_the_sign_in_ends_the_sweep(
             assert await _sweep(w) == 0
     assert w.server.sign_ins == before
     assert [c for c in logs if "label_sweep" in c["event"]] == []
+
+
+# ── 14. What the sweep leaves behind (task 6778) ─────────────────────────────
+
+async def _needs_a_reply(db, w, race) -> None:
+    """A mail that needs a reply comes, and the rules take it before a sync reads
+    the old mails. Then five full syncs run. The thread stays open, and the app
+    and the mail server agree."""
+    from gateway.routes.email.automation import runner
+
+    race.answer = "REPLY"
+    race.matches("Needs Reply")
+    race.new.append(_comes(db, w, minutes=0))
+    await runner._run_rules_job(w.box, 50, False, ME)
+    assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+    # A mail that got no send can still teach its own "Needs Reply".
+    await w.sync()
+    assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+    await _stands(db, w)
+    race.agree()
+
+
+@pytest.mark.parametrize("why,flag", [
+    *[(why, flag) for why in ("refused", "stopped", "stopped_first")
+      for flag in ("on", "off")],
+    ("draft", "off")])  # with the flag on, no label goes on that draft
+@pytest.mark.parametrize("swept", [False, True])
+async def test_a_done_that_stays_at_the_server_teaches_nothing(
+    db, monkeypatch, why, flag, swept,
+):
+    """(6778) A rule keeps the Done while the sweep sends, and its label step takes
+    "Done" off the old mail in the app. The send of the sweep lands after that,
+    and the second send does not take it off: the server refuses the message
+    (``refused``) or the mailbox (``stopped``), a 429 came in the first sends
+    (``stopped_first``), or the mail is a draft. The app then shows that "Done"
+    too. So no sync learns it, and the next status takes it off at both."""
+    from gateway.routes.email.automation import label_sweep
+
+    w = _fix_world(db, monkeypatch, flag=flag, older=2)
+    real, calls_then = w.server.set_labels, []
+    async with _as_member(db, db.org_b):
+        wears = _newest(db, w, "drafts") if why == "draft" else w.mail
+        race = _SendRace(db, monkeypatch, w, "rule_keeps", "before_the_sends",
+                         "at_once")
+        await race.refused("DONE")
+        w.server.remote[_pmid(db, wears)] = {"Needs Reply"}
+        monkeypatch.setattr(label_sweep, "sorted", lambda sends: sorted(
+            sends, key=lambda one: one[0] != _pmid(db, wears)), raising=False)
+
+        async def lands(pmid, add=None, remove=None) -> None:
+            await real(pmid, add, remove)
+            if race.job is not None and race.job.done():  # our own first send
+                w.server.read_fault = _Answer(429)
+                calls_then.append(len(w.server.calls))
+
+        async def refuses(*_a, **_kw) -> None:
+            raise _Answer(429) if why == "stopped" else RuntimeError("busy")
+
+        async def looked() -> None:
+            if why in ("refused", "stopped"):
+                w.server.set_labels = refuses
+
+        race.after_look = looked
+        if why == "stopped_first":
+            race.real_send = lands
+        assert await _sweep(w) == 1
+        if why == "stopped_first":
+            assert [len(w.server.calls)] == calls_then, "a call after the 429"
+        w.server.set_labels, w.server.read_fault = real, None
+        assert w.server.remote[_pmid(db, wears)] == {"Done"}
+        assert _labels(db, wears) == {"Done"}
+        if swept:
+            _age(db, w.thread, 70)  # after a refusal it waits an hour
+            assert await _sweep(w) == (why != "draft")
+            assert w.opinion()[1] is True
+        await _needs_a_reply(db, w, race)
+    assert w.server.remote[_pmid(db, wears)] == set()
+
+
+@pytest.mark.parametrize("writer,status", [
+    ("rule_reply", "NEEDS_REPLY"), ("reply", "AWAITING")])
+async def test_a_draft_that_the_sweep_sent_to_under_a_newer_status(
+    db, monkeypatch, writer, status,
+):
+    """(6778) The newest row is a draft that shows "Done" in the app. A newer status
+    comes during the sends, and its label step runs before the send lands. The
+    repair sends to no draft, so the newer status stays open: no sync learns that
+    "Done", and a later sweep takes it off."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    async with _as_member(db, db.org_b):
+        draft = _newest(db, w, "drafts")
+        race = _SendRace(db, monkeypatch, w, writer, "before_the_sends",
+                         "at_once")
+        await race.refused("DONE")
+        w.server.remote[_pmid(db, draft)] = {"Needs Reply"}
+        assert await _sweep(w) == 1
+        assert "Done" in w.server.remote[_pmid(db, draft)]
+        await _stands(db, w)
+        assert _row(db, w.box, w.thread).status == status
+        _age(db, w.thread, 25)
+        await _sweep(w)
+        assert "Done" not in w.server.remote[_pmid(db, draft)]
+        await _stands(db, w)
+    assert _row(db, w.box, w.thread).status == status
+
+
+async def test_a_send_with_a_lost_answer_gets_the_second_send(db, monkeypatch):
+    """(6778) The send to the newest mail lands, and its answer is a fault. A rule
+    kept the Done before that and shows no label there. The second send takes
+    "Done" off that mail too."""
+    w = _fix_world(db, monkeypatch, flag="off", older=2)
+    real = w.server.set_labels
+    async with _as_member(db, db.org_b):
+        race = _SendRace(db, monkeypatch, w, "rule_keeps", "between", "at_once")
+        await race.refused("DONE")
+
+        async def lost(pmid, add=None, remove=None) -> None:
+            await real(pmid, add, remove)
+            if pmid == w.pmid and "Done" in (add or ()):
+                raise RuntimeError("no answer")
+
+        race.real_send = lost
+        assert await _sweep(w) == 1
+        assert w.server.remote[w.pmid] == set()
+        w.server.set_labels = real
+        await _needs_a_reply(db, w, race)
+
+
+async def test_the_second_send_names_only_the_mails_of_the_plan(
+    db, monkeypatch,
+):
+    """(6778) The mail server gives a fault for one mail at the first read, so the
+    sweep plans no send to it. A rule keeps the Done during the sends. The second
+    send says nothing to that mail."""
+    w = _fix_world(db, monkeypatch, flag="off", older=2)
+    odd, read = _pmid(db, w.others[0]), w.server.message_labels
+
+    async def reads(pmid):
+        if pmid == odd:
+            raise RuntimeError("busy")
+        return await read(pmid)
+
+    async with _as_member(db, db.org_b):
+        race = _SendRace(db, monkeypatch, w, "rule_keeps", "before_the_sends",
+                         "at_once")
+        await race.refused("DONE")
+        w.server.message_labels = reads
+        w.server.calls.clear()
+        assert await _sweep(w) == 1
+    assert race.job is not None
+    assert w.pmid in [pmid for pmid, *_ in w.server.calls]
+    assert odd not in [pmid for pmid, *_ in w.server.calls]
+    assert w.server.remote[odd] == {"Needs Reply"}
+
+
+@pytest.mark.parametrize("where", ["newest", "older"])
+async def test_a_third_label_before_the_second_send_stays(
+    db, monkeypatch, where,
+):
+    """(6778) A rule keeps the Done, and before the second send the member puts a
+    third label on a mail that the sweep sent to. The second send names only the
+    labels of the first one, so that label stays, and the next sync learns it."""
+    w = _fix_world(db, monkeypatch, flag="off", older=2)
+    mail = w.mail if where == "newest" else w.others[0]
+    async with _as_member(db, db.org_b):
+        race = _SendRace(db, monkeypatch, w, "rule_keeps", "before_the_sends",
+                         "at_once")
+        await race.refused("DONE")
+
+        async def by_hand() -> None:
+            w.server.remote[_pmid(db, mail)].add("Awaiting Reply")
+
+        race.after_look = by_hand
+        assert await _sweep(w) == 1
+        assert w.server.remote[_pmid(db, mail)] == {"Awaiting Reply"}
+        await w.sync()
+        await _stands(db, w)
+    assert _row(db, w.box, w.thread).status == "AWAITING"
+
+
+@pytest.mark.parametrize("moves", [True, False])
+@pytest.mark.parametrize("again", ["Awaiting Reply", None])
+async def test_a_label_that_the_member_set_stands_while_the_server_refuses(
+    db, monkeypatch, moves, again,
+):
+    """(6778) The server refuses the Fix to "Needs Reply". The member then replaces
+    "FYI" with "Awaiting Reply" on the OLD mail, in the mail client. The sync
+    learns that, and the server refuses the repair of the newest mail too. Each
+    later sync reads the "FYI" there and learns nothing. When the server answers
+    again, the sweep takes it off. *again*: the member then sets one more label.
+    *moves* is Outlook, where the first sync reads the old mail only."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    if moves:
+        w.server.REKEYS_MESSAGE_IDS = True
+        w.server.told = {pmid: set(x) for pmid, x in w.server.remote.items()}
+    old = _pmid(db, w.others[0])
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.remote[old] = {"Awaiting Reply"}
+        w.server.refuse_labels = True
+        await w.sync()
+        assert _row(db, w.box, w.thread).status == "AWAITING"
+        await _stands(db, w)
+        assert w.server.remote[w.pmid] == {"FYI"}
+        w.server.refuse_labels = False
+        if again is None:
+            w.server.remote[old] = {"Needs Reply"}
+            await w.sync()
+            assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+        _age(db, w.thread, 21)
+        await _sweep(w)
+        await _stands(db, w)
+    assert _row(db, w.box, w.thread).status == (
+        "AWAITING" if again else "NEEDS_REPLY")
+    assert not w.server.remote[w.pmid] & {"FYI"}
+
+
+async def test_the_learner_sends_no_repair_while_the_rows_are_busy(
+    db, monkeypatch,
+):
+    """(6778) Another writer holds a message row, so the label step of the learner
+    ends as busy. The app is not right then, and nothing goes out."""
+    from gateway.routes.email.automation import label_settle, replyzero
+
+    monkeypatch.setattr(label_settle, "_FIRST_DELAYS", (0, 0.05))
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        with db.admin_engine.connect() as c:
+            c.execute(text("SELECT 1 FROM email_messages WHERE id = "
+                           "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
+            got = await replyzero.apply_thread_status_correction(
+                w.box, w.thread, "AWAITING_REPLY", automated=True)
+            c.rollback()
+    assert got["label_problem"] == "busy"
+    assert w.server.calls == []
+
+
+async def test_a_refusal_does_not_count_on_an_act_that_closed(db, monkeypatch):
+    """(6778) A label job of the act ends whole after the look of the sweep. The
+    refusal that the sweep saw is then old, and it counts no try."""
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    async with _as_member(db, db.org_b):
+        race = _SendRace(db, monkeypatch, w, "tick", "never", "at_once")
+        await _refused_fix(db, w, key="DONE")
+        w.server.refuse_pmids = {w.pmid}
+
+        async def whole() -> None:
+            w.server.refuse_pmids = set()
+            assert await mark_done.converge(w.server, w.box, w.thread)
+
+        race.after_look = whole
+        assert await _sweep(w) == 1
+    assert w.opinion()[1] is True
+    assert _tries(db, w.thread) == (True, 0)
+
+
+async def test_an_old_row_with_a_label_does_not_stop_the_late_label(
+    db, monkeypatch,
+):
+    """(6778) The app shows "Done" on a draft and nothing on the received mail. A
+    write keeps the Done during the sends, and it brings no label step. Only a
+    label on a NEWER mail keeps the label of the act off the app. So the received
+    mail shows "Done" right after its send."""
+    w = _fix_world(db, monkeypatch, flag="off", older=0)
+    async with _as_member(db, db.org_b):
+        draft = _newest(db, w, "drafts")
+        await _refused_fix(db, w, key="DONE")
+        _set_labels(db, w.mail, [])
+        real = w.server.set_labels
+
+        async def first(pmid, add=None, remove=None) -> None:
+            w.server.set_labels = real
+            await _write_automated(db, w, "FYI")
+            await real(pmid, add, remove)
+
+        w.server.set_labels = first
+        assert await _sweep(w) == 1
+    assert w.server.set_labels is real
+    assert _labels(db, draft) == {"Done"}
+    assert _labels(db, w.mail) == w.server.remote[w.pmid] == {"Done"}
+
+
+@pytest.mark.parametrize("during", [True, False])
+async def test_a_newer_act_loses_its_cleanup_labels_known_limit(
+    db, monkeypatch, during,
+):
+    """(6778) The member marks the thread done while the sweep sends, and that push
+    is whole. The act took a Newsletter off. The sweep opens it again and keeps no cleanup
+    label in its list: a rule can have put one on since, and the repair would take
+    that one off. ⚠️ The cost: a late sync brings the Newsletter back in the app
+    and no repair runs. The next sync then teaches a false exclude. An act with no
+    sweep beside it teaches none."""
+    w = _fix_world(db, monkeypatch, flag="on")
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    real = w.server.set_labels
+
+    async def first(pmid, add=None, remove=None) -> None:
+        w.server.set_labels = real
+        await _resolve(db, w.box, w.thread)
+        assert w.opinion()[1] is True
+        await real(pmid, add, remove)
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.remote[w.pmid].add("Newsletter")
+        await w.sync()  # the last read of the mail has the Newsletter
+        assert "Newsletter" in _labels(db, w.mail)
+        if during:
+            w.server.set_labels = first
+            assert await _sweep(w) == 1
+        else:
+            await _resolve(db, w.box, w.thread)
+        assert ("Newsletter" in w.opinion()[0]) is (not during)
+        assert w.server.remote[w.pmid] == {"Done"}
+        _set_labels(db, w.mail, ["Done", "Newsletter"])
+        await w.sync()
+    assert w.state() == ("DONE", {"Done"}, {"Done"})
+    learned = {(source, exclude) for source, _v, exclude in _patterns(db, w.box)}
+    assert (("LABEL_REMOVED", True) in learned) is during
+
+
+@pytest.mark.parametrize("other", ["newer_status", "holds_a_row"])
+async def test_a_done_that_stays_beside_another_writer(db, monkeypatch, other):
+    """(6778) The mail server refuses the second send. Meanwhile another writer
+    commits "Needs Reply", and it changed no label: the app showed no "Done". That
+    status then opens, so no sync learns the "Done", and a later sweep takes it
+    off. Or the other writer holds a message row for a moment. The sweep then
+    tries again, and the app shows the "Done"."""
+    from gateway.routes.email.automation import label_sweep
+
+    w = _fix_world(db, monkeypatch, flag="off", older=2)
+    real, hold, held = w.server.set_labels, label_sweep._hold, []
+    async with _as_member(db, db.org_b):
+        race = _SendRace(db, monkeypatch, w, "rule_keeps", "before_the_sends",
+                         "at_once")
+        await race.refused("DONE")
+        with db.admin_engine.connect() as c:
+            async def refuses(*_a, **_kw) -> None:
+                if not held:
+                    held.append("refused")
+                    if other == "newer_status":
+                        await _write_automated(db, w, "NEEDS_REPLY")
+                    else:
+                        c.execute(text(
+                            "SELECT 1 FROM email_messages WHERE id = "
+                            "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
+                raise RuntimeError("busy")
+
+            async def takes(*a) -> bool:
+                got = await hold(*a)
+                if held:
+                    held.append(got)
+                    c.rollback()
+                return got
+
+            async def looked() -> None:
+                w.server.set_labels = refuses
+                monkeypatch.setattr(label_sweep, "_hold", takes)
+
+            race.after_look = looked
+            assert await _sweep(w) == 1
+        w.server.set_labels = real
+        assert w.server.remote[w.pmid] == {"Done"}
+        if other == "holds_a_row":
+            assert held == ["refused", False, True]
+            assert _labels(db, w.mail) == {"Done"}
+            return
+        assert w.opinion() == (["Done"], False)
+        await _stands(db, w)
+        _age(db, w.thread, 21)
+        assert await _sweep(w) == 1
+        await _stands(db, w)
+    assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+    assert not w.server.remote[w.pmid] & {"Done"}

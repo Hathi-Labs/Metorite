@@ -8,6 +8,7 @@ import json
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -2990,7 +2991,8 @@ async def _swap_labels(
     refused a label (task 6501). *act_at* is the stamp of
     ``stale_labels.before_act``, and None stores nothing. The learner is no act.
     *refused* is ``stale_labels.may_wear``: tell the provider these labels of
-    these messages too, and not only what changed here."""
+    these messages too, and not only what changed here. When the provider refuses
+    that, the status that was learned becomes an open act."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
@@ -3002,9 +3004,12 @@ async def _swap_labels(
     changed = await settle_thread(
         mailbox, thread_id, status=status, label=label, written_at=written_at,
         member_waits=not automated if member_waits is None else member_waits)
-    if refused and changed:
-        await mark_done.converge(
-            mailbox.provider, account_id, thread_id, only=refused)
+    if refused and changed and not await mark_done.converge(
+            mailbox.provider, account_id, thread_id, only=refused):
+        # An old label can still be there. No later sync may learn it, and the
+        # label sweep takes it off (task 6778).
+        await stale_labels.open_again(account_id, SimpleNamespace(
+            thread_id=thread_id, status="", labels_before=refused[1]))
     if automated:
         # A click during the provider I/O ends Done.
         await mark_done.recheck_in_own_block(
