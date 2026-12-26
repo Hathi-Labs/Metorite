@@ -12,8 +12,10 @@ tool that is not exported is in ``manifest.PLANNED`` with its slice.
 from skill_projects.agent_starts import (
     agent_places,
     agent_sessions,
+    restart_agents,
     start_agent,
     stop_agent,
+    stopped_agents,
 )
 from skill_projects.cycles import (
     close_cycle,
@@ -219,6 +221,7 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     # (metorite_forge.md §11.5)
     "agent_places",
     "agent_sessions",
+    "stopped_agents",
     # Class A — WS-AGA AGA-11, the member view of agents (agents_view.md §6)
     "agents_list",
     "agent_recent_runs",
@@ -289,6 +292,7 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     # Class B — FORGE-W4, the member starts or stops a coding agent, one card each
     "start_agent",
     "stop_agent",
+    "restart_agents",
     # Class B — SW-121c, the member names or ends a stand-in, one card each
     "add_answer_stand_in",
     "remove_answer_stand_in",

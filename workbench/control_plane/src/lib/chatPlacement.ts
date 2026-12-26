@@ -146,6 +146,8 @@ const EVIDENCE: readonly string[] = [
   // FORGE-W4: the machines and the sessions of the member's own agents.
   "agent_places",
   "agent_sessions",
+  // FORGE-10b: the agents that stopped before they finished, a read.
+  "stopped_agents",
   "report_render",
   "open_in_app",
   "show_view",
@@ -290,6 +292,8 @@ const WRITE: readonly string[] = [
   // FORGE-W4: the member starts or stops a coding agent, one card each.
   "start_agent",
   "stop_agent",
+  // FORGE-10b: the member starts the stopped agents again, one card.
+  "restart_agents",
   // SW-121c (task 5039): the member names or ends a stand-in, one card each.
   "add_answer_stand_in",
   "remove_answer_stand_in",

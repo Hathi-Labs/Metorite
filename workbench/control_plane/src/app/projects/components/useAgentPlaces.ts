@@ -9,7 +9,7 @@
  * no wait and no jump. `null` means the read has not answered.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { MY_AGENTS_KEY, listMyAgents, type MyAgents } from "@/app/integrations/lib/agents";
 import { subscribe } from "@/lib/dataCache";
@@ -17,7 +17,7 @@ import { subscribe } from "@/lib/dataCache";
 import { type BlockPlace, type PickPlace, pickerPlaces, placesOf } from "../lib/agentBlock";
 
 /** The part of the answer that the block reads. */
-type Held = Pick<MyAgents, "connections" | "cloudPlaces">;
+type Held = Pick<MyAgents, "connections" | "cloudPlaces"> & Partial<Pick<MyAgents, "quickStart">>;
 
 const KEEP_MS = 60_000;
 let kept: { at: number; rows: Held } | null = null;
@@ -38,6 +38,8 @@ export interface PlacesState {
   picker: PickPlace[] | null;
   /** True while the server sends the `cloud_places` key (`FORGE_PLACES_ORGS`). */
   cloudOn: boolean;
+  /** True while the server says `quick_start` (`FORGE_ORGS`): a machine takes a start. */
+  forgeOn: boolean;
   /** True when the member has no connection and no cloud place. */
   none: boolean;
   failed: boolean;
@@ -50,6 +52,8 @@ export function useAgentPlaces(active: boolean): PlacesState {
   );
   const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
+  /** True after one good read. A failed read again then keeps its rows and says nothing. */
+  const good = useRef(rows !== null);
 
   useEffect(() => {
     if (!active) return;
@@ -60,13 +64,14 @@ export function useAgentPlaces(active: boolean): PlacesState {
         if (!live) return;
         const list: Held = found ?? { connections: [] };
         kept = { at: Date.now(), rows: list };
+        good.current = true;
         setRows(list);
         setFailed(false);
       })
       .catch(() => {
         if (live) {
           setRows((held) => held ?? { connections: [] });
-          setFailed(true);
+          setFailed(!good.current);
         }
       });
     return () => {
@@ -89,6 +94,7 @@ export function placesState(rows: Held | null, failed: boolean, reload: () => vo
     places: rows === null ? null : placesOf(rows.connections),
     picker,
     cloudOn: rows?.cloudPlaces !== undefined,
+    forgeOn: rows?.quickStart === true,
     none: rows !== null && rows.connections.length === 0 && picker?.length === 0 && !failed,
     failed,
     reload,

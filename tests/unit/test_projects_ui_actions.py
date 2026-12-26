@@ -514,6 +514,8 @@ def test_the_reader_finds_the_client_objects_and_their_routes() -> None:
         "questionsApi.list": [("GET", "/projects/agent-questions")],
         "agentRunsApi.get": [("GET", "/projects/agent-runs/{}")],
         "agentRunsApi.enabled": [("GET", "/projects/agent-runs")],
+        "agentRunsApi.stoppedAgents": [("GET", "/projects/agent-seats/{}/lost-jobs")],
+        "agentRunsApi.startAgain": [("POST", "/projects/agent-seats/{}/lost-jobs")],
         "agentRunsApi.summary": [("GET", "/projects/{}/agent-summary")],
         "agentRunsApi.resume": [("POST", "/projects/agent-runs/{}/resume")],
         "agentRunsApi.withdrawAnswer": [("POST", "/projects/agent-runs/{}/answer/withdraw")],
