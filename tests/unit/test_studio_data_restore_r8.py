@@ -1159,7 +1159,9 @@ def test_r8_a_restore_says_what_other_apps_can_read_again(
     nothing = {"revealed": [], "lowered": []}
     assert same == nothing
     assert early == done == {**nothing, **({"exported": exported} if exported else {}),
-                             **({"copied": copied} if copied else {})}
+                             **({"copied": copied} if copied else {}),
+                             # BRAIN-9e. The mark of the backup gives no copy, and the owner reads why.
+                             **({} if copied else {"copy_blocked": [["case", "qty", "older", "waits"]]})}
     assert (shut, opened) == (False, copied is not None)
 
 

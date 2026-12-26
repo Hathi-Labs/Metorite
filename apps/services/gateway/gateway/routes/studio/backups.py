@@ -71,6 +71,7 @@ from gateway.routes.studio.packages import (
     _InstallMove,
     _job_failed,
     _keep_install,
+    _manifests_of,
     _migrate,
     _move_installs,
     _move_refused,
@@ -212,9 +213,7 @@ async def _installed(db: Any, user: UserContext, pid: str, live: int | None) -> 
     """BRAIN-9f. The manifest of each other version that the org or a group has installed. A
     restore moves those installs, so their members can get an export that the live version has."""
     behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=live or 0)
-    found = [await store.get_version(db, user.email, pid, n)
-             for n in sorted({n for _, n in behind if n is not None})]
-    return [v.manifest for v in found if v is not None]
+    return await _manifests_of(db, user, pid, behind)
 
 
 def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[str, Any],
@@ -706,7 +705,7 @@ async def read_prepared(package_id: str, backup_id: str,
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
             # SHARE-2c-2: what the press opens, as the answer of a publish names it (`exported`: BRAIN-9d).
             "sync": {k: v for k, v in waits["answer"]["sync"].items()
-                     if k in ("revealed", "lowered", "exported", "copied")},
+                     if k in ("revealed", "lowered", "exported", "copied", "copy_blocked")},
             # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.
             "closed_objects": closed_objects(*sides), "more_roles": _more_roles(*sides),
             "stale_views": waits["stale_views"],

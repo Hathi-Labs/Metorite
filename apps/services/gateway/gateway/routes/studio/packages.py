@@ -2329,19 +2329,29 @@ async def get_layout_report(
     return {"based_on": sha, "report": report}
 
 
+async def _manifests_of(db: Any, user: UserContext, pid: str,
+                        installs: Iterable[tuple[str, int | None]]) -> list[Any]:
+    """BRAIN-9f. The manifest of each version of *installs* (``host_store.reach_of_publish``)."""
+    found = [await store.get_version(db, user.email, pid, n)
+             for n in sorted({n for _, n in installs if n is not None})]
+    return [v.manifest for v in found if v is not None]
+
+
 async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
-                       version: store.PackageVersion) -> dict[str, Any]:
+                       version: store.PackageVersion,
+                       moved: Iterable[tuple[str, int | None]] = ()) -> dict[str, Any]:
     """BRAIN-9d. ``exported``: each field that the publish lets other apps read, and the
     live version *before* did not. ``copied``: the same for the fields that other apps can keep
-    a copy of (BRAIN-9c). With none, the answer of before, and an app with no export costs no
-    read."""
+    a copy of (BRAIN-9c). ``copy_blocked``: why a mark gives no copy (BRAIN-9e). With none, the
+    answer of before, and an app with no export costs no read. *moved* is the installs that a
+    migration moves: their versions count as the live one does."""
     manifest = version.manifest or {}
     if not manifest.get("exports"):
         return {}
     old = None if before is None else await store.get_version(db, user.email, pid, before)
     was = None if old is None else old.manifest
     history = await store.copy_history(db, pid, skip=version.version)
-    return await asyncio.to_thread(app_exports.newly_open, [was], manifest, history)
+    return await asyncio.to_thread(app_exports.newly_open, [was, *await _manifests_of(db, user, pid, moved)], manifest, history)
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
@@ -2472,7 +2482,7 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
     rows = await objects_store.list_objects(db, pid)
     answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
               "sync": {**_sync_out(result), **await _newly_given(
-                  db, user, pid, live_version, version)},
+                  db, user, pid, live_version, version, behind)},
               **({"created": True, **await _reach_out(db, user, pid, version.version)}
                  if reach else {})}
     if plan is not None:
@@ -3729,7 +3739,8 @@ async def install_consent(
     the hash of the files of the live version, or null for a version with no
     files. The install sends it back. BRAIN-9a: ``apps`` gives the name and the
     owner of each other app that the version reads, by its UUID, when the caller
-    can open that app. The hash does not bind it. A read: no audit row."""
+    can open that app. The hash does not bind it. BRAIN-9e: ``copy_blocked`` says why a copy mark
+    gives no copy yet (``app_exports.newly_open``). A read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -3766,6 +3777,8 @@ async def install_consent(
         except host_store.InstallError as exc:
             raise _refused(user, exc) from None
         asked = consent(version.manifest)
+        # BRAIN-9e. Outside the hash: it is a fact of today, and the installer agrees to no copy with it.
+        blocked = (await _newly_given(db, user, pid, None, version)).get("copy_blocked", [])
         apps = await app_exports.app_names(
             db, member=user.email, org=user.organization_id,
             ids=frozenset(str(r["app"]) for r in asked.get("app_reads", ())))
@@ -3774,7 +3787,7 @@ async def install_consent(
             "installed_version": None if installed is None else installed.version,
             "consent": consent(version.manifest, run_as=member),
             "consent_hash": consent_hash(version.manifest), "widens": lines,
-            "files_sha256": files_sha, "apps": apps}
+            "files_sha256": files_sha, "apps": apps, "copy_blocked": blocked}
 
 
 # ── The org and group uninstall (WS-PKG PKG-8e) ────────────────────────────

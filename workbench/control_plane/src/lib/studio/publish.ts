@@ -16,6 +16,7 @@ import type { Problem } from "./draftProblems";
 import { invalidate } from "@/lib/dataCache";
 import { serverMessage, serverProblems } from "./draftSave";
 import { APP_PAGE_KEY_PREFIX } from "./liveKey";
+import { copyBlockedLines } from "./copyBlocked";
 import { COPY_HOW } from "./installWords";
 import { cleanName } from "./manifestDiff";
 import { EVERY, type Levels } from "./packageLevels";
@@ -170,6 +171,7 @@ export function openedLines(sync: Record<string, unknown>, ahead?: (table: strin
       ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
       ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
       ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
+      ...copyBlockedLines(sync.copy_blocked, ahead),
     ];
   }
   const rows = (v: unknown, size: number): string[][] =>
@@ -177,6 +179,7 @@ export function openedLines(sync: Record<string, unknown>, ahead?: (table: strin
   return [
     ...rows(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${role}»`} reads the field «${key}» in «${o}» now.`),
     ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
+    ...copyBlockedLines(sync.copy_blocked),
   ];
 }
 

@@ -133,8 +133,16 @@ def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, A
     "no version". ``copied``: the same for a copy, by the rule of the door
     (``CopyTerms.allows``). *history* is ``packages_store.copy_history`` without *after*.
 
+    ``copy_blocked`` (BRAIN-9e): each field that stops a copy of a marked entry of *after*, as
+    ``[object, field, cause, effect]``. The cause is that of ``CopyTerms.blocks``. The effect is
+    ``stops`` when one of *before* allowed the copy, and else ``waits``.
+
     Pure. ⚠️ Run it in a thread, as :func:`_open_now`."""
-    now = dataclasses.replace(history, every=(*history.every, after.get("exports")))
+    own = raw_levels(after) if _names(after) else {}
+    # The store gets the levels of a prepared version at the press only.
+    now = dataclasses.replace(
+        history, every=(*history.every, after.get("exports")),
+        levels=history.levels | {(o, k) for o, held in own.items() for k, level in held.items() if level != NORMAL})
 
     def given(manifest: Mapping[str, Any] | None, copies: CopyTerms | None) -> set[tuple[str, str]]:
         names = [n for n in (_names(manifest) if manifest else [])
@@ -146,7 +154,12 @@ def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, A
         held = set.intersection(*(given(m, was) for m in before)) if before else set()
         return [list(row) for row in sorted(given(after, copies) - held)]
 
-    said = {"exported": opened(None, None), "copied": opened(history, now)}
+    def effect(name: str) -> str:
+        return "stops" if any(m and history.allows(m.get("exports"), name) for m in before) else "waits"
+
+    blocked = [[name, key, cause, effect(name)] for name in sorted(_names(after))
+               for key, cause in (now.blocks(after.get("exports"), name) or {}).items()]
+    said = {"exported": opened(None, None), "copied": opened(history, now), "copy_blocked": blocked}
     return {key: rows for key, rows in said.items() if rows}
 
 

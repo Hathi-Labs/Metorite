@@ -2,7 +2,7 @@
  * What a version opens and closes, in words, for a box that asks the owner first (`ai_studio.md` §6.9):
  * the Publish box of a prepared version (STU-MCP S3d) and the Restore box of a backup (S3f, task 6864).
  *
- * The server gives `sync.revealed`, `sync.lowered`, `sync.exported`, `sync.copied`, `closed_objects` and `labels`. A field and a role keep the
+ * The server gives `sync.revealed`, `sync.lowered`, `sync.exported`, `sync.copied`, `sync.copy_blocked` (BRAIN-9e), `closed_objects` and `labels`. A field and a role keep the
  * name that the server wrote, so no label hides them. A table shows its label.
  * Pure of React. Fence: `dataBackups.test.ts` and `preparedVersion.test.ts`.
  */
@@ -43,7 +43,7 @@ export function opensAndCloses(raw: Record<string, unknown>, when: "ahead" | "do
     opens: [...(when === "ahead" ? openedLines(sync, named)
       : [...openedLines({ revealed: labelled(sync.revealed), lowered: labelled(sync.lowered) }),
         // BRAIN-9f. These say what other apps can do, and not "now": the flag or an install can still hold them.
-        ...openedLines({ exported: sync.exported, copied: sync.copied }, named)]), ...both],
+        ...openedLines({ exported: sync.exported, copied: sync.copied, copy_blocked: sync.copy_blocked }, named)]), ...both],
     closes: list(raw.closed_objects).filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => `«${named(t)}» ${when === "ahead" ? "closes" : "closed"}: ${NO_ROLE_LOSES}.`),
   };

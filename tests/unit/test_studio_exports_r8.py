@@ -265,6 +265,53 @@ def test_r8_a_publish_names_each_field_that_other_apps_can_copy_now(apps) -> Non
                            (None, None), ([qty], [qty, title])]
 
 
+def test_r8_a_mark_that_gives_no_copy_says_why(apps, monkeypatch) -> None:
+    """BRAIN-9e. A marked entry copies nothing while it leaves out a field of another version, or
+    while such a field holds a level. The publish and the install consent name the field and the
+    cause, and the door (``CopyTerms.allows``) agrees each time. Mutations, each red: ``blocks``
+    leaves out the levels, ``effect`` always says ``waits``, no ``copy_blocked`` in the consent."""
+    from gateway.routes.studio import packages
+    from gateway.studio import packages_store
+
+    w = apps
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", w.a)
+
+    async def go() -> list[Any]:
+        mid = _mid()
+
+        def doc(*fields: str, copy: bool = True, level: str | None = None) -> dict[str, Any]:
+            out = _stock(mid, [{"object": "item", "fields": list(fields), **({"copy": True} if copy else {})}])
+            if level:
+                next(f for f in out["objects"][0]["fields"] if f["key"] == "qty")["sensitivity"] = level
+            return out
+        status, made = await _call("create_package", w.a, OWEN, payload=doc("title", "qty", copy=False))
+        assert status == 200, made
+        pid = str(made["package"]["id"])
+        said = []
+        for d in (doc("title", "qty", copy=False), doc("title"), doc("title", "qty"), doc("title"),
+                  doc("title", level="personal")):
+            status, got = await _publish(w, OWEN, pid, d)
+            assert status == 200, got
+            token = bind_tenant(w.a)
+            try:
+                card = await packages.install_consent(pid, scope="org", user=_user(w.a, OWEN, PUBLISHER))
+                async with tenant_session(w.a) as db:
+                    terms = (await packages_store.copy_terms(db, {pid}))[pid]
+            finally:
+                release_tenant(token)
+            blocked = got["sync"].get("copy_blocked")
+            assert [r[:3] for r in card["copy_blocked"]] == [r[:3] for r in blocked or []]
+            said.append((blocked, terms.allows(terms.live, "item")))
+        return said
+
+    assert _run(w, go) == [
+        (None, False),
+        ([["item", "qty", "older", "waits"]], False),
+        (None, True),
+        ([["item", "qty", "older", "stops"]], False),
+        ([["item", "qty", "level", "waits"]], False)]
+
+
 # ── Points 1 to 5: what a read gives ────────────────────────────────────────
 
 
