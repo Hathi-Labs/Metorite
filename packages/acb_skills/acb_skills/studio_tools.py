@@ -16014,10 +16014,13 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     out += [f"A member with more than one role {reads} {field(table, key)}." for table, key in parts[2]]
     out += [("A member with more than one role" if role == MORE else f"The role {_shown(_clip(role, 60))}")
             + f" {reads} {field(table, key)} in the AI chat too." for table, role, key in parts[3]]
-    # BRAIN-9d and BRAIN-9c. A restore names them too (task 6900).
-    out += [f"Other apps can read {field(table, key)}, with the access of the person who uses them."
-            for table, key in parts[4]]
-    out += [f"Other apps can keep a copy of {field(table, key)}. {_COPY_HOW}" for table, key in parts[5]]
+    # BRAIN-9d and BRAIN-9c. A restore names them too (task 6900). One line for each table, as the
+    # page gives them, because a card holds no line for each of 60 fields.
+    for rows, does, how in ((parts[4], "read", ", with the access of the person who uses them."),
+                            (parts[5], "keep a copy of", f". {_COPY_HOW}")):
+        for table in dict.fromkeys(t for t, _ in rows):
+            keys = ", ".join(_shown(_clip(k, 60)) for t, k in rows if t == table)
+            out.append(f"Other apps can {does} {keys} in {named(table)}{how}")
     return out + [f"{named(t)} {closes}: a person with no role for it no longer sees its records."
                   for t in closed]
 

@@ -2914,7 +2914,7 @@ async def _publish_prepared(user: UserContext, pid: str, migration: Migration,
             if version is None:
                 raise _not_found()
             answer, result = await _land(db, user, pid, version, ORIGIN_IDE, reach=True,
-                                    migration=migration, live_version=package.live_version)
+                                         migration=migration, live_version=package.live_version)
     await _sync_audited(user, pid, press.version, result, answer["sync"])
 
 

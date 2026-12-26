@@ -380,11 +380,20 @@ async def test_a_prepared_version_names_the_ai_chat_and_what_other_apps_can_read
                                   "exported": [["visit", "title"]], "copied": [["visit", "site"]]})
     said = _block((await _call("prepared"))["prepared"])
     for words in ("The role «hr» will read the field «bonus» in «Pay» («wage») in the AI chat too.",
-                  "Other apps can read the field «title» in «Visits» («visit»), with the access of the person",
-                  "Other apps can keep a copy of the field «site» in «Visits» («visit»)."):
+                  "Other apps can read «title» in «Visits» («visit»), with the access of the person",
+                  "Other apps can keep a copy of «site» in «Visits» («visit»)."):
         assert words in said, words
     gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "exported": [["visit"]]})
     assert (await _call("prepared"))["ok"] is False
+
+
+async def test_a_card_holds_the_export_of_a_whole_table(gw, card) -> None:
+    """Task 6900. A table can hold 60 fields, and a card cuts no line. Mutation: a line for each field -> red."""
+    rows = [["visit", f"field_{i:02}"] for i in range(60)]
+    gw.answers = [(200, DONE)]
+    gw.opens |= {"sync": {"revealed": [], "lowered": [], "exported": rows, "copied": rows}}
+    assert (await _call("restore"))["ok"] is True
+    assert card.shown[0]["context"].count("«field_59»") == 2
 
 
 def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
