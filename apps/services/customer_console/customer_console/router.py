@@ -25,6 +25,7 @@ means in practice nobody tests it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -1418,25 +1419,71 @@ def _is_done(frame: bytes) -> bool:
     return frame.strip() == b"data: [DONE]"
 
 
+@dataclass(frozen=True)
+class ReadChunk:
+    """One provider chunk as the relay reads it: the frame, the counts, the end."""
+
+    frame: bytes
+    usage: ExtractedUsage
+    #: The provider's own ``[DONE]``. After it no usage can come.
+    done: bool
+
+
+def read_chunk(chunk: Any) -> ReadChunk:
+    """Read ONE provider chunk. The one reader of the relay and of the head."""
+    raw = isinstance(chunk, (bytes, bytearray))
+    frame = bytes(chunk) if raw else frame_of(chunk)
+    return ReadChunk(
+        frame=frame,
+        usage=usage_from_frame(frame) if raw else usage_from_response(chunk),
+        done=_is_done(frame),
+    )
+
+
+def _this_task_is_cancelled() -> bool:
+    """True when somebody cancelled the task that runs now.
+
+    A ``CancelledError`` out of the provider stream has two sources. The server
+    cancels the response task when the caller leaves. A provider library can
+    also leak one of its own, and then nobody asked this task to stop.
+    """
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 async def relay_stream(
     source: Any,
     *,
-    on_finish: Callable[[ExtractedUsage, bool], None],
+    on_finish: Callable[[ExtractedUsage, bool, bool], None],
 ) -> AsyncIterator[bytes]:
     """Relay provider frames to the client unaltered, then meter exactly once.
 
-    ``on_finish(usage, started)`` runs **exactly once**, in a ``finally``, so it
-    runs on a clean end, on a provider error mid-stream, and on a client that
-    disconnects. ``started`` is False when no frame was ever produced.
+    ``on_finish(usage, started, client_left)`` runs **exactly once**, in a
+    ``finally``, so it runs on a clean end, on a provider error mid-stream, and
+    on a client that disconnects. ``started`` is False when no frame was ever
+    produced.
+
+    🔴 **``client_left`` says WHY the relay ended** (task 3638). It is True only
+    when the caller stopped it while the provider still had frames to send:
+
+    * ``GeneratorExit`` at the ``yield``. The caller left between two frames.
+    * ``CancelledError`` in the wait for the next provider frame. The server
+      cancels the response task when the caller leaves in that wait.
+
+    It is False for a clean end and for a provider error. It is also False when
+    the provider had already ended, because a client may stop reading at
+    ``[DONE]``. A provider that ended with no usage is a broken answer, whoever
+    left after it.
 
     The four CP-4b hazards, each answered here:
 
     * **Byte-identity** — a frame that arrives as ``bytes`` is yielded as it
       arrived. Nothing re-encodes it.
     * **Exactly one usage row** — one ``finally``, one call, whatever the exit.
-    * **The abandoned stream** — the client's disconnect closes this generator,
-      which raises ``GeneratorExit`` at the ``yield``. ``finally`` still runs, so
-      a stream we paid for is still metered.
+    * **The abandoned stream** — the client's disconnect ends this generator at
+      the ``yield`` or in the wait. ``finally`` still runs, so the stream still
+      writes its one row. With no usage frame yet, that row bills zero
+      (`credit_pricing.md` §3.2a).
     * **The phantom row** — a call that fails before its first frame leaves
       ``started`` False, and the caller writes nothing. That defect is what
       produced the 501 this replaces.
@@ -1447,27 +1494,35 @@ async def relay_stream(
     """
     started = False
     seen_done = False
+    # The provider sent its sentinel, or its stream ran out.
+    provider_ended = False
+    client_left = False
     usage = ExtractedUsage()
     try:
         async for chunk in source:
-            raw = isinstance(chunk, (bytes, bytearray))
-            frame = bytes(chunk) if raw else frame_of(chunk)
-            found = usage_from_frame(frame) if raw else usage_from_response(chunk)
+            read = read_chunk(chunk)
             # LAST report wins. A provider that sends `stream_options.
             # include_usage` puts the real counts in the final frame, and the
             # frames before it carry none.
-            if found.prompt_tokens or found.completion_tokens:
-                usage = found
-            if _is_done(frame):
-                seen_done = True
+            if read.usage.prompt_tokens or read.usage.completion_tokens:
+                usage = read.usage
+            if read.done:
+                seen_done = provider_ended = True
             started = True
-            yield frame
+            yield read.frame
+        provider_ended = True
         if not seen_done:
             # The source ended without the sentinel. Send it, or every
             # OpenAI-compatible client waits for a frame that never comes.
             yield SSE_DONE
+    except GeneratorExit:
+        client_left = not provider_ended
+        raise
+    except asyncio.CancelledError:
+        client_left = not provider_ended and _this_task_is_cancelled()
+        raise
     finally:
-        on_finish(usage, started)
+        on_finish(usage, started, client_left)
 
 
 # ── Failover: which upstream errors are worth trying the next step for ──────

@@ -1483,7 +1483,7 @@ meter writes no row either. Fence:
 `router.aclose_quietly` (`router.py:1166`) is the one close. The walk closes a
 LOSER before it moves on, because the open already succeeded and the socket is
 ours. The route closes the WINNER in `_streamed_completion`'s `finally`,
-because Starlette 1.1.0 never calls `aclose` on a body iterator. Both fences
+because Starlette never calls `aclose` on a body iterator. Both fences
 are mutation-proved.
 
 #### The threadpool hazard — recorded, NOT fixed (H-80)
@@ -1595,6 +1595,7 @@ they hit.
 | The head is replayed once, and once only | `test_router_failover.py` — `test_the_head_leaves_the_source_at_the_SECOND_chunk` |
 | An empty stream is an answer, not a failure | `test_router_failover.py` — `test_an_EMPTY_stream_is_an_answer_and_not_a_failure` |
 | The walk closes the LOSER's stream | `test_router_failover.py::TestTheLoserStreamIsCLOSED` — a step that opens then 529s has `aclose` called, and the winner does not |
+| A caller who left leaves one row, one close and one release | `test_customer_console_stream_left.py` (R8) — each exit, for ASGI spec 2.3 and 2.4 |
 | The route closes the WINNER's stream | `test_customer_console_router.py::TestTheWinningStreamIsCLOSED` — read to the end, abandoned, or died mid-relay, each closes once |
 
 **Two observations this slice records.**
@@ -1605,14 +1606,28 @@ they hit.
    different halves. `MAX_CHAIN_ATTEMPTS` and the 120-second timeout bound the
    WALK — how long it runs and how many steps it tries. Neither of them
    touches an abandoned WINNER. `_streamed_completion`'s `finally` bounds
-   that one, and it closes the source on every exit. `relay_stream` never
-   starts, so no row is written.
+   that one, and it closes the source on every exit.
 
-   ⚠️ **One window stays open.** The client can vanish between the route
-   returning and Starlette's `http.response.start`. The body generator then
-   never starts, so its `finally` never runs and nothing closes the winner.
-   Starlette 1.1.0 calls `aclose` on a body iterator nowhere, so no code in
-   this repository reaches that case.
+   ✅ **The window that was open here is CLOSED (task 3638, 2026-12-26).** The
+   client can vanish during the walk, or before Starlette pulls the first item.
+   The route still returns its response. The body generator can then never
+   start, and Starlette 1.7.0 also calls `aclose` on a body iterator nowhere.
+   `main._StreamedResponse` closes the body on each exit.
+
+   - A body that started settles itself in its `finally`: one row, one close and
+     one release of the hold.
+   - A body that never started runs no line. `main._settle_unstarted_stream`
+     does the same three acts for it. The provider had sent its first chunk, so
+     the call served. The row says `client_left`, or it bills the counts when
+     the first chunk held them. An empty `head` writes no row.
+
+   Below ASGI spec 2.4, Starlette cancels the response task at a disconnect.
+   uvicorn 0.54.0 reports 2.3 for HTTP, and its `send` stays quiet for a gone
+   client. So the body usually starts there. From spec 2.4, `send` raises
+   `OSError` at the start message, and the body never starts. Both cleanups are
+   shielded, because anyio sends a cancel again at each `await`. Fence:
+   `test_customer_console_stream_left.py` (R8), on a real uvicorn socket. The
+   hold sweeper stays as the backstop for a process that stops.
 2. **A keepalive comment is never the first chunk.** litellm parses the
    provider's SSE and yields objects. An SSE comment line stays inside that
    parser. A provider that keeps a slow stream alive that way still makes

@@ -2160,6 +2160,17 @@ USAGE_MAX_DAYS = 365
 RANGE_TZ = "Asia/Kolkata"
 
 
+#: The caller stopped a stream before the provider sent its usage (migration
+#: 046, task 3638). Normal traffic, and never an alarm. ⚠️ A report that counts
+#: broken meters must leave it out and count it apart.
+FAULT_CLIENT_LEFT = "client_left"
+
+#: Every code that the CHECK `usage_event_metering_fault_known` admits. The
+#: database is the fence. `test_customer_console_stream_left.py` fails when the
+#: two lists disagree.
+METERING_FAULTS = frozenset({"usage_partition", "usage_unreadable", FAULT_CLIENT_LEFT})
+
+
 def unbilled_fleet_total(
     conn: Connection,
     *,
@@ -2184,25 +2195,35 @@ def unbilled_fleet_total(
     ⚠️ **Counts organizations AND calls.** "One customer, 400 calls" is a
     broken integration and "400 customers, one call each" is a broken
     provider. One number cannot say which, and they need different people.
+
+    ⚠️ **``client_left`` is a count of its own** (migration 046, task 3638). A
+    caller who stops a stream is normal traffic. In ``calls`` it would raise
+    the operator's alarm for a broken provider each day.
     """
     row = conn.execute(
         text(
             """
-            SELECT COUNT(DISTINCT organization_id) AS orgs,
-                   COUNT(*)                        AS calls,
-                   COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens
+            SELECT COUNT(DISTINCT organization_id) FILTER
+                       (WHERE metering_fault <> :client_left) AS orgs,
+                   COUNT(*) FILTER
+                       (WHERE metering_fault <> :client_left) AS calls,
+                   COALESCE(SUM(prompt_tokens + completion_tokens) FILTER
+                       (WHERE metering_fault <> :client_left), 0) AS tokens,
+                   COUNT(*) FILTER
+                       (WHERE metering_fault = :client_left) AS client_left_calls
             FROM usage_event
             WHERE metering_fault IS NOT NULL
               AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
             """
         ),
-        {"days": days, "start": start, "end": end},
+        {"days": days, "start": start, "end": end, "client_left": FAULT_CLIENT_LEFT},
     ).one()
     return {
         "orgs": int(row.orgs),
         "calls": int(row.calls),
         "tokens": int(row.tokens),
+        "client_left_calls": int(row.client_left_calls),
     }
 
 
@@ -2336,8 +2357,14 @@ def usage_by_org(
                    -- ⚠️ NOT a refusal and NOT excluded from `calls`. The
                    -- customer holds their completion. What is missing is our
                    -- money, not their service.
+                   --
+                   -- ⚠️ `client_left` is counted apart (migration 046). A NULL
+                   -- fault gives NULL here, so a metered call is never in it.
                    COUNT(u.id) FILTER
-                       (WHERE u.metering_fault IS NOT NULL) AS unbilled_calls,
+                       (WHERE u.metering_fault <> :client_left) AS unbilled_calls,
+                   COUNT(u.id) FILTER
+                       (WHERE u.metering_fault = :client_left)
+                                                         AS client_left_calls,
                    -- The tokens those calls consumed, so the size of the leak
                    -- is legible rather than just its count. ⚠️ Zero on an
                    -- `usage_unreadable` row BY DEFINITION — we could not read
@@ -2345,7 +2372,7 @@ def usage_by_org(
                    -- itself the signal that the shape, not the arithmetic, is
                    -- what broke.
                    COALESCE(SUM(u.prompt_tokens + u.completion_tokens) FILTER
-                       (WHERE u.metering_fault IS NOT NULL), 0)
+                       (WHERE u.metering_fault <> :client_left), 0)
                                                          AS unbilled_tokens,
                    COALESCE(SUM(u.provider_cost_usd), 0) AS cost_usd,
                    -- ⚠️ `last_seen` takes NO filter, on purpose. A refusal
@@ -2372,7 +2399,11 @@ def usage_by_org(
             LIMIT :lim
             """
         ),
-        {"days": days, "start": start, "end": end, "lim": max(1, int(limit)), "slug": slug},
+        {
+            "days": days, "start": start, "end": end,
+            "lim": max(1, int(limit)), "slug": slug,
+            "client_left": FAULT_CLIENT_LEFT,
+        },
     )
     out = [
         {
@@ -2390,6 +2421,8 @@ def usage_by_org(
             # estimating is the defect migration 023 exists to stop.
             "unbilled_calls": int(r.unbilled_calls),
             "unbilled_tokens": int(r.unbilled_tokens),
+            # Streams the caller stopped before the usage arrived. No alarm.
+            "client_left_calls": int(r.client_left_calls),
             "cost_usd": Decimal(r.cost_usd),
             "last_seen": r.last_seen.isoformat() if r.last_seen else None,
         }

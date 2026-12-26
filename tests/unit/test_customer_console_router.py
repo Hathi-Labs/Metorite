@@ -1396,7 +1396,7 @@ class TestTheRelayItself:
                 yield f
 
         gen = router_mod.relay_stream(
-            _src(), on_finish=lambda u, s: finished.append((u, s)))
+            _src(), on_finish=lambda u, s, left: finished.append((u, s, left)))
         got = []
         try:
             async for frame in gen:
@@ -1412,16 +1412,18 @@ class TestTheRelayItself:
             self._drive(PROVIDER_FRAMES, stop_after=1))
 
         assert got == PROVIDER_FRAMES[:1]
-        # EXACTLY once, and it did start, so the provider call is charged.
+        # EXACTLY once, and it did start, so the call writes its row. No usage
+        # frame came, so the row bills zero and says that the caller left
+        # (task 3638, `test_customer_console_stream_left.py`).
         assert len(finished) == 1
-        assert finished[0][1] is True
+        assert finished[0][1:] == (True, True)
 
     def test_a_completed_stream_reports_finish_exactly_once(self):
         got, finished = asyncio.run(self._drive(PROVIDER_FRAMES))
 
         assert got == PROVIDER_FRAMES
         assert len(finished) == 1
-        usage, started = finished[0]
+        usage, started, _left = finished[0]
         assert started is True
         assert (usage.prompt_tokens, usage.completion_tokens) == (1200, 40)
 
@@ -1444,7 +1446,7 @@ class TestTheRelayItself:
         )
         _, finished = asyncio.run(self._drive([partial, final]))
 
-        usage, started = finished[0]
+        usage, started, _left = finished[0]
         assert started is True
         assert usage.completion_tokens == 40, (
             "the LAST report is the whole call; the first is only a prefix"
@@ -1466,7 +1468,7 @@ class TestTheRelayItself:
 
         async def _run():
             gen = router_mod.relay_stream(
-                _src(), on_finish=lambda u, s: finished.append((u, s)))
+                _src(), on_finish=lambda u, s, left: finished.append((u, s, left)))
             got = []
             with pytest.raises(RuntimeError):
                 async for frame in gen:

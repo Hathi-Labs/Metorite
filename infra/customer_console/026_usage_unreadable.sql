@@ -37,20 +37,27 @@
 -- Fences (R7): `tests/unit/test_customer_console_credits.py` and
 -- `tests/unit/test_customer_console_sql.py`.
 
+-- ⚠️ **GUARDED since task 3638.** The ladder has no ledger and replays each file
+-- on each deploy. The first version dropped the CHECK and added this list again
+-- on every replay. A later file widens the list. So, after the first row with a
+-- newer code, that replay would refuse the row and stop the deploy. The block
+-- now runs only when the CHECK does not hold `usage_unreadable` yet, which is
+-- the shape of migration 040.
 DO $$
 BEGIN
-    IF EXISTS (
+    IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
         WHERE conname = 'usage_event_metering_fault_known'
+          AND strpos(pg_get_constraintdef(oid), 'usage_unreadable') > 0
     ) THEN
-        ALTER TABLE usage_event DROP CONSTRAINT usage_event_metering_fault_known;
+        ALTER TABLE usage_event
+            DROP CONSTRAINT IF EXISTS usage_event_metering_fault_known;
+        ALTER TABLE usage_event ADD CONSTRAINT usage_event_metering_fault_known
+            CHECK (
+                metering_fault IS NULL
+                OR metering_fault IN ('usage_partition', 'usage_unreadable')
+            );
     END IF;
-
-    ALTER TABLE usage_event ADD CONSTRAINT usage_event_metering_fault_known
-        CHECK (
-            metering_fault IS NULL
-            OR metering_fault IN ('usage_partition', 'usage_unreadable')
-        );
 END $$;
 
 -- ⚠️ The index is PARTIAL, and that is the point. A fault is rare by design,

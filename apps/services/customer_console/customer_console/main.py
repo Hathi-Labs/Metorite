@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -56,12 +57,13 @@ import re
 import time
 import urllib.parse
 import uuid
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
 from decimal import ROUND_CEILING, Decimal
+from functools import partial
 from typing import Annotated, Any, Literal, NoReturn
 from zoneinfo import ZoneInfo
 
@@ -10185,8 +10187,9 @@ async def _hold_sweeper() -> None:
     🔴 `store.sweep_orphan_holds` existed and NOTHING called it (2026-09-28).
 
     ⚠️ **Every release is logged LOUDLY**, one line each. The route releases on
-    every exit it sees, so a hold that reaches here means a crash, or a stream
-    Starlette never started (§8.6). Each one is a defect report.
+    every exit it sees, and `_StreamedResponse` covers a stream that Starlette
+    never started (§8.6). So a hold that reaches here means a crash or a
+    stopped process. Each one is a defect report.
     """
     while True:
         try:
@@ -10281,6 +10284,7 @@ def _record_completion(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+    client_left: bool = False,
 ) -> None:
     """Write ONE usage row and draw the credits for it. Never raises.
 
@@ -10324,6 +10328,11 @@ def _record_completion(
     customer doing"*, and the price must read (chosen tier, ``chat``) or we
     charge them for a second call nobody made. Every other caller passes
     ``None``, the two names agree, and nothing changes.
+
+    ⚠️ **``client_left`` names the fault, and it never changes the bill**
+    (task 3638, `credit_pricing.md` §3.2a). It is read only when no usage
+    arrived. The row then says ``client_left`` and not ``usage_unreadable``.
+    Both bill zero. When the counts did arrive, the call bills as each other.
     """
     # 🔴 The partition, checked BEFORE anything prices it (`credit_pricing.md`
     # §3). `cached_tokens` must be a subset of `prompt_tokens`, and one of the
@@ -10378,10 +10387,15 @@ def _record_completion(
     # ⚠️ A prompt of zero is the signal, not a completion of zero. A provider
     # can legitimately return an empty completion. Nobody sends an empty
     # prompt — every chat call carries at least a system message.
+    #
+    # ⚠️ **A caller who stopped the stream is not a broken provider** (migration
+    # 046, task 3638). The usage frame comes last, so it never came. INFO and
+    # not ERROR, because it is normal traffic. The row is what counts it.
     if metering_fault is None and quantity is None and usage.prompt_tokens == 0:
-        metering_fault = "usage_unreadable"
-        _log.error(
-            "router.usage_unreadable",
+        metering_fault = store.FAULT_CLIENT_LEFT if client_left else "usage_unreadable"
+        _log.log(
+            logging.INFO if client_left else logging.ERROR,
+            f"router.{metering_fault}",
             extra={
                 "router_org": org_id,
                 "router_client_ref": client_ref,
@@ -11041,9 +11055,15 @@ def _stream_unavailable() -> HTTPException:
     return HTTPException(status_code=503, detail={"reason": STREAM_UNAVAILABLE})
 
 
-async def _streamed_completion(
-    head: list[Any],
-    source: Any,
+#: How long a provider gets to close its stream. The close is shielded from the
+#: cancel of a caller who left, so it needs a bound of its own.
+STREAM_CLOSE_SECONDS = 5.0
+
+
+def _meter_stream(
+    usage: ExtractedUsage,
+    started: bool,
+    client_left: bool,
     *,
     org_id: str,
     caller: Any,
@@ -11053,9 +11073,58 @@ async def _streamed_completion(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+) -> None:
+    """Write the one row of a stream. A stream with no chunk writes none.
+
+    The two exits of a stream share it: the relay, and a body that never
+    started (:func:`_settle_unstarted_stream`).
+    """
+    if not started:
+        return
+    _record_completion(
+        usage,
+        org_id=org_id,
+        caller=caller,
+        resolved=resolved,
+        client_ref=client_ref,
+        byok=byok,
+        # A streamed `vision` call takes D-AI-2's lift exactly as a buffered
+        # one does, so its row says `vision` too (§8.5 clause 4).
+        declared_task=declared_task,
+        request_id=request_id,
+        # 🔴 The window follows the moment the request STARTED, not the moment
+        # the last frame arrived. A stream is exactly the call that can span a
+        # boundary, and the vendor charges the window it entered on
+        # (`credit_pricing.md` §4.1 clause 6).
+        started_at=started_at,
+        client_left=client_left,
+    )
+
+
+async def _close_and_release(source: Any, *, org_id: str, request_id: str | None) -> None:
+    """Close the provider stream, then give the hold back. Never raises.
+
+    The caller runs this inside a shielded scope. ⚠️ The close has a bound, so
+    a provider that hangs cannot keep the hold.
+    """
+    with anyio.move_on_after(STREAM_CLOSE_SECONDS):
+        await router_mod.aclose_quietly(source)
+    if request_id:
+        await asyncio.to_thread(_release_call_hold, org_id, request_id)
+
+
+async def _streamed_completion(
+    head: list[Any],
+    source: Any,
+    *,
+    org_id: str,
+    request_id: str | None = None,
     dsml_policy: DsmlPolicy | None = None,
-) -> AsyncIterator[bytes]:
+    **call: Any,
+) -> AsyncGenerator[bytes]:
     """Replay the first chunk, relay the rest, and meter the result once.
+
+    ``call`` is the rest of what :func:`_meter_stream` records.
 
     ⚠️ **The stream is ALREADY OPEN when this runs**, and its first chunk is
     already in hand. The route pulled it while walking the chain, because
@@ -11071,38 +11140,24 @@ async def _streamed_completion(
     phantom-row defect which produced the 501, closed by construction
     (done-when 4).
 
-    🔴 **The ``finally`` CLOSES THE WINNER, and the walk moving earlier is why
-    it has to.** Starlette 1.1.0 never calls ``aclose`` on a body iterator, and
-    a client that goes away leaves this generator to the loop's async-generator
-    finalizer. That raises ``GeneratorExit`` at the ``yield`` below, so the
-    ``finally`` runs and the provider socket is released. Without it an
-    abandoned stream held a connection until the process ended.
+    🔴 **The ``finally`` meters, CLOSES THE WINNER and gives the hold back, in
+    that order.** It runs on each exit: the last frame, a caller who left, a
+    provider that died. Starlette never calls ``aclose`` on a body iterator, so
+    :class:`_StreamedResponse` does it. Nothing waits for the loop's
+    async-generator finalizer any more.
 
-    ⚠️ **One window stays open, and no code here can close it.** If Starlette
-    never pulls a single item — the client vanishes between the route returning
-    and ``http.response.start`` — this generator never starts, so no
-    ``finally`` of ours exists to run. §8.6 records it.
+    🔴 **The ``finally`` is SHIELDED** (task 3638). Starlette cancels the
+    response task when the caller leaves, and anyio sends that cancel again at
+    each ``await``. Without the shield the first ``await`` below ends the
+    cleanup, and the hold can stay until the sweeper runs.
+
+    ⚠️ **If Starlette never pulls one item, no line of this runs.**
+    :class:`_StreamedResponse` settles that call (§8.6).
     """
 
-    def _on_finish(usage: ExtractedUsage, started: bool) -> None:
-        if not started:
-            return
-        _record_completion(
-            usage,
-            org_id=org_id,
-            caller=caller,
-            resolved=resolved,
-            client_ref=client_ref,
-            byok=byok,
-            # A streamed `vision` call takes D-AI-2's lift exactly as a
-            # buffered one does, so its row says `vision` too (§8.5 clause 4).
-            declared_task=declared_task,
-            request_id=request_id,
-            # 🔴 The window follows the moment the request STARTED, not the
-            # moment the last frame arrived. A stream is exactly the call that
-            # can span a boundary, and the vendor charges the window it
-            # entered on (`credit_pricing.md` §4.1 clause 6).
-            started_at=started_at,
+    def _on_finish(usage: ExtractedUsage, started: bool, client_left: bool) -> None:
+        _meter_stream(
+            usage, started, client_left, org_id=org_id, request_id=request_id, **call
         )
 
     async def _replayed() -> AsyncIterator[Any]:
@@ -11111,26 +11166,118 @@ async def _streamed_completion(
         async for chunk in source:
             yield chunk
 
+    # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
+    # tool-call text into `content`. `normalise_stream` turns it into
+    # real `tool_calls` deltas, and passes every other chunk unchanged.
+    relay = relay_stream(
+        normalise_stream(_replayed(), dsml_policy or DsmlPolicy()), on_finish=_on_finish
+    )
     try:
-        # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
-        # tool-call text into `content`. `normalise_stream` turns it into
-        # real `tool_calls` deltas, and passes every other chunk unchanged.
-        relayed = normalise_stream(_replayed(), dsml_policy or DsmlPolicy())
-        async for frame in relay_stream(relayed, on_finish=_on_finish):
+        async for frame in relay:
             yield frame
     finally:
-        # Every exit: the last frame, a client that left, a provider that
-        # died. `aclose_quietly` is the ONE close, shared with the walk's
-        # loser path, and it is safe on a stream that already finished.
-        await router_mod.aclose_quietly(source)
-        # 🔴 A stream that ends without settling gives its hold back here. On a
-        # clean end `relay_stream` has already settled, so this is a no-op. On
-        # a client disconnect the ORDER flips: this runs first, and the inner
-        # generator settles later through the loop's finalizer. The ledger is
-        # right either way, because a hold nets to zero against its one
-        # release and the usage row is separate (`store.record_usage`).
-        if request_id:
-            await asyncio.to_thread(_release_call_hold, org_id, request_id)
+        with anyio.CancelScope(shield=True):
+            # The row first. When the caller left at the `yield` above, this
+            # close is what tells the relay, and its `finally` writes the row.
+            # On each other exit the relay has ended, and this is a no-op.
+            await relay.aclose()
+            # `aclose_quietly` is the ONE close, shared with the walk's loser
+            # path, and it is safe on a stream that already finished. The
+            # settle released the hold with the row, so the release is a no-op
+            # unless the stream wrote no row.
+            await _close_and_release(source, org_id=org_id, request_id=request_id)
+
+
+async def _settle_unstarted_stream(
+    head: list[Any],
+    source: Any,
+    *,
+    org_id: str,
+    request_id: str | None = None,
+    **call: Any,
+) -> None:
+    """Settle a stream whose body never started: one row, one close, one release.
+
+    The caller left before Starlette pulled the first item. The provider had
+    already sent the chunk in ``head``, so the call served and it writes its
+    row. A ``head`` that holds the counts bills them, as each other call does.
+    An empty ``head`` writes no row, because the provider sent nothing.
+    """
+    try:
+        read = [router_mod.read_chunk(chunk) for chunk in head]
+        usage = ExtractedUsage()
+        for one in read:
+            if one.usage.prompt_tokens or one.usage.completion_tokens:
+                usage = one.usage
+        # The database call runs off the loop.
+        await asyncio.to_thread(
+            partial(
+                _meter_stream, usage, bool(head), not any(one.done for one in read),
+                org_id=org_id, request_id=request_id, **call,
+            )
+        )
+    finally:
+        # Also after a chunk that we cannot read.
+        await _close_and_release(source, org_id=org_id, request_id=request_id)
+
+
+class _StreamedResponse(StreamingResponse):
+    """A stream that always settles, also when its body never started (§8.6).
+
+    🔴 **Starlette closes no body iterator** (read in 1.7.0). Two exits leave
+    the body with no code of ours that runs:
+
+    * ASGI spec 2.4 and up: ``send`` raises ``OSError`` for a caller who left.
+      At ``http.response.start`` that is before the first item.
+    * Below 2.4: Starlette cancels the response task when it sees the
+      disconnect. A ``send`` of the start message that waits (a full socket
+      buffer) ends there, before the first item.
+
+    Then the provider stream stayed open, the hold stayed for 30 to 40 minutes
+    and no row existed. The ``finally`` here runs in both.
+
+    🔴 **Exactly one of the two settles, by the state of the generator.** A body
+    that is ``AGEN_CREATED`` has run no line. ``aclose`` on it runs no line and
+    makes it unable to start, so its own ``finally`` can never settle too. A
+    body in each other state settles itself, and ``aclose`` runs that now.
+    """
+
+    def __init__(
+        self,
+        body: AsyncGenerator[bytes],
+        *,
+        settle_unstarted: Callable[[], Awaitable[None]],
+        headers: dict[str, str],
+    ) -> None:
+        super().__init__(body, media_type="text/event-stream", headers=headers)
+        self._body = body
+        self._settle_unstarted = settle_unstarted
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
+                await self._body.aclose()
+                if unstarted:
+                    await self._settle_unstarted()
+
+
+def _stream_response(
+    head: list[Any],
+    source: Any,
+    *,
+    dsml_policy: DsmlPolicy,
+    headers: dict[str, str],
+    **call: Any,
+) -> _StreamedResponse:
+    """The response of an open stream, with the one settle for each exit."""
+    return _StreamedResponse(
+        _streamed_completion(head, source, dsml_policy=dsml_policy, **call),
+        settle_unstarted=partial(_settle_unstarted_stream, head, source, **call),
+        headers=headers,
+    )
 
 
 def _preflight_gates(
@@ -11518,25 +11665,24 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             raise _stream_failure(opened)
         head, source, resolved = opened
 
-        return StreamingResponse(
-            _streamed_completion(
-                head,
-                source,
-                org_id=org_id,
-                caller=caller,
-                # The step that ANSWERED, so the row carries its `served_rank`
-                # and its BYOK bit — exactly as the buffered path does.
-                resolved=resolved,
-                client_ref=req.client_ref,
-                byok=_byok_served(resolved),
-                # What the CUSTOMER asked for. The bill follows `resolved`.
-                declared_task=req.task,
-                started_at=started_at,
-                request_id=request_id,
-                # What DSML text may run: offered tools, no echoed input.
-                dsml_policy=_dsml_policy(req),
-            ),
-            media_type="text/event-stream",
+        # ⚠️ The caller may have left during the walk. The route is `def`, so
+        # nothing told it. The response sees that, and it settles the call.
+        return _stream_response(
+            head,
+            source,
+            org_id=org_id,
+            caller=caller,
+            # The step that ANSWERED, so the row carries its `served_rank`
+            # and its BYOK bit — exactly as the buffered path does.
+            resolved=resolved,
+            client_ref=req.client_ref,
+            byok=_byok_served(resolved),
+            # What the CUSTOMER asked for. The bill follows `resolved`.
+            declared_task=req.task,
+            started_at=started_at,
+            request_id=request_id,
+            # What DSML text may run: offered tools, no echoed input.
+            dsml_policy=_dsml_policy(req),
             headers=headers,
         )
 
@@ -14026,6 +14172,10 @@ class OrgUsageRow(BaseModel):
     #: BY DEFINITION, so a large count beside a small token total is itself
     #: the signal that the provider's SHAPE broke and not our arithmetic.
     unbilledTokens: int = 0
+    #: Streams the caller stopped before the provider sent its usage (migration
+    #: 046). Billed zero, normal traffic, and never in `unbilledCalls`. No
+    #: page draws it yet.
+    clientLeftCalls: int = 0
     #: 🔴 **What the customer PAID for, of the credits they spent** (migration
     #: 036, `operator_console_money.md` §3). Credits drawn from a purchase lot
     #: in the window, and their value at the price each lot was SOLD at.
@@ -14076,6 +14226,8 @@ class OrgUsageView(BaseModel):
     unbilledOrgs: int = 0
     unbilledCallsTotal: int = 0
     unbilledTokensTotal: int = 0
+    #: `clientLeftCalls` over every organization. ⚠️ Never part of an alarm.
+    clientLeftCallsTotal: int = 0
     #: WS-50 slice 7: the inclusive India dates of a chosen range, or NULL for
     #: the default "last windowDays days".
     rangeFrom: str | None = None
@@ -14206,6 +14358,7 @@ def admin_usage_by_org(
         unbilledOrgs=unbilled["orgs"],
         unbilledCallsTotal=unbilled["calls"],
         unbilledTokensTotal=unbilled["tokens"],
+        clientLeftCallsTotal=unbilled["client_left_calls"],
         drawsSince=draws["since"],
         inrPerCredit=None if price is None else str(price[0]),
         usdToInr=None if price is None else str(price[1]),
@@ -14226,6 +14379,7 @@ def admin_usage_by_org(
                 refusals=r["refusals"],
                 unbilledCalls=r["unbilled_calls"],
                 unbilledTokens=r["unbilled_tokens"],
+                clientLeftCalls=r["client_left_calls"],
                 **_draw_fields(draws["rows"].get(r["slug"], no_draws)),
                 creditsLast7Days=str(burn.get(r["slug"], Decimal(0))),
             )

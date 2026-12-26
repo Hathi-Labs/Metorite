@@ -609,53 +609,18 @@ def _refusal(tier: str, status: int, body: Any, *, stream: bool = False) -> Rout
 # `/v1` relay does, and it calls no `_emit_usage`. The buffered
 # `completion_on_router` emits none either.
 #
-# ⚠️ **Gap 1: a routed draft that ends early bills ZERO.** This is a Console
-# task, not this slice. The usage frame comes last, just before `[DONE]`. The
-# member can close the composer, or a bound can fire, before the Console sees
-# that frame. Then this client closes the stream, and the Console closes the
-# provider stream.
+# ⚠️ **A routed draft that ends early bills ZERO, by the owner's rule**
+# (`credit_pricing.md` §3.2a, task 3638). The usage frame comes last, just
+# before `[DONE]`. The member can close the composer, or a bound can fire,
+# before the Console sees that frame. Then no count exists, and the Console
+# never estimates one. Its row says `client_left`, with a NULL cost. The
+# operator report counts it apart from a provider that the Console cannot read.
 #
-# `relay_stream` meters the counts that it saw. For a provider that sends
-# usage last, they are zero (`customer_console/router.py` 1335-1346).
-# `_record_completion` then marks the row `usage_unreadable`, logs the ERROR
-# `router.usage_unreadable`, and bills zero (`main.py` 8533-8558). So each
-# abandoned draft raises that ERROR. The row records the provider cost as
-# NULL, so a margin report cannot see the spend (`main.py` 8574-8579). The
-# operator report counts that row in `unbilled_calls` (`store.py` 1825-1833).
-#
-# CP-4b done-when 3 (`customer_console.md`, about line 1443) says that the
-# Console still meters an abandoned stream for what the provider delivered.
-# The Console does not do that for a provider that sends usage last. The
-# buffered call of task 3541 ran to its end after its caller left, so the
-# Console billed all of it. We read that in the code (`main.chat_completions`
-# is a sync route that runs `call_chain` to its end), and we did not run it.
-#
-# ⚠️ **Gap 2: a cancel before the Console sends its headers.** This is a
-# Console task too, not this slice. The Console route is sync. It pulls the
-# first provider chunk before it returns. So it does not see a client that
-# leaves in that time (`main.py` 9476-9510, the §8.6 window). A cancel, or the
-# 45 s first-chunk bound, can land there.
-#
-# What happens next depends on Starlette and the server. The Console
-# docstring (`main.py` 9142-9151) names Starlette 1.1.0, and it says that
-# `_streamed_completion` may never start then. The lock holds Starlette 1.7.0
-# and uvicorn 0.54.0, which reports ASGI spec 2.3. Below spec 2.4, Starlette
-# runs the body beside `listen_for_disconnect`, and uvicorn's `send` returns
-# quietly for a gone client. The 3542 verifier probed these versions: the body
-# started, pulled the head chunk and ran its `finally`.
-#
-# So with these versions the case most likely becomes gap 1, a zero-billed
-# `usage_unreadable` row. We did not prove that the body always starts. If it
-# does not, the Console writes no row, so `unbilled_calls` never counts the
-# call. Only the WARNING `router.hold_swept` shows it. The `StreamingResponse`
-# of Starlette 1.7.0 never calls `aclose`, so no code closes the provider
-# stream. The vendor can then bill tokens that no record shows.
-#
-# The hold of that call stays until `_hold_sweeper` frees it. A hold must be
-# 1800 s old, and the sweep runs each 600 s (`main.py` 8323-8324). So the hold
-# stays 30 to 40 minutes. Each hold reserves a worst-case estimate of the call
-# (`main.py` 8355-8400). With the spend gate on and a priced rate card, stacked
-# holds can then refuse a member with a false 402.
+# ⚠️ **A cancel before the Console sends its headers settles too.** The Console
+# route is sync, and it pulls the first provider chunk before it returns. So it
+# does not see a client that leaves in that time. Its response then closes the
+# provider stream, writes the one `client_left` row and gives the hold back
+# (`main._StreamedResponse`, `ai_metering_and_analytics.md` §8.6).
 
 #: The largest SSE line, or the data of one event, that the parser holds. A
 #: chunk frame of a draft is under 1 KB, and a whole answer of 3,000 tokens is
