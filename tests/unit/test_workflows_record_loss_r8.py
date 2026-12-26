@@ -141,6 +141,9 @@ def _told(v: Any, org: str = "") -> int:  # noqa: F811
 
 @_DB_GATE
 class TestTheLostMatchesOnARealDatabase:
+    #: Each statement of this slice holds one of these.
+    MARKS = (record_loss.WHY, record_loss.TOLD, record_loss.SINCE, "'record:")
+
     @pytest.fixture(autouse=True)
     def _a_personal_project(self, v):  # noqa: F811
         """Two first cards of one person race for the personal project (task 6850)."""
@@ -295,6 +298,10 @@ class TestTheLostMatchesOnARealDatabase:
         _sql(v, "UPDATE workflow_run_pauses SET status = 'resolved', "
                 "resolved_at = now() - interval '1 minute'")
         assert _told(v) == 0 and _tasks(v) == []
+        # The old time is gone, so the sweep can count this pause too.
+        assert base._one(v, "SELECT CAST(trigger_payload ->> :k AS timestamptz) > "
+                            "now() - interval '1 minute' AS fresh FROM workflow_runs",
+                         k=record_loss.SINCE).fresh
         _sql(v, "UPDATE workflow_run_pauses SET resolved_at = now() - interval '20 minutes'")
         _ago(v, wid, record_loss.SINCE, 11)
         assert _told(v) == 1
@@ -357,6 +364,32 @@ class TestTheLostMatchesOnARealDatabase:
         assert _on_app_role(v, lambda: record_loss._tell(v.org_a, wid)) == 0
         assert len(_tasks(v)) == 1
 
+    def test_a_loss_that_comes_during_a_task_makes_no_second_one(self, v, monkeypatch):  # noqa: F811
+        """The second session starts before the first one commits, and it finds a new row."""
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        real, second = park.file_owner_report, []
+
+        async def slow(db: Any, **k: Any) -> str:
+            made = await real(db, **k)
+            if not second:
+                _sql(v, "INSERT INTO workflow_runs (workflow_id, version, trigger_kind, status, "
+                        "trigger_payload, delivery_key, organization_id) SELECT workflow_id, "
+                        "version, trigger_kind, status, trigger_payload, 'record:new:1', "
+                        "organization_id FROM workflow_runs")
+                second.append(asyncio.create_task(record_loss._tell(v.org_a, wid)))
+                await asyncio.sleep(1)
+            return made
+
+        monkeypatch.setattr(park, "file_owner_report", slow)
+
+        async def both() -> list[int]:
+            first = await record_loss._tell(v.org_a, wid)
+            return [first, await second[0]]
+
+        assert _on_app_role(v, both) == [1, 0]
+        assert len(_tasks(v)) == 1 and len(_rows(v, wid)) == 2
+
     def test_the_mark_and_the_task_commit_together(self, v, monkeypatch):  # noqa: F811
         first, second = self._wf(v), self._wf(v)
         _lose(v, monkeypatch, "full")
@@ -382,6 +415,10 @@ class TestTheLostMatchesOnARealDatabase:
         _sql(v, "UPDATE workflows SET owner_email = :e WHERE id = CAST(:wid AS uuid)",
              e=OWNER_B, wid=wid)
         assert _told(v) == 0 and _tasks(v, OWNER_B) == []
+        gone = "gone@nobody.test"
+        _sql(v, "UPDATE workflows SET owner_email = :e WHERE id = CAST(:wid AS uuid)",
+             e=gone, wid=wid)
+        assert _told(v) == 0 and _tasks(v, gone) == []
         _sql(v, "UPDATE workflows SET owner_email = :e WHERE id = CAST(:wid AS uuid)",
              e=OWNER_A, wid=wid)
         assert _told(v) == 1
@@ -449,6 +486,26 @@ class TestTheLostMatchesOnARealDatabase:
                    for r in rows)
         assert _told(v) == 0 and _tasks(v) == []
 
+    def test_a_run_of_a_trigger_with_no_condition_is_never_a_loss(self, v, monkeypatch):  # noqa: F811
+        """A full gate and a run with no pause, for a run that has the same three ids."""
+        async def not_yet(*_a: Any) -> str:
+            return ""
+
+        async def dead(**_k: Any) -> None:
+            return None
+
+        wid = cond._hear(v, cond._plain(cond._config(v.intake[v.org_a])))
+        with monkeypatch.context() as m:
+            m.setattr(triggers, "cap_reason", not_yet)
+            m.setattr(record_write, "OPEN_CARDS_MAX", 0)
+            _match(v)
+            m.setattr(service, "_hold_at_gate", dead)
+            _match(v)
+        assert cond._statuses(v, wid) == ["cancelled", "paused"] and _told(v) == 0
+        assert all(r.delivery_key is None and r.change_id is not None
+                   and not {record_loss.WHY, record_loss.SINCE} & set(r.trigger_payload)
+                   for r in _rows(v, wid))
+
     def test_with_the_flag_off_no_statement_goes_out(self, v, monkeypatch):  # noqa: F811
         wid = self._wf(v)
         _lose(v, monkeypatch, "full")
@@ -458,8 +515,7 @@ class TestTheLostMatchesOnARealDatabase:
         assert seen == []
         with cond._statements() as seen:
             _scan(v)
-        marks = (record_loss.WHY, record_loss.TOLD, record_loss.SINCE, "'record:")
-        assert seen and [s for s in seen if any(k in s for k in marks)] == []
+        assert seen and [s for s in seen if any(k in s for k in self.MARKS)] == []
         assert record_loss.TOLD not in _rows(v, wid)[0].trigger_payload and _tasks(v) == []
 
     @pytest.mark.parametrize("plain", [True, False])
@@ -475,12 +531,12 @@ class TestTheLostMatchesOnARealDatabase:
             with cond._statements() as seen:
                 cond._emit(v, app, "request", wrote, changed=("state",))
             assert set(cond._statuses(v, wid)) == {"paused"}
+            assert [x for x in seen if any(k in x for k in self.MARKS)] == []
             return len(seen)
 
         with_it = count()
         monkeypatch.setattr(record_loss, "key", lambda _link: None)
         assert count() == with_it
-        print("STATEMENTS", plain, with_it)
 
     # ── The organizations ───────────────────────────────────────────────
 
