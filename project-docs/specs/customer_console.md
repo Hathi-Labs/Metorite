@@ -9720,7 +9720,9 @@ With it on:
   asks, and its words do not say that the organization is closed.
 
 **Done when (2b).** A failed meeting that has a recording shows Re-transcribe, and a
-click starts a run.
+click starts a run. A meeting whose run stopped with a gateway restart shows it too,
+because no code repairs such a run. The recorder shows the words of the 403, because
+today it drops them and only hides the captions.
 
 **Done when (3).** For a closed organization, `live/wanted` answers `wanted: false`. So
 the worker opens no stream, and it closes an open one at its next question. For
