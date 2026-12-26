@@ -17,8 +17,9 @@ A NOTE with a direction does: "Metorite added this label to this mail", or
 
 ⚠️ **The locks.** A note is the LAST lock that a writer takes: the caller has the
 row of the mail already, from its own UPDATE. :func:`settle` runs in a
-transaction of its own, and its DELETE skips a row that a writer holds. So the
-holder of a note never waits for a sync, and a sync never waits for a note.
+transaction of its own, and its DELETE skips a row that a writer holds. So a
+sync never waits for a note. A writer can wait a moment for the commit of that
+DELETE, and it cannot deadlock, because :func:`settle` then waits for nothing.
 Never call :func:`note` before the UPDATE of the mail, and never call
 :func:`settle` inside another transaction.
 """

@@ -29,6 +29,7 @@ _NOTED = {
 _PUSH = ("email/automation/actions.py", "push_label")
 
 _S2 = "S2 of task 6680: a race there can still teach a false exclude pattern"
+_S2_ADD = "S2 of task 6680: it only adds, so a race can still teach a false include pattern"
 #: The writers with no note, and why. ``*`` is each function of the file: the
 #: sweep only sends labels, and PR 5110 moves its one call.
 _NO_NOTE = {
@@ -36,8 +37,8 @@ _NO_NOTE = {
     ("email/automation/label_settle.py", "_push_rounds"): _S2,
     ("email/automation/mark_done.py", "_push_state"): _S2,
     ("email/automation/label_sweep.py", "*"): _S2,
-    ("email/automation/followups.py", "_remind"): _S2,
-    ("tasks/capture_email.py", "_tag_thread_task_category"): _S2,
+    ("email/automation/followups.py", "_remind"): _S2_ADD,
+    ("tasks/capture_email.py", "_tag_thread_task_category"): _S2_ADD,
     ("email/automation/stale_labels.py", "set_labels"):
         "a wrapper: it passes the call of its caller on, for the reconcile",
 }

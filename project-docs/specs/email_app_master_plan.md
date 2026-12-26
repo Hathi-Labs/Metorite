@@ -1090,8 +1090,17 @@ the next read of the mail ends it.
   lesson. It still learns. That gap is milliseconds when no draft follows.
 - The block of a run can roll back, and a restart can end it during the draft. The note is
   then lost, and the next sync can learn a wrong lesson, as before.
-- A change of the member in the same direction as an open note is lost, one time. An example:
-  a rule adds a label, the member removes it in Gmail within minutes, and adds it again.
+- A change of the member in the same direction as an open note is lost, one time for each
+  note. An example: a rule adds a label, and the member removes it in Gmail before the next
+  sync. No sync reads an unchanged Gmail mail, so the note stays open for up to 30 days. When
+  the member adds the label again in that time, the add teaches nothing.
+- An Undo leaves two open notes, one for each direction. So one add and one later removal by
+  the member can teach nothing. The third change teaches.
+- Metorite adds a label, the member removes it in the app, and the mail server refuses that
+  push. When no sync reads the mail for more than 10 minutes, the learner stores a false
+  include pattern, as before.
+- A move to a Gmail label in the app, through the folder field of the PATCH route, writes no
+  note. The next sync learns it as an act of the member. The fence does not see that call.
 - A push that lands later than the next sync still leaves the note open. That sync brings the
   label back in the app until the sync after the push, as before.
 - The status writers take the cleanup labels off a thread with no note (S2).
@@ -1100,7 +1109,8 @@ the next read of the mail ends it.
 - Patterns that are stored already stay. The label that a stale read takes off our copy comes
   back at the next sync, as before.
 
-**The next slices.** S2 gives the status writers a note, plus "Task" and "Follow-up". The
+**The next slices.** S2 gives the status writers a note, plus "Task" and "Follow-up". `note`
+skips "Follow-up" today, because it is in `_CONVERSATION_LOWER`, so S2 changes that too. The
 named list of the fence gets shorter. S3 writes the note before the provider call, in a short
 block of its own. It closes the first two limits, and it waits for the split of task 599.
 
