@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cleanName, diffLines, diffManifests, NO_ROLE_LOSES } from "./manifestDiff";
+import { cleanName, diffLines, diffManifests, NO_ROLE_LOSES, shownCount, type Change } from "./manifestDiff";
 import { packageLevels } from "./packageLevels";
 
 const base = () => ({
@@ -14,6 +14,75 @@ const base = () => ({
 });
 const lines = (b: unknown, a: unknown) => diffLines(diffManifests(b, a), 50);
 const edit = (fn: (m: ReturnType<typeof base>) => void) => { const m = base(); fn(m); return m; };
+
+// Mutations: `diffExports` gives no line, it reads only a version that has a `before`, or it stands after `diffObjects`.
+describe("what other apps read (BRAIN-9d)", () => {
+  const give = (...exports: unknown[]) => ({ ...base(), exports });
+  const units = (...fields: string[]) => ({ object: "units", fields });
+  const LETS = "lets other apps read «site», «Phone» in «Units»";
+  it("names each field of a new export, on a first version too, and before every other line", () => {
+    expect(lines(base(), give(units("site", "phone")))).toEqual([LETS]);
+    expect(diffLines(diffManifests(null, give(units("site", "phone"))), 1, true)[0]).toBe(LETS);
+    const more = { ...give(units("site", "phone")), objects: [...base().objects, { name: "a", fields: [] }], name: "Other" };
+    expect(lines(base(), more)[0]).toBe(LETS);
+  });
+  it("names only the field that is new, and says when one goes", () => {
+    expect(lines(give(units("site")), give(units("site", "phone")))).toEqual(["lets other apps read «Phone» in «Units»"]);
+    expect(lines(give(units("site", "phone")), give(units("site")))).toEqual(["stops other apps from reading «Phone» in «Units»"]);
+    expect(lines(give(units("site", "phone")), base())).toEqual(["stops other apps from reading «site», «Phone» in «Units»"]);
+    expect(lines(give(units("site")), give(units("phone")))).toEqual([
+      "lets other apps read «Phone» in «Units»", "stops other apps from reading «site» in «Units»"]);
+  });
+  it("says nothing for the same export, and one line for another property of it", () => {
+    expect(lines(give(units("site")), give(units("site")))).toEqual([]);
+    expect(lines(give(units("site")), give({ ...units("site"), later: true }))).toEqual(["changes the list of what other apps can read"]);
+    expect(lines(give(units("site", "phone")), give(units("phone", "site")))).toEqual(["changes other parts of the app"]);
+  });
+  // BRAIN-9c. Mutations: no `copy-add`, no `copy-remove`, `ends` holds each field of `kept`, or `copy-add` leaves `OPENS`.
+  it("names what other apps can keep a copy of, and when that ends", () => {
+    const mark = (...fields: string[]) => give({ ...units(...fields), copy: true });
+    const KEEP = "lets other apps keep a copy of «site» in «Units»";
+    expect(lines(null, mark("site")).slice(0, 2)).toEqual(["lets other apps read «site» in «Units»", KEEP]);
+    expect(lines(give(units("site")), mark("site"))).toEqual([KEEP]);
+    expect(lines(mark("site"), mark("site"))).toEqual([]);
+    expect(lines(mark("site"), mark("site", "phone"))).toEqual(["lets other apps read «Phone» in «Units»", "lets other apps keep a copy of «Phone» in «Units»"]);
+    expect(lines(mark("site"), give(units("site")))).toEqual(["stops new copies of «site» in «Units» by other apps"]);
+    expect(lines(mark("site"), base())).toEqual(["stops other apps from reading «site» in «Units»"]);
+    expect(lines(give(units("site")), give({ ...units("site"), copy: "yes" }))).toEqual(["changes the list of what other apps can read"]);
+  });
+  // Review of PR 5104. Mutations: `shown` reads the raw label, or `told` answers `shown`.
+  const phones = (...fields: Record<string, string>[]) => ({ ...base(), objects: [{ name: "pay", label: "Pay", fields }], exports: [{ object: "pay", fields: fields.map((f) => f.key) }] });
+  it("names the key for a label that shows nothing, and both for a label that two fields share", () => {
+    expect(lines(null, phones({ key: "salary", label: "\u200b\uFE0F" }, { key: "iban", label: "«»" }))[0]).toBe("lets other apps read «salary», «iban» in «Pay»");
+    expect(lines(null, phones({ key: "home", label: "Phone" }, { key: "work", label: "phone" }))[0]).toBe("lets other apps read «Phone (home)», «phone (work)» in «Pay»");
+    expect(lines(null, phones({ key: "salary", label: "iban" }, { key: "iban", label: "Bank" }))[0]).toBe("lets other apps read «iban (salary)», «Bank» in «Pay»");
+    const two = phones({ key: "a" });
+    expect(lines(null, { ...two, objects: [...two.objects, { name: "pay2", label: "Pay", fields: [] }] })[0]).toBe("lets other apps read «a» in «Pay (pay)»");
+  });
+  it("shows each new export past the cut, and counts only what it hides", () => {
+    const objects = Array.from({ length: 14 }, (_, i) => ({ name: `o${i}`, fields: [{ key: "a" }] }));
+    const doc = { ...base(), objects, views: [], actions: [], exports: objects.map((o) => ({ object: o.name, fields: ["a"] })) };
+    const said = diffLines(diffManifests(null, doc), 12, true);
+    expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
+    expect(said.slice(14)).toEqual(["and 14 more changes"]);
+  });
+  it.each(["reveal-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"] as const)("never cuts a %s line, which can open data", (kind) => {
+    const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
+    const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
+    const changes = [...plain(12), opens, ...plain(3)];
+    const said = diffLines(changes, 12);
+    expect(shownCount(changes, 12)).toBe(13);
+    expect(said).toHaveLength(14);
+    expect(said[12]).toBe(diffLines([opens], 1)[0]);
+    expect(said[13]).toBe("and 3 more changes");
+  });
+  it("takes a record type that goes from the version that had it, and survives a broken export", () => {
+    const gone = edit((m) => { m.objects = m.objects.filter((o) => o.name !== "units"); });
+    expect(lines(give(units("phone")), gone)[0]).toBe("stops other apps from reading «Phone» in «Units»");
+    expect(lines(base(), give(units("site"), 7, { object: 3 }, { object: "ghost", fields: ["x»y"] }))).toEqual([
+      "lets other apps read «site» in «Units»", "lets other apps read «xy» in «ghost»"]);
+  });
+});
 
 describe("what a publish opens (SHARE-2c-2)", () => {
   const pay = (level: string | undefined, reveal: string[] = [], role = "hr") => ({

@@ -3224,7 +3224,8 @@ class FlagRegistry(BaseSettings):
     # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses
     # it. `*` opens every org. Empty, the default, opens none: the catalog
     # holds no export, and the door answers `not_in_catalog`. Reader:
-    # `gateway.routes.studio.flags.app_exports_allowed`. A SIGHUP reload applies
+    # `acb_auth.agent_oauth.studio_exports_allowed`, for the gateway (through
+    # `routes.studio.flags.app_exports_allowed`) and the agent edge. A SIGHUP reload applies
     # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
     # declares such a read saves no record for a member who is not its owner,
     # unless the other app allows a copy (BRAIN-9c, `viewer.core_app`). Fences: tests/unit/test_studio_exports.py
