@@ -113,7 +113,7 @@ describe("the list and the field", () => {
     expect(personWords({ ...page("people").people[0], through: "copy" })).toBe("Uses a private copy of the app.");
   });
   it("the field offers people only, and nobody who has the share already", () => {
-    const entries = [{ kind: "person", id: "a@x.test", label: "Ana" }, { kind: "person", id: "b@x.test", label: "Ben" }, { kind: "group", id: "sales", label: "Sales" }] as never;
+    const entries = [{ subject: "a@x.test", displayName: "Ana", kind: "person" as const }, { subject: "b@x.test", displayName: "Ben", kind: "person" as const }, { subject: "group:sales", displayName: "Sales", kind: "group" as const, memberCount: 2 }];
     expect(personHits(entries, ["b@x.test"]).map((h) => h.id)).toEqual(["a@x.test"]);
   });
   it("what stands in front of a share", () => {

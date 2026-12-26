@@ -307,3 +307,44 @@ describe("who reads", () => {
     expect(drawn).toBe(before);
   });
 });
+
+/** Mutation 11: drop `old` from `createRolesFlow`. Three tests of this part turn red. */
+describe("the owner changes who has the app in the other tab", () => {
+  const change = (g: Awaited<ReturnType<typeof open>>) => { g.state.map = { accountant: ["org"] }; };
+  it("the list reads again, says nothing about somebody else, and the next save meets no 409", async () => {
+    const g = await open({ manager: [`rohan${K}`], accountant: ["org"] });
+    change(g);
+    await g.flow.refresh();
+    expect(g.flow.view()).toMatchObject({ problem: null, notice: null, busy: false });
+    expect(g.flow.view().answer!.map).toEqual({ accountant: ["org"] });
+    await g.flow.add("manager", "org", "x");
+    expect(puts(g)).toHaveLength(1);
+    expect(g.flow.view().notice).toBe(SAVED_WORDS);
+  });
+  it("a read that fails leaves a mark, so the next save reads first", async () => {
+    const g = await open({ manager: [`rohan${K}`], accountant: ["org"] });
+    change(g);
+    g.state.next.GET.push("drop");
+    await g.flow.refresh();
+    await g.flow.add("manager", "org", "x");
+    expect(puts(g)).toHaveLength(1);
+    expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
+  });
+  it("a refresh while a save runs reads after the save", async () => {
+    const g = await open();
+    const save = g.flow.add("manager", "org", "x");
+    await g.flow.refresh();
+    const n = g.state.calls.length;
+    await save;
+    expect(g.state.calls.slice(n).filter((c) => c.method === "GET").length).toBeGreaterThan(0);
+    await g.flow.add("accountant", "org", "x");
+    expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
+  });
+  it("a change that waits stays in the list", async () => {
+    const g = await open();
+    g.state.next.PUT.push({ status: 503, body: {} });
+    await g.flow.add("manager", "org", "x");
+    await g.flow.refresh();
+    expect(g.flow.view().changes).toHaveLength(1);
+  });
+});
