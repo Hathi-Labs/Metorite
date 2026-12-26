@@ -1019,6 +1019,29 @@ def _is_loose_path(rel: str, own_slug: str | None) -> bool:
     return is_loose_rel(rel)
 
 
+def _is_run_output(rel: str, own_slug: str | None) -> bool:
+    """True when *rel* is a file that a run of this chat saved (task 6875).
+
+    ``None`` (no tenant dir) never matches: that dir holds the reader's own
+    files. An upload in ``inputs/`` is a member's file and not a run's.
+    """
+    if own_slug is None:
+        return False
+    return str(rel or "").replace("\\", "/").lstrip("/").split("/")[0].lower() == "outputs"
+
+
+async def _hides_run_output(session_id: str, user: UserContext) -> bool:
+    """True when the chat holds a reply that this member may not read (task 6875).
+
+    A file has no label, so the label of the replies decides for each file that
+    a run saved in the chat. False while ``CHAT_REPLY_LABEL_ORGS`` is off.
+    Fence: ``tests/unit/test_reply_label_other_readers_r8.py``.
+    """
+    from gateway.routes.chat import hidden_reply_chats
+
+    return session_id in await hidden_reply_chats([session_id], user)
+
+
 def _chat_path_parts(rel: str) -> tuple[list[str], str] | None:
     """The parts of ``<inputs|outputs>/<thread slug>/<file>`` and the chat id
     that the slug names, else ``None`` (task 3598).
@@ -1085,6 +1108,14 @@ def _chat_thread_file(
         raise HTTPException(status_code=503, detail=room.denied("attach its files"))
     if room.unknown_session or not room.can_send:
         return None
+    if parts[0] == "outputs":
+        # Task 6875. This call is sync, so it cannot resolve the access of the
+        # caller. A person who was not in the run attaches no file of the chat.
+        from gateway.routes.chat import chats_with_a_hidden_reply
+
+        if chats_with_a_hidden_reply([session_id], email, None,
+                                     organization_id=organization_id):
+            return None
     ws = _tenant_agent_workspace(agent, organization_id)
     if ws is None:
         return None
@@ -1936,6 +1967,8 @@ async def get_workspace_tree(
             _hidden_skills, workspace, [f.path for f in files], own, _user.email,
         )
         files = [f for f in files if _skill_top(f.path, own) not in hidden]
+        if await _hides_run_output(session_id, _user):
+            files = [f for f in files if not _is_run_output(f.path, own)]
     return WorkspaceTree(session_id=session_id, root=str(workspace), files=files)
 
 
@@ -1977,6 +2010,8 @@ async def get_workspace_file(
     org = _user.organization_id
     own = _own_thread_slug(workspace, session_id, org)
     if _is_other_thread_path(rel, own):
+        raise HTTPException(status_code=404, detail="File not found")
+    if _is_run_output(rel, own) and await _hides_run_output(session_id, _user):
         raise HTTPException(status_code=404, detail="File not found")
     # WS-43v: a skill folder that is not this member's answers as absent, and
     # BEFORE the fault-in, so the store cannot restore it either.
@@ -2228,6 +2263,8 @@ async def stream_artifact_events(
             while True:
                 try:
                     payload = await asyncio.wait_for(q.get(), timeout=30.0)
+                    if await _hides_run_output(session_id, _user):
+                        continue  # task 6875: the event names a file of a run
                     yield f"data: {json.dumps({'type': 'custom', 'name': payload['name'], 'data': payload})}\n\n"
                 except TimeoutError:
                     # heartbeat keep-alive
@@ -2726,6 +2763,9 @@ async def get_workspace_history(
             elif not (first.get("session_id") == session_id == r.get("session_id")):
                 continue
         kept.append(r)
+    if any(_is_run_output(str(r.get("path") or ""), own) for r in kept) and (
+            await _hides_run_output(session_id, _user)):
+        kept = [r for r in kept if not _is_run_output(str(r.get("path") or ""), own)]
     return {"history": kept}
 
 

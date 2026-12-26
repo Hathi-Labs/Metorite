@@ -93,6 +93,10 @@ NOT_OWN_CHAT = ("Past chats are read only in the member's own chat, and this run
 #: to itself only. Else its answers came into another chat of the member, and
 #: the member can share that chat. ``:here`` is the chat of the run, from the
 #: run binding. A chat that read mail is not held.
+#:
+#: Task 6875: with ``CHAT_REPLY_LABEL_ORGS`` on (``:labels``), a reply of a
+#: shared chat comes back only to a person who was in that run. It is stricter
+#: than the chat itself, which also shows it to a person with the same access.
 _SEARCH_HEAD = """
 SELECT m.role,
        m.content,
@@ -114,6 +118,11 @@ SELECT m.role,
 """
 _SEARCH_TAIL = """
    AND (s.team_chat_read_at IS NULL OR s.id = :here)
+   AND (NOT CAST(:labels AS boolean)
+        OR COALESCE(m.authority->>'v', '') <> '2'
+        OR jsonb_array_length(COALESCE(m.authority->'caps', CAST('[]' AS jsonb))) = 0
+        OR COALESCE(m.authority->'members', CAST('[]' AS jsonb))
+           @> to_jsonb(lower(CAST(:uid AS text))))
    AND NOT (
        COALESCE(s.history_visibility, 'full') = 'since_join'
        AND EXISTS (
@@ -269,6 +278,7 @@ async def query_history(
         "limit": lim,
         "offset": start,
         "here": _this_chat(),
+        "labels": False,
     }
 
     # H-201 (``projects_ai_chat.md`` §21.13). ``chat_message`` and
@@ -286,9 +296,11 @@ async def query_history(
 
     try:
         from gateway.rooms import SESSION_VISIBLE_SQL
-        from orchestrator.executor import _graph_session_opener_current
+        from gateway.routes.chat import reply_label_on
+        from orchestrator.executor import _current_run_org, _graph_session_opener_current
 
         _open = _graph_session_opener_current()
+        params["labels"] = reply_label_on(_current_run_org())
     except Exception as exc:
         return f"query_history failed: {exc}"
     if _open is None:

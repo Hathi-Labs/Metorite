@@ -1196,6 +1196,49 @@ def _events_for_reader(events: list[Any], run_member: Any, viewer: str) -> list[
             if not (isinstance(e, dict) and e.get("name") in RUN_MEMBER_ONLY_EVENTS)]
 
 
+def _label_gap(
+    authority: Any, viewer: str, held: frozenset[str] | None, reader: Any, check: bool,
+) -> list[str]:
+    """What *viewer* lacks of the label of one reply. Empty: the reply shows."""
+    if not isinstance(authority, dict):
+        return []
+    if viewer.strip().lower() in (authority.get("members") or []):
+        return []
+    caps = [c for c in (authority.get("caps") or []) if isinstance(c, str)]
+    if not caps:
+        return []
+    if authority.get("v") == 2:
+        from acb_auth import label_missing
+
+        denied = [d for d in (authority.get("denied") or []) if isinstance(d, str)]
+        return label_missing(caps, denied, reader) if check else []
+    return [c for c in caps if held is None or c not in held]
+
+
+def chats_with_a_hidden_reply(
+    session_ids: list[str], viewer: str, reader: Any, *, organization_id: str | None,
+) -> set[str]:
+    """The chats of *session_ids* that hold a reply which *viewer* may not read.
+
+    Task 6875. The text of such a reply is also in the preview of the chat list
+    and in the files of the chat, and neither has a label. So the callers hide
+    them for this person. It reads nothing while :func:`reply_label_on` is off.
+    A fault raises, and the caller hides. *reader* is :func:`reader_access`.
+    """
+    if not session_ids or not reply_label_on(organization_id):
+        return set()
+    from acb_graph import tenant_session  # noqa: PLC0415
+    from sqlalchemy import text  # noqa: PLC0415
+
+    with tenant_session(organization_id) as s:
+        rows = s.execute(text(
+            "SELECT DISTINCT session_id, authority FROM chat_message "
+            "WHERE session_id = ANY(:ids) AND authority IS NOT NULL "
+            "AND authority->>'v' = '2'"), {"ids": list(session_ids)}).fetchall()
+    return {r.session_id for r in rows
+            if _label_gap(r.authority, viewer, None, reader, True)}
+
+
 #: What a hidden reply keeps of its row: who and when, and no content.
 _STUB_FIELDS = ("id", "role", "timestamp", "authorEmail", "authorKind", "runMemberEmail")
 
@@ -1240,21 +1283,7 @@ def _render_message(
         "runMemberEmail": run_member,
     }
 
-    authority = getattr(r, "authority", None)
-    if not isinstance(authority, dict):
-        return body
-    if viewer.strip().lower() in (authority.get("members") or []):
-        return body
-    caps = [c for c in (authority.get("caps") or []) if isinstance(c, str)]
-    if not caps:
-        return body
-    if authority.get("v") == 2:
-        from acb_auth import label_missing
-
-        denied = [d for d in (authority.get("denied") or []) if isinstance(d, str)]
-        missing = label_missing(caps, denied, reader) if check else []
-    else:
-        missing = [c for c in caps if held is None or c not in held]
+    missing = _label_gap(getattr(r, "authority", None), viewer, held, reader, check)
     if not missing:
         return body
 
@@ -1827,10 +1856,19 @@ def _attribute(
 async def list_sessions(
     user: UserContext = Depends(get_current_user),
 ) -> list[dict]:
-    return await asyncio.to_thread(
+    listed = await asyncio.to_thread(
         _get_sessions, user.email or "default",
         organization_id=user.organization_id,
     )
+    # Task 6875: the preview is the start of the last reply. It has no label of
+    # its own, so a chat with a reply that this member may not read shows none.
+    if listed and reply_label_on(user.organization_id):
+        hidden = await hidden_reply_chats(
+            [i["id"] for i in listed if i["lastPreview"]], user)
+        for item in listed:
+            if item["id"] in hidden:
+                item["lastPreview"] = None
+    return listed
 
 
 @router.post("/sessions", status_code=status.HTTP_200_OK, summary="Upsert a chat session")
@@ -2126,6 +2164,23 @@ async def reader_access(email: str, organization_id: str | None) -> Any:
     except Exception as exc:  # the class only
         _log.warning("chat.reader_access_failed", error_type=type(exc).__name__)
         return None
+
+
+async def hidden_reply_chats(session_ids: list[str], user: UserContext) -> set[str]:
+    """:func:`chats_with_a_hidden_reply` for a signed-in member. Never raises:
+    a fault names each chat, so the caller hides (fail closed)."""
+    if not reply_label_on(user.organization_id):
+        return set()
+    email = user.email or ""
+    try:
+        return await asyncio.to_thread(
+            chats_with_a_hidden_reply, session_ids, email,
+            await reader_access(email, user.organization_id),
+            organization_id=user.organization_id,
+        )
+    except Exception as exc:  # the class only
+        _log.warning("chat.hidden_reply_read_failed", error_type=type(exc).__name__)
+        return set(session_ids)
 
 
 async def _held_permissions(
