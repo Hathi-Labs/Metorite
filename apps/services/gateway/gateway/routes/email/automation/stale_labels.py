@@ -279,6 +279,8 @@ class WatchedProvider:
         self.report = PushReport()
         #: Each refusal, for the sweep: one can name the whole mailbox.
         self.faults: list[Exception] = []
+        #: The messages that took the last call that named them.
+        self.told: set[str] = set()
 
     async def set_labels(
         self, pmid: str, add: list[str] | None = None,
@@ -289,7 +291,9 @@ class WatchedProvider:
         except Exception as exc:
             self.report.refused += 1
             self.faults.append(exc)
+            self.told.discard(pmid)
             raise
+        self.told.add(pmid)
         self.report.removed.update(remove or ())
         self.report.worn.update(add or ())
 
@@ -331,16 +335,24 @@ async def mark_pushed(
                      error_type=type(exc).__name__)
 
 
-async def open_again(account_id: str, act: Any) -> None:
+async def open_again(account_id: str, act: Any, *, opened: Any = None) -> Any:
     """The label sweep sent labels of *act*, and a newer status owns the thread
     now (task 6797). A label of *act* can stay at the server when the repair of
     the caller fails. The next sync could learn it, and the sweep takes only an
     open act. So the newer status becomes an open act that replaced the status
     labels of *act*. A push that no message refuses closes it again.
 
+    The label learner calls it too, when its repair is refused or cannot start
+    (task 6778). *act* then names the thread and the replaced labels only.
+
+    Returns the stamp of the status that is open now, or None. A caller that
+    calls it again gives that as *opened*. A push can have closed that status in
+    between, and with the same stamp it keeps its list.
+
     - It reads the status under the lock, so it opens the newest one.
     - The label of the status now is not in the list, and no cleanup label is: a
-      rule can have put it on since. "Follow-up" names no status.
+      rule can have put it on since. "Follow-up" names no status. ⚠️ So a newer
+      act that was whole loses its cleanup labels (a known limit, §6.6).
     - A label that the app still shows is not in the list. Its label step comes
       later than the sends of the caller, or the write brings no label at all
       (Auto-run off), and the app and the server then agree.
@@ -364,12 +376,13 @@ async def open_again(account_id: str, act: Any) -> None:
                     text(f"{_ACT_SQL} FOR NO KEY UPDATE"),
                     {"aid": account_id, "tid": act.thread_id})).fetchone()
                 if now is None:
-                    return
+                    return None
                 worn = await _worn(db, account_id, act.thread_id)
                 old = ours.difference({_label_of(now.status)}, *worn.values())
                 if not old:
-                    return
-                keep = set(now.labels_before or ()) if now.open else set()
+                    return now.classified_at if now.open else None
+                keep = (set(now.labels_before or ())
+                        if now.open or now.classified_at == opened else set())
                 await db.execute(text(
                     "UPDATE email_thread_status SET labels_pushed_at = "
                     "classified_at, labels_before = CAST(:old AS text[]), "
@@ -377,11 +390,12 @@ async def open_again(account_id: str, act: Any) -> None:
                     "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid"
                 ), {"aid": account_id, "tid": act.thread_id,
                     "old": sorted(old | keep)})
-            return
+            return now.classified_at
         except Exception as exc:
             why = type(exc).__name__
     _log.warning("email.stale_label_not_opened", account_id=account_id,
                  thread_id=act.thread_id, error_type=why)
+    return None
 
 
 # ── The verdict of a sync ────────────────────────────────────────────────────
@@ -752,6 +766,21 @@ async def show_here(db: Any, act: Any, row: Any, after: set[str]) -> None:
             "  WHERE NOT (c = ANY(CAST(:gone AS text[])))"
             ") || CAST(:add AS text[]), updated_at = now() "
             "WHERE id = :id"), {"id": row.id, "gone": gone, "add": add})
+
+
+async def show_more(
+    db: Any, account_id: str, labels: dict[str, list[str]],
+) -> None:
+    """Add *labels*, ``{provider id: labels}``, to the local rows that do not show
+    them. The block holds the rows."""
+    for pmid, add in labels.items():
+        await db.execute(text(
+            "UPDATE email_messages SET categories = COALESCE(categories, '{}') "
+            "|| CAST(:add AS text[]), updated_at = now() "
+            "WHERE account_id = CAST(:aid AS uuid) "
+            "AND provider_message_id = :pmid "
+            "AND NOT COALESCE(categories, '{}') && CAST(:add AS text[])"
+        ), {"aid": account_id, "pmid": pmid, "add": add})
 
 
 async def replace_each(
