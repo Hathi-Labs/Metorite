@@ -68,6 +68,7 @@ from gateway.routes.studio.packages import (
     _draft_author,
     _files_sha_sent,
     _forbidden,
+    _given_between,
     _installed_consent,
     _InstallMove,
     _job_failed,
@@ -217,18 +218,20 @@ def _waits(backup: data_backups.Backup, live: int) -> dict[str, Any]:
     return {**out, "prepared_version": None} if (out["prepared_version"] or live) < live else out
 
 
-def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[str, Any],
-           now: Iterable[Any]) -> dict[str, Any]:
+async def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[str, Any],
+                 now: Iterable[Any]) -> dict[str, Any]:
     """S3f. What a restore opens and closes, in the shape of the prepared version: from the manifest
     *live* over the rows *was* to the manifest *after* over the rows *now*. The sync cannot say it,
-    because the old ``access`` is on the rows before the sync runs."""
+    because the old ``access`` is on the rows before the sync runs. ``exported`` and ``copied`` name what
+    other apps can read and copy again, as a publish names it (task 6900)."""
     old, new = with_levels(live, _stored_levels(was)), with_levels(after, _stored_levels(now))
     revealed, lowered = raw_opened(old, new)
     # The label of the live version wins, because the owner knows it (:func:`read_prepared`).
     labels = {o["name"]: o.get("label") or o["name"]
               for m in (after, live) for o in (m or {}).get("objects") or []}
     return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered],
-                     "chat_readers": [list(r) for r in raw_chat_opened(old, new)]},
+                     "chat_readers": [list(r) for r in raw_chat_opened(old, new)],
+                     **await _given_between(old, new)},
             "more_roles": _more_roles(old, new),
             "closed_objects": closed_objects(old, new), "labels": labels}
 
@@ -264,7 +267,7 @@ async def _restore_opens(db: Any, user: UserContext, pid: str,
             # With no new version, the restore can even give the data mark of that version back.
             "ends_prepared": sorted(n for n in waits if n > (number or 0)) if made else [],
             "shared_people": shared, "tree_sha": await store.read_tree_sha(db, user.email, pid),
-            **_opens(live and live.manifest, now, fitted.manifest, rows)}
+            **await _opens(live and live.manifest, now, fitted.manifest, rows)}
 
 
 def _objects_of(version: store.PackageVersion | None) -> Sequence[Any]:
@@ -605,7 +608,7 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                               for o, k in fitted.cold],
                 "stale_views": await views_store.stale_views(
                     db, user.email, package_id=pid, tables=keys),
-                **_opens(live and live.manifest, before, fitted.manifest,
+                **await _opens(live and live.manifest, before, fitted.manifest,
                          await objects_store.list_objects(db, pid)),
                 **await _reach_out(db, user, pid, version.version)})
             await data_restore.finish(

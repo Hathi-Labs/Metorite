@@ -139,7 +139,8 @@ describe("the prepared version at the press of Publish (S3d)", () => {
 
 describe("who sees what after a restore (S3f, task 6864)", () => {
   const RESTORE = {
-    sync: { revealed: [["case", "hr", "pay"], ["case", "*", "iban"]], lowered: [], chat_readers: [["case", "hr", "note"]] }, closed_objects: ["staff"],
+    sync: { revealed: [["case", "hr", "pay"], ["case", "*", "iban"]], lowered: [], chat_readers: [["case", "hr", "note"]],
+      exported: [["case", "qty"]], copied: [["case", "qty"], ["case", "site"]] }, closed_objects: ["staff"],
     labels: { case: "Case", staff: "Staff" }, live_version: 4, more_roles: [["case", "total"]], ends_prepared: [5, 6],
   };
   it("names each role and field before the press", async () => {
@@ -147,6 +148,9 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
     expect(await readRestore("p", "b1", f)).toEqual({
       opens: ["The role «hr» will read the field «pay» in «Case».", "Every member who reaches the app will read the field «iban» in «Case».",
         "The role «hr» will read the field «note» in «Case» in the AI chat too.",
+        // Task 6900.
+        "Other apps can read «qty» in «Case», with the access of the person who uses them.",
+        "Other apps can keep a copy of «qty», «site» in «Case». The owner of such an app can read the copy, and that app can give it to other apps.",
         "A member with more than one role will read the field «total» in «Case»."],
       backupId: "b1", liveVersion: 4,
       ends: [5, 6].map((n) => `Version ${n} waits for your Publish. It cannot go live after this restore, and the undo does not bring it back.`),
@@ -177,6 +181,8 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
       "The backup is back, as version 5. The role «hr» reads the field «pay» in «Case» now."
       + " Every member who reaches the app reads the field «iban» in «Case» now."
       + " The role «hr» reads the field «note» in «Case» in the AI chat too now."
+      + " Other apps can read «qty» in «Case», with the access of the person who uses them."
+      + " Other apps can keep a copy of «qty», «site» in «Case». The owner of such an app can read the copy, and that app can give it to other apps."
       + " A member with more than one role reads the field «total» in «Case» now."
       + " «Staff» closed: a person with no role for it no longer sees its records.");
   });

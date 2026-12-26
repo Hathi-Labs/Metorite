@@ -16014,7 +16014,7 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     out += [f"A member with more than one role {reads} {field(table, key)}." for table, key in parts[2]]
     out += [("A member with more than one role" if role == MORE else f"The role {_shown(_clip(role, 60))}")
             + f" {reads} {field(table, key)} in the AI chat too." for table, role, key in parts[3]]
-    # BRAIN-9d and BRAIN-9c. Only a prepared version names them.
+    # BRAIN-9d and BRAIN-9c. A restore names them too (task 6900).
     out += [f"Other apps can read {field(table, key)}, with the access of the person who uses them."
             for table, key in parts[4]]
     out += [f"Other apps can keep a copy of {field(table, key)}. {_COPY_HOW}" for table, key in parts[5]]

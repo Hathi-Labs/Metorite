@@ -1133,6 +1133,51 @@ def test_r8_a_restore_says_who_reads_a_sensitive_field_in_the_chat(world, monkey
     assert detail["chat_readers"] == ["case.hr.pay"] and "revealed" not in detail
 
 
+def test_r8_a_restore_says_what_other_apps_read_again(world, monkeypatch) -> None:  # noqa: F811
+    """Task 6900. The backup exports three fields, and the live version one. The owner reads what comes back
+    before the press, and the answer and the audit row say it too. A field that is sensitive now is not
+    given, so no line names it. A publish that changes its exports only has an audit row. Mutations: no
+    ``_given_between`` in ``_opens``, or only ``result.changed`` in ``_sync_audited`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            d["exports"] = [{"object": "case", "fields": ["status", "qty", "pay"], "copy": True}]
+        _ok(await _publish(world, await _draft(world, first), None))
+        bid = (await _export(world))["backup_id"]
+
+        def second(d: Any) -> None:
+            d["exports"] = [{"object": "case", "fields": ["status"]}]
+        _ok(await _publish(world, await _draft(world, second), None))
+
+        def third(d: Any) -> None:
+            _object(d, "case")["fields"][3]["sensitivity"] = "personal"
+        _ok(await _publish(world, await _draft(world, third), None))
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        done = _ok(await _restore(world, bid, agent=False))
+        undo = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=done["before_backup_id"])
+        # The records and the tables stay, and the export of a field comes back.
+        _ok(await _publish(world, await _draft(world, lambda d: d.pop("exports")), None))
+        _ok(await _publish(world, await _draft(
+            world, lambda d: d.update(exports=[{"object": "case", "fields": ["qty"]}])), None))
+        return early["restore"], done, undo["restore"]
+
+    early, done, undo = _run(world, go)
+    assert early["sync"] == done["sync"] == {
+        "revealed": [], "lowered": [], "chat_readers": [],
+        "exported": [["case", "qty"]], "copied": [["case", "qty"], ["case", "status"]]}
+    assert not {"exported", "copied"} & undo["sync"].keys(), "the undo gives nothing"
+    [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                                "AND detail->>'op' = 'package.data_restore'", p=world.pid)
+    assert detail["exported"] == ["case.qty"] and detail["copied"] == ["case.qty", "case.status"]
+    rows = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                         "AND detail->>'op' = 'package.objects_sync' AND detail ? 'exported' "
+                         "ORDER BY app_version", p=world.pid)
+    assert [r["exported"] for (r,) in rows] == [["case.pay", "case.qty", "case.status"], ["case.qty"]]
+    assert rows[1][0]["fields"] == [], "a publish that changes its exports only has a row"
+
+
 def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> None:  # noqa: F811
     """S3f. `total` adds two personal fields, and `hr` and `boss` read one each. The backup reveals
     `total` to `hr`, who still needs both. So no role reads it alone, and a member with both roles does.

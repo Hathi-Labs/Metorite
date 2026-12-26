@@ -1573,7 +1573,7 @@ MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
                           "record_problems", "problem_count", "stale_views", "stale_workflows",
                           "revealed", "lowered", "chat_readers"})
 
-#: BRAIN-9d and BRAIN-9c. The outputs of ``studio_publish`` that name what other apps can
+#: BRAIN-9d and BRAIN-9c. The outputs of a publish and of a restore that name what other apps can
 #: read now, and what they can keep a copy of now.
 EXPORTED_KEYS = ("exported", "copied")
 
@@ -10756,7 +10756,7 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _exported_out(ctx: Context, sync: Mapping[str, Any]) -> dict[str, Any]:
-    """:data:`EXPORTED_KEYS` of a publish. No key when it gives nothing new, or while the
+    """:data:`EXPORTED_KEYS` of a publish or a restore. No key when it gives nothing new, or while the
     flag is off, because no app can read an export then."""
     if not agent_oauth.studio_exports_allowed(ctx.caller.lookup.organization_id):
         return {}
@@ -11410,6 +11410,15 @@ _STUDIO_RESTORE_OUTPUT: dict[str, Any] = _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
 })
 
+# Task 6900. Not required, as in a publish: only a restore that gives a field holds it.
+_STUDIO_RESTORE_OUTPUT["properties"] |= {key: {
+    "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
+    "description": text} for key, text in zip(EXPORTED_KEYS, (
+        "Each field that other Studio apps can read again after this restore. Tell the member"
+        " about them.",
+        "Each field that other Studio apps can keep a copy of again after this restore. Tell the"
+        " member about them."), strict=True)}
+
 
 def _names_out(value: Any) -> list[str | None]:
     return [shaped(n, _OBJECT_NAME_RE) for n in value] if isinstance(value, list) else []
@@ -11453,6 +11462,7 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
                       for u in _dicts(out.get("unindexed"))],
         "revealed": _sync_rows(out, "revealed", ("object", "role", "field")),
         "chat_readers": _sync_rows(out, "chat_readers", ("object", "role", "field")),
+        **_exported_out(ctx, out["sync"] if isinstance(out.get("sync"), dict) else {}),
         "more_roles": _sync_rows({"sync": out}, "more_roles", ("object", "field")),
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
                          "name": untrusted(v.get("name")) or untrusted("")}

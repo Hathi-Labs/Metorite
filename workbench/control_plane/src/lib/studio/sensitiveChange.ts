@@ -2,7 +2,7 @@
  * What a version opens and closes, in words, for a box that asks the owner first (`ai_studio.md` §6.9):
  * the Publish box of a prepared version (STU-MCP S3d) and the Restore box of a backup (S3f, task 6864).
  *
- * The server gives `sync.revealed`, `sync.lowered`, `sync.chat_readers`, `closed_objects` and `labels`. A field and a role keep the
+ * The server gives `sync.revealed`, `sync.lowered`, `sync.chat_readers`, `sync.exported`, `sync.copied`, `closed_objects` and `labels`. A field and a role keep the
  * name that the server wrote, so no label hides them. A table shows its label.
  * Pure of React. Fence: `dataBackups.test.ts` and `preparedVersion.test.ts`.
  */
@@ -40,7 +40,8 @@ export function opensAndCloses(raw: Record<string, unknown>, when: "ahead" | "do
       : `A member with more than one role reads the field «${key}» in «${named(table)}» now.`));
   return {
     opens: [...(when === "ahead" ? openedLines(sync, named)
-      : openedLines({ revealed: labelled(sync.revealed), lowered: labelled(sync.lowered), chat_readers: labelled(sync.chat_readers) })), ...both],
+      : openedLines({ revealed: labelled(sync.revealed), lowered: labelled(sync.lowered), chat_readers: labelled(sync.chat_readers),
+        exported: labelled(sync.exported), copied: labelled(sync.copied) })), ...both],
     closes: list(raw.closed_objects).filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => `«${named(t)}» ${when === "ahead" ? "closes" : "closed"}: ${NO_ROLE_LOSES}.`),
   };

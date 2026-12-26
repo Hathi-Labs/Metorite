@@ -391,12 +391,15 @@ def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
     """Task 6886. Two lanes gave the prepared version a new list, and the tool left it out with no word. So each
     key that ``backups.py`` puts in a ``sync`` is one that ``_bkp_change`` reads. Mutation: drop one -> red."""
     from gateway.routes.studio import backups
+    from gateway.routes.studio.packages import GIVEN_KEYS
+
     asked = set(re.findall(r'sync\.get\("(\w+)"', inspect.getsource(st._bkp_change)))
-    source = inspect.getsource(backups)
-    [kept] = re.findall(r'if k in \(([^)]*)\)', source)
-    given = set(re.findall(r'"(\w+)"', kept)) | {"chat_readers"}
-    assert {"revealed", "lowered", "exported"} <= given and '"chat_readers": ' in source
-    assert given == asked
+    # The restore and the prepared version each build their own ``sync``: read the whole of both.
+    for door, end, more in ((backups._opens, '"more_roles"', set(GIVEN_KEYS)),
+                            (backups.read_prepared, '"closed_objects"', set())):
+        [block] = re.findall(r'"sync": \{(.*?)' + end, inspect.getsource(door), re.DOTALL)
+        assert set(re.findall(r'"(\w+)"', block)) - {"answer", "sync"} | more == asked, door.__name__
+    assert "_given_between(old, new)" in inspect.getsource(backups._opens)
 
 
 @pytest.mark.parametrize(("over", "words"), [

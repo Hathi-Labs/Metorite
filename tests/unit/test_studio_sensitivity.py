@@ -854,6 +854,9 @@ def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
     out = packages._sync_out(chat)
     assert out["chat_readers"] == [["pay", "hr", "iban"], ["pay", "+", "total"]] and "revealed" not in out
     assert packages._sync_audit(1, chat)["chat_readers"] == ["pay.hr.iban", "pay.+.total"]
+    # Task 6900. What other apps can read and copy now is in the row too.
+    row = packages._sync_audit(1, one, {"exported": [["pay", "name"]], "copied": [["pay", "name"]]})
+    assert row["exported"] == row["copied"] == ["pay.name"] and "exported" not in packages._sync_audit(1, one, {})
     assert _opened(out)["opened"] == [
         "Role «hr» reads «pay».«iban» in the AI chat now.",
         "A member with more than one role reads «pay».«total» in the AI chat now."]
