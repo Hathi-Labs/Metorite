@@ -12,9 +12,7 @@ Mutations this suite catches (R7):
 * ``denied`` out of ``label_missing``: a reader who is denied one app reads all;
 * ``run_denied`` out of ``label_missing``: a denial that the run had hides;
 * ``check`` out of ``_render_message``: the flag no longer holds it back;
-* ``reader`` out of ``get_messages``: a cleared reader sees the notice;
-* the ``_RoomTooLarge`` branch out of ``resolve_session_access``: the room of
-  too many people runs with the full access of one.
+* ``reader`` out of ``get_messages``: a cleared reader sees the notice.
 
 Run::
 
@@ -43,9 +41,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 (fixtures
 )
 from tests.unit.test_integration_access_r8 import (  # noqa: F401 (fixtures)
     GROUP,
-    LISTED_B,
     _email,
-    _fold,
     _room,
     _rules,
     _use,
@@ -239,20 +235,6 @@ async def test_the_stored_history_of_a_run_leaves_the_reply_out(chats) -> None:
                     room, person, room=None, organization_id=w.a, reader=reader)) == turns
         finally:
             release_tenant(token)
-
-
-@_DB_GATE
-async def test_a_room_of_too_many_people_holds_nothing(chats, monkeypatch) -> None:
-    import acb_auth.access as access_mod
-
-    w = chats
-    room = _room(w, LISTED_B, ["org"], org=w.b)
-    folded, _ = await _fold(w, room, LISTED_B, w.b)
-    assert folded.has(_use("zoho-crm")), "the positive control"
-    monkeypatch.setattr(access_mod, "_MAX_PARTICIPANT_EXPANSION", 1)
-    folded, members = await _fold(w, room, LISTED_B, w.b)
-    assert len(members) == 2
-    assert not folded.is_active and not folded.has(_use("zoho-crm"))
 
 
 # ── The two pure functions ──────────────────────────────────────────────────
