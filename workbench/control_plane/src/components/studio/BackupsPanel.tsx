@@ -121,7 +121,7 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
     setProblem({ message: end.message, lines: end.kind === "refused" ? end.problems : [] });
     // The refused job is over, so the next press starts a new one.
     if (end.kind === "refused") {
-      setAsked({ ...asked, key: crypto.randomUUID() });
+      setAsked({ ...asked, key: crypto.randomUUID(), ran: false });
       // The app can differ now, so the box reads the change again.
       void check(asked.row, true);
       // A refusal can keep the backup, so its expiry changes.

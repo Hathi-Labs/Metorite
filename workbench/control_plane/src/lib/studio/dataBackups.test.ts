@@ -189,5 +189,7 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
     expect(panel).toContain("{change.ends.map((line) =>");
     expect(panel).toContain("setAsked({ ...asked, ran: true });");
     expect(panel).toContain("ran: asked.ran });");
+    // No job of a new key ran yet, so the mark never goes on to it.
+    expect(panel).toContain("setAsked({ ...asked, key: crypto.randomUUID(), ran: false });");
   });
 });
