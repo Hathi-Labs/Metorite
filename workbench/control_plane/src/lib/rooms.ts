@@ -356,3 +356,9 @@ export function capabilityLabel(capability: string): string {
     .join(" ");
   return domain === "agents" ? `${pretty} (agent)` : pretty;
 }
+
+/** The people that lack a capability, as a short list: at most five names. */
+export function shortNames(emails: readonly string[], most = 5): string {
+  const names = emails.slice(0, most).map((m) => m.split("@")[0]).join(", ");
+  return emails.length > most ? `${names} +${emails.length - most} more` : names;
+}

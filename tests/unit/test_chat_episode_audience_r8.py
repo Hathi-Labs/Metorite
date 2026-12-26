@@ -232,6 +232,32 @@ def test_a_run_inside_an_open_chat_states_its_own_audience(stores) -> None:
     assert executor.run_is_org_readable() is False
 
 
+@pytest.mark.parametrize("org_room", [False, True])
+def test_a_chat_run_binds_the_audience_that_the_route_gives(monkeypatch, org_room) -> None:
+    """Task 6172. The one door that may say True hands it to the bind."""
+    from orchestrator import executor
+
+    class _Bound(Exception):
+        pass
+
+    seen: list[tuple[Any, Any]] = []
+
+    def bind(solo: Any, org: Any = False) -> Any:
+        seen.append((solo, org))
+        raise _Bound
+
+    monkeypatch.setattr(executor, "_bind_org_room", bind)
+
+    async def start() -> None:
+        async for _ in executor.run_agent_stream(
+                "orchestrator", {"message": "hi"}, solo_room=False, org_room=org_room):
+            pass
+
+    with pytest.raises(_Bound):
+        asyncio.run(start())
+    assert seen == [(False, org_room)]
+
+
 @pytest.mark.parametrize("open_chat", [False, True])
 def test_the_two_shared_memories_follow_the_audience(monkeypatch, open_chat: bool) -> None:
     """Task 6172. The agent memory and the org memory have the same readers as
