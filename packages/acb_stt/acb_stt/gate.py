@@ -10,8 +10,8 @@ asks its door ``POST /v1/ai/allowed``. ⚠️ The gate meters nothing. The move 
 these calls to the metered door is a billing change, and the owner decides it
 (``projects_ai_chat.md`` §31.8).
 
-⚠️ Do not read ``organization.registry_capabilities`` for this. Sign-in writes
-it, so it is stale for a background job (``customer_console.md`` §6A.10c).
+⚠️ Do not use the copy of the capabilities on this box. Sign-in writes it, so it is
+stale for a background job. Spec: ``customer_console.md`` §6A.10d.
 
 Fence: ``tests/unit/test_stt_lifecycle_gate.py``.
 """
