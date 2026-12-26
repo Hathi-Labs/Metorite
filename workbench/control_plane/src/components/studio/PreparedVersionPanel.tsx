@@ -95,8 +95,8 @@ function PreparedVersionPanel({ state }: { state: PreparedState }) {
         <p className="mt-1 text-muted-foreground">A backup of the current data stays, so you can undo this in Backups.</p>
       </section>
       {p.opens.length > 0 ? (
-        <section aria-label="Sensitive fields that this version opens">
-          <h3 className="mb-1 font-medium text-foreground">Sensitive fields that this version opens</h3>
+        <section aria-label="What this version opens">
+          <h3 className="mb-1 font-medium text-foreground">What this version opens</h3>
           <ul className="list-disc space-y-0.5 pl-4 text-foreground">
             {p.opens.map((line) => <li key={line} className="break-words">{line}</li>)}
           </ul>

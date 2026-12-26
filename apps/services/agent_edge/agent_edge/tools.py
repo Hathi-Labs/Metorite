@@ -10642,9 +10642,10 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
 # BRAIN-9d. Not required: an answer holds it only when the publish gives a new field.
 _STUDIO_PUBLISH_OUTPUT["properties"][EXPORTED_KEY] = {
     "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
-    "description": "Each field that this version newly lets other Studio apps read. Tell the member"
-                   " about them. When created is false, it is absent, and exports of app.json names"
-                   " what the live version gives."}
+    "description": "Each field that this version newly lets other Studio apps read. With state"
+                   " prepared, that starts at the press. Tell the member about them. When the draft"
+                   " was live already, it is absent, and exports of app.json names what the live"
+                   " version gives."}
 
 # S3b-2. No one is required: an answer holds them only after a call with backup_id.
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
