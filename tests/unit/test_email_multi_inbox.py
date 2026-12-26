@@ -283,6 +283,11 @@ def two_mailboxes(promoted, app_engine, monkeypatch):  # noqa: F811
         entered.append(account_id)
         return provider, None, owner
 
+    async def _signs_in() -> bool:
+        return True
+
+    provider.authenticate, provider.credentials_dirty = _signs_in, lambda: False
+
     monkeypatch.setattr(send, "_provider_for_account", _load)
     me = UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=p.org_b)
     app_dsn = p.app_url.render_as_string(hide_password=False)

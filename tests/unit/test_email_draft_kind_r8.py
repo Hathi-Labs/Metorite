@@ -1030,7 +1030,7 @@ async def test_a_compact_signature_from_before_an_edit_goes_once(
 
     monkeypatch.setattr(m.box, "provider", provider)
     monkeypatch.setattr(core, "provider_session", drafting.provider_session)
-    monkeypatch.setattr(send_mod, "provider_session", drafting.provider_session)
+    put_sender(monkeypatch, send_mod, SimpleNamespace(send_message=provider().send_message))
     quote = _FWD if answer == "forward" else _CHAIN
     want = _signed("Hi.", short, quote)
     await _save(m, to=[RAVI], subject="Quote", body=_signed("Hi.", "", quote), **extra)

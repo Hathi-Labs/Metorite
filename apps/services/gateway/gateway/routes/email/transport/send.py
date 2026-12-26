@@ -517,13 +517,12 @@ async def record_sent_act(user: UserContext, *, act: str, **fields: Any) -> None
     log names the class only. The write has a limit, because the member waits.
     Dark behind MEMBER_ACTIONS_ORGS: with it off, no session opens."""
     try:
-        org = member_actions.org_of(user)
-        if not member_actions.enabled_for(org):
+        if not member_actions.enabled_for(member_actions.org_of(user)):
             return
         async with asyncio.timeout(WRITE_AGAIN_SECS), _tenant_session() as db:
             await member_actions.record_act(
-                db, org=org, member=user.email or "", app="email", act=act,
-                via="app", item_kind="email", **fields)
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act=act, via="app", item_kind="email", **fields)
     except Exception as exc:  # the class only: the text can hold a value
         _log.warning("email.sent_act_not_recorded", act=act, error=type(exc).__name__)
 

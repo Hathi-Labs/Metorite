@@ -50,6 +50,7 @@ import pytest
 from acb_auth.roles import UserContext, UserRole
 from fastapi import HTTPException
 from gateway.routes.email.transport import forward as fwd
+from gateway.routes.email.transport import send as snd
 
 from tests.unit._attachment_provider import put_provider, put_sender
 from tests.unit._sql_match import hits
@@ -172,7 +173,8 @@ class _Harness:
                 return SimpleNamespace(body_text="Body from the provider.",
                                        body_html="<p>HTML from the provider.</p>")
 
-        monkeypatch.setattr(fwd, "_tenant_session", _tenant_session)
+        for module in (fwd, snd):  # each short session (EM-T4a-4)
+            monkeypatch.setattr(module, "_tenant_session", _tenant_session)
         put_sender(monkeypatch, fwd, _SendProvider())
         put_provider(monkeypatch, _AttProvider())
 
@@ -316,6 +318,7 @@ class TestTheForwardRoute:
             return True
 
         monkeypatch.setattr(ma, "record_act", spy)
+        monkeypatch.setattr(ma, "enabled_for", lambda _org: True)
         await _forward(to=["geo@fracktal.test", "Kim@Fracktal.test"], include_attachments=False)
         [kw] = seen
         row = ma.build_row(**{k: v for k, v in kw.items() if k != "org"})

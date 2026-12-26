@@ -261,8 +261,10 @@ def test_each_seam_calls_the_one_writer(rel: str) -> None:
     assert "member_actions" in src
     for needle in _SEAMS[rel]:
         assert needle in src, (rel, needle)
-    # A seam passes the org of the session, never a request value.
-    assert "org=member_actions.org_of(user)" in src
+    # A seam passes the org of the session, never a request value. A forward
+    # records through the helper of the send (EM-T4a-4 slice 3).
+    assert ("org=member_actions.org_of(user)" in src
+            or "await record_sent_act(\n        user," in src)
     assert "req.organization" not in src
 
 
