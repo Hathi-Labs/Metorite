@@ -4,7 +4,7 @@
  * `expect` fit the `TestKit`.
  */
 import {
-  MAX_FILES, NO_VIEWER, changedSince, createdId, filesOf, filesValue, formProblems, holdsReply, isMine, newTicket, nextPlace, ownerChoices,
+  MAX_FILES, NO_VIEWER, changedSince, createdId, filesOf, filesValue, formProblems, holdsReply, isMine, newTicket, nextPlace, ownSince, ownerChoices,
   ownerPlan, placeTaken, priorityPlan, replyPlan, settleReplies, replyProblem, repliesOf, savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf,
   type FileItem, type ReplyForm, type TicketForm,
 } from "../data";
@@ -129,6 +129,13 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect([settleReplies(after, [plan, again]), settleReplies(after, [again])]).toEqual([{ landed: true, left: [] }, { landed: false, left: [] }]);
     // A file that the ticket holds already goes once.
     expect(filesValue([file(F1), file("file-2"), file(F1), file(null)])).toEqual([{ id: F1 }, { id: "file-2" }]);
+  });
+
+  test("a new entry of the member that the page did not hold is named, and no other one", () => {
+    const before = saved({ replies: [reply(1)] });
+    const after = (r: ReplyForm) => ({ ...before, replies: [reply(1), r] });
+    expect([ownSince(before, after(reply(2)), ASHA.email), ownSince(before, after(reply(2, { authorEmail: DEV.email })), ASHA.email),
+      ownSince(before, before, ASHA.email), ownSince(before, after(reply(2, { authorEmail: "" })), "")]).toEqual([true, false, false, false]);
   });
 
   test("a reply opens a new ticket, a message of the customer opens a waiting or solved one, and a note opens nothing", () => {

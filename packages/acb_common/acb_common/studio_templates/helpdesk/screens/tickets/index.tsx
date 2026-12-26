@@ -6,7 +6,7 @@ import {
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  NO_VIEWER, changedSince, createdId, formProblems, isMine, newTicket, nextPlace, ownerChoices, ownerPlan, placeTaken,
+  NO_VIEWER, changedSince, createdId, formProblems, isMine, newTicket, nextPlace, ownSince, ownerChoices, ownerPlan, placeTaken,
   priorityPlan, replyPlan, repliesOf, savePlan, settleReplies, statusAfter, statusPlan, ticketFormOf, ticketRowOf, viewerEmail,
   type FileItem, type Person, type Plan, type TicketForm, type TicketRow,
 } from "./data";
@@ -77,6 +77,8 @@ const same = (a?: TicketForm, b?: TicketForm) => JSON.stringify(a) === JSON.stri
 const TYPED_LOST = "Any text that you typed in the reply box is not kept, and the files that you attached are not added. Write it again if it is still needed.";
 /** The words of another change that found the lost reply stored. */
 const lateReplyText = (number: string) => ["Your earlier reply or note on ticket", number, "is stored too, so the reply box of that ticket is empty now. Text and files that you added after it are not kept."].join(" ");
+/** The words when an entry of this member is new on the ticket, and this page did not send it. */
+const ownText = (number: string) => ["A new reply or note of yours is on ticket", number, "now. Look at it first, so you do not add the same text twice."].join(" ");
 /** The status filter of the queue: each status, or the work that is open, or all. */
 const OPEN_WORK = "active";
 const ANY = "all";
@@ -266,10 +268,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   /**
    * Read the list and the ticket `id` again after a write, and show the ticket. `reset` empties the reply box. Answers
-   * true when a reply whose answer was lost is stored now: the box is emptied too, so the reply does not go out twice.
-   * It throws when the read fails, and then the page stays as it is.
+   * `landed` when a reply whose answer was lost is stored now: the box is emptied too, so the reply does not go out
+   * twice. `own` when another new entry of this member is on it: the box keeps its text, and the words say so. It throws when the read fails, and then the page stays as it is.
    */
-  const reopen = async (id: string | null, reset: boolean, at: number): Promise<boolean> => {
+  const reopen = async (id: string | null, reset: boolean, at: number): Promise<"landed" | "own" | null> => {
     const fresh = await load();
     if (!fresh) throw new Error("The tickets did not load.");
     const record = id ? fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined : undefined;
@@ -277,7 +279,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const landed = !!id && !!form && settleLate(id, form) && !reset;
     setSamplesHidden(false);
     showAfter(form, id, at, reset || landed);
-    return landed;
+    return landed ? "landed" : !reset && form && open?.before && ownSince(open.before, form, myEmail) ? "own" : null;
   };
 
   /**
@@ -316,7 +318,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         return false;
       }
       setNotice({ tone: "error", title: ["Ticket", open.form.number, "changed. Check it, then try again."].join(" "),
-        text: ["It changed after you opened it. Nothing is saved.", typed].filter(Boolean).join(" ") });
+        text: ["It changed after you opened it. Nothing is saved.", current && ownSince(open.before, current, myEmail) ? ownText(open.form.number) : "", typed].filter(Boolean).join(" ") });
       return false;
     }
     return true;
@@ -404,13 +406,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       if (!res.ok) {
         // The place of the reply is taken: by the first try of this reply, or by an entry of another member.
-        if (entry && placeTaken(res.message) && !(await checkFresh(TYPED_LOST, at))) return;
+        // Or the ticket changed under the card, and a lost reply can be that change. The fresh read tells.
+        const late = !!next.id && lateReplies.current.has(next.id) && /changed after the card/i.test(res.message ?? "");
+        if ((late || (entry && placeTaken(res.message))) && !(await checkFresh(TYPED_LOST, at))) return;
         setNotice(notSaved(res.message, "The change"));
         return;
       }
       stored = true;
-      const landed = await reopen(next.id ?? null, entry, at);
-      setNotice(landed ? { ...done, tone: "error", text: lateReplyText(open.form.number) } : done);
+      const found = await reopen(next.id ?? null, entry, at);
+      setNotice(found ? { ...done, tone: "error", text: found === "landed" ? lateReplyText(open.form.number) : ownText(open.form.number) } : done);
     } catch {
       if (openRun.current === at) setLeaving(null);
       if (stored) {
