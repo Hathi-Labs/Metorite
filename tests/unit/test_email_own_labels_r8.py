@@ -23,6 +23,8 @@ Mutations this file catches (R7):
 * a read from before two changes ends both notes ->
   ``test_two_opposite_changes_and_an_old_read_teach_nothing``;
 * the DELETE waits for a writer -> ``test_the_learner_waits_for_no_writer``;
+* the DELETE ends a note that got a newer time ->
+  ``test_a_change_between_the_read_and_the_end_keeps_its_note``;
 * the flag fails open, or a read or write runs with the flag off ->
   ``test_with_the_flag_off_no_statement_changes``;
 * the note runs outside its savepoint ->
@@ -716,6 +718,45 @@ async def test_the_learner_waits_for_no_writer(db, monkeypatch, provider):
         assert w.notes() == {("newsletter", False)}
         await own_labels.settle(w.box, [(message, [])], None)
         assert w.notes() == set()
+
+
+async def test_a_change_between_the_read_and_the_end_keeps_its_note(
+    db, monkeypatch, provider,
+):
+    """The learner read the note. Metorite then changes the label again, and
+    that commits before the DELETE. The new change has no read yet, so its note
+    stays."""
+    from gateway.routes.email.automation import actions, own_labels
+
+    w = _world(db, monkeypatch, "gmail")
+    pid = w.arrive()
+    tenant_session = own_labels._tenant_session
+
+    class _Late:
+        def __init__(self, s: Any) -> None:
+            self._s = s
+
+        async def execute(self, statement: Any, params: Any) -> Any:
+            if statement is own_labels._END:
+                async with _session(db) as other:
+                    await actions.mirror_label(other, w.mid(pid), "Newsletter")
+            return await self._s.execute(statement, params)
+
+    @asynccontextmanager
+    async def _with_a_late_writer():
+        async with tenant_session() as s:
+            yield _Late(s)
+
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        await w.rule(pid, "Newsletter")
+        message = SimpleNamespace(
+            provider_message_id=pid, categories=["Newsletter"],
+            label_moves=({"newsletter"}, set()))
+        with monkeypatch.context() as m:
+            m.setattr(own_labels, "_tenant_session", _with_a_late_writer)
+            await own_labels.settle(w.box, [(message, [])], None)
+        assert w.notes() == {("newsletter", False)}
 
 
 @pytest.mark.parametrize("on", [False, True])

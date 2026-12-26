@@ -1057,6 +1057,11 @@ ends the notes in a transaction of its own, before it writes a pattern. Its DELE
 that a writer holds. So nobody waits for a message row, a status row or a pattern while the
 learner holds a note.
 
+**The cost.** A label write adds one INSERT inside a savepoint: three short statements for each
+labelled mail. A sync adds one short transaction with one SELECT. It adds one DELETE when a
+note ends. Those two do not grow with the count of mails. A rule label writes one note, and
+the next read of the mail ends it.
+
 **Done when.** Each of 1 to 7 runs on a Gmail and an Outlook mailbox, through the real
 `scheduler._sync_account`, on a real database.
 
@@ -1087,6 +1092,8 @@ learner holds a note.
   then lost, and the next sync can learn a wrong lesson, as before.
 - A change of the member in the same direction as an open note is lost, one time. An example:
   a rule adds a label, the member removes it in Gmail within minutes, and adds it again.
+- A push that lands later than the next sync still leaves the note open. That sync brings the
+  label back in the app until the sync after the push, as before.
 - The status writers take the cleanup labels off a thread with no note (S2).
 - A rule that is no status rule can carry a status label, such as "Done". That label gets no
   note, so it learns as before.
