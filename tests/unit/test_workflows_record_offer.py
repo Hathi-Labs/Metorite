@@ -147,6 +147,27 @@ def test_a_field_that_no_step_may_take_leaves_no_trace(bad: FieldSpec) -> None:
     assert gone.lists == () and gone.text == _NONE
 
 
+_LINKS = [_f("payer", "relation", to="crm.company"), _f("firms", "relation", to="crm.account", many=True)]
+
+
+def test_the_helper_offers_no_link_to_a_crm_record() -> None:
+    """BRAIN-5g-2. The step and the editor copy such a link, and the helper does not until 5g-3.
+    So the block has no field of a link, and a graph that copies one is a problem.
+
+    Mutation: set ``COPIES["relation"]`` to True."""
+    from gateway.routes.workflows import record_links
+
+    assert all(record_links.fits(f, f) for f in _LINKS)
+    apps = [_app(DESK, "Desk", ("add", "object:order.create")),
+            _app(INTAKE, "Intake", ("ask", "object:request.create"))]
+    offer = _offer(apps, {DESK: [_obj("order", _f("title"), *_LINKS)],
+                          INTAKE: [_obj("request", _f("need"), *_LINKS)]})
+    assert [f.key for one in offer.lists for f in one.fields] == ["title", "need"]
+    assert "crm." not in offer.text and "payer" not in offer.text
+    graph = _pair(_write(data={"title": "A", "payer": "{{trigger.record.payer}}"}))
+    assert record_offer.problems(offer, graph, _graph())
+
+
 def test_a_list_that_only_a_logic_module_writes_is_not_offered() -> None:
     apps, objects = _apps()
     objects[DESK] = [_obj("order", _f("title"), writer="stock")]

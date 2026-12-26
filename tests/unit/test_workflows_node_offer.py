@@ -562,6 +562,79 @@ async def test_the_picker_offers_a_list_exactly_when_the_gateway_takes_the_value
             assert await _takes(monkeypatch, kind, mark, value) is wants, (kind, mark["why"])
 
 
+async def _copies_link(monkeypatch, case: dict[str, Any]) -> bool:
+    """Ask the gates of the gateway for one link (BRAIN-5g): the closed source field, the
+    copy, then the card that names the open record. An open CRM is no part of the rule."""
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.workflows import park, record_links, record_values, record_write
+    from gateway.studio import objects_store
+
+    now, rid = datetime(2026, 1, 1, tzinfo=UTC), "0d4b8f5e-0000-4000-8000-0000000000c1"
+
+    def listing(name: str, side: dict[str, Any], default: str) -> tuple[str, Any]:
+        spec = {"key": default, "type": "relation", "many": False,
+                **{k: v for k, v in side.items() if k != "rule"}}
+        rules = ((SimpleNamespace(kind=side["rule"], target=spec["key"]),)
+                 if "rule" in side else ())
+        return spec["key"], objects_store.StudioObject(
+            "o", "p", name, None, "a@b.test", now, now, (FieldSpec(**spec),), rules)
+
+    source_key, source = listing("request", case["from"], "same")
+    key, target = listing("job", case["into"], "into")
+
+    async def named(*_a: Any, **_k: Any) -> Any:
+        return target
+
+    async def hidden(*_a: Any, **_k: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(objects_store, "get_object_by_name", named)
+    monkeypatch.setattr(objects_store, "query_hidden_keys", hidden)
+    value: Any = {"text": "Pump", "person": "a@b.test"}.get(source.fields[0].type, {"id": rid})
+    reader = record_values.RecordValues(
+        {"package_id": "p", "data": {key: f"{{{{trigger.record.{source_key}}}}}"}},
+        org="o", run_id="r", member="a@b.test")
+    reader._opened = {f"{kind}:{rid}": record_links.Linked("Acme", "")
+                      for kind in ("lead", "contact", "company", "deal")}
+    reader._asked = frozenset(reader._opened)
+    try:
+        await record_values.Source(
+            SimpleNamespace(id="p"), False, source, None).refuse(None, [source_key])
+        found = await reader._fit(None, "job", SimpleNamespace(name="Claims"), source, {
+            source_key: [value] if source.fields[0].many else value})
+        card = record_write._Card(None, "a@b.test", "p", [], found)
+        [line] = await record_write._value_lines(card, target, found.data, change=False)
+        return found.refused_link() is None and "`Acme`" in line and rid not in line
+    except park.ParkRefused:
+        return False
+
+
+async def test_the_picker_offers_a_link_exactly_when_the_gateway_copies_it(monkeypatch) -> None:
+    """BRAIN-5g-2. The ``links`` cases of ``recordValues.json``, which the editor runs too.
+
+    Mutation: drop the ``many`` test, the ``lines`` test or the alias from ``record_links``,
+    or drop ``_refuse_closed_target``."""
+    for case in _record_values()["links"]:
+        assert await _copies_link(monkeypatch, case) is case["takes"], case["why"]
+
+
+def test_the_offer_holds_each_crm_name_and_its_kind() -> None:
+    """BRAIN-5g-2. A new kind or a new old name reaches the editor with no change there.
+
+    Mutation: drop ``CORE_TARGET_ALIASES`` from ``record_links.offer``."""
+    from acb_common.studio_fields import CORE_CRM_TARGETS, CORE_TARGET_ALIASES, FieldSpec
+    from gateway.routes.workflows import record_links
+
+    links = record_links.offer()
+    assert links == _record_values()["values"]["links"]
+    assert set(links["kinds"]) >= {*CORE_CRM_TARGETS, *CORE_TARGET_ALIASES}
+    for name, kind in links["kinds"].items():
+        field = FieldSpec(key="x", type="relation", many=False, to=name)
+        assert record_links.link_kind(field) == kind
+
+
 def _record_condition() -> dict[str, Any]:
     """The rules and the cases that ``recordCondition.test.ts`` runs over the trigger form (BRAIN-5f-2)."""
     return json.loads((_FORM_RULES.parent / "recordCondition.json").read_text(encoding="utf-8"))
