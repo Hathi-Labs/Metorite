@@ -35,6 +35,7 @@ from gateway.routes.email.transport import attachments as att_mod
 from sqlalchemy import text
 
 from tests.unit import _miq_mail_files as h
+from tests.unit._attachment_provider import put_provider
 from tests.unit.test_email_keep_separate import _assert_non_priv
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -487,20 +488,16 @@ async def test_r8_a_flag_that_goes_off_ends_the_queued_job(box, monkeypatch) -> 
 
 def _no_provider(monkeypatch: Any) -> list[str]:
     """The provider dance of the route. Each use is on the list."""
-    from contextlib import asynccontextmanager
-
     used: list[str] = []
 
-    @asynccontextmanager
-    async def _session(_db: Any, _email: Any, **_kw: Any):
+    async def _signs_in() -> bool:
         used.append("provider")
-        fake = SimpleNamespace(get_attachment=_bytes)
-        yield SimpleNamespace(provider=fake)
+        return True
 
     async def _bytes(_mail: str, _pid: str) -> bytes:
         return b"live bytes"
 
-    monkeypatch.setattr(att_mod, "provider_session", _session)
+    put_provider(monkeypatch, SimpleNamespace(get_attachment=_bytes, authenticate=_signs_in))
     return used
 
 

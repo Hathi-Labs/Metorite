@@ -587,7 +587,8 @@ async def read_prepared(package_id: str, backup_id: str,
             installs = []
             for scope, was in behind:
                 kind, subject = studio_app.install_scope(scope)
-                _, lines = await _installed_consent(db, user, pid, kind, subject, version.manifest)
+                _, lines = await _installed_consent(
+                    db, user, pid, kind, subject, version.manifest, version.version)
                 # An install with no stored version agrees to the whole consent.
                 installs.append({"scope": scope, "version": was, "widens":
                                  widens({}, version.manifest) if lines is None else lines})

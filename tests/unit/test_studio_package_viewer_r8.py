@@ -1841,7 +1841,7 @@ def test_r8_a_version_that_waits_for_the_owner_closes_no_write_of_a_member(cworl
     """STU-MCP S3d. A prepared version that reads core records and lowers a level is not
     live, so the member still saves and no level moves. The press makes it count.
     Mutations: drop ``_VERSION_WAS_LIVE`` from ``_VERSION_USES_SQL`` or from
-    ``_DECLARED_LEVELS_SQL``, or drop its ``EXISTS``."""
+    ``_LEVEL_PARTS_SQL``, or drop its ``EXISTS``."""
     from gateway.studio import packages_store
 
     w = cworld

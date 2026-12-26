@@ -1215,7 +1215,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 **The apps of other members (S3d).** A new version starts as `auto`, and an org install needs `approved`. An agent can never approve (STU-CF-1a). So the publish of S3b cannot move those installs in one transaction.
 
 1. **The agent prepares.** `studio_publish` with `backup_id` runs the whole job of S3b, and then it rolls the transaction back. A second transaction writes the version. It is not live, and it changes no table, no record and no install. `app_versions.prepared` marks it, and it counts as an older version only after its `publish` audit row. So it closes no write of a member of the live version. The answer is `state` `prepared` with the counts of that run.
-2. **What waits.** `studio_data_backups.prepared` (migration 844) holds the version, the draft hash, the tables that go and the counts. One app has one prepared version, and a newer one takes its place. An import on the backup takes it back, because the counts are then old. It also ends a job that runs, so no job stores the counts of older rows. A press that fails keeps the version and its approval. The backup stays unused, with its expiry.
+2. **What waits.** `studio_data_backups.prepared` (migration 851) holds the version, the draft hash, the tables that go and the counts. One app has one prepared version, and a newer one takes its place. An import on the backup takes it back, because the counts are then old. It also ends a job that runs, so no job stores the counts of older rows. A press that fails keeps the version and its approval. The backup stays unused, with its expiry.
 3. **The owner reads.** `GET .../backups/{backup_id}/prepared` gives the counts, the installs, the number of people with a share, what each install newly asks, what goes stale, and each sensitive field that the press opens. The Publish box of Studio shows it. A read of another app shows the name and the owner of that app, and never its id (BRAIN-9a).
 4. **The owner presses.** `POST .../backups/{backup_id}/publish` takes `version`, `files_sha256`, `consent_hash` and `installs`, the values of the read. It makes the version live, migrates the records and moves each install in one transaction. A difference is a 409, and nothing changes. A data mark that changed is 409 `data_changed`, and the agent exports again.
 5. **The gates.** The press uses the gates of `POST .../install`: the right `studio:publish`, the consent, and the approval of the version. With `STUDIO_SELF_INSTALL_ORGS` the press of the owner is the approval. Without it, another holder of `studio:publish` approves the prepared version first, and the box asks for that.
@@ -2023,7 +2023,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-2** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
 | **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
 | **SHARE-2b** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
-| **SHARE-2c** | open, 2c-2c is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
+| **SHARE-2c** | open, 2c-2d is left (2c-2c BUILT, dark, 2026-12-25) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
 | **SHARE-3a** | open, 3a-2 is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
 | **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
 | **SHARE-3a-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
@@ -2298,14 +2298,14 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a, 5b, 5c and 5d built, dark behind `WORKFLOW_STUDIO_WRITE_ORGS`, 2026-12-24, task 6689) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a to 5e built, dark behind `WORKFLOW_STUDIO_WRITE_ORGS`, 2026-12-25, task 6690) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
 | **BRAIN-8a** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6541) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-8a.md) |
 | **BRAIN-8b** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6611) | HIGH | AGENT-SAFE. After BRAIN-8a | [row](ai_studio_rows/BRAIN-8b.md) |
 | **BRAIN-8b-2** | open | HIGH | AGENT-SAFE. After BRAIN-8b | [row](ai_studio_rows/BRAIN-8b-2.md) |
-| **BRAIN-8c** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-8c.md) |
+| **BRAIN-8c** | 🔨 BUILT, dark behind `STUDIO_CORE_WRITES_ORGS` (2026-12-23, task 6612) | HIGH | AGENT-SAFE. After BRAIN-8b. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-8c.md) |
 | **BRAIN-9** | 🔨 9a BUILT, dark (2026-12-23, task 6542). 9b open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-9.md) |
 | **BRAIN-9b** | open | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
 | **BRAIN-9c** | open | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9c.md) |

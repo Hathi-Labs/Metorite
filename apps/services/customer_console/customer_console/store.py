@@ -619,14 +619,21 @@ def block_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> boo
 
 
 def due_tier_changes(conn: Connection) -> list[tuple[str, str, str]]:
-    """``(org, identity, email)`` of each change whose time has come, oldest first."""
+    """``(org, identity, email)`` of each change whose time has come, oldest first.
+
+    The changes that one org asked in one paid period share its end. There the
+    member on the lowest tier goes first, because that move frees a seat for the
+    next one. A change left from an older period goes before them.
+    """
     return [
         (str(r[0]), str(r[1]), str(r[2]))
         for r in conn.execute(
             text(
                 "SELECT c.organization_id, c.user_identity_id, u.email FROM seat_tier_change c "
                 "JOIN user_identity u ON u.id = c.user_identity_id "
-                "WHERE c.effective_at <= now() ORDER BY c.effective_at, c.created_at"
+                "JOIN seat_tier t ON t.plan_slug = c.from_tier "
+                "WHERE c.effective_at <= now() "
+                "ORDER BY c.effective_at, c.organization_id, t.rank, c.created_at"
             )
         )
     ]
@@ -1645,14 +1652,15 @@ def record_usage(
                  completion_tokens, cached_tokens, provider_cost_usd, run_id, client_ref,
                  task, quantity, unit, served_rank, byok_served, refusal_reason,
                  metering_fault, cache_convention, window_at_call, context_tier,
-                 cost_source, build_id)
+                 cost_source, build_id, member_proven)
             VALUES
                 (:org, :request_id, :billed, :user_email, :agent, :module_slug,
                  :model, :tier, :prompt_tokens, :completion_tokens,
                  :cached_tokens, :provider_cost_usd, :run_id, :client_ref,
                  :task, :quantity, :unit, :served_rank, :byok_served,
                  :refusal_reason, :metering_fault, :cache_convention,
-                 :window_at_call, :context_tier, :cost_source, :build_id)
+                 :window_at_call, :context_tier, :cost_source, :build_id,
+                 :member_proven)
             ON CONFLICT (organization_id, request_id) DO NOTHING
             RETURNING id
             """
@@ -1681,6 +1689,9 @@ def record_usage(
             # build, which `build_spend` sums. NULL from a caller that sends
             # no `X-CC-Build`, which is each call outside a Studio turn.
             "build_id": fields.get("build_id"),
+            # Migration 045 (PLN-6a). NULL from a caller that does not say, such
+            # as `/usage/record`. NULL is "unknown" and never "proved".
+            "member_proven": fields.get("member_proven"),
             "client_ref": fields.get("client_ref"),
             # CP-10 slice 2 columns. NULL on a row written before this
             # existed, and NULL from any caller that does not say — a
