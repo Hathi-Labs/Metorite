@@ -95,7 +95,7 @@ import { resolveMe } from "@/lib/studio/meToken";
 import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, type BucketField } from "@/lib/studio/bucketFilter";
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, readableDetail, recordName } from "@/lib/studio/packagePreview";
-import { isCoreRead, isCoreWrite } from "@/lib/studio/doorVet";
+import { isCoreRead, isCoreWrite, isExportRead } from "@/lib/studio/doorVet";
 import { countLabel, countSourceFor, pageObject, pageViewIds, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
@@ -140,8 +140,12 @@ export interface AppFrameProps {
 const drawsCode = (page: PageModel, views: PackageDetail["views"]): boolean =>
   CODE_SCREENS_ON && pageViewIds(page).some((id) => views.find((v) => v.id === id)?.block === "code");
 
-/** Does the app declare a read or a change of CRM or project data? A code screen of it works with no role of the app. */
-const usesCore = (actions: readonly DeclaredAction[]): boolean => actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses));
+/**
+ * Does the app declare a read or a change of CRM or project data, or a read of what another app exports (BRAIN-9b)? A
+ * code screen of it works with no role of this app. The server asks the same of the reads (`studio_manifest.reads_core`).
+ */
+const usesOutside = (actions: readonly DeclaredAction[]): boolean =>
+  actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses) || isExportRead(a.uses));
 
 /** ONE-2: a view of the draft that threw while the frame built it. Its cell's boundary draws the error. */
 function Rethrow({ error }: { error: unknown }): never {
@@ -368,7 +372,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     const objectOf = (page: string) => {
       const p = asked.pages.find((x) => x.id === page);
       // SHARE-1g-2: a code screen can show what no role of the app opens, such as CRM deals. So its page stays in the rail.
-      return p && !(controls.can && usesCore(controls.actions) && drawsCode(p, detail.views)) ? pageObject(p, detail.views, controls.actions) : null;
+      return p && !(controls.can && usesOutside(controls.actions) && drawsCode(p, detail.views)) ? pageObject(p, detail.views, controls.actions) : null;
     };
     const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
     const reads = controls.can ? (name: string) => !hidesRecords(controls, name, detail.objects) : undefined;
@@ -820,7 +824,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   const nothing = pageParam === null && !opened && sections.length === 0 && seesNothing(controls, detail.objects);
   const words = readOnlyWords({ ...controls, objects: detail.objects });
   // SHARE-1g-2: a code screen of CRM or project data works with no role of the app, so the bar does not say "you cannot see".
-  const core = seesNothing(controls, detail.objects) && usesCore(controls.actions) && drawsCode(built.page, detail.views);
+  const core = seesNothing(controls, detail.objects) && usesOutside(controls.actions) && drawsCode(built.page, detail.views);
   const said = nothing || core || !!controls.can && cells.some((c) => {
     const v = detail.views.find((x) => x.id === c.view);
     const m = v ? mapView(v, ctx) : null;

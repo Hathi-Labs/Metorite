@@ -191,6 +191,8 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
   const NOTHING = { verbs: [], closed: [], unread: ["title", "status"], noNew: [], changed: null };
   const MIXED = { job: NOTHING, material: READS };
   const NONE = { job: NOTHING, material: NOTHING };
+  /** A read of CRM data, and a read of what another app exports (BRAIN-9b). Neither needs a role of this app. */
+  const OUTSIDE = ["crm.list_deals", "app:11111111-2222-4333-8444-555555555555.supplier.list"];
   const show = (query: string, can: object | undefined, owner = false, detail = TWO) => {
     nav.query = query;
     nodes.length = 0;
@@ -220,11 +222,12 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
   // Mutation 1: ask `pageObject` for a page with a code screen too. "draws" turns red.
   // Mutation 2: answer false for `core`. "no words above it" turns red.
   // Mutation 3: drop the core actions from `core`. "own data only" turns red.
-  it("a code screen of core data draws for a member who reads nothing, with no words above it", () => {
+  // Mutation 6: drop `isExportRead` from `usesOutside`. The row of an export (BRAIN-9b) turns red, here and below.
+  it.each(OUTSIDE)("a code screen of outside data (%s) draws for a member who reads nothing, with no words above it", (uses) => {
     const board = { id: "deals", block: "code", screen: "deals", title: "Deals" };
     const withCode = (cells: object[], core: boolean) => ({
       ...TWO, views: [...TWO.views, board], pages: [{ id: "a", title: "Deals", cells }],
-      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses: "crm.list_deals" }] : [])],
+      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses }] : [])],
     }) as unknown as PackageDetail;
     const table = { view: "jobs" };
     const screen = { view: "deals" };
@@ -255,14 +258,14 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     // The client flag of the code view off: the code cell shows nothing, so the calm sentence stays.
     expect(times(codeOf([screen, table], true), NO_RECORDS)).toBe(1);
   });
-  // Mutation 4: drop `usesCore` from `objectOf`. "opens on the page that the member reads" turns red.
+  // Mutation 4: drop `usesOutside` from `objectOf`. "opens on the page that the member reads" turns red.
   // Mutation 5: drop `hidesRecords` from `countRows`. "asks no count" turns red.
-  it("a page with a code screen and a hidden table asks no count, and is first only when the app reads core data", () => {
+  it.each(OUTSIDE)("a page with a code screen and a hidden table asks no count, and is first only when the app reads outside data (%s)", (uses) => {
     const app = (core: boolean) => ({
       ...TWO, views: [...TWO.views, { id: "own", block: "code", screen: "own", title: "Own" }],
       pages: [{ id: "p1", title: "Screen", cells: [{ view: "own" }, { view: "jobs" }] }, { id: "p2", title: "Materials", cells: [{ view: "materials" }] }],
       nav: [{ title: "", rows: [{ page: "p1", label: "Screen", count: true }, { page: "p2", label: "Materials", count: true }] }],
-      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses: "crm.list_deals" }] : [])],
+      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses }] : [])],
     }) as unknown as PackageDetail;
     codeFlag.on = true;
     try {
