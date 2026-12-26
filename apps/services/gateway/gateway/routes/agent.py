@@ -3435,6 +3435,10 @@ async def _extract_run_memory(
     only the member's own *message*, so it still goes. Fence:
     ``tests/unit/test_memory_forward_guard.py``.
 
+    Task 6173: the store of one member keeps no chat that another member wrote
+    in. The scope ``room:<thread>`` of a shared chat keeps it. Fence:
+    ``tests/unit/test_private_memory_in_rooms_r8.py``.
+
     Task 6098: the Graphiti episode goes only when *org_readable* is True,
     which is ``rooms.room_is_org_readable`` of the chat. Every member of the
     organization searches the graph, so a chat that not all of them may read
@@ -3474,6 +3478,13 @@ async def _extract_run_memory(
         if forward_skip:
             _log.info("agent.run_end_memory_extraction_skipped_forward",
                       thread_id=thread_id[:12])
+        if conv and not extract_user.startswith("room:"):
+            from gateway.routes.memory import other_member_wrote
+
+            if await other_member_wrote(organization_id, extract_user, thread_id):
+                conv = None
+                _log.info("agent.run_end_memory_extraction_skipped_other_author",
+                          thread_id=thread_id[:12])
         if conv:
             await add_memories_background(extract_user, conv, agent_id=agent_name)
             extracted = True

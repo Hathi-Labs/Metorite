@@ -2732,6 +2732,13 @@ def test_a_covered_runs_conversation_is_not_extracted_into_memory(
 
     monkeypatch.setattr(acb_memory, "add_memories_background", record)
 
+    # Task 6173: the author read needs a database. Its test is
+    # ``test_private_memory_in_rooms_r8.py``.
+    async def own_words(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("gateway.routes.memory.other_member_wrote", own_words)
+
     def extract(run_id: str) -> bool:
         return asyncio.run(routes_agent._extract_run_memory(
             run_id, "member@example.com", [], "chart it", {"content": "Y,100"},
