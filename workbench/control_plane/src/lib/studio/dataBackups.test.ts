@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  DELETE_FAILED, LIST_WAIT_MS, MAX_POLLS, OPENS_FAILED, RESTORE_LONG, RESTORE_REFUSED, RESTORE_UNKNOWN, canRestoreRow, countsLine, deleteBackup, doneLine, expiryLine, freshPrepared,
+  DELETE_FAILED, LIST_WAIT_MS, MAX_POLLS, OPENS_FAILED, RESTORE_LONG, RESTORE_MAYBE, RESTORE_REFUSED, RESTORE_UNKNOWN, canRestoreRow, countsLine, deleteBackup, doneLine, expiryLine, freshPrepared,
   listBackups, parseBackup, readRestore, restoreBackup, restoreCopy, restorePress,
 } from "./dataBackups";
 
@@ -63,6 +63,21 @@ describe("the restore", () => {
     const slow = answers([200, { state: "running" }]);
     expect(await restoreBackup("p", READ, "k", { fetchImpl: slow, wait })).toEqual({ kind: "unknown", message: RESTORE_LONG });
     expect(slow).toHaveBeenCalledTimes(MAX_POLLS);
+  });
+  it.each([[401, {}], [403, { detail: "No." }], [404, { detail: { code: "no_backup", message: "Gone." } }], [429, {}], [409, { detail: { code: "key_used" } }]])(
+    "after one running answer, a %s of the read says that the restore may have worked", async (status, body) => {
+      const run = answers([200, { state: "running" }], [status, body]);
+      expect(await restoreBackup("p", READ, "k", { fetchImpl: run, wait })).toEqual({ kind: "unknown", message: RESTORE_MAYBE });
+      // The next press sends the same key, so it still knows that the job may have run.
+      expect(await restoreBackup("p", READ, "k", { fetchImpl: answers([status, body]), wait, ran: true })).toEqual({ kind: "unknown", message: RESTORE_MAYBE });
+      // Without one, no job of this key started, and the refusal stands.
+      expect(await restoreBackup("p", READ, "k", { fetchImpl: answers([status, body]), wait })).toMatchObject({ kind: "refused" });
+    });
+  it("keeps the words of a job that ended with a refusal", async () => {
+    for (const [status, code] of [[403, "no_right"], [409, "restore_stopped"], [422, "bad"]] as const) {
+      const f = answers([200, { state: "running" }], [status, { detail: { code, message: "Nothing changed." } }]);
+      expect(await restoreBackup("p", READ, "k", { fetchImpl: f, wait })).toMatchObject({ kind: "refused", message: "Nothing changed." });
+    }
   });
   it("shows the words of a refusal and its problems", async () => {
     const f = answers([409, { detail: { code: "append_only", message: "No.", problems: [{ message: "led" }] } }]);
@@ -125,7 +140,7 @@ describe("the prepared version at the press of Publish (S3d)", () => {
 describe("who sees what after a restore (S3f, task 6864)", () => {
   const RESTORE = {
     sync: { revealed: [["case", "hr", "pay"], ["case", "*", "iban"]], lowered: [], chat_readers: [["case", "hr", "note"]] }, closed_objects: ["staff"],
-    labels: { case: "Case", staff: "Staff" }, live_version: 4, more_roles: [["case", "total"]],
+    labels: { case: "Case", staff: "Staff" }, live_version: 4, more_roles: [["case", "total"]], ends_prepared: [5, 6],
   };
   it("names each role and field before the press", async () => {
     const f = answers([200, { ...RAW, restore: RESTORE }]);
@@ -134,12 +149,13 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
         "The role «hr» will read the field «note» in «Case» in the AI chat too.",
         "A member with more than one role will read the field «total» in «Case»."],
       backupId: "b1", liveVersion: 4,
+      ends: [5, 6].map((n) => `Version ${n} waits for your Publish. It cannot go live after this restore, and the undo does not bring it back.`),
       closes: ["«Staff» closes: a person with no role for it no longer sees its records."],
     });
     expect((f.mock.calls as unknown as [string][])[0][0]).toBe("/api/studio/packages/p/backups/b1");
   });
   it("restores only from a read of the same backup, and never while a read runs", () => {
-    const read = { ...READ, opens: [], closes: [] };
+    const read = { ...READ, opens: [], closes: [], ends: [] };
     expect(restorePress(read, "b1", false)).toBe(read);
     expect(restorePress(read, "b2", false)).toBe("read");
     expect(restorePress(null, "b1", false)).toBe("read");
@@ -147,6 +163,10 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
   });
   it("gives words, and never an empty list, when the server did not say it", async () => {
     expect(await readRestore("p", "b1", answers([200, RAW]))).toBe(OPENS_FAILED);
+    for (const bad of [undefined, null, ["5"], { 0: 5 }]) {
+      expect(await readRestore("p", "b1", answers([200, { ...RAW, restore: { ...RESTORE, ends_prepared: bad } }]))).toBe(OPENS_FAILED);
+    }
+    expect(await readRestore("p", "b1", answers([200, { ...RAW, restore: { ...RESTORE, ends_prepared: [] } }]))).toMatchObject({ ends: [] });
     expect(await readRestore("p", "b1", answers([503, { detail: "x" }]))).toBe(OPENS_FAILED);
     expect(await readRestore("p", "b1", (async () => { throw new Error("net"); }) as unknown as typeof fetch)).toBe(OPENS_FAILED);
     expect(await readRestore("p", "b1", answers([404, { detail: { code: "no_backup", message: "The backup has expired." } }]))).toBe("The backup has expired.");
@@ -165,5 +185,9 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
     expect(panel).toContain('asked.act === "restore" ? restorePress(change, asked.row.id, busy || checking) : null;');
     expect(panel).toContain('if (press === "read") { await check(asked.row); return; }');
     expect(panel).toContain("confirmDisabled={checking}");
+    // Task 6887: the box draws each version that ends, and the next press knows that the job may have run.
+    expect(panel).toContain("{change.ends.map((line) =>");
+    expect(panel).toContain("setAsked({ ...asked, ran: true });");
+    expect(panel).toContain("ran: asked.ran });");
   });
 });
