@@ -29,29 +29,32 @@ SLOTS = range(1, 13)
 #: Add only a host where any person can get an address. Leave out the mail of an
 #: internet provider, a relay, and a host that also gives work addresses. A
 #: country form is here only when the provider serves its mail today: some,
-#: such as ``outlook.co.uk``, belong to other people.
+#: such as ``outlook.co.uk``, belong to other people. The proof is its MX record:
+#: ``*.olc.protection.outlook.com`` for Microsoft, a Yahoo mail host for Yahoo.
 #: Fence: ``tests/unit/test_free_mail_hosts.py`` names each host.
 CONSUMER_DOMAINS = frozenset({
     # Microsoft
     "outlook.com", "hotmail.com", "live.com", "msn.com", "passport.com",
     "windowslive.com",
     "outlook.at", "outlook.be", "outlook.cl", "outlook.co.id", "outlook.co.il",
-    "outlook.co.nz", "outlook.co.th", "outlook.com.au", "outlook.com.br",
-    "outlook.com.pe", "outlook.com.tr", "outlook.com.vn", "outlook.cz",
-    "outlook.de", "outlook.dk", "outlook.es", "outlook.fr", "outlook.hu",
-    "outlook.ie", "outlook.in", "outlook.it", "outlook.my", "outlook.ph",
-    "outlook.pt", "outlook.sg", "outlook.sk",
-    "hotmail.be", "hotmail.ca", "hotmail.ch", "hotmail.co.il", "hotmail.co.in",
-    "hotmail.co.jp", "hotmail.co.kr", "hotmail.co.nz", "hotmail.co.th",
-    "hotmail.co.uk", "hotmail.co.za", "hotmail.com.au", "hotmail.com.br",
-    "hotmail.com.tr", "hotmail.cz", "hotmail.de", "hotmail.dk", "hotmail.es",
-    "hotmail.fi", "hotmail.fr", "hotmail.gr", "hotmail.hu", "hotmail.it",
-    "hotmail.my", "hotmail.nl", "hotmail.no", "hotmail.ph", "hotmail.se",
-    "hotmail.sg",
-    "live.at", "live.be", "live.ca", "live.cl", "live.cn", "live.co.kr",
-    "live.co.uk", "live.co.za", "live.com.ar", "live.com.au", "live.com.mx",
-    "live.com.sg", "live.de", "live.dk", "live.fr", "live.ie", "live.in",
-    "live.it", "live.nl", "live.no", "live.ru", "live.se",
+    "outlook.co.nz", "outlook.co.th", "outlook.com.ar", "outlook.com.au",
+    "outlook.com.br", "outlook.com.gr", "outlook.com.pe", "outlook.com.tr",
+    "outlook.com.vn", "outlook.cz", "outlook.de", "outlook.dk", "outlook.es",
+    "outlook.fr", "outlook.hu", "outlook.ie", "outlook.in", "outlook.it",
+    "outlook.jp", "outlook.kr", "outlook.my", "outlook.ph", "outlook.pt",
+    "outlook.sa", "outlook.sg", "outlook.sk",
+    "hotmail.be", "hotmail.ca", "hotmail.ch", "hotmail.co.id", "hotmail.co.il",
+    "hotmail.co.in", "hotmail.co.jp", "hotmail.co.kr", "hotmail.co.nz",
+    "hotmail.co.th", "hotmail.co.uk", "hotmail.co.za", "hotmail.com.ar",
+    "hotmail.com.au", "hotmail.com.br", "hotmail.com.hk", "hotmail.com.tr",
+    "hotmail.com.vn", "hotmail.cz", "hotmail.de", "hotmail.dk", "hotmail.es",
+    "hotmail.fi", "hotmail.fr", "hotmail.gr", "hotmail.hu", "hotmail.ie",
+    "hotmail.it", "hotmail.my", "hotmail.nl", "hotmail.no", "hotmail.ph",
+    "hotmail.pt", "hotmail.se", "hotmail.sg",
+    "live.at", "live.be", "live.ca", "live.cl", "live.cn", "live.co.in",
+    "live.co.kr", "live.co.uk", "live.co.za", "live.com.ar", "live.com.au",
+    "live.com.mx", "live.com.sg", "live.de", "live.dk", "live.fr", "live.ie",
+    "live.in", "live.it", "live.jp", "live.nl", "live.no", "live.ru", "live.se",
     # Google
     "gmail.com", "googlemail.com",
     # Yahoo and AOL
@@ -60,11 +63,12 @@ CONSUMER_DOMAINS = frozenset({
     "yahoo.co.in", "yahoo.co.jp", "yahoo.co.kr", "yahoo.co.nz", "yahoo.co.th",
     "yahoo.co.uk", "yahoo.co.za", "yahoo.com.ar", "yahoo.com.au",
     "yahoo.com.br", "yahoo.com.co", "yahoo.com.hk", "yahoo.com.mx",
-    "yahoo.com.my", "yahoo.com.ph", "yahoo.com.sg", "yahoo.com.tr",
-    "yahoo.com.tw", "yahoo.com.vn", "yahoo.cz", "yahoo.de", "yahoo.dk",
-    "yahoo.es", "yahoo.fi", "yahoo.fr", "yahoo.gr", "yahoo.hu", "yahoo.ie",
-    "yahoo.in", "yahoo.it", "yahoo.nl", "yahoo.no", "yahoo.pl", "yahoo.pt",
-    "yahoo.ro", "yahoo.se",
+    "yahoo.com.my", "yahoo.com.pe", "yahoo.com.ph", "yahoo.com.sg",
+    "yahoo.com.tr", "yahoo.com.tw", "yahoo.com.ua", "yahoo.com.ve",
+    "yahoo.com.vn", "yahoo.cz", "yahoo.de", "yahoo.dk", "yahoo.es",
+    "yahoo.fi", "yahoo.fr", "yahoo.gr", "yahoo.hu", "yahoo.ie", "yahoo.in",
+    "yahoo.it", "yahoo.nl", "yahoo.no", "yahoo.pl", "yahoo.pt", "yahoo.ro",
+    "yahoo.se",
     "aol.com", "aol.co.uk", "aol.de", "aol.fr", "aim.com",
     # Apple
     "icloud.com", "me.com", "mac.com",
