@@ -682,8 +682,8 @@ FENCE_GUARD_TESTS = (
     "tests/unit/test_deploy_pipeline.py",
     "tests/unit/test_green_pointer.py",
 )
-# CIV-33c-1. A diff that only ADDS flags to these two files selects the tests
-# that name each flag, and does not go FULL (see `_flag_additions`).
+# CIV-33c-1. A diff that only adds flags to these files, edits a comment or edits
+# a list of flag names selects the tests that name each flag, and does not go FULL (see `_flag_additions`).
 FLAG_FILES = (
     "packages/acb_common/acb_common/settings.py",
     # CIV-33 slice 3 (PR 2380): every `*_orgs` and `*_modes` field lives here now.
@@ -728,8 +728,8 @@ ACB_COMMON_SEAMS = frozenset({
     # The failure store writer (TOF-2b): a session of the DB seam for each org.
     "packages/acb_common/acb_common/failure_log.py",
 })
-# env_guard.py: `    "NAME",` or `    "A", "B",`. A settings.py field is read with `ast`.
-_GUARD_FLAG = re.compile(r'^    ((?:"[A-Z][A-Z0-9_]*",\s*)+)$')
+# A name in a PLATFORM_ENV_* literal of env_guard.py.
+_GUARD_FLAG = re.compile(r"[A-Z][A-Z0-9_]*")
 GATE_DB_MARK = "_DB_GATE"
 # An R8 suite is a test file that builds a real database from a ladder, or
 # names a database URL variable. 109 of 339 ladder suites carry no _DB_GATE.
@@ -843,7 +843,7 @@ def gate_flag_texts(base: str, root: Path = ROOT, head: str = "HEAD") -> dict[st
     mb = _git_text(["merge-base", base, head], root).strip()
     # `_show_or_empty`: a branch whose merge base predates flag_registry.py (PR 2380)
     # has no such file there, and `git show` would raise. The diff then shows the
-    # registry as a "new file", which `_added_lines` refuses, so the verdict is FULL.
+    # registry as a "new file", and `_flag_additions` refuses an empty text, so the verdict is FULL.
     out = {f: (_show_or_empty(mb, f, root), _show_or_empty(head, f, root)) for f in FLAG_FILES}
     out[FENCES_JSON] = (_show_or_empty(mb, FENCES_JSON, root), _show_or_empty(head, FENCES_JSON, root))
     return out
@@ -937,121 +937,135 @@ def _plain_field(st: ast.AnnAssign) -> bool:
     return _literal(v)
 
 
-def _settings_fields(text: str) -> dict[str, tuple[int, int, bool]]:
-    """Field name -> (first line, last line, plain) of each annotated assignment
-    that sits directly in the body of ``class Settings`` or ``class FlagRegistry``.
-    See `_plain_field`."""
-    out: dict[str, tuple[int, int, bool]] = {}
-    for node in ast.parse(text).body:
-        # `FlagRegistry` holds the per-org flags that `Settings` extends (PR 2380).
-        if isinstance(node, ast.ClassDef) and node.name in ("Settings", "FlagRegistry"):
-            for st in node.body:
-                if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
-                    out[st.target.id] = (st.lineno, st.end_lineno or st.lineno, _plain_field(st))
-    return out
+# The lists of flag names in flag_registry.py. Each is one string of names (task 4086).
+_FLAG_LISTS = ("OWNER_ONLY_FLAGS", "NO_WILDCARD_FLAGS", "WILDCARD_OFF_UNDER_SIGNUP")
 
 
-def _guard_names(text: str) -> dict[int, list[str]]:
-    """Line -> the string literals that sit in a PLATFORM_ENV_* literal on that line."""
-    out: dict[int, list[str]] = {}
-    for node in ast.parse(text).body:
-        if isinstance(node, ast.AnnAssign | ast.Assign):
-            targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets
-            if not any(isinstance(t, ast.Name) and t.id.startswith("PLATFORM_ENV_") for t in targets):
-                continue
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    out.setdefault(sub.lineno, []).append(sub.value)
-    return out
-
-
-def _added_lines(diff: str) -> dict[str, list[tuple[int, str]]] | None:
-    """File -> (new line number, text) of each added line. None for any other change."""
-    out: dict[str, list[tuple[int, str]]] = {}
-    current, new_no = "", 0
+def _changed_lines(diff: str) -> dict[str, tuple[list[int], list[int]]]:
+    """File -> (line numbers removed from the base, line numbers added in the head)."""
+    out: dict[str, tuple[list[int], list[int]]] = {}
+    current = ""
     for line in diff.splitlines():
         if line.startswith("diff --git"):
             current = line.rsplit(" b/", 1)[-1]
-            out.setdefault(current, [])
-        elif line.startswith(("new file", "deleted file", "rename", "old mode", "new mode")):
-            return None
-        elif line.startswith("@@"):
-            m = re.match(r"@@ -\S+ \+(\d+)", line)
-            if not m:
-                return None
-            new_no = int(m.group(1))
-        elif line.startswith(("index ", "--- ", "+++ ")):
-            continue
-        elif line.startswith("+"):
-            out[current].append((new_no, line[1:].rstrip()))
-            new_no += 1
-        elif line.strip():  # a removed line, or text that is not a diff
-            return None
+            out.setdefault(current, ([], []))
+        elif m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
+            for side, no, count in zip(out[current], m.group(1, 3), m.group(2, 4), strict=True):
+                side += range(int(no), int(no) + int(count or 1))
     return out
 
 
-def _check_settings(added: list[tuple[int, str]], base: str, head: str) -> list[str] | None:
-    old, new = _settings_fields(base), _settings_fields(head)
-    needles: list[str] = []
-    for no, body in added:
-        if not body.strip() or body.lstrip().startswith("#"):
-            continue
-        owner = [n for n, (lo, hi, _) in new.items() if lo <= no <= hi]
-        # A new field only: not a field of the base file, not model_config, and
-        # with a default that runs no code.
-        if not owner or owner[0] in old or owner[0] == "model_config" or not new[owner[0]][2]:
-            return None
-        needles.append(owner[0])
-    return sorted(set(needles))
+def _flag_classes(tree: ast.Module) -> list[ast.ClassDef]:
+    # `FlagRegistry` holds the per-org flags that `Settings` extends (PR 2380).
+    return [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name in ("Settings", "FlagRegistry")]
 
 
-def _check_guard(added: list[tuple[int, str]], base: str, head: str) -> list[str] | None:
-    old = {n for names in _guard_names(base).values() for n in names}
-    new = _guard_names(head)
-    needles: list[str] = []
-    for no, body in added:
-        if not body.strip() or body.lstrip().startswith("#"):
-            continue
-        names = new.get(no, [])
-        if not names or not _GUARD_FLAG.match(body) or any(n in old for n in names):
-            return None
-        needles += names
-    return needles
+def _fields(tree: ast.Module) -> list[ast.AnnAssign]:
+    return [
+        st for c in _flag_classes(tree) for st in c.body
+        if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name)
+    ]
+
+
+def _cut_settings(base: ast.Module, head: ast.Module) -> list[str] | None:
+    """Cut from both trees what a flag change may differ in, and return the names of it:
+    each NEW plain field of the head, and each name in or out of a list of _FLAG_LISTS."""
+    old = {st.target.id for st in _fields(base)}
+    fresh = [st for st in _fields(head) if st.target.id not in old]
+    names = [st.target.id for st in fresh]
+    if len(set(names)) < len(names) or "model_config" in names or not all(map(_plain_field, fresh)):
+        return None
+    for c in _flag_classes(head):
+        c.body = [st for st in c.body if st not in fresh]
+    lists: list[dict[str, set[str]]] = []
+    for tree in (base, head):
+        found: dict[str, set[str]] = {}
+        for node in tree.body:
+            if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") in _FLAG_LISTS:
+                texts = [n for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+                if len(texts) != 1:
+                    return None
+                found[node.target.id] = set(texts[0].value.split())
+                texts[0].value = ""
+        lists.append(found)
+    for name in lists[0].keys() & lists[1].keys():
+        names += lists[0][name] ^ lists[1][name]
+    return names
+
+
+def _cut_guard(base: ast.Module, head: ast.Module) -> list[str] | None:
+    """As `_cut_settings`, for each new name in a PLATFORM_ENV_* literal."""
+
+    def literals(tree: ast.Module) -> list[ast.Set | ast.Tuple | ast.List]:
+        return [
+            sub
+            for node in tree.body
+            if isinstance(node, ast.AnnAssign | ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id.startswith("PLATFORM_ENV_")
+                for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            )
+            for sub in ast.walk(node)
+            if isinstance(sub, ast.Set | ast.Tuple | ast.List)
+        ]
+
+    old = {e.value for s in literals(base) for e in s.elts if isinstance(e, ast.Constant)}
+    names: list[str] = []
+    for s in literals(head):
+        fresh = [
+            e for e in s.elts
+            if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            and e.value not in old and _GUARD_FLAG.fullmatch(e.value)
+        ]
+        names += [e.value for e in fresh]
+        s.elts = [e for e in s.elts if e not in fresh]
+    return names
+
+
+def _beside(lines: list[int], tree: ast.Module, guard: bool) -> set[str]:
+    """The flag that each changed line belongs to: the first one that ends on the line or
+    after it. A comment block of flag_registry.py sits above its field."""
+    if guard:
+        ends = [(n.end_lineno, n.value) for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                and isinstance(n.value, str) and _GUARD_FLAG.fullmatch(n.value)]
+    else:
+        ends = [(st.end_lineno, st.target.id) for st in _fields(tree)]
+    ends.sort()
+    return {name for no in lines for name in [next((n for end, n in ends if end >= no), None)] if name}
 
 
 def _flag_additions(
     changed: list[str], diff: str | None, texts: dict[str, tuple[str, str]] | None = None
-) -> list[str] | None:
-    """The needles of a flag-only diff, or None when the diff is anything else.
+) -> tuple[list[str], list[str]] | None:
+    """(the flags that changed, the flags with a changed comment) of a flag-only change of
+    FLAG_FILES, or None when the change is anything else.
 
-    A flag-only diff changes no file under packages/acb_common/ but the two of
-    FLAG_FILES. In settings.py and flag_registry.py each added line is a blank line, a comment, or part
-    of a NEW field of ``class Settings`` (not ``model_config``, not a field of the
-    base file). In env_guard.py each added line is a new string literal in a
-    PLATFORM_ENV_* constant. A removed line, a new or deleted file, a line that
-    this rule cannot classify, or a missing text gives None. The caller then goes
-    FULL as before.
+    The base and the head of each changed flag file must have the same syntax tree, but for:
+    - a NEW plain field of ``class Settings`` or ``class FlagRegistry`` (`_plain_field`),
+    - a name in or out of a list of `_FLAG_LISTS`,
+    - a new name in a PLATFORM_ENV_* literal of env_guard.py.
+    Another mode of a file goes FULL. A comment or a line break is not in the tree. It counts for the flag that it stands beside, because a
+    test can read the comment of a flag. No code does. A text that does not parse raises, and the gate goes
+    FULL. Another changed file does not matter here: it has its own rules (task 3073).
     """
     touched = [c for c in changed if c in FLAG_FILES]
-    if not diff or not touched or not texts:
+    if not diff or not touched or not texts or re.search(r"^old mode ", diff, re.MULTILINE):
         return None
-    if any(c.startswith(ACB_COMMON) and c not in FLAG_FILES for c in changed):
-        return None
-    added = _added_lines(diff)
-    if added is None or set(touched) - set(added) or set(added) - set(touched):
-        return None
-    needles: list[str] = []
-    for path, lines in added.items():
-        if path not in texts:
+    lines = _changed_lines(diff)
+    flags: set[str] = set()
+    notes: set[str] = set()
+    for path in touched:
+        if path not in texts or path not in lines or not all(texts[path]):
             return None
-        base, head = texts[path]
-        found = (_check_guard if path.endswith("env_guard.py") else _check_settings)(
-            lines, base, head
-        )
-        if found is None:
+        guard = path.endswith("env_guard.py")
+        base, head = (ast.parse(x) for x in texts[path])
+        beside = _beside(lines[path][0], base, guard) | _beside(lines[path][1], head, guard)
+        names = (_cut_guard if guard else _cut_settings)(base, head)
+        if names is None or ast.dump(base) != ast.dump(head):
             return None
-        needles += found
-    return needles
+        flags |= set(names)
+        notes |= beside
+    return sorted(flags), sorted(notes - flags)
 
 
 def _flag_tests(needles: list[str], tests: dict[str, str]) -> set[str]:
@@ -1062,7 +1076,7 @@ def _flag_tests(needles: list[str], tests: dict[str, str]) -> set[str]:
         named = any(n in body or n.lower() in body or n.upper() in body for n in needles)
         # `model_fields`: a test that walks every Settings field.
         by_name = "settings" in stem or "env_guard" in stem or "flag_registry" in stem
-        if by_name or "env_guard" in body or "model_fields" in body or named:
+        if by_name or any(w in body for w in ("env_guard", "flag_registry", "model_fields")) or named:
             picked.add(t)
     return picked
 
@@ -1176,9 +1190,9 @@ def close_over_test_imports(
     return out - set(helpers)
 
 
-def static_reasons(changed: list[str], needles: list[str] | None) -> list[str]:
+def static_reasons(changed: list[str], needles: tuple[list[str], list[str]] | None) -> list[str]:
     """The FULL reasons that need no import index. A flag-only diff has no reason
-    for the two FLAG_FILES."""
+    for the FLAG_FILES."""
     return [
         r
         for c in changed
@@ -1578,9 +1592,9 @@ def _gate(
     floor |= suffix_scanning_tests(changed, tests)
     picked: set[str] = set(fence_tests)
     if needles is not None:
-        # The two files stay out of `select`: their 150 importers are not
+        # The flag files stay out of `select`: their 150 importers are not
         # affected by a new flag. The tests that name a flag are.
-        picked |= _flag_tests(needles, tests)
+        picked |= _flag_tests([*needles[0], *needles[1]], tests)
 
     py = [
         c
@@ -1601,11 +1615,11 @@ def _gate(
     # The changed modules, before the readers of a flag join. The conftest rule
     # reads these only, as the static rules do.
     own = {m for c in py for m in module_names(c, root)}
-    if needles:
+    if needles and needles[0]:
         # The code that reads an added flag joins the changed set, so that
         # `select` covers it, even when it reads the flag with `getattr`.
         sources = _texts(_source_files(root), root)
-        lows = [n.lower() for n in needles]
+        lows = [n.lower() for n in needles[0]]
         py += sorted(
             f
             for f, body in sources.items()
@@ -1640,7 +1654,7 @@ def _gate(
         # The app-entry rule replaces a FULL run of main's rules: a hub, or a
         # flag diff. Elsewhere main's rules select already, and the rule added
         # about 1,000 s to each such diff (24 main commits, 2026-11-13).
-        if needles is not None or any(len(test_users.get(m, ())) > HUB_LIMIT for m in mods):
+        if (needles and needles[0]) or any(len(test_users.get(m, ())) > HUB_LIMIT for m in mods):
             picked |= app_entry_tests(mods, sources, tests, root)
     # A file that is not Python: tests that name its path. No import tracing.
     for path in other:
