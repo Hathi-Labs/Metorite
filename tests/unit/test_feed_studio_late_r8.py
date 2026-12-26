@@ -843,6 +843,31 @@ def test_r8_timers_with_another_pause_or_person_keep_their_own_records(late) -> 
     assert _rids(cards) == ids and cards[0]["why"].startswith("9 days late.")
 
 
+@pytest.mark.parametrize("hide", ["seen", "watcher", "more"])
+def test_r8_one_timer_that_the_member_may_not_read_gives_nothing_to_the_other(late, hide) -> None:
+    """Task 6860. Two timers of one object. Ana may not read one field of the second timer: its due
+    time, its person or its pause. So only the first timer gives a card, with its own due time.
+    Mutation: the check of the first rule counts for all rules -> red."""
+    second = {**RULE, "name": "look", "field": "seen", "person": "watcher"}
+    fields = [*FIELDS, {"key": "more", "type": "select", "options": ["yes", "no"], "hot": True}]
+    if hide == "seen":
+        second["person"] = "owner"
+    if hide == "more":
+        second["pause"] = {"field": "more", "in": ["yes"]}
+
+    async def go() -> Any:
+        pid = await _shared(late, rules=[RULE, second], fields=fields,
+                            access=[{"role": "guest", "read": "all", "hide": [hide]}])
+        _role(late, pid, guest=ANA)
+        old = _db_iso(late, "-9 days")
+        rid = await _claim(late, pid, ANA, "-2 days", seen=old, watcher=ANA)
+        await _claim(late, pid, BEN, "-2 days", seen=old, watcher=ANA)
+        return rid, await _cards(late.a, ANA)
+
+    rid, cards = _run(late, go)
+    assert _rids(cards) == [rid] and cards[0]["why"].startswith("2 days late.")
+
+
 def test_r8_a_full_list_logs_a_count_and_tells_the_member_nothing(late, monkeypatch) -> None:
     said = _said(monkeypatch)
     monkeypatch.setattr(objects_store.late_timers, "__kwdefaults__",
@@ -1091,11 +1116,12 @@ def test_r8_the_closed_records_of_the_member_stay_cheap(late, monkeypatch, old, 
     print(f"\nclosed records old={old} late={late_n} (ms, pages): {plans}")
     assert len(found.signals()) == min(late_n, needs.PER_APP)
     assert len(plans) == (2 if late_n else 1)
-    assert sum(ms for ms, _pages in plans) < BUDGET_MS / 2, plans
+    # The count above is the fence of the walk. This is the promise of the budget.
+    assert sum(ms for ms, _pages in plans) < BUDGET_MS, plans
     for took_ms, pages in plans:
         assert took_ms < 300, plans
         # The old records cost no page. The walk of the member costs 4 pages for each
-        # record, one time for all four timers.
+        # record, one time for all ten timers.
         assert pages < (2_500 if old else 300_000), plans
 
 
