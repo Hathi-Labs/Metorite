@@ -1776,7 +1776,7 @@ async def _guard_run_thread(
     stream door does. The internal service principal has no room to check.
     These doors have no mint, so before H-242 a new thread got its row only
     at the fold. *agent_name* is the run's agent, for the row of a new chat.
-    Returns the room, or None with no thread, no row or a service caller.
+    Returns the room, or None with no thread or a service caller.
     """
     import asyncio
 
@@ -1809,16 +1809,17 @@ async def _guard_run_thread(
 
 
 def _bind_room_memory(
-    room: Any, payload: dict[str, Any], user: UserContext, agent: str,
-    thread_id: str | None,
+    room: Any, user: UserContext, agent: str, thread_id: str | None,
 ) -> None:
     """Task 6876: a batch run in a chat that others read gets the memory of the room.
 
     The two batch routes keep the caller's own address in the payload, and the
     executor makes it the memory id. In a shared chat ``save_memory`` then
-    wrote the facts of the room into the caller's private memory. So the claim
-    goes, and the run takes the id that the stream route binds. In the member's
-    own chat, and with no thread, nothing changes. Fence:
+    wrote the facts of the room into the caller's private memory. So the run
+    takes the id that the stream route binds, and ``executor._bind_run_identity``
+    keeps it. The claim stays in the payload, because the executor also makes
+    it the key of the run's folder. In the member's own chat, and with no
+    thread, nothing changes. A service caller has no room here. Fence:
     ``tests/unit/test_private_memory_in_rooms_r8.py``.
     """
     from gateway.rooms import room_reads_as_shared
@@ -1828,7 +1829,6 @@ def _bind_room_memory(
     from acb_memory import resolve_clearance
     from acb_skills.memory_tools import _set_memory_user_id
 
-    _drop_identity_claims(payload, user)
     _set_memory_user_id(resolve_clearance(
         actor=getattr(user, "email", "") or "", agent_name=agent, thread_id=thread_id,
         shared=True, organization_id=getattr(user, "organization_id", None),
@@ -6332,7 +6332,7 @@ async def run_agent_sync(
     # H-337: a claim that names another member goes. An API caller's own
     # claim stays, because this route sets no memory id of its own.
     _drop_identity_claims(req.payload, user, keep_own=True)
-    _bind_room_memory(room, req.payload, user, agent, req.thread_id)
+    _bind_room_memory(room, user, agent, req.thread_id)
     run_id = req.run_id or str(uuid.uuid4())
 
     try:
@@ -6416,7 +6416,7 @@ async def run_agent_async(
             # watches this run (AUTO-7a). The mark makes the MCP gate count
             # no member, so a write of an outside app is refused, never run
             # with no card, and no card waits for an answer.
-            _bind_room_memory(room, req.payload, user, agent, req.thread_id)
+            _bind_room_memory(room, user, agent, req.thread_id)
             with no_person_scope():
                 await run_agent(agent, req.payload, run_id=run_id,
                                 thread_id=req.thread_id, model=req.model,

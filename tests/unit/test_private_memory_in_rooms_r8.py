@@ -24,8 +24,9 @@ Mutations this suite catches (R7):
 * ``_guard_run_thread`` out of ``copilot_chat``: Bob runs in Alice's chat;
 * ``not _shared_room`` out of ``copilot_chat``: a room gets private memory;
 * the visibility out of ``solo_thread``: an open chat of one loads a session;
-* ``_bind_room_memory`` out of a batch route: ``save_memory`` of a run in a
-  shared chat writes to the private memory of the caller.
+* ``_bind_room_memory`` out of a batch route, or ``in_room`` out of
+  ``executor._bind_run_identity``: ``save_memory`` of a run in a shared chat
+  writes to the private memory of the caller.
 
 Run::
 
@@ -434,7 +435,8 @@ async def test_a_batch_run_in_a_shared_chat_saves_to_the_room(
             sid = _chat(db, org=db.org_a, owner=_ALICE, members=members,
                         visibility=visibility)
             assert await batch.call(path, sid, db.org_a) == [f"room:{sid}"]
-            assert _ALICE not in batch.payloads[-1].values()
+            # The claim stays: it is the key of the folder of a personal agent.
+            assert batch.payloads[-1]["user_email"] == _ALICE
 
 
 @pytest.mark.parametrize("path", ["sync", "async"])
