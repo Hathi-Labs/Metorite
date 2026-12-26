@@ -23,6 +23,7 @@ pytest.importorskip("gateway.routes.shell", reason="gateway not installed")
 from acb_auth import UserContext, UserRole, build_access
 from acb_common import env_guard, get_settings
 from gateway import own_reconnect
+from gateway.brief import gather
 from gateway.reach import classes, plan
 from gateway.routes.email.transport import accounts
 from gateway.routes.shell import feed, feed_rank, needs
@@ -109,12 +110,12 @@ def test_the_rows_hold_the_words_and_open_the_reconnect_screen(world) -> None:
     assert world.asked == ["email", ("calendar", ORG, "me@ob16.test")]
     rest = {"kind": "connection_attention", "at": AT.isoformat(), "act": None, "act_ref": None}
     assert {i["id"]: i for i in answer["items"]} == {
-        "own_mailboxes:a1": {
-            **rest, "id": "own_mailboxes:a1", "app": "email", "title": "Reconnect your mailbox",
+        "own_account:email:a1": {
+            **rest, "id": "own_account:email:a1", "app": "email", "title": "Reconnect your mailbox",
             "detail": "me@ob16.test: The sign-in ended, so new mail does not arrive.",
             "href": "/email?account=a1"},
-        "own_calendars:c1": {
-            **rest, "id": "own_calendars:c1", "app": "calendar",
+        "own_account:calendar:c1": {
+            **rest, "id": "own_account:calendar:c1", "app": "calendar",
             "title": "Reconnect your calendar",
             "detail": "The sign-in ended, so new events do not arrive.",
             "href": "/calendar?settings=1"}}
@@ -146,14 +147,43 @@ def test_my_day_has_a_card_with_one_reconnect_act(world) -> None:
     found = asyncio.run(needs.REGISTRY["own_mailboxes"].run(_user(*BOTH)))
     (card,) = found.signals()
     assert (card.signal_id, card.app, card.kind) == (
-        "own_mailboxes:a1", "email", "connection_attention")
+        "own_account:email:a1", "email", "connection_attention")
     assert card.title == "Reconnect your mailbox: me@ob16.test"
     assert [(a["label"], a["way"], a["href"]) for a in card.acts] == [
         ("Reconnect", "open", "/email?account=a1")]
     # A later failure has a later time, so a dismissed card comes back.
     assert card.facts["waiting_since"] == AT.isoformat()
     now = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)
+    # The feed cache keeps an answer with this card for a minute at most, so the
+    # card goes soon after the sign-in.
+    edge = datetime.fromisoformat(found.next_edge)
+    assert 0 < (edge - datetime.now(UTC)).total_seconds() <= 60
     assert feed_rank.group(card.kind, card.facts, now, date(2026, 12, 26)) == "needs_you"
+
+
+def test_with_no_dead_account_the_feed_cache_keeps_its_life(world) -> None:
+    world.mail = []
+    found = asyncio.run(needs.REGISTRY["own_mailboxes"].run(_user(*BOTH)))
+    assert found.next_edge is None and found.rows == []
+
+
+def test_the_cut_keeps_the_row_when_the_bell_is_full() -> None:
+    """An admin's row of the same kind yields to own work. This row is own work."""
+    def _row(id: str, kind: str) -> dict[str, Any]:
+        return {"id": id, "kind": kind, "at": AT.isoformat()}
+
+    full = [_row(f"tasks:{i}", "due_today") for i in range(15)]
+    full += [_row(f"projects:{i}", "notification") for i in range(15)]
+    mine = _row("own_account:email:a1", "connection_attention")
+    org = _row("integrations:link:tally:needs_pairing", "connection_attention")
+    ids = [i["id"] for i in needs._fit([*full, org, mine], 30)["items"]]
+    assert mine["id"] in ids and org["id"] not in ids and len(ids) == 30
+
+
+def test_the_chat_brief_can_name_the_card() -> None:
+    """A card that the brief cannot claim still uses one of its lines."""
+    assert gather.source_app("own_account:email:a1") == "own_account"
+    assert gather.source_app("own_account:calendar:c1") == "own_account"
 
 
 def test_the_why_line_of_a_card_is_the_members_own() -> None:
@@ -182,7 +212,7 @@ async def test_the_reads_drop_the_stored_error(monkeypatch) -> None:
 
         async def execute(self, *_a: object) -> Any:
             return SimpleNamespace(fetchall=lambda: [SimpleNamespace(
-                id="a1", email_address="me@ob16.test", sync_status="error",
+                id="a1", email_address="me@ob16.test",
                 sync_error=error, at=AT)])
 
     monkeypatch.setattr(accounts, "_tenant_session", lambda: _Db())

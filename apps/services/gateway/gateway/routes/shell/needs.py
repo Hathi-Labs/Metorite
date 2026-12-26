@@ -165,7 +165,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -247,6 +247,10 @@ KIND_ORDER = {
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
 YIELDING_KINDS = frozenset({"approval", "connection_ask", "connection_attention"})
+#: The id prefix of the member's own dead sign-in (OB-16a). It shares the kind
+#: ``connection_attention`` with an admin's row, but it never yields: it is the
+#: member's own work, and no other person can do it.
+OWN_ACCOUNT = "own_account:"
 #: Within a kind: True is newest first, False is oldest first.
 NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "notification": True, "needs_reply": False,
@@ -1925,17 +1929,22 @@ async def _whatsapp_numbers(user: UserContext) -> Found:
 #     also needs `CALENDAR_SYNC_READ`, as the Reconnect button does.
 #
 # The link opens the screen that holds the one-click Reconnect, never the page of
-# the provider. The row goes on the next read after the sign-in. `at` is the last
-# good sync, so a retry of the loop does not move the row. This file writes no
-# SQL. `OWN_RECONNECT_ORGS` gates both inside (SourceAbsent), before any SQL.
+# the provider. `at` is the last good sync, so a retry of the loop does not move
+# the row. This file writes no SQL. `OWN_RECONNECT_ORGS` gates both inside
+# (SourceAbsent), before any SQL.
 #
 # Each row is also a feed signal, so My Day has a card for it. The card has one
-# act, "Reconnect", which opens the same screen. The id starts with the source,
-# because an id `email:<account>:...` is a mail thread. `waiting_since` is a state
-# fact, so a dismissed card comes back when a later sign-in ends. The client
-# `NEEDS_SOURCE_APP` does not map the sources, so they change no count of an app.
+# act, "Reconnect", which opens the same screen. Both use the id prefix
+# `own_account`, because an id `email:<account>:...` is a mail thread. The row goes
+# on the next read of the bell. The feed keeps an answer in its cache, and a sign-in
+# bumps no version. So `next_edge` ends that answer after 60 seconds while a card is
+# open. `waiting_since` is a state fact, so a dismissed card comes back when the
+# sign-in ends again after a good sync. The client `NEEDS_SOURCE_APP` does not map
+# the sources, so they change no count of an app. The rows never yield (`_fit`).
 # Fences: `test_own_reconnect.py` and `test_own_reconnect_r8.py` (R8).
 
+#: Seconds that the feed may keep an answer that holds a Reconnect card.
+OWN_RECONNECT_EDGE_S = 60
 OWN_RECONNECT_TITLE = {"email": "Reconnect your mailbox", "calendar": "Reconnect your calendar"}
 OWN_RECONNECT_WHY = {
     "email": "The sign-in ended, so new mail does not arrive.",
@@ -1943,7 +1952,7 @@ OWN_RECONNECT_WHY = {
 }
 
 
-def _own_reconnect_found(source: str, app: str, rows: list[dict[str, Any]]) -> Found:
+def _own_reconnect_found(app: str, rows: list[dict[str, Any]]) -> Found:
     """The rows and the cards of one app. The address comes first in a row,
     because the bell cuts a long line."""
     items: list[Item] = []
@@ -1952,21 +1961,24 @@ def _own_reconnect_found(source: str, app: str, rows: list[dict[str, Any]]) -> F
     for row in rows:
         account, at = str(row["id"]).lower(), _iso(row.get("at"))
         address = str(row.get("address") or "").strip()
-        ref = f"{source}:{account}"
         href = ("/email?" + urlencode({"account": account}) if app == "email"
                 else "/calendar?settings=1")
-        items.append(_item(
-            id=ref, app=app, kind="connection_attention", title=title,
-            detail=f"{address}: {why}" if address else why, href=href, at=at))
-        signals[ref] = Signal(
-            signal_id=ref, app=app, kind="connection_attention",
+        signal = Signal(
+            signal_id=f"own_account:{app}:{account}", app=app, kind="connection_attention",
             entity={"type": "connection", "id": account, "label": address or title},
             title=f"{title}: {address}" if address else title,
             facts={"own": app, "waiting_since": at}, href=href,
-            acts=(link("reconnect", "Reconnect", href),), at=at)
+            acts=(link("reconnect", "Reconnect", href),), at=at,
+        )
+        signals[signal.signal_id] = signal
+        items.append(_item(
+            id=signal.signal_id, app=app, kind=signal.kind, title=title,
+            detail=f"{address}: {why}" if address else why, href=href, at=at))
     shown = _sort(items)[:PER_APP]
     return Found(shown, len(items), capped=len(items) > PER_APP,
-                 signals=lambda: [signals[i["id"]] for i in shown])
+                 signals=lambda: [signals[i["id"]] for i in shown],
+                 next_edge=_iso(_now() + timedelta(seconds=OWN_RECONNECT_EDGE_S))
+                 if items else None)
 
 
 def _own_reconnect_org(user: UserContext) -> str:
@@ -1982,7 +1994,7 @@ async def _own_mailboxes(user: UserContext) -> Found:
     from gateway.routes.email.transport.accounts import dead_mailboxes
 
     _own_reconnect_org(user)
-    return _own_reconnect_found("own_mailboxes", "email", await dead_mailboxes(user))
+    return _own_reconnect_found("email", await dead_mailboxes(user))
 
 
 async def _own_calendars(user: UserContext) -> Found:
@@ -1993,7 +2005,7 @@ async def _own_calendars(user: UserContext) -> Found:
     me = str(getattr(user, "email", None) or "").strip().lower()
     if not me or not read_allowed(org, me):
         raise SourceAbsent("the calendar sync is off for the member")
-    return _own_reconnect_found("own_calendars", "calendar", await dead_calendars(org, me))
+    return _own_reconnect_found("calendar", await dead_calendars(org, me))
 
 
 # ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
@@ -2571,7 +2583,10 @@ def _fit(items: list[Item], size: int) -> dict[str, Any]:
     when it shows 30 (NS-6). Each source gives ``PER_APP`` at most, so
     ``total`` is a floor, not a full count of what waits.
     """
-    own = _sort([i for i in items if i["kind"] not in YIELDING_KINDS])[:size]
-    rest = _sort([i for i in items if i["kind"] in YIELDING_KINDS])[:size - len(own)]
+    def yields(item: Item) -> bool:
+        return item["kind"] in YIELDING_KINDS and not item["id"].startswith(OWN_ACCOUNT)
+
+    own = _sort([i for i in items if not yields(i)])[:size]
+    rest = _sort([i for i in items if yields(i)])[:size - len(own)]
     feed = _sort(own + rest)
     return {"count": len(feed), "total": len(items), "items": feed}

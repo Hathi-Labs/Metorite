@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common.brand import branded, product_name
-from email_ingestion.auth_failure import needs_reconnect
+from email_ingestion.auth_failure import is_auth_failure, needs_reconnect
 from email_ingestion.import_window import (
     DEFAULT_IMPORT_MONTHS,
     MAX_IMPORT_MONTHS,
@@ -428,8 +428,9 @@ async def dead_mailboxes(user: UserContext) -> list[dict[str, Any]]:
     """The member's PRIVATE mailboxes that need a new sign-in, for the bell
     (OB-16a, ``onboarding.md`` §12.5).
 
-    :func:`needs_reconnect` decides, the rule of the banner of the Email page,
-    so a 429 or a 503 gives no row. A shared mailbox is never here, because a
+    ``is_auth_failure`` decides, the rule under the banner of the Email page, so
+    a 429 or a 503 gives no row. A retry of the loop writes ``syncing`` and keeps
+    the error, so the row stays then. A reconnect clears the error. A shared mailbox is never here, because a
     reader of it cannot sign in for it. ``at`` is the last good sync, so a retry
     of the loop does not move the row. The error text stays in this function:
     it can hold a URL of the provider. Not a route. The read names the bound
@@ -439,18 +440,18 @@ async def dead_mailboxes(user: UserContext) -> list[dict[str, Any]]:
     async with _tenant_session() as db:
         rows = (await db.execute(
             text(
-                f"""SELECT id, email_address, sync_status, sync_error,
+                f"""SELECT id, email_address, sync_error,
                           COALESCE(last_synced_at, created_at) AS at
                    FROM email_accounts
                    WHERE {private_predicate(uid="user_id")}
                      AND organization_id = {_bound_org()}
-                     AND sync_status = 'error'
+                     AND sync_status IN ('error', 'syncing')
                    ORDER BY is_default DESC, created_at"""
             ),
             {"user_id": owner},
         )).fetchall()
     return [{"id": str(r.id), "address": r.email_address, "at": r.at}
-            for r in rows if needs_reconnect(r.sync_status, r.sync_error)]
+            for r in rows if is_auth_failure(r.sync_error)]
 
 
 @router.get(

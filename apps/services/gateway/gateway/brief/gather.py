@@ -83,6 +83,9 @@ SOURCE_APPS: frozenset[str] = frozenset({
     # BRAIN-11 (task 6597): the record_late card, `studio_late:<package>:<object>:<record>`.
     # Only the chat brief shows it (`classes.OFF_WHATSAPP`).
     "studio_late",
+    # OB-16a (task 1357): the Reconnect card of an own mailbox or calendar,
+    # `own_account:<app>:<id>`. Only the chat brief shows it (`classes.OFF_WHATSAPP`).
+    "own_account",
     AUDIT, REACH})
 
 

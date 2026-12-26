@@ -89,17 +89,22 @@ async def test_a_dead_account_gives_its_owner_one_row_and_a_reconnect_removes_it
     async with tenant_engine_scope(_app_dsn(db)):
         mine, sources = await _bell(org, me)
         theirs, _ = await _bell(org, colleague)
+        with db.admin_engine.begin() as c:  # the loop tries the dead mailbox again
+            c.execute(text("UPDATE email_accounts SET sync_status = 'syncing' "
+                           "WHERE id = CAST(:i AS uuid)"), {"i": box})
+        during, _ = await _bell(org, me)
         with db.admin_engine.begin() as c:
             c.execute(text("UPDATE email_accounts SET sync_status = 'idle', sync_error = NULL "
                            "WHERE id = CAST(:i AS uuid)"), {"i": box})
             c.execute(text("UPDATE integration_connections SET status = 'connected', "
                            "last_error = NULL WHERE id = CAST(:i AS uuid)"), {"i": cal})
         after, _ = await _bell(org, me)
-    assert set(mine) == {f"own_mailboxes:{box}", f"own_calendars:{cal}"}
+    assert set(mine) == {f"own_account:email:{box}", f"own_account:calendar:{cal}"}
     assert sources == dict.fromkeys(SOURCES, "ok")
-    row = mine[f"own_mailboxes:{box}"]
+    row = mine[f"own_account:email:{box}"]
     assert row["href"] == f"/email?account={box}" and row["at"]
     assert REFUSED not in str(mine) and "invalid_grant" not in str(mine)
+    assert during == mine, "the row goes away while the loop tries again"
     assert theirs == {} and after == {}
 
 
