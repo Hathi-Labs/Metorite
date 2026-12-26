@@ -29,9 +29,10 @@ them. EQUAL means that the push did not finish.
   an older time. The columns then read as a push that is whole: they judge a
   sync that started before that time, and no later one.
 - An automated write that keeps a Done is no new status, so an act that is
-  still open goes on (:func:`carry_sql`). It keeps its time too, because that
-  time tells which mail came after the act (:func:`act_time_sql`). A guess of the
-  backfill moves the time. A whole act ends there.
+  still open goes on (:func:`carry_sql`). A whole act ends there.
+- ``labels_act_at`` is the time of the act (:func:`act_time_sql`). That write
+  moves ``classified_at``, and the app must still know which mail came after the
+  act. It counts only while the other two do.
 
 **The verdict** (:func:`settle_stale`). A label that came back is stale only
 when it is in ``labels_before``, on a mail that did not come after the act, AND
@@ -144,7 +145,7 @@ class Memory:
     """What an act adds to ITS OWN status statement. Empty with the flag off,
     so the statement is then the one of before.
 
-    ⚠️ Never write the two columns with a second UPDATE in the same transaction.
+    ⚠️ Never write the three columns with a second UPDATE in the same transaction.
     Postgres checks the foreign keys again when a transaction updates its own
     new row, and that locks the mailbox row and the organization row."""
 
@@ -208,61 +209,21 @@ async def before_act(
         before |= set(row.labels_before or ())
     return Memory(
         sets=(", labels_before = CAST(:labels_before AS text[]), "
-              "labels_pushed_at = now()"),
-        cols=", labels_before, labels_pushed_at",
-        vals=", CAST(:labels_before AS text[]), now()",
+              "labels_pushed_at = now(), labels_act_at = now()"),
+        cols=", labels_before, labels_pushed_at, labels_act_at",
+        vals=", CAST(:labels_before AS text[]), now(), now()",
         params={"labels_before": sorted(before - keep)},
         written_at=None if earlier else now.at)
 
 
-def act_time_sql(classified_expr: str) -> str:
-    """The new ``classified_at`` of an automated write that may KEEP a Done
-    (``preserve_done``). It is *classified_expr* with the flag off.
-
-    A Done with an open act keeps the time of the act (task 6797). The sweep
-    then still knows which mail came after the act. A guess ("· auto") moves the
-    time: the backfill asks again 6 hours after that time, and an old one would
-    make it ask in each cycle (``replyzero._PROVISIONAL_RECHECK_HOURS``)."""
-    if not stale_label_on():
-        return classified_expr
-    s = "email_thread_status"
-    return (f"CASE WHEN {s}.status = 'DONE' AND EXCLUDED.status <> 'NEEDS_REPLY' "
-            f"AND {s}.labels_pushed_at = {s}.classified_at "
-            "AND COALESCE(EXCLUDED.reason, '') NOT LIKE '%· auto' "
-            f"THEN {s}.classified_at ELSE {classified_expr} END")
-
-
-def last_write_sql(p: str) -> str:
-    """The time of the last WRITE of the status row *p*. It is
-    ``classified_at``, except on a Done whose act kept its time
-    (:func:`act_time_sql`). That later write has no time of its own. It stores
-    the message that it read, and a rules job stamps that message in the same
-    transaction. So the newer of the stamp and the time that the app stored the
-    message stands for it. A move in Outlook can replace that row, and then its
-    ``received_at`` does, which the write stored too.
-
-    - The act can end whole AFTER the write, by its own push, a late label job
-      or the sweep. ``classified_at`` is then still the time of the act.
-    - ``labels_pushed_at < classified_at``: the act had ended before the write,
-      so the write set its own time.
-    - A reason of the member: no write came after the act. A guess ("· auto")
-      moves the time. Both have the right time in the column.
-
-    With the flag off it is the column."""
-    if not stale_label_on():
-        return f"{p}.classified_at"
-    from gateway.routes.email.automation import mark_done
-
-    own = ", ".join(f"'{r}'" for r in sorted(mark_done.STATUS_REASONS_WITH_LABELS))
-    return (f"CASE WHEN {p}.status = 'DONE' "
-            f"AND {p}.labels_pushed_at >= {p}.classified_at "
-            f"AND COALESCE({p}.reason, '') NOT IN ({own}) "
-            f"AND COALESCE({p}.reason, '') NOT LIKE '%· auto' "
-            f"THEN GREATEST({p}.classified_at, COALESCE("
-            "(SELECT GREATEST(l.created_at, l.rules_processed_at) "
-            f"FROM email_messages l WHERE l.id = {p}.last_message_id), "
-            f"{p}.last_message_at)) "
-            f"ELSE {p}.classified_at END")
+def act_time_sql(s: str) -> str:
+    """The time of the act of the status row *s* (task 6797): the mails that came
+    after it wear no label that the act replaced. It counts while the act does.
+    ``classified_at`` is the time of the last WRITE, and a write that keeps a Done
+    moves it. NULL is an act from before the column, and then the two are one."""
+    return (f"CASE WHEN {s}.labels_pushed_at >= {s}.classified_at "
+            f"THEN COALESCE({s}.labels_act_at, {s}.classified_at) "
+            f"ELSE {s}.classified_at END")
 
 
 def carry_sql(classified_expr: str) -> str:
@@ -270,9 +231,9 @@ def carry_sql(classified_expr: str) -> str:
     a Done (``preserve_done``). Empty with the flag off.
 
     That write is no new status. When it sets a new ``classified_at``
-    (*classified_expr*, from :func:`act_time_sql`), that would end the act. So
-    an act that is still open takes the same time in the same statement, and it
-    stays open.
+    (*classified_expr*), that would end the act. So an act that is still open
+    takes the same time in the same statement, and it stays open. It does not
+    name ``labels_act_at``, so that is still the time of the act.
 
     A WHOLE act ends. The end of its push would be older than the new time, and
     a made-up later one would hide a label that the member set in the mail
@@ -404,7 +365,9 @@ async def open_again(account_id: str, act: Any) -> None:
                 keep = set(now.labels_before or ()) if now.open else set()
                 await db.execute(text(
                     "UPDATE email_thread_status SET labels_pushed_at = "
-                    "classified_at, labels_before = CAST(:old AS text[]) "
+                    "classified_at, labels_before = CAST(:old AS text[]), "
+                    "labels_act_at = CASE WHEN labels_pushed_at = classified_at "
+                    "THEN labels_act_at ELSE classified_at END "
                     "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid"
                 ), {"aid": account_id, "tid": act.thread_id,
                     "old": sorted(old | keep)})
@@ -423,9 +386,9 @@ async def open_again(account_id: str, act: Any) -> None:
 #: ⚠️ It is not "not late": a later status write ends the act, and the read can
 #: still be older than the push. ``after_the_act``: the push did not finish, and
 #: the read began after the act, so it can show what the member did since then.
-#: ``newer``: the mails that came after the last write, by provider id. An act
+#: ``newer``: the mails that came after the act, by provider id. An act
 #: replaced no label on them (:func:`rows_of` has the same test).
-_OPEN_SQL = """
+_OPEN_SQL = f"""
     SELECT s.thread_id, s.status, s.classified_at, s.labels_before,
            s.labels_pushed_at,
            COALESCE(s.labels_pushed_at >= s.classified_at
@@ -435,13 +398,13 @@ _OPEN_SQL = """
            COALESCE(CAST(:started AS timestamptz) >= s.labels_pushed_at,
                     true) AS fresh,
            s.labels_pushed_at = s.classified_at
-                AND COALESCE(CAST(:started AS timestamptz) >= s.classified_at,
+                AND COALESCE(CAST(:started AS timestamptz) >= {act_time_sql("s")},
                              true) AS after_the_act,
            ARRAY(SELECT m.provider_message_id FROM email_messages m
                   WHERE m.account_id = s.account_id
                     AND m.thread_id = s.thread_id
-                    AND m.created_at > s.classified_at
-                    AND m.received_at > s.classified_at) AS newer
+                    AND m.created_at > {act_time_sql("s")}
+                    AND m.received_at > {act_time_sql("s")}) AS newer
       FROM email_thread_status s
      WHERE s.account_id = CAST(:aid AS uuid) AND s.thread_id = ANY(:tids)
        AND s.labels_before IS NOT NULL
@@ -608,9 +571,10 @@ async def _forget(account_id: str, row: Any, back: set[str]) -> None:
 
 
 #: The act of a thread, for a repair of its local labels.
-_ACT_SQL = """
+_ACT_SQL = f"""
     SELECT thread_id, status, reason, classified_at, labels_before,
-           labels_pushed_at = classified_at AS open
+           labels_pushed_at = classified_at AS open,
+           {act_time_sql("email_thread_status")} AS act_at
       FROM email_thread_status
      WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
 """
@@ -750,7 +714,7 @@ async def rows_of(
         "ORDER BY COALESCE(received_at <= :at, false) DESC, "
         "received_at DESC NULLS LAST"
     ), {"aid": account_id, "tid": thread_id,
-        "at": act.classified_at})).fetchall()]
+        "at": act.act_at})).fetchall()]
     mails = [r for r in rows if not r.draft]
     received = [r for r in mails if not r.sent] or mails
 

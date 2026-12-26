@@ -857,10 +857,9 @@ def _anchor_sql() -> str:
     for. Inbound mail that waits for its classification is left out, so it
     ends the hold and its own classification sets the status (D8). Such mail
     has no ``rules_processed_at``, and it arrived and was stored after the last
-    write of the status (``stale_labels.last_write_sql``). A thread with no
-    status row counts each message as seen."""
-    since = (f"COALESCE((SELECT {stale_labels.last_write_sql('p')} "
-             "FROM email_thread_status p "
+    write of the status. A thread with no status row counts each message as
+    seen."""
+    since = ("COALESCE((SELECT p.classified_at FROM email_thread_status p "
              "WHERE p.account_id = CAST(:aid AS uuid) AND p.thread_id = :tid), "
              "CAST('infinity' AS timestamptz))")
     return f"""

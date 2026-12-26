@@ -102,8 +102,6 @@ async def _upsert_thread_status(
     genuinely NEEDS A REPLY (→ NEEDS_REPLY); any other determined status keeps it
     DONE. Explicit user actions (Mark Done / Reopen / Fix) and the user's own
     reply (``_mark_thread_replied``) leave it False, so their intent still wins.
-    ⚠️ With ``EMAIL_STALE_LABEL_ORGS`` on, a Done that this keeps can keep its
-    ``classified_at`` too (``stale_labels.act_time_sql``).
 
     ``guard`` (WS-17 EM-T4a-2 item 6) is for a write after a model call.
     ``seen_at`` is the newest non-NULL ``received_at`` that the read step
@@ -164,12 +162,8 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
-    # Tasks 6501 and 6797: a Done that this write keeps, with a label push
-    # still open. The act stays open, with its own time.
-    carry = ""
-    if preserve_done:
-        classified_expr = stale_labels.act_time_sql(classified_expr)
-        carry = stale_labels.carry_sql(classified_expr)
+    # Task 6501: a Done that this write keeps, with a label push still open.
+    carry = stale_labels.carry_sql(classified_expr) if preserve_done else ""
     if preserve_done or guard:
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)

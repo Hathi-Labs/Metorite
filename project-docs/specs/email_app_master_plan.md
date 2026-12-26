@@ -104,7 +104,7 @@
 >
 > **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
 >
-> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, MERGED (#4959, `4ce49d649d`). Its races with other work on the thread (task 6797) are repaired, BUILT, NOT MERGED, on branch `mt-ee84380a-sweep-races`. Migrations 814 and 846, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b and task 6797 on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 13 (R8).
+> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, MERGED (#4959, `4ce49d649d`). Its races with other work on the thread (task 6797) are repaired, BUILT, NOT MERGED, on branch `mt-ee84380a-sweep-races`. Migrations 814, 846 and 852, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b and task 6797 on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 13 (R8).
 >
 > **Dated 2026-11-26, the chat asks which draft (task 3977, §18.13).** Merged in #2878, dark behind `CHAT_DRAFT_CHOICE_ORGS`, and task 4026 closes the gaps before the flip (§18.13.2). A trash of a draft reads Drafts, and the answer names each draft that stays.
 >
@@ -766,11 +766,16 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
 - An automated write that keeps a Done carries an open act: it moves
   `labels_pushed_at` along in the same statement. A whole act ends there. A held row
   keeps its `classified_at`, so it keeps the act.
+- `labels_act_at` (migration 852, task 6797) is the time of the act. `classified_at` is the
+  time of the last write, and a write that keeps a Done moves it. A mail that came after
+  the act wears no label that the act replaced, so the sweep, the learner and the local
+  repair ask this column (`act_time_sql`). It counts only while the act does. NULL is an act
+  from before the column, and `classified_at` then stands for it.
 - `converge` puts the label of an open act back on the local rows before it sends
   them. When another writer holds a row, it sends no label that the act replaced. It
   takes the cleanup labels of an open act off at the mail server too.
 - **With the flag off, nothing here is read, written or locked.** Each act sends the
-  statements of before. The flag adds the two columns to the ONE status statement
+  statements of before. The flag adds the three columns to the ONE status statement
   of the act. ⚠️ A second UPDATE of the row in one transaction checks the foreign
   keys again. It locks the mailbox and the organization, and it can deadlock with
   a mailbox delete.
@@ -810,8 +815,8 @@ Limits that stay:
 - **An act can stay open although nobody refused it.** Two acts come quickly, or a
   second Fix comes while the late label job of the first one waits (task 6488). A
   restart, or a flip off, between a whole push and its mark has the same end. So has a
-  guess ("· auto") that keeps the Done while the push still runs. The sweep reads the mail
-  server and closes such an act.
+  rule that keeps the Done while the push still runs. The sweep reads the mail server
+  and closes such an act.
 - The member puts the exact old label back in the mail client, in a sync that
   started before the push ended. The label waits for the next read. An Outlook
   sweep reads it again. Gmail does so only after another change of that mail.
@@ -819,17 +824,9 @@ Limits that stay:
   take the new label off in the app, until the next read. The status stays.
 - Two acts can come after the start of one sync. When the first push ended, the
   second act starts a new list. The first old label then counts as a third one.
-- An act that is still open keeps its own time when a rule keeps its Done (task 6797).
-  So the app still knows which mail came after the act. A guess of the backfill
-  ("· auto") moves the time, because the backfill asks again 6 hours after that time.
-  The next Mark done must know which mail the later write read. It takes the times of
-  the message that this write stored (`last_write_sql`). A mail that came between the
-  read of that write and its commit can then still wait for the rules.
-  When the rules take that message again later, or the member runs Apply on it, its new
-  stamp counts. A mail that came before that stamp then counts as seen, and the next Mark
-  done holds over it until more mail comes.
-  When the flag goes off while such a Done is open, the next Mark done reads the old time.
-  A mail that came in between can then open the thread again.
+- A sync began before the push of an act ended, and it brings an old label back. The local
+  repair then covers the whole thread. It can take a replaced label of a newer mail off
+  the app too, until the next read of that mail. A label of the member still teaches.
 - A rule keeps the Done and puts a status label, such as "FYI", on a new mail at the mail
   server. A sync can read it before the app stores it. The learner takes it for a choice of
   the member, and the Done is lost. It needs that sync in a window of about a second.
@@ -873,7 +870,8 @@ races (task 6797) is BUILT, NOT MERGED. `automation/label_sweep.py` owns it. The
 mailbox runs it once in each cycle, after the follow-up scan.
 With the flag off it opens no session.
 
-- **What it takes.** An open act that is older than 20 minutes. The waits of the longest
+- **What it takes.** An open act whose status row had no write for 20 minutes. A rule that
+  keeps the Done starts these 20 minutes again, because its label step can still run. The waits of the longest
   label job are under 7 minutes, and the rest is for the calls to the mail server. It
   takes none from a mailbox that is stopped or that failed its last sync. The sign-in
   comes before the claim, so a mailbox that is signed out uses no try.
@@ -1037,9 +1035,6 @@ The cases that stay:
   that mail for the old one.
 - **Another job that puts a replaced label on an older mail.** The follow-up scan can put
   "Follow-up" on a thread whose open act took one off. The sweep takes it off again.
-- **A guess that keeps a Done.** It moves the time of an open act. A mail that came
-  between the act and the guess then counts as older. The sweep can take a Newsletter of
-  a rule off it, when the act took a Newsletter off too.
 - **A newer status, and a rule in work on a third mail.** `converge` sends the labels of
   the app. A label that the rule put on in the same second goes off at the mail server.
   A click of the member has that race on main too.
@@ -1066,7 +1061,7 @@ pipeline for new mail runs. That run asks no model and runs no rule.
 
 **Before the flag goes on.** All of these must be true:
 
-1. Part 2b is on production, and the ledger names migrations 814 and 846.
+1. Part 2b is on production, and the ledger names migrations 814, 846 and 852.
 2. Turn it on for one organization first. Read `email.label_sweep` for a day, by its
    counts `whole`, `refused`, `member`, `left`, `busy` and `newer`.
 3. Somebody read each `email.label_sweep_gave_up` line. One mail that always gives a

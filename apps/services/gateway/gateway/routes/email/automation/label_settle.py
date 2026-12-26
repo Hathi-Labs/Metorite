@@ -158,10 +158,7 @@ class Mailbox:
 async def status_stamp(db: Any, account_id: str, thread_id: str) -> Any:
     """``classified_at`` of the status row, or None for no row. Each write of
     the status sets it, so it names one write. Right after a write in the same
-    block it is the value of that write, or of the row that a hold kept. Two
-    automated writes that keep one Done can share it
-    (``stale_labels.act_time_sql``). :func:`_apply` gives both the same answer,
-    because it treats a newer automated write of the same status as its own."""
+    block it is the value of that write, or of the row that a hold kept."""
     row = await _status_row(db, account_id, thread_id)
     return getattr(row, "classified_at", None)
 

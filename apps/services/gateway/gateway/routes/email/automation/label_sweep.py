@@ -137,7 +137,8 @@ _DUE = f"""
        AND s.labels_pushed_at = s.classified_at
        AND cardinality(s.labels_before) > 0
        AND s.classified_at < now() - interval '{_OLD_MINUTES} minutes'
-       AND (s.labels_tried_at IS NULL OR s.labels_tried_at < s.classified_at
+       AND (s.labels_tried_at IS NULL
+            OR s.labels_tried_at < {stale_labels.act_time_sql("s")}
             OR s.labels_tried_at < now() - make_interval(mins =>
                 (CAST(:waits AS int[]))[s.labels_tries + 1]))
 """
@@ -152,7 +153,8 @@ _CLAIM_SQL = f"""
          ORDER BY s.labels_tried_at NULLS FIRST, s.classified_at
          LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED)
     UPDATE email_thread_status t
-       SET labels_tries = CASE WHEN t.labels_tried_at >= t.classified_at
+       SET labels_tries = CASE WHEN t.labels_tried_at >=
+                                    {stale_labels.act_time_sql("t")}
                                THEN t.labels_tries ELSE 0 END,
            labels_tried_at = now()
       FROM due
@@ -255,7 +257,7 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
         await _show_later(account_id, plan.act, sent & plan.later)
     ended_at = None
     if sent or faults:  # a fault can come after the write
-        how, ended_at = await _look(account_id, thread_id, stamp)
+        how, stamp, ended_at = await _look(account_id, plan.act)
         if how == "newer":
             # An act or a rule wrote the status during the sends, so a label of
             # the older act can be the last one at the server. Show the new
@@ -369,11 +371,12 @@ async def _hold(db: Any, account_id: str, thread_id: str) -> bool:
     ), {"aid": account_id, "tid": thread_id})).fetchone() is not None
 
 
-async def _look(account_id: str, thread_id: str, stamp: Any) -> tuple[str, Any]:
-    """The status after the sends of the act of *stamp*, and the time of the
-    database when they ended. ``"same"``: the act stands, also after a write
-    that kept its Done; ``"newer"``: another status came; ``"busy"``: a writer
-    still holds the thread, and no newer status is committed.
+async def _look(account_id: str, act: Any) -> tuple[str, Any, Any]:
+    """The status after the sends of *act*, the stamp of its last write, and the
+    time of the database when the sends ended. ``"same"``: the act stands, also
+    after a write that kept its Done; ``"newer"``: another status came;
+    ``"busy"``: a writer still holds the thread, and no newer status is
+    committed.
 
     A writer that commits AFTER this look sends its labels after that commit, so
     they land after the ones of the sweep. "Process past emails" sends them
@@ -387,13 +390,14 @@ async def _look(account_id: str, thread_id: str, stamp: Any) -> tuple[str, Any]:
             if ended_at is None:
                 ended_at = (await db.execute(text("SELECT now()"))).scalar()
             # The lock comes first, so the read sees the last commit.
-            free = await _hold(db, account_id, thread_id)
-            now = await stale_labels._act_of(db, account_id, thread_id)
-        if getattr(now, "classified_at", None) != stamp:
-            return "newer", ended_at
+            free = await _hold(db, account_id, act.thread_id)
+            now = await stale_labels._act_of(db, account_id, act.thread_id)
+        stamp = getattr(now, "classified_at", None)
+        if getattr(now, "act_at", None) != act.act_at:
+            return "newer", stamp, ended_at
         if free:
-            return "same", ended_at
-    return "busy", ended_at
+            return "same", stamp, ended_at
+    return "busy", stamp, ended_at
 
 
 @dataclass
@@ -428,7 +432,7 @@ async def _settle_here(
                and r.provider_message_id not in asked for r in rows):
             return "busy"  # a mail came after the read
         with_rules = set((await db.execute(text(_WITH_RULES_SQL), {
-            "aid": account_id, "tid": thread_id, "at": stamp,
+            "aid": account_id, "tid": thread_id, "at": act.act_at,
             "hours": _WITH_RULES_HOURS})).scalars())
         rows = [r for r in rows if not r.after_act]
         before = stale_labels._low(act.labels_before)
@@ -492,7 +496,7 @@ async def _show_later(account_id: str, act: Any, pmids: set[str]) -> None:
         if not await mark_done._take_thread_rows(db, account_id, act.thread_id):
             return
         now = await stale_labels._act_of(db, account_id, act.thread_id)
-        if getattr(now, "classified_at", None) != act.classified_at:
+        if getattr(now, "act_at", None) != act.act_at:
             return
         for row in await stale_labels.rows_of(db, account_id, act.thread_id, act):
             if row.provider_message_id in pmids:
