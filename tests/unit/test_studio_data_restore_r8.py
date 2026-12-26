@@ -1122,7 +1122,8 @@ def test_r8_a_restore_says_what_other_apps_can_read_again(world, monkeypatch) ->
 
     def gives(fields: list[str], copy: bool) -> Any:
         def edit(d: Any) -> None:
-            _case(d)
+            if copy:  # The first version. The draft of the second one has the tables.
+                _case(d)
             d["exports"] = [{"object": "case", "fields": fields, **({"copy": True} if copy else {})}]
         return edit
 
