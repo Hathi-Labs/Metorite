@@ -174,7 +174,7 @@ export function createShareFlow(
     if (got.kind === "signedOut") return { kind: "stopped", words: SIGNED_OUT_WORDS };
     if (got.kind === "off" || got.kind === "gone") return { kind: "stopped", words: NOT_THERE_WORDS };
     if (got.kind === "invalid") return got.code === "own_address" ? no(YOURSELF_WORDS) : got.code === "not_a_member" ? no(NOBODY_WORDS) : again(CHECK_FAILED_WORDS);
-    if (got.kind === "lost") return again(CHECK_FAILED_WORDS);
+    if (got.kind !== "changed") return again(CHECK_FAILED_WORDS);
     switch (got.code) {
       case "not_kept": {
         const own = view.found?.kind === "ok" ? view.found.data.installs.find((i) => i.kind === "private") : undefined;

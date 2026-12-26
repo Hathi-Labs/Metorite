@@ -13,7 +13,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import real from "./__fixtures__/appAccess.json";
-import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, ROLE_AND_UPDATE_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE } from "./doorWords";
+import { APP_UPDATE_SENTENCE, HIDDEN_RECORDS_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE, READ_ONLY_SENTENCE, ROLE_AND_UPDATE_SENTENCE, UNKNOWN_HIDDEN_SENTENCE, UNKNOWN_RECORDS_SENTENCE, readSomeSentence } from "./doorWords";
 import { type Rights, ROLE_SENTENCE, hiddenWords, hidesRecords, noRecordsWords, parseCan, readOnlyWords, seesNothing } from "./memberCan";
 import { NO_PICK_SENTENCE, noPickWords, pickTarget, relationTargets } from "./relationPick";
 import type { ObjectRow } from "./realDoor";
@@ -96,8 +96,8 @@ describe("an app that needs an update (real answers of the gateway)", () => {
     for (const key of ["memberChanged", "memberChangedNoRole"] as const) {
       expect(hiddenWords(of(key), "job")).toBe(APP_UPDATE_SENTENCE);
       expect(readOnlyWords(of(key), "job")).toBe(APP_UPDATE_SENTENCE);
-      // `material` did not change, so an update does not help there, and a role helps in the app.
-      expect([readOnlyWords(of(key), "material"), readOnlyWords(of(key))]).toEqual([NO_ROLE_SENTENCE, NO_ROLE_SENTENCE]);
+      // `material` did not change, so an update does not help there. The bar of the app names both ways.
+      expect([readOnlyWords(of(key), "material"), readOnlyWords(of(key))]).toEqual([NO_ROLE_SENTENCE, readSomeSentence(true)]);
     }
     expect(noRecordsWords(of("memberAllChanged"))).toBe(APP_UPDATE_SENTENCE);
     expect(readOnlyWords(of("memberAllChanged"))).toBe(APP_UPDATE_SENTENCE);
@@ -112,7 +112,8 @@ describe("an app that needs an update (real answers of the gateway)", () => {
     const form = (object: string) => mapView({ id: "v", block: "form", object } as never, who);
     expect(form("note")).toEqual({ kind: "problem", reason: NO_ROLE_SENTENCE });
     expect(form("books")).toEqual({ kind: "problem", reason: APP_UPDATE_SENTENCE });
-    expect(readOnlyWords(who)).toBe(NO_ROLE_SENTENCE);
+    expect(readOnlyWords(who)).toBe("You can read a part of this app. Ask its owner to update the app, or for a role to change more.");
+    expect(readSomeSentence(false)).toBe("You can read this app. Ask its owner to update the app, or for a role to change more.");
   });
   it("an app where some objects need a role and some an update names both, and never an update for one that did not change", () => {
     const who: Rights = { owner: false, can: parseCan({ job: { ...NOTHING, changed: "read" }, material: { ...NOTHING, unread: ["title"] } }), objects: [JOB, MAT] };

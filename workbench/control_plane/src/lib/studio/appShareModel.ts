@@ -157,7 +157,7 @@ function shareFacts(p: CardPerson, card: Card, on: boolean | null): Fact[] {
   if (card.paused) out.push({ words: "The app is paused, so nobody can use it now. What this person can do after the pause is not known yet.", warn: true });
   if (p.shared) return [...out, { words: "You share the app with this person already, so nothing changes." }];
   if (card.paused || !p.gets) return out;
-  if (!p.opens) out.push({ words: "This person does not have the app now. Your share gives it." });
+  if (!p.opens) out.push({ words: p.hasStudio ? "This person does not have the app now. Your share gives it." : "Your share waits. It opens the app when this person has AI Studio." });
   else {
     out.push({ words: `This person has the app already, ${wayWords(p.opens, card.version)}` });
     out.push(p.gets.through === "share" ? { words: "After this, the person has the app from you." }

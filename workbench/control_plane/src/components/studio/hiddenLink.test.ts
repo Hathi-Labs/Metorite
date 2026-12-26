@@ -65,7 +65,9 @@ describe("a link to an object that the member does not see", () => {
   });
   it("a required one stops the save: the form says so at the top, and the button is off", () => {
     const html = draw(member(null), { required: true });
-    expect(text(html)).toContain(`You cannot save this form now. Customer is required. ${WORDS}`);
+    expect(text(html)).toContain("You cannot save this form now. Customer is required.");
+    // The field says why, and the line at the top does not say it again.
+    expect(text(html).split(WORDS)).toHaveLength(2);
     expect(html.indexOf("data-form-blocked")).toBeLessThan(html.indexOf("data-field"));
     expect(button(html)).toContain('disabled=""');
     // An edit of a record that has its link saves, because the link stays.

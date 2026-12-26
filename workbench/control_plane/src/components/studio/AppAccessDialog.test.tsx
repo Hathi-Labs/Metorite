@@ -164,7 +164,7 @@ describe("the dialog", () => {
     expect(text(body({ ...base, installs: [{ ...mine, hidden: "another_install_in_front" }] }))).toContain("The roles here do not count now.");
   });
   it("an app with no install, a 403 and a failed read each say the next step", () => {
-    expect(text(body({ liveVersion: null, words: [], installs: [], installsMore: 0 }))).toContain(PUBLISH_FIRST);
+    expect(text(body({ liveVersion: null, words: [], installs: [], installsMore: 0, paused: false, people: [], peopleMore: 0, nextAfter: null }))).toContain(PUBLISH_FIRST);
     const other = (kind: "refused" | "lost" | "signedOut") => text(renderToStaticMarkup(createElement(AppAccessBody, { found: { kind }, onRetry: nothing, roles: () => null })));
     expect(other("refused")).toContain(REFUSED_WORDS);
     expect(other("refused")).not.toContain("Try again");
