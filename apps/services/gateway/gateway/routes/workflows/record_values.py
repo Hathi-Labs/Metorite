@@ -14,15 +14,15 @@ runs it (``graph_records.running_app``), the row rules and the hidden keys
 (``package_host.viewer.row_viewer``). The app, the list and the record come from
 the config and the stored run row, never from the trigger payload.
 
-**What never leaves.** :meth:`RecordValues._refuse_fields` runs BEFORE the read. A
+**What never leaves.** :meth:`Source.refused` runs BEFORE the read of the record. A
 key that is unknown, sensitive, secret-named, computed or hidden ends the run. So a
 hidden value never reads as an empty one. An error names a field key and no value.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 from acb_common.studio_rules import FORMULA, LOOKUP, ROLLUP
@@ -103,6 +103,113 @@ class Found:
     listing: str
 
 
+# ── The one reader of the owner ─────────────────────────────────────────────
+
+
+async def _list_of(db: Any, app: Any, installed: bool, name: str) -> Any:
+    """The list *name* of the app, with the fields that the owner has."""
+    from gateway.studio import objects_store
+
+    obj = await objects_store.get_object_by_name(db, name, package_id=app.id)
+    if obj is None or (installed and obj.name not in app.object_names):
+        raise park.ParkRefused(SOURCE_OTHER)
+    return app.project(obj) if installed else obj
+
+
+@dataclass(frozen=True)
+class Source:
+    """One list of one app, as the owner of a workflow reads it. The values of
+    5d and the condition of 5f (``record_condition.py``) share it. Make one
+    with :func:`open_source` only."""
+
+    app: Any
+    #: True for an app that the owner reads through an install.
+    installed: bool
+    obj: Any
+    viewer: Any
+
+    async def refused(self, db: Any, keys: Iterable[str]) -> list[str]:
+        """The *keys* that the owner, or a card, may not show, in their order:
+        unknown, sensitive, secret-named, computed or hidden. The owner of the
+        app gets the same answer. It reads no record."""
+        from gateway.routes.workflows.record_write import _must_hide
+        from gateway.studio import objects_store
+
+        fields = {f.key: f for f in self.obj.fields}
+        hidden = await objects_store.query_hidden_keys(
+            db, package_id=self.app.id, object_id=self.obj.id, viewer=self.viewer)
+        return [key for key in keys
+                if (key not in fields or _must_hide(fields[key], key) or key in self.obj.computed
+                    or hidden is None or key in hidden)]
+
+    async def refuse(self, db: Any, keys: Iterable[str]) -> None:
+        """Raise for the first key of :meth:`refused`."""
+        for key in await self.refused(db, keys):
+            raise park.ParkRefused(SOURCE_FIELD, key)
+
+    async def record(self, db: Any, record_id: str, keys: Collection[str]) -> Any:
+        """The record as the owner reads it. ⚠️ Ask :meth:`refused` for each of
+        *keys* first, so a hidden value never reads as an empty one."""
+        from gateway.studio import objects_store
+
+        record = await objects_store.get_record(
+            db, self.obj.id, record_id, package_id=self.app.id, viewer=self.viewer)
+        if record is None:
+            raise park.ParkRefused(SOURCE_GONE)
+        if not set(keys) <= set(record.data):
+            # An absent value is empty, and not a value that a new level or a new
+            # rule hides since the first check. So both are read again.
+            again = replace(self, obj=await _list_of(
+                db, self.app, self.installed, self.obj.name))
+            await again.refuse(db, keys)
+        return record
+
+    async def changes(
+        self, db: Any, record_id: str, keys: Collection[str], change_id: int,
+    ) -> tuple[Any | None, tuple[Any, ...] | None]:
+        """The history row *change_id* of the record and the later rows, with *keys*
+        only, as the owner reads them. The first is None when the owner reads no such
+        row. The second is None when one page does not hold all of them, so nobody can
+        say what came later. ⚠️ Ask :meth:`refused` for each of *keys* first."""
+        from acb_common.paging import PAGE_MAX
+        from gateway.studio import objects_store
+
+        page = await objects_store.list_record_changes(
+            db, self.obj.id, record_id, package_id=self.app.id, viewer=self.viewer,
+            limit=PAGE_MAX, after=change_id - 1, only=keys)
+        # The page starts at the first row that changed one of the keys. So a row
+        # with another id is a later change, and it has an event of its own.
+        if page is None or not page.changes or page.changes[0].id != change_id:
+            return None, ()
+        return page.changes[0], page.changes[1:] if page.next is None else None
+
+
+async def open_source(
+    db: Any, *, member: str, org: str, package_id: str, listing: str,
+    record_id: str | None = None,
+) -> Source:
+    """The list *listing* of the app *package_id*, as *member* runs it now, or
+    :class:`park.ParkRefused`. With *record_id*, that record is in the list."""
+    from gateway.package_host.viewer import row_viewer
+    from gateway.studio import objects_store
+    from gateway.studio.graph_records import running_app
+    from gateway.studio.search import _reads_declared
+
+    reached = await running_app(db, member, org, package_id)
+    if reached is None:
+        raise park.ParkRefused(SOURCE_CLOSED)
+    app, installed = reached
+    obj = await _list_of(db, app, installed, listing)
+    if installed and not _reads_declared(app.manifest, obj.name):
+        # The app shows this list to no viewer, so a step reads none of it.
+        raise park.ParkRefused(SOURCE_CLOSED)
+    if record_id is not None:
+        for place in await objects_store.record_places(db, [record_id]):
+            if place.object_id != obj.id:
+                raise park.ParkRefused(SOURCE_OTHER)
+    return Source(app, installed, obj, row_viewer(member, app, org))
+
+
 def of(config: Any, *, org: str, run_id: str, member: str) -> RecordValues | None:
     """The reader of the step *config*, or None for a step of fixed values. The
     caller asked ``record_refs.problem`` first."""
@@ -139,62 +246,18 @@ class RecordValues:
 
     async def _read(self, db: Any) -> tuple[Any, Any, dict[str, Any]]:
         """The app, the list and the values of the record, as the owner reads them."""
-        from gateway.package_host.viewer import row_viewer
-        from gateway.studio import objects_store
-        from gateway.studio.graph_records import running_app
-        from gateway.studio.search import _reads_declared
-
         source = record_refs.source_of(self._config)
         run = (await db.execute(text(_RUN_SQL), {"run": self._run_id})).fetchone()
         if run is None or run.event_type not in VALUE_EVENTS or run.record_id is None:
             raise park.ParkRefused(NO_RECORD_VALUES)
         if source is None or run.package_id != source[0]:
             raise park.ParkRefused(SOURCE_OTHER)
-        reached = await running_app(db, self._member, self._org, source[0])
-        if reached is None:
-            raise park.ParkRefused(SOURCE_CLOSED)
-        app, installed = reached
-        obj = await self._listing(db, app, installed, source[1])
-        if installed and not _reads_declared(app.manifest, obj.name):
-            # The app shows this list to no viewer, so a step reads none of it.
-            raise park.ParkRefused(SOURCE_CLOSED)
-        for place in await objects_store.record_places(db, [run.record_id]):
-            if place.object_id != obj.id:
-                raise park.ParkRefused(SOURCE_OTHER)
-        viewer = row_viewer(self._member, app, self._org)
-        await self._refuse_fields(db, app.id, obj, viewer)
-        record = await objects_store.get_record(
-            db, obj.id, run.record_id, package_id=app.id, viewer=viewer)
-        if record is None:
-            raise park.ParkRefused(SOURCE_GONE)
-        if not set(self._refs.values()) <= set(record.data):
-            # An absent value is empty, and not a value that a new level or a new
-            # rule hides since the first check. So both are read again.
-            await self._refuse_fields(
-                db, app.id, await self._listing(db, app, installed, source[1]), viewer)
-        return app, obj, record.data
-
-    async def _listing(self, db: Any, app: Any, installed: bool, name: str) -> Any:
-        """The list *name* of the source app, with the fields that the owner has."""
-        from gateway.studio import objects_store
-
-        obj = await objects_store.get_object_by_name(db, name, package_id=app.id)
-        if obj is None or (installed and obj.name not in app.object_names):
-            raise park.ParkRefused(SOURCE_OTHER)
-        return app.project(obj) if installed else obj
-
-    async def _refuse_fields(self, db: Any, package_id: str, obj: Any, viewer: Any) -> None:
-        """Refuse each source key that the owner, or a card, may not show."""
-        from gateway.routes.workflows.record_write import _must_hide
-        from gateway.studio import objects_store
-
-        fields = {f.key: f for f in obj.fields}
-        hidden = await objects_store.query_hidden_keys(
-            db, package_id=package_id, object_id=obj.id, viewer=viewer)
-        for key in self._refs.values():
-            if (key not in fields or _must_hide(fields[key], key) or key in obj.computed
-                    or hidden is None or key in hidden):
-                raise park.ParkRefused(SOURCE_FIELD, key)
+        found = await open_source(db, member=self._member, org=self._org, package_id=source[0],
+                                  listing=source[1], record_id=run.record_id)
+        keys = list(self._refs.values())
+        await found.refuse(db, keys)
+        record = await found.record(db, run.record_id, keys)
+        return found.app, found.obj, record.data
 
     async def _fit(
         self, db: Any, target: str, app: Any, obj: Any, values: dict[str, Any],

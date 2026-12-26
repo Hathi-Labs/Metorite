@@ -2614,6 +2614,43 @@ def test_r8_an_app_that_reads_core_records_takes_no_upload(shared, monkeypatch) 
                            403, (403, "read_only")]
 
 
+async def _exporter(w: Any) -> str:
+    """BRAIN-9b. A second app of Owen, installed for nobody. It exports one object."""
+    status, got = await _route("create_package", w.a, OWEN, payload={
+        "studio": 1, "id": f"stufile{TAG}-stock", "name": "Stock", "purpose": "Count the items.",
+        "objects": [{"name": "item", "fields": [{"key": "title", "type": "text"}]}],
+        "actions": [{"id": "find", "uses": "object:item.list"}],
+        "exports": [{"object": "item", "fields": ["title"]}]})
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    assert (await _route("publish", w.a, OWEN, pid, payload={}))[0] == 200
+    return pid
+
+
+def test_r8_an_app_that_reads_an_export_takes_no_upload(shared, monkeypatch) -> None:
+    """BRAIN-9b: the twin of the case above, for a read of another app. The owner still
+    uploads. Mutation: ``studio_manifest.reads_core`` counts no ``app_export`` read
+    (``_reads_export`` answers False) -> red, because Ana uploads and saves."""
+    w = shared
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", w.a)
+
+    async def go() -> list[Any]:
+        await _give(w, {"staff": [ANA], "+editor": [ANA]})
+        out = [(await _up(w, ANA))[0]]
+        doc = _shared_manifest(w.smid)
+        doc["actions"].append({"id": "stock", "uses": f"app:{await _exporter(w)}.item.list"})
+        assert (await _route("save_draft", w.a, OWEN, w.app, payload=doc))[0] == 200
+        assert (await _route("publish", w.a, OWEN, w.app, payload={}))[0] == 200
+        moved = await _route("install_package", w.a, OWEN, w.app, payload={"scope": OPS},
+                             grants=PUBLISHER)
+        assert moved[0] in (200, 201), moved
+        save = await _save(w, ANA, "bill_create", {"data": {"title": "x"}})
+        return [*out, save[0], await _up(w, ANA), await _up(w, ANA, "att", "memo"),
+                (await _up(w, OWEN))[0]]
+
+    assert _run(w, go) == [201, 403, (403, "read_only"), (403, "read_only"), 201]
+
+
 def test_r8_an_approved_org_account_opens_the_own_file_only_with_the_flag_on(
         shared, monkeypatch) -> None:
     """The app needs an org account, and an admin approved it for this version. The

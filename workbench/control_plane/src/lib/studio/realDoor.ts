@@ -36,6 +36,10 @@
  * 6. The core reads (BRAIN-8b): `isCoreRead` of `doorVet.ts` names the ten reads of CRM records and tasks,
  *    and guard 1 lets them pass too. The door refuses the keys `id` and `data` in their arguments with no
  *    network call (`coreBody`), so a re-pointed id cannot match a write.
+ * 7. The exports of another app (BRAIN-9b): `isExportRead` of `doorVet.ts` names the list and the get, and guard 1 lets
+ *    them pass too. A get sends exactly `{id, read: true}`, the marker of guard 2. A list sends only the keys of
+ *    `EXPORT_LIST_KEYS`. The door sends nothing when the arguments hold any other key (`exportBody`). Fence:
+ *    `realDoor.exportReads.test.ts`.
  *
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
@@ -73,7 +77,7 @@ import {
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { isCoreRead, isCoreWrite, unknownActionMessage } from "./doorVet";
+import { isCoreRead, isCoreWrite, isExportRead, unknownActionMessage } from "./doorVet";
 import { UNSURE_SENTENCE } from "./screenMemberWords";
 import { BytesInWriteError, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import {
@@ -137,6 +141,12 @@ export const CORE_DENIED_SENTENCE = "You do not have access to these records. As
 /** BRAIN-8b. The arguments of a core read hold a key of a write. */
 export const CORE_ARGS_SENTENCE = "This screen asks for these records in a way that is not open. Ask Mira to fix the screen.";
 
+/**
+ * BRAIN-9b. The 404 of a read of an export of another app. The door gives ONE 404 for each miss (no install, a paused or
+ * an archived app, no export, no such record), so the sentence names no cause.
+ */
+export const EXPORT_GONE_SENTENCE = "You cannot open these records. They are gone, or you do not have access to them.";
+
 /** BRAIN-8c. The arguments of a core write hold a key or a value that is not open. */
 export const CORE_WRITE_ARGS_SENTENCE = "This change holds a value that cannot be saved. Check the values, or ask Mira to fix the screen.";
 
@@ -153,7 +163,7 @@ export function refusalOf(message: string | null | undefined): "sign-in" | "forb
 
 /** Does `source` name a read? The only test the guard makes. */
 export function isReadSource(action: unknown): action is string {
-  return typeof action === "string" && (READ_SOURCE.test(action) || isCoreRead(action));
+  return typeof action === "string" && (READ_SOURCE.test(action) || isCoreRead(action) || isExportRead(action));
 }
 
 /** One action that the manifest of the package declares. */
@@ -182,7 +192,8 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
 }
 
 /**
- * J2a. The actions that a viewer may use: the reads only, and a core read is one (BRAIN-8b). A page
+ * J2a. The actions that a viewer may use: the reads only. A core read is one (BRAIN-8b), and so is a read of an
+ * export of another app (BRAIN-9b). A page
  * builds the door of a viewer from them, so a write of a viewer never reaches the
  * network, and the blocks offer no edit.
  */
@@ -330,6 +341,26 @@ export const CORE_PARTS = 5;
 export function coreBody(args: Record<string, unknown> | undefined): Record<string, unknown> | null {
   const out = { ...(args ?? {}) };
   return "id" in out || "data" in out ? null : out;
+}
+
+/** BRAIN-9b. The keys of a list of an export: `LIST_INPUT_KEYS` of `gateway/routes/studio/invoke.py`. */
+export const EXPORT_LIST_KEYS: readonly string[] = ["filter", "sort", "limit", "offset"];
+/** BRAIN-9b. The most rows of one page of an export: `PAGE_MAX` of `acb_common/paging.py`. The door gives 25 by default. */
+export const EXPORT_PAGE = 100;
+/** BRAIN-9b. A screen asks for more rows than one page of an export holds. */
+export const EXPORT_PAGE_SENTENCE = `One page holds at most ${EXPORT_PAGE} rows. Ask Mira to fix the screen.`;
+
+/**
+ * BRAIN-9b. The body of a read of an export, or null when the arguments hold a key that the read does not take. A get
+ * is exactly `{id, read: true}`. ⚠️ `{id}` alone is the body of a delete, so the marker stops an old tab whose action id
+ * now names one.
+ */
+export function exportBody(action: string, args: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  const given = args ?? {};
+  if (action.endsWith(".get")) {
+    return typeof given.id === "string" && Object.keys(given).length === 1 ? { id: given.id, read: true } : null;
+  }
+  return Object.keys(given).every((k) => EXPORT_LIST_KEYS.includes(k)) ? { ...given } : null;
 }
 
 /** BRAIN-8b. The rows of the `rows` list of a CRM or a Projects answer, or null. */
@@ -629,6 +660,19 @@ export class DoorReadError extends Error {
   }
 }
 
+/** The rows of a list answer, with its counts and its names as the rows meta. An answer with no `records` list throws. */
+function listRows(answer: unknown): Row[] {
+  const rows = flattenRecords(answer);
+  if (!rows) throw new DoorReadError(ACTION_FAILED, 502);
+  const b = isObject(answer) ? answer : {};
+  return withMeta(rows, {
+    ...(typeof b.total === "number" ? { total: b.total } : {}),
+    ...(typeof b.total_at_least === "number" ? { atLeast: b.total_at_least } : {}),
+    names: answerNames(b),
+    files: answerFiles(b),
+  });
+}
+
 export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoor & PlaceDoor {
   if (!PACKAGE_ID.test(opts.packageId)) throw new Error("A package id is a uuid.");
   const verbs = verbMap(opts.actions);
@@ -721,6 +765,26 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     return withMeta([...all.values()], meta);
   }
 
+  // BRAIN-9b. One read of an export of another app, in the wire shape of an object list or get. It makes one call and
+  // never tries again. The rows hold no name of a related record, because an export gives no relation.
+  async function exportRead(action: string, id: string, args: Record<string, unknown> | undefined): Promise<Row[]> {
+    const body = exportBody(action, args);
+    if (!body) throw new DoorReadError(CORE_ARGS_SENTENCE, 0);
+    // The door lowers a larger page to 100 rows with no word, and a screen that counts on its own size then misses rows.
+    if (Number(body.limit) > EXPORT_PAGE) throw new DoorReadError(EXPORT_PAGE_SENTENCE, 0);
+    const out = await post(id, body);
+    if (out.status === 404) throw new DoorReadError(EXPORT_GONE_SENTENCE, 404);
+    if (out.status < 200 || out.status >= 300) {
+      throw new DoorReadError(mapAnswer(out.status, out.body, out.wait).message ?? ACTION_FAILED, out.status);
+    }
+    if (action.endsWith(".get")) {
+      const one = flattenRecord(out.body);
+      if (!one) throw new DoorReadError(ACTION_FAILED, 502);
+      return [one];
+    }
+    return listRows(out.body);
+  }
+
   return {
     scope: `${opts.packageId}:live`,
 
@@ -733,6 +797,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       const id = verbs[source.action];
       if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
       if (isCoreRead(source.action)) return coreRead(source.action, id, source.args);
+      if (isExportRead(source.action)) return exportRead(source.action, id, source.args);
       // The marker is the second guard (see the file header). Only a get carries it.
       const isGet = source.action.endsWith(".get");
       const isAggregate = source.action.endsWith(".aggregate");
@@ -775,15 +840,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
         if (!isObject(out.body) || !Array.isArray(out.body.runs)) throw new DoorReadError(ACTION_FAILED, 502);
         return [out.body];
       }
-      const rows = flattenRecords(out.body);
-      if (!rows) throw new DoorReadError(ACTION_FAILED, 502);
-      const b = isObject(out.body) ? out.body : {};
-      return withMeta(rows, {
-        ...(typeof b.total === "number" ? { total: b.total } : {}),
-        ...(typeof b.total_at_least === "number" ? { atLeast: b.total_at_least } : {}),
-        names: answerNames(b),
-        files: answerFiles(b),
-      });
+      return listRows(out.body);
     },
 
     async run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
