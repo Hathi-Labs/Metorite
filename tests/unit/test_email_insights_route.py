@@ -1255,6 +1255,47 @@ class TestThePeriod:
             every = await m.read()
             assert (_inr(every), every["total_count"]) == ("9.00", 1), (box == other, ref)
 
+    async def test_a_forward_in_two_mailboxes_counts_once(self, m):
+        """MIQ-9p. A colleague sends one forward to two pooled mailboxes. One of them read
+        it before the release, so it holds the exact key of before. Then vendor B comes to
+        both with the same number, and the vendor sends the first invoice to one."""
+        other = _mailbox(m.admin, org=m.org, owner=m.owner, label="b")
+        firms = {"a": ("ar@acme.test", "Acme"), "b": ("ar@brown.test", "Brown")}
+        asha = f"asha{_SUFFIX}"
+
+        async def write(box: str, firm: str, sender: str = asha) -> None:
+            aid, mid = _mail_at(m.admin, box, org=m.org,
+                                at=datetime(2026, 1, 9, tzinfo=UTC)).split("|")
+            address, name = firms[firm]
+            with m.admin.begin() as c:
+                c.execute(text(
+                    "UPDATE email_messages SET body_text = :b, from_address = "
+                    "jsonb_build_object('email', CAST(:s AS text)) WHERE id = CAST(:m AS uuid)"),
+                    {"b": f"From: N <{address}>\nSent: x\n", "s": sender, "m": mid})
+            fact = store.Fact("invoice", "Invoice", "Invoice for INR 9", 0.9, ref="INV-1",
+                              direction="payable", amount=Decimal(9), currency="INR",
+                              counterpart=name)
+            async with _as_member(m.p, m.org), route._tenant_session() as db:
+                await store.write_facts(db, aid, mid, None, "fin-1", [fact])
+
+        # The exact key of before, from no code of today.
+        m.fact(datetime(2026, 1, 1, tzinfo=UTC),
+               f"invoice|inv-1|9.00|inr|{_SUFFIX.rpartition('@')[2]}", "9.00")
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_insights SET ref = 'INV-1', counterpart_email = :s "
+                           "WHERE account_id = CAST(:a AS uuid)"), {"a": _aid(m.box), "s": asha})
+            c.execute(text("UPDATE email_messages SET body_text = :b WHERE account_id = "
+                           "CAST(:a AS uuid)"),
+                      {"a": _aid(m.box), "b": "From: N <ar@acme.test>\nSent: x\n"})
+        for box, firm, sender, want in (
+                (other, "a", asha, "9.00"), (m.box, "a", asha, "9.00"),
+                (other, "b", asha, "18.00"), (m.box, "b", asha, "18.00"),
+                (m.box, "a", "ar@acme.test", "18.00")):
+            await write(box, firm, sender)
+            every = await m.read()
+            assert _inr(every) == want, (box == other, firm, sender)
+            assert "brown.test" not in repr(every)
+
     async def test_the_number_moves_the_order_to_its_own_mail(self, m):
         """MIQ-9e. "We order for INR 9" of December, and its PO of January, in
         one thread. The order moves to January. Two pooled mailboxes that read
