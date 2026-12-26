@@ -1516,6 +1516,10 @@ async def update_message(
                 ),
                 {"id": message_id, "cats": cats},
             )
+            # Task 6680: the push below is ours, so it teaches no pattern.
+            from gateway.routes.email.automation import own_labels
+            await own_labels.note(db, message_id, added=updates.add_labels or (),
+                                  removed=updates.remove_labels or ())
 
         # WS-PZ MM-1: the member's own moves, in the act record. An archive and
         # each added label are acts. A label name is a short word, never mail

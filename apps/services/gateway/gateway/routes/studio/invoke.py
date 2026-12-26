@@ -2606,12 +2606,15 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         out.cls = "A" if flags.app_exports_allowed(org) else None
         out.refusal = refusal_for(ref, out.cls, viewer=out.viewer)
     if (out.viewer and out.refusal is None and out.cls in ("B", "C")
-            and not writes and await _viewer.core_app(db, package)):
+            and not writes and await _viewer.reads_outside(db, package)):
         # BRAIN-8a, owner answer of 2026-12-23 on task 6541: an app that reads
         # CRM records or tasks as the viewer never saves for that viewer, and an
         # app that reads another app does not either (BRAIN-9a). A
         # saved copy would reach the owner of the app. BRAIN-8b: each version
         # counts, because an old tab can hold what an old version read.
+        # ⚠️ BRAIN-9c: `door_saves` answers for an object write, and it knows the mark
+        # of the other app. No other write reaches this line today. A new one gets the
+        # strict rule, so a mark opens nothing that its row does not name.
         out.refusal = READ_ONLY
     return package, ref
 

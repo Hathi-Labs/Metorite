@@ -2067,6 +2067,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
 
+    # ── A label change of Metorite teaches nothing (task 6680, S1) ──────────
+    #
+    # `email_own_label_orgs` lists the organization ids whose label writes
+    # leave a note, so the label learner does not take them for an act of the
+    # member (email_app_master_plan.md §6.6.1), or `*` for each one. Empty
+    # means off, the default: no note is read or written, and each statement
+    # is the one of before. The one reader is
+    # `gateway.routes.email.automation.own_labels.own_label_on`, and it fails
+    # closed. The name ends in `_orgs`, so a SIGHUP applies a change with no
+    # restart. A value on a box is an `enforcement-flip`, and it waits for
+    # slice S2. Fences: tests/unit/test_email_own_labels.py and
+    # tests/unit/test_email_own_labels_r8.py.
+    email_own_label_orgs: str = ""
+
     # ── The chat keeps the original file of an email (FILES-1, task 5624) ───
     #
     # `email_save_attachment_orgs` lists the organization ids whose
@@ -3265,8 +3279,8 @@ class FlagRegistry(BaseSettings):
     # `acb_auth.agent_oauth.studio_exports_allowed`, for the gateway (through
     # `routes.studio.flags.app_exports_allowed`) and the agent edge. A SIGHUP reload applies
     # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
-    # declares such a read saves no record for a member who is not its owner
-    # (`studio_manifest.reads_core`). Fences: tests/unit/test_studio_exports.py
+    # declares such a read saves no record for a member who is not its owner,
+    # unless the other app allows a copy (BRAIN-9c, `viewer.core_app`). Fences: tests/unit/test_studio_exports.py
     # and its R8 half. Spec: ai_studio_rows/BRAIN-9.md.
     studio_app_exports_orgs: str = ""
 
@@ -3434,7 +3448,7 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.studio.flags.core_reads_allowed`. A SIGHUP reload applies
     # a change (docs/flag_reload.md). The OWNER approves the flip. An app
     # that declares one saves no record for a member who is not its owner
-    # (owner answer of 2026-12-23, `studio_manifest.reads_core`).
+    # (owner answer of 2026-12-23, `studio_manifest.outside_reads`).
     # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
     studio_core_reads_orgs: str = ""
 

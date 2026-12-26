@@ -222,7 +222,8 @@ under `infra/postgres/` adds only `test_migration_prefixes.py`. The CLI has
   - a changed module that more than 40 test files import directly.
 - A change under `infra/postgres/` selects every R8 file, plus
   `test_migration_prefixes.py`. CIV-4b widened the R8 rule to
-  `r8_files()`: `_DB_GATE`, an R8 variable, or a helper that names one.
+  `r8_files()`: `_DB_GATE`, an R8 variable, a helper that names one, or a
+  skip that comes from another test file (task 6892).
   `_DB_GATE` alone found 348 of the 454 R8 files.
 - A changed file that is not Python (frontend, docs, config) selects the
   tests whose text names its path. No import tracing for these files.
@@ -287,8 +288,11 @@ scanners, so the heuristics are gone.
   must not leave it with none.
 - The step that writes the measured timings runs only on a FULL run. A
   selection run must not publish part of the timings.
-- The aggregate job `Unit tests` keeps `if: always()`. It is never skipped,
-  because GitHub counts a skipped job as a pass. The 7 required check names
+- The aggregate job `Unit tests` has `if: ${{ !cancelled() }}`. It runs after a
+  red or a skipped shard, because GitHub counts a skipped job as a pass. In a
+  cancelled run it ends at once as "cancelled", which is no pass. `always()`
+  kept a replaced run open, and the new run waited up to 60 minutes (task
+  6761). Fence: `test_fence_lists.py`. The 7 required check names
   do not change. No filter at the trigger (`test_pr_check_triggers`).
 - The shard step keeps `fences.py pytest-ignore`, `--reruns 1`, and no `-x`
   (`test_the_shards_skip_the_process_fences_and_report_every_failure`).
@@ -424,6 +428,10 @@ nowhere before production.
   `tests/unit/_*.py` helper that names one.
 - That rule found all 454 files that skipped for an unset R8 variable in
   deploy run 41951395371. `_DB_GATE` alone found 348.
+- A file that takes its skip from ANOTHER test file is an R8 file too, over any
+  number of steps (task 6892, 2026-12-26). An example is
+  `from tests.unit.test_x import pytestmark`. An import of a helper, a text or
+  a fixture that no test uses adds no file. Fence: `test_r8_files_follow_a_gate_that_another_test_file_holds`.
 - `r8_gate_files()` leaves out the process fences. pytest's `--ignore` does
   not drop a file that the command line names.
 - The `test` job, its group, its tip step and its timeout do not change. It
@@ -1051,6 +1059,8 @@ The section "Unit test selection" reads "repair mode" and "tested trees".
 new file can get its database gate by import only, and name no mark. Then
 `--r8` leaves it out. The `test` job skips it, and the R8 gate never runs
 it. On 2026-11-07 the list held each such file, but no fence proved it.
+Since task 6892 (2026-12-26) `r8_files()` follows such an import, and this
+fence still catches a form that it does not read.
 
 **Built:**
 - The `test` job of deploy.yml writes a JUnit report to `junit/test.xml`.
@@ -1624,7 +1634,7 @@ shard jobs still started for an empty selection.
   '[1,2,3,4,5,6]')`, so a failed `changes` job runs all six. `--splits` comes
   from the pick step, which calls the same function.
 - The `test` job does not start for `[]`, because GitHub fails a matrix with
-  no values. `Unit tests` still runs (`if: always()`). It passes a skipped
+  no values. `Unit tests` still runs (`if: ${{ !cancelled() }}`). It passes a skipped
   `test` job ONLY when `changes` succeeded and `shards` is `[]`. Any other skip
   stays red (#1077).
 - Drafts are NOT skipped. The first design skipped the heavy jobs on a draft.

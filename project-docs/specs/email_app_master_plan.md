@@ -1,6 +1,8 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** BUILT, NOT MERGED, on branch `mt-5290bc76-label-removal`. No flag and no migration. It closes the four cases that task 6635 left open.
+> **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** BUILT, NOT MERGED, on branch `mt-b4b3ef46-own-label-change`. Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 863. §6.6.1 holds the design, the criteria and the known limits.
+
+> **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** Merged, PR #4899. No flag and no migration. It closes the four cases that task 6635 left open.
 
 > The column `email_messages.labels` holds the label set of the last honest provider read: ids for Gmail, category names for Outlook. Only `persist` writes it, and never from a write of Metorite.
 
@@ -18,7 +20,7 @@
 
 > **Case 4, an empty answer.** A Gmail list with no label, and an Outlook item with no `categories` key, are not authoritative.
 
-> **What stays open.** A stored pattern can still be wrong, and an EXCLUDE pattern can be wrong too. Four races of our own label writes stay open, as before this task. A follow-up task owns races 2, 3 and 4.
+> **What stays open.** A stored pattern can still be wrong, and an EXCLUDE pattern can be wrong too. Four races of our own label writes stay open, as before this task. Task 6680 owns them (§6.6.1), dark behind `EMAIL_OWN_LABEL_ORGS`.
 
 > Race 1: a sync reads the mail before our push, and it erases our label here. The next read brings the label back, and that is a false LABEL_ADDED.
 
@@ -1112,6 +1114,123 @@ thread, and during a correction of the same thread. In the F2 tests, a move back
 reopen or a Fix lands during a correction of another thread. New inbound mail lands
 there in one more test. The F1 test runs the sweep with a refused and with a raising
 authenticate.
+
+### 6.6.1 A label change of Metorite teaches nothing (task 6680, S1)
+
+**Status:** 🔨 BUILT, NOT MERGED. Migration 863. Dark behind `EMAIL_OWN_LABEL_ORGS`, which is
+empty (off) by default. S2 and S3 below are not built.
+
+**The fault.** The label learner compares our copy of a mail with the new read of a sync.
+Metorite writes a label in two places, at the mail server and in our copy. A sync between
+the two writes, or a sync with an older read, sees a difference that no member made. The
+learner then stores a sender pattern:
+
+- A false exclude pattern stops the rule for that sender, with no message.
+- A false include pattern gives the rule all mail of that sender, and the AI does not look.
+
+**The four cases.**
+
+1. A rule puts a label at the mail server, and an AI draft follows in the same block. A sync
+   reads the label before our copy commits.
+2. A Fix takes a rule label off at the mail server. A sync reads the mail before our copy
+   commits. `pin_sender` False does not help.
+3. A sync reads the mail. The member then removes the label in Metorite. That sync writes the
+   label back here, and the next sync sees it go.
+4. A sync reads the mail. A rule label then lands in both places. That sync takes the label
+   off here, and the next sync sees it come.
+
+**The note.** A time cannot decide it, because the false lesson of cases 3 and 4 comes in the
+NEXT sync. So Metorite writes a note with a DIRECTION. The note says "Metorite added label X
+to this mail" or "Metorite removed it". `automation/own_labels.py` is the one owner of the
+table `email_own_label_changes`.
+
+- `mirror_label` and `mirror_removal` write the note, right after the UPDATE of our copy. The
+  PATCH route writes it in the block that commits before its push. So a note and the change
+  commit together.
+- The note runs in a savepoint. A fault of it is logged, and the label write goes on.
+- There is no note for IMAP, for a status label, or when no call went to the mail server.
+- A second change in the same direction sets a new time on the same row.
+
+**The read.** The learner reads the open notes of the mails of the sync before it learns. It
+sends one SELECT, and one DELETE when a note ends.
+
+- A label with an "added" note teaches no add. A label with a "removed" note teaches no
+  removal. The other direction still teaches, and so does each other label of the mail.
+- A note ends at the first read that shows its state. "Added" means that the mail wears the
+  label. "Removed" means that it does not.
+- When a sync that began after the newest note of a label shows it, the older note of that
+  label ends too. An older read ends neither of the two.
+- A note also ends after the judgement of a sync that began more than 10 minutes after it.
+  When the newest note of a label is that old, only that one judges.
+- Each note of the mailbox ends after 30 days.
+
+**The locks.** A writer takes the message row first and the note last. The learner reads and
+ends the notes in a transaction of its own, before it writes a pattern. Its DELETE skips a note
+that a writer holds. So nobody waits for a message row, a status row or a pattern while the
+learner holds a note.
+
+**The cost.** A label write adds one INSERT inside a savepoint: three short statements for each
+labelled mail. A sync adds one short transaction with one SELECT. It adds one DELETE when a
+note ends. Those two do not grow with the count of mails. A rule label writes one note, and
+the next read of the mail ends it.
+
+**Done when.** Each of 1 to 7 runs on a Gmail and an Outlook mailbox, through the real
+`scheduler._sync_account`, on a real database.
+
+1. Case 1 stores no pattern. `run_rules_on_message` runs a rule with a label and an AI draft,
+   and the sync reads the mail while the draft waits.
+2. Case 2 stores no exclude pattern, for a Fix with `pin_sender` False.
+3. Case 3 stores no exclude pattern, through the PATCH route.
+4. Case 4 stores no include pattern.
+5. The order of case 3 stores no exclude pattern for a Fix and for an Undo.
+6. A label that the member adds or removes in Gmail or Outlook teaches. That holds after the
+   note ends, for the other direction while a note is open, and for another label of the mail.
+7. A note of a refused push ends at the first honest read of a sync that began more than 10
+   minutes later. The next change by the member teaches.
+8. The count of calls to the mail server is equal with the flag on and off.
+9. With the flag off there is no read and no write of a note, and each SQL statement is the
+   one of before.
+10. Org A cannot read, end or write a note of org B. The delete of a mail and of a mailbox
+    removes its notes.
+11. A fault of the note table stops no label write and no sync.
+12. A fence lists each `.set_labels(` call in `gateway/routes`. Each one has a note, or it is
+    on a named list with a reason.
+
+**Known limits of S1.**
+
+- A whole sync can fit between the provider call and our commit: the read, the write and the
+  lesson. It still learns. That gap is milliseconds when no draft follows.
+- The block of a run can roll back, and a restart can end it during the draft. The note is
+  then lost, and the next sync can learn a wrong lesson, as before.
+- A change of the member in the same direction as an open note is lost, one time for each
+  note. An example: a rule adds a label, and the member removes it in Gmail before the next
+  sync. No sync reads an unchanged Gmail mail, so the note stays open for up to 30 days. When
+  the member adds the label again in that time, the add teaches nothing.
+- An Undo leaves two open notes, one for each direction. So one add and one later removal by
+  the member can teach nothing. The third change teaches.
+- Metorite adds a label, the member removes it in the app, and the mail server refuses that
+  push. When no sync reads the mail for more than 10 minutes, the learner stores a false
+  include pattern, as before.
+- A move to a Gmail label in the app, through the folder field of the PATCH route, writes no
+  note. The next sync learns it as an act of the member. The fence does not see that call.
+- A push that lands later than the next sync still leaves the note open. That sync brings the
+  label back in the app until the sync after the push, as before.
+- The status writers take the cleanup labels off a thread with no note (S2).
+- A rule that is no status rule can carry a status label, such as "Done". That label gets no
+  note, so it learns as before.
+- Patterns that are stored already stay. The label that a stale read takes off our copy comes
+  back at the next sync, as before.
+
+**The next slices.** S2 gives the status writers a note, plus "Task" and "Follow-up". `note`
+skips "Follow-up" today, because it is in `_CONVERSATION_LOWER`, so S2 changes that too. The
+named list of the fence gets shorter. S3 writes the note before the provider call, in a short
+block of its own. It closes the first two limits, and it waits for the split of task 599.
+
+**Before the flag goes on.** S2 is on production, and the ledger names migration 863. A flip is
+OWNER-GATE (`enforcement-flip`).
+
+**Fences.** `tests/unit/test_email_own_labels_r8.py` (R8) holds criteria 1 to 11.
+`tests/unit/test_email_own_labels.py` holds the flag and the list of criterion 12.
 
 ### Build-or-kill decisions (each needs a one-line owner call)
 
@@ -2314,7 +2433,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 is not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). 🔨 EM-T4a-4 slice 3 BUILT (task 599, 2026-12-26). Its other slices are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -3400,7 +3519,15 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** 🔨 Slice 1 (item 5, the attachments) is BUILT on branch `em-t4a4-attach` (task 599, 2026-12-24), not merged. It has no flag and no migration. The other items are not built.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). 🔨 Slice 3 (a send, a forward and the pasted files) is BUILT on branch `em-t4a4-send` (task 599, 2026-12-26), not merged. No slice has a flag or a migration.
+
+| Slice | What | State |
+|---|---|---|
+| 1 | The readers of an attachment (item 5) | ✅ Merged |
+| 2 | The folder list, the folder create, the label list, the label colour and the label restore | ✅ Merged |
+| 3 | `POST /email/send`, `POST /email/forward` and the pasted files of a draft save | 🔨 Built |
+| 4 | The draft save paths: the provider draft calls of `upsert_draft`, and `send_plain_as_owner` with `send_plain_to_many_as_owner` | Not built |
+| 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
 
@@ -3409,7 +3536,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 3. Each job gets the split of EM-T4a-2 and EM-T4a-3.
    - "Process past emails", the Apply of one mail, retry and approve call the split form of EM-T4a-3 PR 4 with `db=None`. Then the form that takes `db` goes away.
 4. Lower `H2_BASELINE_ELSEWHERE` by the measured count.
-5. ✅ BUILT as slice 1. The owned fetch of an attachment, `transport/attachments.py::_fetch_owned_attachment`
+5. ✅ MERGED as slice 1. The owned fetch of an attachment, `transport/attachments.py::_fetch_owned_attachment`
    (EM-T11). The download route and the text route held one session across `authenticate()` and
    the provider download. See "Slice 1, as built" below.
 6. **Moved to EM-T17 PR-A1 (2026-10-12).** The session split of `_compose_assist_run`
@@ -3418,11 +3545,32 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 **Slice 1, as built (2026-12-24).** The fetch checks the owner, reads the cache and loads the provider in the session of its caller. It then gives a `pending` read, as an IMAP file did since task 6029. The caller closes its session and calls `imap_files.read_pending`.
 
-- `attachments._signed_in` signs in and gives the provider with no session open. The download, the text route, the large read, the draft image, the held card and the insights job use it.
+- `core.signed_in_provider` signs in and gives the provider with no session open. The download, the text route, the large read, the draft image, the held card and the insights job use it.
 - A new session stores a rotated token, also when the download fails. A failed store never fails the read.
 - The owner check still runs before the cache. The cache key, the size caps and the two time limits of OCR do not change. `BACKGROUND_FETCH_LIMIT_S` now covers the whole background fetch of a file.
 - A provider that does not answer the sign-in check of a download gives the 503 of `main.py`. Before, a download from Gmail or Outlook gave 500.
-- A send and a forward still hold their session across the fetch of a file (`owned_attachment_files` and `forward._fetch_files`). They store the token in that session, so they take no second connection. A later slice owns them.
+- A send and a forward kept their session across the fetch of a file until slice 3.
+
+**Slice 2, as built (2026-12-24).** The folder list, the folder create, the label list, the label colour and the label restore sign in through `core.signed_in_provider`, with no session open.
+
+**Slice 3, as built (2026-12-26).** The gateway holds no session while a mail provider takes a new mail, a reply or a forward.
+
+- `send_email` reads the reply target, the thread head, the mailbox and the signature in one block. The block closes before the sign-in.
+- `forward_email` closes its block for each provider. `_send_forward` loads the mailbox in a short block, which checks the member again.
+- `owned_attachment_files` and `forward._fetch_files` open one short block for each file. The block closes before the provider read.
+- `upsert_draft` reads the pasted files before its main block (`_pasted_files`). A short block runs the owner check and `_refuse_changed_draft` first. The main block runs both again, because the draft can change during the read.
+- The second sign-in helper of slice 1 (`attachments._signed_in`) is gone. Each caller uses `core.signed_in_provider`.
+- `took` runs right after the provider returns. The token store and the act record come after it, each in a new session.
+- `send.record_sent_act` writes the act record. It catches each error, logs the class only, and stops after 5 seconds. A refused connect raises a plain `OSError` or `TimeoutError`, and `keeps_the_send` does not keep those.
+- A failed send now stores a rotated token. Before, the rollback dropped it.
+
+**Slice 3 accepts when.**
+
+- R8: the sign-in, the file read, the body read and the send each see zero open sessions. The cases are a new mail, a reply, a pasted file, a native forward, a rebuilt forward and an IMAP forward. Two companion tests prove that the fence can fail.
+- R8: the provider takes the mail, and then each new session raises `ConnectionDoesNotExistError`, `OSError` or `TimeoutError`. The answer is 200 with one send, and the background tasks of a reply stay.
+- R8: a rotated token is stored after a good send and after a failed one. A failed store changes no answer.
+- R8: a mailbox, a mail or a file of another member or of another organization gives 404 and no send.
+- One request makes one send call, with no retry.
 
 **Non-goals.** No change to what a job does, or to its progress tracker.
 
@@ -3447,11 +3595,22 @@ uv run pytest -q tests/unit/test_email_attachment_no_session_r8.py \
   tests/unit/test_email_insights_job.py
 ```
 
+**Verify with** (slice 3, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q tests/unit/test_email_attachment_no_session_r8.py \
+  tests/unit/test_sent_anyway_r8.py tests/unit/test_email_attachment_download.py \
+  tests/unit/test_email_attachment_refs.py tests/unit/test_email_attachment_refs_r8.py \
+  tests/unit/test_email_forward.py tests/unit/test_email_forward_r8.py \
+  tests/unit/test_email_forward_imap.py tests/unit/test_email_imap_files.py \
+  tests/unit/test_email_imap_files_source.py tests/unit/test_email_thread_changed.py \
+  tests/unit/test_email_multi_inbox.py tests/unit/test_email_sent_mark.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_member_action_writer.py
+```
+
 ⚠️ **Cost note.** EM-T4a-0 turns these jobs on. "Process past emails" keeps its own ceiling in the
 API, and EM-T4b adds the shared cap and the budget.
-
-🔨 **Slice 2 (the folder list, the folder create, the label list, the label colour and the label restore) is BUILT**
-on branch `em-t4a4-folders` (task 599, 2026-12-24), not merged. `core.signed_in_provider` signs in with no session open.
 
 ##### EM-T4b — one cap and one daily budget for the model calls
 
@@ -6219,7 +6378,8 @@ onto `origin/main` first, which holds #663 (NS-11) and its 503 for a refused con
 **Known limit of EM-T11 (review round 1).** The helper holds one pooled connection, in an open
 transaction, across `authenticate()` and the provider download. The download route on main has the
 same shape. Since #662 the async pool of a process holds 9 connections, 7 and an overflow of 2.
-EM-T4a-4 slice 1 removed this limit for each reader but a send and a forward (§10.4.6, 2026-12-24).
+EM-T4a-4 slice 1 removed this limit for each reader but a send and a forward, and slice 3 removed
+it for those two (§10.4.6, 2026-12-26).
 
 **The fences of round 1.** `test_email_attachment_text.py` holds 68 cases in six classes now. The
 new class `TestTheSessionFaultsReachTheHandlers` mounts both routes on a bare app with the two real

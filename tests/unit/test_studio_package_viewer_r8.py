@@ -1793,7 +1793,7 @@ def test_r8_a_required_field_of_a_newer_version_takes_create_out(cworld) -> None
 
 
 def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:
-    """BRAIN-8a at the door, and in ``can``. Mutation: drop ``reads_core`` from
+    """BRAIN-8a at the door, and in ``can``. Mutation: drop *core* from
     ``viewer.may_save``, and this goes red."""
     w = cworld
 
@@ -1810,8 +1810,7 @@ def test_r8_an_app_that_reads_core_records_gives_no_write_verb(cworld) -> None:
 
 def test_r8_an_app_that_reads_an_export_gives_no_write_verb(cworld, monkeypatch) -> None:
     """BRAIN-9b: the twin of the case above, for a read of another app. Mutation:
-    ``studio_manifest.reads_core`` counts no ``app_export`` read (``_reads_export`` answers
-    False), and ``can`` and the door both give the writes -> red."""
+    ``studio_manifest.outside_reads`` gives no exports, and ``can`` and the door both give the writes -> red."""
     w = cworld
     monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", w.a)
 
@@ -1838,8 +1837,8 @@ def test_r8_an_app_that_reads_an_export_gives_no_write_verb(cworld, monkeypatch)
 @pytest.mark.parametrize("cores", [(True, False), (False, True)], ids=["old", "newer"])
 def test_r8_can_and_the_door_count_each_version_that_reads_core_records(cworld, cores) -> None:
     """BRAIN-8b. The installed version reads no core record, and another version does: an
-    older one, or a newer one that the member does not have. Mutation: ``core_app``
-    without ``ever_reads_core``."""
+    older one, or a newer one that the member does not have. Mutation: ``reads_outside``
+    without ``ever_reads``."""
     w = cworld
     first, second = cores
 

@@ -122,7 +122,7 @@ export function sampleForms(now: number, me: Viewer | null): TicketForm[] {
     const owner = s.owner ? person(s.owner) : null;
     const replies = s.replies.map((r, i) => ({
       key: newKey(), id: `sample-reply-${s.n}-${i + 1}`, kind: r.kind, body: r.body,
-      author: person(r.by).name, authorEmail: person(r.by).email, writtenAt: at(r.ago),
+      author: person(r.by).name, authorEmail: person(r.by).email, writtenAt: at(r.ago), position: i + 1,
     }));
     return {
       id: `${SAMPLE_PREFIX}${s.n}`, number: `TKT-SAMPLE-000${s.n}`, subject: s.subject, customer: s.customer, contactEmail: s.contact,

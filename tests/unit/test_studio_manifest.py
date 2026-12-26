@@ -577,6 +577,18 @@ def test_a_bad_export_is_refused_with_one_sentence(entries, path, words_):
     assert words_ in errs[0].message and words(errs[0].message) <= 25
 
 
+def test_a_copy_mark_is_the_value_true_or_no_key():
+    """BRAIN-9c, point 15. Mutation: drop the validator of ``ExportDef``, and 1 and 1.0 pass."""
+    entry = {"object": "item", "fields": ["title"]}
+    assert validate_manifest(_exporting({**entry, "copy": True})) == []
+    for bad in (False, 1, 1.0, "true", None, 0, [], {}):
+        (err,) = validate_manifest(_exporting({**entry, "copy": bad}))
+        assert err.path == "$.exports[0].copy" and "true only" in err.message, bad
+        assert words(err.message) <= 25
+    (alias,) = validate_manifest(_exporting({**entry, "copy_": True}))
+    assert alias.path == "$.exports[0].copy_"
+
+
 def test_a_read_of_another_app_parses_and_an_app_never_names_itself():
     ref = parse_uses(f"app:{_OTHER}.item.list")
     assert (ref.source, ref.package, ref.object, ref.op) == ("app_export", _OTHER, "item", "list")
