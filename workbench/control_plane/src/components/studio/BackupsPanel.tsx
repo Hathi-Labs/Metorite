@@ -5,7 +5,8 @@
  * S3c, task 6509). Each row shows the date, the counts and the expiry, with Restore and Delete.
  *
  * Restore puts the whole app back, so it asks first in the shared `ConfirmDialog`. The dialog opens with
- * the focus on Cancel. The page reads the draft again after it. Fence: `dataBackups.test.ts`.
+ * the focus on Cancel. It names each sensitive field that a role reads again, and no press restores before
+ * that read (S3f, task 6864). The page reads the draft again after it. Fence: `dataBackups.test.ts`.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -13,9 +14,10 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Modal from "@/components/ui/Modal";
 import {
-  EMPTY_LINE, LIST_FAILED, canRestoreRow, countsLine, deleteBackup, deleteCopy, doneLine, expiryLine, listBackups,
-  restoreBackup, restoreCopy, titleLine, type BackupList, type DataBackup,
+  EMPTY_LINE, LIST_FAILED, OPENS_FAILED, canRestoreRow, countsLine, deleteBackup, deleteCopy, doneLine, expiryLine, listBackups,
+  readRestore, restoreBackup, restoreCopy, titleLine, type BackupList, type DataBackup,
 } from "@/lib/studio/dataBackups";
+import type { SensitiveChange } from "@/lib/studio/sensitiveChange";
 
 /** The backups of an app. `shown` is false until the list says that this member may see them. */
 export function useDataBackups(pkg: string) {
@@ -42,7 +44,10 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
 }) {
   const [asked, setAsked] = useState<Asked | null>(null);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState<{ message: string; lines: string[] } | null>(null);
+  /** What the restore opens and closes. Null until the server said it, and then the press restores nothing. */
+  const [change, setChange] = useState<SensitiveChange | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   useEffect(() => () => stop.current?.abort(), []);
@@ -52,10 +57,33 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
     setProblem(null);
     setSaid(null);
     setAsked({ act, row, key: crypto.randomUUID() });
+    if (act === "restore") void check(row);
+  };
+
+  /** Read what the restore opens. `keep`: the box still shows why the last press was refused. */
+  async function check(row: DataBackup, keep = false) {
+    const run = new AbortController();
+    stop.current?.abort();
+    stop.current = run;
+    setChange(null);
+    setChecking(true);
+    if (!keep) setProblem(null);
+    const got = await readRestore(pkg, row.id);
+    if (run.signal.aborted) return;
+    setChecking(false);
+    setChange(got);
+    if (!got && !keep) setProblem({ message: OPENS_FAILED, lines: [] });
+  }
+
+  const close = () => {
+    stop.current?.abort();
+    setChecking(false);
+    setAsked(null);
   };
 
   async function confirm() {
-    if (!asked || busy) return;
+    if (!asked || busy || checking) return;
+    if (asked.act === "restore" && !change) { await check(asked.row); return; }
     const run = new AbortController();
     stop.current = run;
     setBusy(true);
@@ -83,6 +111,8 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
     // The refused job is over, so the next press starts a new one.
     if (end.kind === "refused") {
       setAsked({ ...asked, key: crypto.randomUUID() });
+      // The app can differ now, so the box reads the change again.
+      void check(asked.row, true);
       // A refusal can keep the backup, so its expiry changes.
       await load();
     }
@@ -133,7 +163,16 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
       <ConfirmDialog open={asked !== null} title={copy?.title ?? "Restore this backup?"} subject={copy?.subject} body={copy?.body ?? ""}
         note={copy?.note} confirmLabel={restore ? "Restore" : "Delete backup"} icon={restore ? "History" : "Trash2"}
         defaultFocus="cancel" busy={busy}
-        onCancel={() => { if (!busy) setAsked(null); }} onConfirm={() => { void confirm(); }}>
+        onCancel={() => { if (!busy) close(); }} onConfirm={() => { void confirm(); }}>
+        {checking ? <p role="status" className="text-xs text-muted-foreground">Checking what this restore opens.</p> : null}
+        {restore && change && change.opens.length + change.closes.length > 0 ? (
+          <section aria-label="Who sees what after this restore" className="text-xs text-foreground" data-restore-opens>
+            <h3 className="mb-1 font-medium">Who sees what after this restore</h3>
+            <ul className="max-h-40 list-disc space-y-0.5 overflow-y-auto pl-4">
+              {[...change.opens, ...change.closes].map((line) => <li key={line} className="break-words">{line}</li>)}
+            </ul>
+          </section>
+        ) : null}
         {busy && restore ? <p role="status" className="text-xs text-muted-foreground">Restoring. A large app can take some minutes.</p> : null}
         {problem ? (
           <div role="alert" className="space-y-1 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   DELETE_FAILED, MAX_POLLS, RESTORE_LONG, RESTORE_REFUSED, RESTORE_UNKNOWN, canRestoreRow, countsLine, deleteBackup, doneLine, expiryLine,
-  listBackups, parseBackup, restoreBackup, restoreCopy,
+  listBackups, parseBackup, readRestore, restoreBackup, restoreCopy,
 } from "./dataBackups";
 
 const RAW = {
@@ -50,7 +50,7 @@ describe("the restore", () => {
       kept_objects: ["log"], kept_labels: ["Log"], unindexed: [{ object: "visit", field: "site", label: "Site of Visit" }],
     }]);
     const end = await restoreBackup("p", "b1", "key-12345", { fetchImpl: f, wait });
-    expect(end).toEqual({ kind: "done", done: { version: 5, beforeBackupId: "b2", removedRecords: 1, staleViews: ["Mine"], keptTables: ["Log"], unindexed: ["Site of Visit"] } });
+    expect(end).toEqual({ kind: "done", done: { version: 5, beforeBackupId: "b2", removedRecords: 1, staleViews: ["Mine"], keptTables: ["Log"], unindexed: ["Site of Visit"], change: { opens: [], closes: [] } } });
     const calls = f.mock.calls as unknown as [string, RequestInit][];
     expect(calls.map((c) => c[1].body)).toEqual(['{"key":"key-12345"}', '{"key":"key-12345"}']);
     expect(calls[0][0]).toBe("/api/studio/packages/p/backups/b1/restore");
@@ -73,7 +73,7 @@ describe("the restore", () => {
     expect(restoreCopy(row(), false).body).toContain("changed records get their old values back");
     expect(restoreCopy(row(), false).note).toBeNull();
     expect(restoreCopy(row(), true).note).toContain("not saved");
-    const none = { version: 5, beforeBackupId: "b2", removedRecords: 0, staleViews: [], keptTables: [], unindexed: [] };
+    const none = { version: 5, beforeBackupId: "b2", removedRecords: 0, staleViews: [], keptTables: [], unindexed: [], change: { opens: [], closes: [] } };
     expect(doneLine({ ...none, keptTables: ["Log"] })).toContain("kept their records of now: Log.");
     expect(doneLine({ ...none, unindexed: ["Site of Visit"] })).toContain("Site of Visit");
     expect(doneLine({ ...none, removedRecords: 2, staleViews: ["Mine"] })).toBe(
@@ -100,5 +100,36 @@ describe("the sheet", () => {
     expect(page).toContain("backups.shown ? [{ label: \"Backups\"");
     expect(page.match(/\.\.\.backupItems,/g)).toHaveLength(2);
     expect(page.match(/\{backupsSheet\}/g)).toHaveLength(3);
+  });
+});
+
+describe("who sees what after a restore (S3f, task 6864)", () => {
+  const RESTORE = {
+    sync: { revealed: [["case", "hr", "pay"], ["case", "*", "iban"]], lowered: [] }, closed_objects: ["staff"],
+    labels: { case: "Case", staff: "Staff" },
+  };
+  it("names each role and field before the press", async () => {
+    const f = answers([200, { ...RAW, restore: RESTORE }]);
+    expect(await readRestore("p", "b1", f)).toEqual({
+      opens: ["The role «hr» will read the field «pay» in «Case».", "Every member who reaches the app will read the field «iban» in «Case»."],
+      closes: ["«Staff» closes: a person with no role for it no longer sees its records."],
+    });
+    expect((f.mock.calls as unknown as [string][])[0][0]).toBe("/api/studio/packages/p/backups/b1");
+  });
+  it("gives null, and never an empty list, when the server did not say it", async () => {
+    expect(await readRestore("p", "b1", answers([200, RAW]))).toBeNull();
+    expect(await readRestore("p", "b1", answers([503, {}]))).toBeNull();
+    expect(await readRestore("p", "b1", (async () => { throw new Error("net"); }) as unknown as typeof fetch)).toBeNull();
+  });
+  it("says it again after the restore", async () => {
+    const end = await restoreBackup("p", "b1", "k", { fetchImpl: answers([200, { state: "done", version: { version: 5 }, ...RESTORE }]), wait });
+    expect(end.kind === "done" && doneLine(end.done)).toBe(
+      "The backup is back, as version 5. The role «hr» reads the field «pay» in «Case» now."
+      + " Every member who reaches the app reads the field «iban» in «Case» now."
+      + " «Staff» closed: a person with no role for it no longer sees its records.");
+  });
+  it("restores nothing before the owner can read it", () => {
+    const panel = readFileSync("src/components/studio/BackupsPanel.tsx", "utf8");
+    expect(panel).toContain('if (asked.act === "restore" && !change) { await check(asked.row); return; }');
   });
 });

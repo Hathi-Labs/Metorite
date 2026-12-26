@@ -28,14 +28,14 @@ import asyncio
 import re
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common.db import mark_background, release_background
 from acb_common.studio_consent import consent as consent_of
 from acb_common.studio_consent import consent_hash, widens
-from acb_common.studio_sensitivity import closed_objects, with_levels
+from acb_common.studio_sensitivity import closed_objects, raw_opened, with_levels
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
@@ -194,9 +194,48 @@ async def get_backup(package_id: str, backup_id: str,
     async with _tenant_session() as db:
         await _owned(db, user, pid)
         backup = await data_backups.read(db, pid, bid)
-    if backup is None:
-        raise _no_backup()
-    return _out(backup)
+        if backup is None:
+            raise _no_backup()
+        # Only the page asks the owner first, so an agent that polls its copy costs no more reads.
+        opens = (await _restore_opens(db, user, pid, backup)
+                 if user.agent is None and backup.state == data_backups.READY
+                 and flags.data_migrate_allowed(user.organization_id) else None)
+    return {**_out(backup), **({"restore": opens} if opens is not None else {})}
+
+
+def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[str, Any],
+           now: Iterable[Any]) -> dict[str, Any]:
+    """S3f. What a restore opens and closes, in the shape of the prepared version: from the manifest
+    *live* over the rows *was* to the manifest *after* over the rows *now*. The sync cannot say it,
+    because the old ``access`` is on the rows before the sync runs."""
+    old, new = with_levels(live, _stored_levels(was)), with_levels(after, _stored_levels(now))
+    revealed, lowered = raw_opened(old, new)
+    # The label of the live version wins, because the owner knows it (:func:`read_prepared`).
+    labels = {o["name"]: o.get("label") or o["name"]
+              for m in (after, live) for o in (m or {}).get("objects") or []}
+    return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered]},
+            "closed_objects": closed_objects(old, new), "labels": labels}
+
+
+async def _restore_opens(db: Any, user: UserContext, pid: str,
+                         backup: data_backups.Backup) -> dict[str, Any] | None:
+    """What the owner reads before the press on Restore. It writes nothing. The restore says it again
+    from the rows that it wrote. None when the backup has no version to go back to."""
+    with _store_errors():
+        number = await store.live_version(db, pid)
+        live = await store.get_version(db, user.email, pid, number) if number else None
+        old = (await store.get_version(db, user.email, pid, backup.app_version)
+               if backup.app_version else None)
+        if old is None or old.manifest is None:
+            return None
+        now = await objects_store.list_objects(db, pid)
+        rows, stay = await objects_store.rows_after(db, now, backup.id)
+    fitted = objects_store.fit_to_rows(old.manifest, _objects_of(live), rows, now, stay)
+    return _opens(live and live.manifest, now, fitted.manifest, rows)
+
+
+def _objects_of(version: store.PackageVersion | None) -> Sequence[Any]:
+    return (version.manifest or {}).get("objects") or [] if version is not None else []
 
 
 async def _ready(db: Any, user: UserContext, pid: str, bid: str) -> data_backups.Backup:
@@ -483,8 +522,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 raise data_publish.Refused("no_version", data_restore.NO_VERSION)
             done = await data_restore.put_back(db, backup)
             fitted = objects_store.fit_to_rows(
-                old.manifest, (live.manifest or {}).get("objects") or [] if live is not None else [],
-                await objects_store.list_objects(db, pid), before, done.stay)
+                old.manifest, _objects_of(live), await objects_store.list_objects(db, pid),
+                before, done.stay)
             try:
                 version = (await store.rollback(db, user.email, pid, was, catalog=known,
                                                 author=_draft_author(user), fitted=fitted.manifest,
@@ -493,7 +532,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                     raise data_publish.Refused("no_version", data_restore.NO_VERSION)
                 # The same version stays live, so each install keeps its version too.
                 moves = await _restore_installs(
-                    db, user, pid, version, old, live and live.version) if made else []
+                    db, user, pid, version, old, live and live.version,
+                    consent_hash(fitted.agreed)) if made else []
                 await data_restore.put_files_back(db, backup, done)
                 # No `reads`, on purpose (SHARE-2c-2): a view of then may read a field that is
                 # restricted now. The door refuses that read, so it must not stop an undo.
@@ -524,18 +564,22 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                               for o, k in fitted.cold],
                 "stale_views": await views_store.stale_views(
                     db, user.email, package_id=pid, tables=keys),
+                **_opens(live and live.manifest, before, fitted.manifest,
+                         await objects_store.list_objects(db, pid)),
                 **await _reach_out(db, user, pid, version.version)})
             await data_restore.finish(
                 db, user.email, backup, job_id, answer, version=version.version, via=via)
 
 
 async def _restore_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
-                            old: store.PackageVersion,
-                            levels_of: int | None) -> list[_InstallMove]:
+                            old: store.PackageVersion, levels_of: int | None,
+                            agreed: str) -> list[_InstallMove]:
     """The installs of the org and of the groups that move with a restore (S3d). Only
     a person moves them. The owner may approve the copy for the org only when *old*
     had an approval, because then a member read it before. The consent holds in the same
-    way: an install that agreed to these terms before agrees to them again."""
+    way: an install that agreed to these terms before agrees to them again. *agreed* is the
+    hash of the terms with no level that the old version left out (S3f). A level that the copy
+    names closes a field and opens none, so it asks no member again."""
     behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version.version)
     scopes = [scope for scope, _ in behind]
     if not scopes:
@@ -547,7 +591,7 @@ async def _restore_installs(db: Any, user: UserContext, pid: str, version: store
         raise data_publish.Refused("approval_needed", RESTORE_APPROVAL)
     files = await store.version_files_sha256(db, user.email, pid, version.version)
     asks = consent_hash(version.manifest or {})
-    consent = asks if await data_restore.agreed_before(db, pid, scopes, asks) else None
+    consent = asks if await data_restore.agreed_before(db, pid, scopes, {asks, agreed}) else None
     try:
         return await _open_installs(
             db, user, pid, version, scopes, Press(version.version, files, consent, dict(behind)),

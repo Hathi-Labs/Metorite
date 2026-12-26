@@ -68,7 +68,7 @@ _AGREED_SQL = (
     "SELECT DISTINCT a.detail ->> 'scope' FROM app_audit a "
     f"WHERE a.organization_id = {_BOUND_ORG} AND a.app_id = CAST(:pid AS uuid) "
     "AND a.kind = 'action' AND a.detail ->> 'op' = 'package.install' "
-    "AND a.detail ->> 'consent_hash' = CAST(:consent AS text) "
+    "AND a.detail ->> 'consent_hash' = ANY(CAST(:terms AS text[])) "
     "AND NOT EXISTS (SELECT 1 FROM app_audit u "
     f"WHERE u.organization_id = {_BOUND_ORG} AND u.app_id = a.app_id AND u.kind = 'action' "
     "AND u.detail ->> 'op' = 'package.uninstall' "
@@ -79,6 +79,8 @@ _FAIL_SQL = (
     "migrate_result = CAST(:result AS jsonb), expires_at = now() + make_interval(days => :days) "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:job AS uuid) AND state = 'running'"
 )
+#: The most names of new readers that one audit row holds.
+MAX_AUDIT_NAMES = 50
 _AUDIT_SQL = (
     "INSERT INTO app_audit (app_id, app_version, user_email, kind, detail) "
     "VALUES (CAST(:pid AS uuid), :version, lower(:me), 'action', CAST(:detail AS jsonb))"
@@ -128,11 +130,12 @@ async def claim(db: Any, member: str, backup: data_backups.Backup, key: str, *,
     return _same(old, backup.id), False
 
 
-async def agreed_before(db: Any, package_id: str, scopes: Collection[str], consent: str) -> bool:
-    """True when the present install of each scope of *scopes* agreed to *consent* before
+async def agreed_before(db: Any, package_id: str, scopes: Collection[str],
+                        terms: Collection[str]) -> bool:
+    """True when the present install of each scope of *scopes* agreed to one of *terms* before
     (S3d). An agreement of an install that was removed does not count. So a restore gives
     an install nothing that a member did not agree to for it."""
-    rows = (await db.execute(text(_AGREED_SQL), {"pid": package_id, "consent": consent})).all()
+    rows = (await db.execute(text(_AGREED_SQL), {"pid": package_id, "terms": sorted(terms)})).all()
     return set(scopes) <= {str(r[0]) for r in rows}
 
 
@@ -211,6 +214,9 @@ async def finish(db: Any, member: str, backup: data_backups.Backup, job_id: str,
         "job": job_id, "result": json.dumps(answer)})).scalar_one()
     detail = {"op": "package.data_restore", "backup": backup.id, "before": job_id, "key": key,
               "counts": backup.summary.get("counts", {}), "newer": answer["removed_records"],
+              # S3f: who reads a sensitive field now, as the audit row of a publish has it.
+              **({"revealed": [".".join(r) for r in opened][:MAX_AUDIT_NAMES]}
+                 if (opened := answer["sync"]["revealed"]) else {}),
               **({"via": via} if via else {})}
     await db.execute(text(_AUDIT_SQL), {
         "pid": backup.package_id, "version": version, "me": member,

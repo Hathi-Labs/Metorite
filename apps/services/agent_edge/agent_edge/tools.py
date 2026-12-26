@@ -10686,22 +10686,24 @@ def _dicts(value: Any) -> list[dict[str, Any]]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
+def _sync_rows(body: Mapping[str, Any], key: str, parts: tuple[str, ...]) -> list[dict[str, Any]]:
+    """One list of ``sync`` of a publish or a restore, such as ``revealed``, with *parts* as keys."""
+    sync = body.get("sync")
+    found = sync.get(key) if isinstance(sync, dict) else None
+    return [{k: shaped(v, _READER_RE if k == "role" else _OBJECT_NAME_RE)
+             for k, v in zip(parts, row, strict=True)}
+            for row in (found if isinstance(found, list) else [])
+            if isinstance(row, list) and len(row) == len(parts)]
+
+
 def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
     """The outputs of a publish with ``backup_id`` (:data:`MIGRATE_KEYS`)."""
     moved = body.get("migrated")
     rows = _dicts(body.get("problems"))
-    sync = body.get("sync") if isinstance(body.get("sync"), dict) else {}
-
-    def named(key: str, parts: tuple[str, ...]) -> list[dict[str, Any]]:
-        found = sync.get(key)
-        return [{k: shaped(v, _READER_RE if k == "role" else _OBJECT_NAME_RE)
-                 for k, v in zip(parts, row, strict=True)}
-                for row in (found if isinstance(found, list) else [])
-                if isinstance(row, list) and len(row) == len(parts)]
     return {
         "state": state,
-        "revealed": named("revealed", ("object", "role", "field")),
-        "lowered": named("lowered", ("object", "field", "was", "now")),
+        "revealed": _sync_rows(body, "revealed", ("object", "role", "field")),
+        "lowered": _sync_rows(body, "lowered", ("object", "field", "was", "now")),
         "migrated": [{"object": shaped(name, _OBJECT_NAME_RE),
                       **{k: _whole(n.get(k)) or 0 for k in ("kept", "changed", "added", "removed")}}
                      for name, n in moved.items() if isinstance(n, dict)]
@@ -11351,6 +11353,8 @@ _STUDIO_RESTORE_OUTPUT: dict[str, Any] = _object({
     "kept_objects": {"type": "array", "items": _SHAPED_OR_NULL},
     "unindexed": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
+    # S3f. Who can read a sensitive field again, as a publish says it.
+    "revealed": _STUDIO_PUBLISH_OUTPUT["properties"]["revealed"],
     "stale_views": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
 })
@@ -11396,6 +11400,7 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
         "kept_objects": _names_out(out.get("kept_objects")),
         "unindexed": [{k: shaped(u.get(k), _OBJECT_NAME_RE) for k in ("object", "field")}
                       for u in _dicts(out.get("unindexed"))],
+        "revealed": _sync_rows(out, "revealed", ("object", "role", "field")),
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
                          "name": untrusted(v.get("name")) or untrusted("")}
                         for v in _dicts(out.get("stale_views"))],
@@ -11415,7 +11420,8 @@ STUDIO_RESTORE_DATA = Tool(
         " With state running, repeat the same call with the same idempotency_key until state is"
         " done. The draft of now stays in the history of Studio. kept_objects names each"
         " append-only table, which keeps the rows of now. unindexed names each field that came"
-        " back without its index, because the organization has no room for it."
+        " back without its index, because the organization has no room for it. revealed names"
+        " each sensitive field that a role can read again. Tell the member about each one."
         + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_RELEASE,

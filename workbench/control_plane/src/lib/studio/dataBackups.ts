@@ -8,6 +8,7 @@
  * Pure of React. Fence: `dataBackups.test.ts`.
  */
 import { serverMessage } from "./draftSave";
+import { opensAndCloses, type SensitiveChange } from "./sensitiveChange";
 
 export interface DataBackup {
   id: string;
@@ -36,6 +37,8 @@ export interface RestoreDone {
   keptTables: string[];
   /** The words of each field that came back with no index, such as "Title of Quote". */
   unindexed: string[];
+  /** What came back open or closed (S3f). */
+  change: SensitiveChange;
 }
 export type RestoreEnd =
   | { kind: "done"; done: RestoreDone }
@@ -48,6 +51,7 @@ export const LIST_FAILED = "The backups did not load. Check your connection, the
 export const RESTORE_UNKNOWN = "The server did not answer, so the restore may still run. Press Restore again to read its result.";
 export const RESTORE_LONG = "The restore still runs. Press Restore again in a moment to read its result.";
 export const RESTORE_REFUSED = "Studio could not restore the backup. Nothing changed. Try again in a moment.";
+export const OPENS_FAILED = "Studio could not read what this restore opens. Check your connection, then press Restore to try again.";
 export const DELETE_FAILED = "Studio could not delete the backup. Check your connection, then try again.";
 export const EMPTY_LINE = "No backups yet. An agent makes one before it changes the data of this app.";
 
@@ -136,6 +140,7 @@ export async function restoreBackup(
           keptTables: (Array.isArray(body.kept_labels) ? body.kept_labels : []).map(text).filter((n): n is string => n !== null),
           unindexed: (Array.isArray(body.unindexed) ? body.unindexed : []).filter(isObject)
             .map((u) => text(u.label)).filter((l): l is string => l !== null),
+          change: opensAndCloses(body, "done"),
         },
       };
     }
@@ -143,6 +148,17 @@ export async function restoreBackup(
     await wait(POLL_MS);
   }
   return { kind: "unknown", message: RESTORE_LONG };
+}
+
+/** What a restore of this backup opens and closes, for the owner to read before the press (S3f). Null when the read failed. */
+export async function readRestore(pkg: string, id: string, fetchImpl: typeof fetch = fetch): Promise<SensitiveChange | null> {
+  try {
+    const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}`));
+    const body: unknown = res.ok ? await res.json().catch(() => null) : null;
+    return isObject(body) && isObject(body.restore) ? opensAndCloses(body.restore, "ahead") : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Null when the backup is gone. Else the words of the failure. */
@@ -214,5 +230,5 @@ export function doneLine(d: RestoreDone): string {
     parts.push(`Your organization has no room for more indexes, so a search by these fields is slower or off: ${d.unindexed.join(", ")}.`);
   }
   if (d.staleViews.length > 0) parts.push(`Check these saved views: ${d.staleViews.join(", ")}.`);
-  return parts.join(" ");
+  return [...parts, ...d.change.opens, ...d.change.closes].join(" ");
 }

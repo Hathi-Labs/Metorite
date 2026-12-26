@@ -11,8 +11,7 @@
 import { POLL_MS, MAX_POLLS } from "./dataBackups";
 import { serverMessage } from "./draftSave";
 import { namedApps } from "./installConsent";
-import { cleanName, NO_ROLE_LOSES } from "./manifestDiff";
-import { openedLines } from "./publish";
+import { opensAndCloses, tableNamer } from "./sensitiveChange";
 
 /** `label` is the words of the page for the table. */
 export interface TableMove { table: string; label: string; kept: number; changed: number; added: number; removed: number }
@@ -74,11 +73,7 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
   const flows = list(raw.stale_workflows).filter(isObject);
   // The press agrees to these lines, so a read without them opens no press.
   if (!list(raw.installs).filter(isObject).every((i) => Array.isArray(i.widens))) return null;
-  const labels = isObject(raw.labels) ? raw.labels : {};
-  const labelOf = (table: string): string => cleanName(labels[table]) || table;
-  // Two tables can share a label, so each of them then shows its name too.
-  const shared = (label: string): boolean => Object.keys(labels).filter((t) => labelOf(t).trim().toLowerCase() === label.trim().toLowerCase()).length > 1;
-  const named = (table: string): string => (shared(labelOf(table)) ? `${labelOf(table)} (${table})` : labelOf(table));
+  const named = tableNamer(raw.labels);
   // The owner agrees to these lines, so each name stays as the server wrote it. A label here could
   // hide a reach: a table `gmail` with the label "Notes" would hide `gmail.send`. \x60 is a
   // backtick. A bare one in the code hides the requests below from the scan of test_chat_parity.py.
@@ -99,8 +94,7 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
       const c = n as Record<string, unknown>;
       return { table, label: named(table), kept: whole(c.kept), changed: whole(c.changed), added: whole(c.added), removed: whole(c.removed) };
     }),
-    opens: openedLines(isObject(raw.sync) ? raw.sync : {}, named),
-    closes: texts(raw.closed_objects).map((t) => `«${named(t)}» closes: ${NO_ROLE_LOSES}.`),
+    ...opensAndCloses(raw, "ahead"),
     staleViews: list(raw.stale_views).filter(isObject).map((v) => text(v.name)).filter((n): n is string => n !== null),
     staleWorkflows: [...new Set(names)], otherWorkflows: flows.length - names.length,
     dataChanged: raw.data_changed === true, review: text(raw.review_status),

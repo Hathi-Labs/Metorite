@@ -399,6 +399,40 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monk
     assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
 
 
+def test_r8_a_level_that_the_copy_names_asks_no_member_again(world, monkeypatch) -> None:  # noqa: F811
+    """S3f. The installed version leaves out the level of `title`, and the store keeps it. The version of
+    the restore names it, so its consent has one more sensitive field. The org agreed to the terms
+    before, and a level closes a field, so the restore goes on. Mutation: only ``{asks}`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    def title(level: str | None) -> Any:
+        def change(d: Any) -> None:
+            field = _object(d, "invoice")["fields"][0]
+            field.pop("sensitivity", None)
+            if level:
+                field["sensitivity"] = level
+        return change
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, title("personal")), None))
+        _ok(await _publish(world, await _draft(world, title(None)), None))
+        await _install(world, "org")
+        rows = _data(world)
+        # `title` goes, and `name` comes, so the version of now has no sensitive field.
+        bid, _, _ = await _prepare(world)
+        _ok(await _press(world, bid, _ok(await _read(world, bid))))
+        done = _ok(await _restore(world, bid, agent=False))
+        assert _data(world) == rows
+        return done
+
+    done = _run(world, go)
+    assert _installs(world) == {"org": done["version"]["version"]}
+    [(fields,)] = _admin(world, "SELECT v.manifest->'objects'->0->'fields' FROM app_versions v WHERE "
+                                "v.app_id = CAST(:p AS uuid) AND v.version = :v", p=world.pid,
+                         v=done["version"]["version"])
+    assert next(f for f in fields if f["key"] == "title")["sensitivity"] == "personal"
+
+
 def test_r8_the_counts_use_the_labels_of_the_live_version(world) -> None:  # noqa: F811
     """The store keeps the label of the creation of a table. A later version changed it, and
     the owner knows that one."""
