@@ -120,6 +120,19 @@ def test_the_crm_mirror_box_switch_goes_with_its_org_list(snap):
     assert snap.BOX_SWITCHES["CRM_MIRROR"] == "true"
 
 
+def test_the_mcp_oauth_box_switch_goes_with_its_org_list(snap):
+    """MCP_OAUTH_OWN_CLIENT_ORGS=* with no MCP_OAUTH_ENABLED does nothing.
+
+    Each MCP OAuth route then answers 404, so an admin cannot connect
+    Salesforce hosted MCP (task 6873). The two lines go together, and the
+    generator holds the switch, so a new snapshot keeps it.
+    """
+    flags = _overlay("metorite_flags.env")
+    assert flags.get("MCP_OAUTH_OWN_CLIENT_ORGS") == "*"
+    assert flags.get("MCP_OAUTH_ENABLED") == "true"
+    assert snap.BOX_SWITCHES["MCP_OAUTH_ENABLED"] == "true"
+
+
 def test_no_overlay_turns_on_a_crm_write_to_a_live_zoho():
     for name in ("metorite_flags.env", "decide.env"):
         flags = _overlay(name)
