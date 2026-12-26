@@ -805,7 +805,8 @@ Limits that stay:
 
 - When the push never came, the mail server keeps the old label until the sweep below
   sends it again. That takes some 20 to 30 minutes. The status and the app are right.
-  Until then, the member cannot set the exact old label from the mail client.
+  Until then, the member cannot set the exact old label from the mail client on a mail
+  that the act changed. On a mail that came after the act, that label teaches.
 - **An act can stay open although nobody refused it.** Two acts come quickly, or a
   second Fix comes while the late label job of the first one waits (task 6488). A
   restart, or a flip off, between a whole push and its mark has the same end. So has a
@@ -818,12 +819,15 @@ Limits that stay:
   take the new label off in the app, until the next read. The status stays.
 - Two acts can come after the start of one sync. When the first push ended, the
   second act starts a new list. The first old label then counts as a third one.
+- An act that is still open keeps its own time when a rule keeps its Done (task 6797).
+  So the app still knows which mail came after the act. A guess of the backfill
+  ("· auto") moves the time, because the backfill asks again 6 hours after that time.
 - A whole act ends when a rule writes the status and keeps the Done. A sync that
   read the mail before the push can then still undo the Done. The other choice hides
   a label that the member set after the push.
 - An open act ends when a rule writes a status that keeps no Done. A later sync can
   then learn the old label as the choice of the member.
-- An act took a Newsletter off, and a RULE puts one on again later. The member then
+- An act took a Newsletter off, and a RULE puts one on the same mail later. The member then
   takes it off in the mail client, and that teaches nothing. The local row had the
   label before the sync, so no sync saw it come back. The one place that knows is
   `actions.mirror_label`. It runs in a block that holds message rows, and a lock on
@@ -876,8 +880,11 @@ With the flag off it opens no session.
 - **It keeps off the work of the rules (task 6797).** A rule puts its label on at the
   mail server first. The app stores it later, and the status comes last.
   - **A mail that came after the act.** It was received and stored after the act, so the
-    act replaced no label on it. The sweep never writes that mail. An old status label
-    there, which the app does not show, counts as a third one.
+    act replaced no label on it. The plan of the sweep leaves that mail out, and it
+    repairs the older ones. A sync learns each label on such a mail, also an old one:
+    the member put it there, or a rule did a moment ago. The status then follows it.
+    ⚠️ When a newer status came during the sends, `converge` tells the mail server the
+    labels of each mail. It names this mail too.
   - **A mail that is older than the act.** It wears an old label, and the rules can have
     it in work. The sweep then sends nothing for the thread, and it counts no try. "In
     work" is one of two things. The mail is in the inbox, no rule took it, and it was
@@ -891,9 +898,18 @@ With the flag off it opens no session.
 - **Then the look (task 6797).** It locks the rows of the thread and reads the status
   again. While another writer holds them, it tries for 15.7 s. "Process past emails" sends
   its labels and then commits, so its status is not readable before. When the rows stay
-  busy, the act stays open, and no try counts. When a newer write came during the sends,
-  `converge` runs once.
-- **Then the mark**, for the stamp of the claim only. It comes when
+  busy, the act stays open, and no try counts, also when a message refused.
+- **A newer status came during the sends (task 6797).** A label of the old act can be the
+  last one at the mail server. `stale_labels.open_again` makes the newer status an open
+  act, with the status labels of the old act in `labels_before`. A label that the app
+  still shows is not in that list. Then `converge` sends the labels of the app, and it
+  closes that act when no message refused. After a refusal or a restart the act stays open. No
+  sync learns such a label then, and a later sweep takes it off. After a 401 or a 429,
+  before or during `converge`, the sweep of the mailbox stops. When the
+  member sets a label of that list by hand on an older mail before the act closes, it
+  goes off once.
+- **Then the mark**, for the stamp of the claim only. Its time is the end of the sends, by
+  the clock of the database. It comes when
   all of these are true. Each message answered, or it is deleted. No write was refused.
   No label changed between the two reads of a message. No old label stays beside a
   third one. A draft that the mail server does not know counts as deleted. So no old
@@ -906,12 +922,6 @@ With the flag off it opens no session.
   act. The act stays open, because a closed one lets the next sync undo the status.
 - **The limits of one cycle.** It takes 10 threads for each mailbox, the oldest first.
   It starts no new thread after 60 s. A 401 or a 429 stops the sweep and counts nothing.
-- **A stop in the middle of the sends (task 6797).** The look runs first. When a newer
-  status came, a label of the old act can stay at the mail server, and `converge` cannot
-  send. So `stale_labels.open_again` makes the newer status an open act, with the status
-  labels of the old act in `labels_before`. No sync learns them, and a later sweep takes
-  them off. A label of that list that the member sets by hand before then goes off
-  once.
 
 🔴 **The sweep only replaces. When it is unsure, the member wins.** The app can be
 behind the member, so the labels at the mail server decide, message by message.
@@ -968,10 +978,17 @@ The cases that stay:
   never takes it, so it logs no fault.
 - **A change in the moment of the write.** The member changes a label between the second
   read of one message and its write. A label that the member set stays. A label that
-  the member took off can come back once, as the label of the act.
-- **A third label on an old Outlook mail, with the old label still on the newest one.**
-  The sync learns the third label, and that ends the act. The next read of the newest
-  mail then teaches the old label. This is the same with no sweep.
+  the member took off can come back once, as the label of the act. The member can also set
+  an old label after the send to that mail, while the sweep still sends to others. When
+  a sync starts in that time too, it takes the label for a stale one.
+- **A learned status on a thread whose act is open.** Closed, for a server that answers.
+  The sync learns a label of the member, and that ends the act. The learner then sends
+  the labels of each message (`converge`), so no refused label stays. When the mail
+  server refuses that too, the next read of that mail can teach the old label.
+- **The member goes back in the app.** A Fix was refused, a new mail came, and the member
+  sets the first status again. The old mail can still wear that label at the mail server,
+  and the app shows it on the new mail only. It names the right status. After the next Fix,
+  a read of the old mail can teach it.
 - **A third label that no sync reads.** The sweep leaves the thread alone, and it stops
   after 6 tries.
 - **A third label that the app shows too, with an old label beside it.** The act cannot
@@ -986,15 +1003,16 @@ The cases that stay:
   then it sends the labels of the thread (`label_settle.settle_step`). A commit before the
   look: the sweep sees the newer status, and it runs `converge`. A commit after the look:
   the label step of the job sends after the sweep, so it takes the label of the act off the
-  old mail. The rules job holds no row during a webhook or a draft, so the sweep can also
+  old mail. The reply job and the close of a task commit first too. The rules job holds no row during a webhook or a draft, so the sweep can also
   plan in the middle of a run. It then leaves the mail in work alone, as above.
 - **"Process past emails" that stays in its block for more than 15.7 s after its label
   calls.** That job sends its labels before its commit. The look gives up then, and the
-  old label can stay on the old mail. The next sync learns it, and the status of the job
-  is lost. A mail server that answers slowly on a long thread can do this. Task 599
+  old label can stay on the old mail. A later sync that reads that mail learns it, and the
+  status of the job is lost. A mail server that answers slowly on a long thread can do this. Task 599
   (EM-T4a-4) ends it, because that job then commits before it sends.
-- **A rule that comes to a mail more than 4 hours after its sync.** The mail is also
-  older than the act. The sweep can take the label of that rule off between two moments:
+- **A rule on a mail that is older than the act, and that the 4 hours do not cover.** The
+  rules come to the mail more than 4 hours after its sync. Or they took it before the
+  act, and the member runs "Process past emails" or the Apply on it again, at any age. The sweep can take the label of that rule off between two moments:
   the label call of the rule, and the stamp that says that the rules took the mail. A run
   that only sets labels does that in less than a second. A webhook or a draft in the same
   run makes it longer. "Process past emails" and the Apply of one mail hold the row after
@@ -1003,6 +1021,18 @@ The cases that stay:
 - **A run of "Process past emails" that lasts more than 4 hours after it took a mail.** It
   writes the status of each thread at its end. After 4 hours the sweep takes the label of
   that mail for the old one.
+- **Another job that puts a replaced label on an older mail.** The follow-up scan can put
+  "Follow-up" on a thread whose open act took one off. The sweep takes it off again.
+- **A guess that keeps a Done.** It moves the time of an open act. A mail that came
+  between the act and the guess then counts as older. The sweep can take a Newsletter of
+  a rule off it, when the act took a Newsletter off too.
+- **A newer status, and a rule in work on a third mail.** `converge` sends the labels of
+  the app. A label that the rule put on in the same second goes off at the mail server.
+  A click of the member has that race on main too.
+- **A gateway that stops between the last send and `open_again`.** The newer status is
+  no open act, so nothing sends its labels again. It is the same when another writer
+  holds the status row through all four tries (up to 15 s). The log is then
+  `email.stale_label_not_opened`.
 - **A cleanup label on a mail that came to the mail server just before the act, and that
   the sync stored just after it.** The sweep takes the mail for a moved one. When a rule
   put a Newsletter on it more than 4 hours ago, and the act took a Newsletter off, the

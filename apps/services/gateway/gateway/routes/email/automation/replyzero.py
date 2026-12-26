@@ -162,8 +162,12 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
-    # Task 6501: a Done that this write keeps, with a label push still open.
-    carry = stale_labels.carry_sql(classified_expr) if preserve_done else ""
+    # Tasks 6501 and 6797: a Done that this write keeps, with a label push
+    # still open. The act stays open, with its own time.
+    carry = ""
+    if preserve_done:
+        classified_expr = stale_labels.act_time_sql(classified_expr)
+        carry = stale_labels.carry_sql(classified_expr)
     if preserve_done or guard:
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
@@ -2859,6 +2863,10 @@ async def apply_thread_status_correction(
             memory = stale_labels.Memory() if automated else (
                 await stale_labels.before_act(
                     db, account_id, thread_id, rz_status))
+            # Task 6797: the write of the learner ends an open act. An older mail
+            # can still wear a label at the server that the app does not show.
+            ends_open = automated and await stale_labels.act_is_open(
+                db, account_id, thread_id)
             wrote = await _upsert_thread_status(
                 db, account_id, thread_id, rz_status,
                 latest.id if latest else None,
@@ -2887,7 +2895,7 @@ async def apply_thread_status_correction(
             problem = await _swap_labels(
                 account_id, thread_id, acc, status=rz_status, label=label,
                 written_at=written_at, automated=automated,
-                act_at=memory.written_at)
+                act_at=memory.written_at, each_message=ends_open)
             changed = problem is None
     except Exception as exc:
         _log.warning("email.apply_status_labels_failed",
@@ -2974,7 +2982,7 @@ async def _account_row(account_id: str) -> Any:
 async def _swap_labels(
     account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
     written_at: Any, automated: bool, member_waits: bool | None = None,
-    act_at: Any = None,
+    act_at: Any = None, each_message: bool = False,
 ) -> str | None:
     """The labels of a status correction, and of a closed task. It opens no
     block across I/O. *member_waits* defaults to "not automated". When
@@ -2984,7 +2992,9 @@ async def _swap_labels(
 
     The act of a member then stores that its push is whole, when no message
     refused a label (task 6501). *act_at* is the stamp of
-    ``stale_labels.before_act``, and None stores nothing. The learner is no act."""
+    ``stale_labels.before_act``, and None stores nothing. The learner is no act.
+    *each_message*: tell the provider the labels of each message too, and not
+    only what changed here (``mark_done.converge``)."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
@@ -2996,6 +3006,8 @@ async def _swap_labels(
     changed = await settle_thread(
         mailbox, thread_id, status=status, label=label, written_at=written_at,
         member_waits=not automated if member_waits is None else member_waits)
+    if each_message and changed:
+        await mark_done.converge(mailbox.provider, account_id, thread_id)
     if automated:
         # A click during the provider I/O ends Done.
         await mark_done.recheck_in_own_block(

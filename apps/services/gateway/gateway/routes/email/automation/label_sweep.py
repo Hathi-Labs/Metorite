@@ -28,8 +28,8 @@ behind the member, so the app never says what to add.
   that the app does not show, is a choice of the member. The sweep then sends
   nothing for the thread, and the next sync learns that label. When the app
   shows it too, only that message stays as it is.
-- A mail that came after the act wears no label that the act replaced. The sweep
-  never writes it, and an old status label there counts as a third one.
+- A mail that came after the act wears no label that the act replaced. The plan
+  leaves that mail out, whatever it wears, and a sync learns from its labels.
 - An old label on a mail that the rules can have in work now stops the sweep for
   that thread (:data:`_WITH_RULES_HOURS`). A rule puts its label on at the mail
   server first, and the app and the status hear of it later.
@@ -111,21 +111,17 @@ _WITH_RULES_HOURS = 4
 #: that sends before it commits holds them ("Process past emails").
 _LOOK_DELAYS: tuple[float, ...] = (0, 0.2, 0.5, 1, 2, 4, 8)
 
-#: ``after_act``: the mail came after the act, so the act replaced no label on
-#: it. Outlook stores a moved mail as a new row with its old ``received_at``, so
-#: both times count. ``with_rules``: the rules can have it in work, or they took
-#: it after the act and the status can still come.
-_TIMES_SQL = """
-    SELECT id,
-           COALESCE(created_at > :at AND received_at > :at, false) AS after_act,
-           CASE WHEN rules_processed_at IS NULL
+#: The mails that the rules can have in work, or that they took after the act.
+#: The status can then still come.
+_WITH_RULES_SQL = """
+    SELECT id FROM email_messages
+     WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
+       AND CASE WHEN rules_processed_at IS NULL
                 THEN LOWER(COALESCE(folder, '')) = 'inbox'
                      AND created_at > now() - make_interval(hours => :hours)
                 ELSE rules_processed_at > :at
                      AND rules_processed_at > now() - make_interval(hours => :hours)
-           END AS with_rules
-      FROM email_messages
-     WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
+           END
 """
 
 #: The open acts of a mailbox that are due. A mailbox that is stopped, or that
@@ -239,8 +235,9 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
     - ``left``: a message wears an old label beside a status label that the app
       shows too, so it stays as it is, and the act cannot close;
     - ``busy``: another writer holds a message or the status, new mail came, the
-      rules can have a mail in work, or a label changed after the read. It counts
-      no try;
+      rules can have a mail in work, a label changed after the read, or a writer
+      still holds the thread after the sends. It counts no try, also when a
+      message refused;
     - ``newer``: another write owns the status now.
 
     ``refused``, ``member`` and ``left`` use a try, because the sync can miss
@@ -256,24 +253,29 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
     sent, changed, stop = await _send(provider, plan, there, faults)
     if sent & plan.later:
         await _show_later(account_id, plan.act, sent & plan.later)
+    ended_at = None
     if sent or faults:  # a fault can come after the write
-        now, settled = await _look(account_id, thread_id, stamp)
-        if getattr(now, "classified_at", None) != stamp:
+        how, ended_at = await _look(account_id, thread_id, stamp)
+        if how == "newer":
             # An act or a rule wrote the status during the sends, so a label of
             # the older act can be the last one at the server. Show the new
             # state there, now or in a later sweep.
+            await stale_labels.open_again(account_id, plan.act)
+            if stop is None:
+                watched = stale_labels.WatchedProvider(provider)
+                await mark_done.converge(watched, account_id, thread_id)
+                stop = next(filter(_stops, watched.faults), None)
             if stop is not None:
-                await stale_labels.open_again(account_id, plan.act, now)
                 raise _MailboxStops from stop
-            await mark_done.converge(provider, account_id, thread_id)
             return "newer"
-        if not settled and stop is None:
+        if how == "busy" and stop is None:
             return "busy"
     if stop is not None:
         raise _MailboxStops from stop
     if not (unknown or faults or plan.left or changed):
         # After the look: a writer that held the rows can own the labels.
-        await stale_labels.mark_pushed(account_id, thread_id, stamp, _TALK)
+        await stale_labels.mark_pushed(
+            account_id, thread_id, stamp, _TALK, ended_at=ended_at)
         return "whole"
     if faults or unknown:
         await _refused(account_id, act, why="refused" if faults else "unknown")
@@ -367,27 +369,31 @@ async def _hold(db: Any, account_id: str, thread_id: str) -> bool:
     ), {"aid": account_id, "tid": thread_id})).fetchone() is not None
 
 
-async def _look(
-    account_id: str, thread_id: str, stamp: Any,
-) -> tuple[Any, bool]:
-    """The status row after the sends. False beside the row of *stamp* when a
-    writer still holds the thread.
+async def _look(account_id: str, thread_id: str, stamp: Any) -> tuple[str, Any]:
+    """The status after the sends of the act of *stamp*, and the time of the
+    database when they ended. ``"same"``: the act stands, also after a write
+    that kept its Done; ``"newer"``: another status came; ``"busy"``: a writer
+    still holds the thread, and no newer status is committed.
 
     A writer that commits AFTER this look sends its labels after that commit, so
     they land after the ones of the sweep. "Process past emails" sends them
     BEFORE its commit, and it holds the rows meanwhile. So the look waits for
     the rows. When they stay busy, it reads what is committed."""
-    now = None
+    ended_at = None
     for delay in _LOOK_DELAYS:
         if delay:
             await asyncio.sleep(delay)
         async with _tenant_session() as db:
+            if ended_at is None:
+                ended_at = (await db.execute(text("SELECT now()"))).scalar()
             # The lock comes first, so the read sees the last commit.
             free = await _hold(db, account_id, thread_id)
             now = await stale_labels._act_of(db, account_id, thread_id)
-        if free or getattr(now, "classified_at", None) != stamp:
-            return now, True
-    return now, False
+        if getattr(now, "classified_at", None) != stamp:
+            return "newer", ended_at
+        if free:
+            return "same", ended_at
+    return "busy", ended_at
 
 
 @dataclass
@@ -421,40 +427,36 @@ async def _settle_here(
         if any(r.provider_message_id
                and r.provider_message_id not in asked for r in rows):
             return "busy"  # a mail came after the read
-        times = {t.id: t for t in (await db.execute(text(_TIMES_SQL), {
+        with_rules = set((await db.execute(text(_WITH_RULES_SQL), {
             "aid": account_id, "tid": thread_id, "at": stamp,
-            "hours": _WITH_RULES_HOURS})).fetchall()}
+            "hours": _WITH_RULES_HOURS})).scalars())
+        rows = [r for r in rows if not r.after_act]
         before = stale_labels._low(act.labels_before)
-        if any(times[r.id].with_rules and not times[r.id].after_act
-               and stale_labels.canon([
+        if any(r.id in with_rules and stale_labels.canon([
                    *there.get(r.provider_message_id, ()),
                    *(r.categories or ())]) & before
                for r in rows):
             # A rule can have put that label on just now. The app counts too:
             # it can have stored the label after the read of the server.
             return "busy"
-        third = {r.id: _third(act, there.get(r.provider_message_id, ()),
-                              after_act=times[r.id].after_act) for r in rows}
+        third = {r.id: _third(act, there.get(r.provider_message_id, ()))
+                 for r in rows}
         if any(third[r.id] - stale_labels._low(r.categories) for r in rows):
             return "member"
         plan = _Plan(act=act)
         for row in rows:
-            if times[row.id].after_act:
-                continue
             await _settle_row(db, act, row, there.get(row.provider_message_id),
                               bool(third[row.id]), plan)
         return plan
 
 
-def _third(act: Any, labels: Iterable[str], *, after_act: bool) -> set[str]:
+def _third(act: Any, labels: Iterable[str]) -> set[str]:
     """The status labels in *labels* that are neither of the act nor replaced
-    by it. "Follow-up" names no status. The act replaced none on a mail that
-    came after it."""
+    by it. "Follow-up" names no status."""
     known = {str(stale_labels._label_of(act.status)).lower(),
              stale_labels._FOLLOW_UP.lower()}
     return ((stale_labels.canon(labels) & mark_done._CONVERSATION_LOWER)
-            - known
-            - (set() if after_act else stale_labels._low(act.labels_before)))
+            - known - stale_labels._low(act.labels_before))
 
 
 async def _settle_row(
