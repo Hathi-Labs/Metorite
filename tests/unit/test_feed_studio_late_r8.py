@@ -868,6 +868,46 @@ def test_r8_one_timer_that_the_member_may_not_read_gives_nothing_to_the_other(la
     assert _rids(cards) == [rid] and cards[0]["why"].startswith("2 days late.")
 
 
+def test_r8_the_walks_of_one_object_join_by_the_oldest_due_time(late) -> None:
+    """Task 6860. Two timers with another person field, so two walks. Each record is late in both, and
+    the oldest time is one time in the first walk and one time in the second. Mutations: ``max`` in the
+    join, no sort, or ``more`` that is always False -> red."""
+    second = {**RULE, "name": "look", "field": "seen", "person": "watcher"}
+
+    async def go() -> Any:
+        pid = await _shared(late, rules=[RULE, second])
+        days = {await _claim(late, pid, ANA, f"-{one} days", watcher=ANA,
+                             seen=_db_iso(late, f"-{two} days")): max(one, two)
+                for one, two in ((9, 2), (3, 8), (7, 1), (1, 6))}
+        out = {}
+        async with tenant_session(late.a) as db:
+            obj = await objects_store.get_object_by_name(db, "claim", package_id=pid)
+            for rules, limit in (([RULE, second], 4), ([RULE, second], 3), ([RULE], 3), ([RULE], 4)):
+                rows, more = await objects_store.late_records(
+                    db, Viewer(ANA), objects_store.LateTimer(obj.id, pid, "claim", "sla"),
+                    parse_rules(rules), app=objects_store.OWNER_READ, limit=limit, budget_s=20)
+                out[len(rules), limit] = [r.record_id for r in rows], more, [r.due_at[:10] for r in rows]
+            today = (await db.execute(text("SELECT (now() AT TIME ZONE 'UTC')::date"))).scalar_one()
+        # A record that is new to the join and past the limit of no walk.
+        await _claim(late, pid, ANA, "-20 days", watcher=BEN)
+        await _claim(late, pid, BEN, "-1 days", watcher=ANA, seen=_db_iso(late, "-19 days"))
+        async with tenant_session(late.a) as db:
+            _rows, joined = await objects_store.late_records(
+                db, Viewer(ANA), objects_store.LateTimer(obj.id, pid, "claim", "sla"),
+                parse_rules([RULE, second]), app=objects_store.OWNER_READ, limit=5, budget_s=20)
+        return list(days.items()), out, today, joined
+
+    made, out, today, joined = _run(late, go)
+    oldest = [rid for rid, _ in sorted(made, key=lambda m: -m[1])]
+    rows, more, dates = out[2, 4]
+    assert (rows, more) == (oldest, False)
+    assert dates == [str(today - timedelta(days=d)) for d in (9, 8, 7, 6)]
+    assert out[2, 3][:2] == (oldest[:3], True)
+    assert out[1, 3][1] is True and out[1, 4][1] is False
+    # Each walk holds five records, and the two together hold six.
+    assert joined is True
+
+
 def test_r8_a_full_list_logs_a_count_and_tells_the_member_nothing(late, monkeypatch) -> None:
     said = _said(monkeypatch)
     monkeypatch.setattr(objects_store.late_timers, "__kwdefaults__",

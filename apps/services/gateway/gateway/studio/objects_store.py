@@ -8250,7 +8250,6 @@ async def late_records(db: Any, viewer: Viewer, timer: LateTimer, rules: Sequenc
     oid, pid = _uuid(timer.object_id, "object_id"), _uuid(timer.package_id, "package_id")
     deadline = _clock() + max(0.0, float(budget_s))
     found: dict[str, str] = {}
-    more = False
     async with _time_limit(db, deadline, _LATE_TIMEOUT_MESSAGE) as timed:
         opened = await _open_timers(timed, app, who, pid=pid, oid=oid, name=timer.object_name,
                                     rules=asked)
@@ -8269,13 +8268,12 @@ async def late_records(db: Any, viewer: Viewer, timer: LateTimer, rules: Sequenc
             del binds["field"]
             binds |= {"dues": sorted({str(r.field) for r in walk}), "late": LATE_LOOKBACK_DAYS}
             sql = _scoped(_LATE_RECORDS_SQL, _LATE_RECORDS_SCOPED_SQL, scope, binds)
-            rows = await _late_rows(timed, sql, binds)
-            more = more or len(rows) > size
-            for rid, due in rows:
+            for rid, due in await _late_rows(timed, sql, binds):
                 found[str(rid)] = min(str(due), found.get(str(rid), str(due)))
-    # One text form of UTC, so the order of the texts is the order of the times.
+    # One text form of UTC, so the order of the texts is the order of the times. A walk
+    # that stops gives one row more than *size*, so the count below knows of it.
     oldest = sorted(found.items(), key=lambda f: (f[1], f[0]))
-    return tuple(LateRecord(rid, due) for rid, due in oldest[:size]), more or len(oldest) > size
+    return tuple(LateRecord(rid, due) for rid, due in oldest[:size]), len(oldest) > size
 
 
 # --- the lookup tables (C19) ------------------------------------------------
