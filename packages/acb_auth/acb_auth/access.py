@@ -2223,8 +2223,13 @@ async def membership_of(email: str | None) -> tuple[str, str] | None:
 
 # ── Shared-session authority (groups_sessions_authority.md §3) ──────────────
 
-#: More per-session subjects than this is a data error, not a room.
+#: A room of more people than this gets no run: each person costs one resolve.
 _MAX_PARTICIPANT_EXPANSION = 200
+
+
+class _RoomTooLarge(ValueError):
+    """The room has more people than :data:`_MAX_PARTICIPANT_EXPANSION`."""
+
 
 _PARTICIPANT_SQL = """
 SELECT subject FROM chat_session_participant WHERE session_id = :sid
@@ -2369,10 +2374,15 @@ async def resolve_session_access(
                 elif "@" in s:
                     emails.add(s.lower())
                 if len(emails) > _MAX_PARTICIPANT_EXPANSION:
-                    raise ValueError(
+                    raise _RoomTooLarge(
                         f"session {session_id!r} expands past "
                         f"{_MAX_PARTICIPANT_EXPANSION} members"
                     )
+    except _RoomTooLarge:
+        # Task 6875: it returned the actor's own access, so the largest rooms
+        # had no cap at all. Nobody resolved these people, so nothing is allowed.
+        _log.warning("session_access_room_too_large", session=session_id)
+        return EffectiveAccess(is_active=False), sorted(emails)
     except Exception as exc:
         message = str(exc).lower()
         if "does not exist" in message or "undefinedtable" in message:

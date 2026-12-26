@@ -1605,7 +1605,7 @@ _STORED_HISTORY_TURNS = 200
 
 def _stored_history(
     thread_id: str, member: str, *, room: Any, organization_id: str | None,
-    current_id: str = "",
+    current_id: str = "", reader: Any = None,
 ) -> list[dict[str, str]]:
     """The turns of *thread_id* that *member* may read, for the model.
 
@@ -1619,7 +1619,8 @@ def _stored_history(
     whether the member sees the session at all.
 
     A turn that the member may not read (``redacted``) is left out, so the
-    model never reads the notice as a turn. *current_id* is the turn that
+    model never reads the notice as a turn. *reader* is the member's access,
+    for the reply labels (``routes.chat.reader_access``, task 6875). *current_id* is the turn that
     this run sends. It is saved before the run, and it reaches the model as
     ``message``, so it does not come back as history (WS-51 S4).
 
@@ -1629,7 +1630,7 @@ def _stored_history(
 
     rows = _get_messages(
         thread_id, member, limit=_STORED_HISTORY_TURNS, room=room,
-        organization_id=organization_id,
+        reader=reader, organization_id=organization_id,
     )
     return [
         {"role": str(r.get("role") or "user"), "content": str(r.get("content") or "")}
@@ -4128,12 +4129,14 @@ async def run_agent_stream_endpoint(
     # empty-history case (see acb_llm.assemble_run_context).
     if req.thread_id and not (req.payload.get("messages") or []):
         _hist_uid = (user.email or "").strip() or "anonymous"
+        from gateway.routes.chat import reader_access
 
         # `room` is the room check of this route, so a late joiner of a
         # `since_join` room loads only the turns that they may read.
         _load_history_from_store = functools.partial(
             _stored_history, thread_id, _hist_uid, room=room,
             organization_id=_room_org, current_id=_new_user_id,
+            reader=await reader_access(_hist_uid, _room_org),
         )
 
         req.payload["_history_loader"] = _load_history_from_store

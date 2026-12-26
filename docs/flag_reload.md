@@ -605,6 +605,13 @@ of each run, so a reload applies to the next run. Only `*` lets the `/v1` trim
 of a dev box restore a cut block, because that door binds no tenant. The flip
 is HRD-14e, and it is owner-only (`work_plan.md` §6.0 D4).
 
+`CHAT_REPLY_LABEL_ORGS` hides a reply from a person who joined the chat later
+and who does not hold the access of its run (`groups_sessions_authority.md` §4,
+task 6875). `*` lists every org, and the default is empty. Its one reader is
+`gateway.routes.chat.reply_label_on`. The message read and the stored history
+of a run ask it on each call, so a reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), after the owner preview.
+
 `CHAT_PIN_ORGS` turns on the pin of a chat (`chat_organization.md` §18,
 CO-11). For each listed org, a member may pin a chat, and the chat list shows a
 Pinned group. `*` lists every org, and the default is empty. Empty means the

@@ -1051,9 +1051,9 @@ def relay_scene(as_app, monkeypatch):
                     if "@" in str(subject):
                         emails.add(str(subject).strip().lower())
         if len(emails) < 2:
-            return types.SimpleNamespace(allowed=frozenset()), sorted(emails)
+            return acb_auth.EffectiveAccess(), sorted(emails)
         allowed = frozenset.intersection(*(frozenset(CAPS.get(m, ())) for m in emails))
-        return types.SimpleNamespace(allowed=allowed), sorted(emails)
+        return acb_auth.EffectiveAccess(role_granted=allowed), sorted(emails)
 
     monkeypatch.setattr(acb_auth, "resolve_session_access", _session_access)
 
