@@ -2909,7 +2909,7 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     ``files`` and ``files_sha256`` of the target, so a save with
     ``based_on`` of that hash passes. A target with no files clears both
     columns. A target tool version (:func:`is_tool_version`) leaves the draft
-    files as they are. No route calls this function today. PUB-2a: a target
+    files as they are. Its one route is the restore of a backup. PUB-2a: a target
     of ``listing.json`` alone holds no code (:func:`holds_screen_files`), so
     it asks no gate, as a target with no files asks none.
 
