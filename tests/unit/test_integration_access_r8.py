@@ -623,7 +623,8 @@ async def test_acc_e_a_room_of_too_many_people_holds_nothing(ns, monkeypatch) ->
         finally:
             release_tenant(token)
     assert refused.value.status_code == 403
-    assert "more than 1 people can read this chat" in refused.value.detail
+    # The chat reads these words (`runErrors.ts` ``refusalWordsFor``).
+    assert "more than 1 people can read this chat, so no agent runs" in refused.value.detail
     folded, _ = await _fold(ns, _room(ns, LISTED_B, [], org=ns.b), LISTED_B, ns.b)
     assert folded.has(_use("zoho-crm")), "a chat of one"
 

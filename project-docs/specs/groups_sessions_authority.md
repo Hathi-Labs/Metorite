@@ -153,7 +153,7 @@ tool writes into it only from a chat with the visibility `org`. This binds
 `tests/unit/test_chat_episode_audience_r8.py`.
 
 **Background runs are unchanged.** Cron/webhook/reconciler runs have no
-participants and keep their current behaviour, for the reasons
+participants and keep their current behaviour, but for the three shared stores above. The reasons are the ones that
 `executor._integration_authorizer` already documents: starving them on an
 unfamiliar address fails silently. Who may *start* those runs is enforced
 upstream.
