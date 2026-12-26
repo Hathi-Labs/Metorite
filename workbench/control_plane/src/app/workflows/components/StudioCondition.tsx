@@ -59,10 +59,11 @@ export default function StudioCondition({ trigger, app, recordWrite, rules, wait
   const id = useId();
   // "Remove the condition" takes itself off the screen. So the focus goes to the list of fields,
   // or to the last list of the event, when the event takes no condition.
-  const [removed, setRemoved] = useState<Element | null>(null);
+  // It counts the presses, because a second press in the same event has the same element.
+  const [removed, setRemoved] = useState<{ row: Element | null; presses: number }>({ row: null, presses: 0 });
   useEffect(() => {
-    if (!removed) return;
-    const next = document.getElementById(id) ?? [...removed.querySelectorAll<HTMLElement>('[aria-haspopup="listbox"]')].at(-1);
+    if (!removed.row) return;
+    const next = document.getElementById(id) ?? [...removed.row.querySelectorAll<HTMLElement>('[aria-haspopup="listbox"]')].at(-1);
     next?.focus();
   }, [removed, id]);
 
@@ -124,7 +125,8 @@ export default function StudioCondition({ trigger, app, recordWrite, rules, wait
       {wrong && !wrong.value && <p role="status" className="break-words text-[10px] text-destructive">{wrong.text}</p>}
       {wrong && (
         <Button type="button" variant="secondary" size="sm" onClick={(e) => {
-          setRemoved(e.currentTarget.closest("[data-testid=event-trigger]"));
+          const row = e.currentTarget.closest("[data-testid=event-trigger]");
+          setRemoved((r) => ({ row, presses: r.presses + 1 }));
           onChange(null);
         }}>
           Remove the condition

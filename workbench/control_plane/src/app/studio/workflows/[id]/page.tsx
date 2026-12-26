@@ -64,7 +64,7 @@ import NodePalette, { type PaletteDrop } from "@/app/workflows/components/NodePa
 import RunConsole, { shownStatus, withNoData } from "@/app/workflows/components/RunConsole";
 import TriggerPanel from "@/app/workflows/components/TriggerPanel";
 import { CANVAS_STYLE } from "@/app/workflows/lib/canvasLook";
-import { catalogOffersCrmEvents, catalogOffersWhatsapp, triggersToSave } from "@/app/workflows/lib/eventTriggers";
+import { catalogOffersCrmEvents, catalogOffersWhatsapp, triggersSaved, triggersToSave } from "@/app/workflows/lib/eventTriggers";
 import WorkflowEdge from "@/app/workflows/components/WorkflowEdge";
 import WorkflowNode, { type CCNodeData } from "@/app/workflows/components/WorkflowNode";
 import {
@@ -468,7 +468,7 @@ function EditorInner({ id }: { id: string }) {
       // The save answer holds no versions or hook fields: keep what the page already has.
       setDetail((d) => (d ? { ...d, ...wf } : wf));
       // A trigger that changed while this save ran is still to save.
-      if (withTriggers && (triggersNow.current ?? triggers) === triggers) setTriggersDirty(false);
+      if (triggersSaved(withTriggers, triggers, triggersNow.current)) setTriggersDirty(false);
       setDirty(false);
       return true;
     } catch (e) {

@@ -464,3 +464,11 @@ export function cleanTriggers(triggers: TriggerSpec[]): TriggerSpec[] {
  */
 export const triggersToSave = (changed: boolean, triggers: TriggerSpec[]): { triggers?: TriggerSpec[] } =>
   changed ? { triggers: cleanTriggers(triggers) } : {};
+
+/**
+ * True when a save leaves no trigger change to save. A draft save sent no
+ * triggers, and a trigger that changed while the save ran is still to save.
+ * *now* is the newest list, or null when none changed since the page opened.
+ */
+export const triggersSaved = (sentThem: boolean, sent: TriggerSpec[], now: TriggerSpec[] | null): boolean =>
+  sentThem && (now ?? sent) === sent;

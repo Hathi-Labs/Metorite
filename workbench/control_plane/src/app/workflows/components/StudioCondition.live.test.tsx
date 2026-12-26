@@ -6,6 +6,7 @@
  * M21. Save a tick, or a number, as text in `StudioCondition.tsx`: "saves each value in the type of its field".
  * M22. Drop the focus after "Remove the condition", or `containFocus` and the focus of `pick`: the two focus cases.
  * M23. Drop the same-field guard: "keeps the value at a pick of the same field".
+ * M26. Count no press of "Remove the condition": "gives the focus back each time".
  */
 import { MiniEvent, miniDocument, type MiniElement } from "@/lib/testing/miniDom";
 
@@ -165,6 +166,23 @@ describe("the condition through its controls", () => {
     press(button("Remove the condition"));
     expect(when()).toBeUndefined();
     expect(active()).toBe(all(FIELDS)[0]);
+  });
+
+  it("gives the focus back each time that a condition of one event is removed", async () => {
+    // "Won" is no value of Status any more, and a pick of another list keeps the condition.
+    await open([stored({ field: "status", value: "Won" })]);
+    press(button("Remove the condition"));
+    expect(active()).toBe(all(FIELDS)[0]);
+    choose(FIELDS, "Status");
+    choose("Studio event", "Record deleted");
+    press(button("Remove the condition"));
+    expect(when()).toBeUndefined();
+    expect(active()).toBe(all("Kind of record that starts the workflow")[0]);
+    choose("Studio event", "Record updated");
+    choose(FIELDS, "Status");
+    choose("Studio event", "Record deleted");
+    press(button("Remove the condition"));
+    expect(active()).toBe(all("Kind of record that starts the workflow")[0]);
   });
 
   it("gives the focus to the last list of the event when that takes no condition", async () => {
