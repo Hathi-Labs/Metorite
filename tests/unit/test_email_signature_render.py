@@ -9,8 +9,10 @@ The renderer is pure, so no test here needs a database.
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from html.parser import HTMLParser
+from pathlib import Path
 
 import pytest
 from gateway.routes.email import signature_render as sr
@@ -242,3 +244,29 @@ def test_the_renderer_is_pure() -> None:
     source = inspect.getsource(sr)
     for word in ("execute(", "get_settings", "datetime", "sqlalchemy", "os.environ"):
         assert word not in source, word
+
+
+# ── The table of the form (SG-3b) ───────────────────────────────────────────
+
+_FORM_TABLE = json.loads(
+    (Path(__file__).resolve().parents[2]
+     / "workbench/control_plane/src/app/email/lib/signatureLayouts.json")
+    .read_text(encoding="utf-8"))
+
+
+def test_the_form_shows_each_field_that_the_layout_draws() -> None:
+    """The form hides a field that its layout does not draw. So one more field
+    must change the HTML of a layout exactly when the table names it."""
+    base = {"name": "Jane Doe", "phone": "+91 98450 12345"}
+    assert set(_FORM_TABLE["layouts"]) == set(sr.LAYOUTS)
+    for layout in sr.LAYOUTS:
+        drawn = {"name", "phone"}
+        for field in set(_FULL) - {"name", "phone", "accent"}:
+            if sr.render(layout, {**base, field: _FULL[field]}) != sr.render(layout, base):
+                drawn.add(field)
+        assert drawn == set(_FORM_TABLE["layouts"][layout]), layout
+
+
+def test_the_form_has_the_caps_of_the_renderer() -> None:
+    assert _FORM_TABLE["caps"] == dict(sr.TEXT_CAPS)
+    assert _FORM_TABLE["maxLinks"] == sr.MAX_LINKS

@@ -11,7 +11,7 @@
 
 import { getAssistantSettings } from "./api";
 import { canHoldAQuote, earlierEnd, splitTrailingQuote, trailingQuoteStart } from "./quoting";
-import type { MailKind } from "./types";
+import type { AssistantSettings, MailKind } from "./types";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
  *  that a mail of that kind carries none. */
@@ -47,6 +47,26 @@ export function signatureHtmlToText(html: string): string {
   return s.trim();
 }
 
+/** The forms that one settings answer names. */
+function formsOf(s: AssistantSettings | undefined): SignatureForms {
+  const text =
+    (s?.signature_text ?? "").trim() ||
+    signatureHtmlToText((s?.signature || "").trim());
+  const reply = s?.signature_text_reply?.trim() ?? text;
+  const forward = s?.signature_text_forward?.trim() ?? text;
+  const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
+  return {
+    new: text, reply, forward, held: [...new Set(known.filter(Boolean))],
+    earlier: s?.signature_texts_earlier?.filter(Boolean),
+  };
+}
+
+/** Put the forms of a settings answer in the cache. A save in the signature
+ *  window calls it, so the next composer opens with the new signature (SG-3b). */
+export function keepSignatureForms(accountId: string, s: AssistantSettings): void {
+  _cache.set(accountId, formsOf(s));
+}
+
 /** Each form of the account's signature, from one cached read (all "" when
  *  unset or on a failure). An older gateway sends one text, so each kind has it.
  *
@@ -61,16 +81,7 @@ export async function getSignatureForms(
   if (hit !== undefined) return hit;
   try {
     const s = await getAssistantSettings(accountId);
-    const text =
-      (s?.signature_text ?? "").trim() ||
-      signatureHtmlToText((s?.signature || "").trim());
-    const reply = s?.signature_text_reply?.trim() ?? text;
-    const forward = s?.signature_text_forward?.trim() ?? text;
-    const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
-    const forms: SignatureForms = {
-      new: text, reply, forward, held: [...new Set(known.filter(Boolean))],
-      earlier: s?.signature_texts_earlier?.filter(Boolean),
-    };
+    const forms = formsOf(s);
     _cache.set(accountId, forms);
     return forms;
   } catch {

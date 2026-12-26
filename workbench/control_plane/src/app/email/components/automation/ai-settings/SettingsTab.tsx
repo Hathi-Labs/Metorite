@@ -31,7 +31,10 @@ import {
   DraftConfidence, KnowledgeEntry, LearnedPattern,
   LearnedRulePattern, RuleGuidance, VoiceProfile, WEEKDAYS,
 } from "../../../lib/types";
+import { keepSignatureForms } from "../../../lib/signature";
+import { cardSignature } from "../../../lib/signatureForm";
 import { SignatureEditor } from "../../SignatureEditor";
+import { SignatureSetup } from "../../SignatureSetup";
 import { DigestSettingsDialog } from "../DigestSettingsDialog";
 import { Modal, SectionHeader, SettingCard, Toggle } from "../ui";
 import { VoiceProfileDialog } from "./VoiceProfileDialog";
@@ -263,9 +266,12 @@ function AlwaysCopyCard({ accountId }: { accountId: string }) {
 
 export function SettingsTab({
   accountId,
+  mailbox = "",
   top = null,
 }: {
   accountId: string | null;
+  /** The address of the mailbox, for the signature form (WS-17 SG-3b). */
+  mailbox?: string;
   /** A section drawn first, above Drafting. HIST-3 puts "What your AI can
    *  read" here (task 5264). */
   top?: React.ReactNode;
@@ -352,6 +358,14 @@ export function SettingsTab({
     const result = await saveSignature(s, signature, saveAssistantSettings);
     setSettings((now) => (now ? settingsAfterSave(now, result) : now));
     return result;
+  };
+  // A layout signature is not in the settings row (SG-3b). So the card and the
+  // composers read the texts of the server again after a save of the form.
+  const signatureChanged = () => {
+    void getAssistantSettings(accountId).then((next) => {
+      setSettings(withoutAutoRunChoice(next));
+      keepSignatureForms(accountId, next);
+    }, () => {});
   };
   const followUpOn = s.follow_up_awaiting_days > 0 || s.follow_up_needs_reply_days > 0;
   const digestOn = s.digest_frequency !== "OFF";
@@ -476,8 +490,8 @@ export function SettingsTab({
           />
           <SettingCard
             title="Email signature"
-            description={summary(s.signature, "Set your email signature to include in drafted messages.")}
-            right={<EditBtn onClick={() => setDialog("signature")} set={!!s.signature} />}
+            description={summary(cardSignature(s), "Set your email signature to include in drafted messages.")}
+            right={<EditBtn onClick={() => setDialog("signature")} set={!!cardSignature(s)} />}
           />
         </div>
 
@@ -672,10 +686,19 @@ export function SettingsTab({
         />
       )}
       {dialog === "signature" && (
-        <SignatureDialog
+        <SignatureSetup
           settings={s}
-          onSave={persistSignature}
+          mailbox={mailbox}
+          onSaveHtml={persistSignature}
+          onChanged={signatureChanged}
           onClose={() => setDialog(null)}
+          classic={
+            <SignatureDialog
+              settings={s}
+              onSave={persistSignature}
+              onClose={() => setDialog(null)}
+            />
+          }
         />
       )}
       {dialog === "knowledge" && (
@@ -828,7 +851,8 @@ function PersonalInstructionsDialog({
   );
 }
 
-/** The signature dialog. A save that the server refuses keeps the dialog
+/** The signature dialog of a company with the layout form off, unchanged by
+ *  SG-3b (`SignatureSetup` shows it). A save that the server refuses keeps the dialog
  *  open, with the member's edit in the editor and the server's sentence inside
  *  the dialog (WS-17 SG-1, `lib/signatureSave.ts`). Only a saved signature
  *  closes it. */

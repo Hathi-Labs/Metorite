@@ -15,6 +15,8 @@ import type { MailHistoryGate } from "../useMailHistory";
 
 interface AISettingsViewProps {
   accountId: string | null;
+  /** The address of the mailbox, for the signature form (WS-17 SG-3b). */
+  mailbox?: string;
   selectedEmailId: string | null;
   /** YYYY-MM-DD. The Rules tab opens "Process past emails" from this date (EM-T6d). */
   processPastFrom?: string | null;
@@ -176,6 +178,7 @@ function PastJobBanner({
 
 export function AISettingsView({
   accountId,
+  mailbox,
   processPastFrom = null,
   onProcessPastOpened,
   onProcessPast,
@@ -302,6 +305,7 @@ export function AISettingsView({
           {tab === "settings" && (
             <SettingsTab
               accountId={accountId}
+              mailbox={mailbox}
               top={
                 onProcessPast && mailHistory && onExtendHistory ? (
                   <MailHistorySection

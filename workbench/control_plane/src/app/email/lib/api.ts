@@ -22,6 +22,10 @@ import {
 import type { ForwardBody } from "./forward";
 import { HISTORY_PROBE_BODY, historyProbeOn, type ImportEstimate } from "./mailHistory";
 import type { PreviousState } from "./markDone";
+import type {
+  SignatureFields, SignatureLayout, SignaturePreview, SignatureProfile, SignatureSettings,
+  SignatureSettingsBody,
+} from "./signatureForm";
 import { announceDraftLeft } from "@/lib/draftLeftEvent";
 import { announceRulesChanged } from "./rulesChanged";
 import { detailText } from "@/lib/apiError";
@@ -2435,6 +2439,40 @@ export async function uploadSignatureImage(
     throw new Error(detail || body.error || `The upload failed (${res.status}).`);
   }
   return body as SignatureImage;
+}
+
+/** The signature row of one mailbox (WS-17 SG-3b). A 404 means that the form is
+ *  off for this company, and the window of before shows. */
+export async function getSignatureSettings(accountId: string): Promise<SignatureSettings> {
+  return gatewayFetch<SignatureSettings>(
+    `/email/signature/settings?account_id=${encodeURIComponent(accountId)}`,
+  );
+}
+
+export async function saveSignatureSettings(
+  body: SignatureSettingsBody,
+): Promise<SignatureSettings> {
+  return gatewayFetch<SignatureSettings>("/email/signature/settings", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Draw one layout with the renderer of each send. It writes nothing. */
+export async function previewSignature(
+  layout: SignatureLayout,
+  fields: SignatureFields,
+): Promise<SignaturePreview> {
+  return gatewayFetch<SignaturePreview>("/email/signature/preview", {
+    method: "POST",
+    body: JSON.stringify({ layout, fields }),
+  });
+}
+
+/** The member's own profile, which fills the signature form. `person` is null
+ *  for a member with no row in the directory. */
+export async function getMyProfile(): Promise<{ person?: SignatureProfile["person"] }> {
+  return gatewayFetch<{ person?: SignatureProfile["person"] }>("/people/me");
 }
 
 /** One "always copy" rule of a mailbox (§21.16): a domain or an address,

@@ -1,0 +1,14 @@
+{
+  "layouts": {
+    "classic": ["name", "title", "company", "phone", "mobile", "email", "website", "links", "address", "legal", "logo"],
+    "stacked": ["name", "title", "company", "phone", "mobile", "email", "website", "links", "address", "legal", "logo"],
+    "minimal": ["name", "title", "company", "phone", "mobile", "email", "website", "legal"],
+    "photo": ["name", "title", "company", "phone", "mobile", "email", "website", "links", "address", "legal", "photo"],
+    "compact": ["name", "title", "company", "phone"]
+  },
+  "caps": {
+    "name": 80, "title": 100, "company": 100, "phone": 40, "mobile": 40,
+    "email": 254, "website": 200, "address": 200, "legal": 400
+  },
+  "maxLinks": 4
+}
