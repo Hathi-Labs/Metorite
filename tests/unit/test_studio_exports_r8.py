@@ -1015,7 +1015,7 @@ def test_r8_one_unmarked_export_stops_the_save(copies) -> None:
 
 def test_r8_an_old_version_of_b_that_read_an_unmarked_export_stops_the_save(copies) -> None:
     """Point 5. Version 2 of B read the bin. The live and installed version does not.
-    Mutation C4: ``_reads_of`` asks the installed version only."""
+    Mutation C4: ``viewer.reads_outside`` asks the installed version only."""
     w = copies
 
     async def go() -> list[Any]:
