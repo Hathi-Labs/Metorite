@@ -77,8 +77,10 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_sensitivity import (
     EVERY,
+    MORE_ROLES,
     Levels,
     raw_levels,
+    raw_more_roles,
     raw_opened,
     with_levels,
 )
@@ -871,6 +873,8 @@ def widens(old: Any, new: Any, levels: Levels | None = None,
         for obj, role, key in shown]
     out += [f"Lowers the level of the field `{obj}.{key}` from {was} to {now}."
             for obj, key, was, now in lowered]
+    if raw_more_roles(old, new):
+        out.append(MORE_ROLES)
     _shape_lines(a["shapes"], b["shapes"], out)
     for key, value in b["unclassified"].items():
         if a["unclassified"].get(key) != value:

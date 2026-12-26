@@ -171,8 +171,10 @@ describe("with two tiers", () => {
     expect(planName("center-ops", TWO)).toBe("center-ops");
   });
 
-  it("keeps Seated for a member who holds a plan that is no tier", () => {
-    expect(seatBadge(row({ seats: ["center-ops"] }), TWO)).toBe("Seated");
+  it("reads a plan that is no tier beside the tier, and never as the seat", () => {
+    expect(seatBadge(row({ seats: ["aroh"] }), TWO)).toBe("Unassigned · Aroh");
+    expect(seatBadge(row({ seats: ["aroh", "pro"] }), TWO)).toBe("Pro · Aroh");
+    expect(seatBadge(row({ seats: ["center-ops"] }), TWO)).toBe("Unassigned · center-ops");
     expect(tierOptions(row({ seats: ["center-ops"] }), TWO, null, true, PLANS)).toEqual([]);
   });
 
@@ -528,6 +530,31 @@ describe("the tab is wired to what it read", () => {
       ["move", "tier", { member_email: asha.email, seat_tier: "pro" }],
       ["cancel", "tier/cancel", { member_email: ben.email }],
     ]);
+  });
+
+  it("an app seat is no seat here: Assign for its holder, and Release names the tier", async () => {
+    const cy = { email: "cy@example.com", display_name: "Cy", status: "active" as const, roles: [] };
+    const seats = (email: string, slugs: string[]) => ({ ...billed(email, ""), seats: slugs });
+    const body = {
+      ...payload,
+      // A plan that a person can be given, so the tab draws Assign.
+      plans: [{ ...payload.plans[1] }],
+      members: [seats(cy.email, ["aroh"]), seats(ben.email, ["aroh", "pro"])],
+    };
+    const { html, onWrite } = await draw(body, [cy, ben]);
+    expect(html).toContain("Unassigned · Aroh");
+    expect(html).toContain("1 of 2");
+    drew.controls.get("Assign seat")?.onClick?.();
+    drew.controls.get("Release")?.onClick?.();
+    expect(onWrite.mock.calls.map((c) => [c[1], c[3]])).toEqual([
+      ["assign", { member_email: cy.email, plan_slug: "pro", source: "alacarte" }],
+      ["release", { member_email: ben.email, plan_slug: "pro" }],
+    ]);
+  });
+
+  it("does not say that a seat went away when none was released", () => {
+    const said = releaseWriteWords(200, { released: false }, "Ben", "pro", "pro", TWO, null);
+    expect(said).toEqual({ kind: "done", text: "Ben held no Pro seat any more, so nothing changed." });
   });
 
   it("a write goes to the door that it names", async () => {

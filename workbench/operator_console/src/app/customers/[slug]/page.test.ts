@@ -1,0 +1,90 @@
+/**
+ * The WIRING of the customer page to the seat tiers (PLN-5b): the real page runs
+ * over a fake Console, and the test reads what it hands to `PeopleActions`.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const SESSION = `cc_sess_${"a".repeat(12)}_${"b".repeat(43)}`;
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: (name: string) => (name === "operator_session" ? { value: SESSION } : undefined) }),
+}));
+
+import type { CustomerMoney } from "@/lib/money";
+import { PeopleActions } from "./Actions";
+import CustomerDetailPage from "./page";
+
+const seat = (plan_slug: string, purchased: number) => ({
+  plan_slug, purchased, assigned: 1, available: purchased - 1, oversubscribed: false,
+});
+const org = (slug: string, seats: object[]) => ({
+  slug, name: slug, status: "active", subscription_status: "active", provider: "manual",
+  trial_ends_at: null, current_period_end: null, export_until: null, credit_balance: "0",
+  mrr_paise: 500_000, live_keys: 0, seats,
+});
+const SUMMARY = {
+  seats: [seat("core", 10), seat("pro", 5)],
+  members: [{ email: "ana@kite.example", role: "member", status: "active", seats: ["pro"] }],
+  tiers: [
+    { plan_slug: "core", display_name: "Standard", rank: 1 },
+    { plan_slug: "pro", display_name: "Pro", rank: 2 },
+  ],
+  tier_changes: [], tier_offers: [], credit_lots: [], credit_balance: "0",
+};
+
+let orgSeats: object[];
+let asked: string[];
+beforeEach(() => {
+  orgSeats = SUMMARY.seats;
+  asked = [];
+  vi.stubEnv("OPERATOR_IDENTITY_ENABLED", "true");
+  vi.stubEnv("CUSTOMER_CONSOLE_URL", "http://console.test");
+  vi.stubEnv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", "shared-token");
+  vi.stubGlobal("fetch", async (url: string) => {
+    asked.push(url.replace("http://console.test", ""));
+    const path = new URL(url).pathname;
+    const say = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    if (path === "/orgs") return say({ organizations: [org("other", []), org("kite", orgSeats)] });
+    if (path === "/billing/catalog") return say({ plans: [] });
+    if (path === "/billing/summary") return say(SUMMARY);
+    if (path === "/admin/usage/orgs") {
+      return say({ windowDays: 30, inrPerCredit: "1", usdToInr: "85", drawsSince: null, rows: [{
+        slug: "kite", name: "kite", calls: 1, credits: "0", members: 1, costUsd: "0", balance: "0",
+        paidCredits: "0", paidValueInr: "0", unpricedPaidCredits: "0", freeCredits: "0", unbackedCredits: "0",
+        costedShare: "1", lastSeen: null }] });
+    }
+    return say({}, 404);
+  });
+});
+
+type El = { type: unknown; props: Record<string, unknown> };
+/** Every element that the page made. The components below it do not run. */
+function elements(node: unknown): El[] {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!node || typeof node !== "object" || !("props" in node)) return [];
+  const el = node as El;
+  return [el, ...Object.values(el.props).flatMap(elements)];
+}
+const page = async (tab: string) =>
+  elements(await CustomerDetailPage({
+    params: Promise.resolve({ slug: "kite" }), searchParams: Promise.resolve({ tab }),
+  }));
+
+describe("the customer page", () => {
+  it("hands the seats, the tiers and the roster of the summary read to the People tab", async () => {
+    const people = (await page("people")).find((e) => e.type === PeopleActions)!;
+    expect(asked).toContain("/billing/summary?org_slug=kite");
+    expect(people.props).toMatchObject({
+      slug: "kite",
+      picture: { seats: SUMMARY.seats, members: SUMMARY.members, tiers: SUMMARY.tiers },
+    });
+  });
+  it("says a price per seat only when one plan holds seats", async () => {
+    const how = async () => {
+      const shown = (await page("overview")).find((e) => e.props.money)!;
+      return (shown.props.money as CustomerMoney).seats.how;
+    };
+    expect(await how()).toMatch(/^₹5,000 a month/);
+    orgSeats = [seat("core", 10)];
+    expect(await how()).toMatch(/^10 seats × ₹500 a month/);
+  });
+});
