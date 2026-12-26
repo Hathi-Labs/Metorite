@@ -80,6 +80,9 @@ SOURCE_APPS: frozenset[str] = frozenset({
     # group is `fyi`, and `plan.brief_items` takes only Now and Needs you, so
     # no brief takes it today. That group is the guard, not the reach class.
     "org",
+    # BRAIN-11 (task 6597): the record_late card, `studio_late:<package>:<object>:<record>`.
+    # Only the chat brief shows it (`classes.OFF_WHATSAPP`).
+    "studio_late",
     AUDIT, REACH})
 
 

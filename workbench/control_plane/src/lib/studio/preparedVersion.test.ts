@@ -60,6 +60,11 @@ describe("the read", () => {
     expect(parsed({ sync: { revealed: [["visit", "sales", "phone"]], lowered: [["visit", "notes", "personal", "normal"]] } }).opens)
       .toEqual(["The role «sales» will read the field «phone» in «Visit».", "The field «notes» in «Visit» goes from personal to normal."]);
   });
+  // BRAIN-9d. Mutation: `openedLines` reads no `exported` -> red.
+  it("names each field that other apps can read after the press, one line for each table", () => {
+    expect(parsed({ sync: { exported: [["visit", "notes"], ["visit", "phone"], ["odd"]] } }).opens)
+      .toEqual(["Other apps can read «notes», «phone» in «Visit», with the access of the person who uses them."]);
+  });
   it("names each open table that takes roles, by its label", () => {
     expect(parsed().closes).toEqual([]);
     expect(parsed({ closed_objects: ["visit"] }).closes).toEqual(["«Visit» closes: a person with no role for it no longer sees its records."]);
