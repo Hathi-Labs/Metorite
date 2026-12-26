@@ -6,7 +6,7 @@ Gate: AGENT-SAFE to build dark. After BRAIN-9a. The flip is the one of BRAIN-9a
 
 Task: 6672
 
-Status: BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS`, 2026-12-26. Audited at `ec82a7d3ee`. The captures of point 11 are open. No migration. No new flag.
+Status: BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS`, 2026-12-26. Audited at `ec82a7d3ee`. No migration. No new flag.
 
 ## What
 
