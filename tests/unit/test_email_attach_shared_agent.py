@@ -62,8 +62,8 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 import os
+import re
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -80,6 +80,7 @@ from gateway.routes.email.transport import send
 from pydantic import ValidationError
 
 from tests.unit import _held_card_fakes as F
+from tests.unit._attachment_provider import put_sender
 from tests.unit._word_check import may_hold
 
 ORG_A, ORG_B = "3598aaaa-0000-4000-8000-00000000000a", "3598bbbb-0000-4000-8000-00000000000b"
@@ -300,17 +301,13 @@ def routes(monkeypatch) -> dict[str, Any]:
     async def _session() -> AsyncIterator[Any]:
         yield SimpleNamespace()
 
-    @asynccontextmanager
-    async def _provider_session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
-        yield SimpleNamespace(provider=_Provider())
-
     from gateway.routes.email import signature
 
     async def _no_signature(*_a: Any, **_k: Any) -> Any:
         return signature.SignatureForms(stored="", full="")
 
     monkeypatch.setattr(send, "_tenant_session", _session)
-    monkeypatch.setattr(send, "provider_session", _provider_session)
+    put_sender(monkeypatch, send, _Provider())
     monkeypatch.setattr(signature, "signature_forms", _no_signature)
     return sent
 

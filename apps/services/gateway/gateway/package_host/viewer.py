@@ -190,6 +190,11 @@ class InstalledApp:
         except ConstraintError:
             return stored_rules(raw)
 
+    def rules_of(self, object_name: str) -> tuple[Rule, ...]:
+        """The rules of *object_name* in the installed version, as
+        :meth:`project` gives them, for a caller with no object row (BRAIN-11)."""
+        return self._rules(object_name)
+
     def project(self, obj: StudioObject) -> StudioObject:
         """The object row *obj* as the installed version declares it.
 
