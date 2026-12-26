@@ -46,7 +46,7 @@ A screen can send what it read to an outside address (`L1.md`, "Accepted limit")
 6. A list keeps `limit` and `offset`, and gives `total`. A 503 gives the busy sentence and sends one call only.
 7. The page pattern and the server grammar take and refuse the same ids. Fence: `test_studio_exports.py`. It goes red when one side gets a new verb.
 8. A stored field of a refused type, or with `lines`, leaves the answer, the filter and the sort. Fence: `test_studio_exports.py`. It goes red without the check in `_normal`.
-9. R8: an app that reads an export takes no upload of a member who is not its owner. Its `can` gives only `list` and `get`. It goes red when `reads_core` does not count an export.
+9. R8: an app that reads an export takes no upload of a member who is not its owner. Its `can` gives only `list` and `get`. It goes red when `outside_reads` does not count an export. A copy that the other app allows opens both (BRAIN-9c).
 10. A run that an agent started for the member, and a sandbox call, read no export. Fence: `test_an_agent_and_a_run_with_no_person_read_no_export`.
 
 ## Paths

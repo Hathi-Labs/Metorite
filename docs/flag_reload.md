@@ -2440,6 +2440,9 @@ agent edge asks it too, so set the flag for both units (BRAIN-9d). Before the
 flip, list each live version that holds `exports` for the owner. The flip opens
 those exports at once, and an outside publish named none of them before it.
 
+The same flag opens the copy of an export (`ai_studio_rows/BRAIN-9c.md`). With the flag off,
+a member who does not own an app with such a read saves nothing in it.
+
 The door also needs `STUDIO_ORGS`, and a member who does not own the
 other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
 approves the flip.

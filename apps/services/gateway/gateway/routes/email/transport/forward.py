@@ -80,10 +80,12 @@ from email_ingestion.body_backfill import _html_to_text
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import Depends, HTTPException
 from gateway.routes.email.core import (
+    SIGN_IN_REFUSED,
     _log,
+    _provider_for_account,
     _tenant_session,
-    provider_session,
     router,
+    signed_in_provider,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.transport.attachments import (
@@ -365,23 +367,24 @@ async def forward_email(
             note_html = _html.escape(note_text).replace("\n", "<br>")
         mail = _Mail(row, list(files), chosen, note_text, note_html,
                      forward_subject(row.subject))
-        if str(row.provider or "").lower() != "imap":
-            return await _send_forward(db, mail, req, user, None)
-        # A file of an IMAP mailbox needs the whole mail, so the read of it
-        # waits for the end of this session (task 6029).
-        files_due, body_due = await _imap_due(db, mail, user)
+        # A file of an IMAP mailbox needs the whole mail (task 6029).
+        imap = str(row.provider or "").lower() == "imap"
+        due = await _imap_due(db, mail, user) if imap else None
 
-    original = await _read_imap_mail(row, files_due, body_due)
-    async with _tenant_session() as db:
-        return await _send_forward(db, mail, req, user, original)
+    # No session is open from here (EM-T4a-4 slice 3).
+    original = await _read_imap_mail(row, *due) if due is not None else None
+    return await _send_forward(mail, req, user, original)
 
 
 async def _send_forward(
-    db: Any, mail: _Mail, req: ForwardEmailRequest, user: UserContext,
+    mail: _Mail, req: ForwardEmailRequest, user: UserContext,
     original: _Original | None,
 ) -> dict[str, Any]:
     """The send of a forward whose owner the route proved. *original* is what
-    an IMAP mailbox gave, and None for each other provider."""
+    an IMAP mailbox gave, and None for each other provider.
+
+    ⚠️ Call it with NO session open (EM-T4a-4). A short session loads the
+    mailbox, and it checks the member again. It closes before the sign-in."""
     # ``drafting`` imports ``send``, so the 413 mapper comes in here too.
     from gateway.routes.email.automation.drafting import _mail_too_large
     from gateway.routes.email.transport.send import _mail_server_refused
@@ -389,15 +392,17 @@ async def _send_forward(
     row, chosen, subject = mail.row, mail.chosen, mail.subject
     account_id, mid = str(row.account_id), str(row.id)
     owner = user.email or "anonymous"
-    async with provider_session(db, owner, account_id=account_id) as sess:
-        native = bool(getattr(sess.provider, "forwards_natively", False))
+    async with _tenant_session() as db:
+        provider, store, _address = await _provider_for_account(db, account_id, owner)
+    async with signed_in_provider(provider, store, account_id, refused=SIGN_IN_REFUSED):
+        native = bool(getattr(provider, "forwards_natively", False))
         every_file = bool(chosen) and len(chosen) == len(mail.files)
 
         # 4a. Outlook, with every file: Graph forwards at the server, so
         #     no file passes through here and no size cap of ours applies.
         if native and every_file:
             with _mail_too_large(), _provider_refusal():
-                sent_id = await sess.provider.forward_message(
+                sent_id = await provider.forward_message(
                     row.provider_message_id, req.to, cc=req.cc, bcc=req.bcc,
                     comment=mail.note_text, subject=subject,
                 )
@@ -408,7 +413,7 @@ async def _send_forward(
             took(answer)  # task 6754: from here the mail has gone
             _log.info("email.forwarded", account_id=account_id, message_id=mid,
                       attachments=len(sent_names), bytes=total, native=True)
-            await _record_forward(db, user, row, req)
+            await _record_forward(user, row, req)
             return answer
         # Graph's forward carries every file or none of them, so a subset
         # on Outlook would leave files out of the member's sight.
@@ -418,12 +423,12 @@ async def _send_forward(
         # 4b. Every other forward rebuilds the mail: the bytes of each file
         #     through the one owned fetch, then one send.
         if original is None:
-            attachments, total = await _fetch_files(db, chosen, user)
+            attachments, total = await _fetch_files(chosen, user)
             original_text = row.body_text or ""
             original_html = row.body_html or None
             if not original_html or not original_text.strip():
                 original_text, original_html = await _original_body(
-                    sess, row, user, original_text, original_html)
+                    provider, row, user, original_text, original_html)
         else:
             attachments, total = original.attachments, original.total
             original_text, original_html = original.text, original.html
@@ -432,8 +437,8 @@ async def _send_forward(
         body_text, body_html = forward_bodies(
             mail.note_text, mail.note_html, forward_header(row),
             original_text, original_html)
-        with _mail_too_large(), _provider_refusal(), _mail_server_refused(sess.provider):
-            sent_id = await sess.provider.send_message(
+        with _mail_too_large(), _provider_refusal(), _mail_server_refused(provider):
+            sent_id = await provider.send_message(
                 to=req.to,
                 subject=subject,
                 body_text=body_text,
@@ -445,7 +450,7 @@ async def _send_forward(
                 thread_id=None,
             )
         # Only this SMTP path can name a refused recipient (§21.15).
-        refused = sorted(getattr(sess.provider, "last_refused", None) or ())
+        refused = sorted(getattr(provider, "last_refused", None) or ())
         answer = {
             "id": sent_id,
             "ok": True,
@@ -455,7 +460,7 @@ async def _send_forward(
             **({"refused": refused} if refused else {}),
         }
         took(answer)  # task 6754: from here the mail has gone
-        await _record_forward(db, user, row, req, refused=refused)
+        await _record_forward(user, row, req, refused=refused)
 
     _log.info(
         "email.forwarded", account_id=account_id, message_id=mid,
@@ -479,17 +484,17 @@ def _sender_address(value: Any) -> str | None:
 
 
 async def _record_forward(
-    db: Any, user: UserContext, row: Any, req: ForwardEmailRequest,
+    user: UserContext, row: Any, req: ForwardEmailRequest,
     refused: Any = (),
 ) -> None:
     """WS-PZ MM-1: one row in the act record for the forward that just went.
     The row holds the sender domain and the recipients that the server took,
     never a subject or a body. Dark behind MEMBER_ACTIONS_ORGS, and it never
     fails the forward."""
-    await member_actions.record_act(
-        db, org=member_actions.org_of(user), member=user.email or "",
-        app="email", act="forward", via="app", item_kind="email",
-        item_id=str(row.id), mailbox_id=str(row.account_id),
+    from gateway.routes.email.transport.send import record_sent_act
+
+    await record_sent_act(
+        user, act="forward", item_id=str(row.id), mailbox_id=str(row.account_id),
         features={"sender_domain": member_actions.domain_of(
             _sender_address(row.from_address))},
         targets=member_actions.sent_to(
@@ -497,13 +502,14 @@ async def _record_forward(
 
 
 async def _fetch_files(
-    db: Any, chosen: list[Any], user: UserContext,
+    chosen: list[Any], user: UserContext,
 ) -> tuple[list[dict[str, Any]], int]:
     """The bytes of each chosen file, through the one owned fetch of a file.
 
     The stored sizes are checked against :data:`MAX_FORWARD_BYTES` before any
     fetch, and the fetched bytes after each one (413). A file with no bytes
-    stops the forward with 422. The session of the send stays open here.
+    stops the forward with 422. Each file gets one short session, which closes
+    before the provider call (EM-T4a-4).
     """
     from gateway.routes.email.transport.imap_files import read_pending
 
@@ -511,9 +517,10 @@ async def _fetch_files(
     attachments: list[dict[str, Any]] = []
     total = 0
     for f in chosen:
+        async with _tenant_session() as db:
+            got = await _fetch_owned_attachment(db, str(f.id), user)
         with _provider_refusal():
-            got = await read_pending(
-                await _fetch_owned_attachment(db, str(f.id), user), db=db)
+            got = await read_pending(got)
         total = _add_file(attachments, total, got)
     return attachments, total
 
@@ -724,13 +731,13 @@ def _provider_error_code(resp: httpx.Response) -> str:
 
 
 async def _original_body(
-    sess: Any, row: Any, user: UserContext, text_body: str, html_body: str | None,
+    provider: Any, row: Any, user: UserContext, text_body: str, html_body: str | None,
 ) -> tuple[str, str | None]:
     """The text and the HTML of the original, when the row lacks one.
 
     The cache of the reading pane first (``GET /email/messages/{id}/html``
-    fills it), then one read of the body from the provider, in the session
-    that sends. A failed read keeps what the row holds: a forward with the
+    fills it), then one read of the body from the provider that sends, with
+    no database session open. A failed read keeps what the row holds: a forward with the
     stored text is better than no forward.
     """
     if not html_body:
@@ -741,7 +748,7 @@ async def _original_body(
     if html_body and text_body.strip():
         return text_body, html_body
     try:
-        full = await sess.provider.get_message_body(row.provider_message_id)
+        full = await provider.get_message_body(row.provider_message_id)
     except Exception as exc:  # the stored text still goes out
         _log.warning("email.forward_body_unread", message_id=str(row.id),
                      error=type(exc).__name__)

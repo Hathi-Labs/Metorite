@@ -175,8 +175,13 @@
     },
     "ExportDef": {
       "additionalProperties": false,
-      "description": "BRAIN-9a. One object that other apps may read, and the fields that they get.\nNo entry means that no other app reads the object. `_check_exports` holds the rules.",
+      "description": "BRAIN-9a. One object that other apps may read, and the fields that they get.\nNo entry means that no other app reads the object. `_check_exports` holds the rules.\nBRAIN-9c: `copy` is true or absent. With it, another app may keep what it reads.",
       "properties": {
+        "copy": {
+          "const": true,
+          "title": "Copy",
+          "type": "boolean"
+        },
         "fields": {
           "items": {
             "pattern": "^[a-z][a-z0-9_]{0,47}$",
