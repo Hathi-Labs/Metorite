@@ -250,7 +250,7 @@ def _check(call: _Call, draft: _Draft, name: str, i: int, rid: str | None,
     try:
         started = objects_store.start_states(
             draft.rules, values, old if stays else None, secret | pinned)
-        whole = validate_record(fields, started)
+        whole = objects_store.one_of_each_file(fields, validate_record(fields, started), old)
         objects_store.check_file_counts(fields, whole, old)
         record_json(whole)
         if stays:
