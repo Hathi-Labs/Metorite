@@ -30,6 +30,7 @@ import { bulkActionsFor } from "./bulkAction";
 import type { StudioDataDoor } from "./dataDoor";
 import { APP_UPDATE_SENTENCE, NO_RECORDS_SENTENCE, NO_ROLE_SENTENCE } from "./doorWords";
 import { newButtons, recordButtons } from "./dialogModel";
+import { CORE_WRITES } from "./doorVet";
 import { withheldWord } from "./fieldLevel";
 import { blurProblem, checkForm, initialDrafts, leaveOut } from "./formModel";
 import { createEditor } from "./inlineEdit";
@@ -337,6 +338,27 @@ describe("a code screen of a member with no app of their own", () => {
   const pickFile = { method: "door.pickFile", args: [{ object: "job", field: "photo" }] };
   const why = async (p: Promise<unknown>) => p.then(() => "ran", (e: { code: string; reason?: string }) => e.reason ?? e.code);
 
+  // BRAIN-8c. Mutation: use `viewer()` for a core write in `door.run` -> red.
+  it("a CRM deal and a project task take the card, with a role that writes and with one that only reads", async () => {
+    for (const page of [WRITER, READER]) {
+      for (const action of CORE_WRITES) {
+        const f = frame(page, true);
+        expect(await why(f.d(run(action)))).toBe("ran");
+        expect(f.ask).toHaveBeenCalledTimes(1);
+        // The card, and never a click write.
+        expect(f.ask.mock.calls[0][3]).toBeUndefined();
+      }
+    }
+  });
+  it("counts the cards of an app that declares a core write, and of no other app", async () => {
+    const core = [...ACTIONS, { id: "move", uses: "crm.update_deal" }];
+    const who = previewControls("viewer", core, parseCan(NO_ROLE));
+    expect(who.actions.map((x) => x.id)).toContain("move");
+    const left = async (w: Rights) => ((await frame(w, false).d(LEFT)) as { left: number }).left;
+    expect(await left(who)).toBe(SCREEN_CALL_LIMITS.asks_per_mount);
+    expect(await left(READER)).toBe(0);
+  });
+
   it("a save with a live click runs, and one whose click ended says to press Save again, with no ask", async () => {
     const live = frame(WRITER, true);
     expect(await why(live.d(run("object:job.update")))).toBe("ran");
@@ -541,7 +563,7 @@ describe("no block reads the owner for a write", () => {
     ["lib/studio/packageLibrary.ts", "owner: string;", "the address in the gallery"],
     ["lib/studio/packageLibrary.ts", "owner: p.owner_email,", "the address in the gallery"],
     ["lib/studio/packagePreview.ts", 'if (access === "owner") return { owner: true, actions:', "the controls: the owner has each declared action"],
-    ["lib/studio/packagePreview.ts", "if (!can) return { owner: false, actions: reads };", "the controls: the flag is off"],
+    ["lib/studio/packagePreview.ts", "if (!can) return { owner: false, actions: held };", "the controls: the flag is off"],
     ["lib/studio/packagePreview.ts", "const who = { owner: false, can };", "the controls: `mayRun` filters the actions"],
     ["lib/studio/railModel.ts", "if (owner) return true;", "a read: the rail"],
     ["lib/studio/railModel.ts", "objectReadable(ctx.objects.get(name), ctx.owner)", "a read: the rail"],

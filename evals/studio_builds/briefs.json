@@ -64,5 +64,11 @@
     "since": "r5",
     "reference": "leave-planner",
     "brief": "Build a team leave planner. Each teammate has a name, a team, an email and a yearly leave allowance in days. A leave request has the teammate, a kind (annual, casual, sick, unpaid), a first day, a last day, a reason, a status (requested, approved, declined, cancelled) and who decided it. Count working days from Monday to Friday. I want a month calendar of who is away, each person's balance of days left, an approvals queue that warns when two people from the same team are away on the same day, and a form to request leave."
+  },
+  {
+    "slug": "staff-records",
+    "since": "r6",
+    "reference": null,
+    "brief": "Build a staff records app for our office. Each person has a name, a team, a job title, a start date, a private phone number, a bank account number, an identity number, a monthly salary and a health note. HR keeps the records. Team leads only need to see who is in which team. I want a searchable staff table, a page for one person with their details, and a form that HR uses to add a new person."
   }
 ]

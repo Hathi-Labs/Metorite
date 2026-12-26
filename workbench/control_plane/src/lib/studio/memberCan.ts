@@ -36,6 +36,8 @@ export interface Rights {
   childOf?: Readonly<Record<string, string>>;
   /** The objects of the app, so that the words can tell a member who reads nothing ({@link seesNothing}). */
   objects?: ReadObjects;
+  /** BRAIN-8c. The app declares a core write, so a card can open for this member too. The CRM or Projects decides. */
+  cards?: boolean;
 }
 
 type ReadObjects = readonly { name: string; fields?: readonly { key: string }[] }[];

@@ -8715,6 +8715,8 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
         or not store.tier_change_is_current(conn, org_id=org_id, identity_id=identity_id)
     ):
         store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
+        dropped = {"email": email, "from": change["from_tier"], "to": change["to_tier"]}
+        _audit(conn, org_id, "seat.tier_dropped", dropped, actor="system")
         return "stale"
     detail = {"email": email, "from": present, "to": change["to_tier"]}
     if not _tier_capacity(conn, org_id=org_id, tier=change["to_tier"]).allowed:
@@ -10483,6 +10485,7 @@ def _record_completion(
                 client_ref=client_ref,
                 billed_credits=billed,
                 user_email=caller.member,
+                member_proven=caller.member_proven,
                 agent=caller.agent,
                 module_slug=caller.module_slug,
                 run_id=caller.run_id,
@@ -10722,6 +10725,7 @@ def _record_refusal(
                 billed_credits=Decimal(0),
                 refusal_reason=reason,
                 user_email=caller.member,
+                member_proven=caller.member_proven,
                 agent=caller.agent,
                 module_slug=caller.module_slug,
                 # A `run_ceiling_exceeded` row without its run is not
@@ -14873,6 +14877,8 @@ def sandbox_step_record(
                     request_id=req.request_id,
                     billed_credits=billed,
                     user_email=step.member,
+                    # The admit door refuses a step with no proven member.
+                    member_proven=True,
                     run_id=step.run_id,
                     tier=SANDBOX_TIER,
                     task=SANDBOX_TASK,
