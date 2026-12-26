@@ -63,7 +63,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
 from decimal import ROUND_CEILING, Decimal
-from functools import partial
 from typing import Annotated, Any, Literal, NoReturn
 from zoneinfo import ZoneInfo
 
@@ -11210,9 +11209,10 @@ async def _settle_unstarted_stream(
             if one.usage.prompt_tokens or one.usage.completion_tokens:
                 usage = one.usage
         # The database call runs off the loop.
+        client_left = not any(one.done for one in read)
         await asyncio.to_thread(
-            partial(
-                _meter_stream, usage, bool(head), not any(one.done for one in read),
+            lambda: _meter_stream(
+                usage, bool(head), client_left,
                 org_id=org_id, request_id=request_id, **call,
             )
         )
@@ -11272,10 +11272,19 @@ def _stream_response(
     headers: dict[str, str],
     **call: Any,
 ) -> _StreamedResponse:
-    """The response of an open stream, with the one settle for each exit."""
+    """The response of an open stream, with the one settle for each exit.
+
+    ⚠️ Both settles are plain CALLS here, and never a ``partial``. The money
+    fence in `test_customer_console_payments.py` reads the call graph, and a
+    ``partial`` would hide a ledger writer from it.
+    """
+
+    async def _settle_unstarted() -> None:
+        await _settle_unstarted_stream(head, source, **call)
+
     return _StreamedResponse(
         _streamed_completion(head, source, dsml_policy=dsml_policy, **call),
-        settle_unstarted=partial(_settle_unstarted_stream, head, source, **call),
+        settle_unstarted=_settle_unstarted,
         headers=headers,
     )
 
