@@ -43,7 +43,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     app_engine,
     promoted,
 )
-from tests.unit.test_studio_data_backup_r8 import _export
+from tests.unit.test_studio_data_backup_r8 import _export, _update
 from tests.unit.test_studio_data_backup_r8 import world as _backup_world  # noqa: F401
 from tests.unit.test_studio_data_import_r8 import (  # noqa: F401
     _Body,
@@ -239,34 +239,50 @@ def test_r8_mira_reads_a_prepared_version_and_publishes_nothing(tool) -> None:
     assert tool.card.shown == [] and tool.dispatch.writes == []
 
 
-def test_r8_a_restore_says_that_it_ends_a_version_that_waits(tool) -> None:
-    """Mutation: answer ``ends_prepared`` as ``[]`` -> red. After a later publish, nothing waits."""
-    def own(doc: Any) -> None:
-        """The draft of the owner: the live tables, with a new label."""
-        table = _object(doc, "invoice")
-        table["fields"] = [{**{k: v for k, v in table["fields"][0].items() if k != "required"}, "key": "title"},
-                           *table["fields"][1:-2]]
-        table.pop("rules")
-        table["label"] = "Invoices of now"
-
+def test_r8_a_restore_to_the_live_version_gives_the_waiting_version_its_data_back(tool) -> None:
+    """Mutation: drop ``if made`` of ``ends_prepared`` -> red, because the card then says that the
+    version ends."""
     async def go() -> Any:
         await _install(tool.w, "org")
         bid, _sha, got = await _prepare(tool.w)
         assert _ok(got)["state"] == "prepared"
-        older = (await _export(tool.w))["backup_id"]
-        tool.card.answer = False
-        await _call(tool, "restore", older)
-        sha = await _draft(tool.w, own)
-        _ok(await _publish(tool.w, sha, None, agent=False))
-        await _call(tool, "restore", older)
-        await _call(tool, "delete", bid)
-        return await _call(tool, "prepared", bid)
+        await _update(tool.w, tool.w.r2, {"title": "Changed since"})
+        stale = await _call(tool, "prepared", bid)
+        done = await _call(tool, "restore", bid)
+        return stale, done, await _call(tool, "prepared", bid)
 
-    gone = _run(tool.w, go)
-    first, second, delete = tool.card.shown
-    assert "waits for your Publish" in first and "waits for your Publish" not in second
-    assert "waits on this backup" not in delete
+    stale, done, fresh = _run(tool.w, go)
+    assert stale["data_changed"] is True and stale["can_publish"] is False
+    assert done["ok"] is True, done
+    assert "waits for your Publish" not in tool.card.shown[0]
+    assert fresh["data_changed"] is False and fresh["can_publish"] is True
+
+
+def test_r8_a_restore_says_that_it_ends_a_version_that_waits(tool) -> None:
+    """Mutation: answer ``ends_prepared`` as ``[]`` -> red. The backup is of an older version, so the
+    restore makes a version above the one that waits."""
+    async def go() -> Any:
+        await _install(tool.w, "org")
+        older = (await _export(tool.w))["backup_id"]
+        sha = await _draft(tool.w, lambda d: _object(d, "invoice").update(label="Invoices of now"))
+        _ok(await _publish(tool.w, sha, None, agent=False))
+        await _install(tool.w, "org")
+        bid, _sha, got = await _prepare(tool.w)
+        assert _ok(got)["state"] == "prepared"
+        waits = got["version"]["version"]
+        done = await _call(tool, "restore", older)
+        assert done["ok"] is True, done
+        await _call(tool, "restore", done["undo_backup_id"])
+        gone = await _call(tool, "prepared", bid)
+        await _call(tool, "delete", bid)
+        return waits, done, gone
+
+    waits, done, gone = _run(tool.w, go)
+    first, undo, delete = tool.card.shown
+    assert done["ok"] is True, done
+    assert st._BKP_RESTORE_ENDS.format(n=waits) in first and "waits for your Publish" not in undo
     assert gone["ok"] is False and gone["errors"][0]["message"] == st._BKP_OLD_WAIT, gone
+    assert "waits on this backup" not in delete
 
 
 def test_r8_another_member_and_another_org_read_the_same_nothing(tool) -> None:

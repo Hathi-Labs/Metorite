@@ -15909,8 +15909,9 @@ _BKP_MOVED = ("Nobody can publish this version now, because the records changed 
 _BKP_NO_RIGHT = ("The member cannot publish this version, because it moves installs of the app and the member "
                  "has no right to publish for the organization. An admin can give that right.")
 _BKP_CUT = "⚠️ This is not the whole list. Say so, and tell the member to read the rest on the page."
+_BKP_ASKS = "The organization must approve this version first. The member asks for that on the page."
 #: The answers to a read of a running job that say nothing about the job: a sign-in, a closed
-#: switch, a limit, and a key whose backup went.
+#: switch, a limit, and a key whose backup went. A 403 with a code is the end of the job itself.
 _BKP_NO_WORD = (401, 403, 404, 429)
 _BKP_PRESS = ("Nothing is live yet. Only the member can publish this version, with Publish in Studio. "
               "Tell the member what it changes, and give the page.")
@@ -15947,6 +15948,9 @@ def _bkp_fail(reply: _Reply, act: str, missing: str = _BKP_NOT_FOUND, **extra: A
     detail = _detail(reply)
     problems = detail.get("problems") if isinstance(detail, dict) else None
     out = _package_fail(reply, act, note=_BKP_KEPT.get(act, "Nothing changed."), **extra)
+    if reply.status == 403 and _code(reply) and isinstance(detail.get("message"), str):
+        # A 403 of the job names a right that the member needs. AI Studio itself is open.
+        out["errors"] = _sentence(_clip(detail["message"], 300))
     said = [p for p in (problems if isinstance(problems, list) else [])
             if isinstance(p, dict) and isinstance(p.get("message"), str)]
     shown, more = first_names(said, 5)
@@ -16113,7 +16117,9 @@ async def _bkp_restore(pid: str, bid: str) -> dict[str, Any]:
             return _refusal(str(exc), decision=decision)
         # The job may still run, or its answer broke. After one ``running`` answer, a refusal of
         # the READ says nothing about the job, so it never says that nothing changed.
-        if done.status >= 500 or (ran and (done.status in _BKP_NO_WORD or _code(done) == "key_used")):
+        lost = _code(done) == "key_used" or (
+            done.status in _BKP_NO_WORD and not (done.status == 403 and _code(done)))
+        if done.status >= 500 or (ran and lost):
             return _refusal(_BKP_MAYBE["restore"], status=done.status, decision=decision)
         if not done.ok:
             return _bkp_fail(done, "restore", decision=decision)
@@ -16185,16 +16191,18 @@ async def _bkp_prepared(pid: str, bid: str) -> dict[str, Any]:
     keys = ("installs", "apps", "migrated", "removed_objects", "stale_views", "stale_workflows", "labels")
     moved = data.get("data_changed") is True
     press = _BKP_MOVED if moved else _BKP_PRESS if data.get("can_install") is True else _BKP_NO_RIGHT
+    asks = data.get("needs_approval") is True
     text = json.dumps({"opens_or_closes": change, **{k: data.get(k) for k in keys}},
                       ensure_ascii=False, separators=(",", ":"))
     cut = len(text) > MAX_BACKUP_CHARS
     frame = UntrustedFrame.new()
     return _result(
         True, [], [], package_id=pid, backup_id=bid, version=number, live_version=live, shared_people=_row_count(data.get("shared_people")),
-        data_changed=moved, can_publish=press is _BKP_PRESS, needs_approval=data.get("needs_approval"),
+        data_changed=moved, can_publish=press is _BKP_PRESS and not asks, needs_approval=asks,
         page=f"/studio/build?pkg={pid}", cut=cut,
         prepared=frame.wrap("STUDIO PREPARED VERSION", _clip(text, MAX_BACKUP_CHARS)),
-        note=f"{frame.note(_BKP_DATA)} {press}{' ' + _BKP_CUT if cut else ''}")
+        note=f"{frame.note(_BKP_DATA)} {press}{' ' + _BKP_ASKS if asks else ''}"
+             f"{' ' + _BKP_CUT if cut else ''}")
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)

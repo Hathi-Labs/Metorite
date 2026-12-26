@@ -258,8 +258,9 @@ async def _restore_opens(db: Any, user: UserContext, pid: str,
     waits = {b.prepared["version"] for b in ends if b.prepared is not None and b.used_at is None}
     behind, shared = (await host_store.reach_of_publish(db, app_id=pid, version=0) if made else ([], 0))
     return {"live_version": number, "makes_version": made, "installs": [scope for scope, _ in behind],
-            # A restore changes the data mark, so no press can publish a version that waits now.
-            "ends_prepared": sorted(n for n in waits if n > (number or 0)),
+            # The new live version is above each version that waits now, so no press can publish one.
+            # With no new version, the restore can even give the data mark of that version back.
+            "ends_prepared": sorted(n for n in waits if n > (number or 0)) if made else [],
             "shared_people": shared, "tree_sha": await store.read_tree_sha(db, user.email, pid),
             **_opens(live and live.manifest, now, fitted.manifest, rows)}
 

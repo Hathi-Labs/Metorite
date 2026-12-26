@@ -1255,8 +1255,8 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
    - The card holds the date and the counts. It says that the records added after the backup go from the app, for everyone who uses it.
    - It names each org and group install that moves, and the number of people with a share. It holds each line of S3f too. No cap hides one of these lines. A card that cannot hold them is refused, and nothing changes.
    - When the restore makes a version, the card says that the draft goes back too.
-   - The card names each version that waits for Publish (`ends_prepared`). A restore changes the data mark, so no press can publish that version later, and the undo does not bring it back.
-   - After one `running` answer, a refusal of the next read does not say that nothing changed. It says that the restore may have worked.
+   - When the restore makes a version, the card names each version that waits for Publish (`ends_prepared`). The new live version is above it, so no press can publish it later, and the undo does not bring it back. A restore to the version that is still live ends no version that waits. It can bring back the data that the waiting version needs.
+   - After one `running` answer, a refusal of the next read does not say that nothing changed. It says that the restore may have worked. A refusal that the job itself wrote keeps its words.
    - The POST sends the `tree_sha` and the `live_version` of the read. A save or a publish behind the card is a 409, and nothing changes. An install that a member adds behind the card moves too, as in the page.
    - One approval sends one key. The tool reads the job of that key for at most 90 seconds, and then it says that the restore still runs.
 3. **`delete`** ALWAYS shows one card with the date and the counts. It says that the copy goes for good, and that the app does not change. The card also says when the delete ends the undo of a restore (`before_restore`), and when a version that waits goes with the backup.

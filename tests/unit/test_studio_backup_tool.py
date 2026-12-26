@@ -290,10 +290,11 @@ async def test_a_refused_read_of_a_running_job_never_says_that_nothing_changed(g
     assert "Nothing" not in json.dumps(out)
 
 
-async def test_a_refusal_of_the_running_job_keeps_its_words(gw, card) -> None:
-    gw.answers = [(200, {"state": "running"}), (409, {"detail": {"code": "append_only", "message": "A ledger changed."}})]
+@pytest.mark.parametrize(("status", "code"), [(409, "append_only"), (403, "no_share_right")])
+async def test_a_refusal_of_the_running_job_keeps_its_words(gw, card, status, code) -> None:
+    gw.answers = [(200, {"state": "running"}), (status, {"detail": {"code": code, "message": "The job said no."}})]
     out = await _call("restore")
-    assert out["code"] == "append_only" and out["note"] == st._BKP_KEPT["restore"]
+    assert out["code"] == code and _said(out) == "The job said no." and out["note"] == st._BKP_KEPT["restore"]
 
 
 async def test_a_long_job_says_that_it_still_runs(gw, card, monkeypatch) -> None:
@@ -371,11 +372,13 @@ async def test_a_prepared_version_is_read_and_the_member_presses(gw, card) -> No
 
 
 @pytest.mark.parametrize(("over", "words"), [
-    ({"data_changed": True}, st._BKP_MOVED), ({"can_install": False}, st._BKP_NO_RIGHT)])
+    ({"data_changed": True}, st._BKP_MOVED), ({"can_install": False}, st._BKP_NO_RIGHT),
+    ({"needs_approval": True}, st._BKP_ASKS)])
 async def test_a_press_that_cannot_work_says_why(gw, card, over, words) -> None:
     gw.prepared = _prepared(**over)
     out = await _call("prepared")
-    assert out["can_publish"] is False and words in out["note"] and st._BKP_PRESS not in out["note"]
+    assert out["can_publish"] is False and words in out["note"]
+    assert (st._BKP_PRESS in out["note"]) is (words == st._BKP_ASKS)
 
 
 async def test_a_version_that_a_later_publish_replaced_waits_for_nobody(gw, card) -> None:
