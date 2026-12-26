@@ -569,6 +569,7 @@
       "tests/unit/test_email_thread_changed.py",
       "tests/unit/test_failure_no_tenant_text.py",
       "tests/unit/test_failure_store_r8.py",
+      "tests/unit/test_feed_studio_late_r8.py",
       "tests/unit/test_focus_session_rls_r8.py",
       "tests/unit/test_focus_sessions_r8.py",
       "tests/unit/test_foreman_door_r8.py",
