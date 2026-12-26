@@ -577,6 +577,11 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
             _ok(await _import(world, bid, sha, rows))
             _ok(await _publish(world, sha, bid))
             seen.append(_ok(await _read(world, bid)))
+        # An older gateway prepared the version, so its stored answer has no list. The read computes it.
+        assert _admin(world, "UPDATE studio_data_backups SET prepared = prepared #- '{answer,sync,chat_readers}' "
+                             "WHERE id = CAST(:b AS uuid) AND prepared #> '{answer,sync,chat_readers}' IS NOT NULL "
+                             "RETURNING 1", b=bid)
+        assert _ok(await _read(world, bid))["sync"] == seen[1]["sync"]
         _ok(await _press(world, bid, seen[1]))
         return seen
 
