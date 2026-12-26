@@ -99,6 +99,9 @@ part 2a that it guards, and it is red without that code.
 Section 11, the sweep that sends a refused label again (part 2b). The mark of
 each test is in its first line.
 
+Section 13, the sweep beside other work on the thread (task 6797): a rule in
+work, "Process past emails", and a mail server that stops in the middle.
+
 Run::
 
     eval "$(bash scripts/dev_db.sh --export)"
@@ -3229,6 +3232,13 @@ class _MailServer(_Provider):
         return SyncResult(messages=read, messages_synced=len(read))
 
 
+def _stored_long_ago(db, *threads: str) -> None:
+    """The sync stored each mail of *threads* when it came."""
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_messages SET created_at = received_at "
+                       "WHERE thread_id = ANY(:t)"), {"t": list(threads)})
+
+
 def _fix_world(db, monkeypatch, *, flag: str, rules: bool = True,
                older: int = 0, stale: bool = True):
     """A thread that is FYI here and at the mail server, and a real sync.
@@ -3262,6 +3272,7 @@ def _fix_world(db, monkeypatch, *, flag: str, rules: bool = True,
     _status_row(db, box, thread, "FYI", mail, reason="ai", days_ago=1)
     others = [_mail(db, box, thread, days_ago=3 + n, categories=["FYI"])
               for n in range(older)]
+    _stored_long_ago(db, thread)
     server = _MailServer(db, mail, *others)
 
     store = SimpleNamespace(decrypt=lambda _raw: "{}", encrypt=lambda raw: raw)
@@ -3413,7 +3424,8 @@ async def test_a_later_change_in_the_mail_client_beats_the_fix(
             c.execute(text(
                 "UPDATE email_thread_status SET "
                 "classified_at = classified_at - make_interval(mins => :m), "
-                "labels_pushed_at = labels_pushed_at - make_interval(mins => :m) "
+                "labels_pushed_at = labels_pushed_at - make_interval(mins => :m), "
+                "labels_act_at = labels_act_at - make_interval(mins => :m) "
                 "WHERE thread_id = :t"), {"m": minutes, "t": w.thread})
         w.server.remote[w.pmid] = {label}
         await w.sync()
@@ -4528,12 +4540,12 @@ async def test_five_locked_status_rows_share_the_limit_of_one_sync(
     assert [at for _t, at in began] == [0, 2, 4]
 
 
-async def _ends_while_locked(work, tx) -> Any:
+async def _ends_while_locked(work, tx, guard_s: float = 20) -> Any:
     """The result of *work*, which must end while *tx* holds its lock. The 20 s
     are a hang guard: with no lock limit it never ends. The lock goes first
     then, so that the work can end too."""
-    task = asyncio.create_task(work)
-    done, _ = await asyncio.wait({task}, timeout=20)
+    task = asyncio.ensure_future(work)
+    done, _ = await asyncio.wait({task}, timeout=guard_s)
     tx.rollback()
     got = await task
     assert done, "it waited for as long as the lock was held"
@@ -5069,12 +5081,19 @@ async def test_the_repairs_of_a_sync_come_before_the_list_writes(
 # ── 11. The sweep that sends a refused label again (task 6501, part 2b) ──────
 
 def _age(db, thread: str, minutes: float) -> None:
-    """The act, and the last try of the sweep, are *minutes* older."""
+    """The act, the last try of the sweep, and what the sync and the rules did
+    with the mails so far, are *minutes* older."""
     with db.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE email_messages SET "
+            "created_at = created_at - make_interval(mins => :m), "
+            "rules_processed_at = rules_processed_at - make_interval(mins => :m) "
+            "WHERE thread_id = :t"), {"t": thread, "m": minutes})
         c.execute(text(
             "UPDATE email_thread_status SET "
             "classified_at = classified_at - make_interval(mins => :m), "
             "labels_pushed_at = labels_pushed_at - make_interval(mins => :m), "
+            "labels_act_at = labels_act_at - make_interval(mins => :m), "
             "labels_tried_at = labels_tried_at - make_interval(mins => :m) "
             "WHERE thread_id = :t"), {"t": thread, "m": minutes})
 
@@ -5495,7 +5514,7 @@ def _more_open_acts(db, w, count: int) -> list[str]:
     out = []
     for n in range(count):
         t = f"more-{n:02d}"
-        mid = _mail(db, w.box, t, days_ago=1, categories=["Needs Reply"])
+        mid = _mail(db, w.box, t, days_ago=3, categories=["Needs Reply"])
         _status_row(db, w.box, t, "NEEDS_REPLY", mid, reason="Fix correction",
                     days_ago=2 - n / 100)
         w.server.remote[_pmid(db, mid)] = {"FYI"}
@@ -5505,6 +5524,7 @@ def _more_open_acts(db, w, count: int) -> list[str]:
             "UPDATE email_thread_status SET labels_before = ARRAY['FYI'], "
             "labels_pushed_at = classified_at WHERE thread_id = ANY(:t)"),
             {"t": out})
+    _stored_long_ago(db, *out)
     return out
 
 
@@ -5857,6 +5877,7 @@ async def test_the_sweep_sends_nothing_while_a_job_holds_the_status(
     held: list[Any] = []
 
     async def a_job_writes() -> None:
+        w.server.after_read = None
         c = db.admin_engine.connect()
         held.append((c, c.begin()))
         c.execute(text("UPDATE email_thread_status SET status = 'AWAITING', "
@@ -6038,10 +6059,10 @@ async def test_the_member_wins_over_the_sweep(
     that the member took off never comes back, a label that the member set
     stays, and the sweep adds nothing but the label of the act.
 
-    One case is no win, with and without the sweep: the member sets the third
-    label on an OLD Outlook mail before the sweep sends. The sync learns it, and
-    that ends the act. The newest mail still wears the refused old label, and
-    its next read teaches that one."""
+    The member can set the third label on an OLD Outlook mail before the sweep
+    sends. The sync learns it, and that ends the act. The newest mail still
+    wears the refused old label, so the learner tells the server the labels of
+    each message (task 6797, R2)."""
     for point in _POINTS:
         for gesture in ("nothing", "marketing_off", "third", "all_off",
                         "third_on_an_old_one"):
@@ -6084,10 +6105,6 @@ async def test_the_member_wins_over_the_sweep(
             elif gesture == "all_off":
                 assert (status, there) == ("NEEDS_REPLY", set()), case
                 assert old == [set()] * older, case
-            elif (moves and push == "refused"
-                  and gesture == "third_on_an_old_one"
-                  and point in ("synced", "before_claim")):
-                assert (status, there, sent) == ("FYI", {"FYI"}, []), case
             else:
                 assert status == "AWAITING", case
                 assert there == {"Awaiting Reply"}, case
@@ -6693,3 +6710,1416 @@ async def test_a_thread_with_only_sent_mail_gets_the_label(db, monkeypatch):
         await _sweep(w)
     assert w.state() == _FIXED
     assert _labels(db, w.others[0]) == set()
+
+
+# ── 13. The sweep beside a rule, "Process past emails" and a stop (task 6797) ─
+
+async def _beside_a_rule(db, monkeypatch, flag: str, *, minutes: int = 21,
+                         stale: bool = True):
+    """A thread whose Fix to FYI was refused, so its old mail still wears "Needs
+    Reply" at the server. The rules job runs for real, and its answer is a
+    reply that the member owes."""
+    from gateway.routes.email.automation import replyzero, runner
+
+    w = _fix_world(db, monkeypatch, flag=flag, stale=stale)
+
+    async def says(*_a, **_kw):
+        return "REPLY", True
+
+    monkeypatch.setattr(replyzero, "_llm_determine_thread_status", says)
+    monkeypatch.setattr(runner, "_instantiate_provider", lambda *_a, **_kw: w.server)
+    _quick_jobs(monkeypatch)
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE email_rules SET from_pattern = :f WHERE account_id = "
+            "CAST(:a AS uuid) AND name = 'Needs Reply'"),
+            {"f": THEM, "a": w.box})
+        c.execute(text("UPDATE email_messages SET rules_processed_at = now() "
+                       "WHERE id = CAST(:m AS uuid)"), {"m": w.mail})
+    await w.fix("REPLY")
+    await _refused_fix(db, w, key="FYI", minutes=minutes)
+    assert w.server.remote[w.pmid] == {"Needs Reply"}
+    return w
+
+
+def _comes(db, w, *, minutes: float, labels: tuple[str, ...] = ()) -> str:
+    """One more mail of the thread, received and stored *minutes* ago."""
+    mail = _mail(db, w.box, w.thread, days_ago=minutes / 1440)
+    _stored_long_ago(db, w.thread)
+    w.server.remote[_pmid(db, mail)] = set(labels)
+    w.server._mails.append(_message(db, mail))
+    return mail
+
+
+def _taken(db, mail: str, *, minutes: float) -> None:
+    """The rules took *mail*, *minutes* ago."""
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE email_messages SET rules_processed_at = now() "
+            "- make_interval(mins => :n) WHERE id = CAST(:m AS uuid)"),
+            {"m": mail, "n": minutes})
+
+
+async def _syncs_and_sweeps(db, w) -> None:
+    for _ in range(2):
+        await w.sync()
+    _age(db, w.thread, 21)
+    await _sweep(w)
+    await w.sync()
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+@pytest.mark.parametrize("came", ["after_the_act", "before_the_act"])
+async def test_the_sweep_leaves_the_label_that_a_rule_puts_on_now(
+    db, monkeypatch, flag, came,
+):
+    """(6797, F4) A rule put "Needs Reply" on a mail at the server, and the app
+    did not store it yet. The act replaced that label on the OLD mail. The sweep
+    runs in that moment and leaves the new mail alone. The mail can be older
+    than the act too, when the rules come late to it. Then nothing goes out."""
+    from gateway.routes.email.automation import runner
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    async with _as_member(db, db.org_b):
+        w = await _beside_a_rule(db, monkeypatch, flag)
+        new = _comes(db, w, minutes=1 if came == "after_the_act" else 40)
+        pmid, real = _pmid(db, new), w.server.set_labels
+
+        async def set_labels(to, add=None, remove=None) -> None:
+            await real(to, add, remove)
+            if to == pmid and not entered.is_set():
+                entered.set()
+                await release.wait()
+
+        w.server.set_labels = set_labels
+        job = asyncio.create_task(runner._run_rules_job(w.box, 50, False, ME))
+        try:
+            await asyncio.wait_for(entered.wait(), 30)
+            assert w.server.remote[pmid] == {"Needs Reply"}
+            assert _labels(db, new) == set()
+            assert await _sweep(w) == 1
+            assert w.server.remote[pmid] == {"Needs Reply"}
+            assert w.server.remote[w.pmid] == {
+                "FYI" if came == "after_the_act" else "Needs Reply"}
+            assert _tries(db, w.thread) == (True, 0)
+        finally:
+            release.set()
+        await asyncio.wait_for(job, 60)
+        await _syncs_and_sweeps(db, w)
+    assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+    assert _labels(db, new) == w.server.remote[pmid] == {"Needs Reply"}
+    assert not w.server.remote[w.pmid] & {"FYI"}
+
+
+async def test_the_sweep_leaves_a_newsletter_of_a_rule_on_a_newer_mail(
+    db, monkeypatch,
+):
+    """(6797) The act took "Newsletter" off the thread, and the server refused.
+    A rule put it on a mail that came later. It writes no status, so the act is
+    still open. The sweep repairs the old mail only, and it closes the act."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        new = _comes(db, w, minutes=2, labels=("Newsletter",))
+        _set_labels(db, new, ["Newsletter"])
+        _taken(db, new, minutes=1)
+        assert await _sweep(w) == 1
+        assert w.server.remote[w.pmid] == {"Needs Reply"}
+        assert w.server.remote[_pmid(db, new)] == {"Newsletter"}
+        assert _labels(db, new) == {"Newsletter"}
+        assert w.opinion()[1] is True
+
+
+async def test_a_new_mail_that_the_rules_never_take_stops_no_repair(
+    db, monkeypatch,
+):
+    """(6797) Auto-run is off, and another person wrote after the act. The
+    sweep repairs the old mail in its first try."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        new = _comes(db, w, minutes=2)
+        assert await _sweep(w) == 1
+    assert w.state() == _FIXED
+    assert _labels(db, new) == w.server.remote[_pmid(db, new)] == set()
+    assert w.opinion()[1] is True
+
+
+@pytest.mark.parametrize("why", ["not_taken", "taken"])
+async def test_the_sweep_waits_four_hours_for_the_rules(db, monkeypatch, why):
+    """(6797) The mail with the old label is one that the rules can take now, or
+    one that they took after the act. "Process past emails" writes the status
+    long after it took the mail. The sweep sends nothing and counts no try.
+    After 4 hours it repairs the mail, so no mail stops it for ever."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        if why == "taken":
+            _taken(db, w.mail, minutes=1)
+        else:
+            with db.admin_engine.begin() as c:
+                c.execute(text(
+                    "UPDATE email_messages SET created_at = now() - "
+                    "interval '22 minutes' WHERE id = CAST(:m AS uuid)"),
+                    {"m": w.mail})
+        for _ in range(3):
+            assert await _sweep(w) == 1
+            assert w.server.calls == []
+            assert _tries(db, w.thread) == (True, 0)
+            _age(db, w.thread, 70)
+        _age(db, w.thread, 30)
+        assert await _sweep(w) == 1
+    assert w.state() == _FIXED
+
+
+async def test_a_label_that_the_app_got_after_the_read_stays(db, monkeypatch):
+    """(6797) The sweep reads the labels, and then a rule puts "Newsletter" on
+    the mail, at the server and in the app. The rules came late to this mail, so
+    it is older than the act that took "Newsletter" off. The label stays."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+
+    async def rule() -> None:
+        w.server.after_read = None
+        w.server.remote[w.pmid] = {"Newsletter"}
+        _set_labels(db, w.mail, ["Newsletter"])
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET created_at = now() - "
+                           "interval '1 hour' WHERE id = CAST(:m AS uuid)"),
+                      {"m": w.mail})
+        w.server.remote[w.pmid] = set()
+        w.server.after_read = rule
+        assert await _sweep(w) == 1
+    assert w.state()[1:] == ({"Newsletter"}, {"Newsletter"})
+    assert _tries(db, w.thread) == (True, 0)
+
+
+@pytest.mark.parametrize("why", ["taken_before_the_act", "archived", "moved",
+                                 "clock"])
+async def test_the_sweep_does_not_wait_for_a_mail_with_no_rule_in_work(
+    db, monkeypatch, why,
+):
+    """(6797) No rule can have this mail in work, so the first try repairs it:
+    the rules took it before the act, it is not in the inbox, Outlook stored it
+    again after a move (its ``received_at`` is older than the act), or the
+    clock of the mail server is ahead of ours."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    sets = {"taken_before_the_act": "rules_processed_at = now() - interval '2 hours'",
+            "archived": "folder = 'archive', created_at = now() - interval '1 hour'",
+            "moved": "folder = 'archive', created_at = now()",
+            "clock": "received_at = now()"}[why]
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        with db.admin_engine.begin() as c:
+            c.execute(text(f"UPDATE email_messages SET {sets} "
+                           "WHERE id = CAST(:m AS uuid)"), {"m": w.mail})
+        assert await _sweep(w) == 1
+    assert w.server.remote[w.pmid] == {"Needs Reply"}
+    assert w.opinion()[1] is True
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+@pytest.mark.parametrize("ends", ["in_time", "too_late"])
+async def test_the_sweep_waits_for_a_writer_that_sends_before_its_commit(
+    db, monkeypatch, flag, ends,
+):
+    """(6797, F1b) "Process past emails" sends its labels and then commits. The
+    send of the sweep lands between the two. The sweep waits for the rows, sees
+    the new status, and shows it at the server. When the rows stay busy for too
+    long, the act stays open and does not count as whole."""
+    from gateway.routes.email.automation import label_sweep, replyzero, runner
+
+    at_send, send, sent, commit, looked = (asyncio.Event() for _ in range(5))
+    async with _as_member(db, db.org_b):
+        w = await _beside_a_rule(db, monkeypatch, flag)
+        new = _comes(db, w, minutes=1, labels=("Needs Reply",))
+        _set_labels(db, new, ["Needs Reply"])
+        _taken(db, new, minutes=0)
+        real = replyzero.project_and_reconcile
+        hold = getattr(label_sweep, "_hold", None)
+
+        async def project(*a, **kw):
+            got = await real(*a, **kw)
+            sent.set()
+            await commit.wait()
+            return got
+
+        looks = []
+
+        async def held(*a):
+            looks.append(await hold(*a))
+            if looks.count(False) == 2:  # it came back, so it waits
+                looked.set()
+            return looks[-1]
+
+        monkeypatch.setattr(replyzero, "project_and_reconcile", project)
+        monkeypatch.setattr(label_sweep, "_hold", held, raising=False)
+        w.server.pause = (lambda _p, add, _r: "FYI" in add, at_send, send)
+        sweep = asyncio.create_task(_sweep(w))
+        await asyncio.wait_for(at_send.wait(), 30)
+        rule = [{"rule": {"system_type": "REPLY", "name": "Needs Reply"},
+                 "reason": "ai"}]
+        job = asyncio.create_task(runner._project_thread_status_for_backfill(
+            w.server, w.box, {w.thread: (_message(db, new), rule)}))
+        try:
+            await asyncio.wait_for(sent.wait(), 30)
+            send.set()
+            busy = asyncio.create_task(looked.wait())
+            await asyncio.wait({sweep, busy}, timeout=60,
+                               return_when=asyncio.FIRST_COMPLETED)
+            busy.cancel()
+            if ends == "too_late":
+                await asyncio.wait_for(sweep, 60)
+                assert w.opinion() == (["Needs Reply"], False)
+                assert _tries(db, w.thread) == (True, 0)
+        finally:
+            send.set()
+            commit.set()
+        await asyncio.wait_for(job, 60)
+        await asyncio.wait_for(sweep, 60)
+        assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+        if ends == "in_time":
+            assert w.server.remote[w.pmid] == set()
+            await _syncs_and_sweeps(db, w)
+            assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+            assert w.server.remote[w.pmid] == set()
+            assert w.server.remote[_pmid(db, new)] == {"Needs Reply"}
+
+
+@pytest.mark.parametrize("status", [401, 429])
+@pytest.mark.parametrize("writer", ["rule", "act"])
+async def test_a_stop_in_the_sends_leaves_no_label_beside_a_newer_status(
+    db, monkeypatch, status, writer,
+):
+    """(6797, F5) The sweep sends to one of two mails. Then a rule or the member
+    writes a newer status, and the mail server refuses the mailbox. The label
+    of the old act stays on that mail. The next sync learns nothing from it, and
+    a later sweep takes it off."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    other = _pmid(db, w.others[0])
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    real, landed = w.server.set_labels, []
+
+    async def set_labels(pmid, add=None, remove=None) -> None:
+        await real(pmid, add, remove)
+        landed.append(pmid)
+        w.server.set_labels = real
+        if writer == "rule":
+            await _write_automated(db, w, "AWAITING")
+            for mail in (w.mail, *w.others):
+                _set_labels(db, mail, [])
+            _set_labels(db, w.mail, ["Awaiting Reply"])
+            # The label step of the job knew nothing of the send of the sweep.
+            await real(w.pmid, ["Awaiting Reply"], ["FYI"])
+        else:
+            w.server.refuse_labels = True
+            await w.fix("AWAITING_REPLY")
+            w.server.refuse_labels = False
+        w.server.read_fault = _Answer(status)
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.set_labels = set_labels
+        assert await _sweep(w) == 1
+        assert len(landed) == 1
+        labels, whole = w.opinion()
+        w.server.read_fault = None
+        await w.sync()
+        assert w.state()[0] == "AWAITING"
+        _age(db, w.thread, 21)
+        assert await _sweep(w) == 1
+        for _ in range(2):
+            await w.sync()
+    assert w.state() == ("AWAITING", {"Awaiting Reply"}, {"Awaiting Reply"})
+    assert not w.server.remote[other] & _CONVERSATION
+    assert w.opinion()[1] is True
+    # The one who wrote the status decides about a cleanup label.
+    assert set(labels) == {"FYI", "Needs Reply"} | (
+        {"Newsletter"} if writer == "act" else set())
+    assert whole is False
+
+
+async def test_a_stop_after_one_of_two_mails_keeps_the_act_open(db, monkeypatch):
+    """(6797, F5) The mailbox refuses in the middle, and no newer status came.
+    The other mail still wears the old label, so the act does not count as
+    whole, and the next try repairs that mail."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    real = w.server.set_labels
+
+    async def once(pmid, add=None, remove=None) -> None:
+        await real(pmid, add, remove)
+        w.server.read_fault = _Answer(429)
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.set_labels = once
+        assert await _sweep(w) == 1
+        assert len(w.server.calls) == 1
+        assert w.opinion() == (["FYI"], False)
+        assert _tries(db, w.thread) == (True, 0)
+        w.server.set_labels, w.server.read_fault = real, None
+        _age(db, w.thread, 16)
+        assert await _sweep(w) == 1
+    assert w.server.remote[w.pmid] == {"Needs Reply"}
+    assert w.server.remote[_pmid(db, w.others[0])] == set()
+    assert w.opinion()[1] is True
+
+
+@pytest.mark.parametrize("stops", [False, True])
+async def test_an_act_does_not_close_while_a_writer_holds_a_message(
+    db, monkeypatch, stops,
+):
+    """(6797, F1b) A writer took a message row during the send, and it did not
+    write the status yet. Its labels can be on their way, so the act stays open
+    and the sweep looks at the thread again later. When the mailbox stops too,
+    the sweep takes no other thread."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    _more_open_acts(db, w, 1)
+    real, entered, release = w.server.set_labels, asyncio.Event(), asyncio.Event()
+
+    async def first(pmid, add=None, remove=None) -> None:
+        w.server.set_labels = real
+        entered.set()
+        await release.wait()
+        await real(pmid, add, remove)
+        if stops:
+            w.server.read_fault = _Answer(429)
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, minutes=4500)  # the oldest act goes first
+        w.server.set_labels = first
+        sweep = asyncio.create_task(_sweep(w))
+        await asyncio.wait_for(entered.wait(), 30)
+        with db.admin_engine.connect() as c:
+            tx = c.begin()
+            c.execute(text("SELECT 1 FROM email_messages WHERE id = "
+                           "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
+            release.set()
+            assert await _ends_while_locked(sweep, tx, 60) == (1 if stops else 2)
+        assert w.opinion() == (["FYI"], False)
+        assert _tries(db, w.thread) == (True, 0)
+        w.server.read_fault = None
+        _age(db, w.thread, 16)
+        await _sweep(w)
+    assert w.state() == _FIXED
+    assert w.opinion()[1] is True
+
+
+@pytest.mark.parametrize("status,shows,want", [
+    ("AWAITING", [], ["FYI", "Needs Reply"]),
+    ("FYI", [], ["Needs Reply"]),  # the label of the status is right
+    ("AWAITING", ["Needs Reply"], ["FYI"]),  # the app shows it: no difference
+    ("FYI", ["Needs Reply"], None),  # nothing is left, so nothing opens
+])
+async def test_the_list_of_a_status_that_opens_again(
+    db, monkeypatch, status, shows, want,
+):
+    """(6797, F5) The list holds the status labels of the old act. It never holds
+    the label of the status now, a label that the app still shows, "Follow-up"
+    or a cleanup label. With an empty list the status stays closed."""
+    import structlog
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["FYI", "Follow-up", "Newsletter"])
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        async with _session(db) as s:
+            act = await stale_labels._act_of(s, w.box, w.thread)
+        assert set(act.labels_before) == {"FYI", "Follow-up", "Newsletter"}
+        await _write_automated(db, w, status)
+        _set_labels(db, w.mail, shows)
+        await stale_labels.open_again(w.box, act)
+        assert w.opinion() == (want, False)
+        with db.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM email_thread_status "
+                           "WHERE thread_id = :t"), {"t": w.thread})
+        with structlog.testing.capture_logs() as logs:
+            await stale_labels.open_again(w.box, act)  # the thread is gone
+    assert _row(db, w.box, w.thread) is None
+    assert logs == []
+
+
+@pytest.mark.parametrize("answer,ends", [(401, "stopped"), (429, "stopped"),
+                                         (500, "newer"), (None, "newer")])
+@pytest.mark.parametrize("writer", ["rule", "act"])
+async def test_a_refusal_after_the_last_send_leaves_no_old_label(
+    db, monkeypatch, answer, ends, writer,
+):
+    """(6797, R1) The thread has one mail. A newer status comes during its send,
+    and the mail server refuses the call that shows that status. A 401 or a 429
+    stops the sweep of the mailbox. The next sync learns nothing from the label
+    of the old act, and a later sweep takes it off."""
+    import structlog
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _more_open_acts(db, w, 1)
+    real = w.server.set_labels
+
+    async def refuses(*_a, **_kw) -> None:
+        raise _Answer(answer)
+
+    async def first(pmid, add=None, remove=None) -> None:
+        w.server.set_labels = real
+        if writer == "rule":
+            await _write_automated(db, w, "AWAITING")
+            _set_labels(db, w.mail, ["Awaiting Reply"])
+            await real(pmid, ["Awaiting Reply"], ["Needs Reply"])
+        else:
+            await w.fix("AWAITING_REPLY")
+        await real(pmid, add, remove)  # the send of the sweep lands last
+        if answer:
+            w.server.set_labels = refuses
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, minutes=4500)  # the oldest act goes first
+        w.server.set_labels = first
+        with structlog.testing.capture_logs() as logs:
+            assert await _sweep(w) == (1 if ends == "stopped" else 2)
+        assert ("email.label_sweep_stopped" in [c["event"] for c in logs]) is (
+            ends == "stopped")
+        assert w.opinion()[1] is (answer is None)
+        assert ("Needs Reply" in w.server.remote[w.pmid]) is (answer is not None)
+        w.server.set_labels = real
+        await w.sync()
+        assert w.state()[0] == "AWAITING"
+        _age(db, w.thread, 21)
+        await _sweep(w)
+        await w.sync()
+    assert w.state() == ("AWAITING", {"Awaiting Reply"}, {"Awaiting Reply"})
+    assert w.opinion()[1] is True
+
+
+@pytest.mark.parametrize("held", ["for_long", "for_a_moment"])
+async def test_a_busy_status_row_does_not_hide_a_stop(db, monkeypatch, held):
+    """(6797, R4) The newer status is there, and another writer holds its row.
+    Each try waits 2 s, and there are four. When the row stays busy, the log
+    names it, and the sweep still reports the stop of the mailbox."""
+    import structlog
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    real, tries = w.server.set_labels, []
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        with db.admin_engine.connect() as c:
+            async def first(pmid, add=None, remove=None) -> None:
+                await real(pmid, add, remove)
+                await _write_automated(db, w, "AWAITING")
+                for mail in (w.mail, *w.others):
+                    _set_labels(db, mail, [])
+                c.begin()
+                c.execute(text("SELECT 1 FROM email_thread_status WHERE "
+                               "thread_id = :t FOR UPDATE"), {"t": w.thread})
+                w.server.read_fault = _Answer(401)
+
+            session = stale_labels._tenant_session
+
+            @asynccontextmanager
+            async def counted():
+                tries.append(1)
+                if held == "for_a_moment" and len(tries) == 2:
+                    c.rollback()
+                async with session() as s:
+                    yield s
+
+            w.server.set_labels = first
+            monkeypatch.setattr(stale_labels, "_tenant_session", counted)
+            with structlog.testing.capture_logs() as logs:
+                tx = SimpleNamespace(rollback=c.rollback)
+                assert await _ends_while_locked(_sweep(w), tx, 60) == 1
+    names = [x["event"] for x in logs]
+    assert "email.label_sweep_stopped" in names
+    assert "email.label_sweep_failed" not in names
+    assert ("email.stale_label_not_opened" in names) is (held == "for_long")
+    assert len(tries) == (4 if held == "for_long" else 2)
+    assert w.opinion() == (
+        (None, False) if held == "for_long" else (["FYI", "Needs Reply"], False))
+
+
+async def test_the_end_of_the_push_is_the_end_of_the_sends(db, monkeypatch):
+    """(6797, R3) The look waits for a busy row. What the member does in that
+    time comes after the push, so a sync that starts then is a new one."""
+    from gateway.routes.email.automation import label_sweep
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    entered, release = asyncio.Event(), asyncio.Event()
+    hold, later = label_sweep._hold, []
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        with db.admin_engine.connect() as c:
+            async def held(*a):
+                free = await hold(*a)
+                if not free and not later:
+                    c.rollback()
+                    with db.admin_engine.connect() as clock:
+                        later.append(clock.execute(
+                            text("SELECT clock_timestamp()")).scalar_one())
+                return free
+
+            w.server.pause = (lambda *_a: True, entered, release)
+            monkeypatch.setattr(label_sweep, "_hold", held)
+            sweep = asyncio.create_task(_sweep(w))
+            await asyncio.wait_for(entered.wait(), 30)
+            c.begin()
+            c.execute(text("SELECT 1 FROM email_messages WHERE id = "
+                           "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
+            release.set()
+            assert await asyncio.wait_for(sweep, 60) == 1
+    assert w.opinion()[1] is True
+    with db.admin_engine.connect() as c:
+        pushed = c.execute(text("SELECT labels_pushed_at FROM email_thread_status "
+                                "WHERE thread_id = :t"), {"t": w.thread}).scalar()
+    assert pushed < later[0]
+
+
+@pytest.mark.parametrize("server", ["gmail", "outlook"])
+@pytest.mark.parametrize("flag", ["on", "off"])
+@pytest.mark.parametrize("first", ["sync", "sweep"])
+async def test_a_label_by_hand_on_a_newer_mail_wins(
+    db, monkeypatch, first, flag, server,
+):
+    """(6797, R2) The act replaced "Needs Reply" on the old mail, and the server
+    refused. Then a mail came, and the member put "Needs Reply" on it in the mail
+    client. That is a new choice: the act replaced no label on that mail. The
+    status follows it, and the app and the server agree on each mail."""
+    w = _fix_world(db, monkeypatch, flag=flag)
+    async with _as_member(db, db.org_b):
+        await w.fix("REPLY")
+        await _refused_fix(db, w, key="FYI")
+        new = _comes(db, w, minutes=2)
+        pmid = _pmid(db, new)
+        if server == "outlook":  # a sync reads only what changed
+            w.server.told = {p: set(labs) for p, labs in w.server.remote.items()}
+        w.server.remote[pmid] = {"Needs Reply"}
+        if first == "sweep":
+            assert await _sweep(w) == 1
+            assert w.state() == ("FYI", {"FYI"}, {"FYI"})
+            assert w.server.remote[pmid] == {"Needs Reply"}
+        await w.sync()
+        assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+        assert _labels(db, new) == w.server.remote[pmid] == {"Needs Reply"}
+        await _syncs_and_sweeps(db, w)
+    assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
+    assert _labels(db, new) == w.server.remote[pmid] == {"Needs Reply"}
+    assert _labels(db, w.mail) == w.server.remote[w.pmid]
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+@pytest.mark.parametrize("act", ["done", "tick"])
+@pytest.mark.parametrize("mails", [1, 2])
+async def test_a_rule_that_keeps_a_done_does_not_move_the_act(
+    db, monkeypatch, flag, act, mails,
+):
+    """(6797, V1) The member closed the thread, and the server refused. The real
+    rules job takes one or two mails that came later, puts "Newsletter" on them
+    and keeps the Done. The act keeps its time, so the sweep repairs the old mail
+    and leaves the label of the rule."""
+    from gateway.routes.email.automation import runner
+
+    w = _fix_world(db, monkeypatch, flag=flag, rules=False)
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    monkeypatch.setattr(runner, "_instantiate_provider", lambda *_a, **_kw: w.server)
+    _quick_jobs(monkeypatch)
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_rules SET from_pattern = :f WHERE "
+                       "account_id = CAST(:a AS uuid)"), {"f": THEM, "a": w.box})
+        c.execute(text("UPDATE email_messages SET rules_processed_at = "
+                       "received_at WHERE thread_id = :t"), {"t": w.thread})
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await _act(db, w, act)[0]()
+        w.server.refuse_labels = False
+        new = []
+        for _ in range(mails):
+            _age(db, w.thread, 25)
+            new.append(_comes(db, w, minutes=0.01))
+            await runner._run_rules_job(w.box, 50, False, ME)
+        assert _row(db, w.box, w.thread).status == "DONE"
+        assert w.opinion() == (["FYI", "Newsletter"], False)
+        _age(db, w.thread, 21)
+        assert await _sweep(w) == 1
+        for mail in new:
+            assert "Newsletter" in w.server.remote[_pmid(db, mail)]
+            assert "Newsletter" in _labels(db, mail)
+        assert not w.server.remote[w.pmid] & {"FYI", "Newsletter"}
+        assert w.opinion()[1] is True
+
+
+@pytest.mark.parametrize("then", ["rules", "past", "move_back", "newer_mail"])
+@pytest.mark.parametrize("stale", [True, False])
+async def test_a_second_done_counts_the_mail_that_a_kept_done_read(
+    db, monkeypatch, stale, then,
+):
+    """(6797, round 2) The server refused the first Done, and M2 of another
+    person came. Auto-run is off, so the backfill writes FYI and keeps the Done.
+    The member marks the thread done again and saw M2. So no later run on M2
+    opens the thread, and a move back works. A mail that came after the backfill
+    still waits for the rules, and it opens the thread (D8)."""
+    from gateway.routes.email.automation import replyzero, runner
+
+    async def fyi(*_a, **_kw):
+        return "FYI", True
+
+    async def nothing_new(*_a, **_kw) -> None:
+        return None
+
+    monkeypatch.setattr(runner, "_download_past_range", nothing_new)
+    async with _as_member(db, db.org_b):
+        w = await _beside_a_rule(db, monkeypatch, "on", stale=stale)
+        says = replyzero._llm_determine_thread_status
+        with db.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_assistant_settings (account_id, auto_run, "
+                "organization_id) VALUES (CAST(:a AS uuid), false, "
+                "CAST(:o AS uuid))"), {"a": w.box, "o": db.org_b})
+            # The backfill takes no mail that is older than the rules.
+            c.execute(text("UPDATE email_rules SET created_at = now() - "
+                           "interval '9 days' WHERE account_id = "
+                           "CAST(:a AS uuid)"), {"a": w.box})
+        w.server.refuse_labels = True
+        await _resolve(db, w.box, w.thread)
+        w.server.refuse_labels = False
+        _age(db, w.thread, 25)
+        _comes(db, w, minutes=5)
+        monkeypatch.setattr(replyzero, "_llm_determine_thread_status", fyi)
+        await replyzero._maybe_classify_threads(w.box)
+        row = _row(db, w.box, w.thread)
+        assert row.status == "DONE"
+        assert row.reason != "Marked done by you", "the backfill wrote the row"
+        if then == "newer_mail":
+            with db.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_thread_status SET classified_at = "
+                               "classified_at - interval '3 minutes', "
+                               "labels_pushed_at = labels_pushed_at - "
+                               "interval '3 minutes' WHERE thread_id = :t"),
+                          {"t": w.thread})
+            _comes(db, w, minutes=0.5)
+        await _resolve(db, w.box, w.thread)
+        if then == "move_back":
+            got, _ = await _resolve(
+                db, w.box, w.thread, done=False, restore={"status": "FYI"})
+            assert got["ok"]
+            assert _row(db, w.box, w.thread).status == "FYI"
+            return
+        monkeypatch.setattr(replyzero, "_llm_determine_thread_status", says)
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_assistant_settings SET auto_run = true "
+                           "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box})
+        if then == "past":
+            await runner._process_past_emails_job(
+                w.box, NOW - timedelta(days=1), None, 50, False, ME)
+            with db.admin_engine.connect() as c:
+                assert c.execute(text(
+                    "SELECT bool_and(rules_processed_at IS NOT NULL) FROM "
+                    "email_messages WHERE thread_id = :t"),
+                    {"t": w.thread}).scalar(), "the job took each mail"
+        else:
+            await runner._run_rules_job(w.box, 50, False, ME)
+    row = _row(db, w.box, w.thread)
+    assert row.status == ("NEEDS_REPLY" if then == "newer_mail" else "DONE")
+
+
+@pytest.mark.parametrize("last", ["the_act", "after_a_whole_act", "opens_again",
+                                  "a_guess"])
+async def test_a_mail_that_no_write_read_still_waits(db, monkeypatch, last):
+    """(6797, round 2) No later write kept the time here, so ``classified_at`` is
+    the time of the last write. A mail came after it. Then the rules took the
+    older mail and wrote no status. The next Done does not count the new mail,
+    so its own classification decides (D8), as it does with the flag off."""
+    from gateway.routes.email.automation import replyzero
+
+    w = _fix_world(db, monkeypatch, flag="on")
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = last in ("the_act", "a_guess")
+        await _act(db, w, "tick")[0]()
+        w.server.refuse_labels = False
+        if last == "after_a_whole_act":
+            await _write_automated(db, w, "FYI")
+        elif last == "a_guess":
+            async with _session(db) as s:
+                await replyzero._upsert_thread_status(
+                    s, w.box, w.thread, "FYI", w.mail, NOW, "ai · auto",
+                    preserve_done=True)
+        elif last == "opens_again":
+            await w.fix("REPLY")
+            await _write_automated(db, w, "AWAITING")
+            with db.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_thread_status SET labels_pushed_at "
+                               "= classified_at, labels_before = '{FYI}' "
+                               "WHERE thread_id = :t"), {"t": w.thread})
+        assert w.opinion()[1] is False
+        _age(db, w.thread, 25)
+        new = _comes(db, w, minutes=5)
+        _taken(db, w.mail, minutes=0)
+        await _resolve(db, w.box, w.thread)
+    with db.admin_engine.connect() as c:
+        anchor, came = c.execute(text(
+            "SELECT s.last_message_at, m.received_at FROM email_thread_status s, "
+            "email_messages m WHERE s.thread_id = :t AND m.id = CAST(:m AS uuid)"),
+            {"t": w.thread, "m": new}).one()
+    assert anchor < came
+
+
+_KEEPS = ("nobody", "rules", "backfill", "guess", "member", "learner")
+_ENDS = ("open", "own_push_first", "own_push_late", "late_converge", "sweep")
+
+
+@pytest.mark.parametrize("stale,ends,writer", [
+    *[(True, e, k) for e in _ENDS for k in _KEEPS],
+    *[(False, "open", k) for k in _KEEPS]])
+async def test_the_next_done_counts_what_the_last_write_read(
+    db, monkeypatch, stale, ends, writer,
+):
+    """(6797, rounds 3 and 4) Each state of the act against each last write. M2
+    comes after the act, and *writer* writes the status after that. The act stays
+    open, or it ends whole before or after the write (*ends*). Then M3 comes.
+
+    - The sweep leaves M2 out while that act is open. M2 is older than a second
+      act of the member.
+    - The next Mark done counts M2, unless nobody wrote. It never counts M3. The
+      cases with the flag off show that this is the rule of before."""
+    from gateway.routes.email.automation import (
+        mark_done,
+        replyzero,
+        runner,
+        stale_labels,
+    )
+    from gateway.routes.tasks import email_link
+
+    async def says(*_a, **_kw):
+        return "FYI", writer != "guess"
+
+    async with _as_member(db, db.org_b):
+        w = await _beside_a_rule(db, monkeypatch, "on", stale=stale)
+        monkeypatch.setattr(replyzero, "_llm_determine_thread_status", says)
+        with db.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_assistant_settings (account_id, auto_run, "
+                "organization_id) VALUES (CAST(:a AS uuid), :on, "
+                "CAST(:o AS uuid))"),
+                {"a": w.box, "o": db.org_b, "on": writer == "rules"})
+            c.execute(text("UPDATE email_rules SET created_at = now() - "
+                           "interval '9 days' WHERE account_id = "
+                           "CAST(:a AS uuid)"), {"a": w.box})
+        # The setup leaves its Fix open. No label job can close an act after that.
+        await mark_done.converge(w.server, w.box, w.thread)
+        async with _session(db) as s:
+            marked = await email_link.propagate_task_done_to_thread(
+                s, SimpleNamespace(id=uuid.uuid4(), origin={
+                    "kind": "email", "account_id": w.box,
+                    "thread_id": w.thread}), closer_email=ME)
+        assert marked is not None
+        w.server.refuse_labels = ends not in ("own_push_first", "own_push_late")
+        if ends != "own_push_late":
+            await replyzero.settle_closed_task(*marked)
+        w.server.refuse_labels = False
+        assert w.opinion()[1] is (stale and ends == "own_push_first")
+
+        _age(db, w.thread, 60)
+        m2 = _comes(db, w, minutes=5)
+        if writer == "rules":
+            await runner._run_rules_job(w.box, 50, False, ME)
+        elif writer == "backfill":
+            await replyzero._maybe_classify_threads(w.box)
+        elif writer == "guess":  # no job calls this now, but old rows exist
+            async with _session(db) as s:
+                assert await replyzero.recompute_thread_status(
+                    s, w.box, w.thread, trigger="backfill")
+        elif writer == "member":
+            w.server.refuse_labels = ends != "own_push_first"
+            await _resolve(db, w.box, w.thread)
+            w.server.refuse_labels = False
+        elif writer == "learner":
+            got = await replyzero.apply_thread_status_correction(
+                w.box, w.thread, "DONE", automated=True)
+            assert got["ok"], got
+        row = _row(db, w.box, w.thread)
+        assert row.status == "DONE"
+        assert row.reason.endswith("· auto") is (writer == "guess"), row.reason
+        assert (row.reason in mark_done.STATUS_REASONS_WITH_LABELS) is (
+            writer in ("nobody", "member", "learner")), row.reason
+
+        if ends == "own_push_late":
+            hour = timedelta(minutes=60)
+            await replyzero.settle_closed_task(*marked[:2], *(
+                at and at - hour for at in marked[2:]))
+        elif ends == "late_converge":
+            await mark_done.converge(w.server, w.box, w.thread)
+        _age(db, w.thread, 30)
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET received_at = received_at "
+                           "- interval '30 minutes' WHERE thread_id = :t"),
+                      {"t": w.thread})
+        async with _session(db) as s:
+            act = await stale_labels._act_of(s, w.box, w.thread)
+            out = {str(m.id): m.after_act for m in await stale_labels.rows_of(
+                s, w.box, w.thread, act)}
+        assert out[w.mail] is False
+        if act.open:
+            assert out[m2] is (writer != "member")
+        else:  # a kept Done after a whole act is no act, and the sweep takes none
+            assert (not stale or writer == "learner"
+                    or ends in _ENDS[1:4]), "the act is open"
+        if ends == "sweep":
+            await _sweep(w)
+        if stale and writer in ("rules", "backfill", "guess"):
+            # The late push of the act does not know the later write (main).
+            assert w.opinion()[1] is (ends in ("late_converge", "sweep"))
+        if not stale:
+            with db.admin_engine.connect() as c:
+                assert c.execute(text(
+                    "SELECT labels_act_at IS NULL FROM email_thread_status "
+                    "WHERE thread_id = :t"), {"t": w.thread}).scalar()
+        _comes(db, w, minutes=1)
+        await _resolve(db, w.box, w.thread)
+    with db.admin_engine.connect() as c:
+        anchor, came = c.execute(text(
+            "SELECT s.last_message_at, m.received_at FROM email_thread_status s, "
+            "email_messages m WHERE s.thread_id = :t AND m.id = CAST(:m AS uuid)"),
+            {"t": w.thread, "m": m2}).one()
+    assert (anchor == came) if writer != "nobody" else (anchor < came)
+
+
+@pytest.mark.parametrize("stale", [True, False])
+@pytest.mark.parametrize("then", ["rule_by_hand", "moved", "future"])
+async def test_a_kept_done_and_what_comes_to_its_message(
+    db, monkeypatch, stale, then,
+):
+    """(6797, round 4) The backfill read M2 and kept the Done, and M3 came. Then
+    the member runs a rule on M2 by hand, or M2 moves in Outlook, or M2 has a
+    date in the future. The next Done counts M2 and never M3, as it does with
+    the flag off. With a date in the future, M2 is the newest mail for ever."""
+    from gateway.routes.email.automation import replyzero, runner
+
+    async def fyi(*_a, **_kw):
+        return "FYI", True
+
+    async with _as_member(db, db.org_b):
+        w = await _beside_a_rule(db, monkeypatch, "on", stale=stale)
+        monkeypatch.setattr(replyzero, "_llm_determine_thread_status", fyi)
+        with db.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_assistant_settings (account_id, auto_run, "
+                "organization_id) VALUES (CAST(:a AS uuid), false, "
+                "CAST(:o AS uuid))"), {"a": w.box, "o": db.org_b})
+            c.execute(text("UPDATE email_rules SET created_at = now() - "
+                           "interval '9 days' WHERE account_id = "
+                           "CAST(:a AS uuid)"), {"a": w.box})
+        w.server.refuse_labels = True
+        await _resolve(db, w.box, w.thread)
+        w.server.refuse_labels = False
+        _age(db, w.thread, 60)
+        m2 = _comes(db, w, minutes=5)
+        if then == "future":
+            with db.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET received_at = now() + "
+                               "interval '1 day' WHERE id = CAST(:m AS uuid)"),
+                          {"m": m2})
+        await replyzero._maybe_classify_threads(w.box)
+        assert _row(db, w.box, w.thread).mid == m2
+        _age(db, w.thread, 30)
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET received_at = received_at "
+                           "- interval '30 minutes' WHERE thread_id = :t"),
+                      {"t": w.thread})
+            came = c.execute(text("SELECT received_at FROM email_messages "
+                                  "WHERE id = CAST(:m AS uuid)"),
+                             {"m": m2}).scalar()
+        _comes(db, w, minutes=1)
+        with db.admin_engine.begin() as c:  # _comes sets it to received_at
+            c.execute(text("UPDATE email_messages SET created_at = now() - "
+                           "interval '35 minutes' WHERE id = CAST(:m AS uuid)"),
+                      {"m": m2})
+        if then == "rule_by_hand":
+            stamp = _row(db, w.box, w.thread).classified_at
+            _rule(db, w.box, "Newsletter", "Newsletter", None)
+            with db.admin_engine.begin() as c:
+                c.execute(text(
+                    "UPDATE email_rules SET from_pattern = CASE name WHEN "
+                    "'Newsletter' THEN :f END WHERE account_id = "
+                    "CAST(:a AS uuid)"), {"f": THEM, "a": w.box})
+            got = await runner.run_rules_on_message(
+                runner.RuleRunMessageRequest(
+                    account_id=w.box, message_id=m2, is_test=False),
+                user=_user(db.org_b, "feature:email"))
+            assert got["matched"], got
+            with db.admin_engine.connect() as c:
+                assert c.execute(text(
+                    "SELECT rules_processed_at FROM email_messages "
+                    "WHERE id = CAST(:m AS uuid)"), {"m": m2}).scalar()
+            assert _row(db, w.box, w.thread).classified_at == stamp
+        elif then == "moved":
+            with db.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET id = "
+                               "gen_random_uuid(), created_at = now() "
+                               "WHERE id = CAST(:m AS uuid)"), {"m": m2})
+        await _resolve(db, w.box, w.thread)
+    assert _row(db, w.box, w.thread).last_message_at == came
+
+
+@pytest.mark.parametrize("old", ["Reply", "To Reply"])
+async def test_the_learner_takes_an_old_name_off_too(db, monkeypatch, old):
+    """(6797, round 3) The mail server shows "Needs Reply" under its old name on
+    the mail that refused. A sync stores both as "Needs Reply", so a later read
+    of that name would teach it."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await w.fix("REPLY")
+        w.server.remote[w.pmid] = {old}
+        await _refused_fix(db, w, key="FYI")
+        new = _comes(db, w, minutes=2)
+        w.server.remote[_pmid(db, new)] = {"Awaiting Reply"}
+        w.server.told = {w.pmid: {old}}  # the sync reads the new mail only
+        await w.sync()
+    assert _row(db, w.box, w.thread).status == "AWAITING"
+    assert w.server.remote[w.pmid] == set()
+
+
+async def test_the_time_of_the_last_write_of_a_kept_done(db, monkeypatch):
+    """(6797, round 2) A rules run can keep the Done for an OLDER mail, while a
+    newer one waits. The run stamps the older mail in its own transaction, and
+    that stamp is the time of the write. A mail from before it counts as seen
+    by the next Done, as it does with the flag off."""
+    w = _fix_world(db, monkeypatch, flag="on")
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await _resolve(db, w.box, w.thread)
+        w.server.refuse_labels = False
+        _age(db, w.thread, 25)
+        new = _comes(db, w, minutes=5)
+        await _write_automated(db, w, "FYI")  # it names the older mail
+        _taken(db, w.mail, minutes=0)
+        await _resolve(db, w.box, w.thread)
+    with db.admin_engine.connect() as c:
+        anchor, came = c.execute(text(
+            "SELECT s.last_message_at, m.received_at FROM email_thread_status s, "
+            "email_messages m WHERE s.thread_id = :t AND m.id = CAST(:m AS uuid)"),
+            {"t": w.thread, "m": new}).one()
+    assert anchor == came
+
+
+@pytest.mark.parametrize("order", ["a_then_b", "b_only", "two_acts"])
+async def test_the_learner_leaves_a_later_choice_on_a_newer_mail(
+    db, monkeypatch, order,
+):
+    """(6797, round 2) An act is open. The member labels the new mail A, and a
+    sync reads that. Before the learner sends its labels, the member labels the
+    new mail B. The learner repairs the old mail only, so the next sync reads
+    the later choice of the member. After two quick acts, the later choice can
+    be a replaced label too."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await w.fix("REPLY")
+        await _refused_fix(db, w, key="FYI")
+        a, b = _comes(db, w, minutes=3), _comes(db, w, minutes=2)
+        first = b if order == "b_only" else a
+        if order == "two_acts":
+            with db.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_thread_status SET labels_before = "
+                               "'{Awaiting Reply,Needs Reply}' "
+                               "WHERE thread_id = :t"), {"t": w.thread})
+        w.server.remote[_pmid(db, first)] = {"Needs Reply"}
+        real = w.server.set_labels
+
+        async def later(pmid, add=None, remove=None) -> None:
+            w.server.set_labels = real
+            w.server.remote[_pmid(db, b)] = {"Awaiting Reply"}
+            await real(pmid, add, remove)
+
+        w.server.set_labels = later
+        await w.sync()
+        assert w.server.set_labels is real
+        assert w.server.remote[w.pmid] == set()
+        assert "Awaiting Reply" in w.server.remote[_pmid(db, b)]
+        await w.sync()
+    assert _row(db, w.box, w.thread).status == "AWAITING"
+
+
+@pytest.mark.parametrize("whole", [True, False])
+async def test_the_learner_repairs_only_after_an_open_act(
+    db, monkeypatch, whole,
+):
+    """(6797, round 2) The act ended whole, so no old label can stay at the
+    server. The learner then sends what it changed and nothing more."""
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await (w.fix() if whole else _refused_fix(db, w))
+        new = _comes(db, w, minutes=1)
+        w.server.remote[_pmid(db, new)] = {"Awaiting Reply"}
+        calls, real = [], mark_done.converge
+
+        async def counted(*a, **kw):
+            calls.append(kw.get("only"))
+            await real(*a, **kw)
+
+        monkeypatch.setattr(mark_done, "converge", counted)
+        await w.sync()
+    assert _row(db, w.box, w.thread).status == "AWAITING"
+    assert calls == ([] if whole else [({w.pmid}, {"FYI"})])
+
+
+async def test_a_repair_of_the_learner_closes_no_act(db, monkeypatch):
+    """(6797, round 2) The member acts again before the learner sends its
+    repair. That repair names some messages and some labels, so it is no proof
+    that the push of the new act is whole."""
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        await mark_done.converge(
+            w.server, w.box, w.thread, only=({w.pmid}, {"FYI"}))
+    assert w.server.remote[w.pmid] == {"Newsletter"}
+    assert set(w.opinion()[0]) == {"FYI", "Newsletter"}
+    assert w.opinion()[1] is False
+
+
+@pytest.mark.parametrize("case", ["moved", "newer"])
+async def test_a_moved_mail_is_no_newer_mail_for_the_learner(
+    db, monkeypatch, case,
+):
+    """(6797, round 2) Outlook stores a moved mail as a new row, with its old
+    ``received_at``. The act did change that mail, so its old label is stale. A
+    mail that came after the act teaches, and a sync that began before the act
+    takes no label off it in the app."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        mail = _comes(db, w, minutes=1)
+        if case == "moved":
+            with db.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET received_at = "
+                               "now() - interval '1 day' "
+                               "WHERE id = CAST(:m AS uuid)"), {"m": mail})
+        _set_labels(db, mail, ["FYI"])
+        began = _row(db, w.box, w.thread).classified_at - timedelta(minutes=1)
+        change = SimpleNamespace(
+            thread_id=w.thread, provider_message_id=_pmid(db, mail),
+            categories=["FYI"])
+        left = await stale_labels.settle_stale(w.box, [(change, [])], began)
+    assert [m for m, _old in left] == ([] if case == "moved" else [change])
+    assert ("FYI" in _labels(db, mail)) is (case == "newer")
+
+
+async def _act_time(db, w) -> tuple[Any, Any]:
+    """The stored time of the act, and the one that the code reads."""
+    from gateway.routes.email.automation import stale_labels
+
+    async with _session(db) as s:
+        act = await stale_labels._act_of(s, w.box, w.thread)
+        return ((await s.execute(text(
+            "SELECT labels_act_at FROM email_thread_status "
+            "WHERE thread_id = :t"), {"t": w.thread})).scalar(), act.act_at)
+
+
+@pytest.mark.parametrize("reason", ["ai", "ai · auto"])
+async def test_the_time_of_the_act_and_the_time_of_the_last_write(
+    db, monkeypatch, reason,
+):
+    """(6797, round 4) A write that keeps a Done moves ``classified_at``, and the
+    act stays open with its own time. An act from before the column has no such
+    time, so ``classified_at`` stands for it. A write that ends the act leaves
+    the column, and nobody reads it then."""
+    from gateway.routes.email.automation import replyzero
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, key="DONE")
+        acted = _row(db, w.box, w.thread).classified_at
+        assert await _act_time(db, w) == (acted, acted)
+        async with _session(db) as s:
+            await replyzero._upsert_thread_status(
+                s, w.box, w.thread, "AWAITING", w.mail, NOW, reason,
+                preserve_done=True)
+        wrote = _row(db, w.box, w.thread)
+        assert (wrote.status, wrote.reason) == ("DONE", reason)
+        assert wrote.classified_at > acted
+        assert w.opinion() == (["FYI"], False)
+        assert await _act_time(db, w) == (acted, acted)
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_thread_status SET labels_act_at = NULL "
+                           "WHERE thread_id = :t"), {"t": w.thread})
+        assert await _act_time(db, w) == (None, wrote.classified_at)
+        await w.fix("AWAITING_REPLY")
+        second = _row(db, w.box, w.thread).classified_at
+        assert await _act_time(db, w) == (second, second)
+        await _write_automated(db, w, "NEEDS_REPLY")
+        third = _row(db, w.box, w.thread).classified_at
+        assert third > second
+        assert await _act_time(db, w) == (second, third)
+
+
+@pytest.mark.parametrize("newer", ["a_rule", "an_act_that_a_rule_kept"])
+async def test_the_time_of_a_status_that_opens_again(db, monkeypatch, newer):
+    """(6797, round 4) A status of a rule opens as an act of its own time. An act
+    of the member that is still open keeps the time that it has."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        async with _session(db) as s:
+            act = await stale_labels._act_of(s, w.box, w.thread)
+        if newer == "a_rule":
+            await _write_automated(db, w, "AWAITING")
+            want = _row(db, w.box, w.thread).classified_at
+        else:
+            await _refused_fix(db, w, key="DONE", minutes=0)
+            want = _row(db, w.box, w.thread).classified_at
+            await _write_automated(db, w, "FYI")
+            assert _row(db, w.box, w.thread).classified_at > want
+        _set_labels(db, w.mail, [])
+        await stale_labels.open_again(w.box, act)
+        assert await _act_time(db, w) == (want, want)
+    assert w.opinion()[0] is not None
+
+
+async def test_a_kept_done_starts_no_new_count_of_tries(db, monkeypatch):
+    """(6797, round 4) The mail server refuses for ever, and rules keep the Done
+    after each try. It is one act, so its tries go on counting and end."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, key="DONE")
+        w.server.refuse_labels = True
+        for tries in (1, 2):
+            assert await _sweep(w) == 1
+            assert _tries(db, w.thread) == (True, tries)
+            await _write_automated(db, w, "FYI")
+            _age(db, w.thread, 21)
+            assert await _sweep(w) == 0, "the wait after a refusal goes on"
+            _age(db, w.thread, 800)
+
+
+async def test_a_mail_that_the_rules_took_before_a_kept_done(db, monkeypatch):
+    """(6797, round 4) The rules took the old mail after the act, and then
+    another write kept the Done. The status of that run can still come, so the
+    sweep sends nothing for 4 hours."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, key="DONE", minutes=30)
+        _taken(db, w.mail, minutes=10)
+        await _write_automated(db, w, "FYI")
+        _age(db, w.thread, 21)
+        assert await _sweep(w) == 1
+        assert w.server.remote[w.pmid] == {"FYI"}
+        _age(db, w.thread, 240)
+        assert await _sweep(w) == 1
+    assert w.server.remote[w.pmid] == {"Done"}
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_a_rule_that_keeps_the_done_during_the_sends(
+    db, monkeypatch, flag,
+):
+    """(6797, round 4) The rules job puts "Newsletter" on a new mail and keeps the
+    Done while the sweep sends. It is the same act, so the sweep closes it, and
+    it does not send the labels of the app to the new mail."""
+    from gateway.routes.email.automation import mark_done, runner
+
+    w = _fix_world(db, monkeypatch, flag=flag, rules=False)
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    monkeypatch.setattr(runner, "_instantiate_provider", lambda *_a, **_kw: w.server)
+    _quick_jobs(monkeypatch)
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_rules SET from_pattern = :f WHERE "
+                       "account_id = CAST(:a AS uuid)"), {"f": THEM, "a": w.box})
+        c.execute(text("UPDATE email_messages SET rules_processed_at = "
+                       "received_at WHERE thread_id = :t"), {"t": w.thread})
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    real, new = w.server.set_labels, []
+
+    async def first(pmid, add=None, remove=None) -> None:
+        w.server.set_labels = real
+        new.append(_comes(db, w, minutes=0.01))
+        stamp = _row(db, w.box, w.thread).classified_at
+        await runner._run_rules_job(w.box, 50, False, ME)
+        assert _row(db, w.box, w.thread).classified_at > stamp
+        await real(pmid, add, remove)
+
+    async def never(*_a, **_kw) -> None:
+        raise AssertionError("the act did not change")
+
+    async with _as_member(db, db.org_b):
+        w.server.refuse_labels = True
+        await _act(db, w, "tick")[0]()
+        w.server.refuse_labels = False
+        _age(db, w.thread, 25)
+        _set_labels(db, w.mail, [])  # a sync took it off, so it comes back later
+        w.server.set_labels = first
+        monkeypatch.setattr(mark_done, "converge", never)
+        assert await _sweep(w) == 1
+    assert "Newsletter" in w.server.remote[_pmid(db, new[0])]
+    assert _labels(db, w.mail) == w.server.remote[w.pmid] == {"Done"}
+    assert w.opinion()[1] is True
+
+
+@pytest.mark.parametrize("ends", ["open", "whole"])
+async def test_a_sync_after_a_kept_done_asks_the_time_of_the_act(
+    db, monkeypatch, ends,
+):
+    """(6797, round 4) M2 came after the act, and then a rule kept the Done. The
+    member puts an old label on M2, and that teaches, also after the push of the
+    act ended. The old label on an old mail is stale. The sync began after the
+    act, so the repair leaves the mail that the member took "Done" off."""
+    from gateway.routes.email.automation import mark_done, stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    old = w.others[0]
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, key="DONE", minutes=25)
+        m2 = _comes(db, w, minutes=5)
+        began = _row(db, w.box, w.thread).classified_at + timedelta(minutes=2)
+        await _write_automated(db, w, "FYI")
+        if ends == "whole":
+            await mark_done.converge(w.server, w.box, w.thread)
+        assert w.opinion()[1] is (ends == "whole")
+        for mail, labels in ((w.mail, []), (old, ["FYI"]), (m2, ["FYI"])):
+            _set_labels(db, mail, labels)
+        new, stale = (SimpleNamespace(
+            thread_id=w.thread, provider_message_id=_pmid(db, mail),
+            categories=["FYI"]) for mail in (m2, old))
+        left = await stale_labels.settle_stale(
+            w.box, [(new, []), (stale, [])], began)
+        assert left == [(new, [])]
+        if ends == "open":
+            assert _labels(db, m2) == {"FYI"}
+            await stale_labels.settle_stale(w.box, [(stale, [])], began)
+            assert _labels(db, w.mail) == set()
+            assert _labels(db, old) == set()
+
+
+@pytest.mark.parametrize("stale", [True, False])
+async def test_what_the_learner_may_take_off(db, monkeypatch, stale):
+    """(6797, round 4) The status labels of the act with their old names, and no
+    cleanup label. With the flag off it is nothing, also for a row that an act
+    left open before the flag went off."""
+    from acb_common import get_settings
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["Needs Reply", "Newsletter"])
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, key="FYI")
+        if not stale:
+            monkeypatch.setattr(get_settings(), "email_stale_label_orgs", "")
+        async with _session(db) as s:
+            got = await stale_labels.may_wear(s, w.box, w.thread)
+    assert got == (({w.pmid}, {"Needs Reply", "Reply", "To Reply"})
+                   if stale else None)
+
+
+async def test_a_repair_of_a_sync_leaves_a_mail_that_came_after_the_act(
+    db, monkeypatch,
+):
+    """(6797) The old label came back on the old mail. A rule put "Newsletter" on
+    a newer one, and the act had taken a Newsletter off the thread. The local
+    repair changes the old mail only."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        new = _comes(db, w, minutes=2, labels=("Newsletter",))
+        _set_labels(db, new, ["Newsletter"])
+        await w.sync()
+    assert w.state() == ("NEEDS_REPLY", {"Needs Reply"}, {"FYI"})
+    assert _labels(db, new) == {"Newsletter"}
+
+
+async def test_a_newer_status_ends_the_look_while_the_rows_are_busy(
+    db, monkeypatch,
+):
+    """(6797) The member clicks during the send, and another writer holds a
+    message row for long. The sweep sees the newer status and does not wait for
+    that row."""
+    from gateway.routes.email.automation import label_sweep
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    entered, release = asyncio.Event(), asyncio.Event()
+    looks, hold = [], label_sweep._hold
+
+    async def held(*a):
+        looks.append(await hold(*a))
+        return looks[-1]
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        monkeypatch.setattr(label_sweep, "_hold", held)
+        w.server.pause = (lambda *_a: True, entered, release)
+        sweep = asyncio.create_task(_sweep(w))
+        await asyncio.wait_for(entered.wait(), 30)
+        await w.fix("AWAITING_REPLY")
+        with db.admin_engine.connect() as c:
+            tx = c.begin()
+            c.execute(text("SELECT 1 FROM email_messages WHERE id = "
+                           "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
+            release.set()
+            assert await _ends_while_locked(sweep, tx) == 1
+    assert looks == [True, False]  # the plan, and one look
+    assert w.state() == ("AWAITING", {"Awaiting Reply"}, {"Awaiting Reply"})
+
+
+async def test_a_younger_act_that_was_refused_too_is_not_sent_for_the_older_one(
+    db, monkeypatch,
+):
+    """(6797) The member clicks again after the claim, and the server refuses
+    that label too. So its labels did not change, and only the time of the act
+    tells the two apart. The younger act waits for its own 20 minutes."""
+    w = _fix_world(db, monkeypatch, flag="off")
+
+    async def again() -> None:
+        w.server.after_read = None
+        w.server.refuse_labels = True
+        await w.fix("AWAITING_REPLY")
+        w.server.refuse_labels = False
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.after_read = again
+        assert await _sweep(w) == 1
+    assert w.server.calls == []
+    assert w.state() == ("AWAITING", {"Awaiting Reply"}, {"FYI"})
+    assert w.opinion()[1] is False
+
+
+async def test_a_mailbox_that_goes_before_the_sign_in_ends_the_sweep(
+    db, monkeypatch,
+):
+    """(6797) The member removes the mailbox after the sweep found a due act.
+    There is no provider then, and that is no fault."""
+    import structlog
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    real = mark_done.open_mailbox
+
+    async def gone(account_id: str):
+        with db.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM email_accounts "
+                           "WHERE id = CAST(:a AS uuid)"), {"a": account_id})
+        got = await real(account_id)
+        assert got is None
+        return got
+
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        before = w.server.sign_ins
+        monkeypatch.setattr(mark_done, "open_mailbox", gone)
+        with structlog.testing.capture_logs() as logs:
+            assert await _sweep(w) == 0
+    assert w.server.sign_ins == before
+    assert [c for c in logs if "label_sweep" in c["event"]] == []

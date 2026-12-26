@@ -448,9 +448,9 @@ async def _mirror_state(
 
 async def _push_state(
     provider: Any, state: dict[str, frozenset[str]],
-    cleanup: Iterable[str] = (),
+    cleanup: Iterable[str] = (), talk: Iterable[str] = _CONVERSATION_LABELS,
 ) -> int:
-    """Send each message its whole set of conversation labels: the ones it
+    """Send each message its whole set of the labels *talk*: the ones it
     has, and the removal of the rest, and of *cleanup*. Best effort for each
     message. Returns how many messages refused."""
     refused = 0
@@ -458,14 +458,17 @@ async def _push_state(
         try:
             await provider.set_labels(
                 pmid, add=sorted(labels),
-                remove=[*(lab for lab in _CONVERSATION_LABELS
+                remove=[*(lab for lab in talk
                           if lab not in labels), *sorted(cleanup)])
         except Exception:
             refused += 1
     return refused
 
 
-async def converge(provider: Any, account_id: str, thread_id: str) -> None:
+async def converge(
+    provider: Any, account_id: str, thread_id: str,
+    only: tuple[set[str], set[str]] | None = None,
+) -> None:
     """Make the provider show the COMMITTED local labels of the thread.
 
     It reads them in a block of its own, sends them with no block open, and
@@ -481,6 +484,10 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     (``stale_labels.settle_open``). The push also takes off the cleanup labels
     that an open act took off, such as Newsletter. Each label
     that no message wears is gone, because the push names every one.
+
+    *only* is ``stale_labels.may_wear``: it sends these messages these labels
+    and nothing else. The rest can be a new choice of the member that no sync
+    read yet. Such a push proves nothing about an act, so it marks none.
     """
     sent: dict[str, frozenset[str]] | None = None
     stamp, refused = None, 0
@@ -492,11 +499,15 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
                     db, account_id, thread_id)
             else:  # the one read of before task 6501
                 state = await _mirror_state(db, account_id, thread_id)
+        if only is not None:
+            state = {p: labs & only[1] for p, labs in state.items() if p in only[0]}
         if state == sent:
             break
-        refused = await _push_state(provider, state, cleanup)
+        refused = await (
+            _push_state(provider, state, cleanup) if only is None
+            else _push_state(provider, state, (), sorted(only[1])))
         sent = state
-    if not refused:
+    if only is None and not refused:
         await stale_labels.mark_pushed(
             account_id, thread_id, stamp,
             set(_CONVERSATION_LABELS).difference(*(sent or {}).values()))
