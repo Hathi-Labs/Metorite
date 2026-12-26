@@ -205,7 +205,7 @@ async def test_an_email_act_waits_for_the_code_and_runs_once(turn_on: Any, mail:
                 await _tool(agent, "manage_inbox")(**act.arguments)
                 again = await _tool(agent, "manage_inbox")(**act.arguments)
     assert yes.used and mail.sent == [kwargs]
-    assert again == wacts.EMAIL_PARKED_TEXT, "a second call waits for its own code"
+    assert again == wacts.EMAIL_REPEAT_TEXT, "task 6849: no second code for this act"
 
 
 async def test_a_load_in_the_turn_gives_the_mail_tools_and_their_rules(turn_on: Any) -> None:
@@ -264,7 +264,12 @@ async def test_after_a_read_each_act_waits_and_then_runs_once(
                     act.card, tool=act.tool, arguments=act.arguments, without=frozenset(),
                     include=frozenset(), org=R.ORG, member=C.MEMBER, thread=C.THREAD) as yes:
                 done = await _tool(agent, name)(**act.arguments)
+                posts = len(mail.posts)
+                # Task 6849, through the pack: the same act again starts nothing.
+                # Mutation: ``repeated_act`` reads another agent name -> red.
+                repeat = await _tool(agent, name)(**act.arguments)
     assert yes.used and again.parked is None and len(mail.sent) == 1, done
+    assert repeat == wacts.EMAIL_REPEAT_TEXT and len(mail.posts) == posts
     assert "ops@contoso.test" not in str(mail.sent), "a new person got nothing"
     assert "kiran@fracktai.in" not in str(mail.sent) and "r3" not in str(mail.sent)
 
