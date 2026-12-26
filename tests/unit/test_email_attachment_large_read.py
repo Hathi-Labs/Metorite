@@ -27,9 +27,7 @@ import io
 import os
 import sys
 import time
-from contextlib import asynccontextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -44,6 +42,7 @@ from email_ingestion.providers import base as provider_base  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from gateway.routes.email.transport import attachments as m  # noqa: E402
 
+from tests.unit._attachment_provider import put_provider  # noqa: E402
 from tests.unit.test_email_attachment_text import (  # noqa: E402
     ATT_ID,
     ORG_A,
@@ -143,11 +142,7 @@ class _Saves:
 
                 return await provider_base.write_chunks(_parts(), out, max_bytes)
 
-        @asynccontextmanager
-        async def _provider_session(*_a: Any, **_k: Any):
-            yield SimpleNamespace(provider=_Provider())
-
-        monkeypatch.setattr(m, "provider_session", _provider_session)
+        put_provider(monkeypatch, _Provider())
 
 
 def _temp_files(monkeypatch) -> list[Path]:
@@ -688,11 +683,7 @@ class TestTheBudget:
         class _Provider:
             save_attachment = staticmethod(_never)
 
-        @asynccontextmanager
-        async def _session(*_a: Any, **_k: Any):
-            yield SimpleNamespace(provider=_Provider())
-
-        monkeypatch.setattr(m, "provider_session", _session)
+        put_provider(monkeypatch, _Provider())
         started = time.monotonic()
         with pytest.raises(HTTPException) as err:
             await _chat()
@@ -737,11 +728,7 @@ class TestTheCancel:
         class _Provider:
             save_attachment = staticmethod(_hang)
 
-        @asynccontextmanager
-        async def _session(*_a: Any, **_k: Any):
-            yield SimpleNamespace(provider=_Provider())
-
-        monkeypatch.setattr(m, "provider_session", _session)
+        put_provider(monkeypatch, _Provider())
         assert h is not None
         task = asyncio.ensure_future(_chat())
         await asyncio.wait_for(started.wait(), 5)
