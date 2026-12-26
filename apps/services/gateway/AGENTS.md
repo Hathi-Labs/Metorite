@@ -1028,7 +1028,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - Fences: `test_studio_rules.py`, `test_shell_needs.py`, `test_shell_needs_r8.py` (R8).
     - **BRAIN-11, the late records of a member** (`objects_store.late_timers` and `late_records`, `studio/late_records.py`). No migration and no route.
         - A timer joins when its rule names `warn_before`, `person` and `pause`. With no pause, a closed record would stay late for all time.
-        - ⚠️ `_open_timer` is the ONE check of a timer, for the bell and for this read. A change of a right goes there, never in one of the two.
+        - ⚠️ `_open_timers` is the ONE check of a timer, for the bell and for this read. A change of a right goes there, never in one of the two.
         - ⚠️ `late_timers` is one statement for all apps, and it checks no right. Its answer never reaches a member. The rights come before the limits: a timer that the member may not read takes none of the 10 places and never sets `capped`. It does use one of the 30 reads (task 6860). A full list of 200 gives one log line with a count. `late_records` checks each timer against the version that RUNS for the member, so a rule of a newer publish gives a viewer nothing.
         - ⚠️ `late_records._linked_names` reads the linked name as the MEMBER, through `invoke.CORE_NAME_SOURCES`, after the store session closes. Never read it as the owner of the app. A name that the member cannot open looks the same as no link.
         - ⚠️ `late_records` gives nothing when the member may not read the pause field. The bell does not check that field.
