@@ -156,13 +156,18 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     setBusy(false);
   };
 
+  // With no name, the server can draw nothing, and a save would then store an
+  // empty signature. So Save and "Edit as HTML" ask for it first.
+  const needsName = () => {
+    if (fields.name?.trim()) return false;
+    setNameError("Add your name. A signature needs one.");
+    document.querySelector<HTMLElement>('[data-signature-field="name"]')?.focus();
+    return true;
+  };
+
   const saveLayout = async () => {
     if (!layout || busy) return;
-    if (!fields.name?.trim()) {
-      setNameError("Add your name. A signature needs one.");
-      document.querySelector<HTMLElement>('[data-signature-field="name"]')?.focus();
-      return;
-    }
+    if (needsName()) return;
     setBusy(true);
     setError(null);
     try {
@@ -180,6 +185,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   const editAsHtml = async () => {
     const from = view === "saved" ? row : { layout, fields };
     if (!from.layout || busy) return;
+    if (view === "form" && needsName()) return;
     setBusy(true);
     clear();
     try {

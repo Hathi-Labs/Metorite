@@ -72,6 +72,7 @@ describe("the own text and the drawing are two drafts (P2-1)", () => {
     const back = goBack(goBack(goBack(html)));
     expect(viewOf(back)).toBe("html");
     // Back to the first view: the editor shows the own text again.
+    // So Save sends the own text, and never the drawing over it.
     expect(draftOf(back).html).toBe("<p>Ravi, my edit</p>");
   });
   it("gives the own text to Write my own, also after a drawing", () => {
@@ -139,6 +140,10 @@ describe("the window is wired to the steps", () => {
     expect(setup).toContain('useSignaturePreview(view === "saved" ? row.layout : null, row.fields)');
     expect(setup).toContain("<PreviewPanel drawn={savedDrawn} />");
     expect(setup).toContain("saveButton(saveReply, reply === row.reply_mode)");
+  });
+  it("asks for the name before a save and before Edit as HTML (V2)", () => {
+    expect(setup).toMatch(/const saveLayout = async \(\) => \{\s*if \(!layout \|\| busy\) return;\s*if \(needsName\(\)\) return;/);
+    expect(setup).toContain('if (view === "form" && needsName()) return;');
   });
   it("tells a screen reader which layout is chosen (P3-c)", () => {
     expect(form).toContain("aria-current={picked || undefined}");

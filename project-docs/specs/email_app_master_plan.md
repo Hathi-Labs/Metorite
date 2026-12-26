@@ -25805,7 +25805,7 @@ holds items a, b and d.
 | Phone width | The same steps, one column. The layouts show as a list |
 | No `people` row for the member | The form starts the name from the session name, else the mailbox address. Each other profile field starts empty |
 | The settings do not load | "Your signature did not load. Try again." with a "Try again" button |
-| The flag is off | The window of before SG-3b |
+| The flag is off | The window of before SG-3b, after one request |
 
 SG-3b built each state, with three exceptions. The two company states wait for SG-4: the second row,
 and the `company` half of the third. The `data:` state waits for SG-3c. Until then the editor and the
@@ -26047,7 +26047,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - `SignatureSetup.tsx` is the window, and `SignatureForm.tsx` holds its parts. `signatureForm.ts`
   holds the logic with no DOM. The editor is the same `SignatureEditor` as before.
 - No answer of today names the flag. So the window sends `GET /email/signature/settings` when it
-  opens. A 404 draws the window of before, and no other request goes. A member who may not send from
+  opens, and it shows "Loading your signature…" until the answer. A 404 draws the window of before,
+  after that one request. A member who may not send from
   the mailbox gets the same 404, and the same window.
 - The gallery draws a grey box for a logo or a photo that the member did not add. Without it, three
   layouts look the same. The box is in the gallery only, and no save sends it.
@@ -26056,8 +26057,9 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - For free HTML the reply choice shows Full and None. The free HTML has no short form, so the server
   sends the full one for `short`.
 - "Edit as HTML" starts from the drawn layout. The editor cannot hold each style of a layout, so an
-  edit can change the spacing and the colours. A save with no edit keeps the drawn HTML byte for
-  byte.
+  edit can change the spacing and the colours. With no edit, the
+  form sends the drawn HTML unchanged. The server then cleans it, as each HTML save. The clean adds
+  spaces in `style` and removes `role="presentation"`, so the stored bytes differ from the drawing.
 - The line above the editor says what the mail carries now, by the stored mode, and what a save does.
   When a free signature exists, it says that Save replaces it, and offers "Use my earlier signature".
 - "Dark" is an estimate. It inverts the colours and keeps the pictures, as some mail apps do.
@@ -26075,6 +26077,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   choice there keeps the window open while such changes exist.
 - The member's own text and the text drawn from a layout are two drafts. Back brings the own text
   back. When a changed detail replaces an edit of the drawing, the window says so.
+- "Edit as HTML" asks for the name, as Save does. With each field empty, a save could store an empty
+  signature.
 - After a save of the HTML, the window has no layout view to go back to.
 - A drag of an image in the editor writes the width and a height that keeps the ratio. This repair
   also runs with the flag off.
@@ -26484,7 +26488,7 @@ person who flips it names the flag and the box in the same message.
 | A request that names no kind keeps the body of before. A mail that comes back keeps its kind | `src/app/email/lib/composeAssistBody.test.ts`, `src/app/email/lib/sendFailure.test.ts` (SG-5c) |
 | A text from before an edit keeps its one signature in each send, save, card and schedule. In doubt the mail gets the signature of now | `tests/unit/test_email_signature_resolver.py` section 13, `tests/unit/test_email_draft_kind_r8.py` (R8), `signatureCases.json` rows m1 to m9, n1 to n12, o1 to o5 and p1 to p21 (SG-3d) |
 | A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
-| With the flag off, the window sends one probe and draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
+| With the flag off, the window sends one request and then draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
 | The form shows the fields that the renderer draws, for each layout | `signatureLayouts.json`, read by `signatureForm.test.ts` and `tests/unit/test_email_signature_render.py` (SG-3b) |
 | The saved view saves the stored signature only. An upload that ends late, a second draft and a failed refresh lose no text and keep no old signature | `src/app/email/lib/signatureWindow.test.ts`, `signatureForm.test.ts` and `signature.test.ts` (SG-3b fix round 1, vitest) |
 | The preview frame runs no script | `src/lib/htmlSinks.test.ts` and `signatureForm.test.ts` (SG-3b) |
