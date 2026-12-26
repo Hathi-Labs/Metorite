@@ -613,7 +613,7 @@ export function SeatRowCard({
   const release = releaseLabel(row.seats[0]);
   // A long label cuts the name on a phone, so the button takes its own line there.
   const longLabel = offers && seated && release !== releaseLabel(undefined);
-  // With no tier control, the row keeps the one-line layout it always had.
+  // With a plain label and no tier control, the row keeps the one-line layout.
   const wraps = moves.length > 0 || waiting !== null || longLabel;
   const seatButton = offers ? (
     <Button

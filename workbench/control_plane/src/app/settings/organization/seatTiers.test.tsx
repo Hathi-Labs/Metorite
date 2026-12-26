@@ -174,6 +174,9 @@ describe("with one tier, an app seat is named", () => {
     const html = drawn(member, [STANDARD], null);
     expect(html).toContain(`>${badge}<`);
     expect(html).toContain("Release Aroh");
+    // On a phone the button takes its own line, so the name stays whole.
+    expect(html).toContain("flex-wrap sm:flex-nowrap");
+    expect(html).toContain("w-full shrink-0 items-center justify-end gap-2 sm:w-auto");
   });
 
   it("another plan keeps the plain words", () => {
