@@ -2421,6 +2421,13 @@ tools and the acts that wait for Confirm or a reply code. It keeps the Email ass
 pack is off, or where the member has an MCP server or an API connection. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
+they spend on speech-to-text (task 6836, `customer_console.md` §6A.10d). `*` lists
+every org, and the default lists none. A recording needs a clear yes, and its file
+stays when the answer is no. The browser captions stop only for a closed org. The
+OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
+count of the meeting owners that the Console does not resolve.
+
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
 Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
 `app:<package uuid>.<object>.list` or `.get` reads the exported fields as the
