@@ -265,7 +265,8 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   return (
     <Modal {...words} onClose={onClose} footer={footer} maxWidth={width}>
       <div ref={body} tabIndex={-1} role="group" aria-label={words.title}
-        className="space-y-4 outline-none" data-signature-view={view}>
+        className="space-y-4 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        data-signature-view={view}>
         {errorText && (
           <p role="alert" data-signature-error className="text-xs text-destructive">{errorText}</p>
         )}
