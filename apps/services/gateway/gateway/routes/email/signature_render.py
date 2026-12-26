@@ -256,6 +256,13 @@ class _Values:
         self.links = _links(merged.get("links"))
         self.logo = _image(merged.get("logo"), _LOGO_BOX.get(layout, _LOGO_BOX["classic"]))
         self.photo = _image(merged.get("photo"), _PHOTO_BOX)
+        #: True when :meth:`join` put the separator between two values.
+        self.joined = False
+
+    def join(self, parts: list[str]) -> str:
+        """The values of one line, with the separator between them."""
+        self.joined = self.joined or len(parts) > 1
+        return _SEP.join(parts)
 
     def drop(self, key: str) -> None:
         if key in self.text:
@@ -311,10 +318,10 @@ def _lines(v: _Values, *, address: bool = True) -> list[str]:
             out.append(_div(_e(v.text[key]), muted))
     contact = v.phone_parts(v.accent) + v.email_part(v.accent)
     if contact:
-        out.append(_div(_SEP.join(contact), body))
+        out.append(_div(v.join(contact), body))
     web = v.website_part(v.accent) + v.link_parts(v.accent)
     if web:
-        out.append(_div(_SEP.join(web), body))
+        out.append(_div(v.join(web), body))
     if address and v.text["address"]:
         out.append(_div(_e(v.text["address"]), muted))
     return out
@@ -379,11 +386,11 @@ def _minimal(v: _Values) -> str:
         out.append(_div(_e(v.text["name"]), _font(15, v.accent, bold=True)))
     role = [_e(v.text[k]) for k in ("title", "company") if v.text[k]]
     if role:
-        out.append(_div(_SEP.join(role), _font(13, MUTED_COLOUR)))
+        out.append(_div(v.join(role), _font(13, MUTED_COLOUR)))
     contact = (v.phone_parts(v.accent) + v.email_part(v.accent)
                + v.website_part(v.accent))
     if contact:
-        out.append(_div(_SEP.join(contact), _font(13, TEXT_COLOUR)))
+        out.append(_div(v.join(contact), _font(13, TEXT_COLOUR)))
     if not out:
         return ""
     return _table(f'<tr><td style="{_style("vertical-align:top")}">{"".join(out)}</td></tr>'
@@ -417,7 +424,7 @@ def _compact(v: _Values) -> str:
         parts.append(_a(href, phone, v.accent) if href else _e(phone))
     if not parts:
         return ""
-    return _table(f'<tr><td style="{_style("vertical-align:top")}">{_SEP.join(parts)}</td></tr>')
+    return _table(f'<tr><td style="{_style("vertical-align:top")}">{v.join(parts)}</td></tr>')
 
 
 _DRAW: Mapping[str, Callable[[_Values], str]] = {
@@ -436,6 +443,20 @@ def render(
 
     Raises :class:`UnknownLayout` for a layout that is not in
     :data:`LAYOUTS`. Gives ``("", "")`` when no field has a value to show."""
+    html, _values = _drawn(layout, fields, brand)
+    return html, html_to_text(html)
+
+
+def joins_values(layout: str, fields: Mapping[str, Any] | None) -> bool:
+    """True when :func:`render` puts its separator between two values. A name
+    that holds the separator itself is one value, so it gives False."""
+    return _drawn(layout, fields, None)[1].joined
+
+
+def _drawn(
+    layout: str, fields: Mapping[str, Any] | None, brand: Mapping[str, Any] | None,
+) -> tuple[str, _Values]:
+    """The HTML of :func:`render`, and the values that it shows."""
     draw = _DRAW.get(layout) if isinstance(layout, str) else None
     if draw is None:
         raise UnknownLayout(f"Unknown signature layout: {str(layout)[:40]!r}")
@@ -445,5 +466,6 @@ def render(
         if len(html.encode("utf-8")) <= MAX_HTML_BYTES:
             break
         values.drop(key)
+        values.joined = False
         html = draw(values)
-    return html, html_to_text(html)
+    return html, values

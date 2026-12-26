@@ -14,6 +14,7 @@
  * server would accept: inventing a client-side rule the API does not enforce is
  * how a UI starts refusing valid data.
  */
+import { joinedNames } from "@/lib/joinedNotice";
 
 export type AssigneeKind = "person" | "agent" | "unknown";
 
@@ -163,6 +164,8 @@ export interface MemberAdded {
   grant_id: string;
   subject: string;
   project_id: string;
+  /** The directory name. Absent when the directory holds none (PJM-8). */
+  name?: string;
 }
 
 /**
@@ -248,6 +251,6 @@ export function pickerTakesEscape(
 /** The toast of an assign. It names the people who came into the project (PJM-4). */
 export function assignedReceipt(added?: readonly MemberAdded[] | null): string {
   if (!added?.length) return "Assignees changed";
-  const who = [...new Set(added.map((a) => a.subject))].join(", ");
+  const who = joinedNames(added);
   return `Assigned, and added ${who} to the project`;
 }

@@ -26,8 +26,8 @@
 #      heap that premerge gives to tsc (less under a limit below 24 GB). With no limit nothing changes.
 #   3. It runs the command in the systemd user slice HEAVY_SLICE
 #      (metorite-tests.slice: CPUWeight 1000, MemoryLow 8G) with
-#      `systemd-run --user --scope`. With no user manager it runs the command
-#      as it is, still in its slot.
+#      `systemd-run --user --scope`. With no user manager at the end of the wait it
+#      runs the command as it is, still in its slot.
 #      While it waits, it says so at the start and then every 5 minutes.
 #   4. It appends one line to HEAVY_LOG (~/lanes/heavy.tsv):
 #      <UTC start>\t<user>\t<slot>\t<wait s>\t<run s>\t<rc>\t<cwd>\t<command>
@@ -86,23 +86,30 @@ if [ "${HEAVY_NESTED:-1}" != 0 ] && in_a_slot; then
   exec "$@"
 fi
 
-runner=()
-# A reachable user manager (it may read "degraded"): run in the tests slice.
-if [ "$USE_SYSTEMD" = 1 ] && command -v systemd-run >/dev/null 2>&1 \
-   && systemctl --user show-environment >/dev/null 2>&1; then
-  runner=(systemd-run --user --scope --quiet --collect "--slice=$SLICE" --)
-fi
-
-# The cgroup that the job will run under. With systemd-run it is the user manager
-# and not the cgroup of this shell. HEAVY_CGROUP_ROOT and HEAVY_CGROUP_PATH: a test.
+# HEAVY_CGROUP_ROOT and HEAVY_CGROUP_PATH: a test.
 CG_ROOT="${HEAVY_CGROUP_ROOT:-/sys/fs/cgroup}"
-CG_PATH="${HEAVY_CGROUP_PATH:-}"
-if [ -z "$CG_PATH" ]; then
+# pick_runner: sets runner, and CG_PATH, the cgroup that the job will run under. With
+# systemd-run it is the user manager and not the cgroup of this shell. It runs again at
+# the end of the wait: on 2026-12-25 the kernel killed the user manager, and each job
+# that waited then ended with exit 1 and no run (task 6806).
+pick_runner() {
+  local uid
+  runner=()
+  # A reachable user manager (it may read "degraded"): run in the tests slice.
+  # --foreground: without it, Ctrl-C does not reach a check that hangs.
+  if [ "$USE_SYSTEMD" = 1 ] && command -v systemd-run >/dev/null 2>&1 \
+     && timeout --foreground 10 systemctl --user show-environment >/dev/null 2>&1; then
+    runner=(systemd-run --user --scope --quiet --collect "--slice=$SLICE" --)
+  fi
+  CG_PATH="${HEAVY_CGROUP_PATH:-}"
+  [ -z "$CG_PATH" ] || return 0
   uid="$(id -u)"
   [ "${#runner[@]}" -gt 0 ] && CG_PATH="/user.slice/user-$uid.slice/user@$uid.service"
   [ -n "$CG_PATH" ] && [ -d "$CG_ROOT$CG_PATH" ] \
     || CG_PATH="$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | head -1)"
-fi
+}
+pick_runner
+had_manager=${#runner[@]}
 
 # cgroup_room: sets ROOM_MB, the least room in MB under a memory.max from CG_PATH up to
 # the root, and LIMIT_MB, the lowest memory.max. Both stay empty when no level has a limit
@@ -133,16 +140,20 @@ cgroup_room() {
   done
 }
 
-cgroup_room
-if [ -n "$LIMIT_MB" ]; then
+# set_floor: sets FLOOR_MB from LIMIT_MB. pick_runner can change the limit during the wait.
+set_floor() {
+  FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-4096}"
+  [ -n "$LIMIT_MB" ] || return 0
   # A small limit (a 6 GB container) can never show 6 GB of room. The default floor is then
   # a quarter of the limit, and no floor is over half of it: a wait must be able to end.
   FLOOR_MB=$((LIMIT_MB / 4)); [ "$FLOOR_MB" -gt 6144 ] && FLOOR_MB=6144
-  SLOTS="${HEAVY_SLOTS:-2}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-$FLOOR_MB}"
+  FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-$FLOOR_MB}"
   [ "$FLOOR_MB" -gt $((LIMIT_MB / 2)) ] && FLOOR_MB=$((LIMIT_MB / 2))
-else
-  SLOTS="${HEAVY_SLOTS:-3}"; FLOOR_MB="${HEAVY_MEM_FLOOR_MB:-4096}"
-fi
+  return 0
+}
+
+cgroup_room
+SLOTS="${HEAVY_SLOTS:-$([ -n "$LIMIT_MB" ] && echo 2 || echo 3)}"
 case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy.sh: HEAVY_SLOTS must be a whole number above 0" >&2; exit 2 ;; esac
 
 # The directory is shared by every user: sticky and world-writable, like /tmp.
@@ -243,11 +254,13 @@ while :; do
 done
 { echo "$SLOT" > "$waiter"; } 2>/dev/null
 told=""
-while free_mem; [ "$FREE_MB" -lt "$FLOOR_MB" ]; do
+while pick_runner; free_mem; set_floor; [ "$FREE_MB" -lt "$FLOOR_MB" ]; do
   tell "$FREE_SRC is $FREE_MB MB, under the floor of $FLOOR_MB MB. Waiting."
   sleep "$POLL"
 done
 rm -f "$waiter"
+[ "$had_manager" = 0 ] || [ "${#runner[@]}" -gt 0 ] \
+  || echo "heavy.sh: the systemd manager of this user answered before the wait and does not answer now. The command runs with no slice." >&2
 began=$(date +%s)
 wait_s=$((began - start))
 
@@ -282,6 +295,9 @@ wait "$child"; rc=$?
 [ "$stopped" = 0 ] || { wait "$child"; rc=$?; }
 # A trap ends `wait` early. Wait again until the command is gone, and keep its own code.
 while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+# When the signal interrupts `wait` in the instant that the command ends, bash 5.2 loses the
+# code for good and gives -1. Report 143, the code of a job that a signal stopped.
+[ "$rc" != -1 ] || rc=143
 ended=$(date +%s)
 # When the kernel kills one process of a scope, systemd stops the whole scope with TERM.
 if [ "$stopped" = 0 ] && { [ "$rc" = 143 ] || [ "$rc" = 137 ]; }; then

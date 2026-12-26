@@ -9103,10 +9103,22 @@ _CORE_READ_WORDS = {
 }
 
 
-def _core_reads(ops: list[str]) -> tuple[list[str], list[str]]:
-    """The words of the core reads of *ops*, each once, and the other ops."""
+#: BRAIN-8c: what a core write of another app does, in words. The twin is
+#: ``CORE_WRITE_WORDS`` in ``installWords.ts``.
+_CORE_WRITE_WORDS = {
+    "crm.update_deal": "Changes CRM deals",
+    "projects.create_task": "Adds project tasks",
+}
+_CORE_WRITE_HOW = "after an approval each time, with the access of the person who uses it."
+
+
+def _core_reads(ops: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The words of the core reads and of the core writes of *ops*, each once,
+    and the other ops."""
     reads = dict.fromkeys(_CORE_READ_WORDS[o] for o in ops if o in _CORE_READ_WORDS)
-    return list(reads), [o for o in ops if o not in _CORE_READ_WORDS]
+    writes = dict.fromkeys(_CORE_WRITE_WORDS[o] for o in ops if o in _CORE_WRITE_WORDS)
+    return list(reads), list(writes), [
+        o for o in ops if o not in _CORE_READ_WORDS and o not in _CORE_WRITE_WORDS]
 
 
 def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
@@ -9146,7 +9158,7 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         read_lines.append(f"{_pand([plural(o) for o in reads])}.")
     if _pnames(consent.get("links")):
         read_lines.append(f"Records of other apps: {_pnames(consent.get('links'))}.")
-    core, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
+    core, core_writes, other_ops = _core_reads(_plist(get("sends").get("door_ops")))
     if core:
         read_lines.append(f"With the access of the person who uses it: {', '.join(core)}.")
     apps: dict[str, list[str]] = {}
@@ -9162,6 +9174,7 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         if isinstance(row, dict) and isinstance(row.get("object"), str):
             verbs = list(dict.fromkeys(_PLAIN_VERBS.get(o, _pname(o)) for o in _plist(row.get("ops"))))
             changes.append(f"{_pcap(_pand(verbs or ['changes']))} {noun(row['object'])}.")
+    changes.extend(f"{words}, {_CORE_WRITE_HOW}" for words in core_writes)
     if not _consent_empty(get("hooks")):
         changes.append("Adds parts to the shell or to other apps.")
 
@@ -9907,10 +9920,11 @@ _OTHER_APP = "another app"
 
 
 def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
-    """*read* with the UUID of each other app replaced by its name and its owner
+    """*read* with the UUID of each other app replaced by its owner and its name
     (BRAIN-9a), or by "another app" when the answer has no name for it. It is the twin
-    of ``namedApps`` in ``installConsent.ts``. The name comes from the author of that
-    app, so the owner always stands after it, and the name cannot close its quotes."""
+    of ``namedApps`` in ``installConsent.ts``. The author of that app chooses the name, so
+    the owner stands before it (task 6835). The gateway takes each quote and each bracket
+    out of the name (``app_exports.app_names``)."""
     consent_in = read["consent"]
     rows = consent_in.get("app_reads")
     if not isinstance(rows, list):
@@ -9924,7 +9938,7 @@ def _named_apps(read: dict[str, Any]) -> dict[str, Any]:
         if not (isinstance(name, str) and name and isinstance(owner, str) and owner):
             return _OTHER_APP
         plain = name.replace('"', "")
-        return f'"{plain}" (owner {owner})'
+        return f'{owner}\'s app "{plain}"'
 
     named = [{**r, "app": shown(r.get("app"))} if isinstance(r, dict) else r for r in rows]
     widens = read["widens"]
@@ -15792,11 +15806,12 @@ _PPL_UNSAFE_NAME = "a name that cannot be shown safely"
 _PPL_PAUSED = ("Paused: The app is paused, so nobody can use it now. Who has it now, and what each "
                "person may do in it after the pause, is not known.")
 _PPL_PAUSED_BACK = ("Paused: The app is paused, so nobody can use it now. Who keeps it after the "
-                    "pause, and which roles go, is not known.")
+                    "pause, and which {other}roles go, is not known.")
 #: What a new share gives. A role for everyone or for a team stays in the app (``roles_back``).
-_PPL_LATER = ("Later: A role that you gave to a person by name on your share does not come back "
-              "with a new share.")
-_PPL_NAMED_ROLE = "A role that you gave to this person by name on your share goes too"
+_PPL_LATER = "Later: A new share does not bring back an entry in the role list of your share."
+#: It names the list, because the install of a team has a list of its own. It says no more
+#: about the role, because a team install in front can stop the role of the share.
+_PPL_NAMED_ROLE = "Your entry for this person in the role list of your share goes"
 #: Why an install or a person does not get the app now (``audience.py``), in plain words.
 _PPL_WHY = {
     "app_paused": "the app is paused", "install_paused": "the install is paused",
@@ -15942,9 +15957,13 @@ def _and_list(parts: list[str]) -> str:
 
 
 def _ppl_rights(p: dict[str, Any]) -> str:
-    """What the roles of a person let them do with the records. ``can_save`` and
-    ``can_delete`` each stand alone, and the app still checks each record."""
-    return {(False, False): "cannot add, edit or delete records",
+    """What the roles of a person let them do with the records, after "and" or "but".
+    ``can_save`` and ``can_delete`` each stand alone, and the app still checks each
+    record. A role that saves nothing says so of the app, because the role has a name
+    such as «editor»."""
+    if p["roles"] and not p["can_save"] and not p["can_delete"]:
+        return "but this app lets them add, edit or delete no records"
+    return "and " + {(False, False): "cannot add, edit or delete records",
             (True, False): "may add or edit some records, but cannot delete any",
             (False, True): "may delete some records, but cannot add or edit any",
             (True, True): "may add, edit and delete some records"}[p["can_save"], p["can_delete"]]
@@ -15977,8 +15996,8 @@ def _ppl_share_words(p: dict[str, Any], live: Any, paused: bool) -> str:
         out.append("Has a share from you already, so nothing changes")
     elif opens is not None:
         out.append(f"After the share, gets it {_ppl_way(gets, live)}")
-    out.append(f"Gets {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-               else f"Gets no role, and {_ppl_rights(p)}")
+    out.append(f"Gets {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
+               else f"Gets no role, {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 
@@ -16001,8 +16020,8 @@ def _ppl_unshare_words(p: dict[str, Any], live: Any, paused: bool) -> str:
     if p["named_role"] and not set(p["roles_lost"] or []) - set(p["roles_back"] or []):
         out.append(_PPL_NAMED_ROLE)
     if not paused and p["keeps"] is not None:
-        out.append(f"Keeps {_ppl_roles(p['roles'])}, and {_ppl_rights(p)}" if p["roles"]
-                   else f"Has no role then, and {_ppl_rights(p)}")
+        out.append(f"Keeps {_ppl_roles(p['roles'])}, {_ppl_rights(p)}" if p["roles"]
+                   else f"Has no role then, {_ppl_rights(p)}")
     return ". ".join(out) + "."
 
 
@@ -16032,13 +16051,14 @@ def _ppl_share_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
 def _ppl_unshare_rows(data: dict[str, Any]) -> list[tuple[str, str]]:
     from acb_common.brand import product_name
 
-    live, paused = data["version"], data["paused"]
+    live, paused, people = data["version"], data["paused"], data["people"]
+    named = any(p["named_role"] for p in people)
     return [
         ("app", f"App: {_ppl_safe(data.get('app_name'), 'an app with no name', strict=False)}"),
-        *([("paused", _PPL_PAUSED_BACK)] if paused else []),
+        *([("paused", _PPL_PAUSED_BACK.format(other="other " if named else ""))] if paused else []),
         *((f"person{n}", f"Person {n}: {_ppl_unshare_words(p, live, paused)}")
-          for n, p in enumerate(data["people"], start=1)),
-        *([("later", _PPL_LATER)] if any(p["named_role"] for p in data["people"]) else []),
+          for n, p in enumerate(people, start=1)),
+        *([("later", _PPL_LATER)] if named else []),
         ("message", f"Message: {product_name()} sends them no message."),
     ]
 

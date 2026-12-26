@@ -383,6 +383,31 @@ async def _persist_rotated_creds(db: Any, store: Any, account_id: str, provider)
         )
 
 
+@asynccontextmanager
+async def signed_in_provider(
+    provider: Any, store: Any, account_id: str, *,
+    refused: str = "Email account authentication failed — reconnect.",
+):
+    """*provider*, signed in, with NO session open (EM-T4a-4).
+
+    Enter it after the session that loaded the mailbox is closed. A refused
+    sign-in is 401 with the text *refused*. A new session stores a rotated
+    token, also when the call failed. A failed store never fails the request.
+    """
+    try:
+        if not await provider.authenticate():
+            raise HTTPException(status_code=401, detail=refused)
+        yield provider
+    finally:
+        try:
+            if provider.credentials_dirty():
+                async with _tenant_session() as db:
+                    await _persist_rotated_creds(db, store, account_id, provider)
+        except Exception as exc:  # the type only: the text can hold a token
+            _log.warning("email.creds_persist_failed", account_id=account_id,
+                         error=type(exc).__name__)
+
+
 @dataclass
 class ProviderSession:
     """The live handle yielded by :func:`provider_session`.
