@@ -341,8 +341,9 @@ def _refuse_retired_agent(agent: str) -> None:
         raise NodeExecutionError(RETIRED_AGENT_MESSAGE)
 
 
-def _agent_runner(workflow_id: str) -> Any:
-    """The agent node's seam, with this workflow's billing member bound in."""
+def _agent_runner(workflow_id: str, organization_id: str | None) -> Any:
+    """The agent node's seam, with this workflow's billing member and the
+    run's organization bound in."""
 
     async def _run_agent_node(agent: str, message: str, model: str | None) -> str:
         # WFC-5: first, before the billing member read and `run_agent`, so a
@@ -368,6 +369,7 @@ def _agent_runner(workflow_id: str) -> Any:
             # stops a solo chat's bit from reaching the node.
             result = await run_agent(
                 agent, payload, model=model, session_user=member, solo_room=False,
+                organization_id=organization_id,
             )
         except AgentRunError as exc:
             raise NodeExecutionError(f"agent '{agent}' failed: {exc}") from exc
@@ -799,7 +801,7 @@ def build_node_services(
     that the stored level cleared, and its default clears none.
     """
     return NodeServices(
-        run_agent=_agent_runner(workflow_id),
+        run_agent=_agent_runner(workflow_id, organization_id),
         run_tool=_tool_runner(workflow_id, organization_id),
         get_module_code=_module_code_reader(organization_id),
         actor=actor,

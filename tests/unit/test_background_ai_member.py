@@ -118,7 +118,7 @@ def _run_node(workflow_id: str, *, bound: dict | None = None):
         with run_context_scope():
             if bound:
                 bind_run_context(**bound)
-            node = service._agent_runner(workflow_id)
+            node = service._agent_runner(workflow_id, None)
             with contextlib.suppress(_Stop):
                 await node("some-agent", "hello", None)
 
@@ -219,10 +219,14 @@ class TestTheWorkflowAgentNode:
 
         monkeypatch.setattr(service, "_get_db", _db)
         monkeypatch.setattr(executor, "run_agent", _fake_run_agent)
-        asyncio.run(service._agent_runner("wf")("a", "m", None))
+        # Through the builder, so the fence holds the wiring of the node too.
+        nodes = service.build_node_services("actor", "wf", "org-of-the-run")
+        asyncio.run(nodes.run_agent("a", "m", None))
         payload, kw = calls[0]
         assert "user_email" not in payload and "user_id" not in payload
         assert kw["session_user"] == "owner@acme.com"
+        # The node acts in the org of the workflow run (task 6833).
+        assert kw["organization_id"] == "org-of-the-run"
 
 
 class TestTheWholeWorkflowRunActsForItsMember:

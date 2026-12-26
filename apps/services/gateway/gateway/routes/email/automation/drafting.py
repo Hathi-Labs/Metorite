@@ -2354,7 +2354,10 @@ async def _run_consult(agent: str, question: str, user_email: str) -> str:
     from acb_skills import tool_packs
     from orchestrator.executor import run_agent  # noqa: PLC0415
 
-    if tool_packs.specialists_retired_on(current_tenant()):
+    # R5: the org of the request or of the rule run, bound by the server
+    # (task 6833). Read here: a slot holds the leaf call only.
+    org = current_tenant()
+    if tool_packs.specialists_retired_on(org):
         from orchestrator import consult  # noqa: PLC0415
 
         try:
@@ -2366,7 +2369,9 @@ async def _run_consult(agent: str, question: str, user_email: str) -> str:
                       reason=str(exc)[:160])
     with _consult_no_egress(user_email):
         async with llm_slot():
-            res = await run_agent(agent, {"message": question, "user_email": user_email})
+            res = await run_agent(
+                agent, {"message": question, "user_email": user_email},
+                organization_id=org)
     if not isinstance(res, dict):
         return ""
     return str(res.get("answer") or res.get("result") or "")

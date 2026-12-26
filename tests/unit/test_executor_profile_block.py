@@ -532,7 +532,7 @@ def test_a_workflow_agent_node_started_from_a_solo_chat_is_not_solo(monkeypatch)
         return MEMBER
 
     monkeypatch.setattr(service, "_workflow_billing_member", member)
-    out = _in_a_solo_chat(lambda: service._agent_runner("wf")("orchestrator", "m", None))
+    out = _in_a_solo_chat(lambda: service._agent_runner("wf", None)("orchestrator", "m", None))
     assert out == "ok"
     assert seen == [("orchestrator", False)]
 
