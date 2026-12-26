@@ -904,6 +904,9 @@ class AgentPlaceOut(BaseModel):
     kind: str | None = None
     state: str | None = None
     price: str | None = None
+    # FORGE-8c (§11.4). On a hidden token of a machine with a Foreman: the id of
+    # the row that stands for the machine. Absent on each other row.
+    same_as: str | None = None
 
 
 #: CLD-1. The keys of a place that leave the answer while the flag is off.
@@ -911,10 +914,14 @@ _GROUPED_KEYS = ("group", "kind", "state", "price")
 
 
 def _as_before(connection: dict[str, Any], grouped: bool) -> dict[str, Any]:
-    """CLD-1. With the flag off, a place reads as it did before."""
+    """CLD-1. With the flag off, a place reads as it did before. FORGE-8c: the
+    key ``same_as`` is there only with a value."""
+    place = connection.get("place") or {}
+    if place.get("same_as") is None:
+        place.pop("same_as", None)
     if not grouped:
         for key in _GROUPED_KEYS:
-            (connection.get("place") or {}).pop(key, None)
+            place.pop(key, None)
     return connection
 
 
@@ -1136,7 +1143,7 @@ async def _seats_of(
     from gateway.routes.projects import agent_run_starts
 
     seen: dict[str, datetime] = {}
-    agents: dict[str, str] = {}
+    agents: dict[str, frozenset[str]] = {}
     try:
         seen = await box_health.own_seats(email, runners)
         boxes = [r.id for r in rows if r.credential == "box" and r.id not in seen]
@@ -1145,7 +1152,7 @@ async def _seats_of(
                 email, list(seen), boxes, now - agent_places.RUN_WINDOW)
     except Exception as exc:
         _log.warning("agent_access.seats_read_failed", error=type(exc).__name__)
-    return {cid: agent_places.SeatUse(at, frozenset({agents[cid]} if cid in agents else ()))
+    return {cid: agent_places.SeatUse(at, agents.get(cid, frozenset()))
             for cid, at in seen.items()}
 
 

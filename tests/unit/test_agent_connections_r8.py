@@ -724,6 +724,10 @@ class TestAMachineWithAForeman:
         rows = (await _as(live, MEMBER, "GET", MEMBER_LIST)).json()["connections"]
         place = next(r["place"] for r in rows if r["id"] == machines.seat)
         assert (place["name"], place["starts"]) == ("vj-pc", "now")
+        # The hidden agent token names the row of its machine, for the chat. No
+        # other row has the key.
+        assert {r["id"]: r["place"]["same_as"] for r in rows if "same_as" in r["place"]} == {
+            machines.agents: machines.seat}
 
     async def test_each_member_gets_the_own_machine_only(self, live, machines) -> None:
         assert await _offered(live, OTHER) == {machines.other}
@@ -762,6 +766,9 @@ class TestAMachineWithAForeman:
         assert await _offered(live, MEMBER) == {machines.agents}
         assert await _offered(live, OTHER) == set()
         assert calls == []
+        rows = (await _as(live, MEMBER, "GET", MEMBER_LIST)).json()["connections"]
+        assert all(set(r["place"]) == {"name", "detail", "starts", "starts_text", "offer", "order"}
+                   for r in rows)
 
     async def test_a_failed_read_of_the_machines_keeps_the_list(
             self, live, machines, monkeypatch) -> None:

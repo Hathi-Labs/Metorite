@@ -260,6 +260,13 @@ class _Place(NamedTuple):
     row: dict[str, Any]
     #: CLD-1: the group of the picker, or empty (``FORGE_PLACES_ORGS`` off).
     group: str = ""
+    #: FORGE-8c: the hidden sign-ins of the same machine. A claim moves a run
+    #: from the machine to its agent token, so the last run can name one.
+    twins: frozenset[str] = frozenset()
+
+    def holds(self, connection_id: str) -> bool:
+        """True when a run of *connection_id* ran on this machine."""
+        return connection_id == self.id or connection_id in self.twins
 
 
 def _place_of(row: dict[str, Any]) -> _Place | None:
@@ -275,6 +282,18 @@ def _place_of(row: dict[str, Any]) -> _Place | None:
                   str(place.get("group") or ""))
 
 
+def _with_twins(place: _Place, twins: list[dict[str, Any]]) -> _Place:
+    """*place* with the hidden sign-ins of its machine (FORGE-8c).
+
+    A machine that runs the Foreman holds a runner token, and that token opens
+    no project at all. Its agent works with the other token, so :func:`_may_open`
+    reads the reach of that one. With none or two, the reach is not known here,
+    and the server holds the rule."""
+    if "box:runner" in (place.row.get("scopes") or []):
+        place = place._replace(row=twins[0] if len(twins) == 1 else {})
+    return place._replace(twins=frozenset(str(row.get("id") or "") for row in twins))
+
+
 async def _places() -> tuple[list[_Place], str]:
     """The places of the member, the first one first. Or none, and why."""
     from acb_skills.integrations_admin_tools import my_agent_connections
@@ -282,7 +301,12 @@ async def _places() -> tuple[list[_Place], str]:
     rows, why = await my_agent_connections()
     if why:
         return [], why
-    found = [p for row in rows if (p := _place_of(row)) is not None]
+    twins: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if isinstance(place := row.get("place"), dict) and (stands := place.get("same_as")):
+            twins.setdefault(str(stands), []).append(row)
+    found = [_with_twins(p, twins.get(p.id, []))
+             for row in rows if (p := _place_of(row)) is not None]
     return sorted(found, key=lambda p: p.order), "" if found else NO_PLACE
 
 
@@ -332,7 +356,7 @@ async def _pick_place(wanted: str, places: list[_Place]) -> _Place | str:
     ready = [p for p in places if p.starts == _NOW]
     if ready:
         last = await _last_place() if len(ready) > 1 else ""
-        return next((p for p in ready if p.id == last), ready[0])
+        return next((p for p in ready if p.holds(last)), ready[0])
     return (f"No machine of the member starts an agent right now:\n{_place_list(places)}\n"
             f"Tell the member, and ask if one of these is right. {HOW_TO_CONNECT}")
 
@@ -863,7 +887,7 @@ async def agent_places() -> str:
     last = await _last_place()
     out = [legend(), f"Machines where the member can start an agent: {len(places)}."]
     for place in places:
-        mark = " · used last" if place.id == last else ""
+        mark = " · used last" if place.holds(last) else ""
         out += [f"{_place_line(place)}{mark}", f"    place_id: {place.id}"]
     return "\n".join(out)
 

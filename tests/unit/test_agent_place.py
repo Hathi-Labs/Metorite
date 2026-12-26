@@ -243,6 +243,34 @@ class TestAMachineWithAForeman:
         rows[0].last_used_at = ago(days=3)
         assert shown(seated(rows, {"s": ap.SeatUse(ago(days=2))})) == ["s"], "one row, always"
 
+    @pytest.mark.parametrize("later", [timedelta(seconds=50), timedelta(hours=23)])
+    def test_a_stamp_a_little_later_proves_no_use_after_the_foreman(self, later) -> None:
+        """A PC that goes off stops both tokens at about one time. Each stamp
+        moves about once a minute, so either one can be the later one."""
+        rows = [box("a", "vj-pc", ago(days=2) + later),
+                box("s", "vj-pc", ago(days=2), scopes=RUNNER)]
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(days=2))})) == ["s"]
+
+    def test_each_agent_token_of_a_machine_goes(self) -> None:
+        """An old agent token that nobody revoked is of the machine too. The one
+        row also holds when the agent token stands for a gone Foreman."""
+        rows = [box("a", "new agents", ago(seconds=5)), box("b", "old agents", ago(days=5)),
+                box("s", "vj-pc", ago(days=2), scopes=RUNNER)]
+        both = frozenset({"a", "b"})
+        live = seated(rows, {"s": ap.SeatUse(ago(minutes=1), both)})
+        assert shown(live) == ["s"]
+        assert (live["a"]["same_as"], live["b"]["same_as"]) == ("s", "s")
+        gone = seated(rows, {"s": ap.SeatUse(ago(days=2), both)})
+        assert shown(gone) == ["a"]
+        assert (gone["s"]["same_as"], gone["b"]["same_as"]) == ("a", "a")
+
+    def test_only_a_hidden_token_of_a_known_machine_names_its_row(self) -> None:
+        rows = [box("a", "vj-pc", ago(minutes=1)), box("s", "vj-pc", ago(minutes=1), scopes=RUNNER),
+                box("x", "vps", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1))})
+        assert {i for i, p in got.items() if "same_as" in p} == {"a"}
+        assert not any("same_as" in p for p in places(rows).values()), "with no seats, as before"
+
     def test_an_old_seat_of_a_machine_goes_when_a_new_one_works(self) -> None:
         """A new runner token under another name, with the old one not revoked."""
         rows = [box("a", "my laptop", ago(days=9)),
@@ -252,6 +280,7 @@ class TestAMachineWithAForeman:
         got = seated(rows, {"old": ap.SeatUse(ago(days=2), both),
                             "new": ap.SeatUse(ago(minutes=1), both)})
         assert shown(got) == ["new"]
+        assert (got["old"]["same_as"], got["a"]["same_as"]) == ("new", "new")
 
     def test_two_live_machines_with_one_agent_token_both_stay(self) -> None:
         rows = [box("a", "agents", ago(minutes=1)),
@@ -260,6 +289,7 @@ class TestAMachineWithAForeman:
         got = seated(rows, {"p": ap.SeatUse(ago(minutes=1), frozenset("a")),
                             "q": ap.SeatUse(ago(minutes=2), frozenset("a"))})
         assert shown(got) == ["p", "q"]
+        assert "same_as" not in got["a"], "it is of two machines, so it names none"
 
     def test_the_chat_takes_the_machine(self) -> None:
         """The chat reads ``offer`` alone (``skill_projects.agent_starts``)."""

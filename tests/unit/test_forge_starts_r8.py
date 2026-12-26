@@ -1082,6 +1082,37 @@ class TestTheOfferedMachine:
                 c.execute(text("DELETE FROM agent_connection WHERE id = ANY(CAST(:i AS uuid[]))"),
                           {"i": [agents, spare, runner]})
 
+    async def test_each_agent_token_of_a_seat_links(self, f) -> None:
+        """Two agent tokens claimed orders of one seat. Both are of that
+        machine, and not only the one of the newest order."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        p = f.p
+        tokens = [_box_token(p, p.org_a, f.a_email, n, "projects:read", "projects:write")
+                  for n in ("old agents", "new agents")]
+        try:
+            async with _session(p) as call:
+                for n, token in enumerate(tokens):
+                    task = _claimable_task(p, p.org_a, f.a_email, n=68_310 + n, grant=f.a_email)
+                    got = await order(call, f.a, task, f.seat_a)
+                    assert got.status_code == 201, got.text
+                    with p.admin_engine.begin() as c:
+                        c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:c AS uuid)"
+                                       " WHERE id = CAST(:r AS uuid)"),
+                                  {"c": token, "r": got.json()["run"]["id"]})
+                scope = bind_tenant(p.org_a)
+                try:
+                    found = await starts.seat_agents(
+                        f.a_email, [f.seat_a], tokens, datetime.now(UTC) - timedelta(days=30))
+                finally:
+                    release_tenant(scope)
+            assert found == {f.seat_a: frozenset(tokens)}
+        finally:
+            with p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_agent_runs"))
+                c.execute(text("DELETE FROM agent_connection WHERE id = ANY(CAST(:i AS uuid[]))"),
+                          {"i": tokens})
+
     async def _sync(self, f: Any, runner: str, task: str) -> dict[str, Any]:
         """The orders of one sync of the seat, as ``foreman_sync`` asks for them."""
         from acb_common.db import bind_tenant, release_tenant
@@ -1124,5 +1155,5 @@ class TestTheOfferedMachine:
                 tenant_b = await starts.seat_agents(f.a_email, [f.seat_a], [f.bare_a], since)
             finally:
                 release_tenant(scope)
-        assert mine == {f.seat_a: f.bare_a}
+        assert mine == {f.seat_a: frozenset({f.bare_a})}
         assert other == {} and tenant_b == {}

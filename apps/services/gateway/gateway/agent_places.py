@@ -106,7 +106,7 @@ class SeatUse:
 
     *seen* is the last sync of the Foreman, by the clock of the server.
     *agents* are the box connections that claimed a start order of this seat:
-    the second token of the same machine (spec §4.2).
+    the agent tokens of the same machine (spec §4.2).
     """
 
     seen: datetime
@@ -242,21 +242,36 @@ def _one_row_per_machine(
     ``host_label``: the machine sends it, so one machine could hide another.
 
     A Foreman that is silent for :data:`FOREMAN_GONE` is gone. Then its seat
-    goes when the agent token was used since, or when a newer seat of the same
-    machine took the token.
+    goes when the agent token was used :data:`FOREMAN_GONE` after the last
+    sync, or when a newer seat of the same machine took the token. The two
+    stamps of a machine that goes off lie about a minute apart, in any order,
+    so a later stamp alone proves nothing.
+
+    A row that goes gets ``same_as``, the row that stands for its machine. A
+    claim moves a run from the seat to the agent token, so a reader of the runs
+    needs it. A token that two live machines share gets none.
     """
     boxes = [d for d in drafts if d["box"] and d["offer"] and not d["seat"]]
-    taken: set[str] = set()
+    taken: dict[str, set[str]] = {}
     for seat in sorted((d for d in drafts if d["seat"]), key=lambda d: d["_use"], reverse=True):
         twins = [d for d in boxes if d["id"] in seats[seat["id"]].agents
                  or d["name"].lower() == seat["name"].lower()]
-        if now - seat["_use"] > FOREMAN_GONE and any(
-                d["id"] in taken or d["_use"] > seat["_use"] for d in twins):
-            seat["offer"] = False
-            continue
+        stands = {seat["id"]}
+        if now - seat["_use"] > FOREMAN_GONE:
+            newer = {i for d in twins for i in taken.get(d["id"], ())}
+            used = {d["id"] for d in twins if d["_use"] - seat["_use"] > FOREMAN_GONE}
+            if newer or used:
+                stands = newer or used
+                seat["offer"] = False
+                taken[seat["id"]] = stands
+                twins = [d for d in twins if d["id"] not in stands]
+        # Another token of a machine whose row is known goes too: one row.
         for d in twins:
             d["offer"] = False
-            taken.add(d["id"])
+            taken.setdefault(d["id"], set()).update(stands)
+    for d in drafts:
+        if len(stands := taken.get(d["id"], set())) == 1:
+            d["same_as"] = next(iter(stands))
 
 
 def make_places(
@@ -317,7 +332,7 @@ def make_places(
             "offer": offer, "_kind": group_kind,
             "_use": last_use or created, "_created": created,
             "anonymous": (not is_box) and len(hosts) != 1,
-            "box": is_box, "seat": seat is not None,
+            "box": is_box, "seat": seat is not None, "same_as": None,
         })
     _one_row_per_machine(drafts, seats, now)
     # Two rows with one name: only the newer one is offered.
@@ -342,6 +357,7 @@ def make_places(
         d["id"]: {
             "name": d["name"], "detail": d["detail"], "starts": d["starts"],
             "starts_text": d["starts_text"], "offer": d["offer"], "order": i,
+            **({"same_as": d["same_as"]} if d["same_as"] else {}),
             **(_grouped_fields(d["starts"], d["_kind"]) if grouped else {}),
         }
         for i, d in enumerate(drafts)

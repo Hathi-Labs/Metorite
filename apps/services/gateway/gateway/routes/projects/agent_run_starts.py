@@ -479,13 +479,13 @@ _CHILD_PROJECTS_SQL = (
 )
 
 
-#: FORGE-8c (§11.4). The box connection that claimed the newest claimed order
-#: of each seat, for the one row of a machine. A claim moves the run from the
+#: FORGE-8c (§11.4). Each box connection that claimed an order of each seat,
+#: for the one row of a machine. A machine can hold more than one agent token,
+#: such as an old one that nobody revoked. A claim moves the run from the
 #: seat to the connection of the agent (``agent_runs.take_seat_run``).
 #: ``pm_agent_runs_member`` (organization, member, created_at) serves it.
 _SEAT_AGENTS_SQL = (
-    "SELECT DISTINCT ON (s.seat_connection_id)"
-    "       CAST(s.seat_connection_id AS text) AS seat,"
+    "SELECT DISTINCT CAST(s.seat_connection_id AS text) AS seat,"
     "       CAST(r.connection_id AS text) AS agent"
     "  FROM pm_agent_runs r JOIN pm_agent_run_starts s ON s.run_id = r.id"
     f" WHERE r.organization_id = {BOUND_ORG_SQL}"
@@ -493,19 +493,23 @@ _SEAT_AGENTS_SQL = (
     "   AND r.created_at >= :since AND r.task_id IS NOT NULL"
     "   AND s.seat_connection_id = ANY(CAST(:seats AS uuid[]))"
     "   AND r.connection_id = ANY(CAST(:boxes AS uuid[]))"
-    " ORDER BY s.seat_connection_id, s.made_at DESC, s.id DESC"
 )
 
 
-async def seat_agents(me: str, seats: list[str], boxes: list[str], since: Any) -> dict[str, str]:
-    """FORGE-8c. For each of *seats*, the one of *boxes* that claimed its
-    newest claimed order since *since*. *me* is the member of the session.
+async def seat_agents(
+    me: str, seats: list[str], boxes: list[str], since: Any,
+) -> dict[str, frozenset[str]]:
+    """FORGE-8c. For each of *seats*, those of *boxes* that claimed an order
+    of it on a run made since *since*. *me* is the member of the session.
     Display data only: it hides a second row, and it opens nothing."""
     async with _tenant_session() as db:
         rows = (await db.execute(text(_SEAT_AGENTS_SQL), {
             "me": me.strip().lower(), "seats": seats, "boxes": boxes,
             "since": since})).fetchall()
-    return {row.seat: row.agent for row in rows}
+    found: dict[str, set[str]] = {}
+    for row in rows:
+        found.setdefault(row.seat, set()).add(row.agent)
+    return {seat: frozenset(agents) for seat, agents in found.items()}
 
 
 def one_starter_clause(user: UserContext) -> str | None:

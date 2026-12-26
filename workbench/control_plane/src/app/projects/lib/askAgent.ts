@@ -12,7 +12,6 @@
  */
 
 import { CLOUD_PLACE_ANCHOR, type AgentConnection } from "@/app/integrations/lib/agents";
-
 import { RUNNER_SCOPE } from "@/app/integrations/lib/box";
 
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
