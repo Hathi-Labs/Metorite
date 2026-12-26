@@ -58,7 +58,7 @@ export interface StarterPillsInput {
   cards: readonly StarterCard[] | null | undefined;
   /**
    * The fixed list, shown when the feed gives no pill. Words, or a pill with
-   * its own message (the first asks of a new member, `lib/shell/firstAsks.ts`).
+   * its own message (the first asks of a new member, `lib/shell/firstAsksModel.ts`).
    */
   fallback: ReadonlyArray<string | StarterPill>;
 }
