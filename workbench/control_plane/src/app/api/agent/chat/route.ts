@@ -19,6 +19,9 @@
  *                       - Raw OpenAI-compatible /chat/completions call
  *                       - Model = tier1/2/3 alias in infra/litellm/config.yaml
  *                       - Used for fast text-only responses
+ *                       - With CHAT_HELPER_VIA_GATEWAY on, the call goes to the
+ *                         gateway's /chat/helper-stream as the signed-in member
+ *                         (task 6800, lib/chatHelper.ts)
  *
  *   mode="langgraph" → Legacy LangGraph agent runner (batch, no streaming)
  *                       - POST /agent/run on FastAPI gateway
@@ -60,6 +63,12 @@ import { bindToRun } from "@/lib/runBinding";
 import { runResumedFrameOf } from "@/lib/chatResume";
 import { MAX_CARD_DRAFTS } from "@/lib/redraftCard";
 import { unsafeGatewayPath } from "@/lib/gatewayPath";
+import {
+  chatHelperViaGateway,
+  chatStreamFrameFault,
+  chatStreamRefusal,
+  fetchChatStream,
+} from "@/lib/chatHelper";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -1138,6 +1147,10 @@ export async function POST(req: NextRequest): Promise<Response> {
 // Streams an OpenAI-compatible chat completion from the gateway /v1 and
 // re-emits it in our SSE format (delta / done / error). Enables the unified
 // chat window to use any LiteLLM model alias (tier1/2/3, copilot/*).
+//
+// With the server flag CHAT_HELPER_VIA_GATEWAY on, the same call goes to the
+// gateway door `/chat/helper-stream`, which makes it as the signed-in member
+// (task 6800). The frames have the same shape, so one reader serves both arms.
 
 function streamLiteLLM({
   message,
@@ -1150,6 +1163,10 @@ function streamLiteLLM({
   model?: string;
   context?: string;
 }): Response {
+  const viaGateway = chatHelperViaGateway();
+  // The member closed the chat. Only the door's call listens to it: the door
+  // then stops the model call.
+  const left = new AbortController();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
@@ -1173,23 +1190,30 @@ function streamLiteLLM({
         chatMessages.push(...history);
         if (!hasCurrent) chatMessages.push({ role: "user", content: message });
 
-        const upstream = await gatewayFetch(`${LITELLM_BASE_URL}/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${LITELLM_KEY}`,
-          },
-          body: JSON.stringify({
-            model: model ?? "tier2-sonnet",
-            messages: chatMessages,
-            stream: true,
-          }),
-          signal: AbortSignal.timeout(310_000),
-        });
+        const upstream = viaGateway
+          ? await fetchChatStream(
+              { model: model ?? "tier2-sonnet", messages: chatMessages },
+              AbortSignal.any([AbortSignal.timeout(310_000), left.signal]),
+            )
+          : await gatewayFetch(`${LITELLM_BASE_URL}/chat/completions`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${LITELLM_KEY}`,
+              },
+              body: JSON.stringify({
+                model: model ?? "tier2-sonnet",
+                messages: chatMessages,
+                stream: true,
+              }),
+              signal: AbortSignal.timeout(310_000),
+            });
 
         if (!upstream.ok || !upstream.body) {
           const text = await upstream.text().catch(() => `status ${upstream.status}`);
-          controller.enqueue(sseEvent({ type: "error", content: `LiteLLM error: ${text}`, code: codeForStatus(upstream.status) }));
+          controller.enqueue(viaGateway
+            ? sseEvent({ type: "error", ...chatStreamRefusal(upstream.status, text) })
+            : sseEvent({ type: "error", content: `LiteLLM error: ${text}`, code: codeForStatus(upstream.status) }));
           controller.close();
           return;
         }
@@ -1224,6 +1248,12 @@ function streamLiteLLM({
                   };
                 }[];
               };
+              const fault = viaGateway ? chatStreamFrameFault(json) : null;
+              if (fault) {
+                // A part answer. No `done` follows, so it never reads as whole.
+                controller.enqueue(sseEvent({ type: "error", ...fault }));
+                return;
+              }
               const delta = json.choices?.[0]?.delta;
               if (!delta) continue;
               if (delta.content) {
@@ -1248,6 +1278,9 @@ function streamLiteLLM({
       } finally {
         controller.close();
       }
+    },
+    cancel() {
+      left.abort();
     },
   });
 

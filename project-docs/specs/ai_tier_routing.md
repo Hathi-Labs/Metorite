@@ -163,7 +163,8 @@ joins the flag on a box.
   `routes/notes/live.py`. Each is in the baseline with that reason.
 - `acb_llm/attribution.py` is a Router seam, not a baseline entry. It builds
   the one `AsyncOpenAI` client on purpose, and every MAF agent hands it the
-  gateway `/v1`. Its entry must match exactly. A second fence holds that
+  gateway `/v1`. It also builds the one sync client, for the chat model of
+  Mem0 (task 6801). Its entry must match exactly. A second fence holds that
   `attributed_openai` takes `base_url` with no default.
 - **Advisory, because no static scan sees it:** a call through `getattr`, a
   host built at run time, and a library that builds its own vendor client
@@ -531,7 +532,7 @@ These paths reach a vendor without the Router, whatever the flag says:
 | Path | Anchor | Kind |
 |---|---|---|
 | ~~The `/v1/embeddings` door calls OpenAI with `OPENAI_API_KEY`~~ Calls the Router on `tier-embed` through `kb_index.embed.relay`, task 3553 (2449 S2), 2026-11-16 | `gateway/main.py`, `embeddings` | embed |
-| Three embedding writers call `litellm.aembedding` | `email_ingestion/email_embeddings.py:85-100`, `whatsapp_ingestion/wa_embeddings.py:65-75`, `gateway/routes/tasks/capability.py:87-100` | embed |
+| Two embedding writers call `litellm.aembedding`. The third, `gateway/routes/tasks/capability.py`, calls the Router since task 6801 | `email_ingestion/email_embeddings.py:85-100`, `whatsapp_ingestion/wa_embeddings.py:65-75` | embed |
 | Transcription through `acb_stt` | `packages/acb_stt/acb_stt/litellm_provider.py:196`, `assemblyai_provider.py:57` | transcribe |
 | Live notes mint Deepgram keys | `gateway/routes/notes/live.py:38` | transcribe |
 | ~~An integration check calls four vendor models~~ Moved to `acb_llm.client.complete`, task 3007 (2449 A6), 2026-11-12 | `gateway/routes/integrations.py`, `discover_api` | chat |
@@ -1438,11 +1439,13 @@ tool declare its task.
    member. Fences: `test_gateway_embeddings_console.py` and the lower
    `main.py` baseline of `test_no_direct_ai_vendor_calls.py`.
 
-   ⚠️ The callers that name this door (`capability.py`, `wa_embeddings.py`,
-   Mem0) send the LLM key. The app-wide gate refuses that key on this route
-   (`test_v1_llm_key_gate.py`), so those callers get a 401 today. Graphiti
-   posts to `/embeddings`, a path that no route serves, so it gets a 404.
-   Moving each one is the rest of item 2 (tasks 3567, 3568 and 3569).
+   ⚠️ The app-wide gate refuses the LLM key on this route
+   (`test_v1_llm_key_gate.py`), so no code may call the door with that key.
+   Task 6801 moved `capability.py`, Mem0 and Graphiti off the door. The two
+   memory clients call `acb_llm.routed.embed_on_router`, and `capability.py`
+   calls `kb_index.embed.embed`. Each call names the member of the run, with a
+   proof. Fence: `test_memory_calls_send_proof.py`. The writers of mail and
+   WhatsApp are the rest of item 2.
 3. Image and speech: a tool names `image` or `speak`, and the Router serves
    `tier-image` or `tier-tts`.
 4. Live notes: Deepgram keys come from the Router, or the feature moves to a

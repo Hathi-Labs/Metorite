@@ -204,6 +204,7 @@ def refuse_direct_arm(seam: str) -> None:
     ``acompletion_with_fallback`` and ``acompletion_stream_text`` in
     ``context.py``, ``complete`` and ``complete_with_tools`` in ``client.py``,
     and the gateway ``/v1`` door (``v1_compat``, which answers its 502).
+    :func:`embed_on_router` calls it too, before its local router (task 6801).
 
     🔴 **Why.** With routing off, each seam called a vendor with the
     gateway's own key, and nobody billed the call. On production that is a

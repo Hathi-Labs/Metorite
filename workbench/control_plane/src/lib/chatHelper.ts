@@ -12,14 +12,20 @@
  * reads the member from the session and makes the one model call as that
  * member (`gateway/routes/chat_helper.py`). The answer is `{ content }`.
  *
+ * The same flag moves the direct mode of the chat (`mode: "litellm"` of
+ * `app/api/agent/chat/route.ts`) to `POST /chat/helper-stream` (task 6800).
+ * That door answers the OpenAI chat stream, frame by frame.
+ *
  * With the flag off or unset, each route sends the same request as before,
  * byte for byte. The flag is off in code. Only Aroh's
  * `workbench.env.local.template` names it.
  *
- * Fences: `app/api/chat/suggestions/route.gateway.test.ts` and
- * `app/api/chat/sessions/[sessionId]/compact/route.gateway.test.ts`.
+ * Fences: `app/api/chat/suggestions/route.gateway.test.ts`,
+ * `app/api/chat/sessions/[sessionId]/compact/route.gateway.test.ts` and
+ * `app/api/agent/chat/route.gateway.test.ts`.
  */
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders } from "@/lib/gateway";
+import { codeForStatus, isRunErrorCode, type RunErrorCode } from "@/lib/runErrors";
 
 /** The kinds that the gateway door takes. It refuses any other with a 422. */
 export type ChatHelperKind = "suggestions" | "compact";
@@ -68,4 +74,52 @@ export async function fetchChatHelper(
 export function chatHelperContent(data: unknown): string {
   const content = (data as { content?: unknown } | null)?.content;
   return typeof content === "string" ? content : "";
+}
+
+/**
+ * The one call to the streamed door, as the signed-in member. The door picks the
+ * size of the answer, so the body names the model and the messages only.
+ *
+ * @throws {NoIdentityError} when nobody is signed in (`gatewayHeaders`).
+ */
+export async function fetchChatStream(
+  request: { model: string; messages: { role: string; content: string }[] },
+  signal: AbortSignal,
+): Promise<Response> {
+  return gatewayFetch(`${GATEWAY_URL}/chat/helper-stream`, {
+    method: "POST",
+    headers: await gatewayHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(request),
+    signal,
+  });
+}
+
+/** A failure of the streamed door, in the words of the chat's error event. */
+export interface ChatStreamFault {
+  content: string;
+  code: RunErrorCode;
+}
+
+/** Read `{ code, message }`. The status names the cause when the code does not. */
+function faultOf(raw: unknown, status: number): ChatStreamFault {
+  const v = (raw ?? {}) as { code?: unknown; message?: unknown };
+  return {
+    content: typeof v.message === "string" && v.message ? v.message : `status ${status}`,
+    code: isRunErrorCode(v.code) ? v.code : codeForStatus(status),
+  };
+}
+
+/** The refusal in the body of an answer that is not 200 (`{ detail: … }`). */
+export function chatStreamRefusal(status: number, text: string): ChatStreamFault {
+  try {
+    return faultOf((JSON.parse(text) as { detail?: unknown } | null)?.detail, status);
+  } catch {
+    return faultOf(null, status);
+  }
+}
+
+/** The fault that the door puts in a frame after the answer started, or null. */
+export function chatStreamFrameFault(frame: unknown): ChatStreamFault | null {
+  const error = (frame as { error?: unknown } | null)?.error;
+  return error ? faultOf(error, 502) : null;
 }

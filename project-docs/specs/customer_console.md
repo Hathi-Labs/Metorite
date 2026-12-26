@@ -11472,7 +11472,7 @@ seed the binding.
 
 - The other embedding writers (`email_embeddings.py`, `wa_embeddings.py`,
   `capability.py`, mem0) stay on the gateway's own `/v1/embeddings`. WS-45 S5
-  item 2 moves them, one at a time.
+  item 2 moves them, one at a time. Task 6801 moved `capability.py` and mem0.
 - `infra/litellm/config.yaml` keeps its `text-embedding-3-small` route. This
   ticket marks it unused by `kb_index` and deletes nothing.
 - No change to the balance wall. See the owner question below.
