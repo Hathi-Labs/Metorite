@@ -388,12 +388,18 @@ function purgeSoftDeleted(snap: UndoSnapshot, scope: RemovalScope): void {
   );
 }
 
-/** Whether the soft delete of each id reached the server, by the id. */
-const _trash = new Map<string, Promise<boolean>>();
+/** One soft delete of one id: did it reach the server, and did its Undo run? */
+interface Trashed {
+  landed: Promise<boolean>;
+  undone: boolean;
+}
+
+/** The newest soft delete of each id. */
+const _trash = new Map<string, Trashed>();
 
 /** Wait for the soft delete of `id`. True when the server holds it as TRASH. */
 function trashLanded(id: string): Promise<boolean> {
-  return _trash.get(id) ?? Promise.resolve(true);
+  return _trash.get(id)?.landed ?? Promise.resolve(true);
 }
 
 /** The words of a delete, on the Undo toast. */
@@ -412,22 +418,29 @@ function removalReceipt(mine: number, board: number): string {
  *
  * An error does not prove a refusal: the write can land and its answer be
  * lost. So the server's own row decides. With no answer, the delete counts as
- * refused, because a row too many is safe and a lost row is not. The list
- * cannot decide, because it leaves out the done tasks too.
+ * refused, because a row too many is safe and a lost row is not. A 404 says
+ * that the task is gone, so there is nothing to bring back.
+ *
+ * The lists cannot decide. The server's list leaves out the done tasks too, and
+ * a re-read can put a refused row back on the screen before its answer.
  */
 function trashLive(set: Setter, get: Getter, ids: string[], snap: UndoSnapshot | null): void {
+  const acts = new Map<string, Trashed>();
   const refused = Promise.allSettled(ids.map((id) => apiDeleteItem(id))).then(async (writes) => {
     const failed = ids.filter((_, i) => writes[i].status === "rejected");
     if (!failed.length) return new Set<string>();
     const before = new Map((snap?.items ?? []).map((i) => [i.id, i]));
     const read = await Promise.all(
-      failed.map((id) => lensGetItem(id).catch(() => before.get(id))),
+      failed.map((id) =>
+        lensGetItem(id).catch((err: unknown) =>
+          err instanceof ProjectsApiError && err.status === 404 ? undefined : before.get(id),
+        ),
+      ),
     );
     const rows = read.filter((r): r is MyTask => !!r && r.disposition !== "TRASH");
     const back = rows.map((r) => r.id);
     // An Undo can be first. The member has the rows, so there is no news.
-    const shown = new Set(get().items.map((i) => i.id));
-    const lost = back.filter((id) => !shown.has(id));
+    const lost = back.filter((id) => !acts.get(id)?.undone);
     if (lost.length) {
       putBack(set, rows, snap);
       const one = lost.length === 1;
@@ -438,7 +451,11 @@ function trashLive(set: Setter, get: Getter, ids: string[], snap: UndoSnapshot |
     }
     return new Set(back);
   });
-  for (const id of ids) _trash.set(id, refused.then((back) => !back.has(id)));
+  for (const id of ids) {
+    const act = { landed: refused.then((back) => !back.has(id)), undone: false };
+    acts.set(id, act);
+    _trash.set(id, act);
+  }
 }
 
 /**
@@ -451,6 +468,10 @@ function restoreLive(
   ids: string[],
   prior: (id: string) => Disposition | null | undefined,
 ): void {
+  for (const id of ids) {
+    const act = _trash.get(id);
+    if (act) act.undone = true;
+  }
   const writes = ids.map((id) => trashLanded(id).then(() => apiRestoreItem(id, prior(id))));
   void Promise.allSettled(writes).then((done) => {
     const failed = ids.filter((_, i) => done[i].status === "rejected");
@@ -2171,7 +2192,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
                     matchSource: c.matchSource,
                   },
                 }));
-                apiDeleteItem(server.id).catch(() => {});
+                sync(apiDeleteItem(server.id));
               } else {
                 set({
                   dupNotice: {
@@ -2244,7 +2265,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       // The user confirmed it's the same item — remove the new copy.
       const id = n.itemId;
       set((s) => ({ items: s.items.filter((i) => i.id !== id) }));
-      if (get().backend === "live") sync(apiDeleteItem(id).catch(() => {}));
+      if (get().backend === "live") sync(apiDeleteItem(id));
     } else if (action === "rename") {
       // The new capture's title is clearer — rename the existing match to it
       // (back-syncs for a SYNCED match), then drop the new copy if it's still
@@ -2262,7 +2283,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         if (n.itemId) {
           const id = n.itemId;
           set((s) => ({ items: s.items.filter((i) => i.id !== id) }));
-          if (get().backend === "live") sync(apiDeleteItem(id).catch(() => {}));
+          if (get().backend === "live") sync(apiDeleteItem(id));
         }
       }
     }
@@ -2371,7 +2392,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       lastCaptureIds: [],
     }));
     if (get().backend === "live") {
-      sync(Promise.all(ids.map((id) => apiDeleteItem(id).catch(() => {}))));
+      sync(Promise.all(ids.map((id) => apiDeleteItem(id))));
     }
   },
 
@@ -3520,7 +3541,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       items: s.items.map((i) => (i.id === updated.id ? updated : i)),
     }));
     // Then drop the absorbed capture.
-    await apiDeleteItem(captureId).catch(() => {});
+    sync(apiDeleteItem(captureId));
   },
 
   fileUnderParent: async (id, parentId) => {

@@ -20,9 +20,10 @@ vi.mock("./lens", async (original) => ({
   lensGetItem: vi.fn(),
 }));
 
-import { apiBulkDispose, apiDeleteItem, apiPurgeItem, apiRestoreItem } from "./api";
+import { ProjectsApiError } from "@/app/projects/lib/api";
+import { apiBulkDispose, apiDeleteItem, apiPurgeItem, apiPatchItem, apiRestoreItem, fetchItems } from "./api";
 import { lensGetItem } from "./lens";
-import { useTaskStore } from "./taskStore";
+import { SYNC_FAILURE_TEXT, useTaskStore } from "./taskStore";
 import type { MyTask } from "./types";
 
 const row = (id: string, extra: Partial<MyTask> = {}) =>
@@ -58,6 +59,8 @@ beforeEach(() => {
   vi.mocked(apiPurgeItem).mockResolvedValue(undefined as never);
   vi.mocked(apiRestoreItem).mockResolvedValue(row("a"));
   vi.mocked(lensGetItem).mockImplementation(async (id) => row(id));
+  vi.mocked(fetchItems).mockResolvedValue([row("a"), row("b")]);
+  vi.mocked(apiPatchItem).mockImplementation(async (id) => row(id));
   useTaskStore.setState({
     items: [row("a"), row("b"), row("board", { projectId: "company" })],
     backend: "live",
@@ -151,6 +154,39 @@ describe("a refused delete", () => {
     expect(state().syncFailure).toBeNull();
   });
 
+  it("says so when a list read put the row back first", async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(apiDeleteItem).mockReturnValue(new Promise<void>((_, no) => (fail = no)));
+    state().deleteItem("a");
+    useTaskStore.setState({ items: [row("a"), row("b")] });
+    fail(new Error("refused"));
+    await flush();
+    expect(state().syncFailure?.message).toContain("Could not delete the task.");
+    expect(state().undoSnapshot).toBeNull();
+    expect(ids()).toEqual(["a", "b"]);
+  });
+
+  it("says so when the board half is refused first", async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(apiDeleteItem).mockReturnValue(new Promise<void>((_, no) => (fail = no)));
+    vi.mocked(apiBulkDispose).mockRejectedValue(new Error("board refused"));
+    state().deleteItems(["a", "board"]);
+    await flush();
+    expect(state().syncFailure?.message).toBe("board refused");
+    fail(new Error("refused"));
+    await flush();
+    expect(state().syncFailure?.message).toContain("Could not delete the task.");
+  });
+
+  it("draws no row for a task that is gone", async () => {
+    refuse("a");
+    vi.mocked(lensGetItem).mockRejectedValue(new ProjectsApiError("gone", 404));
+    state().deleteItem("a");
+    await flush();
+    expect(ids()).toEqual(["b", "board"]);
+    expect(state().syncFailure).toBeNull();
+  });
+
   it("comes back from the screen's copy when the server does not answer", async () => {
     refuse("a");
     vi.mocked(lensGetItem).mockRejectedValue(new Error("offline"));
@@ -197,5 +233,31 @@ describe("a delete that landed", () => {
     state().syncFailure?.retry?.();
     await flush();
     expect(vi.mocked(apiRestoreItem).mock.calls).toEqual([["a", "NEXT"], ["a", "NEXT"]]);
+  });
+});
+
+describe("a refused removal of a capture", () => {
+  const notice = { title: "Row a", itemId: "a", matchTitle: "Row b", matchId: "b" };
+  it.each([
+    ["undo of the capture", () => {
+      useTaskStore.setState({ items: [row("a", { disposition: "INBOX" })], lastCaptureIds: ["a"] });
+      state().undoLastCapture();
+    }],
+    ["the same task", () => {
+      useTaskStore.setState({ dupNotice: { verdict: "similar", ...notice } as never });
+      state().resolveDupNotice("same");
+    }],
+    ["rename from the notice", () => {
+      useTaskStore.setState({ dupNotice: { verdict: "similar", ...notice } as never });
+      state().resolveDupNotice("rename", "Clear");
+    }],
+    ["rename from Clarify", () => state().renameExistingFromCapture("a", "b", "Clear")],
+  ])("%s: the row comes back and the member reads it", async (_name, act) => {
+    refuse("a");
+    await act();
+    expect(ids()).not.toContain("a");
+    await flush();
+    expect(ids()).toContain("a");
+    expect(state().syncFailure?.message).toBe(SYNC_FAILURE_TEXT);
   });
 });
