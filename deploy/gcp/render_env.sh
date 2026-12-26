@@ -263,13 +263,8 @@ case "${gh_app:-off}" in on|off) ;; *) fail "aroh-github-app must be on or off" 
 gh_orgs="$(md_key instance/attributes/aroh-github-app-orgs)" || exit 1
 if [ "$gh_orgs" = all ]; then gh_orgs='*'; else gh_orgs="$(org_ids aroh-github-app-orgs)" || exit 1; fi
 gh_pem="$AROH_ETC/github-app.pem"
-# gh_read ID: the value of one secret, or nothing. The key is multi-line, so it
-# does not fit the charset of load(). load() stops on a bad character, and here
-# that stop ends only the subshell of the caller.
-gh_read() {
-  if [ "$1" = github-app-private-key ]; then fetch "$1"
-  else load "$1" 1; printf '%s' "${cache[$1]}"; fi
-}
+# The loop reads with fetch(), not load(): load() stops the deploy on a bad
+# character, and the key is multi-line, so it does not fit that charset.
 gh_bad=""; gh_none=0; gh_key_gone=false
 for gh_id in github-app-id github-app-slug github-app-client-id github-app-client-secret \
              github-app-webhook-secret github-app-private-key; do
@@ -277,12 +272,14 @@ for gh_id in github-app-id github-app-slug github-app-client-id github-app-clien
   # tries, so that one blip does not turn a live feature off.
   for _ in 1 2 3; do
     : > "$err_file"
-    gh_v="$(gh_read "$gh_id" 2>/dev/null)" || gh_v=""
+    gh_v="$(fetch "$gh_id" 2>/dev/null)" || gh_v=""
     gh_code="$(cat "$err_file")"
     [ -z "$gh_v" ] || break
     case "$gh_code" in ""|403|404) break ;; esac
     sleep 2
   done
+  # The charset of load(), for the five plain values.
+  [ "$gh_id" = github-app-private-key ] || [[ "$gh_v" =~ ^[A-Za-z0-9._~-]+$ ]] || gh_v=""
   cache[$gh_id]="$gh_v"
   [ -z "$gh_v" ] || continue
   gh_bad="$gh_bad $prefix-$gh_id(${gh_code:+HTTP }${gh_code:-bad value})"
@@ -297,7 +294,7 @@ if [ -z "$gh_bad" ]; then
   # takes its name only as a whole. The gateway runs as acb and reads it.
   # Each step is a condition, so a failed write does not stop the deploy.
   if ! install -m 0640 -o root -g acb /dev/null "$gh_pem.tmp" \
-     || ! printf '%s\n' "${cache[github-app-private-key]}" > "$gh_pem.tmp"; then
+     || ! cat > "$gh_pem.tmp" <<< "${cache[github-app-private-key]}"; then
     gh_bad=" $prefix-github-app-private-key(could not write $gh_pem)"
   elif ! rsa_private_key_ok "$gh_pem.tmp"; then
     gh_bad=" $prefix-github-app-private-key(not an RSA private key)"
