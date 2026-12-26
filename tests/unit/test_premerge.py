@@ -318,6 +318,42 @@ def test_a_cr_in_the_picker_output_never_reaches_pytest(repo):
     assert "\r" not in args and "tests/a.py|" in args and "tests/b.py|" in args
 
 
+# A picker that knows the run map (task 6878) and writes its own arguments beside the repo.
+_PICKER_MAP = _PICKER_CRLF + "# --ran-map\nopen('../picker-args', 'w').write(' '.join(a[1:]))\n"
+
+
+def _run_with_map(repo: Path, fetch: str, **env: str) -> tuple[str, list[str]]:
+    """premerge with a `ran_map.py` stub: (its output, the arguments that the picker got)."""
+    _commit(repo, "scripts/ran_map.py", fetch)
+    _stub_picker(repo, _PICKER_MAP)
+    _advance_main(repo, "other.py")
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3",
+               PREMERGE_PYTEST_CMD=f"bash {_fake_pytest(repo).as_posix()}", **env)
+    assert res.returncode == 0, res.stderr
+    return res.stdout + res.stderr, (repo.parent / "picker-args").read_text(encoding="utf-8").split()
+
+
+def test_the_picker_gets_the_run_map_and_the_commits_of_each_side(repo):
+    """Task 6878. By the import graph main's side is almost always every test."""
+    _, args = _run_with_map(repo, "import sys\nopen(sys.argv[3], 'w').write('{}')\n")
+    assert args[args.index("--ran-map") + 1].endswith("/ran_map.json")
+    old, feat = args[args.index("--pr-refs") + 1:][:2]
+    assert args[args.index("--main-refs") + 1:][:2] == [old, "origin/main"]
+    assert _git(repo, "rev-parse", feat) == _git(repo, "rev-parse", "feat")
+    assert old == _git(repo, "merge-base", "feat", "origin/main")
+
+
+@pytest.mark.parametrize("fetch,env", [
+    ("raise SystemExit('there is no run map')\n", {}),
+    ("open('../fetched', 'w')\n", {"PREMERGE_RAN_MAP": "0"}),
+])
+def test_with_no_run_map_the_import_graph_picks(repo, fetch, env):
+    out, args = _run_with_map(repo, fetch, **env)
+    assert "--ran-map" not in args
+    assert ("there is no run map" in out) is (not env)
+    assert not (repo.parent / "fetched").exists()
+
+
 def test_a_long_selection_goes_through_an_argsfile_not_argv(repo):
     """Task 5875: on Windows a selection of many tests failed with 'env: uv: Argument list too
     long'. The stage passes the paths as @argsfile, as affected_tests.py does (PR 4106). Fence:

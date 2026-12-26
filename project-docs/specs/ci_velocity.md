@@ -1715,10 +1715,14 @@ function in a changed file. The gate also left out tests that did run one.
   commits of main. It counts the commits that the map cannot answer for. Examples are a migration,
   a data file and a module with no function.
 - The recorder sees functions only. A change of a constant or a decorator has to keep the gate.
-- No gate reads the map. Slice 2 needs 7 days of maps and a count of the misses.
-  A miss is a test that went red on main and that the map leaves out.
+- pr-check does not read the map. Slice 2 (task 6881) needs 7 days of maps and a count of the
+  misses. A miss is a test that went red on main and that the map leaves out.
+- The merge check reads it (slice 1b, task 6878). `premerge.sh` gets the newest three maps with
+  `ran_map.py fetch`. `scripts/premerge_map.py` then takes tests out of the pick: a test that only
+  imports the changed code of a side and runs nothing of it. It never adds a test. With no map,
+  or for a change that the map cannot judge, the pick stays as it was. `PREMERGE_RAN_MAP=0` turns it off.
 
-**Fence:** `tests/unit/test_ran_map.py`.
+**Fence:** `tests/unit/test_ran_map.py`, `tests/unit/test_premerge_map.py`.
 
 
 | Slice | Task | Slice | Task |

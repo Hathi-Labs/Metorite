@@ -505,7 +505,7 @@ both_full=0
 sel() {
   # shellcheck disable=SC2086
   timeout -k 10 "$picker_cap" ${PREMERGE_PY:-env -u VIRTUAL_ENV uv run python} scripts/premerge_select.py --pr "$logs/pr.txt" --main "$logs/main.txt" \
-    --first-out "$logs/first.txt" --note-out "$logs/note.txt" > "$logs/sel.txt" || return $?
+    --first-out "$logs/first.txt" --note-out "$logs/note.txt" "${map_args[@]}" > "$logs/sel.txt" || return $?
   # Git Bash keeps a CR that a Windows Python writes, and a CR on a path stops pytest
   # with "file not found" (review of 2026-11-15). Strip it from every list we read.
   for f in sel first note; do tr -d '\r' < "$logs/$f.txt" > "$logs/$f.lf" && mv "$logs/$f.lf" "$logs/$f.txt"; done
@@ -541,7 +541,18 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
       if [ -n "${PREMERGE_PICKER_TIMEOUT:-}" ] && [ "$picker_cap" -gt "$PREMERGE_PICKER_TIMEOUT" ]; then
         picker_cap=$PREMERGE_PICKER_TIMEOUT
       fi
-      picker_t=$SECONDS; sel_rc=0; sel || sel_rc=$?
+      # The run map (task 6878) takes the tests out that import the changed code and run nothing
+      # of it. No map, no gh, or an older picker: the picker works as before.
+      # PREMERGE_RAN_MAP=0 turns it off, and a path names a map to use.
+      picker_t=$SECONDS; map_args=(); map="${PREMERGE_RAN_MAP:-$logs/ran_map.json}"
+      if [ "$map" != 0 ] && grep -q -- --ran-map scripts/premerge_select.py; then
+        if [ -f "$map" ] || timeout -k 5 45 python3 scripts/ran_map.py fetch --out "$map" > "$logs/map.log" 2>&1; then
+          map_args=(--ran-map "$map" --pr-refs "$base" "$branch" --main-refs "$base" "$BASE")
+        else
+          say "no run map, so the import graph picks the tests: $(tail -1 "$logs/map.log" 2>/dev/null)"
+        fi
+      fi
+      sel_rc=0; sel || sel_rc=$?
       if [ "$sel_rc" = 124 ]; then
         stage "picker"
         out_of_time "the picker hit its cap of ${picker_cap} s with no verdict" PREMERGE_PICKER_TIMEOUT

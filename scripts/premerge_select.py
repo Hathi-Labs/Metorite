@@ -19,7 +19,11 @@ pyproject.toml changed), the other side's set stands alone. When both sides are
 FULL it prints ``FULL`` on the first line, then the changed test files. The
 full suite is the job of pr-check and main, not of this script.
 
-Fence: tests/unit/test_premerge_select.py.
+With ``--ran-map`` (the run map of CIV-33g, task 6878) scripts/premerge_map.py takes the tests out
+that import the changed code of a side and run nothing of it. ``--pr-refs`` and ``--main-refs`` are
+the two commits of each side. A map that cannot be read changes nothing.
+
+Fence: tests/unit/test_premerge_select.py, tests/unit/test_premerge_map.py.
 """
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import affected_tests as at
+import premerge_map
 
 
 def _read(path: str) -> list[str]:
@@ -112,6 +117,24 @@ def _reach_uncached(files: list[str], root: Path, *, src_only: bool = False) -> 
     return set(picked), bool(full)
 
 
+#: The run map: (test file -> the files that it ran, the tests with a child process), and the two
+#: commits of each side. None: there is no map, and `_side` is `_reach`.
+_MAP: tuple[dict[str, set[str]], set[str]] | None = None
+_REFS: dict[str, tuple[str, str]] = {}
+
+
+def _side(name: str, files: list[str], root: Path) -> tuple[set[str], bool]:
+    """`_reach`, without the tests that run no changed code when there is a run map."""
+    picked, full = _reach(files, root)
+    if full or _MAP is None or name not in _REFS:
+        return picked, full
+    try:
+        return premerge_map.narrow(picked, files, *_MAP, _REFS[name], root), False
+    except Exception as exc:  # a fault of the map must not stop a merge check
+        print(f"premerge_select: the run map gave no answer, so the gate picks: {exc!r}", file=sys.stderr)
+        return picked, False
+
+
 def full_sides(pr: list[str], main: list[str], root: Path = at.ROOT) -> list[str]:
     """The sides that the selector calls FULL (a file such as pyproject.toml changed)."""
     return [name for name, files in (("pr", pr), ("main", main)) if _reach(files, root)[1]]
@@ -124,8 +147,8 @@ def pick_tiers(pr: list[str], main: list[str], root: Path = at.ROOT) -> tuple[li
     changes reach through an import. This is the shape of both collisions of
     2026-11-13 and 2026-11-14. Tier 2: every other test file that a side changed.
     Tier 3: the tests both sides reach. Each tier runs small files first."""
-    pr_sel, pr_full = _reach(pr, root)
-    main_sel, main_full = _reach(main, root)
+    pr_sel, pr_full = _side("pr", pr, root)
+    main_sel, main_full = _side("main", main, root)
     changed = _tests(pr, root) | _tests(main, root)
     if "tests/fences.json" in (*pr, *main):
         # A changed fence list: the guards that read tests/fences.json run (tier 2 at least).
@@ -160,7 +183,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--main", required=True, help="file with main's changed files since the merge base")
     ap.add_argument("--first-out", help="write the count of the leading changed-test part to this file")
     ap.add_argument("--note-out", help="write the sides that are FULL (pr, main) to this file; empty when none")
+    ap.add_argument("--ran-map", type=Path, help="the run map of `ran_map.py fetch`; without it the gate picks")
+    for side in ("pr", "main"):
+        ap.add_argument(f"--{side}-refs", nargs=2, metavar=("BASE", "HEAD"), help=f"the two commits of the {side} side")
     args = ap.parse_args(argv)
+    global _MAP
+    if args.ran_map and args.pr_refs and args.main_refs:
+        _REFS.update(pr=tuple(args.pr_refs), main=tuple(args.main_refs))
+        try:
+            _MAP = premerge_map.load(args.ran_map)
+        except Exception as exc:
+            print(f"premerge_select: the run map cannot be read, so the gate picks: {exc!r}", file=sys.stderr)
     got = pick_tiers(_read(args.pr), _read(args.main))
     out, first = got if got else (["FULL"], 0)
     if args.note_out:

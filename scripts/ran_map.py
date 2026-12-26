@@ -1,10 +1,14 @@
 """CIV-33g: the files that each test file runs, and what a pull request would run with that map.
 
     python3 scripts/ran_map.py merge --records junit --out ran_map.json
+    python3 scripts/ran_map.py fetch --out ran_map.json
     uv run python scripts/ran_map.py report --map ran_map.json --count 30
 
 ``merge`` makes one map of the records of ``ran_map_plugin.py``. A FULL pr-check run does this,
 and keeps the map as the artifact ``ran-map``.
+
+``fetch`` makes one map of the newest artifacts of this repo, for scripts/premerge.sh. A cache can
+hide a call in one run, so it joins up to three runs. It fails when there is none of 4 days or less.
 
 ``report`` is a shadow: the gate does not read the map. For each of the last commits of
 ``--ref`` it prints the share of the test time that the gate picks, and the share with the map.
@@ -30,11 +34,14 @@ Fence: tests/unit/test_ran_map.py.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import statistics
 import subprocess
 import sys
+import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +52,8 @@ import affected_tests as sel  # noqa: E402
 
 #: The programs that run no code of the repo. Each other child can, and the recorder does not see it.
 SAFE_CHILD = {"git", "ps", "uname", "psql", "pg_dump", "pg_restore", "createdb", "dropdb"}
+#: `fetch` joins this number of maps, and it takes no map older than this number of days.
+MAPS, MAX_DAYS = 3, 4
 #: The FULL reasons that the map would answer: too many tests import or load a module.
 GRAPH_REASON = re.compile(r"\d+ test files (import|load) it")
 
@@ -64,6 +73,10 @@ def merge(folder: Path) -> dict:
         for whole, part in zip((ran, child), parts, strict=True):
             for test, names in part.items():
                 whole.setdefault(test, set()).update(names)
+    return pack(ran, child)
+
+
+def pack(ran: dict[str, set[str]], child: dict[str, set[str]]) -> dict:
     files = sorted(set().union(*ran.values())) if ran else []
     number = {f: i for i, f in enumerate(files)}
     return {
@@ -71,6 +84,38 @@ def merge(folder: Path) -> dict:
         "ran": {t: sorted(number[f] for f in fs) for t, fs in sorted(ran.items())},
         "child": {t: sorted(p) for t, p in sorted(child.items())},
     }
+
+
+def _gh(path: str) -> bytes:
+    done = subprocess.run(["gh", "api", path], capture_output=True, timeout=30, check=True)
+    return done.stdout
+
+
+def fetch(now: datetime | None = None) -> dict:
+    """One map of the newest artifacts ``ran-map``, in the format of ``merge``."""
+    listed = json.loads(_gh("repos/{owner}/{repo}/actions/artifacts?name=ran-map&per_page=20"))["artifacts"]
+    oldest = (now or datetime.now(UTC)) - timedelta(days=MAX_DAYS)
+    ran: dict[str, set[str]] = {}
+    child: dict[str, set[str]] = {}
+    count = 0
+    for one in sorted(listed, key=lambda a: a["created_at"], reverse=True):
+        run = one.get("workflow_run") or {}
+        # A fork can run its own recorder, so its map says nothing here.
+        if one["expired"] or run.get("repository_id") != run.get("head_repository_id"):
+            continue
+        if count == MAPS or datetime.fromisoformat(one["created_at"]) < oldest:
+            break
+        with zipfile.ZipFile(io.BytesIO(_gh(f"repos/{{owner}}/{{repo}}/actions/artifacts/{one['id']}/zip"))) as z:
+            data = json.loads(z.read("ran_map.json"))
+        for test, ids in data["ran"].items():
+            ran.setdefault(test, set()).update(data["files"][i] for i in ids)
+        for test, programs in data["child"].items():
+            child.setdefault(test, set()).update(programs)
+        count += 1
+    if not ran:
+        raise SystemExit(f"there is no run map of the last {MAX_DAYS} days")
+    print(f"{count} run maps, {len(ran)} test files")
+    return pack(ran, child)
 
 
 def load(path: Path) -> tuple[dict[str, set[str]], set[str]]:
@@ -152,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
     m = cmds.add_parser("merge")
     m.add_argument("--records", type=Path, required=True)
     m.add_argument("--out", type=Path, required=True)
+    f = cmds.add_parser("fetch")
+    f.add_argument("--out", type=Path, required=True)
     r = cmds.add_parser("report")
     r.add_argument("--map", type=Path, required=True)
     r.add_argument("--count", type=int, default=30)
@@ -159,6 +206,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.cmd == "report":
         report(args.map, args.count, args.ref)
+        return 0
+    if args.cmd == "fetch":
+        args.out.write_text(json.dumps(fetch(), separators=(",", ":")) + "\n", encoding="utf-8")
         return 0
     data = merge(args.records)
     args.out.write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
