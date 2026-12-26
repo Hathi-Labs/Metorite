@@ -76,6 +76,8 @@ CONSOLE_CALLS: dict[tuple[str, str], int] = {
     ("packages/acb_llm/acb_llm/routed.py", "chat_completion_on_console"): 1,
     ("packages/acb_llm/acb_llm/routed.py", "images_on_console"): 1,
     ("packages/acb_llm/acb_llm/decide.py", "decide_on_console"): 1,
+    # A yes-or-no question. It spends nothing, and it names the member that pays.
+    ("packages/acb_stt/acb_stt/gate.py", "ai_allowed_on_console"): 1,
     # `acb_llm.decide`, the function over that client.
     (f"{_GW}/routes/shell/intent.py", "decide"): 1,
     (f"{_GW}/decide_features.py", "decide"): 1,

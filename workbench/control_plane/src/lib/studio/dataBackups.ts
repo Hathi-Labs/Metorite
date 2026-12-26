@@ -21,6 +21,8 @@ export interface DataBackup {
   records: number;
   files: number;
   tables: number;
+  /** The version that waits for the owner (S3d), or null. */
+  preparedVersion: number | null;
 }
 
 export type BackupList = { kind: "rows"; rows: DataBackup[]; canRestore: boolean } | { kind: "off" } | { kind: "failed" };
@@ -70,6 +72,7 @@ export function parseBackup(raw: unknown): DataBackup | null {
     createdAt: text(raw.created_at) ?? "", expiresAt: text(raw.expires_at),
     records: whole(counts.record), files: whole(counts.file),
     tables: Array.isArray(raw.objects) ? raw.objects.length : 0,
+    preparedVersion: typeof raw.prepared_version === "number" ? raw.prepared_version : null,
   };
 }
 
