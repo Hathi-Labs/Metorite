@@ -29,7 +29,6 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import HTTPException
-from gateway.routes.email.automation import held_card as hc
 from gateway.routes.email.transport import attachments as att
 
 from tests.unit._attachment_provider import put_provider
@@ -69,9 +68,8 @@ async def _files(w, ids: list[str], *, who: str | None = None, org: str | None =
     user = types.SimpleNamespace(email=who or w.a, organization_id=org)
     token = bind_tenant(org)
     try:
-        async with (tenant_engine_scope(p.app_url.render_as_string(hide_password=False)),
-                    hc._tenant_session() as db):
-            return await att.owned_attachment_files(db, user, ids)
+        async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+            return await att.owned_attachment_files(user, ids)
     finally:
         release_tenant(token)
 

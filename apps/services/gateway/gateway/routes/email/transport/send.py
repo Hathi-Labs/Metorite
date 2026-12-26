@@ -3,27 +3,31 @@ automation layer via a deferred import)."""
 
 from __future__ import annotations
 
+import asyncio
 import smtplib
 import ssl
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import member_actions
 from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email import act_features
 from gateway.routes.email.core import (
+    SIGN_IN_REFUSED,
     _log,
+    _provider_for_account,
     _tenant_session,
     provider_session,
     router,
+    signed_in_provider,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
 from gateway.routes.email.transport import sent_mark
-from gateway.sent_anyway import keeps_the_send, took
+from gateway.sent_anyway import WRITE_AGAIN_SECS, keeps_the_send, took
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
@@ -342,121 +346,129 @@ async def send_email(
         subject=req.subject, to=req.to, cc=req.cc, bcc=req.bcc)
     # Task 3605: a Markdown body becomes the two parts here, before any read.
     body_text, body_html = _bodies_of(req)
+    from gateway.routes.email.signature import (
+        build_signed_bodies,
+        signature_forms,
+    )
+
+    # EM-T4a-4 slice 3 (task 599). This block reads each fact that the send
+    # needs, and it closes before the first provider call. Another member's
+    # mailbox is 404 here.
     async with _tenant_session() as db:
         reply_pmid, reply_thread_id = await _reply_target(
             db, req.account_id, req.reply_to_message_id, owner)
         if req.expect_thread is not None and req.reply_to_message_id:
             # HRD-10d-3: the thread is read again from the stored rows, and
-            # never from the request, before the provider session.
+            # never from the request, before the provider signs in.
             await refuse_changed_thread(
                 db, owner, req.account_id, reply_thread_id, reply_pmid,
                 req.expect_thread)
-        # Ownership check + auth + rotated-cred persist all live in the session
-        # helper (401 on auth failure, 404 on a foreign account).
-        async with provider_session(
-            db, owner, account_id=req.account_id,
-        ) as sess:
-            attachments: list[dict] | None = None
-            if req.attachments:
-                import base64 as _b64
-                try:
-                    attachments = [
-                        {
-                            "filename": a.filename,
-                            "mime_type": a.mime_type,
-                            "content": _b64.b64decode(a.content_b64),
-                        }
-                        for a in req.attachments
-                    ]
-                except Exception as exc:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Invalid attachment encoding: {exc}",
-                    ) from exc
+        provider, store, _address = await _provider_for_account(
+            db, req.account_id, owner)
+        forms = await signature_forms(db, req.account_id)
 
-            # Resolve any workspace-artifact attachments (agent-created files)
-            # to bytes and merge them in alongside base64 attachments.
-            # Task 5785: an `email-attachment:<id>` entry is a pasted reference to
-            # an attachment of the member's own mail. It reads through the owned
-            # fetch of the download route, and never as a workspace path.
-            from gateway.routes.email.transport.attachments import (
-                owned_attachment_files,
-                split_email_attachment_refs,
+    # NO session is open from here to the end of the send. A refused sign-in is
+    # 401, and a rotated token goes into a new session at the end of the block.
+    async with signed_in_provider(
+        provider, store, req.account_id, refused=SIGN_IN_REFUSED,
+    ):
+        attachments: list[dict] | None = None
+        if req.attachments:
+            import base64 as _b64
+            try:
+                attachments = [
+                    {
+                        "filename": a.filename,
+                        "mime_type": a.mime_type,
+                        "content": _b64.b64decode(a.content_b64),
+                    }
+                    for a in req.attachments
+                ]
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid attachment encoding: {exc}",
+                ) from exc
+
+        # Resolve any workspace-artifact attachments (agent-created files)
+        # to bytes and merge them in alongside base64 attachments.
+        # Task 5785: an `email-attachment:<id>` entry is a pasted reference to
+        # an attachment of the member's own mail. It reads through the owned
+        # fetch of the download route, and never as a workspace path.
+        from gateway.routes.email.transport.attachments import (
+            owned_attachment_files,
+            split_email_attachment_refs,
+        )
+
+        mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+        artifact_atts = load_artifact_attachments(workspace_refs, user.email)
+        if artifact_atts:
+            attachments = (attachments or []) + artifact_atts
+        if mail_ids:
+            attachments = (attachments or []) + await owned_attachment_files(
+                user, mail_ids)
+        # H-392: each Metorite file resolves again as the member, and it
+        # goes only while its bytes are the bytes that the card named.
+        if req.metorite_files:
+            from gateway.routes.email.transport.metorite_files import (
+                check_digests,
+                resolve_metorite_files,
             )
 
-            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
-            artifact_atts = load_artifact_attachments(workspace_refs, user.email)
-            if artifact_atts:
-                attachments = (attachments or []) + artifact_atts
-            if mail_ids:
-                attachments = (attachments or []) + await owned_attachment_files(
-                    db, user, mail_ids)
-            # H-392: each Metorite file resolves again as the member, and it
-            # goes only while its bytes are the bytes that the card named.
-            if req.metorite_files:
-                from gateway.routes.email.transport.metorite_files import (
-                    check_digests,
-                    resolve_metorite_files,
-                )
+            files = await resolve_metorite_files(
+                user, [m.ref for m in req.metorite_files])
+            check_digests(files, {m.ref: m.digest for m in req.metorite_files})
+            attachments = (attachments or []) + [
+                {"filename": f.name, "content": f.content, "mime_type": f.mime}
+                for f in files]
 
-                files = await resolve_metorite_files(
-                    user, [m.ref for m in req.metorite_files])
-                check_digests(files, {m.ref: m.digest for m in req.metorite_files})
-                attachments = (attachments or []) + [
-                    {"filename": f.name, "content": f.content, "mime_type": f.mime}
-                    for f in files]
+        # Append the account's HTML signature once, here at the single send
+        # choke point (with a plain-text fallback), so every reply / new
+        # message carries it. The drafter no longer bakes it into the body.
+        # WS-17 SG-2 (D-EM-66): the resolver gives it, with the kind of
+        # this mail. A body that holds the form a draft path wrote keeps
+        # that form, so the mail carries one signature. SG-5a: a rendered
+        # form counts only above the quote, in ``for_body`` and in the
+        # dedupe and the swap of ``build_signed_bodies``.
+        # Task 3605: a Markdown body holds no quoted thread, so the
+        # signature goes at the end of both parts.
+        quoted_thread = not req.body_markdown
+        signature = forms.for_body(
+            req.kind or ("reply" if req.reply_to_message_id else "new"), body_text,
+            quoted_thread=quoted_thread)
+        send_text, send_html = build_signed_bodies(
+            signature, body_text, body_html,
+            quoted_thread=quoted_thread, above_quote=forms.rendered)
 
-            # Append the account's HTML signature once, here at the single send
-            # choke point (with a plain-text fallback), so every reply / new
-            # message carries it. The drafter no longer bakes it into the body.
-            # WS-17 SG-2 (D-EM-66): the resolver gives it, with the kind of
-            # this mail. A body that holds the form a draft path wrote keeps
-            # that form, so the mail carries one signature. SG-5a: a rendered
-            # form counts only above the quote, in ``for_body`` and in the
-            # dedupe and the swap of ``build_signed_bodies``.
-            from gateway.routes.email.signature import (
-                build_signed_bodies,
-                signature_forms,
+        # ``_reply_target`` resolved the conversation id of the message
+        # being replied to, so the provider threads the reply. Gmail needs
+        # the *thread* id (passing a message id as threadId fails to
+        # thread — the "separate email" bug), while Outlook still replies
+        # via the message id. Both go to the provider, which uses whichever
+        # it needs.
+        # A mail that Gmail cannot take answers 413 (EM-G3c-1 item 7).
+        # ``drafting`` imports this module, so the mapper comes in here.
+        from gateway.routes.email.automation.drafting import (
+            _mail_too_large,
+        )
+        with _mail_too_large(), _mail_server_refused(provider):
+            msg_id = await provider.send_message(
+                to=req.to,
+                subject=req.subject,
+                body_text=send_text,
+                body_html=send_html,
+                cc=req.cc,
+                bcc=req.bcc,
+                reply_to_message_id=reply_pmid,
+                attachments=attachments,
+                thread_id=reply_thread_id,
             )
-            # Task 3605: a Markdown body holds no quoted thread, so the
-            # signature goes at the end of both parts.
-            quoted_thread = not req.body_markdown
-            forms = await signature_forms(db, req.account_id)
-            signature = forms.for_body(
-                req.kind or ("reply" if req.reply_to_message_id else "new"), body_text,
-                quoted_thread=quoted_thread)
-            send_text, send_html = build_signed_bodies(
-                signature, body_text, body_html,
-                quoted_thread=quoted_thread, above_quote=forms.rendered)
-
-            # ``_reply_target`` resolved the conversation id of the message
-            # being replied to, so the provider threads the reply. Gmail needs
-            # the *thread* id (passing a message id as threadId fails to
-            # thread — the "separate email" bug), while Outlook still replies
-            # via the message id. Both go to the provider, which uses whichever
-            # it needs.
-            # A mail that Gmail cannot take answers 413 (EM-G3c-1 item 7).
-            # ``drafting`` imports this module, so the mapper comes in here.
-            from gateway.routes.email.automation.drafting import (
-                _mail_too_large,
-            )
-            with _mail_too_large(), _mail_server_refused(sess.provider):
-                msg_id = await sess.provider.send_message(
-                    to=req.to,
-                    subject=req.subject,
-                    body_text=send_text,
-                    body_html=send_html,
-                    cc=req.cc,
-                    bcc=req.bcc,
-                    reply_to_message_id=reply_pmid,
-                    attachments=attachments,
-                    thread_id=reply_thread_id,
-                )
-            # Task 6754: from here the mail has gone.
-            gone = sorted(getattr(sess.provider, "last_refused", None) or ())
-            took({"id": msg_id, "ok": True, **({"refused": gone} if gone else {})})
-
-        # Commit the rotated-cred persist the session wrote on clean exit.
+        # §21.15 review P1: the recipients that the mail server refused. Only
+        # the SMTP path can tell. A caller reports a person as sent only when
+        # the server did not refuse that person.
+        refused = sorted(getattr(provider, "last_refused", None) or ())
+        answer = {"id": msg_id, "ok": True, **({"refused": refused} if refused else {})}
+        took(answer)  # task 6754: from here the mail has gone
 
         # If this was a reply, learn from how the user edited the AI's draft.
         if req.reply_to_message_id and body_text and reply_thread_id:
@@ -483,24 +495,36 @@ async def send_email(
             except Exception:
                 pass
 
-        # §21.15 review P1: the recipients that the mail server refused. Only
-        # the SMTP path can tell. A caller reports a person as sent only when
-        # the server did not refuse that person.
-        refused = sorted(getattr(sess.provider, "last_refused", None) or ())
-        # WS-PZ MM-1: one row in the act record, with the recipients and no text.
-        # A refused recipient is no target. Dark behind MEMBER_ACTIONS_ORGS,
-        # and it never fails the send.
-        await member_actions.record_act(
-            db, org=member_actions.org_of(user), member=user.email or "",
-            app="email", act="reply" if req.reply_to_message_id else "send",
-            via="app", item_kind="email", item_id=str(msg_id or "sent"),
-            mailbox_id=req.account_id,
-            features={"is_reply": bool(req.reply_to_message_id),
-                      "new_thread": not req.reply_to_message_id,
-                      **act_features.of_address(req.to[0] if req.to else None)},
-            targets=member_actions.sent_to(
-                [*req.to, *(req.cc or []), *(req.bcc or [])], refused))
-        return {"id": msg_id, "ok": True, **({"refused": refused} if refused else {})}
+    # WS-PZ MM-1: one row in the act record, with the recipients and no text.
+    # A refused recipient is no target (§21.15 review P1).
+    await record_sent_act(
+        user, act="reply" if req.reply_to_message_id else "send",
+        item_id=str(msg_id or "sent"), mailbox_id=req.account_id,
+        features={"is_reply": bool(req.reply_to_message_id),
+                  "new_thread": not req.reply_to_message_id,
+                  **act_features.of_address(req.to[0] if req.to else None)},
+        targets=member_actions.sent_to(
+            [*req.to, *(req.cc or []), *(req.bcc or [])], refused))
+    return answer
+
+
+async def record_sent_act(user: UserContext, *, act: str, **fields: Any) -> None:
+    """One row in the act record for a mail that has gone, in a NEW session.
+
+    The mail is out, so nothing here may change the answer (EM-T4a-4 slice 3).
+    A refused connect raises a plain ``OSError`` or ``TimeoutError``, which
+    :func:`keeps_the_send` does not keep. So this catches each error, and the
+    log names the class only. The write has a limit, because the member waits.
+    Dark behind MEMBER_ACTIONS_ORGS: with it off, no session opens."""
+    try:
+        if not member_actions.enabled_for(member_actions.org_of(user)):
+            return
+        async with asyncio.timeout(WRITE_AGAIN_SECS), _tenant_session() as db:
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act=act, via="app", item_kind="email", **fields)
+    except Exception as exc:  # the class only: the text can hold a value
+        _log.warning("email.sent_act_not_recorded", act=act, error=type(exc).__name__)
 
 
 class PlainSendNotStarted(Exception):

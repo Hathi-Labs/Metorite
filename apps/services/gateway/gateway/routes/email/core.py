@@ -383,6 +383,11 @@ async def _persist_rotated_creds(db: Any, store: Any, account_id: str, provider)
         )
 
 
+#: The 401 of a mailbox whose sign-in the provider refused, for a send, a
+#: forward, a draft and a file.
+SIGN_IN_REFUSED = "Email account authentication failed"
+
+
 @asynccontextmanager
 async def signed_in_provider(
     provider: Any, store: Any, account_id: str, *,
@@ -500,9 +505,7 @@ async def provider_session(
             raise
         sess.authed = False
     if require_auth and not sess.authed:
-        raise HTTPException(
-            status_code=401, detail="Email account authentication failed",
-        )
+        raise HTTPException(status_code=401, detail=SIGN_IN_REFUSED)
 
     raised = False
     try:

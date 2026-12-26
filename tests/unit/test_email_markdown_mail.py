@@ -65,6 +65,7 @@ from gateway.routes.email.transport import send as send_mod
 from gateway.routes.email.transport.send import SendEmailRequest
 
 from tests.unit import _held_card_fakes as F
+from tests.unit._attachment_provider import put_sender
 
 SIG = "<p>Jane Doe<br>Acme Works</p>"
 SIG_TEXT = "Jane Doe\nAcme Works"
@@ -630,10 +631,6 @@ async def _route_send(monkeypatch, **req: Any) -> dict[str, Any]:
     async def session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
         yield _Db()
 
-    @asynccontextmanager
-    async def provider_session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
-        yield SimpleNamespace(provider=_Provider())
-
     async def target(*_a: Any) -> Any:
         return None, None
 
@@ -641,7 +638,7 @@ async def _route_send(monkeypatch, **req: Any) -> dict[str, Any]:
 
     monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "", raising=False)
     monkeypatch.setattr(send_mod, "_tenant_session", session)
-    monkeypatch.setattr(send_mod, "provider_session", provider_session)
+    put_sender(monkeypatch, send_mod, _Provider())
     monkeypatch.setattr(send_mod, "_reply_target", target)
     await send_mod.send_email(SendEmailRequest(
         account_id="acc-1", to=["kim@client.test"], subject="Plan", **req),

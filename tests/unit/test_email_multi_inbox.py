@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import importlib.util
 import uuid
-from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
@@ -280,12 +279,16 @@ def two_mailboxes(promoted, app_engine, monkeypatch):  # noqa: F811
     provider = _Provider()
     entered: list[str] = []
 
-    @asynccontextmanager
-    async def _session(db, user_email, account_id):
+    async def _load(_db, account_id, _user_email):
         entered.append(account_id)
-        yield SimpleNamespace(provider=provider)
+        return provider, None, owner
 
-    monkeypatch.setattr(send, "provider_session", _session)
+    async def _signs_in() -> bool:
+        return True
+
+    provider.authenticate, provider.credentials_dirty = _signs_in, lambda: False
+
+    monkeypatch.setattr(send, "_provider_for_account", _load)
     me = UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=p.org_b)
     app_dsn = p.app_url.render_as_string(hide_password=False)
 

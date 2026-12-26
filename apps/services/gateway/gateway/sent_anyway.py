@@ -1,8 +1,9 @@
 """A message that went out answers "sent", also when the database drops after it (task 6754).
 
-A send route holds one database session while the mail server or Meta takes the
+Some send routes hold one database session while the mail server or Meta takes the
 message. When the database drops that connection, the next statement or the commit
-fails. The gateway then answered 503 "The database is busy. Try again in a moment."
+fails. A new mail and a forward hold none (EM-T4a-4 slice 3), but the sessions that
+they open after the send can still fail. The gateway then answered 503 "The database is busy. Try again in a moment."
 The message was gone, so a person or the assistant sent it to a customer twice.
 
 A send route carries :func:`keeps_the_send`, and calls :func:`took` with its answer
