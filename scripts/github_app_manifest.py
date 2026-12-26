@@ -147,7 +147,8 @@ ENVIRONMENTS: dict[str, Environment] = {
         # True to §13.2: Issues is the one write permission.
         description=(
             "Aroh reads the state of pull requests, checks and issues, so a task "
-            "shows them. It can comment on an issue and close it. It writes "
+            "shows them. It also reads organization members and security "
+            "alerts. It can comment on an issue and close it. It writes "
             "nothing else to GitHub."
         ),
         key_path=AROH_KEY_PATH,

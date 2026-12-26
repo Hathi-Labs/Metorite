@@ -673,7 +673,8 @@ github_app() {  # [replace]
       || fail "gcloud could not list the versions of $name. Nothing was written."
     if [ -z "$have" ]; then write="$write $item"; continue; fi
     cur="$(gcloud secrets versions access latest --secret="$name" "${P[@]}")" \
-      || fail "gcloud could not read $name, so nobody can say if it differs. Nothing was written."
+      || fail "gcloud could not read $name, so nobody can say if it differs. Nothing was written.
+   Its newest version may be disabled or destroyed. Enable that version, or add a version by hand (gcloud secrets versions add $name). Then run the same command again."
     if [ "$key" = PEM ]; then v="$(cat "$pem")"; else v="$(gh_line "$key")"; fi
     if [ "$cur" = "$v" ]; then note "$name: has this value, kept"
     else differ="$differ $name"; write="$write $item"; fi

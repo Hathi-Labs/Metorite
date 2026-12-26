@@ -167,6 +167,8 @@ def test_the_aroh_description_is_true_to_the_write_permission() -> None:
     """Issues is ``write``, so "It writes nothing" is false for this App."""
     text = _script().ENVIRONMENTS["aroh"].description
     assert "Aroh" in text and "comment on an issue" in text
+    # `members` and `vulnerability_alerts` are read permissions of §13.2.
+    assert "organization members and security alerts" in text
     assert "writes nothing to GitHub" not in text
 
 

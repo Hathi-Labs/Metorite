@@ -3375,6 +3375,11 @@ it refuses `*`. Add an org only after a named yes for that org.
 old list stays, and an org that you took out stays open. After the release,
 `infra.sh flags` must show `BC_CONNECTOR_ORGS n=<count>`.
 
+`GITHUB_APP_ORGS` has its own key too, `aroh-github-app-orgs` (task 6868).
+`AROH_GITHUB_APP_ORGS` in `gcp.prod.conf` holds the tenant org ids, `none` or
+`all`. The same `infra.sh configure` rule binds it, or the next render writes the
+old list again. `deploy/gcp/GITHUB_APP.md` §3 and §4 hold the steps.
+
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.
 For a flag in `EDGE_FLAGS`, it also writes `apps/services/agent_edge/.env`,

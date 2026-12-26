@@ -122,4 +122,9 @@ GitHub accepts the old and the new private key at the same time.
 the gateway answers `401` to each delivery. The reconcile poll repairs the pull
 requests (`github_integration.md` §11).
 
+⚠️ After a rotation, do not run `infra.sh rollback`. It does no render, so it
+brings back the old webhook secret and the old client secret. Each webhook then
+gets `401`, and each connect fails. Release a newer commit, or run
+`infra.sh redeploy <old sha>`, which renders and resets the VM (downtime).
+
 Fence: `tests/unit/test_aroh_github_app.py`.
