@@ -181,7 +181,7 @@ not after:
   in the chat list and no file of a run (`outputs/`). The upload of a member stays. A mail
   takes no such file, and `query_history` gives no such reply. Those two ask only if the
   person was in the run. **Fence:** `tests/unit/test_reply_label_other_readers_r8.py`.
-- **The label is read before the run** (dark, the same flag). It comes from the read of the
+- **The web chat reads the label before the run** (dark, the same flag). It comes from the read of the
   people that slice 3 makes, and the mint, the fold and the restart sweep write it. A label
   from the end of the run named a person who joined during it. A chat of one has no label at
   the start. When somebody joins during that run, the fold labels it, and that person sees

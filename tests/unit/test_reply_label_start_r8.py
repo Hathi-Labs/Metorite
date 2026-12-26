@@ -17,7 +17,6 @@ Run::
 """
 from __future__ import annotations
 
-import asyncio
 import uuid
 from typing import Any
 
@@ -89,8 +88,8 @@ async def test_a_person_who_joins_during_the_run_is_not_in_the_label(
     async with _As(w):
         start = await chat.refuse_if_a_reply_is_hidden(room, _user(listed, None, w.a))
     assert start == await _label(w, room, listed) and team in start["members"]
-    await asyncio.to_thread(
-        agent._mint_run_row, room, reply, member=listed, agent_name="orchestrator",
+    await agent._mint_run_row_bounded(
+        room, reply, member=listed, agent_name="orchestrator",
         organization_id=w.a, authority=start if minted else None)
 
     _join(w, room, member)
