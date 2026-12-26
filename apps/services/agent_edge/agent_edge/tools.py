@@ -10644,11 +10644,11 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {key: {
     "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
     "description": text} for key, text in zip(EXPORTED_KEYS, (
-        "Each field that this version newly lets other Studio apps read. Tell the member"
-        " about them. When created is false, it is absent, and exports of app.json names"
-        " what the live version gives.",
-        "Each field that this version newly lets other Studio apps keep a copy of. Tell the"
-        " member about them."), strict=True)}
+        "Each field that this version newly lets other Studio apps read. With state prepared,"
+        " that starts at the press. Tell the member about them. When the draft was live already,"
+        " it is absent, and exports of app.json names what the live version gives.",
+        "Each field that this version newly lets other Studio apps keep a copy of. With state"
+        " prepared, that starts at the press. Tell the member about them."), strict=True)}
 
 # S3b-2. No one is required: an answer holds them only after a call with backup_id.
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {

@@ -58,7 +58,7 @@ describe("the read", () => {
   it("names each sensitive field that the press opens", () => {
     expect(parsed().opens).toEqual([]);
     expect(parsed({ sync: { revealed: [["visit", "sales", "phone"]], lowered: [["visit", "notes", "personal", "normal"]] } }).opens)
-      .toEqual(["The role «sales» will read the field «phone» in «Visit».", "The field «notes» in «Visit» goes from personal to normal."]);
+      .toEqual(["The role «sales» will read the sensitive field «phone» in «Visit».", "The field «notes» in «Visit» goes from personal to normal."]);
   });
   // BRAIN-9d. Mutation: `openedLines` reads no `exported` -> red.
   it("names each field that other apps can read after the press, one line for each table", () => {
