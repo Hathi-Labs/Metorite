@@ -505,7 +505,8 @@ function Ide({ pkg }: { pkg: string }) {
   );
   const dialog = (
     <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash} files={filesSeen}
-      liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}
+      liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={() => { watch.refresh(); void backups.load(); }}
+      preparedBackup={backups.list?.kind === "rows" ? backups.list.rows.find((b) => b.preparedVersion !== null)?.id ?? null : null}
       onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }}
       onReload={() => { editor.reload(); if (FILES_ON) files.reload(); }} />
   );

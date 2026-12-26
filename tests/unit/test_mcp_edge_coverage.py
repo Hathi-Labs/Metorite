@@ -506,6 +506,9 @@ NEVER_ON_THE_EDGE = (
     ("DELETE", "/studio/packages/{package_id}/share/{email}"),
     ("POST", "/studio/packages/{package_id}/keep"),
     ("POST", "/studio/packages/{package_id}/restore"),
+    # STU-MCP S3d: only the owner reads and publishes a prepared version.
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/prepared"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/publish"),
     ("PUT", "/studio/packages/{package_id}/files"),
     # SBX-12d (agent_sandbox.md §12.12): a member drops their own repair pin.
     # An agent never writes it, as it never writes an install.
