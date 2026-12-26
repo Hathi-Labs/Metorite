@@ -121,6 +121,8 @@ instead (the share flow in `mockup-share.html`).
 **A chat with the visibility `org` has each active member as a reader** (task 6173,
 2026-12-26). It needs no participant row for that, so the fold adds the `org` subject itself.
 **Fence:** `test_acc_e_a_chat_open_to_the_organization_is_capped_by_each_member`.
+A room of more than 200 people gets no run, because nobody resolved them all. **Fence:**
+`test_acc_e_a_room_of_too_many_people_holds_nothing`.
 
 **The cap must be visible, not silent.** Intersection's failure mode is
 mystery: "the agent could do this yesterday." So the room UI states the cap

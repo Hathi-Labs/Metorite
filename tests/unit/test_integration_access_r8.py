@@ -35,6 +35,7 @@ rule, or a listed member passes with it.
 | M7 | the PUT takes its row lock after the checks | ``test_fix1_a_group_delete_waits_for_a_put_that_names_the_group`` |
 | M8 | ``mcp.remove`` does not call ``forget_rule`` (task 5189) | ``test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`` |
 | M10 | ``_PARTICIPANT_SQL`` drops the visibility ``org`` (task 6173) | ``test_acc_e_a_chat_open_to_the_organization_is_capped_by_each_member`` |
+| M11 | the ``_RoomTooLarge`` branch of ``resolve_session_access`` goes (task 6173) | ``test_acc_e_a_room_of_too_many_people_holds_nothing`` |
 | M9 | ``FORGET_RULE_SQL`` drops its org predicate | ``test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`` |
 """
 
@@ -590,6 +591,24 @@ async def test_acc_e_a_chat_open_to_the_organization_is_capped_by_each_member(ns
         assert current_tenant() is None
         label = await _run_authority(room, LISTED_B, organization_id=ns.b)
     assert label is not None and set(label["members"]) == {LISTED_B, MEMBER_B}
+
+
+async def test_acc_e_a_room_of_too_many_people_holds_nothing(ns, monkeypatch) -> None:
+    """Task 6173. Above the limit nobody resolved the people of the room, so
+    the run may use nothing. It used the full access of the actor before."""
+    import acb_auth.access as access_mod
+
+    rooms = [_room(ns, LISTED_B, subjects, org=ns.b) for subjects in (["org"], [MEMBER_B])]
+    for room in rooms:
+        folded, _ = await _fold(ns, room, LISTED_B, ns.b)
+        assert folded.has(_use("zoho-crm")), "the positive control"
+    monkeypatch.setattr(access_mod, "_MAX_PARTICIPANT_EXPANSION", 1)
+    for room in rooms:
+        folded, members = await _fold(ns, room, LISTED_B, ns.b)
+        assert set(members) == {LISTED_B, MEMBER_B}
+        assert not folded.is_active and not folded.has(_use("zoho-crm"))
+    folded, _ = await _fold(ns, _room(ns, LISTED_B, [], org=ns.b), LISTED_B, ns.b)
+    assert folded.has(_use("zoho-crm")), "a chat of one"
 
 
 def test_acc_e_a_delegated_run_denies(world) -> None:
