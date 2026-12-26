@@ -246,10 +246,11 @@ def record_write_for(organization_id: str | None) -> dict[str, Any] | None:
     run. ``secret_names`` holds the words that make a field key a secret, whole
     parts and pairs: a card never shows such a value, so the run stops there.
     ``values`` says which fields of the record a step can take (BRAIN-5d-2,
-    ``record_values.offer``). Those two modules own each word, so the editor says
+    ``record_values.offer``), and ``condition`` which field a trigger can test
+    (BRAIN-5f-2, ``record_condition.offer``). Those modules own each word, so the editor says
     what a run says. This is the offer and no check: each run and each write asks again."""
     # Late: they import service seams.
-    from gateway.routes.workflows import record_values, record_write
+    from gateway.routes.workflows import record_condition, record_values, record_write
 
     if not studio_write_on(organization_id):
         return None
@@ -260,6 +261,7 @@ def record_write_for(organization_id: str | None) -> dict[str, Any] | None:
         "secret_names": {"parts": sorted(record_write._SECRET_PARTS),
                          "pairs": list(record_write._SECRET_PAIRS)},
         "values": record_values.offer(),
+        "condition": record_condition.offer(),
     }
 
 

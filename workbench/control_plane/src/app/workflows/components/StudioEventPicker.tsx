@@ -15,6 +15,8 @@
  * never draws blank and a save never drops it.
  */
 
+import type { ReactNode } from "react";
+
 import Button from "@/components/ui/Button";
 import { SelectButton } from "@/components/ui/SelectButton";
 import { getLivePackage, listSeenApps, type PackageDetail } from "@/lib/studio/realDoor";
@@ -29,11 +31,14 @@ export default function StudioEventPicker({
   object,
   onApp,
   onObject,
+  condition,
 }: {
   packageId: string;
   object: string;
   onApp: (packageId: string) => void;
   onObject: (object: string) => void;
+  /** BRAIN-5f-2. The condition, over the one read of the app: undefined with no answer yet, null for an app that is closed. */
+  condition?: (app: PackageDetail | null | undefined) => ReactNode;
 }) {
   const apps = useCachedResource(`${PACKAGES_KEY}?scope=seen`, () => pickerRead(listSeenApps()));
   // `getLivePackage` answers a stored value that is no id as an app that is gone.
@@ -87,6 +92,7 @@ export default function StudioEventPicker({
           )}
         </div>
       )}
+      {condition?.(app.data ?? (appProblem && !appProblem.retry ? null : undefined))}
     </>
   );
 }

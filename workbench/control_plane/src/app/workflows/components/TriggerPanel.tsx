@@ -42,7 +42,9 @@ import {
   setStudioApp,
   sourceOf,
 } from "../lib/eventTriggers";
-import type { TriggerSpec } from "../lib/types";
+import { hasCondition, setCondition } from "../lib/recordCondition";
+import type { RecordWrite, TriggerSpec } from "../lib/types";
+import StudioCondition, { ConditionText } from "./StudioCondition";
 import StudioEventPicker from "./StudioEventPicker";
 
 const inputCls =
@@ -74,6 +76,7 @@ export default function TriggerPanel({
   whatsappEvents = false,
   crmEvents = false,
   studioPicker = false,
+  recordWrite,
 }: {
   triggers: TriggerSpec[];
   /** Absolute gateway URL from the server; "" when the origin is unset. */
@@ -113,7 +116,14 @@ export default function TriggerPanel({
    * pickers. Left out, the panel keeps its text fields.
    */
   studioPicker?: boolean;
+  /**
+   * BRAIN-5f-2: the facts of the catalog for an org on the flag. With `condition`
+   * in it, the owner sets the condition of a record trigger, and each other
+   * member reads it. Left out, a stored condition shows nowhere and stays.
+   */
+  recordWrite?: RecordWrite | null;
 }) {
+  const conditions = recordWrite?.condition;
   const webhook = useMemo(
     () => triggers.find((t) => t.kind === "webhook"),
     [triggers],
@@ -445,6 +455,16 @@ export default function TriggerPanel({
                         object={filter.object}
                         onApp={(v) => onChange(setStudioApp(triggers, index, v))}
                         onObject={(v) => onChange(setFilterKey(triggers, index, "object", v))}
+                        condition={!recordWrite || !conditions ? undefined : (app) => (
+                          <StudioCondition
+                            trigger={row}
+                            app={app}
+                            recordWrite={recordWrite}
+                            rules={conditions}
+                            published={published}
+                            onChange={(when) => onChange(setCondition(triggers, index, when))}
+                          />
+                        )}
                       />
                     ) : (
                       <>
@@ -466,6 +486,7 @@ export default function TriggerPanel({
                             onChange(setFilterKey(triggers, index, "object", e.target.value))
                           }
                         />
+                        {conditions && <ConditionText trigger={row} />}
                       </>
                     )}
                     {/* The event above names the same three operations. So the
@@ -480,8 +501,8 @@ export default function TriggerPanel({
                       />
                     )}
                     <p className="text-[10px] text-muted-foreground">
-                      Starts the workflow when a Studio record changes. Only
-                      the author of this workflow can add or change a Studio
+                      {conditions && hasCondition(row) ? "" : "Starts the workflow when a Studio record changes. "}
+                      Only the author of this workflow can add or change a Studio
                       trigger. The record arrives as{" "}
                       <code>{"{{trigger.*}}"}</code>.
                     </p>

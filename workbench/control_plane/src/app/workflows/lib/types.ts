@@ -252,10 +252,15 @@ export type RecordWrite = {
   secret_names?: { parts: string[]; pairs: string[] };
   /** BRAIN-5d-2. Which fields of the record a step can take. Absent: the form takes fixed values only. */
   values?: RecordValueRules;
+  /** BRAIN-5f-2. Which field a record trigger can test. Absent: the trigger form offers no condition. */
+  condition?: RecordConditionRules;
 };
 
 /** The rules of `record_values.py`: the types that copy, the events with values, the rule kinds that compute a field. */
 export type RecordValueRules = { types: string[]; events: string[]; computing: string[] };
+
+/** The rules of `record_condition.py`: the types that a condition can test, and the events that can meet one. */
+export type RecordConditionRules = { types: string[]; events: string[] };
 
 export type GeneratedModule = {
   name: string;

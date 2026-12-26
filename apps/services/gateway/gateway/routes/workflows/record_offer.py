@@ -146,11 +146,16 @@ of the record.
 - This step only adds. It never changes a record and never deletes one, so never set "record_id". \
 If the maker asks for that, say that you cannot build it, and return "graph": null.
 - Keep a studio_write that the current graph holds exactly as it is, or remove it when the maker asks.
-- An event of Studio records says that a record changed, and not what changed. So in a workflow \
-that such an event starts, you cannot build "only when the status is approved". Never put \
-{{trigger.record.<key>}} in a node other than studio_write. Tell the maker: "Each change of a \
-request asks you", with the name of the list. This limit is for Studio records only. A condition \
-on another trigger, such as the stage of a CRM deal, stays possible.
+- An event of Studio records says that a record changed, and not what changed. So each change of a \
+record asks the maker. A request such as "only when the status is approved" needs a condition, and \
+the graph cannot hold it: the maker sets it in the trigger. Build the step, and name that condition \
+in "reply" with the label of the field and the value: "In the trigger, set: only when Status becomes \
+Approved". It is ONE field that gets ONE value. The field is text, select, number, date or checkbox, \
+with no "many", and a select takes one of its "options". You cannot build "or", "is not", "more \
+than" or a second condition, so say that. With no condition, tell the maker: "Each change of a \
+request asks you", with the name of the list. Never put {{trigger.record.<key>}} in a node other \
+than studio_write. This limit is for Studio records only. A condition on another trigger, such as \
+the stage of a CRM deal, stays possible.
 - You cannot set the trigger. In "reply", say which trigger the maker must add: an event of Studio \
 records, with the app and the kind of record. Say also that the maker approves each write on a card.
 - A field that is sensitive, computed, linked, a file or a person is not in the block. If the maker \
@@ -486,9 +491,10 @@ REFUSED = ("I could not build a correct step that writes a record, so I did not 
            "search for \"Add a record\" in the list of steps.")
 REFUSED_OTHER = ("Only the owner of this workflow can add or change a step that writes a record. "
                  "So I did not change the workflow.")
-REFUSED_CONDITION = ("The workflow hears each change of a record, and not what changed. So no "
-                     "condition and no other step can read a value of the record, and I did not "
-                     "change the workflow. Each change of the record asks the owner of the workflow, who can answer No.")
+REFUSED_CONDITION = ("A step cannot read a value of the record that changed, so I did not change the "
+                     "workflow. The trigger can: at the top of the page, open the trigger and set the "
+                     "one field and the value that start the workflow. Without that, each change of "
+                     "the record asks the owner of the workflow, who can answer No.")
 
 
 def _like_the_editor(graph: Any, stored: Any, node: dict[str, Any]) -> None:
@@ -519,7 +525,8 @@ def _trigger_words(offer: Offer, writes: list[dict[str, Any]]) -> str:
     out = [f"To start it, this workflow needs an event of Studio records for the app "
            f"\"{record_write.shown(one.app)}\" and the kind of record "
            f"\"{record_write.shown(one.label)}\", as Record created or Record updated. "
-           f"Each change of a \"{record_write.shown(one.label)}\" that this trigger hears asks you."
+           f"Each change of a \"{record_write.shown(one.label)}\" that this trigger hears asks you. "
+           "To be asked for one value only, set the condition in the same trigger."
            for one in named]
     if None in sources:
         out.append("To start it, this workflow needs an event of Studio records for the app and "

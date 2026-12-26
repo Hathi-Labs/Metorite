@@ -1437,6 +1437,7 @@ function EditorInner({ id }: { id: string }) {
           whatsappEvents={catalogOffersWhatsapp(catalog?.event_topics)}
           crmEvents={catalogOffersCrmEvents(catalog?.event_topics)}
           studioPicker={offersStudioPicker(studioRole, catalog?.record_write)}
+          recordWrite={catalog?.record_write}
         />
       )}
 
