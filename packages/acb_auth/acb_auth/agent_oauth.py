@@ -1078,9 +1078,9 @@ def studio_migrate_allowed(organization_id: object) -> bool:
     """True when ``STUDIO_DATA_MIGRATE_ORGS`` holds *organization_id* and
     :func:`studio_handover_allowed` allows it (STU-MCP S3b, ``ai_studio.md``
     §6.9). The ONE reader of the flag, for both units. The edge hides
-    ``studio_import_data`` for an organization that it refuses, and
-    ``gateway.routes.studio.flags.data_migrate_allowed`` calls it, so the import
-    route answers 404. Fence: ``tests/unit/test_flag_reload.py``."""
+    ``studio_import_data`` and ``studio_restore_data`` for an organization that it
+    refuses, and ``gateway.routes.studio.flags.data_migrate_allowed`` calls it, so
+    the import route and the restore route answer 404. Fence: ``tests/unit/test_flag_reload.py``."""
     return (studio_handover_allowed(organization_id)
             and _studio_listed(getattr(get_settings(), "studio_data_migrate_orgs", ""),
                                organization_id))
@@ -2069,6 +2069,8 @@ STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/studio/packages/{package_id}/backups"),
     # STU-MCP S3b-1: it stages records for a migration, and changes no live one.
     ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
+    # STU-MCP S3c: it puts the app back to a backup, after a backup of now.
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"),
 })
 
 #: STU-ONE-5 (§6.5 rule 11). Every pair of the three Studio folder tools.
@@ -2092,6 +2094,7 @@ STUDIO_DATA_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
     ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"),
 })
 
 

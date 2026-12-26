@@ -189,7 +189,7 @@ def test_a_refresh_with_no_crossing_leaves_the_list_alone() -> None:
 
 def test_the_refresh_commits_the_budget_list_with_the_timings() -> None:
     src = Path(mod.__file__).read_text(encoding="utf-8")
-    assert 'git("add", ".test_durations", scanner_budget.TEST_FILE, "tests/red_fences.txt")' in src
+    assert 'git("add", ".test_durations", scanner_budget.TEST_FILE, "tests/red_fences.txt", "tests/scan_map.json")' in src
     assert mod.scanner_budget.TEST_FILE == "tests/unit/test_scanner_budget.py"
 
 
