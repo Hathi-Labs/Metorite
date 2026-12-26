@@ -220,8 +220,14 @@ def act_time_sql(s: str) -> str:
     """The time of the act of the status row *s* (task 6797): the mails that came
     after it wear no label that the act replaced. It counts while the act does.
     ``classified_at`` is the time of the last WRITE, and a write that keeps a Done
-    moves it. NULL is an act from before the column, and then the two are one."""
-    return (f"CASE WHEN {s}.labels_pushed_at >= {s}.classified_at "
+    moves it. NULL is an act from before the column, and then the two are one.
+
+    Only a Done is kept, so the column counts only on a Done. An older version of
+    the code writes an act and leaves the column: for each other status, that old
+    time then says nothing. ⚠️ For a Done nothing stored tells the two apart, so
+    the flag goes off before a rollback to such a version (§6.6)."""
+    return (f"CASE WHEN {s}.status = 'DONE' "
+            f"AND {s}.labels_pushed_at >= {s}.classified_at "
             f"THEN COALESCE({s}.labels_act_at, {s}.classified_at) "
             f"ELSE {s}.classified_at END")
 
@@ -338,7 +344,8 @@ async def open_again(account_id: str, act: Any) -> None:
     - A label that the app still shows is not in the list. Its label step comes
       later than the sends of the caller, or the write brings no label at all
       (Auto-run off), and the app and the server then agree.
-    - A newer act of the member that is still open keeps its own list too.
+    - A newer act of the member that is still open keeps its own list too. Its
+      own time stays (:func:`act_time_sql`), also when a rule kept it since.
 
     The caller read the flag. It never raises: after :data:`_OPEN_DELAYS` the
     newer status stays as it is, and the log names the mailbox."""
@@ -366,8 +373,7 @@ async def open_again(account_id: str, act: Any) -> None:
                 await db.execute(text(
                     "UPDATE email_thread_status SET labels_pushed_at = "
                     "classified_at, labels_before = CAST(:old AS text[]), "
-                    "labels_act_at = CASE WHEN labels_pushed_at = classified_at "
-                    "THEN labels_act_at ELSE classified_at END "
+                    f"labels_act_at = {act_time_sql('email_thread_status')} "
                     "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid"
                 ), {"aid": account_id, "tid": act.thread_id,
                     "old": sorted(old | keep)})
@@ -648,15 +654,15 @@ async def _worn(
 
 
 async def repaired(
-    db: Any, account_id: str, thread_id: str, act: Any,
+    db: Any, account_id: str, thread_id: str, act: Any, *, each: bool = False,
 ) -> dict[str, frozenset[str]]:
     """The labels of each message (:func:`_worn`) after a repair for the open
     *act*. The block holds the message rows. No write when no message wears a
-    label that the act replaced."""
+    label that the act replaced. *each* is the one of :func:`_put_back`."""
     worn = await _worn(db, account_id, thread_id)
     if not set(act.labels_before or ()) & set().union(*worn.values()):
         return worn
-    await _repair(db, account_id, thread_id, act)
+    await (replace_each if each else _repair)(db, account_id, thread_id, act)
     return await _worn(db, account_id, thread_id)
 
 
@@ -770,7 +776,7 @@ def _cleanup_of(act: Any) -> frozenset[str]:
 
 
 async def settle_open(
-    db: Any, account_id: str, thread_id: str,
+    db: Any, account_id: str, thread_id: str, *, each: bool = False,
 ) -> tuple[Any, dict[str, frozenset[str]], frozenset[str]]:
     """What ``mark_done.converge`` sends, with the flag on. A late sync
     can write the label that an OPEN act replaced over the local rows, and
@@ -783,7 +789,11 @@ async def settle_open(
     read while it held the rows, so no sync can write between the two.
     When another writer holds a message row, no repair runs. The labels that
     the act replaced are then left out, and the stamp is None, because that
-    push is not the act."""
+    push is not the act.
+
+    *each*: the caller sends to some messages only. The repair then leaves a mail
+    that came after the act (:func:`replace_each`). A rule can have put a label
+    on it, and the mail server would not hear of a change here."""
     from gateway.routes.email.automation import mark_done
 
     act = await _act_of(db, account_id, thread_id)
@@ -800,7 +810,7 @@ async def settle_open(
                            for pmid, labs in worn.items()}, _cleanup_of(act))
         # A newer act can commit before this block has the rows.
         act = await _act_of(db, account_id, thread_id)
-        worn = (await repaired(db, account_id, thread_id, act)
+        worn = (await repaired(db, account_id, thread_id, act, each=each)
                 if act is not None and act.open
                 else await _worn(db, account_id, thread_id))
     return (getattr(act, "classified_at", None),

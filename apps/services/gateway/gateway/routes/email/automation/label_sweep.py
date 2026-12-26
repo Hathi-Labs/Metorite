@@ -100,6 +100,7 @@ _SWEEP_S = 60.0
 _MAILBOX_STATUSES = frozenset({401, 429})
 
 _TALK = frozenset(mark_done._CONVERSATION_LABELS)
+_TALK_LOWER = mark_done._CONVERSATION_LOWER
 
 #: A mail that was stored so long ago, and that no rule took, is one that the
 #: rules never take. The limit keeps such a mail from stopping the sweep for
@@ -159,7 +160,8 @@ _CLAIM_SQL = f"""
            labels_tried_at = now()
       FROM due
      WHERE t.account_id = due.account_id AND t.thread_id = due.thread_id
-    RETURNING t.thread_id, t.classified_at, t.labels_before, t.status
+    RETURNING t.thread_id, t.classified_at, t.labels_before, t.status,
+              {stale_labels.act_time_sql("t")} AS act_at
 """
 
 
@@ -264,18 +266,27 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
             # state there, now or in a later sweep.
             await stale_labels.open_again(account_id, plan.act)
             if stop is None:
-                watched = stale_labels.WatchedProvider(provider)
-                await mark_done.converge(watched, account_id, thread_id)
-                stop = next(filter(_stops, watched.faults), None)
-            if stop is not None:
+                await _converge(provider, account_id, thread_id)
+            else:
                 raise _MailboxStops from stop
             return "newer"
+        if stamp != plan.act.classified_at and stop is None:
+            # The act stands, but a rule kept its Done during the sends. The label
+            # step of that rule can have changed the app before our send landed.
+            # Only the mails that we sent to: the rule can have put a label on a
+            # newer one that the app does not show yet.
+            ours = plan.send.keys() & (sent | faults)
+            again = await _converge(provider, account_id, thread_id, (ours, _TALK))
+            faults |= ours if again == "refused" else set()
+            how = "busy" if again == "busy" else how
+            ended_at = None  # the sends end now
         if how == "busy" and stop is None:
             return "busy"
     if stop is not None:
         raise _MailboxStops from stop
     if not (unknown or faults or plan.left or changed):
-        # After the look: a writer that held the rows can own the labels.
+        # After the look: a writer that held the rows can own the labels. The
+        # stamp is the last write that the look saw, so a later one is not hit.
         await stale_labels.mark_pushed(
             account_id, thread_id, stamp, _TALK, ended_at=ended_at)
         return "whole"
@@ -286,6 +297,20 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
         await _refused(account_id, act, why="left")
         return "left"
     return "busy"
+
+
+async def _converge(
+    provider: Any, account_id: str, thread_id: str,
+    only: tuple[set[str], set[str]] | None = None,
+) -> str:
+    """``mark_done.converge`` after a write during the sends. Returns ``"right"``,
+    ``"refused"`` for a message, or ``"busy"`` when a writer holds a row. It
+    raises when the mail server refuses the mailbox."""
+    watched = stale_labels.WatchedProvider(provider)
+    clean = await mark_done.converge(watched, account_id, thread_id, only=only)
+    if stop := next(filter(_stops, watched.faults), None):
+        raise _MailboxStops from stop
+    return "right" if clean else "refused" if watched.faults else "busy"
 
 
 async def _send(
@@ -371,6 +396,14 @@ async def _hold(db: Any, account_id: str, thread_id: str) -> bool:
     ), {"aid": account_id, "tid": thread_id})).fetchone() is not None
 
 
+def _stands(now: Any, act: Any) -> bool:
+    """True when the status row *now* still holds *act*. A write that keeps the
+    Done of the act changes neither value. A rule that began before the act, and
+    that commits later, leaves the time and changes the status."""
+    return (now is not None and now.act_at == act.act_at
+            and now.status == act.status)
+
+
 async def _look(account_id: str, act: Any) -> tuple[str, Any, Any]:
     """The status after the sends of *act*, the stamp of its last write, and the
     time of the database when the sends ended. ``"same"``: the act stands, also
@@ -393,7 +426,7 @@ async def _look(account_id: str, act: Any) -> tuple[str, Any, Any]:
             free = await _hold(db, account_id, act.thread_id)
             now = await stale_labels._act_of(db, account_id, act.thread_id)
         stamp = getattr(now, "classified_at", None)
-        if getattr(now, "act_at", None) != act.act_at:
+        if not _stands(now, act):
             return "newer", stamp, ended_at
         if free:
             return "same", stamp, ended_at
@@ -489,23 +522,31 @@ async def _settle_row(
 async def _show_later(account_id: str, act: Any, pmids: set[str]) -> None:
     """Show the labels of *act* on the local rows of *pmids*, which the mail
     server has now. When another writer holds a row, or the status is a newer
-    one, it does nothing, and the next sync shows them."""
+    one, it does nothing, and the next sync shows them. Neither when a rule kept
+    the Done and put its own status label on a newer mail: the thread wears one
+    status label, and :func:`_push_thread` takes ours off at the mail server."""
     async with _tenant_session() as db:
         await db.execute(text(
             f"SET LOCAL lock_timeout = {stale_labels._MARK_LOCK_MS}"))
         if not await mark_done._take_thread_rows(db, account_id, act.thread_id):
             return
         now = await stale_labels._act_of(db, account_id, act.thread_id)
-        if getattr(now, "act_at", None) != act.act_at:
+        if not _stands(now, act):
             return
-        for row in await stale_labels.rows_of(db, account_id, act.thread_id, act):
+        rows = await stale_labels.rows_of(db, account_id, act.thread_id, act)
+        if now.classified_at != act.classified_at and any(
+                r.after_act and stale_labels._low(r.categories) & _TALK_LOWER
+                for r in rows):
+            return
+        for row in rows:
             if row.provider_message_id in pmids:
                 await stale_labels.show_here(
                     db, act, row, stale_labels._low(row.mine))
 
 
 async def _refused(account_id: str, act: Any, *, why: str) -> None:
-    """Count one try on the act, so the next one comes later. The last one says
+    """Count one try on the act, so the next one comes later. It names the act by
+    its time, so a write that kept the Done meanwhile hides no try. The last one says
     so. It is a warning only when the mail server gave a fault: a choice of the
     member, or a mail that moved, says nothing about the mailbox."""
     async with _tenant_session() as db:
@@ -514,10 +555,11 @@ async def _refused(account_id: str, act: Any, *, why: str) -> None:
         tries = (await db.execute(text(
             "UPDATE email_thread_status SET labels_tries = labels_tries + 1 "
             "WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid "
-            "AND classified_at = CAST(:at AS timestamptz) "
+            f"AND {stale_labels.act_time_sql('email_thread_status')} = "
+            "CAST(:at AS timestamptz) "
             "AND labels_pushed_at = classified_at RETURNING labels_tries"
         ), {"aid": account_id, "tid": act.thread_id,
-            "at": act.classified_at})).scalar()
+            "at": act.act_at})).scalar()
     if tries == _MAX_REFUSALS:
         ids = {"account_id": account_id, "thread_id": act.thread_id,
                "tries": tries}

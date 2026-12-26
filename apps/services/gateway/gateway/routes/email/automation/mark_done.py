@@ -468,7 +468,7 @@ async def _push_state(
 async def converge(
     provider: Any, account_id: str, thread_id: str,
     only: tuple[set[str], set[str]] | None = None,
-) -> None:
+) -> bool:
     """Make the provider show the COMMITTED local labels of the thread.
 
     It reads them in a block of its own, sends them with no block open, and
@@ -485,9 +485,13 @@ async def converge(
     that an open act took off, such as Newsletter. Each label
     that no message wears is gone, because the push names every one.
 
-    *only* is ``stale_labels.may_wear``: it sends these messages these labels
-    and nothing else. The rest can be a new choice of the member that no sync
-    read yet. Such a push proves nothing about an act, so it marks none.
+    *only* holds messages, by provider id, and labels: it sends these messages
+    these labels and nothing else. The rest can be a new choice of the member
+    that no sync read yet (``stale_labels.may_wear``), or a label that a rule put
+    on now (the label sweep). Such a push proves nothing about an act, so it
+    marks none.
+
+    True when no message refused, and no other writer held a row of an open act.
     """
     sent: dict[str, frozenset[str]] | None = None
     stamp, refused = None, 0
@@ -496,7 +500,7 @@ async def converge(
         async with _tenant_session() as db:
             if stale_labels.stale_label_on():
                 stamp, state, cleanup = await stale_labels.settle_open(
-                    db, account_id, thread_id)
+                    db, account_id, thread_id, each=only is not None)
             else:  # the one read of before task 6501
                 state = await _mirror_state(db, account_id, thread_id)
         if only is not None:
@@ -511,6 +515,7 @@ async def converge(
         await stale_labels.mark_pushed(
             account_id, thread_id, stamp,
             set(_CONVERSATION_LABELS).difference(*(sent or {}).values()))
+    return not refused and stamp is not None
 
 
 # ── The writers: ask the hold again after the I/O ────────────────────────────

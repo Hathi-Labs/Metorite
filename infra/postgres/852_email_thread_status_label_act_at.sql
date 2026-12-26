@@ -16,9 +16,12 @@
 -- What: one column on `email_thread_status`, nullable, with no default, no
 --   CHECK, no index and no backfill.
 --   `labels_act_at`: the `now()` of the act that `labels_before` belongs to.
---   It counts only while `labels_pushed_at` is not older than `classified_at`.
---   NULL means an act from before this column, and `classified_at` then stands
---   for it.
+--   It counts only on a DONE, and only while `labels_pushed_at` is not older
+--   than `classified_at`. Else, and for NULL, `classified_at` stands for it.
+--
+-- Rollback: turn `EMAIL_STALE_LABEL_ORGS` off before a rollback to code from
+--   before this file. That code can write a new Done and leave this column, and
+--   the old time then stands for the new act.
 --
 -- Who writes it: only `gateway/routes/email/automation/stale_labels.py`, and
 --   only with `EMAIL_STALE_LABEL_ORGS` on.
