@@ -164,6 +164,9 @@ export function openedLines(sync: Record<string, unknown>, ahead?: (table: strin
     return [
       ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}».`),
       ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
+      // BRAIN-9d. One line for each record type.
+      ...[...new Set(raw(sync.exported, 2).map(([o]) => o))].map((o) =>
+        `Other apps can read ${raw(sync.exported, 2).filter(([t]) => t === o).map(([, key]) => `«${key}»`).join(", ")} in «${ahead(o)}», with the access of the person who uses them.`),
     ];
   }
   const rows = (v: unknown, size: number): string[][] =>

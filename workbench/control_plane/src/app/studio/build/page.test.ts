@@ -433,6 +433,8 @@ describe("/studio/build", () => {
   });
   it("publishes from Share through the one dialog, with its block", () => {
     expect(page).toContain("publishBlock={block} onPublish={openPublish}");
+    // Each app gets a page of its own, so the backup of one app never shows for another.
+    expect(page).toContain("<Ide key={pkg} pkg={pkg} />");
     // S3f: a version that an agent prepared after the page opened comes first in the box.
     expect(page).toContain("void backups.fresh().then((id) => { if (mine === publishSeq.current) setPrepared(id); });");
     const sheets = read("components/ShellSheets.tsx");
