@@ -16,6 +16,7 @@ version, and ``send`` raises ``OSError`` for a gone client, as spec 2.4 asks.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import os
@@ -755,6 +756,113 @@ class TestTheCleanupSurvivesTheCancel:
         self._leave(db, org, source)
         _assert_settled(db, org, source, fault=None, rows=0)
         assert len(seen[0].get("release", [])) == 1, "the close came first"
+
+
+class _OddError(BaseException):
+    """No ``Exception``, so ``aclose_quietly`` lets it through."""
+
+
+@r8
+class TestTheOrderIsRowThenReleaseThenClose:
+    """A call that HAS a row. The provider's close sees the row and the release,
+    and the release sees the row, whichever of the two settles runs."""
+
+    @pytest.fixture
+    def seen(self, db, org, monkeypatch):
+        """What the database held at the release and at the close."""
+        from customer_console import main
+
+        steps: list[tuple] = []
+
+        def _look(step):
+            steps.append((step, len(_rows(db, org)),
+                          len(_ledger(db, org).get("release", []))))
+
+        real = main._release_call_hold
+
+        def _release(*a, **k):
+            _look("release")
+            real(*a, **k)
+
+        monkeypatch.setattr(main, "_release_call_hold", _release)
+
+        class _Looks(_Source):
+            async def aclose(self):
+                _look("close")
+                self.closed += 1
+
+        return steps, _Looks
+
+    #: The settle writes the row and the ledger release in one transaction. So
+    #: both exist before the route's own release, which is then a no-op.
+    ORDER = (("release", 1, 1), ("close", 1, 1))
+
+    def test_a_body_that_started(self, db, org, seen):
+        from customer_console import main
+        from customer_console.auth import Caller
+
+        steps, looks = seen
+        source = looks([None])
+        request_id = f"rtr-{uuid.uuid4().hex}"
+        with db.begin() as c:
+            store.place_hold(c, org_id=org["id"], request_id=request_id,
+                             credits=Decimal(5))
+
+        async def _go():
+            body = main._streamed_completion(
+                [TEXT_1], source, org_id=org["id"], request_id=request_id,
+                caller=Caller(organization_id=org["id"], key_prefix="cc_live_t"),
+                resolved=router_mod.ResolvedTier(
+                    tier="tier-balanced", model="deepseek/x", task="chat"),
+                client_ref=None)
+            assert await anext(body) == TEXT_1
+            await body.aclose()
+
+        asyncio.run(asyncio.wait_for(_go(), 20))
+        assert tuple(steps) == self.ORDER
+        _assert_settled(db, org, source, fault="client_left")
+
+    def test_a_body_that_never_started(self, db, org, seen):
+        steps, looks = seen
+        source = looks([])
+        TestABodyThatNeverStarted._drive(org, [TEXT_1], source, db)
+        assert tuple(steps) == self.ORDER
+        _assert_settled(db, org, source, fault="client_left")
+
+
+def test_the_error_of_a_late_close_is_read(monkeypatch):
+    """A close can fail after its wait ended, when nobody awaits it. asyncio
+    then reports "Task exception was never retrieved", unless we read it.
+
+    ``aclose_quietly`` stops each ``Exception``. Only a bare ``BaseException``
+    of a provider library gets here, and litellm's own class stops that too."""
+    from customer_console import main
+
+    monkeypatch.setattr(main, "STREAM_CLOSE_SECONDS", 0.01)
+    reported: list[dict] = []
+    failed = []
+
+    class _Fails:
+        async def aclose(self):
+            await asyncio.sleep(0.1)
+            failed.append(True)
+            raise _OddError("the socket broke")
+
+    async def _go():
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, context: reported.append(context))
+        await main._release_and_close(_Fails(), org_id="o", request_id=None)
+        assert main._STREAM_CLOSES and not failed, "the close ended in its wait"
+        _end = time.monotonic() + 5
+        while main._STREAM_CLOSES and time.monotonic() < _end:
+            await asyncio.sleep(0.01)
+        # asyncio reports an unread error when the task is collected.
+        gc.collect()
+        await asyncio.sleep(0)
+
+    asyncio.run(asyncio.wait_for(_go(), 20))
+    assert failed and not main._STREAM_CLOSES
+    assert reported == []
 
 
 # ── The closed vocabulary and the operator's report ─────────────────────────
