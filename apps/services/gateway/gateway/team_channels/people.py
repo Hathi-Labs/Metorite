@@ -209,6 +209,27 @@ _FORGET_SQL: tuple[str, ...] = (
 People = list[tuple[str | None, str | None]]
 
 
+#: The first WhatsApp id of a phone after a member verified it. It never changes in
+#: that row: a phone that shows another id later moved to another person. An ask with
+#: a time ahead of the clock can be from before the code, so it proves nothing.
+_KEEP_ACCOUNT_SQL = f"""
+UPDATE whatsapp_member_links l
+   SET wa_lid = p.wa_lid
+  FROM team_channel_participants p
+ WHERE l.organization_id = {_BOUND_ORG}
+   AND l.status = 'active'
+   AND l.wa_lid IS NULL
+   AND :at BETWEEN COALESCE(l.linked_at, l.created_at) AND clock_timestamp()
+   AND p.organization_id = l.organization_id
+   AND p.channel_id = CAST(:cid AS uuid)
+   AND p.address_kind = 'wa_id'
+   AND p.address = l.wa_id
+   AND p.source = 'list'
+   AND p.left_at IS NULL
+   AND p.wa_lid IS NOT NULL
+"""
+
+
 async def ask(db: Any, channel_id: Any) -> tuple[str, Any] | None:
     """The group to ask for, and the time of the ask. None when the flag leaves
     the org out, or when the channel has no open link in the bound org."""
@@ -251,6 +272,7 @@ async def keep(db: Any, channel_id: Any, asked_at: Any, people: People | None) -
     fresh = await wa_link.people_heard(db, cid, asked_at, whole=people is not None)
     changed = fresh and people is not None and await store.set_people(db, cid, people)
     if fresh and people is not None:
+        await db.execute(text(_KEEP_ACCOUNT_SQL), {"cid": cid, "at": asked_at})
         known = (await db.execute(text(_KNOWN_GUESTS_SQL))).scalars().all()
         if known:
             await store.end_guests(db, known)

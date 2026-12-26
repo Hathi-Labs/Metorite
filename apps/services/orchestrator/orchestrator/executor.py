@@ -12427,7 +12427,31 @@ def _batch_result(response: Any, run_id: str, agent_name: str) -> dict[str, Any]
     steps = [t for t in (strip_placeholder_lines(x).strip()
                          for x in _step_texts(response)) if t]
     return {"answer": text, "run_id": run_id, "agent": agent_name, "result": text,
-            "steps": steps, "tool_calls": _tool_calls_of(response)}
+            "steps": steps, "tool_calls": _tool_calls_of(response),
+            "last_text": strip_placeholder_lines(_last_text(response)).strip()}
+
+
+#: What the framework writes as the answer when a run ends at its tool limit with no
+#: words of the model. A copy of a private name of ``agent_framework._tools``. Fence:
+#: ``test_a_run_that_ends_at_its_tool_limit_gives_silence``.
+_TOOL_LIMIT_TEXT = "Function invocation limit reached before a final answer could be produced."
+
+
+def _last_text(response: Any) -> str:
+    """The text of the LAST message, or ``""`` when the run ended on a tool call or
+    on no words. ``steps`` leaves an empty step out, so it cannot tell a working
+    note ("Let me look.") from the answer. A linked group gets this text only."""
+    messages = list(getattr(response, "messages", None) or [])
+    if not messages:
+        return ""
+    role = getattr(messages[-1], "role", "")
+    if str(getattr(role, "value", role) or "") != "assistant":
+        return ""
+    if any(getattr(c, "type", None) == "function_call"
+           for c in getattr(messages[-1], "contents", None) or []):
+        return ""
+    text = str(getattr(messages[-1], "text", "") or "")
+    return "" if text.strip() == _TOOL_LIMIT_TEXT else text
 
 
 def _tool_calls_of(response: Any) -> list[dict[str, Any]]:

@@ -895,6 +895,7 @@
       "tests/unit/test_wa_trial_ingest_r8.py",
       "tests/unit/test_wa_trial_transport.py",
       "tests/unit/test_wac_group_tag.py",
+      "tests/unit/test_wac_group_tag_run_r8.py",
       "tests/unit/test_whatsapp_group_tools_r8.py",
       "tests/unit/test_whatsapp_snooze_mention_r8.py",
       "tests/unit/test_workflow_channel_post_digest_r8.py",
