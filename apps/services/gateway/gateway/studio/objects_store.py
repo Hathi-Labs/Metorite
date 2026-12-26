@@ -522,6 +522,7 @@ from acb_common.studio_rules import (
 from acb_common.studio_sensitivity import (
     FieldRead,
     LevelObject,
+    chat_opened,
     export_problems,
     level_problems,
     opened,
@@ -2035,6 +2036,9 @@ class SyncResult:
     #: and the new level).
     revealed: tuple[tuple[str, str, str], ...] = ()
     lowered: tuple[tuple[str, str, str, str], ...] = ()
+    #: Task 6886. Each sensitive field that a role now reads in the AI chat too: the object, the role and the
+    #: key (``studio_sensitivity.chat_opened``).
+    chat_readers: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -2068,6 +2072,8 @@ class _Item:
     #: SHARE-2c-2. The new pairs of a role and a key, and the key, the old and the new level of a lower one.
     revealed: list[tuple[str, str]] = dc_field(default_factory=list)
     lowered: list[tuple[str, str, str]] = dc_field(default_factory=list)
+    #: Task 6886. The new pairs of a role and a key of the AI chat.
+    chat: list[tuple[str, str]] = dc_field(default_factory=list)
 
 
 async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
@@ -2618,9 +2624,10 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
         refuse(read.object, read.field, f"{said} It is at `{read.path}`.")
     # The rights before and after, not the text of the grants: an object that turns open, or a `hide` that
     # goes, opens a field too, and a computed field with it.
-    before = readers([LevelObject(it.name, (), it.row.constraints, it.row.access)
-                      for it in items if it.row is not None], {o.name: o.stored for o in objects})
-    after = readers(objects, levels)
+    old = [LevelObject(it.name, (), it.row.constraints, it.row.access) for it in items if it.row is not None]
+    stored_levels = {o.name: o.stored for o in objects}
+    before, after = readers(old, stored_levels), readers(objects, levels)
+    chat = chat_opened(old, stored_levels, objects, levels)
     for it, obj in zip(items, objects, strict=True):
         # A new field takes its declared level from `define_object` or `add_field`.
         it.levels = [(f.key, levels[it.name][f.key]) for f in it.fields
@@ -2628,6 +2635,7 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
         it.lowered = [(k, obj.stored[k], level) for k, level in it.levels
                       if rank(level) < rank(obj.stored.get(k, NORMAL))]
         it.revealed = opened(before.get(it.name, set()), after[it.name])
+        it.chat = chat[it.name]
 
 
 #: The two kinds of a sync problem that remove a published part (G17 routes).
@@ -2890,7 +2898,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
         tuple(done.created), tuple(done.added), tuple(done.heated), tuple(done.ruled),
         tuple(done.accessed), tuple(done.optioned), tuple(done.levelled),
         tuple((it.name, role, key) for it in items for role, key in it.revealed),
-        tuple((it.name, *row) for it in items for row in it.lowered))
+        tuple((it.name, *row) for it in items for row in it.lowered),
+        tuple((it.name, role, key) for it in items for role, key in it.chat))
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],

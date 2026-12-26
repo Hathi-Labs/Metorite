@@ -1099,8 +1099,8 @@ def test_r8_a_restore_says_who_reads_a_sensitive_field_again(world, monkeypatch)
         return same, early, agent, done, undo
 
     same, early, agent, done, undo = _run(world, go)
-    opens = {"revealed": [["case", "hr", "pay"]], "lowered": []}
-    assert same["restore"]["sync"] == {"revealed": [], "lowered": []} and same["restore"]["closed_objects"] == []
+    opens = {"revealed": [["case", "hr", "pay"]], "lowered": [], "chat_readers": []}
+    assert same["restore"]["sync"] == {"revealed": [], "lowered": [], "chat_readers": []} and same["restore"]["closed_objects"] == []
     assert early["restore"]["sync"] == done["sync"] == opens
     assert early["restore"]["closed_objects"] == done["closed_objects"] == ["led"]
     assert early["restore"]["labels"]["case"] == "Case"
@@ -1109,6 +1109,28 @@ def test_r8_a_restore_says_who_reads_a_sensitive_field_again(world, monkeypatch)
     [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
                                 "AND detail->>'op' = 'package.data_restore'", p=world.pid)
     assert detail["revealed"] == ["case.hr.pay"]
+
+
+def test_r8_a_restore_says_who_reads_a_sensitive_field_in_the_chat(world, monkeypatch) -> None:  # noqa: F811
+    """Task 6886. `case` is open now, so each member reads the salary in the app, and no AI chat gets it. The
+    backup gives `hr` the ``reveal``, so the chat of `hr` gets it again. Mutation: no ``chat_readers`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            _hr(d, True, "personal")
+        _ok(await _publish(world, await _draft(world, first), None))
+        bid = (await _export(world))["backup_id"]
+        _ok(await _publish(world, await _draft(world, lambda d: _object(d, "case").pop("access")), None))
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        return early["restore"], _ok(await _restore(world, bid, agent=False))
+
+    early, done = _run(world, go)
+    assert early["sync"] == done["sync"] == {"revealed": [], "lowered": [], "chat_readers": [["case", "hr", "pay"]]}
+    [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                                "AND detail->>'op' = 'package.data_restore'", p=world.pid)
+    assert detail["chat_readers"] == ["case.hr.pay"] and "revealed" not in detail
 
 
 def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> None:  # noqa: F811
@@ -1149,7 +1171,7 @@ def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> N
 
     live, early, old, bad, done = _run(world, go)
     assert early["live_version"] == live
-    assert early["sync"] == done["sync"] == {"revealed": [], "lowered": []}
+    assert early["sync"] == done["sync"] == {"revealed": [], "lowered": [], "chat_readers": []}
     assert early["more_roles"] == done["more_roles"] == [["wage", "total"]]
     _no(old, "app_changed")
     assert bad.status_code == 422
@@ -1196,7 +1218,7 @@ def test_r8_the_read_of_a_table_that_went_equals_the_restore(world, monkeypatch)
     assert [tuple(r) for r in _admin(
         world, "SELECT f.spec->>'sensitivity' FROM studio_object_fields f JOIN studio_objects o "
                "ON o.id = f.object_id WHERE o.name = 'case' AND f.key = 'pay'")] == [("personal",)]
-    assert early["sync"] == done["sync"] == {"revealed": [["case", "hr", "pay"]], "lowered": []}
+    assert early["sync"] == done["sync"] == {"revealed": [["case", "hr", "pay"]], "lowered": [], "chat_readers": []}
     assert early["closed_objects"] == done["closed_objects"] == ["case"]
 
 
