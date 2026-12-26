@@ -36,7 +36,9 @@ module holds the store of that step:
   INSERT of the ``sending`` row, so it is in the ledger before the send.
   :func:`open_reports` reads it back for the sweep. :func:`claim_report`
   clears it when the report is filed, and :func:`finish_post` clears it
-  when the row ends ``failed``. No other statement names it.
+  when the row ends ``failed``. :func:`clear_stale_texts` (CH-TEAM-3e)
+  clears it on a row that the sweep no longer reads, because the row is
+  older than the lookback. No other statement names it.
 
 Rules that must stay true:
 
@@ -63,7 +65,13 @@ Rules that must stay true:
   ``_OPEN_REPORTS_SQL`` reads it, and the sweep files it to the owner of
   the row only. It lives only until the report: the claim of the report
   and the end state ``failed`` set it to NULL. The sweep reads it before
-  its claim (fence: ``test_workflow_channel_post_report_sweep.py``).
+  its claim (fence: ``test_workflow_channel_post_report_sweep.py``). The
+  sweep clears the text of each row older than the lookback (CH-TEAM-3e),
+  so a row that gets no report keeps its text for about one lookback. The
+  clear and the read take the same bound, so no row is in both. The clear
+  runs only for an org that ``channel_post.org_allowed`` opens: an org
+  that the gate closes after a post keeps the text of its old rows until
+  the gate opens it again, or until the org is purged.
 
 Fences: ``tests/unit/test_workflow_channel_post.py`` and
 ``tests/unit/test_workflow_channel_post_r8.py`` (R8). The offer:
@@ -242,6 +250,20 @@ SELECT id::text AS id, organization_id::text AS organization_id,
    AND updated_at > now() - make_interval(secs => :lookback)
  ORDER BY updated_at, id
  LIMIT :n
+"""
+
+#: CH-TEAM-3e: the stored text of a row older than the lookback goes to
+#: NULL. The sweep never reads such a row again, so the text has no reader.
+#: The bound is the complement of the lookback bound of
+#: ``_OPEN_REPORTS_SQL``, by the DB clock. It leaves ``updated_at`` as it
+#: is, so a cleared row never comes back into the window of the sweep.
+_CLEAR_STALE_TEXT_SQL = f"""
+UPDATE team_channel_posts
+   SET digest_text = NULL
+ WHERE organization_id = {_BOUND_ORG}
+   AND digest_text IS NOT NULL
+   AND updated_at <= now() - make_interval(secs => :lookback)
+RETURNING id
 """
 
 _PAUSE_READ_SQL = (
@@ -573,3 +595,13 @@ async def open_reports(db: Any, *, grace: float, lookback: float, limit: int) ->
     text of a computed post, or None (CH-TEAM-3d)."""
     return list((await db.execute(text(_OPEN_REPORTS_SQL), {
         "grace": float(grace), "lookback": float(lookback), "n": int(limit)})).fetchall())
+
+
+async def clear_stale_texts(db: Any, *, lookback: float) -> int:
+    """Set ``digest_text`` to NULL on each row of the bound org that holds
+    a text and whose ``updated_at`` is *lookback* seconds old or older
+    (CH-TEAM-3e). :func:`open_reports` never reads such a row, so its text
+    would have no end date. It changes no other column. Returns the number
+    of rows that it cleared."""
+    return len((await db.execute(text(_CLEAR_STALE_TEXT_SQL), {
+        "lookback": float(lookback)})).fetchall())

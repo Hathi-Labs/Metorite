@@ -1106,6 +1106,15 @@ async def scan_channel_reports() -> int:
     only. A fault of one org logs ``workflows.channel_reports_org_failed``
     and never stops the other orgs. The org comes from the loop, and the
     owner from the row (R5). Returns the number of reports filed.
+
+    After the reports of an org, also when its read or its reports failed,
+    one more tenant session of the org takes ``posts.clear_stale_texts``
+    (CH-TEAM-3e): the stored text of each row older than
+    :data:`REPORT_LOOKBACK` goes to NULL, because no sweep reads that row
+    again. A fault of the clear logs ``workflows.channel_text_clear_failed``
+    and changes no count. The next pass clears again. An org that the gate
+    does not open gets no clear: its rows keep their text until the gate
+    opens it again, or until the org is purged.
     """
     filed = 0
     for org in await _organization_ids():
@@ -1121,6 +1130,7 @@ async def scan_channel_reports() -> int:
                 organization_id=org,
                 error=type(exc).__name__,
             )
+        await _clear_stale_texts(org)
     return filed
 
 
@@ -1153,6 +1163,24 @@ async def _report_org(org: str) -> int:
             filed += 1
             await park.bump_owner_my_day(org, str(row.reader))
     return filed
+
+
+async def _clear_stale_texts(org: str) -> None:
+    """The text clear of ONE org (CH-TEAM-3e), in its own tenant session.
+    A fault rolls back the clear only, and never the reports."""
+    from gateway.team_channels import posts
+
+    try:
+        async with _tenant_session(org) as db:
+            await posts.clear_stale_texts(db, lookback=REPORT_LOOKBACK)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the reports of this pass stay filed
+        _log.warning(
+            "workflows.channel_text_clear_failed",
+            organization_id=org,
+            error=type(exc).__name__,
+        )
 
 
 async def _scheduler_loop() -> None:
