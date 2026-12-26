@@ -111,6 +111,15 @@ PARKED_TEXT = (
     "stop.")
 )
 
+#: What an act tells the model when another act of the same run already waits
+#: (RSA-3 row E). One run parks one act.
+BUSY_TEXT = (
+    "Not done, and nothing is written. Another change of this message already "
+    "waits for the member's answer, and one change waits at a time. If this is "
+    "the same change, say nothing more about it. Else tell the member that you "
+    "do this one when they ask again after they answer that one."
+)
+
 #: The body of the Confirm and Cancel buttons. ``bot_run`` names the expiry.
 CONFIRM_BODY = "Tap Confirm to make this change, or Cancel. This request ends in 10 minutes."
 
@@ -318,6 +327,23 @@ def parked_line() -> str | None:
     if call is None or not call.parked:
         return None
     return call.parked_text or PARKED_TEXT
+
+
+def busy_line() -> str | None:
+    """:data:`BUSY_TEXT` for an act of :data:`ALLOWED_ACTS` that did not park
+    because another act of this run waits, or None (RSA-3 row E). It speaks only for
+    an organization on ``SPECIALISTS_RETIRED_ORGS``. Any other run keeps the text of a
+    card that did nothing."""
+    from acb_common.db import current_tenant
+
+    from acb_skills import tool_packs
+
+    call, run = _CALL.get(), current_run()
+    if (call is None or call.parked or run is None or run.parked is None
+            or ALLOWED_ACTS.get(call.name) != call.module
+            or not tool_packs.specialists_retired_on(current_tenant())):
+        return None
+    return BUSY_TEXT
 
 
 @contextlib.contextmanager
