@@ -6,7 +6,7 @@ Gate: AGENT-SAFE to build dark. After BRAIN-9a. The flip is the one of BRAIN-9a
 
 Task: 6672
 
-Status: open, 2026-12-24. Audited at `ec82a7d3ee`. It starts after PR 4890 and PR 4935. No migration.
+Status: BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS`, 2026-12-26. Audited at `ec82a7d3ee`. No migration. No new flag.
 
 ## What
 
@@ -27,6 +27,8 @@ In this row, app A gives the records and app B reads them.
 - **The CRM and tasks stay strict.** An app with one core read in any version saves nothing for a member who does not own it. A mark never changes that.
 - **One seam.** `package_host.viewer.core_app` gives the answer to the door, the upload and `package.can`. No second check is added.
 - **The words.** The install card of A says that other apps can keep a copy of the fields. A new mark, or a wider marked entry, asks for a new approval.
+- **What it sends.** An app with exports that sends nothing itself says "Nothing, except what other apps can read". The old words "Nothing leaves this app" were false for it.
+- **The publish dialog.** A new mark or a wider marked entry gives "lets other apps keep a copy of «Name» in «Customers»". The cut of the list never hides it. A mark that goes gives "stops new copies of". The answer of an outside publish has `copied`, beside `exported` of BRAIN-9d.
 - **The flag.** `STUDIO_APP_EXPORTS_ORGS`, as BRAIN-9a. With the flag off, the strict rule holds.
 
 ## Limits
@@ -38,13 +40,17 @@ In this row, app A gives the records and app B reads them.
 - A deleted A closes the saves of B for good, because an old version of B still names it.
 - The owner of A can stop all saves of B with one publish, a pause or an archive. A member of B then sees the sentence of a read-only app.
 
+- The dialog "Who can use this app" of B names roles and no person. So it says what a member with no install of A gets. A member with an older install of A can still get a refusal.
+
 ## Traps
 
-- `studio_manifest.reads_core` counts an `app:` read as a core read. Split the two there, and keep one caller. A second list of core sources would drift.
+- `studio_manifest.outside_reads` keeps an `app:` read apart from a core read. It is the one list of the two, so never write a second one.
+- A write of a viewer that is no object write gets the strict rule in `invoke._check` (`viewer.reads_outside`). A mark opens no such write. Today no such write reaches that line.
+- The card of a share asks for each person apart (`share_check._roles`), because the install of A of each person decides.
 - The save path must not read the versions of A for a viewer whose roles write nothing. `door_saves` asks the roles first.
 - The mark enters the consent only when it is set. So the hash of each stored consent stays the same.
 - The key `copy` hides a method of the pydantic model. Use an alias, as `ConnectionNeed.as_` does. A strict `Literal[True]` can take `1`, so a validator refuses it.
-- `core_app` gets no organization. Add the flag reader to `acb_common/studio_flags.py`, and let `routes/studio/flags.py` call it.
+- `core_app` gets no organization. The flag reader is `acb_common.studio_flags.app_exports_on`, and `routes/studio/flags.py` calls it.
 - The package read asks `core_app` for each viewer. Skip it when the roles of the viewer write no object.
 - All apps A of one check are one statement, and not one for each app.
 - `app_exports.py` imports `viewer.py`. So the new read lives in `packages_store.py`.
@@ -76,7 +82,8 @@ The same PR changes `BRAIN-9.md`: the bullet "No save for other members", point 
 ## Files
 
 - `packages/acb_common/acb_common/`: `studio_manifest.py`, `studio_manifest.schema.json`, `studio_consent.py`, `studio_flags.py`, `flag_registry.py`.
-- `apps/services/gateway/gateway/`: `package_host/viewer.py`, `studio/packages_store.py`, `routes/studio/flags.py`, `routes/studio/packages.py`, `routes/studio/invoke.py`.
+- `packages/acb_skills/acb_skills/studio_tools.py`: the words of the install card in the chat.
+- `apps/services/gateway/gateway/`: `package_host/viewer.py`, `package_host/share_check.py`, `package_host/role_facts.py`, `studio/packages_store.py`, `routes/studio/flags.py`, `routes/studio/packages.py`, `routes/studio/invoke.py`.
 - `workbench/control_plane/src/lib/studio/`: `manifest.ts`, `draftProblems.ts`, `installWords.ts`, `installConsent.ts`.
 - `tests/unit/golden/studio_manifest.schema.json`.
 

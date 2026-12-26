@@ -22,14 +22,17 @@ from acb_common.studio_fields import stored_field
 from acb_common.studio_folder import unbound_views
 from acb_common.studio_manifest import (
     EXPORT_OPS,
+    OutsideReads,
+    copy_allowed,
+    ever_exported,
     exported_fields,
+    outside_reads,
     parse_uses,
-    reads_core,
     validate_manifest,
 )
 from acb_skills import studio_tools as st
 from gateway.routes.studio import actions, invoke, skills
-from gateway.studio import app_exports, app_index, package_search
+from gateway.studio import app_exports, app_index, package_search, packages_store
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG = "00000000-0000-4000-8000-00000000009a"
@@ -435,10 +438,48 @@ def test_exported_fields_never_raises(bad):
 
 
 def test_a_read_of_another_app_closes_the_save_of_a_viewer():
-    """``invoke._check`` and ``ever_reads_core`` ask this one rule."""
-    assert reads_core({"actions": [{"id": "a", "uses": USES}]}) is True
-    assert reads_core({"actions": [{"id": "a", "uses": "object:item.list"}],
-                       "exports": [{"object": "item", "fields": ["title"]}]}) is False
+    """``invoke._check``, ``ever_reads`` and ``viewer.copy_rule`` ask this one rule. It keeps an
+    export apart from a core read, because a mark opens only the first (BRAIN-9c)."""
+    reads = outside_reads({"actions": [{"id": "a", "uses": USES}, {"id": "b", "uses": USES}]})
+    assert reads == OutsideReads(core=False, exports=frozenset({(STOCK, "item")})) and bool(reads)
+    both = reads | outside_reads({"actions": [{"id": "c", "uses": "crm.list_deals"}]})
+    assert both == OutsideReads(core=True, exports=reads.exports)
+    assert not outside_reads({"actions": [{"id": "a", "uses": "object:item.list"}],
+                              "exports": [{"object": "item", "fields": ["title"]}]})
+
+
+@pytest.mark.parametrize(("exports", "allowed"), [
+    ([{"object": "item", "fields": ["title", "qty", "more"], "copy": True}], True),
+    ([{"object": "item", "fields": ["title", "qty"]}], False),
+    ([{"object": "item", "fields": ["title"], "copy": True}], False),
+    ([{"object": "bin", "fields": ["title", "qty"], "copy": True}], False),
+    # A stored version that no check of today saw: a value that is not true, and two entries.
+    *(([{"object": "item", "fields": ["title", "qty"], "copy": v}], False)
+      for v in (1, 1.0, "true", "yes", None, False, [True])),
+    ([{"object": "item", "fields": ["title", "qty"], "copy": True},
+      {"object": "item", "fields": ["title", "qty"]}], False),
+    ([{"object": "item", "copy": True}], False), ([{"object": "item", "fields": "title", "copy": True}], False),
+    (None, False), ("item", False), ([7], False), ({"object": "item"}, False)])
+def test_a_copy_needs_the_mark_and_each_field(exports, allowed):
+    """BRAIN-9c. Mutation: drop ``needed`` of ``copy_allowed``, or compare the mark with ``==``."""
+    assert copy_allowed(exports, "item", frozenset({"title", "qty"})) is allowed
+
+
+def test_each_field_that_a_version_named_counts():
+    """BRAIN-9c. The raw names of each version and of each entry, with no level read."""
+    one = [{"object": "item", "fields": ["title", 7]}, {"object": "item", "fields": ["cost"]}]
+    two = [{"object": "bin", "fields": ["code"]}, {"object": "item", "fields": "x"}, 3]
+    assert ever_exported([one, two, None, "x"], "item") == {"title", "cost"}
+    assert ever_exported([one], "nope") == frozenset()
+
+
+def test_the_store_closes_a_field_with_a_level():
+    """BRAIN-9c. Mutation: drop ``levels`` of ``CopyTerms.allows`` -> red."""
+    gives = [{"object": "item", "fields": ["title", "qty"], "copy": True}]
+    def terms(*levels):
+        return packages_store.CopyTerms(live=gives, every=(gives,), levels=frozenset(levels))
+    assert terms().allows(gives, "item") and terms(("bin", "qty"), ("item", "cost")).allows(gives, "item")
+    assert not terms(("item", "qty")).allows(gives, "item")
 
 
 def test_only_the_operator_writes_the_flag():

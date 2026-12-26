@@ -1572,6 +1572,10 @@ REPLACE_INPUT = "replace"
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
                           "record_problems", "problem_count", "stale_views", "revealed", "lowered"})
 
+#: BRAIN-9d and BRAIN-9c. The outputs of ``studio_publish`` that name what other apps can
+#: read now, and what they can keep a copy of now.
+EXPORTED_KEYS = ("exported", "copied")
+
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
 
@@ -1581,8 +1585,13 @@ def shown_outputs(schema: Mapping[str, Any], organization_id: object, *,
     """*schema* as ``tools/list`` shows it. For an organization off
     ``agent_oauth.studio_folder_allowed``, :data:`STUDIO_STEP_KEY` is left out,
     so a dark feature is never named (STU-MCP S0). *migrate* false leaves
-    :data:`MIGRATE_KEYS` out (S3b-2)."""
+    :data:`MIGRATE_KEYS` out (S3b-2). :data:`EXPORTED_KEYS` show only for an
+    organization of ``agent_oauth.studio_exports_allowed`` (BRAIN-9d)."""
     properties = schema.get("properties")
+    if (isinstance(properties, Mapping) and EXPORTED_KEYS[0] in properties
+            and not agent_oauth.studio_exports_allowed(organization_id)):
+        properties = {k: v for k, v in properties.items() if k not in EXPORTED_KEYS}
+        schema = {**schema, "properties": properties}
     if not migrate and isinstance(properties, Mapping):
         properties = {k: v for k, v in properties.items() if k not in MIGRATE_KEYS}
         schema = {**schema, "properties": properties}
@@ -10633,6 +10642,16 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
 })
 
+# BRAIN-9d. Not required: an answer holds it only when the publish gives a new field.
+_STUDIO_PUBLISH_OUTPUT["properties"] |= {key: {
+    "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
+    "description": text} for key, text in zip(EXPORTED_KEYS, (
+        "Each field that this version newly lets other Studio apps read. Tell the member"
+        " about them. When created is false, it is absent, and exports of app.json names"
+        " what the live version gives.",
+        "Each field that this version newly lets other Studio apps keep a copy of. Tell the"
+        " member about them."), strict=True)}
+
 # S3b-2. No one is required: an answer holds them only after a call with backup_id.
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
     "state": {"type": "string", "enum": ["running", "done", "refused"]},
@@ -10723,6 +10742,17 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
                          "name": untrusted(v.get("name")) or untrusted("")}
                         for v in _dicts(body.get("stale_views"))],
     }
+
+
+def _exported_out(ctx: Context, sync: Mapping[str, Any]) -> dict[str, Any]:
+    """:data:`EXPORTED_KEYS` of a publish. No key when it gives nothing new, or while the
+    flag is off, because no app can read an export then."""
+    if not agent_oauth.studio_exports_allowed(ctx.caller.lookup.organization_id):
+        return {}
+    said = {key: [{"object": shaped(r[0], _OBJECT_NAME_RE), "field": shaped(r[1], _OBJECT_NAME_RE)}
+                  for r in (sync.get(key) if isinstance(sync.get(key), list) else [])
+                  if isinstance(r, list) and len(r) == 2] for key in EXPORTED_KEYS}
+    return {key: rows for key, rows in said.items() if rows}
 
 
 def _migrate_sent(ctx: Context, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -10824,6 +10854,7 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                           "field": shaped(p[1], _OBJECT_NAME_RE)}
                          for p in added if isinstance(p, list) and len(p) == 2]
         if isinstance(added, list) else [],
+        **_exported_out(ctx, sync),
         **(_migrate_out("done", out) if move else {}),
     }
 

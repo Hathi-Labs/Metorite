@@ -349,25 +349,63 @@ def parse_uses(uses: object) -> UsesRef | None:
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
-def reads_core(manifest: object) -> bool:
-    """True when an action of *manifest* reads a CRM record or a project task
-    (BRAIN-8a, ``app_manifests.STUDIO_APPS``), or a record of another Studio app
-    (BRAIN-9a, :func:`_reads_export`). Such an app saves no record for a member
-    who is not its owner (owner answer of 2026-12-23, task 6541). Each route that
-    saves a record for a viewer asks this first."""
+@dataclass(frozen=True)
+class OutsideReads:
+    """What the actions of a manifest read outside their own app (BRAIN-8a, BRAIN-9a).
+
+    ``core`` is true for a CRM record or a project task. ``exports`` holds the package id
+    and the object of each read of another Studio app."""
+
+    core: bool = False
+    exports: frozenset[tuple[str, str]] = frozenset()
+
+    def __bool__(self) -> bool:
+        return self.core or bool(self.exports)
+
+    def __or__(self, other: OutsideReads) -> OutsideReads:
+        return OutsideReads(self.core or other.core, self.exports | other.exports)
+
+
+def outside_reads(manifest: object) -> OutsideReads:
+    """The :class:`OutsideReads` of *manifest*. It never raises.
+
+    A copy that a member saves in an app reaches the owner of the app, who may not open
+    the source. So an app with a core read (``app_manifests.STUDIO_APPS``) saves no record
+    for a member who is not its owner (owner answer of 2026-12-23, task 6541). An app with a
+    read of an export saves one only when the owner of the other app allows it (BRAIN-9c,
+    task 6542). ``package_host.viewer.core_app`` is the one caller that decides."""
     from acb_common.app_manifests import studio_read_op
 
     actions = manifest.get("actions") if isinstance(manifest, Mapping) else None
-    refs = (parse_uses(a.get("uses")) for a in (actions or ()) if isinstance(a, Mapping))
-    return any(r is not None and (_reads_export(r) or (
-        r.source == "manifest" and studio_read_op(r.app, r.op) is not None)) for r in refs)
+    refs = [r for a in (actions or ()) if isinstance(a, Mapping)
+            and (r := parse_uses(a.get("uses"))) is not None]
+    return OutsideReads(
+        core=any(r.source == "manifest" and studio_read_op(r.app, r.op) is not None for r in refs),
+        exports=frozenset((str(r.package), str(r.object)) for r in refs if r.source == "app_export"))
 
 
-def _reads_export(ref: UsesRef) -> bool:
-    """The export part of the no-save rule (BRAIN-9a). The owner did not answer
-    yet if an app may save what it reads from another app (task 6542). An answer
-    that opens it changes this function only."""
-    return ref.source == "app_export"
+def ever_exported(exports: Sequence[object], object_name: str) -> frozenset[str]:
+    """BRAIN-9c. Each field key that one of *exports* gives of *object_name*. *exports* holds
+    the ``exports`` list of each version of an app. Pure.
+
+    The keys are the raw names, and not the answer of :func:`exported_fields`. A field that
+    holds a level now is not in that answer, and an old tab can still hold its value."""
+    return frozenset(
+        key for entries in exports if isinstance(entries, list) for e in entries
+        if isinstance(e, Mapping) and e.get("object") == object_name
+        and isinstance(e.get("fields"), list) for key in e["fields"] if isinstance(key, str))
+
+
+def copy_allowed(exports: object, object_name: str, needed: frozenset[str]) -> bool:
+    """BRAIN-9c. True when *exports*, the ``exports`` list of one version, lets another app
+    keep each field of *needed* of the object *object_name*. Pure, and it fails closed: no
+    entry, two entries, another shape or a mark that is not the value true give False."""
+    mine = [e for e in (exports if isinstance(exports, list) else ())
+            if isinstance(e, Mapping) and e.get("object") == object_name]
+    if len(mine) != 1 or mine[0].get("copy") is not True:
+        return False
+    fields = mine[0].get("fields")
+    return isinstance(fields, list) and needed <= {f for f in fields if isinstance(f, str)}
 
 
 #: BRAIN-9a. The field types that no export gives. A relation leaks an id or a title
@@ -538,10 +576,23 @@ class ActionDef(_Strict):
 
 class ExportDef(_Strict):
     """BRAIN-9a. One object that other apps may read, and the fields that they get.
-    No entry means that no other app reads the object. `_check_exports` holds the rules."""
+    No entry means that no other app reads the object. `_check_exports` holds the rules.
+    BRAIN-9c: `copy` is true or absent. With it, another app may keep what it reads."""
 
     object: str = Field(pattern=rf"^{_NAME}$")
     fields: list[Annotated[str, Field(pattern=rf"^{_NAME}$")]] = Field(min_length=1)
+    #: The key ``copy`` hides a method of the model, so it has an alias. A factory gives the
+    #: default, so the schema names no null, and a null is a refusal.
+    copy_: Literal[True] = Field(default_factory=lambda: None, alias="copy")  # type: ignore[assignment, return-value]
+    model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=False)
+
+    @field_validator("copy_", mode="before")
+    @classmethod
+    def _only_true(cls, value: object) -> object:
+        """``Literal[True]`` takes 1 and 1.0, because they equal True."""
+        if value is not True:
+            raise PydanticCustomError("not_true", "Use true, or leave the key out.")
+        return value
 
 
 class Source(_Strict):
@@ -1283,6 +1334,8 @@ def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestErro
             msg = f"This list holds at most {e['ctx']['max_length']} items. Remove the extra ones."
         elif typ == "missing":
             msg = f"`{_short(last)}` is required here."
+        elif typ == "not_true":
+            msg = f"`{_short(last)}` takes the value true only. For no copy, leave the key out."
         else:
             msg = f"Value is not valid here. {e['msg']}."
         out.append(_err(path, msg, limit))

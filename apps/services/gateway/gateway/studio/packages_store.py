@@ -331,9 +331,12 @@ from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
     SCREEN_NAME,
     ManifestError,
+    OutsideReads,
+    copy_allowed,
+    ever_exported,
     held_targets,
     manifest_hash,
-    reads_core,
+    outside_reads,
     validate_manifest,
 )
 
@@ -567,6 +570,25 @@ _VERSION_USES_SQL = (
     "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
     f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
     "AND jsonb_typeof(a.one -> 'uses') = 'string'"
+)
+
+#: BRAIN-9c. What decides a copy, for each app of ``:ids`` of the bound org that runs now:
+#: the ``exports`` of the live version, the ``exports`` of each version, and the stored level
+#: of each field that has one. A paused, an archived or a deleted app and an app of another org
+#: give no row, and an app with no live version gives no live ``exports``, so the check fails
+#: closed. It runs as the system, with no viewer, and :func:`copy_terms` never leaves the
+#: server. The ids go as text, because a ``uuid[]`` starts a type lookup of asyncpg, and the
+#: share check may start none.
+_COPY_TERMS_SQL = (
+    "/* copy_terms */ SELECT CAST(a.id AS text), "
+    "(SELECT l.manifest -> 'exports' FROM app_versions l WHERE l.organization_id = a.organization_id "
+    "AND l.app_id = a.id AND l.version = a.live_version), "
+    "(SELECT jsonb_agg(DISTINCT v.manifest -> 'exports') FROM app_versions v "
+    "WHERE v.organization_id = a.organization_id AND v.app_id = a.id), "
+    f"{objects_store.HELD_LEVELS_SQL} "
+    f"FROM apps a WHERE a.organization_id = {_BOUND_ORG} "
+    "AND a.id IN (SELECT CAST(i AS uuid) FROM unnest(CAST(:ids AS text[])) AS i) "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
 )
 
 #: The paths of the files of version ``:v`` of a package of the member, or
@@ -1808,15 +1830,54 @@ async def lock_create(db: Any, member: str, manifest_id: str) -> None:
         raise PackageStoreError("A create needs a session bound to a tenant")
 
 
-async def ever_reads_core(db: Any, package_id: str) -> bool:
-    """BRAIN-8b. True when some version of the package *package_id* of the
-    bound org declares a core read (``studio_manifest.reads_core``).
+async def ever_reads(db: Any, package_id: str) -> OutsideReads:
+    """BRAIN-8b. What the versions of the package *package_id* of the bound org read
+    outside the package, together (``studio_manifest.outside_reads``).
 
     A tab can stay open on an old version after an upgrade, and the door gets
     no version from it that it can trust. So the no-save rule of a viewer asks
     each version, and not only the one that is installed now."""
     rows = (await db.execute(text(_VERSION_USES_SQL), {"id": package_id})).all()
-    return reads_core({"actions": [{"uses": str(r[0])} for r in rows]})
+    return outside_reads({"actions": [{"uses": str(r[0])} for r in rows]})
+
+
+@dataclass(frozen=True)
+class CopyTerms:
+    """BRAIN-9c. What one app that runs now says of a copy of its exports."""
+
+    #: The ``exports`` of the live version.
+    live: Any
+    #: The ``exports`` of each version, once each.
+    every: tuple[Any, ...]
+    #: The object and the key of each field that holds a level in the store now.
+    levels: frozenset[tuple[str, str]]
+
+    def allows(self, exports: Any, object_name: str) -> bool:
+        """True when *exports*, the list of the live version or of the version that a member
+        reads, lets another app keep the object. The marked entry holds each field that a
+        version ever exported, and no such field holds a level now."""
+        needed = ever_exported(self.every, object_name)
+        return (copy_allowed(exports, object_name, needed)
+                and not any((object_name, key) in self.levels for key in needed))
+
+
+def _json_list(raw: Any) -> list[Any]:
+    """A jsonb list of a row, as text or as a list. Each other value is an empty list."""
+    found = json.loads(raw) if isinstance(raw, str | bytes) else raw
+    return found if isinstance(found, list) else []
+
+
+async def copy_terms(db: Any, package_ids: Collection[str]) -> dict[str, CopyTerms]:
+    """The :class:`CopyTerms` of each app of *package_ids* of the bound org that runs now,
+    by package id. ONE statement for all of them. An app that is not in the answer allows no
+    copy (:data:`_COPY_TERMS_SQL`).
+
+    ⚠️ It reads as the system. ``viewer.core_app`` is the one caller, and it answers a yes or a
+    no. Never show a value of this answer to a viewer."""
+    rows = (await db.execute(text(_COPY_TERMS_SQL), {"ids": sorted(package_ids)})).all()
+    return {str(r[0]): CopyTerms(
+        live=_json_list(r[1]), every=tuple(_json_list(r[2])),
+        levels=frozenset((str(o), str(k)) for o, k in _json_list(r[3]))) for r in rows}
 
 
 async def get_package(db: Any, member: str, package_id: str, *,

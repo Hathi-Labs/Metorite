@@ -89,7 +89,9 @@ async def _rights(db: Any, *, app_id: str, owner: str, org: str | None,
     if app is None:
         return {"can": {}, "core": False, "changed": []}
     rows = await list_objects(db, app_id)
-    core = await viewer.core_app(db, app)
+    # A role names no person. So this is the rule for a member who holds no version of the
+    # other app (BRAIN-9c). A member with an older one can still be refused at the door.
+    core = (await viewer.copy_rule(db, app)).closed
     # An app at the caps takes long, so it runs beside the event loop.
     can = await asyncio.to_thread(
         role_rights, app, found.roles, rows, core, owner=owner, org=org)

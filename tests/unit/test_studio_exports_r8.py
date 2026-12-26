@@ -24,7 +24,7 @@ Without the database every test SKIPS. A skip is not a pass.
   ``test_r8_a_filter_on_a_field_that_is_not_exported_gives_no_hint`` goes red.
 * M3, a role does not travel. ``app_exports.reach``: add each declared role of A to the
   viewer. ``test_r8_a_role_of_b_gives_no_right_in_a`` goes red.
-* M4, the no-save rule. ``studio_manifest._reads_export``: answer False.
+* M4, the no-save rule. ``studio_manifest.outside_reads``: give no exports.
   ``test_r8_a_viewer_saves_nothing_in_an_app_that_reads_another_app`` goes red.
 * M5, the published version. ``app_exports.reach``: read the draft of the owner in place
   of ``live_package``.
@@ -41,8 +41,11 @@ Without the database every test SKIPS. A skip is not a pass.
   ``test_r8_the_catalog_reads_the_levels_of_each_app_in_two_statements`` goes red for each.
 * M11, the export of the first check. ``invoke._run_executor``: ``export_of = org``. Each case
   of ``test_r8_an_export_that_appears_or_changes_during_the_body_read_never_runs`` goes red.
+* C1 to C23 are the mutations of BRAIN-9c, of 2026-12-26. Each test of that part names its own.
 * M12, the connection need of A. ``invoke._run_export``: drop the call of ``_needs_connection``.
   ``test_r8_an_app_that_waits_for_a_connection_of_the_member_gives_nothing`` goes red.
+* M13 (BRAIN-9d), the live version. ``packages._newly_given``: always read ``before`` as None.
+  ``test_r8_a_publish_names_each_field_that_other_apps_read_now`` goes red.
 """
 
 from __future__ import annotations
@@ -63,6 +66,7 @@ from gateway.package_host import store as host_store
 from gateway.routes.studio import actions, invoke
 from gateway.studio import app_exports, objects_store
 
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -206,6 +210,56 @@ async def _list(w: Any, email: str, body: Any = None, *, org: str | None = None,
 def _titles(answer: tuple[int, Any]) -> list[str]:
     assert answer[0] == 200, answer
     return sorted(r["data"]["title"] for r in answer[1]["records"])
+
+
+def test_r8_a_publish_names_each_field_that_other_apps_read_now(apps) -> None:
+    """BRAIN-9d. The answer of a publish names what is new against the live version: all
+    of it for a first version, one field for one more, and nothing for no change."""
+    w = apps
+
+    def given(*fields: str) -> list[dict[str, Any]]:
+        return [{"object": "item", "fields": list(fields)}]
+
+    async def go() -> list[Any]:
+        mid = _mid()
+        status, made = await _call("create_package", w.a, OWEN, payload=_stock(mid, given("title")))
+        assert status == 200, made
+        pid = str(made["package"]["id"])
+        said = []
+        for fields in (("title",), ("title", "qty"), ("title", "qty"), ("qty",), ("qty", "title")):
+            status, got = await _publish(w, OWEN, pid, _stock(mid, given(*fields)))
+            assert status == 200, got
+            said.append(got["sync"].get("exported"))
+        status, got = await _publish(w, OWEN, pid, _stock(mid, None))
+        assert status == 200, got
+        return [*said, got["sync"].get("exported")]
+
+    assert _run(w, go) == [[["item", "title"]], [["item", "qty"]], None, None,
+                           [["item", "title"]], None]
+
+
+def test_r8_a_publish_names_each_field_that_other_apps_can_copy_now(apps) -> None:
+    """BRAIN-9c. A new mark, and a wider marked entry. The same entry says nothing again.
+    Mutation: ``newly_given`` ignores *copy*."""
+    w = apps
+
+    async def go() -> list[Any]:
+        mid = _mid()
+
+        def doc(copy: bool, *fields: str) -> dict[str, Any]:
+            return _stock(mid, [{"object": "item", "fields": list(fields), **({"copy": True} if copy else {})}])
+        status, made = await _call("create_package", w.a, OWEN, payload=doc(False, "title"))
+        assert status == 200, made
+        pid = str(made["package"]["id"])
+        said = []
+        for args in ((False, "title"), (True, "title"), (True, "title"), (True, "title", "qty"), (False, "title", "qty")):
+            status, got = await _publish(w, OWEN, pid, doc(*args))
+            assert status == 200, got
+            said.append((got["sync"].get("exported"), got["sync"].get("copied")))
+        return said
+
+    title, qty = ["item", "title"], ["item", "qty"]
+    assert _run(w, go) == [([title], None), (None, [title]), (None, None), ([qty], [qty]), (None, None)]
 
 
 # ── Points 1 to 5: what a read gives ────────────────────────────────────────
@@ -879,3 +933,477 @@ def test_r8_the_install_card_names_the_other_app_and_its_owner(apps) -> None:
     assert a["consent"]["exports"] == [{"object": "item", "fields": sorted(GIVEN)}]
     assert a["apps"] == paused["apps"] == {}
     assert paused["consent_hash"] == b["consent_hash"]
+
+
+# ── BRAIN-9c: the owner of A allows a copy ──────────────────────────────────
+
+READ_ONLY = (403, invoke.READ_ONLY)
+
+
+def _give(*fields: str, obj: str = "item", copy: bool = True) -> dict[str, Any]:
+    """One entry of ``exports``, with the mark or with none."""
+    return {"object": obj, "fields": list(fields or GIVEN), **({"copy": True} if copy else {})}
+
+
+def _keeper(mid: str, *reads: tuple[str, str], core: str | None = None) -> dict[str, Any]:
+    """App B: one object with a file field, and a list of each object of *reads*."""
+    doc = _report(mid, reads[0][0] if reads else "", "item")
+    doc["objects"][0]["fields"].append({"key": "scan", "type": "file"})
+    doc["actions"] = [{"id": "note_create", "uses": "object:note.create"}, *(
+        {"id": f"read{n}", "uses": f"app:{app}.{obj}.list"} for n, (app, obj) in enumerate(reads))]
+    if core is not None:
+        doc["actions"].append({"id": "core", "uses": core})
+    return doc
+
+
+def _version(w: Any, pid: str, version: int, doc: dict[str, Any]) -> None:
+    """Put *doc* in one stored version of *pid*."""
+    _admin(w, "UPDATE app_versions SET manifest = CAST(:d AS jsonb) WHERE version = :v AND "
+              "app_id = CAST(:p AS uuid)", d=json.dumps(doc), p=pid, v=version)
+
+
+async def _next(w: Any, owner: str, pid: str, doc: dict[str, Any], *, install: bool = False,
+                scope: str = OPS) -> None:
+    """One more version of *pid*, and the upgrade of the group install when *install*."""
+    status, got = await _publish(w, owner, pid, doc)
+    assert status == 200, got
+    if install:
+        await _install(w, owner, pid, scope)
+
+
+async def _save(w: Any, email: str = ANA, pid: str = "") -> tuple[int, Any]:
+    """One save in B at the real door. ``package.can`` and the check of an upload must say
+    the same, because the three ask ``viewer.core_app``."""
+    from gateway.routes.studio import files
+
+    pid = pid or w.report
+    status, got = await _write_door(w.a, email, pid, "note_create", {"data": {"text": "copy"}})
+    seen, read = await _call("get_package", w.a, email, pid)
+    assert seen == 200, read
+    assert ("create" in read["package"]["can"]["note"]["verbs"]) is (status == 200), (status, read)
+    token = bind_tenant(w.a)
+    try:
+        async with tenant_session(w.a) as db:
+            fail, target = await files._may_upload(db, _user(w.a, email), files._Upload(
+                org=str(w.a), member=email, package_id=pid, object_name="note", field="scan", name="a.png"))
+    finally:
+        release_tenant(token)
+    assert (target is not None) is (status == 200), fail
+    assert fail is None or (fail.outcome, fail.reason) == ("refused", invoke.READ_ONLY)
+    return status, 200 if status == 200 else got["code"]
+
+
+SAVED = (200, 200)
+
+
+@pytest.fixture
+def copies(apps, monkeypatch):
+    """BRAIN-9c. Ana is an editor of B, which has a file field and reads the item of A. A
+    exports the item with no mark, and the install of A has that version."""
+    w = apps
+    monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", w.a)
+    monkeypatch.setattr(get_settings(), "studio_core_reads_orgs", w.a)
+
+    async def setup() -> None:
+        await _next(w, BEN, w.report, _keeper(w.report_id, (w.stock, "item")), install=True)
+        await _roles(w, w.report, {"+editor": [ANA, OWEN]})
+
+    _run(w, setup)
+    return w
+
+
+async def _mark(w: Any, *entries: dict[str, Any], install: bool = True) -> None:
+    """A publishes *entries*, and the group install takes the version."""
+    await _next(w, OWEN, w.stock, _stock(w.stock_id, list(entries) or [_give()]), install=install)
+
+
+def test_r8_a_member_saves_with_the_mark_and_not_with_none(copies) -> None:
+    """Points 1 and 2. The door, ``package.can`` and the upload agree. Mutation C1:
+    ``core_app`` answers True for each export."""
+    w = copies
+
+    async def go() -> list[Any]:
+        none = await _save(w)
+        await _mark(w)
+        return [none, await _save(w), await _save(w, OWEN)]
+
+    none, marked, owner_of_a = _run(w, go)
+    assert none == READ_ONLY
+    assert marked == owner_of_a == SAVED
+
+
+def test_r8_a_version_with_no_mark_stops_the_next_save(copies) -> None:
+    """Point 3. The install of A keeps the version with the mark. Mutation C2:
+    ``core_app`` does not ask the live version."""
+    w = copies
+
+    async def go() -> list[Any]:
+        await _mark(w)
+        before = await _save(w)
+        await _mark(w, _give(copy=False), install=False)
+        after = await _save(w)
+        await _mark(w, install=False)
+        return [before, after, await _save(w)]
+
+    assert _run(w, go) == [SAVED, READ_ONLY, SAVED]
+
+
+def test_r8_one_unmarked_export_stops_the_save(copies) -> None:
+    """Point 4. B reads two objects of A, and one entry has no mark. The owner of A
+    follows the live version alone, so the test asks that person too. Mutation C3: ``any`` in
+    place of ``all`` over the reads of ``copy_rule``."""
+    w = copies
+
+    async def go() -> list[Any]:
+        await _mark(w, _give(), _give("code", obj="bin", copy=False))
+        await _next(w, BEN, w.report, _keeper(w.report_id, (w.stock, "item"), (w.stock, "bin")),
+                    install=True)
+        one, owner = await _save(w), await _save(w, OWEN)
+        await _mark(w, _give(), _give("code", obj="bin"))
+        return [one, owner, await _save(w), await _save(w, OWEN)]
+
+    assert _run(w, go) == [READ_ONLY, READ_ONLY, SAVED, SAVED]
+
+
+def test_r8_an_old_version_of_b_that_read_an_unmarked_export_stops_the_save(copies) -> None:
+    """Point 5. Version 2 of B read the bin. The live and installed version does not.
+    Mutation C4: ``viewer.reads_outside`` asks the installed version only."""
+    w = copies
+
+    async def go() -> list[Any]:
+        await _mark(w, _give(), _give("code", obj="bin", copy=False))
+        await _next(w, BEN, w.report, _keeper(w.report_id, (w.stock, "item"), (w.stock, "bin")))
+        await _next(w, BEN, w.report, _keeper(w.report_id, (w.stock, "item")), install=True)
+        old = await _save(w)
+        await _mark(w, _give(), _give("code", obj="bin"))
+        return [old, await _save(w)]
+
+    assert _run(w, go) == [READ_ONLY, SAVED]
+
+
+def test_r8_a_field_that_an_old_version_exported_must_be_in_the_marked_entry(copies) -> None:
+    """Point 6. Version 2 of A exported the cost. The marked entry leaves it out, and an old
+    tab can hold it. The version of the member has the same field rule. Mutations C5 (drop the
+    fields of the old versions) and C6 (drop the field rule of the install)."""
+    w = copies
+
+    async def go() -> list[Any]:
+        await _mark(w, _give("title", "cost", copy=False))
+        await _mark(w, _give("title", "qty", "margin"))
+        left_out = await _save(w)
+        await _mark(w, _give(*GIVEN, "cost"), install=False)
+        # The live version holds each field now. The install does not.
+        narrow = await _save(w)
+        await _install(w, OWEN, w.stock)
+        return [left_out, narrow, await _save(w)]
+
+    assert _run(w, go) == [READ_ONLY, READ_ONLY, SAVED]
+
+
+@pytest.mark.parametrize("core", ["crm.list_deals", "projects.list_tasks"])
+@pytest.mark.parametrize("old", [False, True], ids=["now", "old version"])
+def test_r8_a_mark_opens_no_app_that_reads_the_core(copies, core, old) -> None:
+    """Point 7. Each export has the mark, and B reads the CRM or the tasks too, in the
+    installed version or in an old one. Mutation C7: ``core_app`` does not ask ``reads.core``."""
+    w = copies
+    mine = (w.stock, "item")
+
+    async def go() -> list[Any]:
+        await _mark(w)
+        before = await _save(w)
+        await _next(w, BEN, w.report, _keeper(w.report_id, mine))
+        _version(w, w.report, 3 if old else 2, _keeper(w.report_id, mine, core=core))
+        return [before, await _save(w)]
+
+    assert _run(w, go) == [SAVED, READ_ONLY]
+
+
+def _apps(w: Any, change: str, **params: Any) -> None:
+    """Change the row of A, also a column that a trigger holds."""
+    from sqlalchemy import text
+
+    with w.p.admin_engine.begin() as c, triggers_off(c, "apps"):
+        c.execute(text(f"UPDATE apps SET {change} WHERE id = CAST(:p AS uuid)"), {"p": w.stock, **params})
+
+
+def test_r8_an_app_a_that_does_not_run_stops_the_save(copies) -> None:
+    """Point 8. A is paused, archived, has no live version, is no manifest app, is of another
+    org or is deleted. The pause and the archive hide the install, so only the live read can
+    refuse. Mutations: C8 drops the pause of the statement, C9 the archive and C10b the format.
+    C10 takes the newest version when none is live. C12 counts an app with no row as open."""
+    w = copies
+
+    async def go() -> dict[str, Any]:
+        await _mark(w)
+        out: dict[str, Any] = {"first": await _save(w)}
+        for tag, column, off in (("paused", "paused_at", "now()"), ("archived", "status", "'archived'"),
+                                 ("no live version", "live_version", "NULL"),
+                                 ("no manifest app", "format", "'code'")):
+            old = _one(w, f"SELECT {column} FROM apps WHERE id = CAST(:p AS uuid)", p=w.stock)
+            _apps(w, f"{column} = {off}")
+            out[tag] = await _save(w)
+            _apps(w, f"{column} = :old", old=old)
+            out[f"{tag}, back"] = await _save(w)
+        # The same marked export, in the org B.
+        status, got = await _call("create_package", w.b, ZED, payload=_stock(_mid(), [_give()]))
+        assert status == 200, got
+        theirs = str(got["package"]["id"])
+        assert (await _call("publish", w.b, ZED, theirs, payload={}))[0] == 200
+        for tag, pid in (("another org", theirs), ("ghost", str(uuid.uuid4()))):
+            _swap(w, w.report, _keeper(w.report_id, (pid, "item")))
+            out[tag] = await _save(w)
+        _swap(w, w.report, _keeper(w.report_id, (w.stock, "item")))
+        out["last"] = await _save(w)
+        _admin(w, "DELETE FROM apps WHERE id = CAST(:p AS uuid)", p=w.stock)
+        out["deleted"] = await _save(w)
+        return out
+
+    got = _run(w, go)
+    open_ = {"first", "last", *(k for k in got if k.endswith(", back"))}
+    assert len(open_) == 6
+    assert {k for k, v in got.items() if v == SAVED} == open_, got
+    assert {v for k, v in got.items() if k not in open_} == {READ_ONLY}
+
+
+def test_r8_the_statement_of_the_versions_names_the_bound_org(copies) -> None:
+    """R5. As the superuser, so only the org in the statement keeps the app of org B out."""
+    from types import SimpleNamespace
+
+    from gateway.studio import packages_store
+
+    w = copies
+
+    async def setup() -> str:
+        await _mark(w)
+        status, got = await _call("create_package", w.b, ZED, payload=_stock(_mid(), [_give()]))
+        assert status == 200, got
+        assert (await _call("publish", w.b, ZED, str(got["package"]["id"]), payload={}))[0] == 200
+        return str(got["package"]["id"])
+
+    theirs = _run(w, setup)
+    top = SimpleNamespace(p=SimpleNamespace(admin_engine=w.p.admin_engine, app_url=w.p.admin_engine.url))
+
+    async def go() -> set[str]:
+        async with tenant_session(w.a) as db:
+            return set(await packages_store.copy_terms(db, {w.stock, theirs}))
+
+    assert _run(top, go) == {w.stock}
+
+
+def test_r8_with_the_flag_off_the_strict_rule_holds(copies, monkeypatch) -> None:
+    """Point 9. Mutation C13: ``core_app`` does not ask the flag."""
+    w = copies
+
+    async def go() -> list[Any]:
+        await _mark(w)
+        out = [await _save(w)]
+        for value in ("", w.b, "*"):
+            monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", value)
+            out.append(await _save(w))
+        return out
+
+    assert _run(w, go) == [SAVED, READ_ONLY, READ_ONLY, SAVED]
+
+
+def test_r8_the_mark_waits_for_the_approval_of_the_install(copies) -> None:
+    """Point 12. The live version has the mark. The install of the member does not, until its
+    upgrade. The owner of A reads the live version and needs no install. Mutation C14:
+    ``core_app`` does not ask the install. Mutation C15: it asks the install of the owner too."""
+    w = copies
+
+    async def go() -> list[Any]:
+        await _mark(w, install=False)
+        old, owner = await _save(w), await _save(w, OWEN)
+        await _install(w, OWEN, w.stock)
+        return [old, owner, await _save(w)]
+
+    assert _run(w, go) == [READ_ONLY, SAVED, SAVED]
+
+
+def test_r8_a_member_with_no_install_of_a_follows_the_live_version(copies) -> None:
+    """Point 13. Cat is in a group with B and with no A. Mutation C16: an app with no install
+    of the member counts as closed."""
+    w = copies
+
+    async def go() -> list[Any]:
+        await _install(w, BEN, w.report, ENG)
+        async with tenant_session(w.a) as db:
+            found = await host_store.install_at_scope(
+                db, app_id=w.report, scope_kind="group", scope_subject=ENG)
+            await host_store.set_role_map(db, install_id=found.id, role_map={"+editor": [CAT]})
+        none = await _save(w, CAT)
+        await _mark(w, install=False)
+        marked = await _save(w, CAT)
+        await _mark(w, _give(copy=False), install=False)
+        return [none, marked, await _save(w, CAT)]
+
+    assert _run(w, go) == [READ_ONLY, SAVED, READ_ONLY]
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["left out", "still in the entry"])
+def test_r8_a_field_that_holds_a_level_now_stops_the_save(copies, levels_on, stored) -> None:
+    """Point 14. Version 1 of A exported the salary and the total. A later version marks the
+    salary, so the entry cannot hold the two, and an old tab can. *stored*: a version that still
+    exports them, as one of before the check, is closed by the stored level. Mutation C17:
+    ``copy_terms`` gives no level."""
+    w = copies
+    gives = ["title", "salary", "total"]
+
+    async def go() -> list[Any]:
+        mid = _mid()
+        pid = await _app(w, OWEN, {**_staff(mid, gives), "exports": [_give(*gives)]})
+        _swap(w, w.report, _keeper(w.report_id, (pid, "item")))
+        before = await _save(w)
+        doc = {**_staff(mid, ["title"], level="personal"), "exports": [_give("title")]}
+        await _next(w, OWEN, pid, doc, install=True)
+        if stored:
+            _swap(w, pid, {**_staff(mid, gives), "exports": [_give(*gives)]})
+        return [before, await _save(w)]
+
+    assert _run(w, go) == [SAVED, READ_ONLY]
+
+
+def test_r8_three_apps_are_one_statement(copies) -> None:
+    """Point 16. The check costs the same for one app and for three, and one statement reads
+    the versions of the three. A viewer with no role that writes costs none. Mutations C18 (one
+    call for each app) and C19 (the package read does not ask the roles first)."""
+    from gateway.package_host import viewer
+
+    w = copies
+
+    async def check() -> tuple[bool, int, int]:
+        token = bind_tenant(w.a)
+        try:
+            async with tenant_session(w.a) as real:
+                app = await viewer.installed_app(real, viewer=ANA, app_id=w.report)
+                assert app is not None
+                db = _Counted(real)
+                core = await viewer.core_app(db, app, ANA)
+        finally:
+            release_tenant(token)
+        return core, len(db.sql), sum("copy_terms" in q for q in db.sql)
+
+    async def go() -> list[Any]:
+        await _mark(w)
+        one = await check()
+        mids = [_mid(), _mid()]
+        more = [await _app(w, OWEN, _stock(mid, [_give()])) for mid in mids]
+        reads = [(pid, "item") for pid in (w.stock, *more)]
+        await _next(w, BEN, w.report, _keeper(w.report_id, *reads), install=True)
+        three = await check()
+        await _next(w, OWEN, more[1], _stock(mids[1], [_give(copy=False)]))
+        return [one, three, await check()]
+
+    one, three, closed = _run(w, go)
+    assert one == three and one[0] is False and one[2] == 1
+    assert closed[0] is True and closed[2] == 1 and closed[1] < three[1]
+
+
+def test_r8_a_viewer_who_writes_nothing_costs_no_read_of_a(copies, monkeypatch) -> None:
+    """The trap of the row. Mutation C19: ``get_package`` asks ``core_app`` for each viewer."""
+    from gateway.package_host import viewer
+
+    w = copies
+    asked: list[Any] = []
+    real = viewer.core_app
+
+    async def spy(db: Any, app: Any, member: Any) -> bool:
+        asked.append(member)
+        return await real(db, app, member)
+
+    monkeypatch.setattr(viewer, "core_app", spy)
+
+    async def go() -> list[Any]:
+        await _mark(w)
+        await _roles(w, w.report, {"clerk": [ANA], "+editor": [OWEN]})
+        out = [await _save(w), list(asked)]
+        await _save(w, OWEN)
+        return out
+
+    refused, none = _run(w, go)
+    assert refused == READ_ONLY and none == []
+    assert set(asked) == {OWEN}
+
+
+def test_r8_the_answer_to_the_viewer_names_nothing_of_a(copies) -> None:
+    """The refusal and the answer of the package read hold no id, name or field of A beside the
+    ``uses`` of the manifest of B, and a refusal is the same text for each reason."""
+    w = copies
+
+    async def go() -> list[Any]:
+        out = []
+        for entry in (_give(copy=False), _give("title")):
+            await _mark(w, entry)
+            out.append(await _write_door(w.a, ANA, w.report, "note_create", {"data": {"text": "x"}}))
+        _admin(w, "UPDATE apps SET paused_at = now() WHERE id = CAST(:p AS uuid)", p=w.stock)
+        out.append(await _write_door(w.a, ANA, w.report, "note_create", {"data": {"text": "x"}}))
+        return out
+
+    answers = _run(w, go)
+    assert answers[0] == answers[1] == answers[2] and answers[0][0] == 403
+    text = json.dumps(answers)
+    for secret in (w.stock, "Stock", "item", *GIVEN):
+        assert secret not in text
+
+
+def test_r8_the_share_check_and_the_role_facts_say_what_the_door_says(copies, monkeypatch) -> None:
+    """The card of a share says that a person saves, for each person apart: Ana holds an older
+    version of A, and Cat holds none. The facts of the roles name no person, so the live version
+    alone decides. Mutation C20: ``share_check`` asks for one person and uses it for the next.
+    Mutation C21: ``role_facts`` gives the strict rule. The check starts no type lookup of
+    asyncpg, as ``test_studio_share_check_r8.py`` says. Mutation C22: ``uuid[]`` in the
+    statement of ``copy_terms``."""
+    asyncpg = pytest.importorskip("asyncpg")
+    from gateway.routes.studio import packages
+
+    from tests.unit.test_studio_package_viewer_r8 import _Request
+
+    w = copies
+    lookups: list[Any] = []
+    real = asyncpg.Connection._introspect_types
+
+    async def spy(self: Any, typeoids: Any, timeout: Any) -> Any:
+        lookups.append(typeoids)
+        return await real(self, typeoids, timeout)
+
+    async def said() -> tuple[dict[str, bool], bool, list[str]]:
+        token = bind_tenant(w.a)
+        try:
+            card = await packages.check_share(w.solo, request=_Request(
+                {"people": [ANA, CAT], "act": "share"}), user=_user(w.a, BEN, PUBLISHER))
+            facts = await packages.read_install_roles(package_id=w.solo, scope="private",
+                                                      user=_user(w.a, BEN, PUBLISHER))
+        finally:
+            release_tenant(token)
+        return ({p["email"]: p["can_save"] for p in card["people"]}, facts["core"],
+                facts["can"]["+editor"]["note"]["verbs"])
+
+    async def go() -> list[Any]:
+        w.solo = await _app(w, BEN, _keeper(_mid(), (w.stock, "item")), scope=None)
+        async with tenant_session(w.a) as db:
+            found = await host_store.install_at_scope(
+                db, app_id=w.solo, scope_kind="private", scope_subject=BEN)
+            assert found is not None
+            await host_store.set_role_map(db, install_id=found.id, role_map={"+editor": ["org"]})
+        out = [await said()]
+        await _mark(w, install=False)
+        out.append(await said())
+        await _install(w, OWEN, w.stock)
+        out.append(await said())
+        token = bind_tenant(w.a)
+        try:
+            await packages.share_package(w.solo, request=_Request({"people": [ANA, CAT]}),
+                                         user=_user(w.a, BEN, PUBLISHER))
+        finally:
+            release_tenant(token)
+        return [*out, await _save(w, ANA, w.solo), await _save(w, CAT, w.solo)]
+
+    none, live, both, ana, cat = _run(w, go)
+    # New connections, because one that did the lookup before does not do it again.
+    monkeypatch.setattr(asyncpg.Connection, "_introspect_types", spy)
+    assert _run(w, said) == both
+    assert none == ({ANA_LOW: False, CAT: False}, True, [])
+    assert live == ({ANA_LOW: False, CAT: True}, False, ["create"])
+    assert both == ({ANA_LOW: True, CAT: True}, False, ["create"])
+    assert ana == cat == SAVED
+    assert lookups == []

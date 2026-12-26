@@ -288,7 +288,9 @@ async def _roles(db: Any, app: str, org: str | None, installs: Mapping[str, Iter
         return {}
     rows = {str(r.id): r for r in (await db.execute(text(_INSTALLED_SQL), {"ids": ids})).all()}
     out: dict[tuple[str, str], tuple[list[str], bool, bool, frozenset[str]]] = {}
-    core: dict[int, bool] = {}
+    # BRAIN-9c: the versions are read once, and the version of another app that a person
+    # reads decides for that person. An app with no such read costs no more.
+    rules: dict[int, viewer.CopyRule] = {}
     objects = None
     for email, found in installs.items():
         for i in {i for i in found if i in rows}:
@@ -301,9 +303,10 @@ async def _roles(db: Any, app: str, org: str | None, installs: Mapping[str, Iter
             if who.roles:
                 if objects is None:
                     objects = await list_objects(db, app)
-                if mine.version not in core:
-                    core[mine.version] = await viewer.core_app(db, mine)
-                can = viewer.can_do(mine, who, objects, core[mine.version]) or {}
+                if mine.version not in rules:
+                    rules[mine.version] = await viewer.copy_rule(db, mine)
+                core = await viewer.core_app(db, mine, email, rules[mine.version])
+                can = viewer.can_do(mine, who, objects, core) or {}
                 verbs = {v for one in can.values() for v in one["verbs"]}
             # "@" is no address, so only ``org`` and the groups match here.
             wide = who.roles & resolve.member_roles(row.role_map, "@", groups.get(email, ()))

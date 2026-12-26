@@ -194,6 +194,20 @@ describe("checkDraft, the card list (LOOK-2c)", () => {
  * Mutation 5: drop the hot test of `checkAccess`. "refuses a where on a cold person field" turns red.
  * Mutation 6: drop the type test. "refuses a where on a field that is not a person" turns red.
  */
+describe("checkDraft, the copy mark of an export (BRAIN-9c)", () => {
+  // The twin of `test_a_copy_mark_is_the_value_true_or_no_key`. Mutation: drop the check of `copy` -> red.
+  const give = (entry: Record<string, unknown>) => ({ ...ok, exports: [{ object: "m", fields: ["t"], ...entry }] });
+
+  it("takes true or no key", () => {
+    expect(checkDraft(give({}))).toEqual([]);
+    expect(checkDraft(give({ copy: true }))).toEqual([]);
+  });
+
+  it.each([false, 1, "true", null, 0, []])("refuses %j", (copy) => {
+    expect(only(give({ copy }), "error")).toEqual(["$.exports[0].copy"]);
+  });
+});
+
 describe("checkDraft, the row rules of C8a", () => {
   const slip = (access: unknown[], fields?: unknown[]) => ({
     ...ok,

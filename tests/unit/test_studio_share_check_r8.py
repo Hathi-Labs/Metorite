@@ -862,9 +862,9 @@ def test_r8_the_statements_after_the_audience_read_have_the_normal_plan(
     seen: list[str] = []
     real = viewer.core_app
 
-    async def core_app(db: Any, app: Any) -> bool:
+    async def core_app(db: Any, app: Any, *more: Any) -> bool:
         seen.append((await db.execute(text("SHOW enable_nestloop"))).scalar_one())
-        return await real(db, app)
+        return await real(db, app, *more)
 
     async def groups(db: Any, emails: Any) -> Any:
         seen.append((await db.execute(text("SHOW enable_nestloop"))).scalar_one())
