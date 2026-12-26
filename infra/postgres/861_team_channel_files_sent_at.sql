@@ -1,5 +1,5 @@
 -- ============================================================================
--- 848_team_channel_files_sent_at.sql: the time of the message on its file, and
+-- 861_team_channel_files_sent_at.sql: the time of the message on its file, and
 -- the index of the list of files (FILES-2, task 6748).
 --
 -- Why:  project-docs/specs/team_chats.md §7.15.6 item 3. A list of the files of
@@ -20,7 +20,7 @@
 -- The index is not CONCURRENTLY: the table has no row on any box yet.
 -- Idempotent: IF NOT EXISTS on both.
 -- Never wait for the lock: the file sets `lock_timeout` first.
--- Depends on: 847_team_channel_files.sql.
+-- Depends on: 860_team_channel_files.sql.
 -- The number was taken at build time (R1). Check it again at merge.
 -- Fence: tests/unit/test_team_chats_files_read_r8.py (R8).
 -- ============================================================================
