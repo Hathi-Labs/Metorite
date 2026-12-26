@@ -643,8 +643,9 @@ that run the short stale time. A flip stays OWNER-GATE (`enforcement-flip`).
 `CHAT_REPLY_LABEL_ORGS` hides a reply from a person who joined the chat later
 and who does not hold the access of its run (`groups_sessions_authority.md` §4,
 task 6875). `*` lists every org, and the default is empty. Its one reader is
-`gateway.routes.chat.reply_label_on`. The message read and the stored history
-of a run ask it on each call, so a reload applies a change. The flip stays
+`gateway.routes.chat.reply_label_on`. The message read, the stored history of a
+run, the chat list, the files of a chat, a mail attachment from a chat and
+`query_history` ask it on each call, so a reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
 `CHAT_RESUME_ORGS` turns on the stored call of a card
