@@ -316,6 +316,32 @@ def test_r8_a_table_goes_and_its_record_moves_with_its_file(world) -> None:  # n
                          "CAST(:p AS uuid) AND name = 'ticket'", p=world.pid)[0][0] == 0
 
 
+def test_r8_a_migration_keeps_each_file_of_a_list_once(world) -> None:  # noqa: F811
+    """Task 6735. A sent list that names one file twice stores it once, and the staged row holds it once. A stored
+    double of a record that the agent does not send stays. Mutation: drop ``one_of_each_file`` from
+    ``data_migrate.py``, and the staged row goes red. Drop it from ``_compute`` too, and the record goes red."""
+    async def go() -> Any:
+        a, b = [await _stage(world.a, OWEN, world.pid, world.inv, "photos", object_key=_key(world.a))
+                for _ in range(2)]
+        sent = await _record(world.a, OWEN, world.pid, "invoice", {"photos": [{"id": a}]})
+        left = await _record(world.a, OWEN, world.pid, "invoice", {"photos": [{"id": b}]})
+        _admin(world, "UPDATE studio_records SET data = jsonb_set(data, '{photos}', CAST(:v AS jsonb)) "
+                      "WHERE id = CAST(:r AS uuid)", r=left, v=json.dumps([{"id": b}, {"id": b}]))
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].append(
+            {"key": "extra", "type": "text"}))
+        _ok(await _import(world, bid, sha, [
+            {"id": sent, "data": {"title": "S", "photos": [{"id": a}, {"id": a.upper()}]}}]))
+        staged = _admin(world, "SELECT data FROM studio_migration_rows WHERE record_id = CAST(:r AS uuid)", r=sent)
+        return a, b, sent, left, staged, _ok(await _publish(world, sha, bid))
+
+    a, b, sent, left, staged, got = _run(world, go)
+    assert got["state"] == "done"
+    assert staged[0][0]["photos"] == [{"id": a}]
+    assert _data(world)[sent]["photos"] == [{"id": a}]
+    assert _data(world)[left]["photos"] == [{"id": b}, {"id": b}]
+
+
 def test_r8_a_removed_record_that_another_names_stops_the_publish(world) -> None:  # noqa: F811
     async def go() -> Any:
         c = await _record(world.a, OWEN, world.pid, "claim", {"title": "C"})
