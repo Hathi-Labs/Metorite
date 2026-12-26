@@ -27,6 +27,7 @@ import {
   notConfirmed,
   planName,
   readSeatTiers,
+  releaseLabel,
   releaseWriteWords,
   seatBadge,
   tierOptions,
@@ -160,6 +161,33 @@ describe("with one tier, or with no tier list, the row is the row of today", () 
     expect(html).not.toContain("Change tier");
     expect(html).not.toContain("flex-wrap");
     expect(html).not.toContain("<button");
+  });
+});
+
+describe("with one tier, an app seat is named", () => {
+  it.each([
+    [["aroh"], "Aroh"],
+    [["aroh", "core"], "Seated · Aroh"],
+  ])("%j reads %s, and the button names the seat that it frees", (seats, badge) => {
+    const member = row({ seats });
+    expect(seatBadge(member, [STANDARD])).toBe(badge);
+    const html = drawn(member, [STANDARD], null);
+    expect(html).toContain(`>${badge}<`);
+    expect(html).toContain("Release Aroh");
+  });
+
+  it("another plan keeps the plain words", () => {
+    expect(seatBadge(row({ seats: ["center-ops"] }), [STANDARD])).toBe("Seated");
+    expect(releaseLabel("center-ops")).toBe("Release");
+    expect(releaseLabel(undefined)).toBe("Release");
+  });
+
+  it("the answer names the app, and promises no new seat", () => {
+    const say = (released: boolean, offered: string) =>
+      releaseWriteWords(200, { released }, "Cy", "aroh", offered, [STANDARD], null).text;
+    expect(say(true, "core")).toBe("Cy holds no Aroh seat now. They stay on the roster.");
+    expect(say(true, "center-ops")).toBe("Cy holds no Aroh seat now. They stay on the roster.");
+    expect(say(false, "core")).toBe("Cy held no Aroh seat any more, so nothing changed.");
   });
 });
 
@@ -549,6 +577,23 @@ describe("the tab is wired to what it read", () => {
     expect(onWrite.mock.calls.map((c) => [c[1], c[3]])).toEqual([
       ["assign", { member_email: cy.email, plan_slug: "pro", source: "alacarte" }],
       ["release", { member_email: ben.email, plan_slug: "pro" }],
+    ]);
+  });
+
+  it("with one tier, the button that names Aroh frees that seat and no other", async () => {
+    const cy = { email: "cy@example.com", display_name: "Cy", status: "active" as const, roles: [] };
+    const body = {
+      ...payload,
+      tiers: [STANDARD],
+      tier_changes: [],
+      plans: [payload.plans[0]],
+      members: [{ ...billed(cy.email, ""), seats: ["aroh", "core"] }],
+    };
+    const { onWrite } = await draw(body, [cy]);
+    expect(drew.controls.has("Release")).toBe(false);
+    drew.controls.get("Release Aroh")?.onClick?.();
+    expect(onWrite.mock.calls.map((c) => [c[1], c[3]])).toEqual([
+      ["release", { member_email: cy.email, plan_slug: "aroh" }],
     ]);
   });
 

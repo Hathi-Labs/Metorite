@@ -101,6 +101,7 @@ import {
   changeFor,
   isTiered,
   planName,
+  releaseLabel,
   releaseWriteWords,
   seatBadge,
   tierBody,
@@ -619,7 +620,7 @@ export function SeatRowCard({
         data-seat-act={seated ? "release" : "assign"}
         onClick={seated ? onRelease : onAssign}
       >
-        {busy ? "…" : seated ? "Release" : "Assign seat"}
+        {busy ? "…" : seated ? releaseLabel(row.seats[0]) : "Assign seat"}
       </Button>
     ) : null;
   return (
