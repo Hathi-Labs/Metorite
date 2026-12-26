@@ -298,27 +298,44 @@ async def delete_memory(
     await client.delete(memory_id)
 
 
-#: True when a member other than *me* wrote a message of the chat. A row with
-#: no author predates the column or is the owner's own.
+#: One row when a member other than *me* wrote a message of the chat. A row
+#: with no author is older than the column, and it is the creator's.
 _OTHER_AUTHOR_SQL = (
-    "SELECT 1 FROM chat_message WHERE session_id = :sid AND role = 'user' "
-    "AND NULLIF(TRIM(author_email), '') IS NOT NULL "
-    "AND LOWER(TRIM(author_email)) <> :me LIMIT 1"
+    "SELECT 1 FROM chat_message m JOIN chat_session s ON s.id = m.session_id "
+    "WHERE m.session_id = :sid AND m.role = 'user' "
+    "AND LOWER(COALESCE(NULLIF(TRIM(m.author_email), ''), TRIM(s.user_id), '')) <> :me LIMIT 1"
 )
+
+
+async def other_member_wrote(org: str | None, me: str, thread_id: str) -> bool:
+    """True when a member other than *me* wrote in the chat.
+
+    It holds a chat that was shared and is private again: the words of the
+    others are still in it. The run end asks it too
+    (``routes/agent.py::_extract_run_memory``). The org and the member are the
+    session's (R5). A fault is True, so nothing is kept (fail closed).
+    """
+    from gateway.db import tenant_session
+    from sqlalchemy import text
+
+    me = me.strip().lower()
+    if not me or not org:
+        return True
+    try:
+        async with tenant_session(org) as db:
+            return (await db.execute(
+                text(_OTHER_AUTHOR_SQL), {"sid": thread_id, "me": me})).first() is not None
+    except Exception as exc:  # the class only
+        _log.warning("memory.author_check_failed", error_type=type(exc).__name__)
+        return True
 
 
 async def _own_chat_only(user: UserContext, thread_id: str) -> bool:
     """True when only *user* can read the chat *thread_id*, and each member
-    message in it is theirs.
-
-    The room rule is ``rooms.room_is_solo``. The author rule holds a chat that
-    was shared and is private again: the words of the others are still in it.
-    The org and the member are the session's (R5). A fault is False, so the
-    save is skipped (fail closed).
+    message in it is theirs. The room rule is ``rooms.room_is_solo``. A fault
+    is False, so the save is skipped (fail closed).
     """
-    from gateway.db import tenant_session
     from gateway.rooms import resolve_room_access, room_is_solo
-    from sqlalchemy import text
 
     me = (user.email or "").strip().lower()
     org = getattr(user, "organization_id", None)
@@ -327,15 +344,10 @@ async def _own_chat_only(user: UserContext, thread_id: str) -> bool:
     try:
         room = await asyncio.to_thread(
             resolve_room_access, thread_id, me, organization_id=org)
-        if not room_is_solo(room):
-            return False
-        async with tenant_session(org) as db:
-            other = (await db.execute(
-                text(_OTHER_AUTHOR_SQL), {"sid": thread_id, "me": me})).first()
     except Exception as exc:  # the class only
         _log.warning("memory.room_check_failed", error_type=type(exc).__name__)
         return False
-    return other is None
+    return room_is_solo(room) and not await other_member_wrote(org, me, thread_id)
 
 
 @router.post("/{scope}/add", status_code=202, summary="Save a conversation to Mem0")

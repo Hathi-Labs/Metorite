@@ -2054,8 +2054,8 @@ if _HAS_MAF:
                 _organization_id)
             # Task 6173: the room rules of the other run doors. A caller who may
             # not send in the chat gets no run in it. In a chat that others
-            # read, the run gets the memory of the room, and never the
-            # member's own. Fence: tests/unit/test_private_memory_in_rooms_r8.py.
+            # read, the memory tools get the memory of the room, and the run
+            # reads nothing of the member's own. Fence: tests/unit/test_private_memory_in_rooms_r8.py.
             import asyncio
 
             from acb_auth import assert_can_run_agent_in_session

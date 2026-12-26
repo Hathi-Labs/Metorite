@@ -15,6 +15,11 @@ Mutations this suite catches (R7):
 * the ``_own_chat_only`` check out of ``add_memories``: the shared chats save;
 * the author read out of ``_own_chat_only``: a chat that was shared and is
   private again saves the words of the other member;
+* the author read out of ``_extract_run_memory``: the run end keeps them too;
+* ``assert_can_run_agent_in_session`` out of ``copilot_chat``: a member with
+  no grant runs the assistant;
+* ``state.visibility`` out of the call in ``begin_turn``: an open chat of one
+  loads its stored session;
 * ``_guard_run_thread`` out of ``copilot_chat``: Bob runs in Alice's chat;
 * ``not _shared_room`` out of ``copilot_chat``: a room gets private memory;
 * the visibility out of ``solo_thread``: an open chat of one loads a session.
@@ -135,6 +140,18 @@ async def test_a_chat_that_was_shared_keeps_the_words_of_the_other_out(
         assert mem0.scopes == []
 
 
+async def test_an_old_row_with_no_author_is_of_the_creator(db, mem0) -> None:  # noqa: F811
+    """Bob made the chat and left it. Alice is its one participant now."""
+    async with tenant_engine_scope(_app_dsn(db)):
+        sid = _chat(db, org=db.org_a, owner=_ALICE)
+        _say(db, sid, None)
+        with db.admin_engine.begin() as c:
+            c.execute(text("UPDATE chat_session SET user_id = :u WHERE id = :s"),
+                      {"u": _BOB, "s": sid})
+        assert await _close(db, sid) == _SKIPPED
+        assert mem0.scopes == []
+
+
 async def test_a_member_saves_nothing_of_the_chat_of_another(db, mem0) -> None:  # noqa: F811
     async with tenant_engine_scope(_app_dsn(db)):
         sid = _chat(db, org=db.org_a, owner=_BOB)
@@ -159,6 +176,31 @@ async def test_a_fault_of_the_check_saves_nothing(db, mem0, monkeypatch) -> None
         sid = _chat(db, org=db.org_a, owner=_ALICE)
         monkeypatch.setattr(rooms, "resolve_room_access", broken)
         assert await _close(db, sid) == _SKIPPED
+
+
+@pytest.mark.parametrize(("author", "scope", "kept"), [
+    (_ALICE, _ALICE, True), (_BOB, _ALICE, False), (_BOB, "room:", True),
+])
+async def test_the_run_end_keeps_the_words_of_the_member_only(
+        db, monkeypatch, author, scope, kept) -> None:  # noqa: F811
+    import acb_memory
+    from gateway.routes import agent as routes_agent
+
+    saved: list[str] = []
+
+    async def add(user_id: str, _conv: Any, **_k: Any) -> None:
+        saved.append(user_id)
+
+    monkeypatch.setattr(acb_memory, "add_memories_background", add)
+    async with tenant_engine_scope(_app_dsn(db)):
+        sid = _chat(db, org=db.org_a, owner=_ALICE)
+        _say(db, sid, author)
+        scope = f"room:{sid}" if scope == "room:" else scope
+        done = await routes_agent._extract_run_memory(
+            f"run-{sid}", scope, [{"role": "user", "content": "Bob likes tea."}], "And I?",
+            {"content": "Noted."}, agent_name="orchestrator", thread_id=sid,
+            member=_ALICE, holds_mail=False, organization_id=db.org_a)
+    assert done is kept and saved == ([scope] if kept else [])
 
 
 # ── 2. POST /copilot/chat ───────────────────────────────────────────────────
@@ -229,6 +271,20 @@ async def test_the_copilot_door_refuses_the_chat_of_another_member(
         assert copilot.read == [] and copilot.bound == []
 
 
+async def test_the_copilot_door_asks_for_the_agent_grant(
+        db, copilot, monkeypatch) -> None:  # noqa: F811
+    import acb_auth
+
+    async def denied(*_a: Any, **_k: Any) -> None:
+        raise HTTPException(status_code=403, detail="no grant")
+
+    monkeypatch.setattr(acb_auth, "assert_can_run_agent_in_session", denied)
+    async with tenant_engine_scope(_app_dsn(db)):
+        with pytest.raises(HTTPException):
+            await copilot.call(_chat(db, org=db.org_a, owner=_ALICE), _ALICE, db.org_a)
+    assert copilot.read == [] and copilot.bound == []
+
+
 async def test_the_copilot_door_reads_private_memory_in_the_members_own_chat_only(
         db, copilot) -> None:  # noqa: F811
     async with tenant_engine_scope(_app_dsn(db)):
@@ -255,8 +311,9 @@ async def test_the_copilot_door_reads_private_memory_in_the_members_own_chat_onl
     ("private", (), True), ("org", (), False), ("people", (), False),
     ("private", (_BOB,), False),
 ])
-def test_a_stored_session_loads_only_in_a_private_chat_of_one(
+async def test_a_stored_session_loads_only_in_a_private_chat_of_one(
         db, visibility, members, alone) -> None:  # noqa: F811
+    from orchestrator import native_session_store as store
     from orchestrator.native_session_store import read_state, solo_thread
 
     sid = _chat(db, org=db.org_a, owner=_ALICE, members=members, visibility=visibility)
@@ -264,6 +321,10 @@ def test_a_stored_session_loads_only_in_a_private_chat_of_one(
     assert state.chat_exists and state.visibility == visibility
     assert solo_thread(
         state.participants, state.session_user, _ALICE, state.visibility) is alone
+    turn = await store.begin_turn(
+        organization_id=db.org_a, thread_id=sid, agent_name="orchestrator", instance="",
+        current_message="And now?", browser_history=None, token_budget=50_000, actor=_ALICE)
+    assert (turn is not None) is alone
 
 
 # ── 4. POST /agent/run and /agent/run/async ─────────────────────────────────

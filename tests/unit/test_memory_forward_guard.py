@@ -162,6 +162,13 @@ def extraction(monkeypatch, wired):
     monkeypatch.setattr(acb_memory, "add_memories_background", record)
     monkeypatch.setattr(executor, "run_was_no_egress", lambda _rid: False)
 
+    # Task 6173: the author read needs a database. Its test is
+    # ``test_private_memory_in_rooms_r8.py``.
+    async def own_words(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("gateway.routes.memory.other_member_wrote", own_words)
+
     def run(thread_id: str, org: str | None = ORG) -> bool:
         return asyncio.run(routes_agent._extract_run_memory(
             "run-1", "member@example.com",

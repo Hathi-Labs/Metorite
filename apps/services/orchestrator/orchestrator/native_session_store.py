@@ -462,7 +462,7 @@ def room_members(participants: Sequence[str], session_user: str) -> list[str]:
 
 
 def solo_thread(
-    participants: Sequence[str], session_user: str, actor: str, visibility: str = "private",
+    participants: Sequence[str], session_user: str, actor: str, visibility: str,
 ) -> bool:
     """True only when the acting member is the one party of the thread.
 
