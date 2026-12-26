@@ -322,7 +322,7 @@ def test_empty_org_fails_closed(monkeypatch, value: str, org: Any, on: bool) -> 
     _flag(monkeypatch, value)
     assert tp.specialists_retired_on(org) is on
     if not org:
-        assert ti._retired_owners(str(org or ""), read_only=False) == frozenset()
+        assert ti._retired_owners(str(org or "")) == frozenset()
 
 
 def test_the_reader_fails_closed_on_a_fault_and_reads_each_call(monkeypatch) -> None:
@@ -360,7 +360,7 @@ async def test_flag_reads_the_bound_tenant(store, monkeypatch) -> None:
     assert not {"email_assistant", "projects_assistant"} & set(_names(agents[0]))
     # The one caller of the reader passes the bound tenant.
     source = inspect.getsource(ti._apply_tool_packs)
-    assert "_retired_owners(org, read_only=read_only)" in source
+    assert "_retired_owners(org)" in source
     assert "org = current_tenant()" in source
 
 
@@ -609,15 +609,16 @@ async def test_covered_org_keeps_projects_specialist(store, monkeypatch) -> None
     names = _names(agents[0])
     assert "projects_assistant" in names and "email_assistant" in names
     assert "whatsapp_assistant" in names, "a covered org retires no owner"
-    assert ti._retired_owners(ORG, read_only=False) == frozenset()
+    assert ti._retired_owners(ORG) == frozenset()
     monkeypatch.setattr(sb, "covers", lambda _agent, _org: False)
     monkeypatch.setattr(sb, "maf_coding_scope_allows", lambda _target, _org: False)
-    assert ti._retired_owners(ORG, read_only=False) == GONE, "non-vacuity"
+    assert ti._retired_owners(ORG) == GONE, "non-vacuity"
 
 
 #: The owners that a WhatsApp turn retires: each one but email (RSA-3 row E).
 WA_GONE = GONE - {EA}
-#: The packs that a WhatsApp turn may hold here. No email pack loads there.
+#: The packs that a WhatsApp turn may hold here, with no email pack. So the turn
+#: keeps the email assistant. ``test_whatsapp_mail_pack.py`` holds the other case.
 WA_PACKS = tp.batch_allowed(tp.PACKS)
 
 
@@ -647,7 +648,7 @@ async def test_a_whatsapp_turn_retires_each_owner_but_email(store, monkeypatch) 
     assert not [n for n in gone if n in text]
     assert "email-assistant" in text or "email_assistant" in text, "email keeps its line"
     assert tp.batch_rules(applied.record.slugs, (), loader=True) in text
-    record = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=GONE)
+    record = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=WA_GONE)
     assert record.retired == frozenset(WA_GONE)
     assert record.refusal(EA) is None and record.refusal(PA) == tp.LOAD_RETIRED_PLAIN
 
@@ -800,7 +801,7 @@ async def test_refusal_needs_a_pack_record(store, monkeypatch) -> None:
         assert "ran" in await agent_tools.call_agent("org-admin-x", "x"), "not a retired owner"
     assert ran == [PA, "org-admin-x"], ran
     # RSA-3 row E: a WhatsApp record keeps email, and refuses each other owner.
-    read_only = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=GONE)
+    read_only = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=WA_GONE)
     assert tp.retired_refusal(EA, {tp.PACKS_KEY: read_only}) is None
     assert tp.retired_refusal(PA, {tp.PACKS_KEY: read_only}) == tp.LOAD_RETIRED_PLAIN
 

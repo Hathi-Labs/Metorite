@@ -2376,6 +2376,13 @@ each call, so a reload applies a change there. The edge reads its flags at
 start, so set the same value for both units and restart the agent edge. Any
 value other than empty is gate `enforcement-flip`.
 
+`SETUP_CHAT_ORGS` lets `home_read` serve the view `setup` in the chat of each
+listed org (`onboarding.md`, OB-5, task 1346). The view names the open setup
+steps and the page of each, and it writes nothing. `*` lists every org, and
+the default is empty. It also needs `HOME_TOOLS_ORGS`. Its one reader is
+`acb_skills.home_tools.setup_view_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
 org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
 a text or a task. With the flag off, it answers 404 with no SQL and no embed
@@ -2395,7 +2402,10 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. The routes
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
-Email and the lookups of the notes copilot run the one assistant with read tools only. Any
+Email and the lookups of the notes copilot run the one assistant with read tools only. A
+WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
+tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
+pack is off, or where the member has an MCP server or an API connection. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
