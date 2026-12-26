@@ -1022,8 +1022,8 @@ def _is_loose_path(rel: str, own_slug: str | None) -> bool:
 def _is_run_output(rel: str, own_slug: str | None) -> bool:
     """True when *rel* is a file that a run of this chat saved (task 6875).
 
-    ``None`` (no tenant dir) never matches: that dir holds the reader's own
-    files. An upload in ``inputs/`` is a member's file and not a run's.
+    ``None`` (no tenant dir) never matches. For a personal agent that dir holds
+    the reader's own files, and an app workspace has its own rules. An upload in ``inputs/`` is a member's file and not a run's.
     """
     if own_slug is None:
         return False
@@ -2558,6 +2558,9 @@ async def delete_workspace_file(
     own = _own_thread_slug(workspace, session_id, _user.organization_id)
     if _is_other_thread_path(rel, own):
         raise HTTPException(status_code=404, detail="File not found")
+    # Task 6875: a person changes no file that they may not read.
+    if _is_run_output(rel, own) and await _hides_run_output(session_id, _user):
+        raise HTTPException(status_code=404, detail="File not found")
     if _is_loose_path(rel, own) and not await _session_owns_disk_file(
         workspace, rel, session_id, _user.organization_id,
     ):
@@ -2823,6 +2826,9 @@ async def write_workspace_file(
     # file exists. A new file goes in the thread's own folder.
     own = _own_thread_slug(workspace, session_id, _user.organization_id)
     if _is_other_thread_path(rel, own):
+        raise HTTPException(status_code=404, detail="File not found")
+    # Task 6875: a person changes no file that they may not read.
+    if _is_run_output(rel, own) and await _hides_run_output(session_id, _user):
         raise HTTPException(status_code=404, detail="File not found")
     if _is_loose_path(rel, own) and not await _session_owns_disk_file(
         workspace, rel, session_id, _user.organization_id,

@@ -12,6 +12,8 @@ Mutations this suite catches (R7):
 
 * the ``hidden_reply_chats`` step out of ``list_sessions``;
 * ``_hides_run_output`` out of the tree, the file, the history or the events;
+* the check out of the write or the delete of a file;
+* ``_storable_preview`` back to ``_storable_text``;
 * the ``chats_with_a_hidden_reply`` check out of ``_chat_thread_file``;
 * the ``:labels`` predicate out of ``history_tools._SEARCH_TAIL``;
 * ``return set(session_ids)`` of ``hidden_reply_chats`` to an empty set.
@@ -171,6 +173,35 @@ async def test_the_files_of_the_run_follow_the_reply(scene, monkeypatch) -> None
     assert await _files(scene, scene.owner) == shown
     _off(monkeypatch)
     assert await _files(scene, scene.member) == shown
+
+
+async def test_a_refused_person_changes_no_file_of_the_run(scene) -> None:
+    from gateway.routes import workspace
+
+    async with _bound(scene.w):
+        user = _user(scene.member, None, scene.w.a)
+        for call in (
+            workspace.delete_workspace_file(scene.room, scene.out, user),
+            workspace.write_workspace_file(
+                scene.room, workspace.WriteFileRequest(content="x"), scene.out, user),
+        ):
+            with pytest.raises(HTTPException) as refused:
+                await call
+            assert refused.value.status_code == 404
+    assert (await _files(scene, scene.listed))["file"], "the file stays"
+
+
+async def test_the_notice_never_becomes_the_preview_of_the_chat(scene) -> None:
+    from gateway.routes import chat
+
+    async with _bound(scene.w):
+        user = _user(scene.member, None, scene.w.a)
+        await chat.patch_session(scene.room, chat.SessionPatchRequest(
+            last_preview=chat.REDACTION_NOTICE[:119] + "…", message_count=1), user)
+        await chat.upsert_session(chat.SessionUpsertRequest(
+            id=scene.room, agent_name="orchestrator",
+            last_preview=chat.REDACTION_NOTICE), user)
+    assert await _preview(scene, scene.listed) == _SECRET
 
 
 async def test_a_mail_takes_no_file_of_a_run_that_the_sender_missed(

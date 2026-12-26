@@ -560,7 +560,7 @@ def _upsert_session_rows(
             # The preview is the last reply, so it can hold a NUL too, and
             # a SETUP marker of the model (WS-54 fix round 4, item 2).
             "title": _storable_text(req.title),
-            "last_preview": _storable_text(req.last_preview),
+            "last_preview": _storable_preview(req.last_preview),
             "message_count": req.message_count,
         },
     )
@@ -689,9 +689,10 @@ def _patch_session(
     if req.title is not None:
         sets.append("title = :title")
         params["title"] = _storable_text(req.title)
-    if req.last_preview is not None:
+    preview = _storable_preview(req.last_preview)
+    if preview is not None:
         sets.append("last_preview = :last_preview")
-        params["last_preview"] = _storable_text(req.last_preview)
+        params["last_preview"] = preview
     if req.message_count is not None:
         sets.append("message_count = :message_count")
         params["message_count"] = req.message_count
@@ -1632,6 +1633,15 @@ def _storable_text(value: str | None) -> str | None:
     return storable(redact(value))
 
 
+def _storable_preview(value: str | None) -> str | None:
+    """:func:`_storable_text` of a preview, or None for the notice of a hidden
+    reply. The browser of a refused reader sends the last text that it shows,
+    and the preview belongs to the whole chat (task 6875). The browser cuts the
+    text at 120 characters, so the start decides."""
+    text = _storable_text(value)
+    return None if text is not None and text.startswith(REDACTION_NOTICE[:80]) else text
+
+
 def _without_setup_values(message: MessageRecord) -> MessageRecord:
     """*message* with every SETUP marker replaced (WS-54 fix round 2, item 5)."""
     from acb_common.setup_markers import redact_tree
@@ -1863,8 +1873,11 @@ async def list_sessions(
     # Task 6875: the preview is the start of the last reply. It has no label of
     # its own, so a chat with a reply that this member may not read shows none.
     if listed and reply_label_on(user.organization_id):
+        # A private chat of one has no second reader, so nobody reads its rows.
         hidden = await hidden_reply_chats(
-            [i["id"] for i in listed if i["lastPreview"]], user)
+            [i["id"] for i in listed if i["lastPreview"] and (
+                i["participantCount"] > 1 or i["visibility"] != "private"
+                or not i["isOwner"])], user)
         for item in listed:
             if item["id"] in hidden:
                 item["lastPreview"] = None

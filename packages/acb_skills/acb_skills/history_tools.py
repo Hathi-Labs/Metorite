@@ -120,7 +120,7 @@ _SEARCH_TAIL = """
    AND (s.team_chat_read_at IS NULL OR s.id = :here)
    AND (NOT CAST(:labels AS boolean)
         OR COALESCE(m.authority->>'v', '') <> '2'
-        OR jsonb_array_length(COALESCE(m.authority->'caps', CAST('[]' AS jsonb))) = 0
+        OR COALESCE(m.authority->'caps', CAST('[]' AS jsonb)) = CAST('[]' AS jsonb)
         OR COALESCE(m.authority->'members', CAST('[]' AS jsonb))
            @> to_jsonb(lower(CAST(:uid AS text))))
    AND NOT (
