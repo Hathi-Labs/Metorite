@@ -224,6 +224,7 @@ async def transcribe_voice_note(
     message_id: str, user: UserContext = Depends(get_current_user),
 ):
     """Transcribe one voice note on demand and fold it into triage."""
+    await _refuse_a_closed_org(message_id, user)
     used: list[Any] = []
     try:
         return await _transcribe_in_session(message_id, user, used)
@@ -234,6 +235,38 @@ async def transcribe_voice_note(
     if outcome == reauth.STALE:  # a new token came: the next try can work
         raise HTTPException(status_code=422, detail=_NO_TRANSCRIPT)
     raise HTTPException(status_code=409, detail=reauth.WORDS_CALL)
+
+
+#: The 403 of an organization that the Console closed for AI, and the 503 of a
+#: check that gave no answer. In both cases nothing was downloaded or paid.
+WORDS_ORG_CLOSED = (
+    "Your organization is suspended or closed, so the voice note was not transcribed. "
+    "Ask an owner or an admin of your organization to contact support."
+)
+WORDS_NOT_CHECKED = (
+    "The voice note was not transcribed. Try again in a few minutes. "
+    "If this continues, ask an admin of your organization to contact support."
+)
+
+
+async def _refuse_a_closed_org(message_id: str, user: UserContext) -> None:
+    """Task 6836: ask the Console before the download and the paid call.
+
+    The owner check comes first, so the answer for a note of another member stays
+    404. The member is the owner of the number in our own table, so the scope may
+    bind them as proven. No session is open while the Console answers."""
+    from acb_common import job_member_scope
+    from acb_stt import SttAccess, stt_access
+
+    owner = user.email or "anonymous"
+    async with _tenant_session() as db:
+        await _assert_message_owned(db, message_id, owner)
+    with job_member_scope(owner, app="whatsapp", agent="whatsapp.automation"):
+        access = await stt_access()
+    if access is SttAccess.CLOSED:
+        raise HTTPException(status_code=403, detail=WORDS_ORG_CLOSED)
+    if access is not SttAccess.OPEN:
+        raise HTTPException(status_code=503, detail=WORDS_NOT_CHECKED)
 
 
 #: The 422 of a note that gave no text.

@@ -9668,6 +9668,51 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
+### 6A.10d May this organization use AI now? (task 6836) — SLICE 1a BUILT 2026-12-26
+
+**Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
+largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
+cancelled or deleted organization still spent the money of the platform. A box now
+asks one yes-or-no question before it downloads or sends any audio.
+
+1. **The door is `POST /v1/ai/allowed`.** Its dependency is `ServingCaller`, and
+   that is the whole check. It answers 200 with `{"use_ai": true}`, or the 403 of
+   each door that serves AI. It writes no row, reads no balance and names no
+   organization.
+2. **The one gate is `acb_stt.stt_access()`.** It answers `open`, `closed` or
+   `unknown`. It never raises, has no cache and has no retry.
+3. **Only the fixed lifecycle 403 means `closed`.** A timeout, any other status and
+   a 403 with another text mean `unknown`. So an outage never tells a member that
+   their organization is closed.
+4. **A caller that is not live audio does not spend on `unknown`** (D57.7).
+5. **A box with no Console wiring is `open` only in dev**, as for a direct model
+   call (task 3554).
+6. **The caller binds the payer first** with `job_member_scope`. That member comes
+   from our own tables.
+
+**Which callers ask:**
+
+| Slice | Caller | State |
+|---|---|---|
+| 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
+| 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
+| 2 | Meeting recordings and the browser captions | Open. Behind a flag. Live captions stay open on `unknown` |
+| 3 | The captions of the meeting bot | Open. Its token call must name a meeting first |
+
+**Non-goals.** This section adds no metering, no credits and no hold. The move of
+these calls to the metered door is a billing change, and the owner decides it
+(`projects_ai_chat.md` §31.8).
+
+**Done when.** For a closed organization, and for `unknown`, the button makes no
+download and no vendor call, and the note stays `pending`. A later click works.
+
+**Known gap.** The WhatsApp page does not show the words of a refusal. The button
+comes back with no text, as for each earlier refusal. The chat tool does show them.
+
+**Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
+each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
+button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
+
 ### 6A.11 The vendor feed — upstream facts, fetched instead of typed (2026-08-30)
 
 **Owner directive, 2026-08-30.** Model facts and vendor prices must come from

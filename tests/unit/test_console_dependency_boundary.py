@@ -338,6 +338,11 @@ _THE_IN_PRODUCT_AI_CALLER = "packages/acb_llm/acb_llm/routed.py"
 #: ``test_the_decide_facade_touches_only_the_decide_client`` below, the same
 #: pairing the lifespan entry has.
 _THE_DECIDE_CALLER = "packages/acb_llm/acb_llm/decide.py"
+#: The speech gate (task 6836, 2026-12-26). It asks one yes-or-no question,
+#: ``ai_allowed_on_console``. That door allocates no seat, writes no row and
+#: spends nothing. It exists so that a closed organization does not spend on a
+#: direct speech call. ``test_the_speech_gate_touches_only_its_question`` narrows it.
+_THE_SPEECH_GATE_CALLER = "packages/acb_stt/acb_stt/gate.py"
 #: ⚠️ **The NINTH entry — the APPROVE door, 2026-09-24 — and the argument,
 #: because this list's own rule is that a new entry states one.**
 #:
@@ -558,6 +563,7 @@ _ALLOWED_CALLERS = (
     _THE_SANDBOX_METER_CALLER,
     _THE_USAGE_REPORT_CALLER,
     _THE_GROUP_VOICE_CALLER,
+    _THE_SPEECH_GATE_CALLER,
     _THE_LANDING_CALLER,
 )
 
@@ -592,6 +598,9 @@ _USAGE_REPORT_ALLOWED_NAMES = frozenset(
 
 #: The ONLY names ``acb_llm/decide.py`` may read from ``console_resolve``.
 _DECIDE_ALLOWED_NAMES = frozenset({"decide_on_console", "ConsoleRouterUnavailable"})
+
+#: The ONLY names ``acb_stt/gate.py`` may read from ``console_resolve``.
+_SPEECH_GATE_ALLOWED_NAMES = frozenset({"ai_allowed_on_console", "router_is_wired"})
 
 #: The ONLY name ``kb_index/embed.py`` may read from ``console_resolve``.
 _EMBED_ALLOWED_NAMES = frozenset({"embeddings_on_console"})
@@ -695,6 +704,13 @@ def test_the_decide_facade_touches_only_the_decide_client() -> None:
         "from console_resolve. It may read only the decide client and its "
         "outage exception."
     )
+
+
+def test_the_speech_gate_touches_only_its_question() -> None:
+    """The list admits the FILE. This admits only the question and the wiring check."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_SPEECH_GATE_CALLER))
+    assert used, "the gate no longer reaches console_resolve"
+    assert (used | imported) <= _SPEECH_GATE_ALLOWED_NAMES
 
 
 def test_the_embed_door_touches_only_the_embed_client() -> None:
