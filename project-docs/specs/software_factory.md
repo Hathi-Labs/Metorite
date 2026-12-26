@@ -1496,7 +1496,7 @@ place. The project gets an Issues filter.
 | `GET`, `PUT` and `DELETE /projects/nodes/{id}/github-repo` | `gateway/routes/projects/github_repo.py` |
 | `linked` on each repo of the list | `gateway/routes/github/connect.py` |
 | The filter `from_issues=true` of `GET /projects/tasks`, with `project_id` | `gateway/routes/projects/tasks.py` |
-| `set_project_github_repo`, pack `projects-bulk` | `skill_projects/writes.py` |
+| `set_project_github_repo`, pack `projects-plan` (task 6857) | `skill_projects/writes.py` |
 | `read_integrations` kind `github_repos`, and `set_github_repo_issues`, pack `org-admin` | `acb_skills/integrations_admin_tools.py` |
 | Fence | `tests/unit/test_github_repo_link_r8.py` (R8) |
 
@@ -1512,9 +1512,10 @@ place. The project gets an Issues filter.
 5. A sealed project opens for nobody (D63). So no person can unlink it, and its
    repository keeps the link until a new installation. This gap is open.
 6. The filter with no `project_id` answers 422.
-7. The link tool is in `projects-bulk`, not in `projects-structure`. With one
-   more tool, `projects-structure` and `projects-plan` pass the 110 tools of one
-   request. So one of them steps aside.
+7. The link tool is in `projects-plan`, beside the other project settings. Task
+   6857 swapped it with `create_project`, which is in `projects-bulk` now. With
+   one more tool, `projects-structure` and `projects-plan` pass the 110 tools of
+   one request. So the swap kept each size.
 8. The link tool is a class B card write. So a held chat keeps it (D169). A
    held chat holds off `set_github_repo_issues`, as each write of
    `org-admin`.

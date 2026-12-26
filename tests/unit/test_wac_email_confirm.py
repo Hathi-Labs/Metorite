@@ -392,7 +392,21 @@ async def test_the_yes_answers_one_card_only(gw) -> None:
         await _call(fn, dict(act.arguments))
         again = await _call(fn, dict(act.arguments))
     assert len(gw.sent) == 1
-    assert again == wacts.EMAIL_PARKED_TEXT
+    assert again == wacts.EMAIL_REPEAT_TEXT
+
+
+async def test_another_email_after_the_yes_still_asks_for_its_code(gw) -> None:
+    """Task 6849. Only the approved call is refused. Mutation: drop ``_same_call``
+    from that branch -> red."""
+    fn = agents.manage_inbox
+    _out, act = await _park(fn, {"action": "archive", "message_ids": [MAIL]})
+    with wui.whatsapp_run("orchestrator", writes=True) as run, wacts.approving_email(
+            act.card, tool=act.tool, arguments=act.arguments, org=ORG, member=MEMBER,
+            thread=THREAD):
+        await _call(fn, dict(act.arguments))
+        other = await _call(fn, {**act.arguments, "action": "trash"})
+    assert other == wacts.EMAIL_PARKED_TEXT
+    assert run.parked is not None and run.parked.arguments["action"] == "trash"
 
 
 async def test_a_failed_record_sends_nothing(gw, monkeypatch) -> None:
