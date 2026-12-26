@@ -211,6 +211,45 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     expect(html).not.toMatch(/data-stub-filter-bar|data-stub-node|aria-label="(Hide|Show) the pages"|data-page|yet\.<\/p><p/);
     expect(nodes).toHaveLength(0);
   });
+  // A code screen can show CRM deals and open an approval card for each member, whatever the role is (BRAIN-8c).
+  // Mutation 1: ask `pageObject` for a page with a code screen too. "draws" turns red.
+  // Mutation 2: answer false for `core`. "no words above it" turns red.
+  // Mutation 3: drop the core actions from `core`. "own data only" turns red.
+  it("a code screen of core data draws for a member who reads nothing, with no words above it", () => {
+    const board = { id: "deals", block: "code", screen: "deals", title: "Deals" };
+    const withCode = (cells: object[], core: boolean) => ({
+      ...TWO, views: [...TWO.views, board], pages: [{ id: "a", title: "Deals", cells }],
+      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses: "crm.list_deals" }] : [])],
+    }) as unknown as PackageDetail;
+    const table = { view: "jobs" };
+    const screen = { view: "deals" };
+    const codeOf = (cells: object[], core: boolean, can: object | null = NONE) => {
+      codeCells.length = 0;
+      return show("pkg=p1", can ?? undefined, false, withCode(cells, core));
+    };
+    codeFlag.on = true;
+    try {
+      const mixed = codeOf([screen, table], true);
+      expect(codeCells).toHaveLength(1);
+      expect(times(mixed, HIDDEN)).toBe(1);
+      expect(mixed).not.toContain(NO_RECORDS);
+      const alone = codeOf([screen], true);
+      expect(codeCells).toHaveLength(1);
+      expect(alone).not.toMatch(/You cannot see|You can read/);
+      // own data only: the screen draws, and the bar says why it is empty.
+      expect(times(codeOf([screen], false), NO_RECORDS)).toBe(1);
+      expect(codeCells).toHaveLength(1);
+      // The control case: a table only still gives the calm sentence.
+      expect(times(codeOf([table], true), NO_RECORDS)).toBe(1);
+      expect(codeCells).toHaveLength(0);
+      // The flag of the roles off: the page as before.
+      expect(codeOf([screen, table], true, null)).not.toMatch(/You cannot see/);
+    } finally {
+      codeFlag.on = false;
+    }
+    // The client flag of the code view off: the code cell shows nothing, so the calm sentence stays.
+    expect(times(codeOf([screen, table], true), NO_RECORDS)).toBe(1);
+  });
   it("a member whose app needs an update reads that, once, and no word of a role", () => {
     const UPDATE = "Ask the owner of the app to update it, then try again.";
     const moved = { ...NOTHING, changed: "read" };

@@ -95,7 +95,8 @@ import { resolveMe } from "@/lib/studio/meToken";
 import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, type BucketField } from "@/lib/studio/bucketFilter";
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, readableDetail, recordName } from "@/lib/studio/packagePreview";
-import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
+import { isCoreRead, isCoreWrite } from "@/lib/studio/doorVet";
+import { countLabel, countSourceFor, pageObject, pageViewIds, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
@@ -324,6 +325,10 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
 }
 
 /** True inside a frame. The server and the first render say false. */
+/** Does the page draw a code screen? False while the client flag of the code view is off. */
+const drawsCode = (page: PageModel, views: PackageDetail["views"]): boolean =>
+  CODE_SCREENS_ON && pageViewIds(page).some((id) => views.find((v) => v.id === id)?.block === "code");
+
 export const framedNow = (): boolean => window.top !== window;
 const noSubscribe = () => () => {};
 
@@ -359,7 +364,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   const sections = useMemo(() => {
     const objectOf = (page: string) => {
       const p = asked.pages.find((x) => x.id === page);
-      return p ? pageObject(p, detail.views, controls.actions) : null;
+      // SHARE-1g-2: a code screen can show what no role of the app opens, such as CRM deals. So its page stays in the rail.
+      return p && !(controls.can && drawsCode(p, detail.views)) ? pageObject(p, detail.views, controls.actions) : null;
     };
     const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
     const reads = controls.can ? (name: string) => !hidesRecords(controls, name, detail.objects) : undefined;
@@ -808,7 +814,10 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // SHARE-1g-2: a member who reads nothing, with no page in the address and no row in the rail, gets one calm sentence.
   const nothing = pageParam === null && !opened && sections.length === 0 && seesNothing(controls, detail.objects);
   const words = readOnlyWords({ ...controls, objects: detail.objects });
-  const said = nothing || !!controls.can && cells.some((c) => {
+  // SHARE-1g-2: a code screen of CRM or project data works with no role of the app, so the bar does not say "you cannot see".
+  const core = seesNothing(controls, detail.objects) && drawsCode(built.page, detail.views)
+    && controls.actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses));
+  const said = nothing || core || !!controls.can && cells.some((c) => {
     const v = detail.views.find((x) => x.id === c.view);
     const m = v ? mapView(v, ctx) : null;
     return m?.kind === "problem" && m.reason === words;
