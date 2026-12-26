@@ -56,6 +56,7 @@ from gateway.routes.email.transport import send as send_mod
 from gateway.routes.email.transport.send import SendEmailRequest
 from pydantic import ValidationError
 
+from tests.unit._attachment_provider import put_sender
 from tests.unit._draft_send_lock import draft_lock_answer
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -274,15 +275,11 @@ async def _send(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
     async def _session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
         yield db
 
-    @asynccontextmanager
-    async def _provider_session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
-        yield SimpleNamespace(provider=_Provider())
-
     async def _target(_db: Any, _aid: str, reply: str | None, _owner: str) -> Any:
         return ("pm-1", "thread-1") if reply else (None, None)
 
     monkeypatch.setattr(send_mod, "_tenant_session", _session)
-    monkeypatch.setattr(send_mod, "provider_session", _provider_session)
+    put_sender(monkeypatch, send_mod, _Provider())
     monkeypatch.setattr(send_mod, "_reply_target", _target)
     await send_mod.send_email(SendEmailRequest(
         account_id=_ACC, to=["kim@client.test"], subject="Re: Quote", body_text=body,

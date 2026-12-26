@@ -8,7 +8,7 @@ next request re-authed from a stale refresh token). These tests pin the
 conversion to the shared sign-in so the seam can't quietly regress.
 
 EM-T4a-4: ``provider_session`` keeps its session open across the provider. So
-the fetch loads the provider in the session of the route, and ``_signed_in``
+the fetch loads the provider in the session of the route, and ``core.signed_in_provider``
 signs in and stores a rotated token after that session closed. The behaviour
 fence is ``test_email_attachment_no_session_r8.py``.
 
@@ -35,7 +35,7 @@ def test_download_signs_in_through_the_one_seam_not_a_raw_instantiate() -> None:
     for provider_step in ("authenticate(", ".get_attachment(", "provider_session("):
         assert provider_step not in src, f"{provider_step} runs in the caller's session"
     for reader in (m._read_file, m._save_large, m.fetch_file_for_account):
-        assert "_signed_in(" in inspect.getsource(reader), reader.__name__
+        assert "signed_in_provider(" in inspect.getsource(reader), reader.__name__
         assert "authenticate(" not in inspect.getsource(reader), reader.__name__
     assert "_instantiate_provider" not in src, (
         "the attachment fetch went back to a raw provider instantiate — that "
@@ -50,7 +50,7 @@ def test_download_commits_so_the_rotated_creds_land() -> None:
     """The persist only STAGES the credential UPDATE. The commit boundary is
     the tenant session's clean-exit commit (H2). A download that opened its
     session any other way would silently re-drop the token."""
-    seam = inspect.getsource(m._signed_in)
+    seam = inspect.getsource(m.signed_in_provider)
     assert "_tenant_session(" in seam and "_persist_rotated_creds(" in seam
     for route in (m.download_attachment, m.attachment_text):
         src = inspect.getsource(route)
@@ -107,7 +107,7 @@ def test_each_route_opens_its_session_outside_its_try() -> None:
 def test_download_requires_auth() -> None:
     """A refused sign-in is HTTP 401. An interactive download must not fall
     through to a None-content response."""
-    src = inspect.getsource(m._signed_in)
+    src = inspect.getsource(m.signed_in_provider)
     assert "if not await provider.authenticate():" in src and "status_code=401" in src
 
 
@@ -118,5 +118,5 @@ def test_both_routes_fetch_through_the_one_helper() -> None:
     for route in (m.download_attachment, m.attachment_text):
         src = inspect.getsource(route)
         assert "_fetch_owned_attachment(" in src, route.__name__
-        for own in ("provider_session(", "_signed_in(", "get_tenant_redis(", "email_attachments"):
+        for own in ("provider_session(", "signed_in_provider(", "get_tenant_redis(", "email_attachments"):
             assert own not in src, (route.__name__, own)

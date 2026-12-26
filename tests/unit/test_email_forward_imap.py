@@ -142,13 +142,12 @@ class _Forward:
             finally:
                 box.sessions -= 1
 
-        @asynccontextmanager
-        async def _sender(_db: Any, _owner: str, *, account_id: str):
+        async def _sender(_db: Any, account_id: str, _owner: str) -> Any:
             assert account_id == BOX
             p = box.provider()
             p.credentials = {"smtp_host": "smtp.contoso.test", "smtp_port": 465,
                              "smtp_username": OWNER, "smtp_password": "x"}
-            yield SimpleNamespace(provider=p)
+            return p, None, OWNER
 
         async def _stored_id(_db: Any, _mid: str) -> str | None:
             return h.stored_id
@@ -158,7 +157,7 @@ class _Forward:
 
         for module in (fwd, att):
             monkeypatch.setattr(module, "_tenant_session", _session)
-        monkeypatch.setattr(fwd, "provider_session", _sender)
+        monkeypatch.setattr(fwd, "_provider_for_account", _sender)
         monkeypatch.setattr(files_mod, "_stored_message_id_before_trash", _stored_id)
         monkeypatch.setattr(messages, "_cached_html", _no_cache)
         monkeypatch.setattr(imap_mod, "pinned_public_address", lambda *_a: "203.0.113.9")

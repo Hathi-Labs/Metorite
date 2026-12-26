@@ -21,7 +21,6 @@ Run (real Postgres)::
 from __future__ import annotations
 
 import uuid
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -35,7 +34,7 @@ from fastapi import HTTPException
 from gateway.routes.email.transport import forward as fwd
 from sqlalchemy import text
 
-from tests.unit._attachment_provider import put_provider
+from tests.unit._attachment_provider import put_provider, put_sender
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
@@ -117,12 +116,8 @@ def seeded(promoted, app_engine, monkeypatch):  # noqa: F811
         async def get_message_body(self, _pmid: str) -> Any:
             raise AssertionError("a stored body needs no provider read")
 
-    @asynccontextmanager
-    async def _send_session(db: Any, user_email: str, account_id: str):
-        yield SimpleNamespace(provider=_SendProvider())
-
     put_provider(monkeypatch, _AttProvider())
-    monkeypatch.setattr(fwd, "provider_session", _send_session)
+    put_sender(monkeypatch, fwd, _SendProvider())
     app_dsn = p.app_url.render_as_string(hide_password=False)
 
     async def _forward(user_email: str = owner, org: str = p.org_b, **body: Any):

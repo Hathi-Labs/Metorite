@@ -4339,6 +4339,24 @@ def _markdown_draft_text(req: DraftUpsertRequest) -> tuple[DraftUpsertRequest, d
     return req, ({"formatting": FORMATTING_TEXT_ONLY} if lost else {})
 
 
+async def _pasted_files(
+    req: DraftUpsertRequest, user: UserContext, mail_ids: list[str],
+) -> list[dict[str, Any]]:
+    """The pasted files of a draft save, read with NO session open (EM-T4a-4).
+
+    The two checks of the save run first, in a short block, so a refused save
+    reads no file. :func:`upsert_draft` runs both again in its main block,
+    because the draft can change during the read."""
+    from gateway.routes.email.transport.attachments import owned_attachment_files
+
+    async with _tenant_session() as db:
+        await _assert_account_owner(
+            db, req.account_id, user.email or "anonymous", level="send")
+        if req.draft_id and req.expect_digest:
+            await _refuse_changed_draft(db, req)
+    return await owned_attachment_files(user, mail_ids)
+
+
 @router.put("/drafts")
 async def upsert_draft(
     req: DraftUpsertRequest,
@@ -4357,23 +4375,10 @@ async def upsert_draft(
     req, formatting = _markdown_draft_text(req)
     # Task 5785: `email-attachment:<id>` entries are pasted references to
     # attachments of the member's own mail (the owned fetch of the download).
-    from gateway.routes.email.transport.attachments import (
-        owned_attachment_files,
-        split_email_attachment_refs,
-    )
+    from gateway.routes.email.transport.attachments import split_email_attachment_refs
 
     mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
-    pasted: list[dict[str, Any]] = []
-    if mail_ids:
-        # EM-T4a-4: the provider gives these files with no session open. The
-        # checks run first in a short block, so a refused save reads no file.
-        # The main block runs both again, because the draft can change here.
-        async with _tenant_session() as db:
-            await _assert_account_owner(
-                db, req.account_id, user.email or "anonymous", level="send")
-            if req.draft_id and req.expect_digest:
-                await _refuse_changed_draft(db, req)
-        pasted = await owned_attachment_files(user, mail_ids)
+    pasted = await _pasted_files(req, user, mail_ids) if mail_ids else []
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
         if req.draft_id and req.expect_digest:

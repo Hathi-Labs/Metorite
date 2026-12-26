@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 from acb_common import member_actions as ma
 
+from tests.unit._attachment_provider import put_sender
 from tests.unit._draft_send_lock import draft_lock_answer
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -475,16 +476,12 @@ async def test_the_send_route_records_no_refused_address(
     async def _session():
         yield db
 
-    @asynccontextmanager
-    async def _provider_session(*_a: Any, **_k: Any):
-        yield SimpleNamespace(provider=_Smtp())
-
     async def _no_signature(*_a: Any, **_k: Any) -> Any:
         return signature.SignatureForms(stored="", full="")
 
     _flag(monkeypatch, ORG)
     monkeypatch.setattr(send, "_tenant_session", _session)
-    monkeypatch.setattr(send, "provider_session", _provider_session)
+    put_sender(monkeypatch, send, _Smtp())
     monkeypatch.setattr(signature, "signature_forms", _no_signature)
     req = send.SendEmailRequest(account_id=BOX, to=["Ravi@Contoso.test", "kim@contoso.test"],
                                 subject="Quote", body_text="Hi")

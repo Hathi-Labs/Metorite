@@ -49,7 +49,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -74,6 +73,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from tests.unit._attachment_provider import put_sender
 from tests.unit._tenant_ladder import exec_ladder_files
 from tests.unit.test_email_drafts_keep_html import _box, _drop, _save, _seed_mail
 from tests.unit.test_email_reply_draft_upsert_r8 import _Box, _chat_draft, _wire
@@ -916,11 +916,7 @@ async def test_a_mail_of_the_full_composer_from_before_an_edit_has_one_signature
     _template(m, monkeypatch, "full")
     provider = SimpleNamespace(send_message=AsyncMock(return_value="sent-1"))
 
-    @asynccontextmanager
-    async def session(*_a: Any, **_k: Any) -> Any:
-        yield SimpleNamespace(provider=provider)
-
-    monkeypatch.setattr(send_mod, "provider_session", session)
+    put_sender(monkeypatch, send_mod, provider)
     await _edit(m)
     for form in (_FULL, _NEW_FULL, ""):
         async with _as_member(m):

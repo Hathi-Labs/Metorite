@@ -9,7 +9,8 @@ Two lists, two scans, both AST-parsed and never grepped:
    proof in its own body, or has an entry in :data:`OWNER_SCOPE_EXEMPT` with a
    reason. An owner proof is a SQL string literal with a predicate on
    ``user_id`` (``user_id = :uid``), or a call to ``_account_scope``,
-   ``_assert_account_owner`` or ``provider_session``.
+   ``_assert_account_owner``, ``provider_session`` or another name of
+   :data:`OWNER_HELPERS`.
 2. **Every module outside ``routes/email``** that names an email child table in
    a SQL string literal has an entry in :data:`OUTSIDE_EMAIL_READERS` with a
    reason. The child tables come from ``infra/postgres/``: each ``email_*``
@@ -54,7 +55,7 @@ _OUTSIDE_ROOTS = (_ROOT / "apps", _ROOT / "packages")
 #: and ``test_email_shared_mailbox_r8.py`` check it.
 OWNER_HELPERS = frozenset({
     "_account_scope", "_assert_account_owner", "provider_session",
-    "_fetch_owned_attachment",
+    "_fetch_owned_attachment", "_provider_for_account",
     "mailbox_predicate", "mailbox_ids_sql", "private_predicate",
     "assert_mailbox_access", "may_access", "_owned_accounts_sql",
 })
@@ -582,10 +583,17 @@ class TestTheHandlerScanCanFail:
         "    await _assert_account_owner(db, account_id, user.email)\n",
         "    async with provider_session(db, user.email, account_id=a) as s:\n"
         "        pass\n",
+        "    p, s, _ = await _provider_for_account(db, account_id, user.email)\n",
     ])
     def test_each_kind_of_proof_passes(self, proof):
         src = self._LEAK.replace("    return", proof + "    return", 1)
         assert handlers_of(src) == [("leak", True)]
+
+    def test_the_loader_of_a_background_job_is_not_a_proof(self):
+        """``_provider_for_account_any`` has no owner predicate."""
+        src = self._LEAK.replace(
+            "    return", "    p = await _provider_for_account_any(db, account_id)\n    return", 1)
+        assert handlers_of(src) == [("leak", False)]
 
     def test_a_comment_is_not_a_proof(self):
         src = self._LEAK.replace(

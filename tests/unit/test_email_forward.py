@@ -51,7 +51,7 @@ from acb_auth.roles import UserContext, UserRole
 from fastapi import HTTPException
 from gateway.routes.email.transport import forward as fwd
 
-from tests.unit._attachment_provider import put_provider
+from tests.unit._attachment_provider import put_provider, put_sender
 from tests.unit._sql_match import hits
 
 REPO = Path(__file__).resolve().parents[2]
@@ -172,13 +172,8 @@ class _Harness:
                 return SimpleNamespace(body_text="Body from the provider.",
                                        body_html="<p>HTML from the provider.</p>")
 
-        @asynccontextmanager
-        async def _send_session(db: Any, user_email: str, account_id: str):
-            assert user_email == OWNER and account_id == BOX
-            yield SimpleNamespace(provider=_SendProvider())
-
         monkeypatch.setattr(fwd, "_tenant_session", _tenant_session)
-        monkeypatch.setattr(fwd, "provider_session", _send_session)
+        put_sender(monkeypatch, fwd, _SendProvider())
         put_provider(monkeypatch, _AttProvider())
 
 
