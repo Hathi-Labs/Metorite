@@ -272,7 +272,8 @@ def test_the_two_rows_are_covered_and_the_debt_went_down() -> None:
         assert cp.COVERED[row] == "studio_revisions" and row not in cp.DEBT
     # BRAIN-4a paid both (13 to 11). STU-ART-4 (task 6547) then added the delete of a graphic (11 to 12, task 6705).
     # STU-MCP S3c (task 6509) added the three rows of the Backups sheet (9 to 12), paid by task 6734.
-    assert cp.DEBT_CEILING["studio"] <= 12
+    # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (12 to 14, task 6698).
+    assert cp.DEBT_CEILING["studio"] <= 14
 
 
 @pytest.mark.parametrize("words", [

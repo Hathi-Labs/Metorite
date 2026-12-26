@@ -21,6 +21,8 @@ import type * as App from "./relationPick";
 
 export const pickTarget: typeof App.pickTarget = () => null;
 
+export const noPickWords: typeof App.noPickWords = () => null;
+
 export const pickerOf: typeof App.pickerOf = () => {
   throw new Error("A screen has no record picker.");
 };

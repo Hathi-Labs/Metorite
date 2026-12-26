@@ -1696,7 +1696,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       const seen = viewer();
       const who = isCoreWrite(action) ? null : seen;
       const write = who ? OBJECT_WRITE.exec(action) : null;
-      if (who && !(write && mayWrite(who, write[1], write[2] as WriteVerb))) throw new BridgeCallError("door_refused", readOnlyWords(who));
+      if (who && !(write && mayWrite(who, write[1], write[2] as WriteVerb))) throw new BridgeCallError("door_refused", readOnlyWords(who, write?.[1]));
       if (who && write) {
         // The door wraps a bare row in `data` later (`writeBody`), so the guard reads the wrapped one too.
         let sent: Record<string, unknown>;
@@ -1771,7 +1771,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       // SHARE-1f-2: no file window opens for a member whose roles do not write the object.
       const who = viewer();
       if (who && !mayWrite(who, req.object, "create") && !mayWrite(who, req.object, "update")) {
-        throw new BridgeCallError("door_refused", readOnlyWords(who));
+        throw new BridgeCallError("door_refused", readOnlyWords(who, req.object));
       }
       if (who && !maySet(who, req.object, req.field)) throw new BridgeCallError("door_refused", closedKeyReason(req.field));
       if (picking || picks >= lim.uploads_per_mount) throw new BridgeCallError("runtime_busy");
