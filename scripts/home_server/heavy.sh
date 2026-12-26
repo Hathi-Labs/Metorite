@@ -24,6 +24,9 @@
 #      reclaim.
 #      With such a limit the defaults are 2 slots and a floor of 6144 MB, the
 #      heap that premerge gives to tsc (less under a limit below 24 GB). With no limit nothing changes.
+#      A third slot opens only while HEAVY_EXTRA_ROOM_MB (12288) of that limit are free (task 6889).
+#      On 2026-12-26 two merge checks held 7 GB at most, the user had 10 GB free at the worst
+#      moment, and 13 jobs waited for hours. HEAVY_SLOTS sets a fixed count, with no such slot.
 #   3. It runs the command in the systemd user slice HEAVY_SLICE
 #      (metorite-tests.slice: CPUWeight 1000, MemoryLow 8G) with
 #      `systemd-run --user --scope`. With no user manager at the end of the wait it
@@ -155,7 +158,10 @@ set_floor() {
 }
 
 cgroup_room
-SLOTS="${HEAVY_SLOTS:-$([ -n "$LIMIT_MB" ] && echo 2 || echo 3)}"
+SLOTS="${HEAVY_SLOTS:-3}"
+# The slots that need no extra room. All of them, but for the third one under a memory limit.
+BASE_SLOTS="${HEAVY_SLOTS:-$([ -n "$LIMIT_MB" ] && echo 2 || echo 3)}"
+EXTRA_ROOM_MB="${HEAVY_EXTRA_ROOM_MB:-12288}"
 case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy.sh: HEAVY_SLOTS must be a whole number above 0" >&2; exit 2 ;; esac
 
 # The directory is shared by every user: sticky and world-writable, like /tmp.
@@ -220,10 +226,15 @@ my_turn() {
   done
   return 0
 }
-# take_slot: sets SLOT when a slot is free.
+# take_slot: sets SLOT when a slot is free, and OPEN, the number of slots that are open now.
 take_slot() {
   local i
-  for i in $(seq 1 "$SLOTS"); do
+  OPEN=$BASE_SLOTS
+  if [ "$SLOTS" -gt "$BASE_SLOTS" ]; then
+    free_mem
+    [ "$FREE_MB" -lt "$EXTRA_ROOM_MB" ] || OPEN=$SLOTS
+  fi
+  for i in $(seq 1 "$OPEN"); do
     if open_slot "$i"; then SLOT=$i; return 0; fi
   done
   return 1
@@ -239,7 +250,7 @@ unused=0
 while :; do
   if my_turn; then
     take_slot && break
-    tell "all $SLOTS slots are busy. Waiting for one."
+    tell "all $OPEN slots are busy. Waiting for one."
   else
     if take_slot; then
       unused=$((unused + 1))

@@ -367,12 +367,49 @@ def test_a_user_with_no_limit_keeps_the_old_defaults(env):
     assert {r[2] for r in log_rows(tmp)} == {"1", "2", "3"}
 
 
-def test_a_user_with_a_limit_gets_two_slots(env):
-    e, tmp, _ = env
-    cg = limit(tmp, str(28 * GIB), 1 * GIB)
-    jobs = [start(e, "sleep", "1", **cg) for _ in range(3)]
-    for j in jobs:
-        j.wait(timeout=30)
+def _with_two_jobs(e, mem, cg, **kw):
+    """Two jobs hold their slots, then a third one starts. MemAvailable is high."""
+    meminfo(mem, 40 * GB)
+    jobs = [start(e, "sleep", "6", **cg, **kw) for _ in range(2)]
+    deadline = time.time() + 20
+    slots = Path(e["HEAVY_DIR"])
+    while time.time() < deadline and (len(list(slots.glob("slot.*"))) < 2 or list(slots.glob("wait.*"))):
+        time.sleep(0.1)
+    return [*jobs, start(e, "sleep", "1", **cg, **kw)]
+
+
+def test_a_third_job_waits_while_the_limit_has_little_room(env):
+    """11 GB of room: over the floor of 6 GB, and under the 12 GB of the third slot."""
+    e, tmp, mem = env
+    jobs = _with_two_jobs(e, mem, limit(tmp, str(28 * GIB), 17 * GIB))
+    assert [j.wait(timeout=60) for j in jobs] == [0, 0, 0]
+    assert {r[2] for r in log_rows(tmp)} == {"1", "2"}
+    assert "all 2 slots are busy" in jobs[2].stderr.read()
+
+
+def test_a_third_job_runs_while_the_limit_has_room(env):
+    """Task 6889: two merge checks held 7 GB of 28 GB, and 13 jobs waited for hours."""
+    e, tmp, mem = env
+    jobs = _with_two_jobs(e, mem, limit(tmp, str(28 * GIB), 15 * GIB))
+    assert [j.wait(timeout=60) for j in jobs] == [0, 0, 0]
+    assert {r[2] for r in log_rows(tmp)} == {"1", "2", "3"}
+
+
+def test_the_third_slot_opens_when_the_room_comes(env):
+    e, tmp, mem = env
+    cg = limit(tmp, str(28 * GIB), 17 * GIB)
+    jobs = _with_two_jobs(e, mem, cg)
+    time.sleep(1)
+    assert jobs[2].poll() is None
+    limit(tmp, str(28 * GIB), 10 * GIB)
+    assert [j.wait(timeout=60) for j in jobs] == [0, 0, 0]
+    assert log_rows(tmp)[0][2] == "3", "the third job did not end first"
+
+
+def test_a_slot_count_of_the_caller_opens_no_third_slot(env):
+    e, tmp, mem = env
+    jobs = _with_two_jobs(e, mem, limit(tmp, str(28 * GIB), 1 * GIB), HEAVY_SLOTS="2")
+    assert [j.wait(timeout=60) for j in jobs] == [0, 0, 0]
     assert {r[2] for r in log_rows(tmp)} == {"1", "2"}
 
 
