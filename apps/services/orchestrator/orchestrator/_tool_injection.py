@@ -1412,6 +1412,8 @@ def _install_floor_shapes(tools: Iterable[Any]) -> None:
 #: The answers of :func:`_whatsapp_untrusted_answer` (``whatsapp_acts``).
 _WA_APPROVED = "approved"
 _WA_PARKED = "parked"
+_WA_REPEAT_PARKED = "repeat_parked"
+_WA_REPEAT = "repeat"
 _WA_TOO_LONG = "too_long"
 
 #: The most characters of the call's view on the web card: the context limit
@@ -1425,6 +1427,10 @@ def _whatsapp_hold_text(verdict: str | None, tool_name: str) -> str | None:
     when the verdict does not hold it (approved, or no WhatsApp form)."""
     if verdict == _WA_PARKED:
         return _whatsapp_parked_text()
+    if verdict in (_WA_REPEAT_PARKED, _WA_REPEAT):  # task 6852
+        from acb_skills.whatsapp_acts import EGRESS_REPEAT_PARKED_TEXT, EGRESS_REPEAT_TEXT
+
+        return EGRESS_REPEAT_PARKED_TEXT if verdict == _WA_REPEAT_PARKED else EGRESS_REPEAT_TEXT
     if verdict == _WA_TOO_LONG:
         from acb_skills.egress import call_too_long_text
 

@@ -437,9 +437,34 @@ def is_word(message: str, word: str) -> bool:
 #: never runs such an act: the Confirm runs the model again instead.
 EGRESS_ACT_PREFIX = "egress__"
 
-#: The two answers of :func:`answer_egress` that are not None.
+#: The two main answers of :func:`answer_egress`.
 EGRESS_APPROVED = "approved"
 EGRESS_PARKED = "parked"
+
+#: Two more answers, for the call that already used the member's yes and comes
+#: again in the same run (task 6852): it waits for a new Confirm, or it cannot
+#: wait. ``_tool_injection._whatsapp_hold_text`` gives the text of each.
+EGRESS_REPEAT_PARKED = "repeat_parked"
+EGRESS_REPEAT = "repeat"
+
+#: What the model reads then. A lost result is the usual cause, so each text says
+#: that the outcome is unknown. A repeated read is normal, so a new Confirm can run it.
+EGRESS_REPEAT_PARKED_TEXT = (
+    "The member approved this exact call, and it already started once in this turn. "
+    "It did not run a second time. After your reply, the member gets a new summary with "
+    "Confirm and Cancel buttons, and Confirm runs the call again. If you saw the result "
+    "of the first run, use it. If you did not, you do not know if it went through: tell "
+    "the member in one line that they can check it before they confirm. Add no buttons "
+    "of your own, and stop.")
+EGRESS_REPEAT_TEXT = (
+    "The member approved this exact call, and it already started once in this turn. "
+    "It did not run a second time. Do not call it again. If you saw the result of the "
+    "first run, use it. If you did not, tell the member that you do not know if it went "
+    "through, and ask them to check it.")
+#: The line that the member reads on the summary of such a call.
+EGRESS_REPEAT_NOTE = (
+    "You approved this same call a moment ago, and it already started. "
+    "Confirm runs it again.")
 
 #: What a parked egress call tells the model.
 EGRESS_PARKED_TEXT = (
@@ -560,6 +585,9 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
       in one WhatsApp view (task 2126). Nothing parks. A yes that matches
       such a call gives this too, so a yes never runs a call that the
       member could not see whole, also an act stored before task 2126.
+    * :data:`EGRESS_REPEAT_PARKED`: the call that used the yes, a second time
+      in this run (task 6852). It parks as any call, and the summary says that
+      it already started. :data:`EGRESS_REPEAT`: the same, but it cannot park.
     * None: no WhatsApp form. The caller refuses, as before WAC-P4.
     """
     run = current_run()
@@ -578,9 +606,13 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
             return EGRESS_TOO_LONG
         state.used = True
         return EGRESS_APPROVED
+    repeat = (state is not None and state.used and stored is not None
+              and egress_card_text(tool, stored) == state.card)
     name = egress_act_name(str(tool or ""))
     if not run.writes or run.parked is not None or stored is None or name is None:
-        return None
+        if repeat and run.parked is not None and run.parked.card == state.card:
+            return EGRESS_REPEAT_PARKED  # the repeat waits already: a third call
+        return EGRESS_REPEAT if repeat else None
     # Review P1-1: the recipients, the subject and the attachments come
     # first and whole. A model's argument order never hides them. Task
     # 2126: the other arguments show whole too, or nothing parks.
@@ -590,8 +622,10 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
     run.parked = ParkedAct(tool=name, arguments=stored,
                            card=egress_card_text(tool, stored),
                            title=EGRESS_TITLE.format(tool=tool),
-                           detail=egress_detail(), context=egress_context(view))
-    return EGRESS_PARKED
+                           detail=(f"{EGRESS_REPEAT_NOTE} {egress_detail()}" if repeat
+                                   else egress_detail()),
+                           context=egress_context(view))
+    return EGRESS_REPEAT_PARKED if repeat else EGRESS_PARKED
 
 
 @contextlib.contextmanager
