@@ -10,6 +10,9 @@
 #   bash deploy/gcp/infra.sh apply         make the subnet, the rules and the service account
 #   bash deploy/gcp/infra.sh apply --with-iap-ssh   also open TCP 22 from IAP
 #   bash deploy/gcp/infra.sh secrets       make each missing secret (no value printed)
+#   bash deploy/gcp/infra.sh github-app [replace]  put the GitHub App of this stack from
+#                                          the drop folder into six secrets (GITHUB_APP.md).
+#                                          `replace` writes over other values (rotation)
 #   bash deploy/gcp/infra.sh dbuser        make the Cloud SQL user acb with its secret password
 #   bash deploy/gcp/infra.sh vm            make the VM. It deploys at its first boot
 #   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it (downtime)
@@ -125,6 +128,11 @@ AROH_TEAM_CHATS_OFF_ORGS="${AROH_TEAM_CHATS_OFF_ORGS:-}"
 # The organizations that may pair a Business Central connector (task 6632), as
 # tenant org ids separated by ";". Never "*": each org needs its own yes.
 AROH_BC_CONNECTOR_ORGS="${AROH_BC_CONNECTOR_ORGS:-}"
+# The GitHub App (task 6868): `on` renders GITHUB_APP_ENABLED=true, when the six
+# secrets github-app-* are ready. The orgs are org ids separated by ";", `none`,
+# or exactly `all` for every org. Never "*". GITHUB_APP.md.
+AROH_GITHUB_APP="${AROH_GITHUB_APP:-}"
+AROH_GITHUB_APP_ORGS="${AROH_GITHUB_APP_ORGS:-}"
 # The Console slug of an org whose tenant slug differs, as slug=orgid entries
 # separated by ";" (task 6417). The operator member doors find the tenant org
 # by it. Empty: each Console slug must equal its tenant slug, as on Metorite.
@@ -143,6 +151,7 @@ case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;
 [ "$AROH_WA_LINK" != on ] || [ "$AROH_METORITE_PARITY" = on ] \
   || fail "AROH_WA_LINK=on needs AROH_METORITE_PARITY=on: only the parity overlay opens TEAM_CHATS_CONNECT_ORGS"
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
+case "$AROH_GITHUB_APP" in ""|on|off) ;; *) fail "AROH_GITHUB_APP must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
 case "$AROH_GMAIL_CONNECT" in ""|members|all) ;; *) fail "AROH_GMAIL_CONNECT must be members or all" ;; esac
@@ -162,7 +171,7 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 # of admins uses ";" (lib.sh org_admins).
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
          "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_CHAT_SUMMARY_ORGS" \
-         "$AROH_TEAM_CHATS_OFF_ORGS" "$AROH_BC_CONNECTOR_ORGS" "$AROH_OPERATOR_ORG_ALIASES"; do
+         "$AROH_TEAM_CHATS_OFF_ORGS" "$AROH_BC_CONNECTOR_ORGS" "$AROH_GITHUB_APP_ORGS" "$AROH_OPERATOR_ORG_ALIASES"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
 # Check each Gmail address here too, with the regex of lib.sh. Else a typo
@@ -185,6 +194,12 @@ done
 for e in ${AROH_BC_CONNECTOR_ORGS//;/ }; do
   [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_BC_CONNECTOR_ORGS holds '$e', which is not an org id"
 done
+case "$AROH_GITHUB_APP_ORGS" in
+  ""|none|all) ;;
+  *) for e in ${AROH_GITHUB_APP_ORGS//;/ }; do
+       [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_GITHUB_APP_ORGS holds '$e', which is not an org id, none or all"
+     done ;;
+esac
 # Each alias is slug=orgid, with the regex of lib.sh org_aliases (task 6417).
 for e in ${AROH_OPERATOR_ORG_ALIASES//;/ }; do
   [[ "$e" =~ ^[a-z0-9][a-z0-9-]{0,62}=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
@@ -323,6 +338,10 @@ vm_metadata() {  # SQL_IP [REF]
   # The Business Central connector orgs (task 6632). Always written: `none`
   # clears an old list, and the render then closes the kind for every org.
   m="$m,aroh-bc-connector-orgs=${AROH_BC_CONNECTOR_ORGS:-none}"
+  # The GitHub App and its orgs (task 6868). Always written: `off` clears an
+  # old `on`, and `none` clears an old list.
+  m="$m,aroh-github-app=${AROH_GITHUB_APP:-off}"
+  m="$m,aroh-github-app-orgs=${AROH_GITHUB_APP_ORGS:-none}"
   # The operator org aliases (task 6417). Always written: `none` clears an
   # old list, and the render then writes an empty map.
   m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"
@@ -564,6 +583,12 @@ SECRETS=(
   "zoho-client-id:operator"
   "zoho-client-secret:operator"
   "cc-org-key:operator"
+  "github-app-id:operator"
+  "github-app-slug:operator"
+  "github-app-client-id:operator"
+  "github-app-client-secret:operator"
+  "github-app-webhook-secret:operator"
+  "github-app-private-key:operator"
 )
 
 secrets() {
@@ -596,6 +621,83 @@ secrets() {
   done
   say "$SA_EMAIL must hold roles/secretmanager.secretAccessor on each secret above."
   note "The admin gives it (per secret on test, on the project for aroh-prod). We never give it."
+}
+
+# ── github-app: the GitHub App of this stack, into Secret Manager (task 6868) ─
+# A person runs it on their own machine, after scripts/github_app_manifest.py
+# --env aroh wrote the two files (GITHUB_APP.md). It gives no role.
+# A value goes from the file to gcloud on stdin only: never on a command line,
+# in the output, in the environment or in a temp file. bash 3.2 makes a temp
+# file for `<<<`, so no value goes through one. `test` and `printf` are builtins,
+# so their arguments reach no process list. Every check comes before the first
+# write, so a refusal changes nothing.
+GITHUB_APP_KEYS="github-app-id=GITHUB_APP_ID github-app-slug=GITHUB_APP_SLUG
+  github-app-client-id=GITHUB_APP_CLIENT_ID github-app-client-secret=GITHUB_APP_CLIENT_SECRET
+  github-app-webhook-secret=GITHUB_APP_WEBHOOK_SECRET github-app-private-key=PEM"
+
+github_app() {  # [replace]
+  # `bash -x infra.sh` would print each value.
+  { set +x; } 2>/dev/null
+  local dir="$HOME/.metorite/secrets" want env pem f item id key v cur name names have new="" differ="" write=""
+  case "${1:-}" in ""|replace) ;; *) fail "github-app takes no word but replace" ;; esac
+  [ -n "$AROH_BASE_HOST" ] \
+    || fail "$conf names no AROH_BASE_HOST, and a GitHub App serves one host. Use AROH_CONF=gcp.prod.conf. Nothing was written."
+  # shellcheck source=deploy/gcp/envfile.sh
+  . "$here/envfile.sh"
+  env="$dir/github-app-aroh.env"; pem="$dir/github-app-aroh.pem"
+  for f in "$env" "$pem"; do
+    if [ ! -f "$f" ] || [ -L "$f" ]; then
+      fail "$f is missing or is a symlink. Run: uv run python scripts/github_app_manifest.py --env aroh --owner <org>. Nothing was written."
+    fi
+  done
+  # The last line of the name, as data: the file is never sourced.
+  gh_line() { { grep -E "^$1=" "$env" || true; } | tail -1 | cut -d= -f2- | tr -d '\r'; }
+  want="https://app.$AROH_BASE_HOST"
+  [ "$(gh_line APP_PUBLIC_URL)" = "$want" ] \
+    || fail "APP_PUBLIC_URL in $env is not $want, so this App is not the App of this stack. Nothing was written."
+  for item in $GITHUB_APP_KEYS; do
+    key="${item#*=}"
+    [ "$key" != PEM ] || continue
+    v="$(gh_line "$key")"
+    # The characters that render_env.sh accepts. Else the VM would refuse it.
+    [[ "$v" =~ ^[A-Za-z0-9._~-]+$ ]] || fail "$key in $env is empty or holds a character that is not allowed. Nothing was written."
+  done
+  rsa_private_key_ok "$pem" || fail "$pem is not an RSA private key in PEM form. Nothing was written."
+  mode=apply; check
+  names="$(gcloud secrets list "${P[@]}" --filter="name~$AROH_SECRET_PREFIX-github-app-" --format='value(name.basename())')" \
+    || fail "gcloud could not list the secrets of $AROH_PROJECT. Nothing was written."
+  for item in $GITHUB_APP_KEYS; do
+    id="${item%%=*}"; key="${item#*=}"; name="$AROH_SECRET_PREFIX-$id"
+    if ! grep -qx -- "$name" <<< "$names"; then new="$new $id"; write="$write $item"; continue; fi
+    have="$(gcloud secrets versions list "$name" "${P[@]}" --filter="state=ENABLED" --limit=1 --format='value(name)')" \
+      || fail "gcloud could not list the versions of $name. Nothing was written."
+    if [ -z "$have" ]; then write="$write $item"; continue; fi
+    cur="$(gcloud secrets versions access latest --secret="$name" "${P[@]}")" \
+      || fail "gcloud could not read $name, so nobody can say if it differs. Nothing was written.
+   Its newest version may be disabled or destroyed. Enable that version, or add a version by hand (gcloud secrets versions add $name). Then run the same command again."
+    if [ "$key" = PEM ]; then v="$(cat "$pem")"; else v="$(gh_line "$key")"; fi
+    if [ "$cur" = "$v" ]; then note "$name: has this value, kept"
+    else differ="$differ $name"; write="$write $item"; fi
+  done
+  if [ -n "$differ" ] && [ "${1:-}" != replace ]; then
+    fail "these secrets hold another value:$differ. Nothing was written.
+   To rotate the App, run: AROH_CONF=$conf bash deploy/gcp/infra.sh github-app replace"
+  fi
+  for item in $write; do
+    id="${item%%=*}"; key="${item#*=}"; name="$AROH_SECRET_PREFIX-$id"
+    case " $new " in
+      *" $id "*) gcloud secrets create "$name" "${P[@]}" --replication-policy=user-managed \
+                   --locations="$AROH_REGION" --labels="$AROH_LABELS" >/dev/null \
+                   || fail "could not make $name. Run the same command again: it goes on from here." ;;
+    esac
+    if [ "$key" = PEM ]; then gcloud secrets versions add "$name" "${P[@]}" --data-file=- < "$pem" >/dev/null
+    else printf '%s' "$(gh_line "$key")" | gcloud secrets versions add "$name" "${P[@]}" --data-file=- >/dev/null; fi \
+      || fail "could not write $name. Run the same command again: it goes on from here."
+    note "$name: written"
+  done
+  say "Done. $SA_EMAIL must hold roles/secretmanager.secretAccessor on the six secrets. We never give it."
+  note "The VM does not hold them yet. A release of a commit that is NOT live renders them (GITHUB_APP.md §2)."
+  note "A release of the live commit renders nothing. For that commit: infra.sh redeploy <sha>, which resets the VM (downtime)."
 }
 
 # ── dbuser: the Cloud SQL user of the stack ─────────────────────────────────
@@ -964,6 +1066,7 @@ case "$cmd" in
   apply)    mode=apply; check; infra; say "Done. Next: bash deploy/gcp/infra.sh secrets" ;;
   vm)       mode=apply; check; vm ;;
   secrets)  mode=apply; check; secrets ;;
+  github-app) github_app "${1:-}" ;;
   dbuser)   mode=apply; check; dbuser ;;
   status)   mode=apply; check; status ;;
   psc)      mode=apply; check; psc ;;
@@ -975,5 +1078,5 @@ case "$cmd" in
   sql)      ops sql "${1:-}" ;;
   restart)  ops restart "${1:-}" ;;
   flags)    ops flags ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, restart or flags." ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, github-app, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, restart or flags." ;;
 esac

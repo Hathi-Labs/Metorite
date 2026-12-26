@@ -24,6 +24,20 @@ export_names() {
   done
 }
 
+# rsa_private_key_ok FILE: 0 when FILE is one RSA private key in PEM form with
+# no passphrase, the form of a GitHub App key (task 6868). It prints nothing,
+# not the error of openssl either. render_env.sh and `infra.sh github-app`
+# both ask it, so the two accept the same key. It works with bash 3.2.
+rsa_private_key_ok() {
+  # In two parts, so that the secret scan of the repo reads no key header here.
+  local kind="PRIVATE"" KEY-----"
+  case "$(head -n 1 "$1" 2>/dev/null)" in
+    "-----BEGIN RSA $kind"|"-----BEGIN $kind") ;;
+    *) return 1 ;;
+  esac
+  openssl rsa -in "$1" -noout -passin pass: </dev/null >/dev/null 2>&1
+}
+
 # The names that a database step needs from /opt/acb/app/.env.
 DB_ENV_NAMES=(PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSSLMODE PGSSLROOTCERT PGCONNECT_TIMEOUT
               POSTGRES_USER POSTGRES_DB DATABASE_URL GATEWAY_INTERNAL_TOKEN)

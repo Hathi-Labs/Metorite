@@ -27,6 +27,7 @@ script refuses to use a folder inside a checkout.
 | `github-app-staging.env` | `github-app-staging` | The eight settings of the staging GitHub App. Push it to the staging box only |
 | `github-app.pem` | `github-app-key` | The private key of the production GitHub App |
 | `github-app.env` | `github-app` | The eight settings of the production GitHub App |
+| `github-app-aroh.pem` and `github-app-aroh.env` | none | The GitHub App of Aroh. `scripts/secrets.sh` never pushes them. `deploy/gcp/infra.sh github-app` puts them into Secret Manager (`deploy/gcp/GITHUB_APP.md`). Then delete both |
 | `backup-gpg-PRIVATE.asc` | local only | The private backup key. It never goes to the box |
 | `backup-gpg-passphrase.txt` | local only | The passphrase of the private key |
 | `push.log` | none | One line for each push: time, name, host, hash prefix, result |

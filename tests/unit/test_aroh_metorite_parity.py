@@ -193,6 +193,7 @@ def test_decide_is_in_decide_env_only(snap):
 @pytest.mark.parametrize("name,value,where", [
     ("TOOL_PACKS_ORGS", "*", "parity"),
     ("TOOL_PACKS_ORGS", "", "skip"),
+    ("GITHUB_APP_ORGS", "*", "skip"),
     ("BC_CONNECTOR_ORGS", "02cf1f16-10fe-4b99-8a22-7dfa7c2e5978", "skip"),
     ("COMPUTE_RUN_ORGS", "02cf1f16-10fe-4b99-8a22-7dfa7c2e5978,238118fb-dd60-4abd-9733-be49e7295ef9", "skip"),
     ("AGENT_ACCESS_ORGS", "*", "skip"),
