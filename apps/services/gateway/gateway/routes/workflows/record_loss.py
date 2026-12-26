@@ -94,10 +94,14 @@ _MATCH = (
 _SINCE = (f"CASE WHEN {_MATCH} "
           f"THEN CAST(r.trigger_payload ->> '{SINCE}' AS timestamptz) END")
 #: The paused runs with a pause that ended after :data:`SINCE`. A later pause has a time of
-#: its own. One list for the statement, because no index finds the pauses of one run.
+#: its own. One list for the statement, because no index finds the pauses of one run. A group
+#: and no join, because old statistics turn a join into a loop over all pairs.
 _RESUMED = (
-    "(SELECT p.run_id FROM workflow_run_pauses p JOIN workflow_runs s ON s.id = p.run_id "
-    f"WHERE s.status = 'paused' AND p.resolved_at > {_SINCE.replace('r.', 's.')})"
+    "(SELECT u.id FROM (SELECT p.run_id AS id, p.resolved_at AS ended, "
+    "CAST(NULL AS timestamptz) AS since FROM workflow_run_pauses p "
+    f"UNION ALL SELECT s.id, NULL, {_SINCE.replace('r.', 's.')} "
+    "FROM workflow_runs s WHERE s.status = 'paused') u "
+    "GROUP BY u.id HAVING max(u.ended) > max(u.since))"
 )
 _NO_CARD_NOW = (
     "r.status = 'paused' AND r.id NOT IN (SELECT p.run_id FROM workflow_run_pauses p "

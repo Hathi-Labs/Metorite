@@ -792,11 +792,18 @@ class TestTheLostMatchesOnARealDatabase:
         assert _told(v) == 1 and len(_tasks(v)) == 1
         assert record_loss.TOLD in _rows(v, other)[0].trigger_payload
 
-    def test_no_statement_reads_the_rows_once_for_each_row(self, v, monkeypatch):  # noqa: F811
+    @pytest.mark.parametrize("statistics", ["fresh", "old"])
+    def test_no_statement_reads_the_rows_once_for_each_row(self, v, monkeypatch, statistics):  # noqa: F811
         """The work of each statement grows with the rows and not with their square. The
-        plan says how many rows each step read, so the speed of the box is no part of it."""
+        plan says how many rows each step read, so the speed of the box is no part of it.
+        A burst of losses comes before the autovacuum, so old statistics must do too."""
         wid, many = self._wf(v), 1000
         _lose(v, monkeypatch, "full")
+        analyze = "ANALYZE workflow_runs, workflow_run_pauses, workflows"
+        tables = ("workflow_runs", "workflow_run_pauses")
+        for table in tables:
+            _sql(v, f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
+        _sql(v, analyze)
         _sql(v, "INSERT INTO workflow_runs (workflow_id, version, trigger_kind, status, "
                 "trigger_payload, delivery_key, organization_id) SELECT r.workflow_id, "
                 "r.version, r.trigger_kind, CASE WHEN i % 2 = 0 THEN 'paused' ELSE r.status END, "
@@ -809,8 +816,8 @@ class TestTheLostMatchesOnARealDatabase:
                 "organization_id) SELECT id, 'wait', 'approval', 'resolved', "
                 "now() - interval '1 day', organization_id FROM workflow_runs "
                 "WHERE delivery_key LIKE 'record:many:%'")
-        # The autovacuum does this on a live box. Without it, the plan is a guess.
-        _sql(v, "ANALYZE workflow_runs, workflow_run_pauses, workflows")
+        if statistics == "fresh":
+            _sql(v, analyze)
         asks = {"wid": wid, "org": v.org_a, "apps": [v.intake[v.org_a][0]]}
 
         def reads(node: dict[str, Any]) -> float:
@@ -835,6 +842,9 @@ class TestTheLostMatchesOnARealDatabase:
             assert min(got.values()) > 0
         finally:
             _sql(v, "DELETE FROM workflow_runs")
+            for table in tables:
+                _sql(v, f"ALTER TABLE {table} RESET (autovacuum_enabled)")
+            _sql(v, analyze)
 
     def test_a_new_owner_during_the_questions_gets_the_next_pass(self, v, monkeypatch):  # noqa: F811
         """The rights are asked with no session open and before the lock. An owner who
