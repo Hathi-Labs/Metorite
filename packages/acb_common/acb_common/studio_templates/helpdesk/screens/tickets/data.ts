@@ -9,6 +9,9 @@
  *
  * Each update names `files`, also with no change. The platform then keeps the time of the ticket that the card
  * read, and refuses the write when the ticket changed before Approve (`record_changed`).
+ *
+ * Each new reply names its `slot`: the ticket and the place of the reply. The store holds one reply for each slot, so
+ * a reply whose answer was lost and its second try never both land.
  */
 import {
   channelOf, emailOf, isoTime, kindOf, nextNumber, priorityOf, samePerson, sameTime, statusOf,
@@ -33,6 +36,8 @@ export interface ReplyForm {
   author: string;
   authorEmail: string;
   writtenAt: string;
+  /** Its place in the ticket, from 1. */
+  position: number;
 }
 
 /**
@@ -146,6 +151,7 @@ export function repliesOf(rows: readonly Record<string, unknown>[]): ReplyForm[]
     author: str(row.author),
     authorEmail: str(row.author_email),
     writtenAt: sameTime(row.written_at),
+    position: Math.max(0, Math.floor(Number(row.position) || 0)),
   }));
 }
 
@@ -223,9 +229,9 @@ export function replyProblem(body: string): string | null {
 const orNull = (s: string): string | null => (s.trim() ? s.trim() : null);
 const noNulls = (d: Record<string, unknown>) => Object.fromEntries(Object.entries(d).filter(([, v]) => v !== null));
 
-/** The value of `files` that a write sends: each file with an id. A pick of the preview has none, so it stays out. */
+/** The value of `files` that a write sends: each file with an id, once. A pick of the preview has no id, so it stays out. */
 export function filesValue(files: readonly FileItem[]): { id: string }[] {
-  return files.filter((f): f is FileItem & { id: string } => !!f.id).map((f) => ({ id: f.id }));
+  return [...new Set(files.flatMap((f) => f.id ?? []))].map((id) => ({ id }));
 }
 
 export interface Plan {
@@ -314,6 +320,11 @@ export interface Author {
   now: number;
 }
 
+/** The place of the next reply. It goes past the last place, also when a reply before it was taken out. */
+export function nextPlace(form: TicketForm): number {
+  return Math.max(form.replies.length, ...form.replies.map((r) => r.position)) + 1;
+}
+
 /**
  * The one write of a new reply, a note or a message of the customer: the reply as a new line, the count of
  * replies, the time of the last one, the files with the new ones, and the status only when it changes.
@@ -324,8 +335,9 @@ export function replyPlan(form: TicketForm, kind: ReplyKind, body: string, by: A
   const files = [...form.files, ...added];
   if (filesValue(files).length > MAX_FILES) return null;
   const at = isoTime(by.now);
+  const position = nextPlace(form);
   const data: Record<string, unknown> = {
-    replies: [{ data: { kind, body: body.trim(), author: orNull(by.name) ?? viewerEmail(by), author_email: viewerEmail(by), written_at: at, position: form.replies.length + 1 } }],
+    replies: [{ data: { kind, body: body.trim(), author: orNull(by.name) ?? viewerEmail(by), author_email: viewerEmail(by), written_at: at, position, slot: [form.id, position].join(":") } }],
     reply_count: form.replies.length + 1,
     last_reply_at: at,
     files: filesValue(files),
@@ -336,6 +348,18 @@ export function replyPlan(form: TicketForm, kind: ReplyKind, body: string, by: A
     data.solved_at = null;
   }
   return { action: "object:ticket.update", args: { id: form.id, data } };
+}
+
+/** True when the ticket holds the reply that `plan` sent: the same place, writer, time and text. */
+export function holdsReply(form: TicketForm, plan: Plan): boolean {
+  const [line] = ((plan.args.data as Record<string, unknown>).replies ?? []) as { data: Record<string, unknown> }[];
+  return !!line && form.replies.some((r) => r.position === line.data.position && r.authorEmail === line.data.author_email
+    && r.writtenAt === sameTime(line.data.written_at) && r.body === line.data.body);
+}
+
+/** True when the store refused a reply because its place is taken. The words are the message of the rule in the manifest. */
+export function placeTaken(message: string | undefined): boolean {
+  return /at the same time/i.test(message ?? "");
 }
 
 /**
@@ -384,8 +408,8 @@ function basis(form: TicketForm): string {
 }
 
 /**
- * True when the ticket changed in the store after the page read it: another member changed a field, the owner,
- * the priority or the status, added a reply, or changed the files. `fresh` is null when the ticket is gone. The
+ * True when the ticket changed in the store after the page read it: a field, the owner, the priority, the status, a
+ * reply or the files. Another member did it, or a write of this page whose answer was lost. `fresh` is null when the ticket is gone. The
  * screen reads the ticket again just before each write, and writes nothing when this is true.
  */
 export function changedSince(read: TicketForm, fresh: TicketForm | null): boolean {
