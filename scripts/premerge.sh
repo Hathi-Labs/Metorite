@@ -150,7 +150,11 @@ git rev-parse -q --verify MERGE_HEAD >/dev/null && fail "a merge is already in p
 # $BASE. The next run would then read "contains main. Merge now" with no test (task 6664).
 git symbolic-ref -q --short HEAD >/dev/null || fail "HEAD is detached. Check out the PR branch first."
 
-[ "${PREMERGE_SKIP_FETCH:-0}" = 1 ] || git fetch -q origin "${BASE#origin/}"
+# All worktrees of a user share one refs/remotes/origin/main. When another lane fetches at the
+# same moment, one fetch ends with "cannot lock ref". A premerge that had waited four hours for
+# its slot died of that, so the fetch tries again (task 6874). The last error still stops it.
+fetch() { local n; for n in 1 2 3; do git fetch "$@" && return; sleep "$n"; done; git fetch "$@"; }
+[ "${PREMERGE_SKIP_FETCH:-0}" = 1 ] || fetch -q origin "${BASE#origin/}"
 
 # ── 00. The release freeze (CIV, task 3415) ────────────────────────────────
 # No merge from 04:20, 12:20 and 20:20 UTC until the release run of that slot
