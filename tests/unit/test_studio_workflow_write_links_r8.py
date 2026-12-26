@@ -158,6 +158,9 @@ def k(c, monkeypatch):  # noqa: F811
     from tests.unit._crm_fakes import crm_switch_on
 
     crm_switch_on(monkeypatch, c.listed)
+    # A merge keeps the loser in the recycle bin, so it needs that flag too.
+    for flag in ("crm_merge_orgs", "crm_recycle_bin_orgs"):
+        monkeypatch.setattr(get_settings(), flag, c.listed)
     monkeypatch.setattr(get_settings(), "package_host_orgs", c.listed)
 
     async def make() -> None:
@@ -234,8 +237,31 @@ def _company(k: Any, name: str = "Zebra Works", industry: str | None = "Pumps",
 
 
 def _gone(k: Any, rid: str) -> None:
-    """The end of a delete, and of the losing side of a CRM merge."""
+    """The end of a delete."""
     _sql(k, "DELETE FROM crm_companies WHERE id = CAST(:r AS uuid)", r=rid)
+
+
+def _merge(k: Any, winner: str, loser: str) -> None:
+    """The real merge of the CRM: the *loser* goes into the *winner*."""
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.crm import merge
+
+    admin = UserContext(email=OWNER_A, role=UserRole.EMPLOYEE, organization_id=k.org_a,
+                        access=build_access(["feature:crm", "admin:access:manage"]))
+
+    async def body() -> None:
+        token = bind_tenant(k.org_a)
+        try:
+            seen = (await merge.compare_records(
+                "organizations", keep=winner, other=loser, user=admin)).seen
+            await merge.merge_records(
+                "organizations", winner, merge.MergeIn(other=loser, seen=seen), user=admin)
+        finally:
+            release_tenant(token)
+
+    _on_app_role(k, body)
+    assert _one(k, "SELECT count(*) AS n FROM crm_companies").n == 1
 
 
 def _id(rid: str) -> dict:
@@ -305,7 +331,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         assert _written(k) == [{"title": "Paid", **record}]
 
     def test_two_customers_with_one_name_show_a_hint_each(self, k):
-        """Acceptance 5."""
+        """Acceptance 4."""
         first, second = _company(k), _company(k, industry="Glass")
         got = _go(k, {"firms": _ref("firms")}, {"firms": [_id(second), _id(first)]})
         assert ("`Zebra Works` (`Company · Glass`), `Zebra Works` (`Company · Pumps`)"
@@ -338,7 +364,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
                                      "switch"])
     def test_a_customer_that_the_owner_may_not_open_gets_one_text_and_no_card(
             self, k, monkeypatch, why):
-        """Acceptance 6, and a customer of organization B never opens for A."""
+        """Acceptance 5, and a customer of organization B never opens for A."""
         rid = {"missing": MISSING, "no_uuid": "shop:1",
                "other_org": _company(k, "Secret of B", org=k.org_b)}.get(why) or _company(k)
         if why == "no_feature":
@@ -351,7 +377,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         _refused(k, got, record_values.LINK_CLOSED, "company")
 
     def test_one_closed_link_of_three_writes_nothing(self, k):
-        """Acceptance 9, at the card and at the write."""
+        """Acceptance 7, at the card and at the write."""
         ids = [_company(k, f"Firm {i}") for i in range(3)]
         links = {"firms": [_id(i) for i in ids]}
         late = _go(k, {"firms": _ref("firms")}, links)
@@ -361,7 +387,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         _lost(k, late, record_values.LINK_CLOSED)
 
     def test_a_hundred_links_pass_and_one_more_gets_no_card(self, k, monkeypatch):
-        """Acceptance 10. The cap counts all the links of the step."""
+        """Acceptance 7. The cap counts all the links of the step."""
         rid = _company(k, "Z", None)
         asked = _crm_reads(monkeypatch)
         step = {**_PAY, "firms": _ref("firms")}
@@ -386,7 +412,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         ("firms", "customer"), ("job", "job"), ("place", "place"),
         ("who", "who"), ("title", "customer"), ("company", "need")])
     def test_another_kind_of_link_gets_no_card_and_reads_no_crm(self, k, monkeypatch, target, source):
-        """Acceptance 2, 3 and 4. ``job`` is the core task in one app, and a list of the
+        """Acceptance 2 and 3. ``job`` is the core task in one app, and a list of the
         other one. ``place`` is a list with the same name in each app."""
         asked = _crm_reads(monkeypatch)
         value: Any = _id(_company(k))
@@ -413,7 +439,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
 
     @pytest.mark.parametrize("why", ["deleted", "no_feature", "rule"])
     def test_a_customer_that_closes_after_the_card_writes_nothing(self, k, why):
-        """Acceptance 7 and 8."""
+        """Acceptance 6."""
         rid = _company(k)
         got = _go(k, _PAY, {"customer": _id(rid)})
         assert got.status == "paused", got.error
@@ -424,6 +450,24 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         if why == "rule":
             _sql(k, "UPDATE crm_settings SET access = 'groups'")
         _lost(k, got, record_values.LINK_CLOSED)
+
+    @pytest.mark.parametrize("when", ["before_the_card", "after_the_card"])
+    def test_a_real_merge_closes_the_loser_and_keeps_the_winner(self, k, when):
+        """Acceptance 6, through the merge of the CRM."""
+        loser, winner = _company(k), _company(k, "Quagga Works")
+        if when == "after_the_card":
+            lost, kept = (_go(k, _PAY, {"customer": _id(rid)}) for rid in (loser, winner))
+            assert (lost.status, kept.status) == ("paused", "paused")
+            _merge(k, winner, loser)
+            _lost(k, lost, record_values.LINK_CLOSED)
+        else:
+            _merge(k, winner, loser)
+            _refused(k, _go(k, _PAY, {"customer": _id(loser)}), record_values.LINK_CLOSED,
+                     "company")
+            kept = _go(k, _PAY, {"customer": _id(winner)})
+        assert "`Quagga Works`" in _said(k, kept)
+        assert _yes(k, kept).status == "succeeded"
+        assert _written(k) == [{"title": "Paid", "company": _id(winner)}]
 
     def test_a_new_name_of_the_same_customer_is_written(self, k):
         rid = _company(k)
@@ -479,7 +523,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
     # ── The sessions, the faults and the other steps ────────────────────
 
     def test_the_crm_reader_runs_while_no_session_is_open(self, k, monkeypatch):
-        """Acceptance 12, at the card and at the write."""
+        """Acceptance 8, at the card and at the write."""
         from acb_common.db import get_engine
         from gateway.routes.crm import records
 
@@ -501,7 +545,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         assert _yes(k, got).status == "succeeded" and held == [0] * 4
 
     def test_a_step_with_no_link_asks_no_crm(self, k, monkeypatch):
-        """Acceptance 15."""
+        """Acceptance 10."""
         asked = _crm_reads(monkeypatch)
         got = vals._go(k, _step(k, {"title": _ref("need")}),
                        {"need": "Bolts", "customer": _id(_company(k))})
@@ -522,7 +566,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         assert len(_runs_of(k, got_wf)) == 1 and called == [] and _written(k) == []
 
     @pytest.mark.parametrize("at", ["card", "write"])
-    @pytest.mark.parametrize("fault", ["error", "slow", "access"])
+    @pytest.mark.parametrize("fault", ["error", "slow", "access", "access_db"])
     def test_a_fault_of_the_crm_is_a_fault_and_names_nothing(
             self, k, monkeypatch, at, fault, capfd, caplog):
         """A fault never reads as "gone". The run is ``failed`` and holds no id."""
@@ -539,12 +583,18 @@ class TestTheLinksOfTheRecordOnARealDatabase:
             raise RuntimeError(f"bad row: {rid} Zebra Works")
 
         monkeypatch.setattr(record_links, "OPEN_BUDGET_S", 0.5)
-        if fault == "access":
+        if fault.startswith("access"):
             real = record_links._open
 
             async def at_the_open(*a: Any) -> Any:
                 with monkeypatch.context() as m:
-                    m.setattr(access, "resolve_access_in_org", broken)
+                    if fault == "access_db":
+                        # The real reader of the rights meets a database error. Without
+                        # ``strict`` it says "no access", and the run would say "gone".
+                        m.setattr(access, "_ACCESS_IN_ORG_SQL",
+                                  "SELECT 1 / 0 FROM app_user WHERE :email <> :org")
+                    else:
+                        m.setattr(access, "resolve_access_in_org", broken)
                     return await real(*a)
 
             monkeypatch.setattr(record_links, "_open", at_the_open)
@@ -587,7 +637,7 @@ class TestTheLinksOfTheRecordOnARealDatabase:
 
     def test_the_name_is_in_the_card_only_and_the_id_is_in_the_two_records(
             self, k, capfd, caplog):
-        """Acceptance 13."""
+        """Acceptance 9."""
         marker = f"zq{uuid.uuid4().hex[:10]}"
         rid = _company(k, marker)
         holds = vals.TestTheValuesOfTheRecordOnARealDatabase._holds
