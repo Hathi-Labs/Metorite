@@ -6,12 +6,14 @@ Gate: AGENT-SAFE. After PR 5091. It merges dark (D218). Rung 2 (demo task 2893).
 
 ## What
 
+🔨 **BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861). The owner preview is open.**
+
 **Share with people (task 6861).** An owner shares an app with a person, and takes the share back, in the window "Who can use this app". The flag is `NEXT_PUBLIC_STUDIO_SHARE`, default off.
 
 Files, in `workbench/control_plane/src`:
 
 - `components/studio/AppAccessDialog.tsx`: the window and its two tabs.
-- `components/studio/AppShare.tsx`: the first tab. It only draws.
+- `components/studio/AppShare.tsx`: the first tab. It only draws. `components/studio/AccessRow.tsx` is the one row for a name in both tabs.
 - `lib/studio/appShare.ts`: the calls and the flow. `lib/studio/appShareModel.ts`: the words.
 - `lib/studio/appAccess.ts` and `appAccessModel.ts`: the audience, the roles, and the words that change with the flag.
 - `lib/studio/shareFlag.ts`: the flag. Also `chat_parity.py`.

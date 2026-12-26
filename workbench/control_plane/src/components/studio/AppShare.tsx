@@ -84,9 +84,10 @@ function Panel({ step, view, rolesOn, panelId, onPress, onAgain, onFix, onCancel
       {card ? (
         <>
           <ul aria-label="What this changes" className="flex flex-col gap-2">
+            {/* A fact can be a gain or a loss, so its mark is neutral. A check mark beside "cannot" reads as a yes. */}
             {cardFacts(card, rolesOn).map(({ words, warn }) => (
               <li key={words} className="flex items-start gap-2 text-sm text-foreground">
-                <Icon name={warn ? "TriangleAlert" : "Check"} className={`mt-0.5 h-4 w-4 shrink-0 ${warn ? "text-warning" : "text-muted-foreground"}`} aria-hidden />
+                <Icon name={warn ? "TriangleAlert" : "ChevronRight"} className={`mt-0.5 h-4 w-4 shrink-0 ${warn ? "text-warning" : "text-muted-foreground"}`} aria-hidden />
                 <span className="min-w-0 break-words">{words}</span>
               </li>
             ))}
