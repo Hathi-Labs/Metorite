@@ -417,10 +417,41 @@ class WorkGateway:
             return {"stages": [{"name": "Negotiation", "samples": 1, "median_days": 14,
                                 "p90_days": 14, "max_dwell_days": 21}],
                     "overdue_total": 0, "overdue": []}
+        # Task 6364: four routes that the live run of 2026-12-17 called and the fake lacked.
+        if rest == ["notes", "search"]:
+            return self._note_hits(str(params.get("q") or ""), int(params.get("limit") or 10))
+        if rest == ["modules"]:
+            return []  # the synthetic CRM mirrors no module and has no module of its own
+        if rest == ["change-history"]:
+            return {"rows": [], "total": 0}  # nobody changed the CRM set-up
+        if rest == ["digests"]:
+            return {"digests": []}  # no weekly digest is stored
         if rest == ["catalogue"]:
             # The catalogue is off: the tools then read the old routes.
             return 404, {"detail": {"code": "catalogue_off"}}
         return None
+
+    @staticmethod
+    def _note_hits(query: str, limit: int) -> dict[str, Any]:
+        """``GET /crm/notes/search`` (``routes/crm/note_search.py``): the notes nearest to
+        *query*. The route ranks by vector; the fake keeps each activity of
+        :data:`CRM_TIMELINE` that holds a word of the query, most words first."""
+        words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2]
+        scored = []
+        for record, entries in CRM_TIMELINE.items():
+            for n, entry in enumerate(entries):
+                act = entry.get("activity")
+                if not act:
+                    continue
+                text = f"{act.get('subject', '')} {act.get('body', '')}"
+                score = sum(1 for w in words if w in text.lower())
+                if score:
+                    scored.append((score, {
+                        "activity_id": cid(800 + n), "at": entry["at"],
+                        "parent": {"entity": "deals", "record_id": record},
+                        "snippet": " ".join(text.split())[:300]}))
+        scored.sort(key=lambda h: -h[0])
+        return {"hits": [h for _, h in scored[:max(1, min(limit, 20))]], "degraded": False}
 
     @staticmethod
     def _crm_report(kind: str) -> Any:
@@ -622,6 +653,11 @@ class WorkGateway:
                     "valid": True}
         if rest == "my/project":
             return 404, {"detail": "not found"}
+        if parts[:2] == ["my", "tasks"] and len(parts) == 3:
+            # Task 6364. One task of the member, in the shape of ``my/inbox``. A task that
+            # is not the member's answers 404, as the route does (``personal.py``).
+            task = next((t for t in TASKS if t["id"] == parts[2] and ME in t["assignees"]), None)
+            return task if task is not None else (404, {"detail": "not found"})
         if rest == "assigned-to-me":
             rows = [t for t in TASKS if ME in t["assignees"] and not t.get("completed_at")]
             return {"rows": rows, "total": len(rows)}

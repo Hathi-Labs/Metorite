@@ -1223,6 +1223,14 @@ def test_a_chained_spent_before_counts_each_chunk_once(tmp_path) -> None:
     assert run.spent_so_far([pa]) == 1.0 and run.spent_so_far([pa, pb]) == 3.0
     merged = run.merge([pa, pb], tmp_path / "m.json")
     assert merged["spent_usd"] == 3.0
+    # Task 6364. A merge whose first chunk starts above 0 keeps its own spend, and a merge
+    # of a merge keeps each Router. Mutation: drop ``spent_before_usd = 0.0`` -> 1.0 -> red.
+    late, first, second = (tmp_path / f"{n}.json" for n in ("late", "m1", "m2"))
+    late.write_text(json.dumps({**b, "router": "aroh-prod"}), encoding="utf-8")
+    assert run.merge([late], first)["routers"] == ["aroh-prod"]
+    assert run.spent_so_far([first]) == 2.0
+    assert run.merge([first, pa], second)["routers"] == ["aroh-prod", "not recorded"]
+    assert run.spent_so_far([second]) == 3.0
     # A chunk written by the runner carries its own figure.
     out = tmp_path / "w.json"
     data = {"rows": [], "spent_usd": 2.5, "spent_before_usd": 2.0}
