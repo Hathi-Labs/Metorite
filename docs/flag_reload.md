@@ -1523,6 +1523,19 @@ Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
 
+`EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS` keeps the last pasted signatures of a
+mailbox (`email_app_master_plan.md` §23.6, SG-3e, task 6757). A draft from
+before an edit of the signature then goes out with one signature. `*` lists
+every org, and the default is empty. Empty stores nothing, and the draft gets
+a second signature, as before. It counts only where
+`EMAIL_SIGNATURE_TEMPLATES_ORGS` also names the org. After a flip back to
+empty, the stored entries stay until the next layout save of the mailbox.
+§23.6 says how to delete them.
+
+Its one reader is `gateway.routes.email.signature.earlier_custom_on`. Each save
+and each send ask it, so a reload applies to the next one. A flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `EMAIL_STALE_LABEL_ORGS` keeps an act of the member on a mail thread when a
 sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
 For each listed org, such a label teaches the label learner nothing. That holds
@@ -3386,6 +3399,11 @@ it refuses `*`. Add an org only after a named yes for that org.
 <live SHA>` before the release, as in `docs/team_chats_runbook.md` §4. Else the
 old list stays, and an org that you took out stays open. After the release,
 `infra.sh flags` must show `BC_CONNECTOR_ORGS n=<count>`.
+
+`GITHUB_APP_ORGS` has its own key too, `aroh-github-app-orgs` (task 6868).
+`AROH_GITHUB_APP_ORGS` in `gcp.prod.conf` holds the tenant org ids, `none` or
+`all`. The same `infra.sh configure` rule binds it, or the next render writes the
+old list again. `deploy/gcp/GITHUB_APP.md` §3 and §4 hold the steps.
 
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.

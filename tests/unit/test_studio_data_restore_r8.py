@@ -555,6 +555,40 @@ def test_r8_an_old_pdf_opens_for_a_viewer_only_when_no_table_is_more_closed(
     assert _run(world, go) == [200, 404, 200 if closed is None else 404, 200]
 
 
+def test_r8_an_old_pdf_keeps_its_number_when_only_the_access_differs(world) -> None:  # noqa: F811
+    """No level changes. The ledger `led` has a new field, so it keeps its entry of now with its
+    `access`, and the PDF of a `case` can print its lines. Mutation: drop the `access` from
+    ``objects_store.same_reach`` -> red."""
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            _object(d, "led")["append_only"] = True
+            _object(d, "case")["fields"].append({"key": "pdf", "type": "file"})
+        was = _ok(await _publish(world, await _draft(world, first), None))["version"]["version"]
+        rid = await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "city": "Pune"})
+        oid = await _oid(world.a, world.pid, "case")
+        async with tenant_session(world.a) as db:
+            fid = await files_store.put_file(
+                db, OWEN, package_id=world.pid, object_id=oid, record_id=rid, field_key="pdf",
+                name="case.pdf", mime="application/pdf", content=PDF, app_version=was)
+            assert await objects_store.update_record(
+                db, OWEN, oid, rid, {"pdf": {"id": fid}}, package_id=world.pid, viewer=Viewer(OWEN))
+        bid = (await _export(world))["backup_id"]
+
+        def second(d: Any) -> None:
+            _object(d, "led")["fields"].append({"key": "extra", "type": "text"})
+            _object(d, "led")["access"] = [{"role": "staff", "read": "all", "hide": ["note"]}]
+        _ok(await _publish(world, await _draft(world, second), None))
+        _ok(await _restore(world, bid))
+        return was, fid
+
+    was, fid = _run(world, go)
+    assert [r[0] for r in _admin(world, "SELECT access IS NOT NULL FROM studio_objects WHERE "
+                                        "name = 'led' AND package_id = CAST(:p AS uuid)", p=world.pid)] == [True]
+    assert [r[0] for r in _admin(world, "SELECT app_version FROM studio_record_files WHERE "
+                                        "id = CAST(:f AS uuid)", f=fid)] == [was]
+
+
 @pytest.mark.parametrize("records", [0, 1])
 def test_r8_a_restore_lowers_no_level_and_a_view_of_then_does_not_stop_it(
         world, monkeypatch, records) -> None:  # noqa: F811
@@ -885,6 +919,8 @@ def test_r8_a_money_total_follows_the_ledger_in_one_currency(world) -> None:  # 
 def test_r8_a_restore_waits_for_a_batch_an_install_and_a_fresh_backup(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> None:
         bid = (await _export(world))["backup_id"]
+        # The install of a version that is still live does not move, so another one goes live.
+        await _publish_again(world)
         mark = _state(world)
         _admin(world, "INSERT INTO studio_batches (organization_id, package_id, action, "
                       "list_digest, total, created_by) VALUES (CAST(:o AS uuid), "
@@ -1018,3 +1054,170 @@ def test_the_roles_of_a_kept_access_never_pass_the_limit() -> None:
     assert got.manifest["roles"] == [*old["roles"], "restored_closed"]
     few = objects_store.fit_to_rows({**old, "roles": []}, [], [row], [row], ())
     assert len(few.manifest["objects"][0]["access"]) == 8
+
+
+def _hr(d: Any, reveal: bool, level: str | None = "restricted") -> None:
+    """`hr` reads each case, and the salary only with a ``reveal``."""
+    case = _object(d, "case")
+    case["fields"][3].pop("sensitivity", None)
+    if level:
+        case["fields"][3]["sensitivity"] = level
+    case["access"] = [{"role": "hr", "read": "all", "write": "all",
+                       **({"reveal": ["pay"]} if reveal else {})}]
+    d["roles"] = sorted({*d.get("roles", []), "hr"})
+
+
+def test_r8_a_restore_says_who_reads_a_sensitive_field_again(world, monkeypatch) -> None:  # noqa: F811
+    """S3f (task 6864). A later version took the salary from `hr`, and the backup gives it back. The
+    owner reads that before the press, and the answer and the audit row say it too. A table that
+    was open again closes. Mutation: ``_opens`` over the rows of after for both sides -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def read(bid: str, **kw: Any) -> Any:
+        return await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid, **kw)
+
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            _hr(d, True)
+            _object(d, "case")["label"] = "Case"
+            _object(d, "led")["access"] = [{"role": "hr", "read": "all", "write": "all"}]
+        _ok(await _publish(world, await _draft(world, first), None))
+        await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "pay": 5})
+        bid = (await _export(world))["backup_id"]
+        same = await read(bid)
+
+        def second(d: Any) -> None:
+            _hr(d, False)
+            _object(d, "led").pop("access")
+        _ok(await _publish(world, await _draft(world, second), None))
+        mark = _state(world)
+        early, agent = await read(bid), await read(bid, agent=True)
+        assert _state(world) == mark
+        done = _ok(await _restore(world, bid, agent=False))
+        undo = await read(done["before_backup_id"])
+        return same, early, agent, done, undo
+
+    same, early, agent, done, undo = _run(world, go)
+    opens = {"revealed": [["case", "hr", "pay"]], "lowered": []}
+    assert same["restore"]["sync"] == {"revealed": [], "lowered": []} and same["restore"]["closed_objects"] == []
+    assert early["restore"]["sync"] == done["sync"] == opens
+    assert early["restore"]["closed_objects"] == done["closed_objects"] == ["led"]
+    assert early["restore"]["labels"]["case"] == "Case"
+    assert "restore" not in agent
+    assert undo["restore"]["sync"]["revealed"] == [], "the undo closes the field"
+    [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                                "AND detail->>'op' = 'package.data_restore'", p=world.pid)
+    assert detail["revealed"] == ["case.hr.pay"]
+
+
+def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> None:  # noqa: F811
+    """S3f. `total` adds two personal fields, and `hr` and `boss` read one each. The backup reveals
+    `total` to `hr`, who still needs both. So no role reads it alone, and a member with both roles does.
+    A restore also refuses when a newer version went live after the read. Mutation: no
+    ``more_roles`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    def table(total: bool) -> Any:
+        def change(d: Any) -> None:
+            d["objects"] = [o for o in d["objects"] if o["name"] != "wage"]
+            d["objects"].append({
+                "name": "wage", "fields": [
+                    {"key": "a", "type": "number", "sensitivity": "personal"},
+                    {"key": "b", "type": "number", "sensitivity": "personal"}, {"key": "total", "type": "number"}],
+                "rules": [{"name": "sum", "kind": "formula", "target": "total", "rounding": "half_up",
+                           "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "b"}]}}],
+                "access": [{"role": "hr", "read": "all", "reveal": ["a", *(["total"] if total else [])]},
+                           {"role": "boss", "read": "all", "reveal": ["b"]}]})
+            d["roles"] = sorted({*d.get("roles", []), "hr", "boss"})
+        return change
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, table(True)), None))
+        bid = (await _export(world))["backup_id"]
+        live = _ok(await _publish(world, await _draft(world, table(False)), None))["version"]["version"]
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        mark = _state(world)
+        old = await _call(world.a, OWEN, _route, package_id=world.pid, backup_id=bid,
+                          request=_Body({"key": "restore-old", "live_version": live - 1}))
+        bad = await _call(world.a, OWEN, _route, package_id=world.pid, backup_id=bid,
+                          request=_Body({"key": "restore-bad", "live_version": True}))
+        assert _state(world) == mark
+        done = _ok(await _call(world.a, OWEN, _route, package_id=world.pid, backup_id=bid,
+                               request=_Body({"key": "restore-new", "live_version": live})))
+        return live, early["restore"], old, bad, done
+
+    live, early, old, bad, done = _run(world, go)
+    assert early["live_version"] == live
+    assert early["sync"] == done["sync"] == {"revealed": [], "lowered": []}
+    assert early["more_roles"] == done["more_roles"] == [["wage", "total"]]
+    _no(old, "app_changed")
+    assert bad.status_code == 422
+    [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                                "AND detail->>'op' = 'package.data_restore'", p=world.pid)
+    assert detail["more_roles"] == ["wage.total"]
+
+
+def test_r8_the_read_of_a_table_that_went_equals_the_restore(world, monkeypatch) -> None:  # noqa: F811
+    """S3f. The table went after the backup and came back with no level, then the backup of the
+    old version comes back. The version names the level of the store, so ``declared_levels`` never
+    says less than the store. Mutation: ``_name_levels`` answers *entries* -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def levels() -> Any:
+        async with tenant_session(world.a) as db:
+            live = await packages_store.live_version(db, world.pid)
+            return (await packages_store.declared_levels(db, OWEN, world.pid, live))["case"]["pay"]
+
+    async def go() -> Any:
+        empty = (await _export(world))["backup_id"]
+
+        def first(d: Any) -> None:
+            _case(d)
+            _hr(d, True, "personal")
+        _ok(await _publish(world, await _draft(world, first), None))
+        _ok(await _publish(world, await _draft(world, lambda d: _hr(d, True, None)), None))
+        await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "pay": 5})
+        bid = (await _export(world))["backup_id"]
+        # No migration removes a table with a sensitive field, but a restore can.
+        _ok(await _restore(world, empty, key="empty-001", agent=False))
+
+        def again(d: Any) -> None:
+            _case(d)
+            _object(d, "case")["fields"][3]["sensitivity"] = "normal"
+        _ok(await _publish(world, await _draft(world, again), None))
+        assert await levels() == "normal"
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        done = _ok(await _restore(world, bid, agent=False))
+        return early["restore"], done, await levels()
+
+    early, done, level = _run(world, go)
+    assert level == "personal"
+    assert [tuple(r) for r in _admin(
+        world, "SELECT f.spec->>'sensitivity' FROM studio_object_fields f JOIN studio_objects o "
+               "ON o.id = f.object_id WHERE o.name = 'case' AND f.key = 'pay'")] == [("personal",)]
+    assert early["sync"] == done["sync"] == {"revealed": [["case", "hr", "pay"]], "lowered": []}
+    assert early["closed_objects"] == done["closed_objects"] == ["case"]
+
+
+def test_a_computed_level_above_the_store_is_not_named() -> None:
+    """S3f. `total` reads `pay`, whose level rose. The sync raises `total` from its rule, and a lower
+    level in the manifest would be refused. The terms of the old version hold no new level."""
+    import types
+
+    def field(key: str, level: str | None) -> Any:
+        return objects_store.FieldSpec(key=key, type="number", sensitivity=level)
+
+    rule = {"name": "sum", "kind": "formula", "target": "total",
+            "expr": {"fn": "add", "args": [{"ref": "pay"}, {"ref": "pay"}]}}
+    row = types.SimpleNamespace(
+        id="1", name="case", fields=(field("pay", "restricted"), field("total", "personal"), field("tip", "personal")),
+        constraints=objects_store.stored_rules([rule]), append_only=False,
+        access=(objects_store.Grant(role="hr"),))
+    keys = [{"key": k, "type": "number"} for k in ("pay", "total", "tip")]
+    old = {"roles": ["hr"], "objects": [{"name": "case", "fields": keys, "rules": [rule],
+                                         "access": [{"role": "hr", "read": "all"}]}]}
+    got = objects_store.fit_to_rows(old, [], [row], [row], ())
+    assert [f.get("sensitivity") for f in got.manifest["objects"][0]["fields"]] == ["restricted", None, "personal"]
+    assert got.agreed["objects"] == old["objects"]
+    assert all("sensitivity" not in f for f in got.objects[0]["fields"]), "the sync keeps the stored level"
