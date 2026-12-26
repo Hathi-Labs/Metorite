@@ -460,6 +460,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_revisions": ("which versions of my claims app do I have?",
                          "undo my last change to the app",
                          "restore version 4 of my claims app"),
+    # STU-MCP S5 (task 6734): the data backups of an app, in the same pack.
+    "studio_backups": ("which backups does my claims app have?",
+                       "restore the backup of my claims app",
+                       "bring back the records of my claims app"),
     # SHARE-3a-3b (task 6701): the people of an app, in the dark pack studio-people.
     "studio_app_people": ("who can use my claims app?",
                           "share the leave app with Ana",

@@ -1057,7 +1057,7 @@ No tool shares an app, and no tool installs one for other people for the first t
 
 #### The slices
 
-Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3d are AGENT-SAFE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
+Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3g and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
 
 | Slice | Task | What it does | Tier | Needs | Fence (R7) |
 |---|---|---|---|---|---|
@@ -1074,6 +1074,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S3f | 6864 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A restore names each role that reads a sensitive field again, before the press, in the answer and in the audit row. The version that comes back names each stored level | HIGH, who sees a sensitive field | S3d | `tests/unit/test_studio_data_restore_r8.py`: `test_r8_a_restore_says_who_reads_a_sensitive_field_again` (R8). The flip of the flag waits for this slice |
 | S3g | 6869 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A migration names a workflow whose start condition reads a field, a type or an option that goes | STANDARD | S3f | `tests/unit/test_studio_data_prepared_r8.py`: `test_r8_a_start_condition_that_no_record_can_meet_is_stale` (R8) |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
+| S5 | 6734 | BUILT 2026-12-26, dark until the owner adds the `TOOL_PACKS` line of `studio-history`. Mira's own tool for the Backups sheet: `studio_backups` in the dark pack `studio-history` | HIGH for the restore, it changes records | S3f | `tests/unit/test_studio_backup_tool.py` and its R8 twin `tests/unit/test_studio_backup_tool_r8.py`: nothing changes before the member approves the card |
 
 #### The flags
 
@@ -1246,6 +1247,25 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 11. The restore says who sees what (S3f, task 6864). It compares the live version with the version that comes back, each with the levels of its rows. `sync.revealed` names each role that reads a sensitive field again, and `closed_objects` names each open table that takes roles. `more_roles` names each field that only a member with two roles or more reads again. The audit row holds both lists of readers. `GET /studio/packages/{id}/backups/{backup_id}` gives the owner the same lists in `restore` before the press, and it writes nothing. The press sends the live version of that read, and a new live version is 409 `app_changed`. An agent does not get the lists there. It reads `revealed` and `more_roles` in the answer of the tool.
 
 **The page.** Studio shows the backups of an app in its menu, with the date, the counts, the expiry and Restore. The entry shows only for the owner of the app, while `STUDIO_DATA_HANDOVER_ORGS` holds the org. Restore needs `STUDIO_DATA_MIGRATE_ORGS` too. A person sends no `tree_sha`, because the dialog says that an unsaved edit goes. The dialog also names who reads a sensitive field after the restore, and no press restores before that read. The owner can also delete a backup. It uses the shared `ConfirmDialog`. This is part of S3c, and it needs the captures of a UI change.
+
+**The chat (S5, task 6734).** Mira does what the Backups sheet does. ONE tool, `studio_backups(package_id, act, backup_id)`, joins `studio_revisions` in the dark pack `studio-history`. It sends the routes of the page as the member of the run, and it adds no route, no table and no flag. The pack stays off until the owner adds a `TOOL_PACKS` line.
+
+1. **`list`** gives the backups, newest first: the date, the counts, the expiry, the reason and the version that waits for the owner. A running or failed copy says so. A `before_restore` row that runs is a restore that still runs.
+2. **`restore`** ALWAYS shows one card, in a clear chat too.
+   - Before the card, the tool reads the backup. Its `restore` holds the lines of S3f, `installs`, `shared_people`, `makes_version` and `tree_sha`, from one transaction. A read that fails, or that has no `live_version`, shows no card.
+   - The card holds the date and the counts. It says that the records added after the backup go from the app, for everyone who uses it.
+   - It names each org and group install that moves, and the number of people with a share. It holds each line of S3f too. No cap hides one of these lines. A card that cannot hold them is refused, and nothing changes.
+   - When the restore makes a version, the card says that the draft goes back too.
+   - When the restore makes a version, the card names each version that waits for Publish (`ends_prepared`). The new live version is above it, so no press can publish it later, and the undo does not bring it back. A restore to the version that is still live ends no version that waits. It can bring back the data that the waiting version needs.
+   - After one `running` answer, a refusal of the next read does not say that nothing changed. It says that the restore may have worked. A refusal that the job itself wrote keeps its words.
+   - The POST sends the `tree_sha` and the `live_version` of the read. A save or a publish behind the card is a 409, and nothing changes. An install that a member adds behind the card moves too, as in the page.
+   - One approval sends one key. The tool reads the job of that key for at most 90 seconds, and then it says that the restore still runs.
+3. **`delete`** ALWAYS shows one card with the date and the counts. It says that the copy goes for good, and that the app does not change. The card also says when the delete ends the undo of a restore (`before_restore`), and when a version that waits goes with the backup.
+4. **`prepared`** reads the version that waits (S3d): the counts, the installs with what each one newly asks, what opens, what closes, what goes stale and the approval. It writes nothing. The answer holds the path of the Studio page, and the member presses Publish there. It says when the press cannot work: the records changed, the member has no share right, or a later publish took the place of the version. A cut text says that it is not the whole list.
+5. **No tool presses.** The press of S3d stays an act of a person, so `studio_backups` never sends `POST .../publish`. The route reads a chat call as a person (`_acting_agent` is False), so only the tool holds this rule. `test_studio_backup_tool.py` fails when an act sends that route. No kind of `EXEMPT_KINDS` fits that row, so it stays debt until the owner gives a ruling. `studio_request_approval` pays the row of the approval request.
+6. Each text of a person comes in one `UntrustedFrame` block. The words of a refusal of the server come with no frame, as in each other Studio tool. They can hold the label of a table of the member's own app. Each 404 gives one sentence. A status of 500 or more after a write says that the act may have worked, and to list the backups first.
+7. `DEBT_CEILING["studio"]` goes from 15 to 10. `dataBackups.ts` writes the full path of the restore and the delete, so the parity reader names each route.
+8. Check: `uv run pytest tests/unit/test_studio_backup_tool.py tests/unit/test_studio_backup_tool_r8.py tests/unit/test_chat_parity.py` on a database of `dev_db.sh`.
 
 **What S3a-1 proves.** Each line is a test in `test_studio_data_backup_r8.py`, or in `test_mcp_edge_studio_export.py` for the tool.
 
