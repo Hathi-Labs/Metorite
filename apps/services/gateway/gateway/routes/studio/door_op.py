@@ -23,12 +23,14 @@ cursor of the app never skips a row that the door cut.
 The door refuses a call that sends one of them twice (:func:`repeated`),
 before the body read. The door never makes a header from the
 ``UserContext``, and it never reads the internal token. It sends no proof of
-a direct write (B2c-1), no cookie and no body. ``test_studio_direct_proof.py``
-holds that this file never names that proof header. So the app decides the
-call as it decides a call of the member, and the app's own gates and rules of
+a direct write (B2c-1) and no cookie. A read sends no body. A core write of
+BRAIN-8c sends the body and the ``If-Match`` of its :class:`Call`, through
+:func:`call_app`, and only ``core_write.py`` builds one, after the approval of
+the member. ``test_studio_direct_proof.py`` holds that this file never names
+that proof header. So the app decides the call as it decides a call of the member, and the app's own gates and rules of
 who sees what hold.
 
-**The context.** :func:`run` sends the call in a NEW task. A task runs in a
+**The context.** :func:`call_app` sends the call in a NEW task. A task runs in a
 copy of the context, so a ContextVar that the inner request sets
 (``ACTOR_VIA`` of ``routes/projects/core.py`` and ``_TENANT`` of
 ``acb_common/db.py`` among them) does not come back to the door. The caller
@@ -44,13 +46,15 @@ JSON, a call past :data:`TIMEOUT_S` and an error of the send give
 :attr:`Answer.unavailable`, which the door answers 503. ``Retry-After`` of
 the app passes.
 
-⚠️ **This is the dark server half, and nothing calls it yet.** No chat tool
-of ``acb_skills/studio_tools.py`` sends a door op, and the page door of the
-workbench (``realDoor.ts``) reads object sources only. The door adds NO
-untrusted wrap. So the first consumer that gives this answer to a model must
-apply the wrap of AD-10 and drop each key that names a secret, as
-``door_value`` of ``agent_edge/tools.py`` does. Slice B2b-2c of
-``ai_studio.md`` §14 owns that consumer.
+**Who calls it.** The chat tool ``studio_app_read`` of
+``acb_skills/studio_tools.py`` sends a read, and it wraps the answer as
+untrusted text (AD-10). A screen of an app reads through ``realDoor.ts`` of the
+workbench: the core reads of BRAIN-8a go to the network from a code screen
+(BRAIN-8b).
+
+⚠️ The door adds NO untrusted wrap. So a new consumer that gives this answer to
+a model must apply the wrap of AD-10 and drop each key that names a secret, as
+``acb_common.door_values.door_value`` does.
 """
 
 from __future__ import annotations
@@ -76,8 +80,8 @@ from fastapi import Request
 from fastapi.responses import Response
 
 __all__ = ["FORWARDED", "LIMIT_ARG", "LOOPBACK", "MAX_ANSWER_BYTES", "MAX_ROWS",
-           "STUDIO_PREFIX", "TIMEOUT_S", "Answer", "BadArgs", "by_number", "call_of", "cut",
-           "forwarded", "repeated", "run", "size_of"]
+           "STUDIO_PREFIX", "TIMEOUT_S", "Answer", "BadArgs", "by_number", "call_app",
+           "call_of", "cut", "forwarded", "repeated", "run", "size_of"]
 
 _log = get_logger("gateway.studio.door_op")
 
@@ -252,12 +256,18 @@ def forwarded(headers: Any) -> dict[str, str]:
 
 async def _send(app: Any, call: Call, headers: Mapping[str, str]) -> httpx.Response:
     """Send *call* to *app* in the process. The client holds no cookie and
-    follows no redirect. An error of the app comes back as its 500."""
+    follows no redirect. An error of the app comes back as its 500. A call with
+    a body or a version (a core write of BRAIN-8c) sends them too."""
+    sent = dict(headers)
+    if call.body:
+        sent["content-type"] = "application/json"
+    if call.if_match is not None:
+        sent["if-match"] = call.if_match
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url=LOOPBACK,
                                  follow_redirects=False, trust_env=False) as client:
         return await client.request(call.method, call.path, params=list(call.query),
-                                    headers=dict(headers))
+                                    headers=sent, content=call.body or None)
 
 
 def _retry_after(reply: httpx.Response) -> str | None:
@@ -365,6 +375,23 @@ def _answer_of(reply: httpx.Response, lowered: bool = False,
     return Answer(status, unavailable=True, retry_after=retry)
 
 
+async def call_app(request: Request, call: Call) -> httpx.Response | None:
+    """The answer of the app to *call*, sent through ``request.app`` as the
+    caller, in a new task. None past :data:`TIMEOUT_S` and for each error of
+    the send. For a write, None means that nobody knows if it ran. The caller
+    holds no session during this await."""
+    task = asyncio.create_task(_send(request.app, call, forwarded(request.headers)))
+    try:
+        return await asyncio.wait_for(task, TIMEOUT_S)
+    except TimeoutError:
+        _log.warning("studio.door_op.timeout", template=call.template)
+    except Exception as exc:
+        # The log names the type only: a value of a header must not leave.
+        _log.warning("studio.door_op.send_failed", template=call.template,
+                     error=type(exc).__name__)
+    return None
+
+
 async def run(request: Request, call: Call, lowered: bool = False,
               size: int | None = None) -> Answer:
     """Send *call* through ``request.app`` as the caller, in a new task, and
@@ -375,15 +402,7 @@ async def run(request: Request, call: Call, lowered: bool = False,
     A call past :data:`TIMEOUT_S`, and each error of the send (a header value
     that is not ASCII, for one), gives :attr:`Answer.unavailable`. The door
     then answers 503 with its audit row, never a 500."""
-    task = asyncio.create_task(_send(request.app, call, forwarded(request.headers)))
-    try:
-        reply = await asyncio.wait_for(task, TIMEOUT_S)
-    except TimeoutError:
-        _log.warning("studio.door_op.timeout", template=call.template)
-        return Answer(None, unavailable=True)
-    except Exception as exc:
-        # The log names the type only: a value of a header must not leave.
-        _log.warning("studio.door_op.send_failed", template=call.template,
-                     error=type(exc).__name__)
+    reply = await call_app(request, call)
+    if reply is None:
         return Answer(None, unavailable=True)
     return _answer_of(reply, lowered, size)

@@ -99,7 +99,7 @@ class _PgError(Exception):
 
 
 class _Db(_ResolverDb):
-    """The resolver's session double, plus the upsert of the writer.
+    """The resolver's session double, plus the lock and the upsert of the writer.
 
     The upsert answers the row it got, as ``RETURNING`` does, and the next
     read of ``email_signature_settings`` gives that row. ``fail`` makes the
@@ -118,9 +118,14 @@ class _Db(_ResolverDb):
             self.params.append(dict(params or {}))
             if self.fail is not None:
                 raise self.fail
+            if flat == sig.LOCK_SETTINGS_SQL:
+                self.settings = self.settings or SimpleNamespace(
+                    mode="custom", layout=None, fields={}, reply_mode="full")
+                return _Result(self.settings)
             row = SimpleNamespace(mode=params["mode"], layout=params["layout"],
                                   fields=json.loads(params["fields"]),
-                                  reply_mode=params["reply_mode"])
+                                  reply_mode=params["reply_mode"],
+                                  earlier_renders=json.loads(params["earlier"] or "null"))
             self.settings = row
             return _Result(row)
         return await super().execute(statement, params)
@@ -671,14 +676,73 @@ async def test_short_is_stored_as_given(wired: SimpleNamespace) -> None:
 
 async def test_the_upsert_takes_no_tenant_from_the_request(wired: SimpleNamespace) -> None:
     await _put()
-    [sql] = wired.db.writes()
-    assert sql == " ".join(sig.SAVE_SETTINGS_SQL.split())
+    lock, sql = wired.db.writes()
+    assert (lock, sql) == (sig.LOCK_SETTINGS_SQL, sig.SAVE_SETTINGS_SQL)
+    assert "organization_id" not in lock
     assert "ON CONFLICT (account_id) DO UPDATE SET" in sql
     assert "updated_at = now()" in sql
     assert "organization_id" not in sql
     params = wired.db.params[-1]
-    assert set(params) == {"aid", "mode", "layout", "fields", "reply_mode"}
+    assert set(params) == {"aid", "mode", "layout", "fields", "reply_mode", "earlier"}
     assert json.loads(params["fields"]) == _FIELDS
+
+
+# ── 6b. SG-3d: the earlier signatures ───────────────────────────────────────
+
+
+def _entry(layout: str = "classic", **over: Any) -> dict[str, Any]:
+    return {"layout": layout, "fields": {**_FIELDS, **over}}
+
+
+async def _edit(wired: SimpleNamespace, entry: dict[str, Any], **over: Any) -> list[Any]:
+    """Save ``entry``, and answer the list that the row then holds."""
+    await _put(**{**entry, **over})
+    return wired.db.settings.earlier_renders or []
+
+
+async def test_sg3d_a_save_keeps_the_old_signature_when_its_text_goes(
+        wired: SimpleNamespace) -> None:
+    first, second = _entry(), _entry(title="Director")
+    assert await _edit(wired, first) == []
+    # A save that changes nothing, a new reply mode, a new colour and a new
+    # logo keep the text, so the text still finds the signature of now.
+    for same in ({}, {"reply_mode": "short"}, {"fields": {**_FIELDS, "accent": "#ff0000"}},
+                 {"fields": {**_FIELDS, "logo": _image()}}):
+        assert await _edit(wired, first, **same) == []
+    assert await _edit(wired, second) == [{**first, "fields": {**_FIELDS, "logo": _image()}}]
+    # Back to the first: it is the one of now, and no entry repeats it.
+    assert await _edit(wired, first) == [second]
+    assert await _edit(wired, second) == [first]
+
+
+async def test_sg3d_the_list_holds_the_last_three(wired: SimpleNamespace) -> None:
+    entries = [_entry(title=f"Title {n}") for n in range(5)]
+    for entry in entries:
+        got = await _edit(wired, entry)
+    assert got == entries[3:0:-1]
+    assert got[0] == entries[3]
+
+
+async def test_sg3d_only_a_live_signature_goes_into_the_list(wired: SimpleNamespace) -> None:
+    first, second = _entry(), _entry(title="Director")
+    # A ``custom`` row keeps its layout, but no mail carried it.
+    assert await _edit(wired, first, mode="custom") == []
+    assert await _edit(wired, second, mode="custom") == []
+    assert await _edit(wired, second) == []
+    # Away from the layout, and its fields stay on the row.
+    assert await _edit(wired, second, mode="custom") == [second]
+    assert await _edit(wired, second) == []
+    # An entry that no longer renders goes, and the save works.
+    wired.db.settings.earlier_renders = [{"layout": "gone", "fields": {}}, "x", {"html": "y"}]
+    assert await _edit(wired, first) == [second]
+
+
+async def test_sg3d_one_changed_text_of_the_two_is_an_edit(wired: SimpleNamespace) -> None:
+    """The compact layout shows no address, so only the full text changes."""
+    first = {"layout": "classic", "fields": {"name": "Ravi Kumar"}}
+    second = {"layout": "classic", "fields": {"name": "Ravi Kumar", "address": "Pune"}}
+    await _edit(wired, first)
+    assert await _edit(wired, second) == [first]
 
 
 # ── 7. The GET ──────────────────────────────────────────────────────────────
