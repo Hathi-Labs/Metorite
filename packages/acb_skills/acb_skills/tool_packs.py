@@ -65,6 +65,7 @@ from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.number_check import COORDINATE_PAIR as _COORDINATE_PAIR
 from acb_common.studio_map_rules import STUDIO_MAP_RULES, STUDIO_PLACE_RULES
+from acb_common.studio_sensitive_rules import MIRA_SENSITIVE_RULES
 from agent_framework import ContextProvider, FunctionMiddleware, tool
 
 from acb_skills.map_regions import ALIASES as _MAP_ALIASES
@@ -4283,6 +4284,16 @@ def _screen_places_on(org: object) -> bool:
         return False
 
 
+def _sensitive_words_on(org: object) -> bool:
+    """``acb_common.studio_flags.sensitive_words_on`` for *org*. It fails closed."""
+    try:
+        from acb_common.studio_flags import sensitive_words_on as _on
+
+        return bool(_on(str(org or "").strip() or None))
+    except Exception:  # never teach a key that the publish refuses
+        return False
+
+
 #: STU-LAND (task 5554): the rules of a pack for an org on ``STUDIO_CODE_FIRST_ORGS``
 #: (:func:`pack_rules`). Each other org reads :attr:`Pack.rules`, the text of before.
 CODE_FIRST_RULES: dict[str, str] = {
@@ -4315,6 +4326,8 @@ def pack_rules(found: Pack) -> str:
     each other org. The pack ``studio-code`` adds the file rule for an org on
     ``STUDIO_FILE_UPLOAD_ORGS`` and the map rule for an org on ``MAPS_ORGS``.
     The map rule brings the place rule for an org on ``MAPS_PLACE_ORGS`` (MAPS-3b).
+    The pack ``studio`` adds ``MIRA_SENSITIVE_RULES`` for an org on
+    ``STUDIO_FIELD_SENSITIVITY_ORGS`` and ``STUDIO_APP_ROLES_ORGS`` (SHARE-2c-2c, task 6729).
     The pack ``email`` adds :data:`_EMAIL_ACT_RULES` for an org on
     ``CHAT_ACT_RULES_ORGS`` (task 2874).
     The org comes from the run binding, never from input (R5)."""
@@ -4327,8 +4340,9 @@ def pack_rules(found: Pack) -> str:
             org = current_tenant()
         except Exception:  # no binding reads as no org
             org = None
+        more = MIRA_SENSITIVE_RULES if found.slug == "studio" and org and _sensitive_words_on(org) else ""
         if org and code_first_on(org):
-            rules = CODE_FIRST_RULES[found.slug]
+            rules = CODE_FIRST_RULES[found.slug] + more
             if found.slug == "studio-code" and _file_upload_on(org):
                 rules = rules.rstrip() + _STUDIO_FILE_RULES
             if found.slug == "studio-code" and _screen_maps_on(org):
@@ -4336,6 +4350,7 @@ def pack_rules(found: Pack) -> str:
                 if _screen_places_on(org):
                     rules = rules.rstrip() + "\n" + _STUDIO_PLACE_RULES
             return rules
+        return found.rules + more
     return found.rules
 
 
