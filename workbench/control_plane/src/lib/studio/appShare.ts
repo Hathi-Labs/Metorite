@@ -17,7 +17,7 @@
  * - A removal has no hash in the DELETE. So the flow checks again first, and a card that changed shows again.
  * - A lost answer can hide an act that worked. The flow checks again and says what stands. It never sends again alone.
  * - One act runs at a time, so a second press sends nothing.
- * - After each act the flow reads the audience again, and `onDone` tells the other tab to read the roles.
+ * - After each act the flow reads the audience again, and `acts` goes up, so the other tab reads the roles again.
  *
  * Fence: `appShare.test.ts`. The words are in `appShareModel.ts`.
  */
@@ -27,12 +27,10 @@ import {
   type Act, type Card, type CardPerson,
   ASK_FAILED_WORDS, CANNOT_ASK_WORDS, CHECK_FAILED_WORDS, KEEP_FAILED_WORDS, KEPT_WORDS, MOVED_WORDS, NOBODY_WORDS, NOTHING_SENT_WORDS,
   NOT_REMOVED_YET_WORDS, NOT_SHARED_YET_WORDS, NOT_THERE_WORDS, NO_ACCOUNT_WORDS, NO_COPY_WORDS, OTHER_SHARER_WORDS, PAUSED_FOR_YOU_WORDS, RESTORED_WORDS,
-  RESTORE_FAILED_WORDS, UNSURE_REMOVE_WORDS, UNSURE_SHARE_WORDS, YOURSELF_WORDS, approvalWords, archivedWords, askedWords, blockOf, endsWords, hasOtherWays,
+  RESTORE_FAILED_WORDS, UNSURE_FIX_WORDS, UNSURE_REMOVE_WORDS, UNSURE_SHARE_WORDS, YOURSELF_WORDS, approvalWords, archivedWords, askedWords, blockOf, endsWords, hasOtherWays,
   parseCheck, removedWords, sharedAlready, sharedWords,
 } from "./appShareModel";
-import { invalidate } from "@/lib/dataCache";
-
-import { type LifetimeInstall, type LifetimeWrite, createLifetimeFlow, keepPackage, lifetimeKey, parseInstall, restorePackage } from "./packageLifetime";
+import { type LifetimeInstall, type LifetimeWrite, createLifetimeFlow, keepPackage, lifetimeChanged, parseInstall, restorePackage } from "./packageLifetime";
 
 const JSON_HEAD = { "Content-Type": "application/json" };
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -102,6 +100,8 @@ export interface ShareView {
   /** An act, "Keep", "Restore" or an ask runs. */
   busy: boolean;
   step: Step;
+  /** How many acts are done. The tab of the roles reads again when it goes up. */
+  acts: number;
   /** What the last act did. */
   notice: string | null;
   /** Why "Keep", "Restore" or the ask did not work. */
@@ -109,7 +109,7 @@ export interface ShareView {
 }
 
 export const FIRST_SHARE_VIEW: ShareView = {
-  found: null, archived: null, after: null, old: false, reading: true, busy: false, step: { kind: "pick" }, notice: null, problem: null,
+  found: null, archived: null, after: null, old: false, reading: true, busy: false, step: { kind: "pick" }, acts: 0, notice: null, problem: null,
 };
 
 export interface ShareFlow {
@@ -131,7 +131,7 @@ export interface ShareFlow {
 const PICK: Step = { kind: "pick" };
 
 export function createShareFlow(
-  pkg: string, opts: { onChange: (v: ShareView) => void; onDone?: () => void; fetchImpl?: typeof fetch },
+  pkg: string, opts: { onChange: (v: ShareView) => void; fetchImpl?: typeof fetch },
 ): ShareFlow {
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   /** The last answer of Keep or Restore. The flow of the bar keeps the sentence only, and the status decides here too. */
@@ -183,7 +183,9 @@ export function createShareFlow(
     if (mine !== page) return;
     if (lost && view.found?.kind === "ok") return set({ reading: false, old: true });
     want = at;
-    set({ found: got, archived, after: at, old: false, reading: false });
+    // This read says what stands, so "we do not know" is not true any more.
+    const problem = view.problem === UNSURE_FIX_WORDS && archived !== "unknown" ? null : view.problem;
+    set({ found: got, archived, after: at, old: false, reading: false, problem });
   }
 
   /** The step after an answer that is no card. */
@@ -233,22 +235,22 @@ export function createShareFlow(
     const now = view.found?.kind === "ok" && !view.old ? view.found.data : null;
     const own = now?.installs.find((i) => i.kind === "private");
     if (own && (offer === "restore" || own.endsAt === null)) {
-      invalidate(lifetimeKey(pkg));
+      lifetimeChanged(pkg);
       return true;
     }
     const why = status > 0 && status < 500 ? life.state().problem : null;
-    const same = !now || view.archived === "unknown" || blockOf(now, view.archived)?.offer === offer;
+    // Nothing read the state, so no word says that the press failed. The refusal of the server is a fact.
+    const blind = !now || view.archived === "unknown";
+    const same = blind || blockOf(now, view.archived)?.offer === offer;
     // Something else stands now, for example an app with no copy. The block of the list says it.
-    set(same ? { busy: false, problem: why ?? (offer === "keep" ? KEEP_FAILED_WORDS : RESTORE_FAILED_WORDS) } : { busy: false, step: PICK });
+    set(same ? { busy: false, problem: why ?? (blind ? UNSURE_FIX_WORDS : offer === "keep" ? KEEP_FAILED_WORDS : RESTORE_FAILED_WORDS) } : { busy: false, step: PICK });
     return false;
   }
 
   /** The act stands. Say it, and read what it changed. */
   async function done(act: Act, who: Who, person: CardPerson | null): Promise<void> {
-    set({ busy: false, step: PICK, problem: null, notice: act === "share" && person ? sharedWords(person) : removedWords(person ?? who) });
-    if (!alive) return;
-    opts.onDone?.();
-    await read();
+    set({ busy: false, step: PICK, acts: view.acts + 1, problem: null, notice: act === "share" && person ? sharedWords(person) : removedWords(person ?? who) });
+    if (alive) await read();
   }
 
   /** Read what the act does now, and show it. `lead` says why a card shows again. */

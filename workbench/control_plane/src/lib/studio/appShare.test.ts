@@ -11,13 +11,16 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { peek, put } from "@/lib/dataCache";
+
 import real from "./__fixtures__/appShare.json";
 import { REFUSED_SHARE_WORDS, SIGNED_OUT_WORDS } from "./appAccess";
 import { type ShareView, createShareFlow } from "./appShare";
 import {
-  ASK_FAILED_WORDS, CHECK_FAILED_WORDS, KEEP_FAILED_WORDS, KEPT_WORDS, MOVED_WORDS, NOBODY_WORDS, NO_COPY_WORDS, NOTHING_SENT_WORDS, NOT_REMOVED_YET_WORDS, NOT_SHARED_YET_WORDS, NOT_THERE_WORDS,
-  OTHER_SHARER_WORDS, RESTORED_WORDS, UNSURE_SHARE_WORDS, YOURSELF_WORDS,
+  ASK_FAILED_WORDS, CHECK_FAILED_WORDS, KEEP_FAILED_WORDS, KEPT_WORDS, MOVED_WORDS, NOBODY_WORDS, NO_ACCOUNT_WORDS, NO_COPY_WORDS, NOTHING_SENT_WORDS, NOT_REMOVED_YET_WORDS, NOT_SHARED_YET_WORDS, NOT_THERE_WORDS,
+  OTHER_SHARER_WORDS, RESTORED_WORDS, UNSURE_FIX_WORDS, UNSURE_SHARE_WORDS, YOURSELF_WORDS,
 } from "./appShareModel";
+import { lifetimeKey } from "./packageLifetime";
 
 type Reply = { status: number; body: unknown } | "drop";
 const K = "@kiteandco.example";
@@ -46,11 +49,10 @@ function gateway(replies: Record<string, Reply[]>) {
 async function open(replies: Record<string, Reply[]> = {}) {
   const g = gateway(replies);
   const seen: ShareView[] = [];
-  let told = 0;
-  const flow = createShareFlow("p1", { onChange: (v) => seen.push(v), onDone: () => { told += 1; }, fetchImpl: g.fetchImpl });
+  const flow = createShareFlow("p1", { onChange: (v) => seen.push(v), fetchImpl: g.fetchImpl });
   await flow.read(null);
   g.calls.length = 0;
-  return { ...g, flow, seen, told: () => told, step: () => flow.view().step };
+  return { ...g, flow, seen, told: () => flow.view().acts, step: () => flow.view().step };
 }
 const CHECK = "POST /share/check", SHARE = "POST /share", GONE = `DELETE /share/${ROHAN_ID}`, LIST = "GET /audience";
 const OK: Reply = { status: 200, body: { people: [PRIYA.email] } };
@@ -143,6 +145,22 @@ describe("a removal", () => {
     await g.flow.press();
     expect(g.keys()).toEqual([CHECK, CHECK]);
     expect(g.step()).toMatchObject({ kind: "card", lead: MOVED_WORDS, card: { hash: "b".repeat(64) } });
+  });
+  it("a refusal of the second check stops the removal", async () => {
+    const g = await open({ [CHECK]: [real.unshareRole, { status: 403, body: { detail: "x" } }] });
+    await g.flow.start("unshare", ROHAN);
+    await g.flow.press();
+    expect(g.keys()).toEqual([CHECK, CHECK]);
+    expect(g.step()).toEqual({ kind: "stopped", words: REFUSED_SHARE_WORDS });
+  });
+  it("a share of an account with no id sends no DELETE", async () => {
+    const b = real.unshareRole.body;
+    const none = { status: 200, body: { ...b, asked: [{ ...b.asked[0], people: [{ ...b.asked[0].people[0], user_id: null, active: false }] }] } };
+    const g = await open({ [CHECK]: [none] });
+    await g.flow.start("unshare", ROHAN);
+    await g.flow.press();
+    expect(g.keys()).toEqual([CHECK, CHECK]);
+    expect(g.step()).toMatchObject({ kind: "refused", words: NO_ACCOUNT_WORDS, offer: null });
   });
   it("another tab took it back already: the end is the same, and the list reads", async () => {
     const g = await open({ [CHECK]: [real.unshareRole, real.unshareNobody] });
@@ -270,6 +288,12 @@ describe("a refusal", () => {
     const g = await open({ [LIST]: [real.archivedAudience], "GET /lifetime": [real.archivedLife] });
     expect(g.flow.view().archived).toEqual({ until: real.archivedLife.body.install.restore_until });
   });
+  it("somebody approved the version meanwhile: the card comes, and nobody is asked again", async () => {
+    const g = await open({ [CHECK]: [real.codeWaits, real.shareNew], "POST /versions/1/approval": [no(409, "review_conflict", { review_status: "approved" })] });
+    await g.flow.start("share", PRIYA);
+    await g.flow.fix("approval");
+    expect(g.step()).toMatchObject({ kind: "card", lead: null });
+  });
   it("code with no approval: ask one time, and say that it waits", async () => {
     const ASK = "POST /versions/1/approval";
     const g = await refused(real.codeWaits, { [ASK]: ["drop", { status: 200, body: {} }] });
@@ -279,6 +303,93 @@ describe("a refusal", () => {
     await g.flow.fix("approval");
     expect(g.step()).toMatchObject({ offer: null, words: "We asked for the approval of version 1. Share the app when it is approved." });
     for (const state of ["pending", "rejected"]) expect((await refused(no(409, "approval_required", { version: 1, review_status: state }))).step()).toMatchObject({ offer: null });
+  });
+});
+
+describe("an answer that nobody read", () => {
+  it.each(["keep", "restore"] as const)("%s with a lost answer and a lost read is not known, and a read clears the words", async (offer) => {
+    const start = offer === "keep" ? real.notKeptAudience : real.archivedAudience;
+    for (const bad of ["drop", { status: 502, body: {} }] as Reply[]) {
+      const g = await open({ [LIST]: [start, "drop", start], "GET /lifetime": [real.archivedLife], [`POST /${offer}`]: [bad] });
+      await g.flow.fix(offer);
+      expect(g.flow.view()).toMatchObject({ busy: false, old: true, problem: UNSURE_FIX_WORDS, notice: null });
+      await g.flow.read();
+      expect(g.flow.view()).toMatchObject({ old: false, problem: null });
+    }
+  });
+  it("a Restore with a lost answer and a failed read of the own copy is not known", async () => {
+    const g = await open({ [LIST]: [real.archivedAudience], "GET /lifetime": [real.archivedLife, "drop"], "POST /restore": ["drop"] });
+    await g.flow.fix("restore");
+    expect(g.flow.view()).toMatchObject({ busy: false, archived: "unknown", problem: UNSURE_FIX_WORDS });
+  });
+  it("a refusal of the server is known, also when no read follows", async () => {
+    const late: Reply = { status: 409, body: { detail: { code: "restore_closed", message: "The time to restore this install has ended." } } };
+    const g = await open({ [LIST]: [real.archivedAudience, "drop"], "GET /lifetime": [real.archivedLife], "POST /restore": [late] });
+    await g.flow.fix("restore");
+    expect(g.flow.view().problem).toBe("The time to restore this install has ended.");
+  });
+  it("a Keep that saved behind a lost answer drops both caches of the app", async () => {
+    const keys = [lifetimeKey("p1"), "studio:package-preview:pkg:p1"];
+    for (const k of keys) put(k, 1);
+    const g = await open({ [LIST]: [real.notKeptAudience, real.people], "POST /keep": ["drop"] });
+    await g.flow.fix("keep");
+    expect(keys.map((k) => peek(k))).toEqual([undefined, undefined]);
+  });
+});
+
+describe("a flow that is busy, or behind", () => {
+  /** A gateway that holds each answer of one call until `release`. */
+  const held = async (key: string, replies: Record<string, Reply[]>) => {
+    const g = gateway(replies);
+    let release = () => {};
+    const gate = new Promise<void>((ok) => { release = ok; });
+    const flow = createShareFlow("p1", { onChange: () => {}, fetchImpl: (async (input: string, init?: RequestInit) => {
+      const answer = await g.fetchImpl(input, init);
+      if (`${init?.method ?? "GET"} ${input}`.endsWith(key)) await gate;
+      return answer;
+    }) as unknown as typeof fetch });
+    await flow.read(null);
+    return { ...g, flow, release };
+  };
+  it("Cancel, Try again and Keep do nothing while a share runs", async () => {
+    const g = await held("/share", { [CHECK]: [real.shareNew], [SHARE]: [OK] });
+    await g.flow.start("share", PRIYA);
+    const run = g.flow.press();
+    const n = g.calls.length;
+    g.flow.cancel();
+    await g.flow.again();
+    await g.flow.fix("keep");
+    expect([g.flow.view().busy, g.flow.view().step.kind, g.calls.length]).toEqual([true, "card", n]);
+    g.release();
+    await run;
+    expect(g.flow.view().notice).toContain("has your share now");
+  });
+  it("one press of Keep sends one, and a double press of Check again reads once", async () => {
+    const g = await open({ [LIST]: [real.notKeptAudience, real.people], "POST /keep": [{ status: 200, body: {} }] });
+    await Promise.all([g.flow.fix("keep"), g.flow.fix("keep")]);
+    expect(g.count("POST /keep")).toBe(1);
+    const lost = await open({ [CHECK]: [real.shareNew, "drop", shared], [SHARE]: ["drop"] });
+    await lost.flow.start("share", PRIYA);
+    await lost.flow.press();
+    await Promise.all([lost.flow.again(), lost.flow.again()]);
+    expect(lost.count(CHECK)).toBe(3);
+  });
+  it("a page answer that comes late never covers a newer read", async () => {
+    const id = "e931faa4-d292-42e3-bcc8-984989ff359f";
+    const g = await held(`after=${id}`, { [`GET /audience?after=${id}`]: [real.teamPeople] });
+    const late = g.flow.read(id);
+    await g.flow.read(null);
+    g.release();
+    await late;
+    expect(g.flow.view()).toMatchObject({ after: null, reading: false, found: { data: { people: [{ name: "Karthik Iyer" }, { name: "Rohan Mehta" }, { name: "Vikram Das" }] } } });
+  });
+  it("a page with nobody left starts again at the first one", async () => {
+    const id = "e931faa4-d292-42e3-bcc8-984989ff359f";
+    const g = await open({ [`GET /audience?after=${id}`]: [{ status: 200, body: { ...real.people.body, people: [] } }] });
+    await g.flow.read(id);
+    expect(g.keys()).toEqual([`GET /audience?after=${id}`, LIST]);
+    expect(g.flow.view().after).toBeNull();
+    expect(g.flow.view().found).toMatchObject({ data: { people: [{}, {}, {}] } });
   });
 });
 

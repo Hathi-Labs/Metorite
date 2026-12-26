@@ -15,8 +15,9 @@ import real from "./__fixtures__/appShare.json";
 import { parseAudience, personHits } from "./appAccessModel";
 import {
   type Card, type CardPerson, approvalWords, archivedWords, blockOf, cardFacts, cardNotes, cardTitle, endsWords, parseCheck, personName, personWords, removedWords,
-  sharedAlready, sharedWords,
+  buttonShows, mayShareApp, rolesKnown, shareHits, sharedAlready, sharedWords, showsRolesTab,
 } from "./appShareModel";
+import { NO_ACCESS } from "../access";
 
 const card = (key: "shareNew" | "nobody" | "noStudio" | "guest" | "already" | "shareRole" | "unshareRole" | "teamFront" | "teamKeeps" | "paused" | "pausedShared" | "pausedUnshare"): Card =>
   parseCheck(real[key].body, real[key].body.act as Card["act"])!;
@@ -51,6 +52,20 @@ describe("a card of a share", () => {
       "Your share waits. It opens the app when this person has AI Studio."]);
     expect(say(card("guest"))).toContain("This person is a guest in your company.");
     expect(sharedWords(card("noStudio").person!)).toBe("Vikram Das has your share now. Metorite sent no message. An admin of your company must still give this person AI Studio.");
+  });
+  it("no fact says that a person with no AI Studio opens the app now", () => {
+    const FIRST = "This person has no AI Studio, so cannot open the app yet. An admin of your company can give it.";
+    expect(say(card("noStudio"), false)).toEqual([FIRST, "Your share waits. It opens the app when this person has AI Studio.",
+      "With AI Studio, this person can look at the app. Only you can add, change or delete its records."]);
+    const team = person(card("teamFront"), { hasStudio: false });
+    expect(say(team, false)).toEqual([FIRST, "When this person has AI Studio, the app opens through the team Operations.",
+      "Your share changes nothing now, because that way comes first.", "With AI Studio, this person can look at the app. Only you can add, change or delete its records."]);
+    const everyone = person(team, { opens: { through: "org", team: null, version: 1 }, gets: { through: "share", team: null, version: 1 }, roles: ["manager"], canSave: true, canDelete: false });
+    expect(say(everyone)).toEqual([FIRST, "When this person has AI Studio, the app opens with everyone in the company.", "After this, it opens from your share.",
+      "With AI Studio and the role Manager, this person can add or change some records, but cannot delete any."]);
+    for (const c of [card("noStudio"), team, everyone]) for (const on of [true, false, null]) for (const words of [...say(c, on), ...cardNotes(c)]) {
+      if (/ has the app| can (look|add|delete)|gets each|sees /.test(words)) expect(words).toMatch(/^(With|When this person has) AI Studio/);
+    }
   });
   it("a person who has the app in another way", () => {
     expect(say(card("teamFront")).slice(0, 2)).toEqual(["This person has the app already, through the team Operations.", "Your share changes nothing now, because that way comes first."]);
@@ -108,6 +123,12 @@ describe("a card of a removal", () => {
 
 describe("reading an answer", () => {
   it("nobody gives a card with no person", () => expect(card("nobody")).toEqual({ act: "share", version: 1, paused: false, hash: null, person: null }));
+  it("a paused answer with a fact that nobody can know gives no card", () => {
+    const p = real.paused.body;
+    for (const over of [{ roles: [] }, { can_save: false }, { can_delete: false }]) {
+      expect(parseCheck({ ...p, asked: [{ ...p.asked[0], people: [{ ...p.asked[0].people[0], ...over }] }] }, "share"), JSON.stringify(over)).toBeNull();
+    }
+  });
   it("a body that does not read gives no card", () => {
     const good = real.shareNew.body;
     const one = good.asked[0].people[0];
@@ -118,6 +139,37 @@ describe("reading an answer", () => {
     expect(parseCheck(good, "unshare")).toBeNull();
     expect(parseCheck({ ...good, asked: [...good.asked, ...good.asked] }, "share")).toBeNull();
     expect(parseCheck({ ...good, asked: [{ ...good.asked[0], result: "many", people: [one, one] }] }, "share")).toBeNull();
+  });
+});
+
+describe("the window", () => {
+  const who = (over: object) => ({ ...NO_ACCESS, authenticated: true, ...over });
+  it("only a member with the right to publish may share", () => {
+    expect(mayShareApp(who({ capabilities: ["studio:publish"] }))).toBe(true);
+    expect(mayShareApp(who({ capabilities: ["studio"], role: "admin" }))).toBe(false);
+    // Before the session answers, no word says that the right is missing.
+    expect(mayShareApp(NO_ACCESS)).toBe(true);
+  });
+  it("the tab of the roles needs the right, the roles on and an audience", () => {
+    const data = page("people");
+    expect(showsRolesTab(true, "on", data)).toBe(true);
+    for (const roles of ["off", "failed", "loading"] as const) expect(showsRolesTab(true, roles, data)).toBe(false);
+    expect([showsRolesTab(false, "on", data), showsRolesTab(true, "on", null)]).toEqual([false, false]);
+    expect((["on", "off", "failed", "loading"] as const).map(rolesKnown)).toEqual([true, false, null, null]);
+  });
+  it("the field leaves out the reader, and each person that the reader shares with", () => {
+    const entry = (subject: string) => ({ subject, displayName: subject, kind: "person" as const });
+    const data = page("people");
+    const theirs = { ...data, people: data.people.map((p, i) => (i === 0 ? { ...p, mine: false } : p)) };
+    const entries = ["asha@x.test", "new@x.test", ...data.people.map((p) => p.email)].map(entry);
+    expect(shareHits(entries, data, " Asha@X.test ").map((h) => h.id)).toEqual(["new@x.test"]);
+    // The share of somebody else stays in the field, and the card says why the reader cannot add one.
+    expect(shareHits(entries, theirs, "asha@x.test").map((h) => h.id)).toEqual(["new@x.test", data.people[0].email]);
+    expect(shareHits(entries, null, "asha@x.test")).toHaveLength(4);
+  });
+  it("the button shows for the sharing at once, and without it only when the roles are on", () => {
+    expect([null, false, true].map((on) => buttonShows(true, on))).toEqual([true, true, true]);
+    expect([null, false, true].map((on) => buttonShows(false, on))).toEqual([false, false, true]);
   });
 });
 

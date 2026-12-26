@@ -45,6 +45,12 @@ const text = (v: unknown): string | null => (typeof v === "string" && v ? v : nu
 /** The cache key of the lifetime of one package. */
 export const lifetimeKey = (pkg: string): string => `studio:package-lifetime:${pkg}`;
 
+/** The install of the reader changed. Drop each cached answer that reads it, so the bar and the page read again. */
+export function lifetimeChanged(pkg: string): void {
+  invalidate(lifetimeKey(pkg));
+  invalidate(`studio:package-preview:pkg:${pkg}`);
+}
+
 /** The install of the wire, or null when the body is not one. */
 export function parseInstall(body: unknown): LifetimeInstall | null {
   if (!isObject(body) || !isObject(body.install)) return null;
@@ -192,8 +198,7 @@ export function createLifetimeFlow(pkg: string, deps: FlowDeps) {
         set({ ...state, busy: false, problem: end.message });
         return false;
       }
-      invalidate(lifetimeKey(pkg));
-      invalidate(`studio:package-preview:pkg:${pkg}`);
+      lifetimeChanged(pkg);
       set({ busy: false, kept: verb === "keep" ? true : state.kept, problem: null });
       return true;
     },

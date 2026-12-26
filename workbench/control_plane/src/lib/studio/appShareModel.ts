@@ -15,7 +15,11 @@
  */
 import { productName } from "@/lib/brand";
 
-import { type Audience, type SharedPerson, PUBLISH_THEN_SHARE, ROLES_TAB, andList, roleName, shown } from "./appAccessModel";
+import type { SearchHit } from "@/components/ui/SearchPicker";
+import { type Access, hasCapability } from "@/lib/access";
+import type { DirectoryEntry } from "@/lib/rooms";
+
+import { type Audience, type SharedPerson, PUBLISH_THEN_SHARE, ROLES_TAB, andList, personHits, roleName, shown } from "./appAccessModel";
 import { dayText } from "./packageLifetime";
 
 export type Act = "share" | "unshare";
@@ -134,17 +138,20 @@ export interface Fact {
   warn?: boolean;
 }
 
-/** What the person may do with the records. `on` says if the roles are on: null is not known, and then a card says nothing. */
+/**
+ * What the person may do with the records. `on` says if the roles are on: null is not known, and then a card says nothing.
+ * A person with no AI Studio can do nothing yet, so each right names that condition first.
+ */
 function rightsWords(p: CardPerson, on: boolean | null): Fact[] {
   if (p.roles === null || on === null) return [];
-  if (!on) return [{ words: "This person can look at the app. Only you can add, change or delete its records." }];
+  if (!on) return [{ words: `${p.hasStudio ? "This person" : "With AI Studio, this person"} can look at the app. Only you can add, change or delete its records.` }];
   if (p.roles.length === 0) {
     return [{ words: `This person has no role, so cannot add, change or delete records. Some records can stay hidden too. You give a role under "${ROLES_TAB}".` }];
   }
   const can = p.canSave && p.canDelete ? "can add, change and delete some records"
     : p.canSave ? "can add or change some records, but cannot delete any"
     : p.canDelete ? "can delete some records, but cannot add or change any" : "cannot add, change or delete records";
-  return [{ words: `With ${rolesWords(p.roles)}, this person ${can}.` }];
+  return [{ words: `With ${p.hasStudio ? "" : "AI Studio and "}${rolesWords(p.roles)}, this person ${can}.` }];
 }
 
 /** Is there nothing to share, because the person has the share already? */
@@ -159,8 +166,9 @@ function shareFacts(p: CardPerson, card: Card, on: boolean | null): Fact[] {
   if (card.paused || !p.gets) return out;
   if (!p.opens) out.push({ words: p.hasStudio ? "This person does not have the app now. Your share gives it." : "Your share waits. It opens the app when this person has AI Studio." });
   else {
-    out.push({ words: `This person has the app already, ${wayWords(p.opens, card.version)}` });
-    out.push(p.gets.through === "share" ? { words: "After this, the person has the app from you." }
+    // With no AI Studio the way is there, but it opens nothing yet. So no word says that the person has the app.
+    out.push({ words: `${p.hasStudio ? "This person has the app already," : "When this person has AI Studio, the app opens"} ${wayWords(p.opens, card.version)}` });
+    out.push(p.gets.through === "share" ? { words: p.hasStudio ? "After this, the person has the app from you." : "After this, it opens from your share." }
       : { words: "Your share changes nothing now, because that way comes first.", warn: true });
   }
   return [...out, ...rightsWords(p, on)];
@@ -205,12 +213,37 @@ export function cardNotes(card: Card): string[] {
   if (sharedAlready(card)) return [];
   // For a paused app the way after the pause is not known, so no note promises a version.
   const front = card.person?.gets?.through !== "share";
+  const who = card.person?.hasStudio === false ? "With AI Studio, this person" : "This person";
   return [
-    ...(front ? [] : ["This person gets each new version when you publish it. If a new version holds program code, somebody must approve it first. The app may not run for this person until then."]),
-    "This person sees real records only, and not your sample rows.",
+    ...(front ? [] : [`${who} gets each new version when you publish it. If a new version holds program code, somebody must approve it first. The app may not run for this person until then.`]),
+    `${who} sees real records only, and not your sample rows.`,
     `${quiet} Tell this person yourself.`,
   ];
 }
+
+// ── The window ─────────────────────────────────────────────────────────────
+
+/** The roles of the app: on, off, still loading, or a read that failed. */
+export type RolesState = "loading" | "on" | "off" | "failed";
+
+/** Are the roles on? Null while that is not known. */
+export const rolesKnown = (roles: RolesState): boolean | null => (roles === "on" ? true : roles === "off" ? false : null);
+
+/**
+ * May the reader share? An admin role holds the right as a pattern, so `hasCapability` decides, and not the raw list. Before
+ * the session answers it is true, so no word says that a right is missing. The server checks each act.
+ */
+export const mayShareApp = (access: Access): boolean => !access.authenticated || hasCapability(access, "studio:publish");
+
+/** Does the window show the tab of the roles? With no right, the first tab says it once, and the other tab would say the same. */
+export const showsRolesTab = (mayShare: boolean, roles: RolesState, data: Audience | null): boolean => mayShare && roles === "on" && data !== null;
+
+/** Does the bar show the button? With the sharing on, always. Else when the roles are on. `on` is null while that is not known. */
+export const buttonShows = (share: boolean, on: boolean | null): boolean => share || on === true;
+
+/** The people that the field offers: not the reader, and not a person that the reader shares with already. */
+export const shareHits = (entries: readonly DirectoryEntry[], data: Audience | null, me: string): SearchHit[] =>
+  personHits(entries, [...(data?.people ?? []).filter((p) => p.mine).map((p) => p.email), me.trim().toLowerCase()]);
 
 // ── The list of people ─────────────────────────────────────────────────────
 
@@ -245,6 +278,8 @@ export const LIST_OLD_WORDS = "The list below did not load again, so it can be o
 export const LIST_FAILED_WORDS = "We could not load who can use this app.";
 export const KEEP_FAILED_WORDS = "The end date is still there. Try again.";
 export const RESTORE_FAILED_WORDS = "The restore did not work. Try again.";
+/** Keep or Restore gave no answer, and no read says what stands. The button reads "Try again" beside it. */
+export const UNSURE_FIX_WORDS = "The connection dropped, so we do not know if this worked. Try again.";
 export const ASK_FAILED_WORDS = "We could not ask for the approval. Try again.";
 export const CANNOT_ASK_WORDS = "Nobody can approve this version here. Ask the assistant in AI Studio what to change.";
 export const KEPT_WORDS = "The end date is gone.";

@@ -25,7 +25,7 @@ import { REFUSED_SHARE_WORDS, SIGNED_OUT_WORDS } from "@/lib/studio/appAccess";
 import { shown, subjectName } from "@/lib/studio/appAccessModel";
 import type { ShareView, Step, Who } from "@/lib/studio/appShare";
 import {
-  type Act, type Block, LIST_FAILED_WORDS, LIST_OLD_WORDS, NOT_THERE_WORDS, blockOf, cardFacts, cardNotes, cardTitle, personName, personWords, sharedAlready,
+  type Act, type Block, LIST_FAILED_WORDS, LIST_OLD_WORDS, NOT_THERE_WORDS, UNSURE_FIX_WORDS, blockOf, cardFacts, cardNotes, cardTitle, personName, personWords, sharedAlready,
 } from "@/lib/studio/appShareModel";
 
 type Offer = "keep" | "restore" | "approval";
@@ -48,6 +48,9 @@ export interface ShareTabProps {
 }
 
 const OFFERS: Readonly<Record<Offer, string>> = { keep: "Keep", restore: "Restore", approval: "Ask for approval" };
+
+/** The words of the button of an offer. When nobody knows if the last press worked, it is the same press again. */
+const offerWords = (offer: Offer, view: ShareView): string => (view.problem === UNSURE_FIX_WORDS ? "Try again" : OFFERS[offer]);
 
 /** The words of a step with no card, and the one button that helps. */
 function Asked({ words, problem, button }: { words: string; problem: string | null; button: React.ReactNode }) {
@@ -103,7 +106,7 @@ function Panel({ step, view, rolesOn, panelId, onPress, onAgain, onFix, onCancel
           <Button type="button" variant="primary" size="sm" className={TOUCH} loading={view.busy} onClick={onAgain}>{step.settle ? "Check again" : "Try again"}</Button>
         ) : null}
         {step.kind === "refused" && step.offer ? (
-          <Button type="button" variant="primary" size="sm" className={TOUCH} loading={view.busy} onClick={() => onFix(step.offer as Offer)}>{OFFERS[step.offer]}</Button>
+          <Button type="button" variant="primary" size="sm" className={TOUCH} loading={view.busy} onClick={() => onFix(step.offer as Offer)}>{offerWords(step.offer, view)}</Button>
         ) : null}
         {card && !nothing ? (
           <Button type="button" variant={step.act === "share" ? "primary" : "destructive"} size="sm" className={TOUCH} loading={view.busy} onClick={onPress}>
@@ -158,7 +161,7 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
           {stopped === null && view.notice ? <p aria-hidden className="break-words text-sm text-success">{view.notice}</p> : null}
           {stopped === null && block ? (
             <Asked words={block.words} problem={view.problem} button={block.offer ? (
-              <Button id={ids.fix} type="button" variant="secondary" size="sm" className={TOUCH} loading={view.busy || (block.offer === "read" && view.reading)} onClick={() => (block.offer === "read" ? p.onReadAgain() : p.onFix(block.offer as Offer))}>{block.offer === "read" ? "Try again" : OFFERS[block.offer]}</Button>
+              <Button id={ids.fix} type="button" variant="secondary" size="sm" className={TOUCH} loading={view.busy || (block.offer === "read" && view.reading)} onClick={() => (block.offer === "read" ? p.onReadAgain() : p.onFix(block.offer as Offer))}>{block.offer === "read" ? "Try again" : offerWords(block.offer, view)}</Button>
             ) : null} />
           ) : null}
           {stopped === null && !block ? (

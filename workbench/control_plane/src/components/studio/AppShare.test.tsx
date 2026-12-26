@@ -13,13 +13,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import AppAccessButton, { RolesPart } from "@/components/studio/AppAccessDialog";
+import AppAccessButton, { AppAccessDialog, AppShareDialog, RolesPart, accessWindow } from "@/components/studio/AppAccessDialog";
 import { type ShareTabProps, ShareTab, focusIds, shareIds } from "@/components/studio/AppShare";
 import real from "@/lib/studio/__fixtures__/appShare.json";
 import { REFUSED_SHARE_WORDS } from "@/lib/studio/appAccess";
 import { type Audience, parseAudience } from "@/lib/studio/appAccessModel";
 import { FIRST_SHARE_VIEW, type ShareView } from "@/lib/studio/appShare";
-import { type Card, LIST_FAILED_WORDS, LIST_OLD_WORDS, MOVED_WORDS, parseCheck } from "@/lib/studio/appShareModel";
+import { type Card, LIST_FAILED_WORDS, LIST_OLD_WORDS, MOVED_WORDS, UNSURE_FIX_WORDS, parseCheck } from "@/lib/studio/appShareModel";
 import { SHARE_ON } from "@/lib/studio/shareFlag";
 
 const nothing = () => {};
@@ -153,6 +153,17 @@ describe("the focus after a step", () => {
   });
 });
 
+describe("an answer that is not known", () => {
+  it("offers Try again, and not the first word of the button", () => {
+    const problem = UNSURE_FIX_WORDS;
+    const html = draw(of({ problem }, audience("notKeptAudience")));
+    expect(text(html)).toContain(problem);
+    expect(buttons(html)).toEqual(["Try again"]);
+    const step = { kind: "refused", act: "share", who, words: "Why.", offer: "keep", version: null } as const;
+    expect(buttons(draw(of({ step, problem })))).toEqual(["Back", "Try again"]);
+  });
+});
+
 describe("the switch", () => {
   it("is off by default, and the button is then as before: nothing before the server says that the roles are on", () => {
     expect(SHARE_ON).toBe(false);
@@ -160,6 +171,14 @@ describe("the switch", () => {
     expect(text(renderToStaticMarkup(createElement(AppAccessButton, { pkg: "p", name: "x", share: true })))).toContain("Who can use this app");
     const src = readFileSync(fileURLToPath(new URL("../../lib/studio/shareFlag.ts", import.meta.url)), "utf8");
     expect(src).toContain('process.env.NEXT_PUBLIC_STUDIO_SHARE === "1"');
+  });
+  it("the switch picks the window, and an act of the share reads the roles again", () => {
+    const at = (share: boolean) => accessWindow(share, { pkg: "p", name: "x", onClose: nothing }).type;
+    expect([at(true), at(false)]).toEqual([AppShareDialog, AppAccessDialog]);
+    // No effect runs here, so the test reads the two lines that carry the count of the flow to the roles.
+    const src = readFileSync(fileURLToPath(new URL("./AppAccessDialog.tsx", import.meta.url)), "utf8");
+    expect(src).toContain("share turn={view.acts} />");
+    expect(src).toContain("if (turn > 0) void flow.current?.refresh(); }, [turn]);");
   });
   it("with no install, the tab of the roles names the tab of the share", () => {
     const none = { ...audience("people"), installs: [] };

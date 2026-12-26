@@ -35,6 +35,8 @@ Out: teams and Everyone (SHARE-3a-2b), a new route, a server change, the transfe
 
 - The owner picks a person. The window calls `share/check` with that address, and shows a card.
 - The card says the name, the address, AI Studio, guest, how the person has the app, and what changes.
+- For a person with no AI Studio, each right and each way of the card names AI Studio as the condition.
+- When Keep or Restore gives no answer and no read works, the window says that it does not know the result.
 - With the roles on, the card says the roles, and if the person may save or delete. With the roles off, it says no word about roles.
 - For a paused app, the card says that this is not known.
 - The card says that later versions come at once. It says that a later version with code needs approval.
@@ -64,6 +66,7 @@ After each act, the window reads the audience and each roles section again. So a
 
 - When only some objects need an update, the bar names both ways: an update and a role.
 - A label that is plural already stays, so "Customers" does not become "Customerses".
+  "Lens", "Gas", "Canvas", "Alias" and "GPS" still take their ending.
 - After a lost answer, the words are true for an addition and for a removal.
 - A form that cannot be saved says its reason one time, under the field.
 

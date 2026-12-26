@@ -16,7 +16,7 @@ import { clearAll } from "@/lib/dataCache";
 
 import real from "./__fixtures__/appAccess.json";
 import {
-  CHANGED_WORDS, FULL_WORDS, GONE_WORDS, LOAD_WORDS, MARKED_WORDS, NOT_SAVED_WORDS, REFUSED_WORDS, SAME_CHANGE_WORDS,
+  CHANGED_WORDS, FULL_WORDS, GONE_WORDS, LOAD_WORDS, MARKED_WORDS, OWN_CHANGE_WORDS, NOT_SAVED_WORDS, REFUSED_WORDS, SAME_CHANGE_WORDS,
   SAVED_WORDS, SIGNED_OUT_WORDS, UNSURE_WORDS, WAITS_WORDS, createRolesFlow, markKey, readAudience, rolesState,
 } from "./appAccess";
 import { serverForm } from "./appAccessModel";
@@ -379,5 +379,31 @@ describe("the owner changes who has the app in the other tab", () => {
     await save;
     expect(puts(g)).toHaveLength(1);
     expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
+  });
+  it("a 409 after the own act names that act, also when the act ends during the read after the 409", async () => {
+    const during = await open({ manager: [`rohan${K}`], accountant: ["org"] });
+    const save = during.flow.add("manager", "org", "x");
+    change(during);
+    await during.flow.refresh();
+    during.state.next.PUT.push(real.stale);
+    await save;
+    // The PUT of this save went out before the act, so its answer is the 200 or the 409 of the server.
+    expect(during.flow.view().problem?.words ?? OWN_CHANGE_WORDS).toBe(OWN_CHANGE_WORDS);
+
+    const g = gateway({ manager: [`rohan${K}`], accountant: ["org"] });
+    let act: (() => Promise<void>) | null = null;
+    let put = false;
+    const flow = createRolesFlow(PKG, "private", { onChange: () => {}, share: true, fetchImpl: (async (input: string, init?: RequestInit) => {
+      if (init?.method === "PUT") put = true;
+      else if (put && act) { const run = act; act = null; await run(); }
+      return g.fetchImpl(input, init);
+    }) as unknown as typeof fetch });
+    await flow.load();
+    act = () => flow.refresh();
+    g.state.next.PUT.push(real.stale);
+    await flow.add("manager", "org", "x");
+    expect(flow.view().problem).toEqual({ words: OWN_CHANGE_WORDS, next: "retry" });
+    await flow.retry();
+    expect(flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
   });
 });

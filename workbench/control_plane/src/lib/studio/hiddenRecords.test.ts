@@ -145,7 +145,10 @@ describe("the picker of a relation", () => {
     expect(say(CHANGED, "job")).toBe("You cannot see Jobs, so you cannot pick one here. Ask the owner of the app to update it.");
     // A label that is plural already gets no second ending.
     const word = (label: string) => /cannot see (\S+),/.exec(say(MIXED, "job", [{ ...JOB, label }, MAT])!)![1];
-    expect(["Customers", "Class", "Status", "Box"].map(word)).toEqual(["Customers", "Classes", "Statuses", "Boxes"]);
+    const PLURAL = ["Customers", "Jobs", "Invoices", "Companies", "Records", "Inspections", "Days", "NDAs", "Series"];
+    expect(PLURAL.map(word)).toEqual(PLURAL);
+    expect(["Class", "Status", "Box", "Lens", "Gas", "Canvas", "Alias", "GPS", "Address"].map(word))
+      .toEqual(["Classes", "Statuses", "Boxes", "Lenses", "Gases", "Canvases", "Aliases", "GPSes", "Addresses"]);
     const { changed: _mark, ...old } = NOTHING;
     expect(say({ owner: false, can: parseCan({ job: old }) }, "job")).toBe("You cannot see Jobs, so you cannot pick one here. Ask the owner of the app.");
     const named = (label: string) => say(MIXED, "job", [{ ...JOB, label } as ObjectRow, MAT]);

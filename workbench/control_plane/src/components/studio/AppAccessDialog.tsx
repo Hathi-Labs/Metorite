@@ -43,11 +43,11 @@ import {
 } from "@/lib/studio/appAccess";
 import {
   type Audience, type Install, type RoleEntry, type SubjectKind,
-  NOT_SHARED, OPEN_TAB, PUBLISH_FIRST, PUBLISH_THEN_SHARE, ROLES_TAB, SHARE_THERE, andList, entriesOf, installHiddenWords, kindOf, personHits,
+  NOT_SHARED, OPEN_TAB, PUBLISH_FIRST, PUBLISH_THEN_SHARE, ROLES_TAB, SHARE_THERE, andList, entriesOf, installHiddenWords, kindOf,
   reachWords, roleHits, roleName, roleWords, sectionWords, shown, shownRoles, subjectName,
 } from "@/lib/studio/appAccessModel";
-import { hasCapability } from "@/lib/access";
 import { type ShareFlow, type ShareView, FIRST_SHARE_VIEW, createShareFlow } from "@/lib/studio/appShare";
+import { type RolesState, buttonShows, mayShareApp, rolesKnown, shareHits, showsRolesTab } from "@/lib/studio/appShareModel";
 import { SHARE_ON } from "@/lib/studio/shareFlag";
 
 const ICONS: Record<SubjectKind, string> = { everyone: "Building2", team: "Users", person: "User" };
@@ -382,19 +382,15 @@ const SHARE_TABS = [{ id: "open", label: OPEN_TAB }, { id: "roles", label: ROLES
  */
 export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: string; onClose: () => void }) {
   const { access } = useAccess();
-  // An admin role holds the right as a pattern, so the capabilities of the server decide, and not the raw list.
-  const mayShare = !access.authenticated || hasCapability(access, "studio:publish");
-  const me = access.email.trim().toLowerCase();
+  const mayShare = mayShareApp(access);
   const [view, setView] = useState<ShareView>(FIRST_SHARE_VIEW);
   const flow = useRef<ShareFlow | null>(null);
-  const [turn, setTurn] = useState(0);
   const [tab, setTab] = useState("open");
   const [directory] = useState(sharedDirectory);
-  /** The roles: on, off, still loading, or a read that failed. */
-  const [roles, setRoles] = useState<"loading" | "on" | "off" | "failed">("loading");
+  const [roles, setRoles] = useState<RolesState>("loading");
   const panel = useId();
   useEffect(() => {
-    const f = createShareFlow(pkg, { onChange: setView, onDone: () => setTurn((n) => n + 1) });
+    const f = createShareFlow(pkg, { onChange: setView });
     flow.current = f;
     void f.read(null);
     return () => { f.dispose(); flow.current = null; };
@@ -406,8 +402,7 @@ export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: stri
     return () => { alive = false; };
   }, [pkg, asked]);
   const data = view.found?.kind === "ok" ? view.found.data : null;
-  // With no right, the first tab says it once. The other tab would say the same.
-  const both = mayShare && roles === "on" && data !== null;
+  const both = showsRolesTab(mayShare, roles, data);
   const opens = !both || tab === "open";
   return (
     <Modal open onClose={onClose} title="Who can use this app" description={shown(name)} icon="Users" size="2xl">
@@ -415,11 +410,11 @@ export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: stri
         {both ? <Tabs tabs={SHARE_TABS} activeTab={tab} onTabChange={setTab} variant="underline" panelId={panel} /> : null}
         <div id={panel} role={both ? "tabpanel" : undefined} aria-labelledby={both ? `${panel}-tab-${tab}` : undefined} className="min-h-0 overflow-y-auto p-4">
           <div hidden={!opens}>
-            <AppShare view={view} mayShare={mayShare} rolesOn={roles === "on" ? true : roles === "off" ? false : null}
+            <AppShare view={view} mayShare={mayShare} rolesOn={rolesKnown(roles)}
               search={async (query) => {
-                const has = flow.current?.view().found;
-                const current = has?.kind === "ok" ? has.data.people.filter((x) => x.mine).map((x) => x.email) : [];
-                return personHits(await directory(query), [...current, me]);
+                const entries = await directory(query);
+                const now = flow.current?.view().found;
+                return shareHits(entries, now?.kind === "ok" ? now.data : null, access.email);
               }}
               onStart={(act, who) => void flow.current?.start(act, who)} onPress={() => void flow.current?.press()} onAgain={() => void flow.current?.again()}
               onFix={(offer) => void flow.current?.fix(offer)} onCancel={() => flow.current?.cancel()}
@@ -433,7 +428,7 @@ export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: stri
           </div>
           {both && data ? (
             <div hidden={opens}>
-              <RolesPart data={data} share roles={(scope) => <Roles key={scope} pkg={pkg} scope={scope} directory={directory} onClose={onClose} share turn={turn} />} />
+              <RolesPart data={data} share roles={(scope) => <Roles key={scope} pkg={pkg} scope={scope} directory={directory} onClose={onClose} share turn={view.acts} />} />
             </div>
           ) : null}
         </div>
@@ -442,22 +437,26 @@ export function AppShareDialog({ pkg, name, onClose }: { pkg: string; name: stri
   );
 }
 
+/** The window that the button opens. */
+export const accessWindow = (share: boolean, p: { pkg: string; name: string; onClose: () => void }) =>
+  (share ? <AppShareDialog {...p} /> : <AppAccessDialog {...p} />);
+
 /** The button of the owner bar. The caller mounts it for the owner only. It shows when the roles are on. With the sharing on, it always shows. */
 export default function AppAccessButton({ pkg, name, share = SHARE_ON }: { pkg: string; name: string; share?: boolean }) {
-  const [on, setOn] = useState(share);
+  /** The roles are on. Null while that is not known. */
+  const [on, setOn] = useState<boolean | null>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
     let alive = true;
     // With the sharing on, this read only makes the window open with its tabs.
-    rolesState(pkg).then((shows) => { if (alive) setOn(share || shows); }, () => { if (alive) setOn(share); });
+    rolesState(pkg).then((shows) => { if (alive) setOn(shows); }, () => { if (alive) setOn(false); });
     return () => { alive = false; };
-  }, [pkg, share]);
-  if (!on) return null;
+  }, [pkg]);
+  if (!buttonShows(share, on)) return null;
   return (
     <>
       <Button type="button" variant="secondary" size="sm" icon="Users" aria-haspopup="dialog" onClick={() => setOpen(true)}>Who can use this app</Button>
-      {open ? share ? <AppShareDialog pkg={pkg} name={name} onClose={() => setOpen(false)} />
-        : <AppAccessDialog pkg={pkg} name={name} onClose={() => setOpen(false)} /> : null}
+      {open ? accessWindow(share, { pkg, name, onClose: () => setOpen(false) }) : null}
     </>
   );
 }
