@@ -8574,6 +8574,8 @@ async def test_a_draft_that_the_sweep_sent_to_under_a_newer_status(
     comes during the sends, and its label step runs before the send lands. The
     repair sends to no draft, so the newer status stays open: no sync learns that
     "Done", and a later sweep takes it off."""
+    from gateway.routes.email.automation import label_sweep
+
     w = _fix_world(db, monkeypatch, flag="off", older=1)
     async with _as_member(db, db.org_b):
         draft = _newest(db, w, "drafts")
@@ -8581,6 +8583,9 @@ async def test_a_draft_that_the_sweep_sent_to_under_a_newer_status(
                          "at_once")
         await race.refused("DONE")
         w.server.remote[_pmid(db, draft)] = {"Needs Reply"}
+        # The draft goes first: a label that the writer puts on it stops our send.
+        monkeypatch.setattr(label_sweep, "sorted", lambda sends: sorted(
+            sends, key=lambda one: one[0] != _pmid(db, draft)), raising=False)
         assert await _sweep(w) == 1
         assert "Done" in w.server.remote[_pmid(db, draft)]
         await _stands(db, w)
@@ -8636,6 +8641,7 @@ async def test_the_second_send_names_only_the_mails_of_the_plan(
         w.server.calls.clear()
         assert await _sweep(w) == 1
     assert race.job is not None
+    assert _tries(db, w.thread) == (True, 1)  # the fault of the first read
     assert w.pmid in [pmid for pmid, *_ in w.server.calls]
     assert odd not in [pmid for pmid, *_ in w.server.calls]
     assert w.server.remote[odd] == {"Needs Reply"}
@@ -8863,3 +8869,41 @@ async def test_a_done_that_stays_beside_another_writer(db, monkeypatch, other):
         await _stands(db, w)
     assert _row(db, w.box, w.thread).status == "NEEDS_REPLY"
     assert not w.server.remote[w.pmid] & {"Done"}
+
+
+async def test_a_message_that_refuses_its_last_call_is_not_told():
+    """(6778) The second send can name one message two times. The last answer
+    decides whether the app must show what stays at the mail server."""
+    from gateway.routes.email.automation import stale_labels
+
+    fake = _Provider()
+    watched = stale_labels.WatchedProvider(fake)
+    for pmid in ("a", "b"):
+        await watched.set_labels(pmid, add=["Done"])
+    assert watched.told == {"a", "b"}
+
+    async def refuses(*_a, **_kw) -> None:
+        raise RuntimeError("busy")
+
+    fake.set_labels = refuses
+    with pytest.raises(RuntimeError):
+        await watched.set_labels("a", remove=["Done"])
+    assert watched.told == {"b"}
+
+
+async def test_a_label_that_stays_shows_once(db, monkeypatch):
+    """(6778) The app can show the label already. It keeps the other labels, and it
+    gets no second copy. The other mails stay as they are."""
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    _set_labels(db, w.mail, ["Newsletter"])
+    async with _as_member(db, db.org_b):
+        for _ in range(2):
+            async with _session(db) as s:
+                await stale_labels.show_more(s, w.box, {w.pmid: ["Done"]})
+    with db.admin_engine.connect() as c:
+        rows = dict(c.execute(text(
+            "SELECT id::text, categories FROM email_messages "
+            "WHERE thread_id = :t"), {"t": w.thread}).fetchall())
+    assert rows == {w.mail: ["Newsletter", "Done"], w.others[0]: ["FYI"]}
