@@ -269,6 +269,29 @@ async def test_a_load_adds_the_pack_through_the_one_guarded_builder(store, monke
     assert loader.record.holds() == ("email",)
 
 
+@pytest.mark.parametrize("multi", [False, True], ids=["one", "set"])
+async def test_a_loaded_tool_sends_clean_text_and_no_echo_title(multi, store) -> None:
+    """Task 4412. A pack that loads in the middle of a turn joins as a pack of
+    the start does. Mutation: ``_load`` or ``_load_set`` gives ``add_tools`` the
+    bare functions -> each tool has its echo titles again -> red."""
+    import inspect
+
+    loader = _loader(_record(), offered=("email",))
+    loader.multi = multi
+    live = _dummies(3)
+    with _in_run(loader):
+        await _call(loader, "email", live)
+    added = live[3:]
+    assert len(added) > 20, "non-vacuity"
+    args = 0
+    for item in added:
+        assert item.description == inspect.cleandoc(item.description), item.name
+        for key, prop in item.parameters()["properties"].items():
+            args += 1
+            assert prop.get("title") != key.title().replace("_", " "), (item.name, key)
+    assert args > 50, "non-vacuity"
+
+
 async def test_a_load_by_the_model_is_sticky_and_a_call_of_the_pack_keeps_it(
     store, monkeypatch,
 ) -> None:

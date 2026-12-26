@@ -2113,6 +2113,7 @@ Two guards need new code.
 **The budget (TS-4).**
 - `MAX_REQUEST_TOOLS` stays 110.
 - A new limit holds the schema tokens of each request at about 30 thousand. `_maf_mcp.schema_tokens` (`_maf_mcp.py:539`) measures them, as for `RUN_SCHEMA_TOKENS` (4000, `:142`).
+  - **A pack tool sends no title that repeats a name (task 4412, 2026-12-26).** `tool_packs.clean_descriptions` removes each schema title that only repeats the name of its argument. It acts on the packs of the turn, on a pack that loads in the turn, and on a found tool. The base tools of the run keep their titles. Those titles were 11% of the text of all pack tools. A title that a person wrote stays, and so does the schema of an MCP server. Fence: `test_one_assistant_measure_search.py::test_a_schema_loses_only_the_titles_that_repeat_a_name`.
 - The budget counts the request without its MCP tools: the base, the packs, the found tools and the rules blocks of the answers. MCP keeps its own budget, because its tools attach after layer (a′).
 - Only `find_tools` and layer (a′) refuse at the budget. A pack load by layer (a), (b) or (c) keeps the cap of 110 tools as its limit. The owner decides if the budget binds packs too.
 - A search adds at most 5 tools. A turn makes at most 3 searches and holds at most 15 found tools.

@@ -8553,21 +8553,75 @@ def clean_descriptions(tools: Sequence[Any]) -> list[Any]:
     ``stu_cap`` passed :data:`FIND_SCHEMA_TOKENS`. This is the one place that
     makes the text the same on each version. A tool with no text description,
     or whose description cannot be set, stays as it is. A changed tool is a
-    shallow copy, and the input is never changed."""
+    shallow copy, and the input is never changed.
+
+    Task 4412: the schema of each tool loses its echo titles too
+    (:func:`_plain_schema`)."""
     out = list(tools)
     for i, item in enumerate(out):
         text = getattr(item, "description", None)
-        if not isinstance(text, str) or not text:
-            continue
-        clean = inspect.cleandoc(text)
-        if clean == text:
+        clean = inspect.cleandoc(text) if isinstance(text, str) else text
+        schema = _plain_schema(item)
+        if clean == text and schema is None:
             continue
         try:  # a copy, so a module-level tool that other agents share keeps its text
             clone = copy.copy(item)
-            clone.description = clean
+            if clean != text:
+                clone.description = clean
+            if schema is not None:
+                clone._cached_parameters = schema
         except (AttributeError, TypeError):  # a frozen tool keeps its text
             continue
         out[i] = clone
+    return out
+
+
+def _plain_schema(item: Any) -> dict[str, Any] | None:
+    """The parameter schema of the MAF tool *item* with no echo title, or None
+    when nothing changes (task 4412).
+
+    Pydantic gives each argument a ``title`` made from its own name (``about``
+    gets ``"About"``), and the model gets its class name. They tell the model
+    nothing, and they were 11% of the text of all pack tools. A title that a
+    person wrote stays. Only a schema that MAF made from a pydantic model
+    changes: a mapping, such as the schema of an MCP server, stays as it came.
+
+    Take out nothing but ``title``. MAF checks a call with ``input_model``,
+    which never changes, and then with THIS schema: it reads ``required``,
+    ``additionalProperties``, ``properties``, ``enum`` and ``type``."""
+    model = getattr(item, "input_model", None)
+    if not isinstance(model, type) or not callable(getattr(item, "parameters", None)):
+        return None
+    try:
+        schema = item.parameters()
+    except Exception as exc:  # MAF meets the same fault when it sends the tool
+        _log.warning("tool_packs.schema_unread", error=type(exc).__name__)
+        return None
+    if not isinstance(schema, dict):
+        return None
+    plain = _no_echo(schema, model.__name__)
+    return plain if plain != schema else None
+
+
+def _no_echo(node: Any, name: str = "") -> Any:
+    """*node* of a JSON schema with each ``title`` out that repeats *name*, the
+    key of the node, or the title that pydantic makes from it. A ``title`` under
+    ``properties`` is an argument, never a label, so it stays."""
+    if isinstance(node, list):
+        return [_no_echo(child) for child in node]
+    if not isinstance(node, dict):
+        return node
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        if key == "title" and name and value in (
+                name, name.title().replace("_", " ").strip()):
+            continue
+        if key in ("properties", "$defs") and isinstance(value, dict):
+            out[key] = {k: _no_echo(v, str(k)) for k, v in value.items()}
+        elif key in ("default", "const", "enum", "examples"):
+            out[key] = value  # data, never a schema
+        else:
+            out[key] = _no_echo(value)
     return out
 
 
@@ -8581,6 +8635,14 @@ def _agent_shape(tools: Sequence[Any]) -> tuple[Any, ...]:
         _log.warning("tool_packs.load_refused", reason="normalize_tools")
         return ()
     return tuple(clean_descriptions(normalize_tools(list(tools))))
+
+
+def _sendable(tools: Sequence[Any]) -> list[Any]:
+    """*tools* as they join a request in the middle of a turn (task 4412):
+    :func:`_agent_shape`, or *tools* when MAF gives no shape. ``add_tools``
+    makes a new ``FunctionTool`` of each function too, so its rule for two tools
+    of one name acts as before."""
+    return list(_agent_shape(tools) or tools)
 
 
 def run_lock(record: Any) -> asyncio.Lock:
@@ -8883,7 +8945,7 @@ class LoadSkillTools(FunctionMiddleware):
             return admitted
         tools, held, rules, closing, leaving = admitted
         try:
-            context.add_tools(list(tools))
+            context.add_tools(_sendable(tools))
         except Exception as exc:  # ValueError, RuntimeError: nothing loads
             _log.warning("tool_packs.load_refused", pack=slug, reason="add_tools",
                          error=type(exc).__name__)
@@ -8980,7 +9042,7 @@ class LoadSkillTools(FunctionMiddleware):
         if not loaded:
             return "\n\n".join(refusals)
         try:
-            context.add_tools([t for entry in loaded for t in entry[1]])
+            context.add_tools(_sendable([t for entry in loaded for t in entry[1]]))
         except Exception as exc:  # ValueError, RuntimeError: nothing of the set loads
             return "\n\n".join([*_undo_set(run, loaded, exc, backs), *refusals])
         parts: list[str] = []
@@ -9564,7 +9626,13 @@ class FindTools(FunctionMiddleware):
                 out.refusals.append(refused)
                 continue
             build = await self._build(slug, dict(ctx), names)
-            built = {tool_name(item): item for item in getattr(build, "tools", None) or ()}
+            try:
+                built = {tool_name(item): item
+                         for item in _sendable(getattr(build, "tools", None) or ())}
+            except Exception as exc:  # MAF makes no schema: nothing of this pack joins
+                _log.warning("tool_packs.find_refused", pack=slug, reason="shape",
+                             error=type(exc).__name__)
+                continue
             if not built:
                 continue
             held = getattr(build, "held", True) is not False
