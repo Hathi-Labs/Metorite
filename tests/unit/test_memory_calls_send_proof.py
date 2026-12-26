@@ -59,8 +59,10 @@ class FakeConsole:
         self.status = 200
         self.vector: list[float] = [0.5] * EMBED_DIMS
         self.count: int | None = None
+        self.limits: list[float] = []
 
     def client(self, timeout: Any = None) -> httpx.AsyncClient:
+        self.limits.append(timeout)
         return httpx.AsyncClient(transport=httpx.MockTransport(self._answer), timeout=5.0)
 
     def _answer(self, request: httpx.Request) -> httpx.Response:
@@ -310,6 +312,109 @@ async def test_graphiti_starts_with_that_embedder(console, monkeypatch):
     assert console.who() == [(ANA, "1")]
 
 
+@pytest.fixture
+async def real_graphiti(console, monkeypatch) -> Any:
+    """The REAL ``Graphiti``, on a box with no vendor key and no Neo4j."""
+    core = pytest.importorskip("graphiti_core.graphiti")
+    from graphiti_core.driver.neo4j_driver import Neo4jDriver
+
+    class NoDatabase(Neo4jDriver):
+        async def build_indices_and_constraints(self, delete_existing: bool = False) -> None:
+            return None
+
+    async def _ok() -> bool:
+        return True
+
+    monkeypatch.setattr(core, "Neo4jDriver", NoDatabase)
+    monkeypatch.setattr(core.Graphiti, "_capture_initialization_telemetry", lambda self: None)
+    monkeypatch.setattr(graphiti_client, "memory_tenancy_ok", _ok)
+    for name in ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    _env(monkeypatch, GRAPHITI_ENABLED="true", NEO4J_PASSWORD="x")
+    client = graphiti_client.GraphitiClient()
+    yield client
+    await client.close()
+
+
+async def test_graphiti_starts_on_a_box_with_no_vendor_key(real_graphiti):
+    """Its default reranker needs OPENAI_API_KEY, so the start failed.
+
+    Mutation: drop ``cross_encoder`` -> ``graphiti.init_failed`` -> red.
+    """
+    graph = await real_graphiti._get_graphiti()
+    assert graph is not None
+    reranker = graph.cross_encoder
+    assert reranker.client is graph.llm_client.client
+    assert str(reranker.client.base_url).startswith(get_settings().litellm_base_url)
+    assert reranker.config.model == graph.llm_client.model == graphiti_client.GRAPH_TIER
+
+
+async def test_a_graphiti_search_asks_no_model_to_rank(real_graphiti, monkeypatch):
+    """The Router refuses the ``logprobs`` of the reranker with 422, so a
+    search that needs it would find nothing. Ours orders its rows with RRF."""
+    from graphiti_core import graphiti as core
+    from graphiti_core.search.search_config import EdgeReranker, SearchResults
+
+    seen: list[Any] = []
+
+    async def _search(clients: Any, query: str, groups: Any, config: Any, *a: Any, **kw: Any) -> Any:
+        seen.append((config, await clients.embedder.create([query])))
+        return SearchResults()
+
+    monkeypatch.setattr(core, "search", _search)
+    await _as(ANA, lambda: real_graphiti.search("tea", organization_id="o1"))
+    [(config, _vector)] = seen
+    assert config.edge_config.reranker is EdgeReranker.rrf
+    assert config.node_config is config.community_config is config.episode_config is None
+
+
+# ── How long a call may wait ────────────────────────────────────────────────
+
+
+async def test_a_mem0_search_waits_2_s_and_a_write_20_s(memory, console):
+    """Mem0 says "search" in the first embedding of an ``add`` too.
+
+    Mutation: choose the limit from ``memory_action`` -> the write is red.
+    """
+    await _as(ANA, lambda: memory.search(ANA, "tea"))
+    assert console.limits == [2.0]
+    console.limits.clear()
+    await _as(ANA, _add(memory, ANA))
+    assert console.limits == [routed.EMBED_TIMEOUT_S] * 2 == [20.0] * 2
+
+
+async def test_a_graphiti_search_waits_2_s_and_a_write_20_s(real_graphiti, console, monkeypatch):
+    from graphiti_core import graphiti as core
+    from graphiti_core.search.search_config import SearchResults
+
+    async def _search(clients: Any, query: str, *a: Any, **kw: Any) -> Any:
+        await clients.embedder.create([query])
+        return SearchResults()
+
+    monkeypatch.setattr(core, "search", _search)
+    await _as(ANA, lambda: real_graphiti.search("tea", organization_id="o1"))
+    assert console.limits == [2.0]
+    graph = await real_graphiti._get_graphiti()
+    await _as(ANA, lambda: graph.embedder.create("a fact"))
+    assert console.limits == [2.0, 20.0]
+
+
+async def test_the_limit_is_the_whole_time_of_a_request(console, monkeypatch):
+    """``httpx`` counts each socket step apart, so a slow trickle never ends.
+
+    Mutation: drop ``asyncio.timeout`` -> this waits 30 s -> red.
+    """
+    async def _slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(console_resolve, "_new_http_client", lambda t: httpx.AsyncClient(
+        transport=httpx.MockTransport(_slow), timeout=t))
+    with pytest.raises(console_resolve.ConsoleRouterUnavailable, match="embed_timeout"):
+        async with asyncio.timeout(5):
+            await _as(ANA, lambda: embed_on_router(["a"], timeout=0.05))
+
+
 # ── The capability index ────────────────────────────────────────────────────
 
 
@@ -320,6 +425,22 @@ async def test_the_capability_index_names_the_member(console):
     assert console.who() == [(ANA, "1")]
     # The order of the texts, whatever the order of the answer.
     assert [v[-1] for v in vectors] == [1.0, 2.0]
+
+
+@pytest.mark.parametrize(("asks", "bound", "reported"), [
+    ("people", None, "people"), ("tasks", None, "tasks"), ("tasks", "chat", "chat"),
+])
+async def test_the_usage_row_names_the_app_that_asks(
+        console, monkeypatch, asks, bound, reported):
+    """With no name, the embed door reports Knowledge. A bound app wins."""
+    from gateway.routes.tasks import capability
+
+    monkeypatch.setattr(capability, "_semantic_enabled", lambda: True)
+    with run_context_scope():
+        bind_run_context(user=ANA, app=bound, member_verified=True)
+        await capability.semantic_scores(None, "python", app=asks)
+    assert [c["headers"].get("x-cc-module") for c in console.calls] == [reported]
+    assert console.who() == [(ANA, "1")]
 
 
 @pytest.mark.parametrize("fault", ["size", "refused", "unwired", "no member"])

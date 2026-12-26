@@ -1,4 +1,4 @@
-// The direct mode of `/api/agent/chat` and the flag CHAT_HELPER_VIA_GATEWAY
+// The direct mode of `/api/agent/chat` and the flag CHAT_DIRECT_VIA_GATEWAY
 // (task 6800, PLN-6b).
 //
 // Off or unset: the request is the one the route sent before the flag, field
@@ -74,7 +74,27 @@ const piece = (delta: Record<string, string>) => frame({ choices: [{ index: 0, d
 const events = async (res: Response) =>
   (await res.text()).split("\n\n").filter(Boolean).map((l) => JSON.parse(l.slice(6)));
 
-describe("/api/agent/chat, the direct mode, with CHAT_HELPER_VIA_GATEWAY", () => {
+async function expectTheOldRequest() {
+  expect(await events(await ask())).toEqual([
+    { type: "reasoning", content: "hm" },
+    { type: "delta", content: "Two." },
+    { type: "done" },
+  ]);
+  expect(seam.calls).toHaveLength(1);
+  const { url, init } = seam.calls[0];
+  expect(url).toBe("http://llm.test/v1/chat/completions");
+  expect(Object.keys(init)).toEqual(["method", "headers", "body", "signal"]);
+  expect(init.headers).toEqual({
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${MASTER_KEY}`,
+  });
+  expect(init.body).toBe(
+    JSON.stringify({ model: "tier2-sonnet", messages: MESSAGES, stream: true }),
+  );
+  expect(seam.headerArgs).toEqual([]);
+}
+
+describe("/api/agent/chat, the direct mode, with CHAT_DIRECT_VIA_GATEWAY", () => {
   beforeEach(() => {
     seam.calls.length = 0;
     seam.headerArgs.length = 0;
@@ -90,27 +110,19 @@ describe("/api/agent/chat, the direct mode, with CHAT_HELPER_VIA_GATEWAY", () =>
   it.each([[undefined], [""], ["0"], ["false"], ["yes"]])(
     "off (%j): sends the old request, byte for byte",
     async (flag) => {
-      if (flag !== undefined) vi.stubEnv("CHAT_HELPER_VIA_GATEWAY", flag);
-      else delete process.env.CHAT_HELPER_VIA_GATEWAY;
-      expect(await events(await ask())).toEqual([
-        { type: "reasoning", content: "hm" },
-        { type: "delta", content: "Two." },
-        { type: "done" },
-      ]);
-      expect(seam.calls).toHaveLength(1);
-      const { url, init } = seam.calls[0];
-      expect(url).toBe("http://llm.test/v1/chat/completions");
-      expect(Object.keys(init)).toEqual(["method", "headers", "body", "signal"]);
-      expect(init.headers).toEqual({
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${MASTER_KEY}`,
-      });
-      expect(init.body).toBe(
-        JSON.stringify({ model: "tier2-sonnet", messages: MESSAGES, stream: true }),
-      );
-      expect(seam.headerArgs).toEqual([]);
+      if (flag !== undefined) vi.stubEnv("CHAT_DIRECT_VIA_GATEWAY", flag);
+      else delete process.env.CHAT_DIRECT_VIA_GATEWAY;
+      await expectTheOldRequest();
     },
   );
+
+  // Aroh runs with this flag on for the suggestions and the compaction. It must
+  // not move the direct mode.
+  it("CHAT_HELPER_VIA_GATEWAY alone: still the old request, byte for byte", async () => {
+    delete process.env.CHAT_DIRECT_VIA_GATEWAY;
+    vi.stubEnv("CHAT_HELPER_VIA_GATEWAY", "1");
+    await expectTheOldRequest();
+  });
 
   it("off: a refusal keeps the old words", async () => {
     seam.reply = () => new Response("no", { status: 402 });
@@ -122,7 +134,7 @@ describe("/api/agent/chat, the direct mode, with CHAT_HELPER_VIA_GATEWAY", () =>
   it.each([["1"], ["true"]])(
     "on (%j): calls the gateway door as the member, never with the master key",
     async (flag) => {
-      vi.stubEnv("CHAT_HELPER_VIA_GATEWAY", flag);
+      vi.stubEnv("CHAT_DIRECT_VIA_GATEWAY", flag);
       expect(await events(await ask({ model: "tier3-opus" }))).toEqual([
         { type: "reasoning", content: "hm" },
         { type: "delta", content: "Two." },
@@ -148,14 +160,14 @@ describe("/api/agent/chat, the direct mode, with CHAT_HELPER_VIA_GATEWAY", () =>
     [401, { detail: "Authentication required" }, "signed_out", "status 401"],
     [422, "not json", "model_refused", "status 422"],
   ])("on: a %d keeps its meaning", async (status, body, code, content) => {
-    vi.stubEnv("CHAT_HELPER_VIA_GATEWAY", "1");
+    vi.stubEnv("CHAT_DIRECT_VIA_GATEWAY", "1");
     seam.reply = () =>
       new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
     expect(await events(await ask())).toEqual([{ type: "error", code, content }]);
   });
 
   it("on: a fault after the first piece ends in an error, and never in done", async () => {
-    vi.stubEnv("CHAT_HELPER_VIA_GATEWAY", "1");
+    vi.stubEnv("CHAT_DIRECT_VIA_GATEWAY", "1");
     seam.reply = () =>
       new Response(piece({ content: "Tw" }) + frame({ error: { code: "timeout", message: "Slow." } }));
     expect(await events(await ask())).toEqual([
@@ -165,7 +177,7 @@ describe("/api/agent/chat, the direct mode, with CHAT_HELPER_VIA_GATEWAY", () =>
   });
 
   it("on: a member who leaves ends the call to the door", async () => {
-    vi.stubEnv("CHAT_HELPER_VIA_GATEWAY", "1");
+    vi.stubEnv("CHAT_DIRECT_VIA_GATEWAY", "1");
     seam.reply = () => new Response(new ReadableStream({
       start: (c) => c.enqueue(new TextEncoder().encode(piece({ content: "Tw" }))),
     }));

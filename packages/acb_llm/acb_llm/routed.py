@@ -537,11 +537,13 @@ EMBED_DIMS = 1536
 EMBED_BATCH = 64
 EMBED_MAX_CHARS = 8000
 
-#: Seconds that one request may take.
+#: Seconds that one request may take, when a write asks. A search passes less.
 EMBED_TIMEOUT_S = 20.0
 
 
-async def embed_on_router(texts: list[str]) -> list[list[float]]:
+async def embed_on_router(
+    texts: list[str], *, timeout: float = EMBED_TIMEOUT_S,
+) -> list[list[float]]:
     """One vector for each text, in order, served and metered by the Console.
 
     PLN-6c (task 6801). It is the embed call of a PACKAGE, which cannot import
@@ -553,9 +555,16 @@ async def embed_on_router(texts: list[str]) -> list[list[float]]:
     other key. The member and the proof come from the run context, through
     :func:`run_attribution`. A job that binds no member names nobody.
 
-    A box with no Router: a dev box asks its local LiteLLM router
-    (``litellm_base_url``), as :func:`image_on_router` does. Any other box is
-    refused (:func:`refuse_direct_arm`). D57.7: nothing falls back.
+    ``timeout`` is the whole time of one request, and not the time of each
+    socket step. A person waits for a search, so a search passes a short one
+    (``acb_memory/_embed_limit.py``).
+
+    A box with no Router: a dev box asks ``litellm_base_url``, as
+    :func:`image_on_router` does. ⚠️ By default that address is the gateway,
+    and its ``/v1/embeddings`` refuses the LLM key with 401. So memory finds
+    nothing there, unless the developer runs a LiteLLM proxy that serves
+    :data:`EMBED_MODEL` and points ``LITELLM_BASE_URL`` at it. Any other box
+    is refused (:func:`refuse_direct_arm`). D57.7: nothing falls back.
 
     Raises:
         RoutedRefusal: the Router refused, or it answered with a vector that a
@@ -566,23 +575,35 @@ async def embed_on_router(texts: list[str]) -> list[list[float]]:
     out: list[list[float]] = []
     for start in range(0, len(texts), EMBED_BATCH):
         batch = [str(t)[:EMBED_MAX_CHARS] for t in texts[start:start + EMBED_BATCH]]
-        if router_wired():
-            from acb_auth.console_resolve import embeddings_on_console
+        try:
+            async with asyncio.timeout(timeout):
+                status, body = await _embed_once(batch, timeout)
+        except TimeoutError as exc:
+            from acb_auth.console_resolve import ConsoleRouterUnavailable
 
-            status, body = await embeddings_on_console(
-                {"model": EMBED_TIER, "input": batch},
-                timeout=EMBED_TIMEOUT_S, **run_attribution(),
-            )
-        else:
-            refuse_direct_arm("embed_on_router")
-            status, body = await _embed_on_local_router(batch)
+            raise ConsoleRouterUnavailable("embed_timeout") from exc
         if status != 200:
             raise _refusal(EMBED_TIER, status, body)
         out += _vectors_of(body, len(batch))
     return out
 
 
-def embed_on_router_sync(texts: list[str]) -> list[list[float]]:
+async def _embed_once(batch: list[str], timeout: float) -> tuple[int, dict[str, Any]]:
+    """One request for *batch*: the Router, or the local router of a dev box."""
+    if router_wired():
+        from acb_auth.console_resolve import embeddings_on_console
+
+        return await embeddings_on_console(
+            {"model": EMBED_TIER, "input": batch}, timeout=timeout, **run_attribution(),
+        )
+    refuse_direct_arm("embed_on_router")
+    return await _post_to_local_router(
+        "/v1/embeddings", {"model": EMBED_MODEL, "input": batch}, timeout)
+
+
+def embed_on_router_sync(
+    texts: list[str], *, timeout: float = EMBED_TIMEOUT_S,
+) -> list[list[float]]:
     """:func:`embed_on_router` for sync code. A BLOCKING call, for a thread.
 
     Mem0 is sync code, and ``MemoryClient`` runs it with ``asyncio.to_thread``.
@@ -591,7 +612,7 @@ def embed_on_router_sync(texts: list[str]) -> list[list[float]]:
     each call, so no connection crosses two loops. On an event loop
     ``asyncio.run`` raises, so a wrong caller fails and does not block it.
     """
-    return asyncio.run(embed_on_router(texts))
+    return asyncio.run(embed_on_router(texts, timeout=timeout))
 
 
 def _vectors_of(body: Any, count: int) -> list[list[float]]:
@@ -610,12 +631,6 @@ def _vectors_of(body: Any, count: int) -> list[list[float]]:
                    expected_dims=EMBED_DIMS, dims=sorted(sizes))
         raise RoutedRefusal(502, "The embedding service returned a vector of the wrong shape.")
     return [[float(x) for x in v] for v in vectors]
-
-
-async def _embed_on_local_router(batch: list[str]) -> tuple[int, dict[str, Any]]:
-    """The dev arm of :func:`embed_on_router`: the LiteLLM router of the dev box."""
-    return await _post_to_local_router(
-        "/v1/embeddings", {"model": EMBED_MODEL, "input": batch}, EMBED_TIMEOUT_S)
 
 
 def _router_call(

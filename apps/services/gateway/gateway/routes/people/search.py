@@ -236,7 +236,7 @@ async def search_people(
 
         # Signal 3 — best-effort; keyed by lowercased NAME (its own contract).
         from gateway.routes.tasks.capability import semantic_scores
-        semantic = await semantic_scores(db, query)
+        semantic = await semantic_scores(db, query, app="people")
 
         policy = await load_policy(db)
 

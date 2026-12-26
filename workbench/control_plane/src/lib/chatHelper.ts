@@ -12,13 +12,15 @@
  * reads the member from the session and makes the one model call as that
  * member (`gateway/routes/chat_helper.py`). The answer is `{ content }`.
  *
- * The same flag moves the direct mode of the chat (`mode: "litellm"` of
- * `app/api/agent/chat/route.ts`) to `POST /chat/helper-stream` (task 6800).
- * That door answers the OpenAI chat stream, frame by frame.
+ * A SECOND flag, `CHAT_DIRECT_VIA_GATEWAY`, moves the direct mode of the chat
+ * (`mode: "litellm"` of `app/api/agent/chat/route.ts`) to
+ * `POST /chat/helper-stream` (task 6800). That door answers the OpenAI chat
+ * stream, frame by frame. The flags are apart, because the owner approved the
+ * first one on Aroh for the suggestions and the compaction only.
  *
- * With the flag off or unset, each route sends the same request as before,
- * byte for byte. The flag is off in code. Only Aroh's
- * `workbench.env.local.template` names it.
+ * With its flag off or unset, a route sends the same request as before, byte
+ * for byte. Both flags are off in code. Aroh's `workbench.env.local.template`
+ * sets the first one, and no template names the second one.
  *
  * Fences: `app/api/chat/suggestions/route.gateway.test.ts`,
  * `app/api/chat/sessions/[sessionId]/compact/route.gateway.test.ts` and
@@ -48,6 +50,17 @@ export interface ChatHelperRequest {
 export function chatHelperViaGateway(
   env: string | undefined = process.env.CHAT_HELPER_VIA_GATEWAY,
 ): boolean {
+  return isOn(env);
+}
+
+/** Whether the direct chat mode calls the gateway door. Read on each request. */
+export function chatDirectViaGateway(
+  env: string | undefined = process.env.CHAT_DIRECT_VIA_GATEWAY,
+): boolean {
+  return isOn(env);
+}
+
+function isOn(env: string | undefined): boolean {
   const v = (env ?? "").trim().toLowerCase();
   return v === "1" || v === "true";
 }

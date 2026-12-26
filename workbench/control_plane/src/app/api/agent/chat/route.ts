@@ -19,7 +19,7 @@
  *                       - Raw OpenAI-compatible /chat/completions call
  *                       - Model = tier1/2/3 alias in infra/litellm/config.yaml
  *                       - Used for fast text-only responses
- *                       - With CHAT_HELPER_VIA_GATEWAY on, the call goes to the
+ *                       - With CHAT_DIRECT_VIA_GATEWAY on, the call goes to the
  *                         gateway's /chat/helper-stream as the signed-in member
  *                         (task 6800, lib/chatHelper.ts)
  *
@@ -64,7 +64,7 @@ import { runResumedFrameOf } from "@/lib/chatResume";
 import { MAX_CARD_DRAFTS } from "@/lib/redraftCard";
 import { unsafeGatewayPath } from "@/lib/gatewayPath";
 import {
-  chatHelperViaGateway,
+  chatDirectViaGateway,
   chatStreamFrameFault,
   chatStreamRefusal,
   fetchChatStream,
@@ -1148,7 +1148,7 @@ export async function POST(req: NextRequest): Promise<Response> {
 // re-emits it in our SSE format (delta / done / error). Enables the unified
 // chat window to use any LiteLLM model alias (tier1/2/3, copilot/*).
 //
-// With the server flag CHAT_HELPER_VIA_GATEWAY on, the same call goes to the
+// With the server flag CHAT_DIRECT_VIA_GATEWAY on, the same call goes to the
 // gateway door `/chat/helper-stream`, which makes it as the signed-in member
 // (task 6800). The frames have the same shape, so one reader serves both arms.
 
@@ -1163,7 +1163,7 @@ function streamLiteLLM({
   model?: string;
   context?: string;
 }): Response {
-  const viaGateway = chatHelperViaGateway();
+  const viaGateway = chatDirectViaGateway();
   // The member closed the chat. Only the door's call listens to it: the door
   // then stops the model call.
   const left = new AbortController();

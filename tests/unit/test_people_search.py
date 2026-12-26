@@ -180,7 +180,8 @@ def bind(monkeypatch, db: FakeDB, semantic: dict | None = None) -> None:
         monkeypatch.setattr(module, "_tenant_session", _tenant_session,
                             raising=False)
 
-    async def _scores(_db, _q):
+    async def _scores(_db, _q, *, app):
+        assert app == "people"  # the usage row names the app that asks
         return dict(semantic or {})
 
     import gateway.routes.tasks.capability as capability

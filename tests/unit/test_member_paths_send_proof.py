@@ -11,7 +11,10 @@ allowance. So this file scans the source and finds each door to the Router:
 * a client that dials the gateway's ``/v1`` with the box key. It must be
   ``attributed_openai`` or its sync twin, which stamp the signed proof on each
   request;
-* a config of Mem0 that names an address, or that holds the key of the box;
+* a config of Mem0 that names an address, or that holds a key. Only the
+  placeholder ``_NO_KEY`` passes;
+* a ``Graphiti(...)`` that leaves out its chat client, its embedder or its
+  reranker. It then builds its own OpenAI client, outside the Router;
 * a provider dict of the Copilot SDK, which ``_copilot_session`` stamps;
 * a direct call of a vendor library, and each OpenAI client;
 * a raw post to one of the six doors, in Python. In the web app it reads the
@@ -26,7 +29,8 @@ green. Use a seam that stamps the member. A row in ``KNOWN_GAPS`` needs a task.
 ⚠️ **What this cannot see.** The seams take the member from the run context. A
 background job that binds nobody still goes through the right seam, and its
 usage row says ``member_proven = false``. Task 6802 reads that column. Raw HTTP
-to a vendor, with no name of ours in it, is also invisible here.
+to a vendor, with no name of ours in it, is also invisible here. So is a raw
+``httpx`` post with the box key when another line builds the end of its URL.
 """
 from __future__ import annotations
 
@@ -266,12 +270,37 @@ def _literal_trues(tree: ast.AST) -> int:
         and isinstance(v, ast.Constant) and v.value is True for k, v in pairs)
 
 
+#: What Graphiti builds itself from OPENAI_API_KEY when a caller leaves it out.
+_GRAPHITI_PARTS = {"llm_client", "embedder", "cross_encoder"}
+
+
+def _uses_mem0(tree: ast.AST) -> bool:
+    return any(
+        (isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "mem0")
+        or (isinstance(n, ast.Import) and any(a.name.split(".")[0] == "mem0" for a in n.names))
+        for n in ast.walk(tree))
+
+
 def _holds_the_box_key(value: ast.expr | None) -> bool:
     """A dict whose ``api_key`` reads ``litellm_master_key`` itself. A provider
     dict of the Copilot SDK holds a variable, and its ``type`` names it."""
     return value is not None and any(
         _name(n) == "litellm_master_key" for n in ast.walk(value)
         if isinstance(n, ast.Name | ast.Attribute))
+
+
+def _config_door(node: ast.Dict, mem0: bool) -> str | None:
+    """The kind of client config that a dict is, or None for any other dict."""
+    keys = {k.value: v for k, v in zip(node.keys, node.values, strict=True)
+            if isinstance(k, ast.Constant)}
+    kind, key = keys.get("type"), keys.get("api_key")
+    if "openai_base_url" in keys or _holds_the_box_key(key) or (
+            mem0 and key is not None and _name(key) != "_NO_KEY"):
+        return "mem0 config"
+    if ({"base_url", "api_key"} <= set(keys)
+            and isinstance(kind, ast.Constant) and kind.value == "openai"):
+        return "provider dict"
+    return None
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -288,7 +317,7 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
     doors: list[tuple[str, str]] = []
     wrong: list[str] = []
     docs, names = _docstrings(tree), None
-    deciders = _decide_names(tree)
+    deciders, mem0 = _decide_names(tree), _uses_mem0(tree)
     doors += [(path, "member_proven set to True")] * _literal_trues(tree)
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
@@ -312,18 +341,14 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
                     doors.append((path, f"{name} with a parameter"))
                 else:
                     wrong.append(f"{path}:{n.lineno} {name} passes no member_proven")
+            elif name == "Graphiti" and not given >= _GRAPHITI_PARTS:
+                doors.append((path, "Graphiti with a client of its own"))
             elif name in _VENDOR_CALLS | _OPENAI_CLIENTS or (
                     given & {"base_url", "api_base"} and "api_key" in given):
                 doors.append((path, name))
         elif isinstance(n, ast.Dict):
-            keys = {k.value: v for k, v in zip(n.keys, n.values, strict=True)
-                    if isinstance(k, ast.Constant)}
-            kind = keys.get("type")
-            if "openai_base_url" in keys or _holds_the_box_key(keys.get("api_key")):
-                doors.append((path, "mem0 config"))
-            elif ({"base_url", "api_key"} <= set(keys)
-                    and isinstance(kind, ast.Constant) and kind.value == "openai"):
-                doors.append((path, "provider dict"))
+            if config := _config_door(n, mem0):
+                doors.append((path, config))
         elif (isinstance(n, ast.Constant) and isinstance(n.value, str)
                 and id(n) not in docs and _DOOR.search(n.value)):
             doors.append((path, "raw post"))
@@ -349,7 +374,8 @@ def scanned() -> tuple[Counter, list[str]]:
     # the parse is the slow part.
     words = re.compile("|".join(
         sorted(clients | _VENDOR_CALLS | _OPENAI_CLIENTS
-               | {"base_url", "api_base", "completions", "generations", "transcriptions"})))
+               | {"base_url", "api_base", "completions", "generations", "transcriptions",
+                  "Graphiti", "mem0"})))
     for p in _python_files():
         source = p.read_text(encoding="utf-8")
         if not (words.search(source) or "/embeddings" in source or "/v1/decide" in source
@@ -433,6 +459,10 @@ def test_the_copilot_session_stamps_its_provider():
     ("attributed_openai_sync(base_url=b, api_key=k)", None, False),
     ("C = {'model': m, 'api_key': k, 'openai_base_url': b}", "mem0 config", False),
     ("C = {'model': m, 'api_key': settings.litellm_master_key}", "mem0 config", False),
+    ("import mem0\nC = {'model': m, 'api_key': k}", "mem0 config", False),
+    ("from mem0 import Memory\nC = {'model': m, 'api_key': _NO_KEY}", None, False),
+    ("Graphiti(u, n, p, llm_client=c, embedder=e)", "Graphiti with a client of its own", False),
+    ("Graphiti(u, n, p, llm_client=c, embedder=e, cross_encoder=r)", None, False),
     ("OpenAIEmbedderConfig(api_key=k, base_url=b)", "OpenAIEmbedderConfig", False),
     ("await embeddings_on_console(p, timeout=t)", "embeddings_on_console", True),
     ("OpenAI(base_url=b)", "OpenAI", False),

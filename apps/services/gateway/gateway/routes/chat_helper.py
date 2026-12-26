@@ -29,9 +29,16 @@ Router then signs the member, and the Console draws the org's credits.
 
 **The streamed door** (PLN-6b, task 6800). ``POST /chat/helper-stream`` serves
 the direct mode of the web chat, which made the same call with no member. The
-rules above bind it too, with four differences:
+web app calls it when a SECOND server flag, ``CHAT_DIRECT_VIA_GATEWAY``, is on.
+The rules on the member, the org and the exception text bind it too. These
+points differ:
 
 * It takes no ``kind``. Its call is ``chat.direct``.
+* The model may THINK, and the chat shows its thinking (:data:`STREAM_JOB`).
+* The temperature is fixed (:data:`STREAM_TEMPERATURE`). A body that names one
+  changes nothing.
+* The answer size has its own cap (:data:`STREAM_MAX_TOKENS`). A smaller ask
+  gets at least the floor of the job, so thinking leaves room for an answer.
 * ``model`` is one of :data:`STREAM_MODELS`, after the picker's wire id becomes
   its tier name. Else the call uses :data:`STREAM_DEFAULT_MODEL`.
 * Each piece of the answer leaves as one SSE frame when it comes, in the shape

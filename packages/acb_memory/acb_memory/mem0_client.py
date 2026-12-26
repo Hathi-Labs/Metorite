@@ -54,6 +54,7 @@ from acb_memory.compartments import (
     scope_kind,
 )
 
+from ._embed_limit import embed_timeout, search_scope
 from ._gateway_env import gateway_only_env
 from .tenant_guard import memory_tenancy_ok
 
@@ -105,6 +106,8 @@ class _RouterEmbedder:
     Mem0 calls it on the ``asyncio.to_thread`` thread of ``MemoryClient``, which
     holds the run context. ``config`` is the config of the embedder that it
     replaces, because the telemetry of Mem0 reads its size.
+
+    ``memory_action`` does not choose the limit: ``_embed_limit`` says why.
     """
 
     def __init__(self, config: Any) -> None:
@@ -116,7 +119,8 @@ class _RouterEmbedder:
     def embed_batch(self, texts: list[str], memory_action: str | None = None) -> list[list[float]]:
         from acb_llm.routed import embed_on_router_sync
 
-        return embed_on_router_sync([str(t).replace("\n", " ") for t in texts])
+        return embed_on_router_sync(
+            [str(t).replace("\n", " ") for t in texts], timeout=embed_timeout())
 
 
 def _route_as_the_run(memory: Any, settings: Any) -> Any:
@@ -256,7 +260,9 @@ class MemoryClient:
                     return results.get("results", [])
                 return list(results) if results else []
 
-            return await asyncio.to_thread(_sync)
+            # `to_thread` copies the context, so the short limit reaches the embedder.
+            with search_scope():
+                return await asyncio.to_thread(_sync)
         except Exception as exc:  # noqa: BLE001
             _log.debug("mem0.search_error", user_id=user_id[:20], error=str(exc)[:100])
             return []

@@ -24,7 +24,7 @@ import hashlib
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from acb_common import get_logger
+from acb_common import bind_run_context, get_logger, get_run_context, run_context_scope
 from fastapi import Depends
 from gateway.kb_index import embed as embed_door
 from gateway.routes.tasks.core import _tenant_session, require_people_write, router
@@ -75,7 +75,7 @@ def _hash(content: str) -> str:
 
 
 async def _embed(
-    texts: list[str], *, timeout: float = embed_door.TIMEOUT_S,
+    texts: list[str], *, app: str = "people", timeout: float = embed_door.TIMEOUT_S,
 ) -> list[list[float]] | None:
     """One vector for each text, or ``None``, so each caller keeps word matching.
 
@@ -84,10 +84,17 @@ async def _embed(
     ``/v1/embeddings`` with the LLM key, and that route refuses the key with 401.
     The door checks the size (1536) and refuses a zero vector. A box with no
     Router gets ``None`` too.
+
+    ``app`` is the app that the usage row names when the run binds none. With no
+    name, the door reports Knowledge.
     """
     if not texts:
         return None
-    vectors = await embed_door.embed(texts, timeout=timeout)
+    with run_context_scope():
+        bound = get_run_context()
+        if not (bound.get("app") or bound.get("source")):
+            bind_run_context(app=app)
+        vectors = await embed_door.embed(texts, timeout=timeout)
     got = [v for v in vectors if v is not None]
     if len(got) != len(texts):
         _log.warning("tasks.capability.embed_failed", asked=len(texts), got=len(got))
@@ -185,15 +192,19 @@ async def embed_pending_people(db: Any, *, batch: int = 64) -> int:
     return embedded
 
 
-async def semantic_scores(db: Any, task_text: str) -> dict[str, float]:
+async def semantic_scores(
+    db: Any, task_text: str, *, app: str = "tasks",
+) -> dict[str, float]:
     """Cosine similarity of a task against every active person with an embedding.
     Returns {lowercased_name: score in [0,1]} — empty when the flag is off, the
     task text is empty, nobody is embedded, or the embed fails (→ caller keeps
-    the keyword order). Names are the join key the clarify people-briefs use."""
+    the keyword order). Names are the join key the clarify people-briefs use.
+    ``app`` names the caller in the usage report."""
     if not _semantic_enabled() or not (task_text or "").strip():
         return {}
     try:
-        vecs = await _embed([task_text.strip()[:_MAX_CHARS]], timeout=_QUERY_TIMEOUT_S)
+        vecs = await _embed(
+            [task_text.strip()[:_MAX_CHARS]], app=app, timeout=_QUERY_TIMEOUT_S)
         if not vecs:
             return {}
         rows = (await db.execute(text(
