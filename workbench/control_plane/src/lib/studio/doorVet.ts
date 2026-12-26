@@ -9,8 +9,9 @@
  *
  * An action is known when it is `object:<o>.<verb>` of an object that the app declares, when it names
  * another kind of source (`integration:`, `logic:`, `workflow:`, `manifest:`, `mcp:`), when it is a core
- * read or a core write ({@link CORE_READS}, {@link CORE_WRITES}), or when the app declares it by id. The shape test alone needs no context. The names of the objects add the test of an
- * object that the app does not hold.
+ * read or a core write ({@link CORE_READS}, {@link CORE_WRITES}), when it is a read of an export of another app
+ * ({@link isExportRead}), or when the app declares it by id. The shape test alone needs no context. The names of the
+ * objects add the test of an object that the app does not hold.
  */
 
 /** The start of each sentence of this module. The frame logs a refusal that starts with it. */
@@ -50,6 +51,18 @@ export const CORE_WRITES: readonly string[] = ["crm.update_deal", "projects.crea
 /** BRAIN-8c. Does `action` name a core write? */
 export function isCoreWrite(action: unknown): boolean {
   return typeof action === "string" && CORE_WRITES.includes(action);
+}
+
+/**
+ * BRAIN-9b. A read of an export of another app: `app:<package uuid>.<object>.list` or `.get`, and no other verb. The
+ * ONE pattern of the page. It takes and refuses the same ids as `_USES_RE` of `acb_common/studio_manifest.py`. Fence:
+ * `tests/unit/test_studio_exports.py`, which reads this literal.
+ */
+const EXPORT_READ = /^app:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[a-z][a-z0-9_]{0,47}\.(?:list|get)$/;
+
+/** BRAIN-9b. Does `action` name a read of an export of another app? */
+export function isExportRead(action: unknown): boolean {
+  return typeof action === "string" && EXPORT_READ.test(action);
 }
 
 export interface DoorContext {
@@ -92,7 +105,7 @@ export function unknownActionMessage(action: unknown, ctx: DoorContext = {}): st
     }
     return null;
   }
-  if (OTHER_SOURCE.test(action) || isCoreRead(action) || isCoreWrite(action)) return null;
+  if (OTHER_SOURCE.test(action) || isCoreRead(action) || isCoreWrite(action) || isExportRead(action)) return null;
   const g = guess(action);
   if (g) {
     const call = g.verb === "list" || g.verb === "get"

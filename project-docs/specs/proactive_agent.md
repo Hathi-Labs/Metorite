@@ -1,7 +1,7 @@
 # Proactive agent — Mira acts for each person without being asked (WS-AUTO)
 
 > **Product:** Metorite · **Feature:** automations, standing watches and the chase, on a trust ladder · **Updated:** 2026-12-09 · **Owner:** vjvarada
-> **Status:** 📋 **SPEC, EIGHT SLICES BUILT.** The first slice of AUTO-2 is merged (PR 1442, migration 313, dark): the run ledger, the incidents and the stall guard. The brief is its only caller. AUTO-3 is decided (D131). AUTO-7a is merged (PR 1615). H-328 parts (a) and (b) are merged, and part (c) is open. **AUTO-7b is built, dark behind `AUTO_PARK_ORGS` (task 1411), and waits for review** (§4.2, §9). **AUTO-8a is on main (PR 1878), dark behind `HEADLESS_TURN_ORGS` (task 1392). It has no production caller, and its tests prove it** (§4.4, §9). **AUTO-8b-1 is merged (`b70734959`, PR 1945, 2026-11-08, task 2194).** The settle of a round has a time limit, and each round checks the bound of the goal cap (§4.4). **The owner decided AUTO-8b-2 on 2026-11-08 at 04:50 UTC, on task 2230: "Build all three, dark."** The three are the Console door for the spend of a run, the lower-only ceiling header and the attribution seam. §9 splits them into four slices, 8b-2a to 8b-2d (tasks 3080 to 3083). **AUTO-8b-2a is merged (`9a81e72ec`, PR 2201), dark.** A mark on the goal before each call keeps the cost of a lost round. The slice also repairs the six P2 notes of the AUTO-8b-1 review (§4.4). **AUTO-8b-2d is built, dark, and waits for review (task 3083).** The Console door `POST /registry/usage/run` gives the spend of one run, and the default meter of the turn reads it (§4.4). **AUTO-8b-2b is merged (PR 2206, task 3081, 2026-11-13):** the header `X-CC-Run-Ceiling` can only lower the ceiling of 500. It is inert until the owner turns on `CUSTOMER_CONSOLE_SPEND_GATE`. The board holds the state of 8b-2c. **The owner answered AUTO-Q1 on 2026-11-06** with the recommended option (D192, §12).
+> **Status:** 📋 **SPEC, EIGHT SLICES BUILT.** The first slice of AUTO-2 is merged (PR 1442, migration 313, dark): the run ledger, the incidents and the stall guard. The brief is its only caller. AUTO-3 is decided (D131). AUTO-7a is merged (PR 1615). H-328 is merged (parts (a) to (c), and task 566 S4). **AUTO-7b is built, dark behind `AUTO_PARK_ORGS` (task 1411), and waits for review** (§4.2, §9). **AUTO-8a is on main (PR 1878), dark behind `HEADLESS_TURN_ORGS` (task 1392). It has no production caller, and its tests prove it** (§4.4, §9). **AUTO-8b-1 is merged (`b70734959`, PR 1945, 2026-11-08, task 2194).** The settle of a round has a time limit, and each round checks the bound of the goal cap (§4.4). **The owner decided AUTO-8b-2 on 2026-11-08 at 04:50 UTC, on task 2230: "Build all three, dark."** The three are the Console door for the spend of a run, the lower-only ceiling header and the attribution seam. §9 splits them into four slices, 8b-2a to 8b-2d (tasks 3080 to 3083). **AUTO-8b-2a is merged (`9a81e72ec`, PR 2201), dark.** A mark on the goal before each call keeps the cost of a lost round. The slice also repairs the six P2 notes of the AUTO-8b-1 review (§4.4). **AUTO-8b-2d is built, dark, and waits for review (task 3083).** The Console door `POST /registry/usage/run` gives the spend of one run, and the default meter of the turn reads it (§4.4). **AUTO-8b-2b is merged (PR 2206, task 3081, 2026-11-13):** the header `X-CC-Run-Ceiling` can only lower the ceiling of 500. It is inert until the owner turns on `CUSTOMER_CONSOLE_SPEND_GATE`. The board holds the state of 8b-2c. **The owner answered AUTO-Q1 on 2026-11-06** with the recommended option (D192, §12).
 > **Verified against code on 2026-11-02 at `ce29836ea`.** Each path in §10 was read on that commit. The AUTO-7b paths were read again on `0591d53b3` (2026-11-04). The AUTO-8a paths were read on `2d2e71978` (2026-11-05). The AUTO-8b-1 paths were read on `6c8d48d81` (2026-11-08), the base of the branch `auto-8b-mt-57b4e62c`. The AUTO-8b-2d paths were read on `ecd99b003` (2026-11-13). The line numbers of Open Instinct come from a read on 2026-11-02, and no code of it ran.
 > **Board:** WS-AUTO in `work_plan.md` §2.1. **Decision:** D161, and D192 for the answer of §12. D75, D100, D103, D124, D129, D131, D132, D140, D145 and workflows G5 bind it.
 > **Metorite:** project "Automations", epic 807, this spec task 1396. The slices are AUTO-1 (816), AUTO-4 (817), AUTO-5 to AUTO-10 (1389 to 1394). AUTO-8a is task 1392, AUTO-8b-1 is task 2194 and AUTO-8b-2 is task 2230. Its four slices are tasks 3080 to 3083. AUTO-2 is task 814, AUTO-3 is task 815 and AUTO-Q1 is task 1395.
@@ -234,14 +234,16 @@ AUTO-7 enforces rule 4 for a run with no person present. D131 gives the levels, 
 
 ## 6. The blocker: H-328
 
-**H-328 (task 856, in progress) is the named blocker for any second org.** The workflow run lifecycle outside the agent tools names no tenant. A schedule, event or webhook run reads `workflows` unbound. In production FORCE RLS gives that read zero rows, and a write fails. The same gap means an agent cannot start a workflow with a long wait.
+**H-328 (task 856) was the named blocker for any second org. It is done, and task 566 S4 closed its last part. This paragraph tells the state before it.** The workflow run lifecycle outside the agent tools names no tenant. A schedule, event or webhook run reads `workflows` unbound. In production FORCE RLS gives that read zero rows, and a write fails.
+
+One limit stays: an agent cannot start a workflow with a long wait. `run_published_workflow` refuses it.
 
 **What it means for this spec.**
 
 1. No slice that makes a schedule, event or webhook run ships to a second org before H-328 lands. That is AUTO-1 and AUTO-5.
 2. Slices may build dark in the meantime, and customer zero is one org.
 3. H-328 binds the tenant from a stored fact. A trigger uses the workflow row. A sweep uses the run row. The ambient context is never the source.
-4. Its check is `git grep -n "await _get_db()" -- apps/services/gateway/gateway/routes/workflows/`. The entry stays open until the only hits are tenant-discovery reads.
+4. Its check is `git grep -n "await _get_db()" -- apps/services/gateway/gateway/routes/workflows/`. Since task 566 S4, the only hits are the two tenant-discovery reads.
 
 AUTO-7, AUTO-8 and AUTO-6 do not need H-328. They run on the job queue, which binds the tenant.
 
@@ -321,7 +323,7 @@ The source is the research comment of 2026-11-02 on epic 807. The owner asked: c
 
 | Id | What | Done when | Tier | Gate |
 |---|---|---|---|---|
-| **H-328** (856) | Bind the tenant in the workflow run lifecycle (§6). Owned by the HANDOFF, in progress | The `git grep` of §6 shows only tenant-discovery reads | HIGH | AGENT-SAFE. Blocks any second org |
+| **H-328** (856) | ✅ Bind the tenant in the workflow run lifecycle (§6). Done: task 856 and task 566 S4 | The `git grep` of §6 shows only tenant-discovery reads | HIGH | AGENT-SAFE. Done |
 | **AUTO-7a** (1391) | The mark `no person present` and its refusals (§4.2). Needs AUTO-2 | A fence (R7): an unattended turn that tries to approve gets a refusal, and no write happens. The fence verifies the `carry_run_context` claim on the SDK thread. A mutation that drops the mark turns the fence red | HIGH | AGENT-SAFE |
 | **AUTO-7b** (1391, task 1411) | Park and ask (§4.2). Needs AUTO-7a, ALN-2a and H-328 part (b). **Built, dark, in review** | A fixture run parks and writes one decision. A yes resumes it once, a no ends it, and an expiry ends it. A fence proves that the run cannot answer its own decision. Advisory, with no fence of its own (R7): the D131 five acts always ask. This holds by construction, because a parked gate resumes only on the owner's yes (F3, F8), and a write node still files its broker proposal. Non-goals: an agent turn (AUTO-8), `schedule_run` (AUTO-1), an act classifier, Reach and `tell_me` (AUTO-6), a new subject kind or a migration, the decision card (ALN-2b) and the flag flip | HIGH | AGENT-SAFE. The flip of `AUTO_PARK_ORGS` waits for ALN-2b. Owner question before merge: one task for each parked gate lands in the owner's inbox |
 | **AUTO-8a** (1392) | A headless turn with a credit cap, dark (§4.4). Needs AUTO-2, AUTO-7a. **Built, dark, no production caller, proven by tests** | A turn stops at its cap with `cap_reached` on the goal row and reports once. A run with no candidate makes no model call. R8: the run reads only what its member can read, and org B sees nothing. A kill switch stops all headless turns for an org. With no cost reader, no model call runs | HIGH | AGENT-SAFE. The flip of `HEADLESS_TURN_ORGS` is the owner's, because a turn spends credits |
@@ -345,7 +347,7 @@ The four AUTO-8b-2 rows share these non-goals: no flip, no browser route, no bal
 
 **The order has nine steps.**
 
-1. H-328, already in progress.
+1. ✅ H-328, done.
 2. AUTO-7a, then AUTO-7b after ALN-2a.
 3. AUTO-8a and AUTO-8b-1 (both on main), then AUTO-8b-2a to 8b-2d.
 4. AUTO-6.
