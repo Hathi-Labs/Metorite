@@ -555,6 +555,40 @@ def test_r8_an_old_pdf_opens_for_a_viewer_only_when_no_table_is_more_closed(
     assert _run(world, go) == [200, 404, 200 if closed is None else 404, 200]
 
 
+def test_r8_an_old_pdf_keeps_its_number_when_only_the_access_differs(world) -> None:  # noqa: F811
+    """No level changes. The ledger `led` has a new field, so it keeps its entry of now with its
+    `access`, and the PDF of a `case` can print its lines. Mutation: drop the `access` from
+    ``objects_store.same_reach`` -> red."""
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            _object(d, "led")["append_only"] = True
+            _object(d, "case")["fields"].append({"key": "pdf", "type": "file"})
+        was = _ok(await _publish(world, await _draft(world, first), None))["version"]["version"]
+        rid = await _record(world.a, OWEN, world.pid, "case", {"status": "a", "qty": 1, "city": "Pune"})
+        oid = await _oid(world.a, world.pid, "case")
+        async with tenant_session(world.a) as db:
+            fid = await files_store.put_file(
+                db, OWEN, package_id=world.pid, object_id=oid, record_id=rid, field_key="pdf",
+                name="case.pdf", mime="application/pdf", content=PDF, app_version=was)
+            assert await objects_store.update_record(
+                db, OWEN, oid, rid, {"pdf": {"id": fid}}, package_id=world.pid, viewer=Viewer(OWEN))
+        bid = (await _export(world))["backup_id"]
+
+        def second(d: Any) -> None:
+            _object(d, "led")["fields"].append({"key": "extra", "type": "text"})
+            _object(d, "led")["access"] = [{"role": "staff", "read": "all", "hide": ["note"]}]
+        _ok(await _publish(world, await _draft(world, second), None))
+        _ok(await _restore(world, bid))
+        return was, fid
+
+    was, fid = _run(world, go)
+    assert [r[0] for r in _admin(world, "SELECT access IS NOT NULL FROM studio_objects WHERE "
+                                        "name = 'led' AND package_id = CAST(:p AS uuid)", p=world.pid)] == [True]
+    assert [r[0] for r in _admin(world, "SELECT app_version FROM studio_record_files WHERE "
+                                        "id = CAST(:f AS uuid)", f=fid)] == [was]
+
+
 @pytest.mark.parametrize("records", [0, 1])
 def test_r8_a_restore_lowers_no_level_and_a_view_of_then_does_not_stop_it(
         world, monkeypatch, records) -> None:  # noqa: F811
@@ -885,6 +919,8 @@ def test_r8_a_money_total_follows_the_ledger_in_one_currency(world) -> None:  # 
 def test_r8_a_restore_waits_for_a_batch_an_install_and_a_fresh_backup(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> None:
         bid = (await _export(world))["backup_id"]
+        # The install of a version that is still live does not move, so another one goes live.
+        await _publish_again(world)
         mark = _state(world)
         _admin(world, "INSERT INTO studio_batches (organization_id, package_id, action, "
                       "list_digest, total, created_by) VALUES (CAST(:o AS uuid), "

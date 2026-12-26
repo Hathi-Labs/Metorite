@@ -227,6 +227,9 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"),
     ("GET", "/studio/packages/{package_id}/backups"),
     ("DELETE", "/studio/packages/{package_id}/backups/{backup_id}"),
+    # STU-MCP S3d, the prepared version: the read and the press of the owner.
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/prepared"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/publish"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
     # I8b-1a, the ask of an admin and its withdraw.

@@ -319,10 +319,14 @@ def test_the_switch_of_the_package_host_decides_and_the_install_follows_the_sync
     # The publish body lives in `_publish_draft`, which the publish route and
     # the template route both call (one publish path).
     assert "_publish_draft(" in ast.unparse(_function("publish"))
-    publish = _function("_publish_draft")
-    lines = {ast.unparse(n.func): n.lineno for n in ast.walk(publish) if isinstance(n, ast.Call)}
-    assert lines["objects_store.sync_objects"] < lines["_keep_install"]
-    assert lines["store.publish_version"] < lines["_keep_install"]
+    # STU-MCP S3d: `_land` is the tail of a publish and of the press on a prepared version.
+    def lines(name: str) -> dict[str, int]:
+        return {ast.unparse(n.func): n.lineno
+                for n in ast.walk(_function(name)) if isinstance(n, ast.Call)}
+    land = lines("_land")
+    assert land["objects_store.sync_objects"] < land["_keep_install"] < land["_move_installs"]
+    assert lines("_publish_draft")["store.publish_version"] < lines("_publish_draft")["_land"]
+    assert lines("_publish_prepared")["store.make_live"] < lines("_publish_prepared")["_land"]
 
 
 # ── 6. The lock of a new version (fix round 1) ─────────────────────────────
@@ -422,7 +426,8 @@ def test_an_ide_publish_gives_no_end_date(monkeypatch) -> None:
 def test_the_publish_reads_the_origin_from_the_body_and_no_date_org_or_member() -> None:
     publish = ast.unparse(_function("publish"))
     assert '_origin(body.get(\'origin\'))' in publish
-    assert "_keep_install(db, user, pid, version, origin)" in ast.unparse(_function("_publish_draft"))
+    assert "_land(db, user, pid, version, origin," in ast.unparse(_function("_publish_draft"))
+    assert "_keep_install(db, user, pid, version, origin)" in ast.unparse(_function("_land"))
     keys = {n.args[0].value for n in ast.walk(_function("publish"))
             if isinstance(n, ast.Call) and ast.unparse(n.func) == "body.get"
             and n.args and isinstance(n.args[0], ast.Constant)}
