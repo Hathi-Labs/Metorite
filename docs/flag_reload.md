@@ -2395,7 +2395,10 @@ is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. The routes
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
-Email and the lookups of the notes copilot run the one assistant with read tools only. Any
+Email and the lookups of the notes copilot run the one assistant with read tools only. A
+WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
+tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
+pack is off, or where the member has an MCP server or an API connection. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another

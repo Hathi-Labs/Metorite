@@ -68,6 +68,8 @@ CRM = "crm-assistant"
 EA = "email-assistant"
 #: Words of a WhatsApp turn that name Projects, the CRM and mail.
 WORDS = "show my overdue tasks, the crm deals and my inbox"
+#: Words that name two apps, so the pack cap leaves a place for a load.
+TWO_APPS = "show my overdue tasks and the crm deals"
 
 
 def _persona() -> str:
@@ -646,7 +648,8 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
     _stub_owners(monkeypatch)
     seen: list[dict[str, Any]] = []
     #: A test may set the agent builder and the errors of the first attempts.
-    knobs: dict[str, Any] = {"build": _Orch, "errors": [], "load": "", "loaded": []}
+    knobs: dict[str, Any] = {"build": _Orch, "errors": [], "load": "", "loaded": [],
+                             "words": WORDS}
 
     @contextlib.contextmanager
     def _load(name: str, **_kw: Any) -> Iterator[Any]:
@@ -707,11 +710,11 @@ def wa_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any) -> Any:
         seen.clear()
         attempts = 1 + len(knobs["errors"])
         with artifact_context_scope(), profile_channel(channel, writes=False), \
-                member_typed(WORDS), _tenant():
+                member_typed(knobs["words"]), _tenant():
             if parent is not None:
                 bind_artifact_context(**parent)
             out = asyncio.run(ex.run_agent(
-                "orchestrator", {"message": WORDS, "user_email": MEMBER},
+                "orchestrator", {"message": knobs["words"], "user_email": MEMBER},
                 run_id="r-g2-run", thread_id=thread, organization_id=ORG,
                 session_user=user, solo_room=solo))
         assert out == {"answer": "ok"} and len(seen) == attempts
@@ -812,7 +815,7 @@ def test_a_retry_of_a_turn_that_retired_holds_the_same_tools(
     Mutation: drop ``packs=packs`` or ``_bind_batch_packs`` from
     ``_retry_once`` -> red."""
     monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
-    wa_run.knobs.update(build=_real_orchestrator,
+    wa_run.knobs.update(build=_real_orchestrator, words=TWO_APPS,
                         errors=[RuntimeError("429 rate limit"), RuntimeError("429 rate limit")])
     got = wa_run()
     first, second, third = wa_run.seen
@@ -843,7 +846,7 @@ def test_a_retry_can_load_the_pack_that_the_first_attempt_loaded(
         return await real(*args, **kw)
 
     monkeypatch.setattr(tp, "begin_turn", _begin)
-    wa_run.knobs.update(build=_real_orchestrator, load="projects-plan",
+    wa_run.knobs.update(build=_real_orchestrator, words=TWO_APPS, load="projects-plan",
                         errors=[RuntimeError("429 rate limit"), RuntimeError("429 rate limit")])
     wa_run()
     first, second = wa_run.knobs["loaded"]
