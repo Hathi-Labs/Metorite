@@ -32,10 +32,10 @@ pytest.importorskip("sqlalchemy")
 from acb_auth.roles import UserContext, UserRole
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import HTTPException
-from gateway.routes.email.transport import attachments as att_mod
 from gateway.routes.email.transport import forward as fwd
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_provider
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
@@ -109,10 +109,6 @@ def seeded(promoted, app_engine, monkeypatch):  # noqa: F811
             rec.fetched.append(att)
             return payloads[att]
 
-    @asynccontextmanager
-    async def _att_session(*_a: Any, **_k: Any):
-        yield SimpleNamespace(provider=_AttProvider())
-
     class _SendProvider:
         async def send_message(self, **kw: Any) -> str:
             rec.sent.append(kw)
@@ -125,7 +121,7 @@ def seeded(promoted, app_engine, monkeypatch):  # noqa: F811
     async def _send_session(db: Any, user_email: str, account_id: str):
         yield SimpleNamespace(provider=_SendProvider())
 
-    monkeypatch.setattr(att_mod, "provider_session", _att_session)
+    put_provider(monkeypatch, _AttProvider())
     monkeypatch.setattr(fwd, "provider_session", _send_session)
     app_dsn = p.app_url.render_as_string(hide_password=False)
 

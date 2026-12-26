@@ -46,6 +46,14 @@ on:
       - ".github/workflows/skill-eval.yml"
   workflow_dispatch:
 
+# A new push to a PR cancels the run for its older commit, as in pr-check.yml.
+# That run gates nothing, and it holds a slot of the 20-job cap (task 6809).
+# A manual run has no PR number. It gets a group of its own,
+# so nothing cancels it. Fence: tests/unit/test_pr_check_triggers.py.
+concurrency:
+  group: skill-eval-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   pull-requests: write   # needed to post PR comment
@@ -187,7 +195,8 @@ jobs:
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
 
       - name: Post results as PR comment
-        if: always() && github.event_name == 'pull_request' && steps.gate.outputs.live == 'true'
+        # Not always(): a run that a newer push cancels has no result to post.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.gate.outputs.live == 'true' }}
         uses: actions/github-script@v7
         with:
           script: |

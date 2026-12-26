@@ -19,6 +19,8 @@
  * NS-4b's filled jobs use the same door: their fields travel as `fill.<name>`
  * parameters, and `jobFields()` reads them. A filled field is a suggestion,
  * never an act (§6.4 rule 2). The form shows it, and the member saves.
+ * The chat fills `invite` and `new-project` the same way (OB-5, `home_tools.py`
+ * `SETUP_STEPS`).
  *
  * `ungated` (WS-51 S3) is for a job whose link does not come from the command
  * bar: `open-chat`, which the activity panel builds with the shell bar flag

@@ -91,7 +91,6 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
-    # -- crm-records --
     # -- crm-setup (RSA-2a, task 4564) --
     "crm_apply_setup": ("set up our crm with a sales and a service pipeline",),
     "crm_conversion_mapping": ("show the conversion map of our leads",),
@@ -383,6 +382,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                     "have an agent write the price page"),
     "agent_sessions": ("what are my agents doing?", "show the agent sessions"),
     "stop_agent": ("stop the agent on the extruder task",),
+    # FORGE-10b: the agents that stopped before they finished.
+    "stopped_agents": ("did my agents crash?", "which agents stopped?"),
+    "restart_agents": ("start the stopped agents again",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
@@ -452,6 +454,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # STU-ART (task 6546): a graphic of an app, in the dark pack studio-art.
     "studio_image": ("make icons for my studio app",
                      "make a banner for my app"),
+    "studio_image_delete": ("remove the banner from my app",
+                            "delete the hero image of my app"),
     # BRAIN-4a (task 6662): the saved versions of a draft, in the dark pack studio-history.
     "studio_revisions": ("which versions of my claims app do I have?",
                          "undo my last change to the app",
@@ -615,6 +619,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # TC-9b (task 6321): the day of every group of the member.
     "team_chats_day": ("what happened in my WhatsApp groups today?",
                        "give me the daily brief of my group chats for yesterday"),
+    # FILES-3b (task 6784): the text of a file of a group.
+    "open_team_chat_file": ("what does the PDF in the Dispatch WhatsApp group say?",),
     # -- whatsapp-groups: the groups of the connected number (TC-WA-3b, task 6231) --
     "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
     "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),

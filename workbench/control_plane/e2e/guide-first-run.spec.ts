@@ -63,11 +63,13 @@ interface Store {
 
 async function stub(
   page: Page,
-  opts: { me?: unknown; guide?: boolean | "missing"; neverAsked?: boolean; setup?: "open" | "done" } = {},
+  opts: { me?: unknown; guide?: boolean | "missing"; neverAsked?: boolean; setup?: "open" | "done"; greeted?: boolean } = {},
 ): Promise<Store> {
   const store: Store = { puts: [] };
   // `neverAsked`: the server holds no answer, so the welcome picker opens.
   let layout: Record<string, unknown> = { ...SKIPPED, ...(opts.neverAsked ? { answered: null } : {}) };
+  // `greeted: false`: a new member. The landing then waits for the chat list before it decides.
+  if (opts.greeted === false) layout = { ...layout, buddy_hello_at: null };
   const guide = opts.guide ?? true;
   // `setup`: the Get started card is on, with this status for its one step.
   if (opts.setup) await page.addInitScript(() => localStorage.setItem("cc-get-started-card", "1"));
@@ -591,5 +593,49 @@ test.describe("phone", () => {
     await expect(page).toHaveURL(/\/projects$/, { timeout: 30_000 });
     await expect(ring(page)).toHaveCount(0);
     expect(await page.evaluate(() => document.querySelector('[data-assistant="full"]') === null)).toBe(true);
+  });
+
+  // GD-5c: these pages run with the chat-first flag on. The landing opens the assistant as a full sheet, and it
+  // used to open over stop 1. For a new member it waits for the chat list, so it can come after the start.
+  const sheet = (page: Page) => page.locator('[data-assistant="full"]');
+  const slowChats = (page: Page) =>
+    page.route("**/api/chat/sessions*", async (route) => {
+      await new Promise((r) => setTimeout(r, 1_500));
+      await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
+  for (const [name, neverAsked, address] of [
+    ["Show me around in the one dialog", true, "/"],
+    ["a link to the tour", false, "/?guide=home.tour"],
+  ] as const) {
+    for (const greeted of [true, false]) {
+      test(`${name}, ${greeted ? "a greeted member" : "a new member with a slow chat list"}: the chat-first sheet stays off stop 1`, async ({ page }) => {
+        test.setTimeout(120_000);
+        await stub(page, { neverAsked, greeted, setup: "open" });
+        if (!greeted) await slowChats(page);
+        await page.goto(address);
+        if (neverAsked) await oneDialog(page).getByRole("button", { name: "Show me around" }).click();
+        await expect(card(page)).toContainText("1 of 5", { timeout: 20_000 });
+        // Longer than the slow list: a late landing open has its chance.
+        await page.waitForTimeout(2_500);
+        await expect(sheet(page)).toHaveCount(0);
+        await expect(ring(page)).toBeVisible();
+        // A reload in the middle of the tour resumes it, and the sheet stays away.
+        await page.reload();
+        await expect(card(page)).toContainText("1 of 5", { timeout: 20_000 });
+        await page.waitForTimeout(2_500);
+        await expect(sheet(page)).toHaveCount(0);
+        await nextTo5(page, 1);
+        await card(page).getByRole("button", { name: "Done" }).click();
+        await expect(card(page)).toHaveCount(0);
+      });
+    }
+  }
+
+  test("with no tour, the chat-first sheet still opens on the landing", async ({ page }) => {
+    await stub(page);
+    await page.goto("/");
+    await expect(sheet(page)).toHaveCount(1);
+    await expect(card(page)).toHaveCount(0);
   });
 });

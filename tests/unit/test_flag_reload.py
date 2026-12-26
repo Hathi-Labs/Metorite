@@ -400,6 +400,7 @@ _READERS = {
     "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_CORE_READS_ORGS": ("gateway.routes.studio.flags", "core_reads_allowed"),
+    "STUDIO_CORE_WRITES_ORGS": ("gateway.routes.studio.flags", "core_writes_allowed"),
     "STUDIO_DATA_HANDOVER_ORGS": ("gateway.routes.studio.flags", "data_handover_allowed"),
     "STUDIO_DATA_MIGRATE_ORGS": ("gateway.routes.studio.flags", "data_migrate_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
@@ -430,6 +431,7 @@ _READERS = {
     "TEAM_CHATS_DAY_PUSH_ORGS": (
         "gateway.team_channels.flags", "team_chats_day_push_allowed",
     ),
+    "TEAM_CHATS_FILES_ORGS": ("gateway.team_channels.flags", "team_chats_files_allowed"),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TEAM_CHATS_REPLY_ORGS": ("gateway.team_channels.flags", "team_chats_reply_allowed"),
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
@@ -456,6 +458,9 @@ _READERS = {
 _NEEDS = {
     # STU-MCP S1: the reader also needs the folder flag (ai_studio.md §6.9).
     "STUDIO_MCP_PUBLISH_ORGS": ("STUDIO_FOLDER_ORGS",),
+    "STUDIO_CORE_WRITES_ORGS": (
+        "APP_REQUESTS_ORGS", "STUDIO_CORE_READS_ORGS", "STUDIO_DOOR_OPS_ORGS",
+    ),
     # STU-MCP S3a: the reader needs the publish flag, which needs the folder flag.
     "STUDIO_DATA_HANDOVER_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
     "STUDIO_DATA_MIGRATE_ORGS": ("STUDIO_DATA_HANDOVER_ORGS", "STUDIO_MCP_PUBLISH_ORGS",
@@ -470,6 +475,7 @@ _NEEDS = {
     "STUDIO_SEARCH_DEFAULT_ORGS": ("STUDIO_FIELD_SENSITIVITY_ORGS", "STUDIO_SEARCH_ORGS"),
     "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
     "TEAM_CHATS_DAY_PUSH_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_FILES_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_REPLY_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }

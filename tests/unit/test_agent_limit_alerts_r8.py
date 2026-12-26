@@ -88,6 +88,7 @@ from sqlalchemy.engine import make_url
 
 from tests.unit import test_agent_box_health_r8 as bh
 from tests.unit import test_mcp_edge_writes as w
+from tests.unit._warm_gateway import warm
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
 from tests.unit.test_mcp_edge_task_writes import _FakeRedis
 
@@ -598,7 +599,7 @@ def live_app(monkeypatch, world):
         c.execute(text("DELETE FROM agent_box_health"))
         c.execute(text("DELETE FROM pm_agent_runs"))
         c.execute(text("DELETE FROM pm_notifications"))
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

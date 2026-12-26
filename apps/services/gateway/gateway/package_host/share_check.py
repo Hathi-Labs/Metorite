@@ -51,6 +51,9 @@ active again, so a card says neither "loses" nor "keeps".
 **A role by name.** ``named_role`` is true when the role map of the private install
 names the person. The unshare takes that entry too (``promotion.unshare_person``),
 also for an account that is not active, behind a team install and in a pause.
+It says nothing about a role that comes in another way, because an install in front can
+stop that role. ``roles_back`` stays true with one: only a person whom the share serves
+now loses a role, so a new share serves that person again.
 
 **The words of a card.** ``has_studio`` comes first, because ``opens``, ``gets``,
 ``keeps``, ``can_save`` and ``can_delete`` do not read it. ``opens`` and ``keeps`` with ``other`` say that

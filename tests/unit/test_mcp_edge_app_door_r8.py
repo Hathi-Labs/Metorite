@@ -73,6 +73,7 @@ from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder, tenant_engine_s
 from tests.unit.test_mcp_edge_task_writes import _FakeRedis
 from tests.unit.test_mcp_edge_writes import _DB_GATE, _URL, _drop_database, _exec_sql_file
 from tests.unit.r8_roles import alter_role
+from tests.unit._warm_gateway import warm
 
 # Every test here needs the real database. Without the gate the suite errors
 # where no ladder URL is set (the deploy run), and the deploy stops.
@@ -273,7 +274,7 @@ def live(monkeypatch, world):
     monkeypatch.setattr(acb_audit, "record", audit.append)
     invalidate_access()
     world.redis, world.audit = redis, audit
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

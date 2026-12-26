@@ -111,6 +111,15 @@ PARKED_TEXT = (
     "stop.")
 )
 
+#: What an act tells the model when another act of the same run already waits
+#: (RSA-3 row E). One run parks one act.
+BUSY_TEXT = (
+    "Not done, and nothing is written. Another change of this message already "
+    "waits for the member's answer, and one change waits at a time. If this is "
+    "the same change, say nothing more about it. Else tell the member that you "
+    "do this one when they ask again after they answer that one."
+)
+
 #: The body of the Confirm and Cancel buttons. ``bot_run`` names the expiry.
 CONFIRM_BODY = "Tap Confirm to make this change, or Cancel. This request ends in 10 minutes."
 
@@ -320,6 +329,23 @@ def parked_line() -> str | None:
     return call.parked_text or PARKED_TEXT
 
 
+def busy_line() -> str | None:
+    """:data:`BUSY_TEXT` for an act of :data:`ALLOWED_ACTS` that did not park
+    because another act of this run waits, or None (RSA-3 row E). It speaks only for
+    an organization on ``SPECIALISTS_RETIRED_ORGS``. Any other run keeps the text of a
+    card that did nothing."""
+    from acb_common.db import current_tenant
+
+    from acb_skills import tool_packs
+
+    call, run = _CALL.get(), current_run()
+    if (call is None or call.parked or run is None or run.parked is None
+            or ALLOWED_ACTS.get(call.name) != call.module
+            or not tool_packs.specialists_retired_on(current_tenant())):
+        return None
+    return BUSY_TEXT
+
+
 @contextlib.contextmanager
 def confirming(card: str) -> Iterator[Confirming]:
     """Answer "yes" to ONE card whose text is *card* (the Confirm of §14.3).
@@ -411,9 +437,34 @@ def is_word(message: str, word: str) -> bool:
 #: never runs such an act: the Confirm runs the model again instead.
 EGRESS_ACT_PREFIX = "egress__"
 
-#: The two answers of :func:`answer_egress` that are not None.
+#: The two main answers of :func:`answer_egress`.
 EGRESS_APPROVED = "approved"
 EGRESS_PARKED = "parked"
+
+#: Two more answers, for the call that already used the member's yes and comes
+#: again in the same run (task 6852): it waits for a new Confirm, or it cannot
+#: wait. ``_tool_injection._whatsapp_hold_text`` gives the text of each.
+EGRESS_REPEAT_PARKED = "repeat_parked"
+EGRESS_REPEAT = "repeat"
+
+#: What the model reads then. A lost result is the usual cause, so each text says
+#: that the outcome is unknown. A repeated read is normal, so a new Confirm can run it.
+EGRESS_REPEAT_PARKED_TEXT = (
+    "The member approved this exact call, and it already started once in this turn. "
+    "It did not run a second time. After your reply, the member gets a new summary with "
+    "Confirm and Cancel buttons, and Confirm runs the call again. If you saw the result "
+    "of the first run, use it. If you did not, you do not know if it went through: tell "
+    "the member in one line that they can check it before they confirm. Add no buttons "
+    "of your own, and stop.")
+EGRESS_REPEAT_TEXT = (
+    "The member approved this exact call, and it already started once in this turn. "
+    "It did not run a second time. Do not call it again. If you saw the result of the "
+    "first run, use it. If you did not, tell the member that you do not know if it went "
+    "through, and ask them to check it.")
+#: The line that the member reads on the summary of such a call.
+EGRESS_REPEAT_NOTE = (
+    "You approved this same call a moment ago, and it already started. "
+    "Confirm runs it again.")
 
 #: What a parked egress call tells the model.
 EGRESS_PARKED_TEXT = (
@@ -534,6 +585,9 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
       in one WhatsApp view (task 2126). Nothing parks. A yes that matches
       such a call gives this too, so a yes never runs a call that the
       member could not see whole, also an act stored before task 2126.
+    * :data:`EGRESS_REPEAT_PARKED`: the call that used the yes, a second time
+      in this run (task 6852). It parks as any call, and the summary says that
+      it already started. :data:`EGRESS_REPEAT`: the same, but it cannot park.
     * None: no WhatsApp form. The caller refuses, as before WAC-P4.
     """
     run = current_run()
@@ -552,9 +606,13 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
             return EGRESS_TOO_LONG
         state.used = True
         return EGRESS_APPROVED
+    repeat = (state is not None and state.used and stored is not None
+              and egress_card_text(tool, stored) == state.card)
     name = egress_act_name(str(tool or ""))
     if not run.writes or run.parked is not None or stored is None or name is None:
-        return None
+        if repeat and run.parked is not None and run.parked.card == state.card:
+            return EGRESS_REPEAT_PARKED  # the repeat waits already: a third call
+        return EGRESS_REPEAT if repeat else None
     # Review P1-1: the recipients, the subject and the attachments come
     # first and whole. A model's argument order never hides them. Task
     # 2126: the other arguments show whole too, or nothing parks.
@@ -564,8 +622,10 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
     run.parked = ParkedAct(tool=name, arguments=stored,
                            card=egress_card_text(tool, stored),
                            title=EGRESS_TITLE.format(tool=tool),
-                           detail=egress_detail(), context=egress_context(view))
-    return EGRESS_PARKED
+                           detail=(f"{EGRESS_REPEAT_NOTE} {egress_detail()}" if repeat
+                                   else egress_detail()),
+                           context=egress_context(view))
+    return EGRESS_REPEAT_PARKED if repeat else EGRESS_PARKED
 
 
 @contextlib.contextmanager
@@ -679,10 +739,23 @@ EMAIL_TOO_LONG_TEXT = (
 )
 
 
+#: Task 6849: the approved call comes a second time in one run, for example in the
+#: retry after a rate limit. The first call used the yes, and its result can be lost.
+#: So the text says neither "done" nor "not done", and ``answer_claims`` reads it as
+#: unknown. "Nothing was sent" could make the member send the same mail again.
+EMAIL_REPEAT_TEXT = (
+    "The member approved this act once, and this run already used that approval. The "
+    "tool does not run a second time. Do not call it again for this act, and do not "
+    "ask for a new code. If you did not see a result, say that you do not know if it "
+    "went through, and ask the member to look in their mailbox, such as in Sent."
+)
+
+
 def waiting_line() -> str | None:
     """Why the email card of this call did not park, or None.
 
-    :data:`EMAIL_TOO_LONG_TEXT` for a card that the gate had to cut, and
+    :data:`EMAIL_TOO_LONG_TEXT` for a card that the gate had to cut,
+    :data:`EMAIL_REPEAT_TEXT` for the approved call a second time, and
     :data:`EMAIL_WAITING_TEXT` when another act of the run already waits.
     Only for an email act of a WhatsApp run with writes on."""
     run = current_run()
@@ -1041,6 +1114,9 @@ class EmailApproval:
     arguments: dict[str, Any] | None = None
     used: bool = False
     closed: bool = False
+    #: The model's own arguments of the call that used the yes, with no pins
+    #: (task 6849). At the start of a repeat, the tool did not pin its text yet.
+    called: dict[str, Any] | None = None
 
 
 _EMAIL_APPROVING: ContextVar[EmailApproval | None] = ContextVar(
@@ -1086,6 +1162,9 @@ async def answer_email_card(title: str, detail: str, context: str,
     * In a WhatsApp run with writes on, for a tool of :data:`EMAIL_ACTS` that
       the email assistant calls: park the card (one act a run) and give no
       approval.
+    * The approved call a second time, inside the same :func:`approving_email`:
+      no approval and no new park (task 6849). A second code would let the same
+      mail go out twice.
     * Else :data:`NOT_EMAIL`, and the card gate goes on as before.
 
     *cut* is True when the gate cut the title, the detail or the context of
@@ -1099,7 +1178,11 @@ async def answer_email_card(title: str, detail: str, context: str,
     if state is not None and not state.used and not state.closed and _same_call(
             state, call) and text == state.card:
         state.used = True
+        state.called = _stored_arguments(call.arguments)
         return await _email_yes(state, rows, reply, request_id, with_answer)
+    if repeated_act() is not None:
+        call.refused_text = EMAIL_REPEAT_TEXT
+        return _not_yet(rows, reply, with_answer)
     run = current_run()
     if run is None or not run.writes or run.parked is not None:
         return NOT_EMAIL
@@ -1121,6 +1204,23 @@ async def answer_email_card(title: str, detail: str, context: str,
     call.parked = True
     call.parked_text = EMAIL_PARKED_TEXT
     return _not_yet(rows, reply, with_answer)
+
+
+def repeated_act() -> str | None:
+    """:data:`EMAIL_REPEAT_TEXT` when the running call is the approved call a second
+    time in one approval run, else None (task 6849).
+
+    The injection seam asks it before the tool body runs
+    (``_tool_injection._gate_injected_tool``). A check at the card alone is too late:
+    ``send_draft`` reads the draft first, finds it gone from Drafts, and says "Not
+    sent" for a mail that went out. ``compose_reply`` saves a new draft first."""
+    state, call = _EMAIL_APPROVING.get(), _CALL.get()
+    if state is None or not state.used or call is None:
+        return None
+    again = _same_call(state, call) or (
+        state.called is not None and call.name == state.tool and call.agent == EMAIL_AGENT
+        and call.arguments is not None and _stored_arguments(call.arguments) == state.called)
+    return EMAIL_REPEAT_TEXT if again else None
 
 
 def _same_call(state: EmailApproval, call: ToolCall | None) -> bool:

@@ -663,12 +663,23 @@ export const CORE_READ_WORDS: Readonly<Record<string, string>> = {
   "projects.list_tasks": "project tasks", "projects.get_task": "project tasks",
 };
 
-/** The words of the core reads, each once, and the other door ops. */
-function coreReads(ops: string[]): { reads: string[]; others: string[] } {
+/** What a core write of another app does, in words (BRAIN-8c). The twin is `_CORE_WRITE_WORDS` in `studio_tools.py`. */
+export const CORE_WRITE_WORDS: Readonly<Record<string, string>> = {
+  "crm.update_deal": "Changes CRM deals",
+  "projects.create_task": "Adds project tasks",
+};
+
+/** How a core write runs, after its words (BRAIN-8c). */
+const CORE_WRITE_HOW = "after an approval each time, with the access of the person who uses it.";
+
+/** The words of the core reads and of the core writes, each once, and the other door ops. */
+function coreReads(ops: string[]): { reads: string[]; writes: string[]; others: string[] } {
   const known = (o: string) => Object.hasOwn(CORE_READ_WORDS, o);
+  const writes = (o: string) => Object.hasOwn(CORE_WRITE_WORDS, o);
   return {
     reads: [...new Set(ops.filter(known).map((o) => CORE_READ_WORDS[o]))],
-    others: ops.filter((o) => !known(o)),
+    writes: [...new Set(ops.filter(writes).map((o) => CORE_WRITE_WORDS[o]))],
+    others: ops.filter((o) => !known(o) && !writes(o)),
   };
 }
 
@@ -753,6 +764,7 @@ export function plainSummaryOf(
     const verbs = [...new Set(list(r.ops).map((o) => OP_VERBS[o] ?? humanName(o)))];
     return [`${sentenceCase(joinAnd(verbs.length > 0 ? verbs : ["changes"]))} ${noun(r.object)}.`];
   });
+  for (const words of core.writes) changeLines.push(`${words}, ${CORE_WRITE_HOW}`);
   const hooks = get("hooks");
   if (!isEmpty(hooks)) changeLines.push("Adds parts to the shell or to other apps.");
 
