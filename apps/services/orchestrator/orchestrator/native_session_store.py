@@ -135,7 +135,7 @@ _SLIDING_WINDOW_GROUPS = 200
 #: Each chat read also names the organization. RLS is the first lock, and
 #: this predicate is the second.
 _CHAT_EXISTS_SQL = (
-    "SELECT user_id FROM chat_session WHERE id = :tid "
+    "SELECT user_id, COALESCE(visibility, 'private') FROM chat_session WHERE id = :tid "
     "AND organization_id = CAST(:org AS uuid)"
 )
 _PARTICIPANTS_SQL = (
@@ -301,6 +301,8 @@ class LoadState:
     #: (:func:`rows_for_digest`). ``None`` means a reader that does not know the mark,
     #: and the digests then read ``rows``.
     digest_rows: list[Row] | None = None
+    #: Task 6173: ``chat_session.visibility``. Only ``private`` loads a session.
+    visibility: str = "private"
 
 
 @dataclass
@@ -459,7 +461,9 @@ def room_members(participants: Sequence[str], session_user: str) -> list[str]:
     return list(_expand_members([_Subject(p) for p in participants], session_user))
 
 
-def solo_thread(participants: Sequence[str], session_user: str, actor: str) -> bool:
+def solo_thread(
+    participants: Sequence[str], session_user: str, actor: str, visibility: str = "private",
+) -> bool:
     """True only when the acting member is the one party of the thread.
 
     A stored session holds the raw tool calls and tool results of earlier
@@ -470,13 +474,17 @@ def solo_thread(participants: Sequence[str], session_user: str, actor: str) -> b
     context. So a session loads only in a thread whose ONLY party is the
     acting member, and that member made every turn that it holds.
 
-    Two facts must both hold. The actor made the chat (``chat_session.user_id``),
-    and no participant row names another subject. Any other subject fails it:
+    Three facts must hold. The chat is private: other members read a chat of
+    one with the visibility ``org`` or ``people`` (``gateway.rooms.room_is_solo``,
+    task 6173). The actor made the chat (``chat_session.user_id``).
+    No participant row names another subject. Any other subject fails it:
     a second member, a viewer, a ``group:`` subject or an ``org`` subject. A
     chat that another member made fails it too, even when the participant
     rows name only the actor, because an owner can remove the creator. An
     unknown actor fails it.
     """
+    if (visibility or "private") != "private":
+        return False
     me = str(actor or "").strip().lower()
     if not me or str(session_user or "").strip().lower() != me:
         return False
@@ -567,7 +575,7 @@ def read_state(organization_id: str, thread_id: str, agent_name: str) -> LoadSta
             body = json.loads(body)
         stored = StoredRow(dict(body), str(found[1]), str(found[2]))
     return LoadState(
-        chat_exists=True, session_user=str(chat[0] or ""),
+        chat_exists=True, session_user=str(chat[0] or ""), visibility=str(chat[1]),
         participants=participants, rows=rows, stored=stored,
         digest_rows=rows_for_digest(raw, stored),
     )
@@ -926,7 +934,7 @@ async def begin_turn(
     if not state.chat_exists:
         _log_outcome(NO_ROW, agent_name=agent_name, thread_id=thread_id, reason="no_chat")
         return None
-    if not solo_thread(state.participants, state.session_user, actor):
+    if not solo_thread(state.participants, state.session_user, actor, state.visibility):
         # A shared room keeps the text history of main, with no load and no
         # save, so no member's model gets turns that member may not read.
         _log_outcome(NO_ROW, agent_name=agent_name, thread_id=thread_id,
