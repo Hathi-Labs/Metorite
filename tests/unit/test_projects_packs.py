@@ -606,8 +606,9 @@ def test_the_core_rules_name_the_other_packs_and_no_tool_of_them() -> None:
         assert tp.PACKS[slug].rules.count("Use them yourself.") == 1
     # OA-8g: was 3300; MT-1228: was 3400; PJP-2 and ALN-4: was 3450;
     # RSA-2b (task 4584): was 3500, +"the server decides" in the core pack
-    # (projects-plan grew too, to about 2760, by the archive-request line)
-    assert max(len(tp.rules_for(slug)) for slug in SLUGS) < 3800
+    # (projects-plan grew too, to about 2760, by the archive-request line);
+    # task 6857: was 3800, +"never say that you cannot do work" in the core pack
+    assert max(len(tp.rules_for(slug)) for slug in SLUGS) < 3900
 
 
 # ── 7. A covered organization ───────────────────────────────────────────────
