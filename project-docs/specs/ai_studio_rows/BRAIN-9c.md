@@ -64,7 +64,7 @@ In this row, app A gives the records and app B reads them.
 4. B reads one marked and one unmarked export, and the save is refused.
 5. An old version of B read an unmarked export, and the save is refused.
 6. An old version of A exported a field that the marked entry leaves out, and the save is refused.
-7. An app that reads the CRM or tasks saves nothing for a member who does not own it, with each export marked.
+7. An app reads the CRM or tasks, and each export has the mark. A member who does not own it saves nothing.
 8. A is paused, archived or deleted, or has no live version, and the save is refused.
 9. With the flag off, the save is refused.
 10. A new mark and a wider marked entry ask for consent again. The hash of a consent with no mark does not change.

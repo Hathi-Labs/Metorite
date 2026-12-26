@@ -1093,7 +1093,7 @@ def studio_exports_allowed(organization_id: object) -> bool:
     (BRAIN-9d). The one reader of the setting is
     ``acb_common.studio_flags.app_exports_on``. Fence:
     ``tests/unit/test_flag_reload.py``."""
-    return app_exports_on(str(organization_id or "").strip() or None)
+    return app_exports_on(organization_id)
 
 
 def studio_handover_any() -> bool:

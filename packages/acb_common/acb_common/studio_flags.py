@@ -229,15 +229,14 @@ def app_roles_on(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
-def app_exports_on(organization_id: str | None) -> bool:
+def app_exports_on(organization_id: object) -> bool:
     """True when ``STUDIO_APP_EXPORTS_ORGS`` holds the org, or holds ``*`` (BRAIN-9a).
     Default OFF. The one reader of the setting: ``routes/studio/flags.app_exports_allowed``
     calls it. The org comes from the session or the bound tenant, never from request
     input (R5)."""
-    if not organization_id:
-        return False
+    org = str(organization_id or "").strip().lower()
     listed = _parse_orgs(str(getattr(get_settings(), "studio_app_exports_orgs", "") or ""))
-    return "*" in listed or str(organization_id).strip().lower() in listed
+    return bool(org) and ("*" in listed or org in listed)
 
 
 def sensitive_words_on(organization_id: str | None) -> bool:

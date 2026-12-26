@@ -486,6 +486,12 @@ def test_only_the_operator_writes_the_flag():
     assert "STUDIO_APP_EXPORTS_ORGS" in PLATFORM_ENV_NAMES
 
 
+def test_no_org_opens_nothing_with_the_flag_on_for_each_org(monkeypatch):
+    """Mutation: test for the empty id before the strip -> red."""
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", "*", raising=False)
+    assert [actions.flags.app_exports_allowed(o) for o in (None, "", " ", "\t", ORG)] == [False] * 4 + [True]
+
+
 def test_no_org_opens_nothing(on):
     assert not actions.flags.app_exports_allowed(None)
     assert not actions.flags.app_exports_allowed(str(uuid.uuid4()))
