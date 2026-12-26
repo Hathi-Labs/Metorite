@@ -72,6 +72,10 @@ async def scene(chats, tmp_path, monkeypatch):  # noqa: F811
     from gateway.routes import workspace
 
     monkeypatch.setattr(agent_paths, "_configured_clone_dir", lambda: tmp_path)
+    # A clone of the agent, so the mail path never reads the one of this machine.
+    clone = tmp_path / "repos" / "orchestrator"
+    clone.mkdir(parents=True)
+    monkeypatch.setattr(workspace, "_agent_clone_dir", lambda _name: clone)
     w = chats
     listed, manager, member = _email("listed"), _email("manager"), _email("member")
     _rules(w, {"mcp-x": {"subjects": [listed, manager]}})
