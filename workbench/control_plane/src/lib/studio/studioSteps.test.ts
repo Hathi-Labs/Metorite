@@ -220,6 +220,8 @@ describe("the data backups of the chat (STU-MCP S5)", () => {
     expect(say(undefined, "done", '{"ok": true}')).toBe("Listed the backups of the app");
     expect(say("restore", "running")).toBe("Restoring a backup of the app");
     expect(say("restore", "done", yes)).toBe("Restored a backup of the app");
+    expect(say("restore", "done", '{"ok": true, "decision": "approved", "state": "running"}'))
+      .toBe("Restoring a backup of the app");
     expect(say("restore", "done", '{"ok": false, "decision": "stopped"}')).toBe("Did not restore a backup of the app");
     expect(say("delete", "done", yes)).toBe("Deleted a backup of the app");
     expect(say("prepared", "done", '{"ok": true}')).toBe("Read the version that waits");

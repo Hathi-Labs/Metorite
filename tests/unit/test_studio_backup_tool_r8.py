@@ -232,10 +232,41 @@ def test_r8_mira_reads_a_prepared_version_and_publishes_nothing(tool) -> None:
         return _ok(got), await _call(tool, "prepared", bid), await _call(tool), mark, _state(tool.w)
 
     waits, out, listed, mark, now = _run(tool.w, go)
+    assert out["can_publish"] is True
     assert waits["state"] == "prepared" and out["ok"] is True, out
     assert out["version"] > out["live_version"] == _live(tool.w) and now == mark
     assert [r["prepared_version"] for r in _rows(listed) if "prepared_version" in r] == [out["version"]]
     assert tool.card.shown == [] and tool.dispatch.writes == []
+
+
+def test_r8_a_restore_says_that_it_ends_a_version_that_waits(tool) -> None:
+    """Mutation: answer ``ends_prepared`` as ``[]`` -> red. After a later publish, nothing waits."""
+    def own(doc: Any) -> None:
+        """The draft of the owner: the live tables, with a new label."""
+        table = _object(doc, "invoice")
+        table["fields"] = [{**{k: v for k, v in table["fields"][0].items() if k != "required"}, "key": "title"},
+                           *table["fields"][1:-2]]
+        table.pop("rules")
+        table["label"] = "Invoices of now"
+
+    async def go() -> Any:
+        await _install(tool.w, "org")
+        bid, _sha, got = await _prepare(tool.w)
+        assert _ok(got)["state"] == "prepared"
+        older = (await _export(tool.w))["backup_id"]
+        tool.card.answer = False
+        await _call(tool, "restore", older)
+        sha = await _draft(tool.w, own)
+        _ok(await _publish(tool.w, sha, None, agent=False))
+        await _call(tool, "restore", older)
+        await _call(tool, "delete", bid)
+        return await _call(tool, "prepared", bid)
+
+    gone = _run(tool.w, go)
+    first, second, delete = tool.card.shown
+    assert "waits for your Publish" in first and "waits for your Publish" not in second
+    assert "waits on this backup" not in delete
+    assert gone["ok"] is False and gone["errors"][0]["message"] == st._BKP_OLD_WAIT, gone
 
 
 def test_r8_another_member_and_another_org_read_the_same_nothing(tool) -> None:

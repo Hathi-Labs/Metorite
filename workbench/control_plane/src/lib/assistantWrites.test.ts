@@ -226,6 +226,20 @@ describe("the Studio pack (D179)", () => {
     expect(peek(`${APP_PAGE_KEY_PREFIX}p1`)).toBeUndefined();
   });
 
+  // STU-MCP S5. Mutation: drop either `invalidate` of `studio_backups` -> red.
+  it("a restore of Mira drops the reads of the open app page and of its records", () => {
+    const [page, live] = [`${APP_PAGE_KEY_PREFIX}p1`, "studio:5b1e3c2a-7d4f-4a6b-9c8d-0e1f2a3b4c5d:live:visit"];
+    expect(isLiveDoorKey(live)).toBe(true);
+    for (const ok of [false, true]) {
+      put(page, { id: "p1" });
+      put(live, { rows: [] });
+      noteToolStart(`b-${ok}`, "studio_backups");
+      noteToolEnd(`b-${ok}`, undefined, ok);
+      expect(peek(page) === undefined).toBe(ok);
+      expect(peek(live) === undefined).toBe(ok);
+    }
+  });
+
   // BRAIN-F1. The build page reads its draft again by itself (`draftWatch.ts`), as after a studio_save.
   // Mutation: take studio_revisions out of STUDIO_WRITES or of CONNECT_WRITES -> red.
   it("an approved restore refreshes the open Studio, and a failed call does not", () => {

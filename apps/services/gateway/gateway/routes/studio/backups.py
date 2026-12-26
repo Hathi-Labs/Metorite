@@ -205,7 +205,15 @@ async def get_backup(package_id: str, backup_id: str,
         opens = (await _restore_opens(db, user, pid, backup)
                  if user.agent is None and backup.state == data_backups.READY
                  and flags.data_migrate_allowed(user.organization_id) else None)
-    return {**_out(backup), **({"restore": opens} if opens is not None else {})}
+        live = await store.live_version(db, pid) or 0
+    return {**_waits(backup, live), **({"restore": opens} if opens is not None else {})}
+
+
+def _waits(backup: data_backups.Backup, live: int) -> dict[str, Any]:
+    """:func:`_out`, with no ``prepared_version`` when a later publish took its place, because no
+    press can publish it then."""
+    out = _out(backup)
+    return {**out, "prepared_version": None} if (out["prepared_version"] or live) < live else out
 
 
 def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[str, Any],
@@ -242,12 +250,16 @@ async def _restore_opens(db: Any, user: UserContext, pid: str,
             return None
         now = await objects_store.list_objects(db, pid)
         rows, stay = await objects_store.rows_after(db, now, backup.id)
+        ends = await data_backups.list_backups(db, pid)
     fitted = objects_store.fit_to_rows(old.manifest, _objects_of(live), rows, now, stay)
     # S5 (task 6734): the installs that move, and the draft that goes, for the card of the chat. With
     # the version of the backup still live, no version is made, so no install and no draft moves.
     made = number != backup.app_version
+    waits = {b.prepared["version"] for b in ends if b.prepared is not None and b.used_at is None}
     behind, shared = (await host_store.reach_of_publish(db, app_id=pid, version=0) if made else ([], 0))
     return {"live_version": number, "makes_version": made, "installs": [scope for scope, _ in behind],
+            # A restore changes the data mark, so no press can publish a version that waits now.
+            "ends_prepared": sorted(n for n in waits if n > (number or 0)),
             "shared_people": shared, "tree_sha": await store.read_tree_sha(db, user.email, pid),
             **_opens(live and live.manifest, now, fitted.manifest, rows)}
 
@@ -755,9 +767,7 @@ async def list_backups(package_id: str,
         await _owned(db, user, pid)
         rows = await data_backups.list_backups(db, pid)
         live = await store.live_version(db, pid) or 0
-    out = [_out(b) for b in rows]
-    return {"backups": [{**b, "prepared_version": None} if (b["prepared_version"] or live) < live else b
-                        for b in out],
+    return {"backups": [_waits(b, live) for b in rows],
             "can_restore": flags.data_migrate_allowed(user.organization_id)}
 
 

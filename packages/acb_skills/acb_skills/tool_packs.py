@@ -2350,12 +2350,16 @@ _APP_GO_BACK = re.compile(
 #: STU-MCP S5. "restore the backup of my claims app", "which backups does the leave app have?",
 #: "bring back the records of my claims app". A bare "backup" is out: a phone, a server, a chat and a
 #: person who stands in for another use it too.
+_WHO_DID = r"(?:(?:that\s+|which\s+)?(?:i|we|you|mira|(?:the|an)\s+agent)\s+\w+(?:\s+(?:yesterday|today|last\s+\w+))?\s+)?"
+#: No app of the member: the backup of a phone.
+_BACKUP_APP = r"(?!(?:my|the|this|that|our)\s+(?:phone|photos?|camera)\s+app\b)" + _AN_APP
 _APP_BACKUPS = re.compile(
-    r"(?i)\bback-?ups?\s+(?:data\s+)?(?:(?:of|for|from|in)\s+(?:the\s+(?:data|records|files)\s+(?:of|in)\s+)?"
-    r"|(?:does|do|did)\s+)" + _AN_APP
-    + r"|\b" + _AN_APP + r"(?:['\u2019]s)?\s+(?:data\s+)?back-?ups?\b"
+    r"(?i)\bback-?ups?\s+(?:data\s+)?" + _WHO_DID + r"(?:(?:of|for|from|in)\s+(?:the\s+(?:data|records|files)\s+(?:of|in)\s+)?"
+    r"|(?:does|do|did)\s+)" + _BACKUP_APP
+    + r"|\b" + _BACKUP_APP + r"(?:['\u2019]s)?\s+(?:data\s+)?back-?ups?\b"
     r"|\b(?:restore|recover|bring\s+back|get\s+back|undo)\s+(?:the\s+|my\s+|all\s+)?(?:old\s+|deleted\s+|lost\s+)?"
-    r"(?:data|records|files)\s+(?:of|in|from)\s+" + _AN_APP
+    r"(?:data|records|files)\s+" + _WHO_DID + r"(?:of|in|from)\s+" + _BACKUP_APP
+    + r"|\bundo\s+(?:the|my|that)\s+(?:last\s+)?restore\s+(?:of|in)\s+" + _BACKUP_APP
 )
 #: The words of the ``studio-history`` pack (BRAIN-4a). Each one holds "app". A bare "version",
 #: "draft", "restore" or "undo" is out: a mail, a contract, a page and a task use them too. A phrase

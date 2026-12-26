@@ -15896,11 +15896,22 @@ _BKP_CARD_DATA = "The block holds the card. People wrote the names in it."
 _BKP_DATA = "The block holds the backups of the app. People wrote the names in it."
 _BKP_GOES_BACK = ("For everyone who uses it, the version, the records and the files go back. Records "
                   "added since then go from the app, and changed records get their old values.")
-_BKP_UNDO = ("Metorite first makes a backup of the current data, so you can undo this. An append-only "
+_BKP_UNDO = ("Studio first makes a backup of the current data, so you can undo this. An append-only "
              "table keeps its records.")
 _BKP_DRAFT = "The draft goes back too. The draft of now stays in the saved versions of the app."
 _BKP_ENDS_UNDO = "A restore made this backup first, so the delete also ends the undo of that restore."
 _BKP_ENDS_WAIT = "Version {n} waits on this backup for your Publish. It cannot go live after the delete."
+_BKP_RESTORE_ENDS = ("Version {n} waits for your Publish. It cannot go live after the restore, and the undo "
+                     "does not bring it back.")
+_BKP_OLD_WAIT = ("A later publish took the place of this version, so nobody can publish it. Nothing changed.")
+_BKP_MOVED = ("Nobody can publish this version now, because the records changed after the agent prepared it. "
+              "The agent must export the data and prepare it again.")
+_BKP_NO_RIGHT = ("The member cannot publish this version, because it moves installs of the app and the member "
+                 "has no right to publish for the organization. An admin can give that right.")
+_BKP_CUT = "⚠️ This is not the whole list. Say so, and tell the member to read the rest on the page."
+#: The answers to a read of a running job that say nothing about the job: a sign-in, a closed
+#: switch, a limit, and a key whose backup went.
+_BKP_NO_WORD = (401, 403, 404, 429)
 _BKP_PRESS = ("Nothing is live yet. Only the member can publish this version, with Publish in Studio. "
               "Tell the member what it changes, and give the page.")
 
@@ -15936,10 +15947,12 @@ def _bkp_fail(reply: _Reply, act: str, missing: str = _BKP_NOT_FOUND, **extra: A
     detail = _detail(reply)
     problems = detail.get("problems") if isinstance(detail, dict) else None
     out = _package_fail(reply, act, note=_BKP_KEPT.get(act, "Nothing changed."), **extra)
-    for part in (problems if isinstance(problems, list) else [])[:5]:
-        if isinstance(part, dict) and isinstance(part.get("message"), str):
-            out["errors"].append({"path": str(part.get("path") or "$"),
-                                  "message": _clip(part["message"], 300)})
+    said = [p for p in (problems if isinstance(problems, list) else [])
+            if isinstance(p, dict) and isinstance(p.get("message"), str)]
+    shown, more = first_names(said, 5)
+    out["errors"] += [{"path": str(p.get("path") or "$"), "message": _clip(p["message"], 300)} for p in shown]
+    if more:
+        out["errors"].append({"path": "$", "message": f"There are {more} more problems like these."})
     return out
 
 
@@ -15986,13 +15999,16 @@ def _bkp_reach(raw: Any) -> list[str] | None:
             or not re.fullmatch(_FILES_HASH, str(raw.get("tree_sha")), re.ASCII)
             or not isinstance(raw.get("makes_version"), bool)):
         return None
-    scopes, shared = raw.get("installs"), raw.get("shared_people")
+    scopes, shared, waits = raw.get("installs"), raw.get("shared_people"), raw.get("ends_prepared")
+    if not isinstance(waits, list) or any(_version_no(n) is None for n in waits):
+        return None
     if (not isinstance(scopes, list) or not all(isinstance(s, str) and s for s in scopes)
             or not _whole(shared)):
         return None
     out = ["The app of the whole organization goes back to this version too." if s == "org"
            else f"The app of the team {_shown(_clip(s.removeprefix('group:'), 80))} goes back to this version too."
            for s in scopes]
+    out += [_BKP_RESTORE_ENDS.format(n=n) for n in waits]
     return out + ([f"{_plural(shared, 'person')} with a share of the app gets this version too."
                    if shared == 1 else f"{shared} people with a share of the app get this version too."]
                   if shared else [])
@@ -16088,20 +16104,23 @@ async def _bkp_restore(pid: str, bid: str) -> dict[str, Any]:
         return ended
     seen = row["restore"]
     body = {"key": uuid.uuid4().hex, "live_version": seen["live_version"], "tree_sha": seen["tree_sha"]}
-    end = time.monotonic() + RESTORE_READ_SECONDS
+    end, ran = time.monotonic() + RESTORE_READ_SECONDS, False
     while True:
         try:
             done = await _send("POST", f"/studio/packages/{pid}/backups/{bid}/restore", body, "restore",
                                _BKP_MAYBE["restore"], timeout=60.0, via=ACTOR_VIA)
         except _Refused as exc:
             return _refusal(str(exc), decision=decision)
-        if done.status >= 500:  # The job may still run, or its answer broke.
+        # The job may still run, or its answer broke. After one ``running`` answer, a refusal of
+        # the READ says nothing about the job, so it never says that nothing changed.
+        if done.status >= 500 or (ran and (done.status in _BKP_NO_WORD or _code(done) == "key_used")):
             return _refusal(_BKP_MAYBE["restore"], status=done.status, decision=decision)
         if not done.ok:
             return _bkp_fail(done, "restore", decision=decision)
         data = done.data if isinstance(done.data, dict) else {}
         if data.get("state") != "running":
             break
+        ran = True
         if time.monotonic() >= end:
             return _result(True, [], [], package_id=pid, decision=decision, state="running", note=_BKP_RUNS)
         await asyncio.sleep(RESTORE_POLL_SECONDS)
@@ -16159,18 +16178,23 @@ async def _bkp_prepared(pid: str, bid: str) -> dict[str, Any]:
     version, change = data.get("version"), _bkp_change(data)
     if not isinstance(version, dict) or change is None:
         return _refusal(_BKP_SHAPE)
-    keys = ("migrated", "removed_objects", "labels", "installs", "apps", "stale_views", "stale_workflows")
+    number, live = _version_no(version.get("version")), _version_no(data.get("live_version"))
+    if number is None or number <= (live or 0):
+        return _refusal(_BKP_OLD_WAIT)
+    # The installs come first, because a cut takes the end of the text.
+    keys = ("installs", "apps", "migrated", "removed_objects", "stale_views", "stale_workflows", "labels")
+    moved = data.get("data_changed") is True
+    press = _BKP_MOVED if moved else _BKP_PRESS if data.get("can_install") is True else _BKP_NO_RIGHT
     text = json.dumps({"opens_or_closes": change, **{k: data.get(k) for k in keys}},
                       ensure_ascii=False, separators=(",", ":"))
     cut = len(text) > MAX_BACKUP_CHARS
     frame = UntrustedFrame.new()
     return _result(
-        True, [], [], package_id=pid, backup_id=bid, version=_version_no(version.get("version")),
-        live_version=_version_no(data.get("live_version")), shared_people=_row_count(data.get("shared_people")),
-        data_changed=data.get("data_changed") is True, needs_approval=data.get("needs_approval"),
+        True, [], [], package_id=pid, backup_id=bid, version=number, live_version=live, shared_people=_row_count(data.get("shared_people")),
+        data_changed=moved, can_publish=press is _BKP_PRESS, needs_approval=data.get("needs_approval"),
         page=f"/studio/build?pkg={pid}", cut=cut,
-        prepared=frame.wrap("STUDIO PREPARED VERSION", text[:MAX_BACKUP_CHARS]),
-        note=f"{frame.note(_BKP_DATA)} {_BKP_PRESS}")
+        prepared=frame.wrap("STUDIO PREPARED VERSION", _clip(text, MAX_BACKUP_CHARS)),
+        note=f"{frame.note(_BKP_DATA)} {press}{' ' + _BKP_CUT if cut else ''}")
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)

@@ -240,6 +240,12 @@ export function announceAssistantWrite(toolName: string): LiveApp[] {
   // A publish of Mira makes a new version. Drop the package read of each app page, so an open page
   // reads the live version again and draws its new screen. The tool end names no package, so all go.
   if (bareToolName(toolName) === "studio_publish") invalidate(APP_PAGE_KEY_PREFIX);
+  // STU-MCP S5: a restore of Mira changes the live version and the records, as `onBackupBack` of the
+  // build page. So an open app page and a records card read both again.
+  if (bareToolName(toolName) === "studio_backups") {
+    invalidate(APP_PAGE_KEY_PREFIX);
+    invalidate(isLiveDoorKey);
+  }
   // CRM-SET SET-2 (task 6265): a setup that Mira applied ends the start panel of the empty CRM,
   // for this member, on the server. The panel must not offer the first setup again.
   if (bareToolName(toolName) === "crm_apply_setup") {
