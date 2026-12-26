@@ -27,6 +27,7 @@ In this row, app A gives the records and app B reads them.
 - **The CRM and tasks stay strict.** An app with one core read in any version saves nothing for a member who does not own it. A mark never changes that.
 - **One seam.** `package_host.viewer.core_app` gives the answer to the door, the upload and `package.can`. No second check is added.
 - **The words.** The install card of A says that other apps can keep a copy of the fields. A new mark, or a wider marked entry, asks for a new approval.
+- **What it sends.** An app with exports that sends nothing itself says "Nothing, except what other apps can read". The old words "Nothing leaves this app" were false for it.
 - **The publish dialog.** A new mark or a wider marked entry gives "lets other apps keep a copy of «Name» in «Customers»". The cut of the list never hides it. A mark that goes gives "stops new copies of". The answer of an outside publish has `copied`, beside `exported` of BRAIN-9d.
 - **The flag.** `STUDIO_APP_EXPORTS_ORGS`, as BRAIN-9a. With the flag off, the strict rule holds.
 

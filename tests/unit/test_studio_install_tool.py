@@ -256,7 +256,7 @@ def test_the_card_says_that_other_apps_can_keep_a_copy() -> None:
     copy line of ``_plain_rows``, or the words of ``_wexports`` -> red."""
     case = CASES["export_copy"]
     rows = {k: lines for k, _label, lines in st._plain_rows(case["consent"])}
-    assert rows["sees"] == case["sees"]
+    assert rows["sees"] == case["sees"] and rows["sends"] == case["sends"]
     assert {k: lines for k, _label, lines in st._words_sections(case["consent"])} == {
         "exports": case["detail"]}
     raw = [t for _k, t in st._consent_rows(case["consent"])[0]]

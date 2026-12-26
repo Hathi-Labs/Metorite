@@ -28,6 +28,7 @@
   "export_copy": {
     "consent": {"exports": [{"object": "price_list", "fields": ["qty", "unit_price"], "copy": true}, {"object": "stock_moves", "fields": ["note"]}]},
     "sees": ["Everyone who opens the app.", "Other apps can read: qty and unit price in price list, with the access of the person who uses them.", "Other apps can keep a copy of: qty and unit price in price list. The owner of such an app can read the copy, and that app can give it to other apps.", "Other apps can read: note in stock moves, with the access of the person who uses them."],
+    "sends": ["Nothing, except what other apps can read."],
     "detail": ["Other apps can read and keep a copy of qty and unit price of price list records.", "Other apps can read note of stock moves records."],
     "raw": [["Other apps can read", "price_list", "fields: qty, unit_price, copy: true"], ["Other apps can read", "stock_moves", "fields: note"]]
   },

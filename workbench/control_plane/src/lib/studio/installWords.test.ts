@@ -87,7 +87,7 @@ const CASES = JSON.parse(readFileSync(
     wire: { consent: Record<string, unknown>; widens: string[]; apps: unknown };
     widens: string[]; reads: string[]; sees: string[]; detail: Record<string, string[]>; raw: [string, string, string][];
   };
-  export_copy: { consent: Record<string, unknown>; sees: string[]; detail: string[]; raw: [string, string, string][] };
+  export_copy: { consent: Record<string, unknown>; sees: string[]; sends: string[]; detail: string[]; raw: [string, string, string][] };
   support_desk_detail: Record<string, string[]>;
   support_desk_screen_off: [string, string | null, string][];
 };
@@ -127,8 +127,9 @@ describe("plainSummaryOf (STU-UX-1)", () => {
 
   // BRAIN-9c. Mutation: drop the copy line of `plainSummaryOf`, or the words of `exportLines` -> red.
   it("says that other apps can keep a copy, and who reads the copy then (the twin of `_wexports`)", () => {
-    const { consent, sees, detail } = CASES.export_copy;
+    const { consent, sees, sends, detail } = CASES.export_copy;
     expect(rows(consent).sees).toEqual(sees);
+    expect(rows(consent).sends).toEqual(sends);
     expect(sectionsOf(consent).map((s) => [s.key, s.lines.map((l) => l.text)])).toEqual([["exports", detail]]);
   });
 

@@ -9307,7 +9307,8 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
 
     return [row("does", does), row("reads", read_lines),
             row("changes", changes, "Nothing. It does not change records."), row("sees", sees),
-            row("sends", out, "Nothing leaves this app."), row("runs", runs)]
+            row("sends", out, "Nothing, except what other apps can read." if consent.get("exports")
+                else "Nothing leaves this app."), row("runs", runs)]
 
 
 # ── STU-UX-1: the detail in words (owner decision 2026-12-23, "Detail in words") ──
