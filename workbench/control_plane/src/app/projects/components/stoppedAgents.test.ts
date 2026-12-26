@@ -9,6 +9,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AGENT_STOPPED_KEY, agentStateVisual } from "@/lib/statusAccent";
+
 import { agentRunsApi } from "../lib/api";
 import {
   type StoppedAgent,
@@ -28,6 +30,7 @@ import {
 import { parseAgentMachines } from "../lib/agentMachines";
 import { MachinesBody } from "./MachinesPanel";
 import { MACHINES_REREAD_MS } from "../lib/useAgentMachines";
+import { AgentPill } from "./AgentPill";
 import { StoppedAgentsView, type StoppedAgentsViewProps } from "./StoppedAgents";
 
 const agent = (n: number, over: Partial<StoppedAgent> = {}): StoppedAgent => ({
@@ -263,5 +266,28 @@ describe("where it draws", () => {
       "canReply && !lost ?", 'blk === "starting" && !lost', '!asking && !lost && ephemeral && live.status !== "failed" ? (',
     ]) expect(panel).toContain(part);
     expect(STOPPED_COPY.one("Claude Code")).toBe("Claude Code stopped before it finished");
+  });
+
+  // Mutation caught: the pill of the task header reads "working" above a block that says "stopped".
+  it("the pill of the task header reads the fact of the run block", () => {
+    const pill = (over: object) =>
+      renderToStaticMarkup(createElement(AgentPill, { state: "working", clientVia: "mcp:claude.ai:claude-code", note: "Running the tests", ...over }));
+    expect(pill({})).toContain("Claude Code working");
+    for (const state of ["working", "stale", "queued"]) {
+      const html = pill({ state, stopped: true });
+      expect(html).toContain("Claude Code stopped<");
+      expect(html).toContain(`title="${STOPPED_COPY.one("Claude Code")}"`);
+      // `data-agent-pill` keeps the state of the server, for a script.
+      expect(html.replace(/ data-agent-pill="\w+"/, "")).not.toMatch(/working|idle|Queued|Running/);
+    }
+    expect(agentStateVisual(AGENT_STOPPED_KEY)).toMatchObject({ hue: "amber", icon: "CircleAlert" });
+    // One rule: the block and the pill read the same `lost`.
+    expect(panel.match(/isStopped\(/g)).toHaveLength(1);
+    expect(panel).toContain("useRunReport(task.id, lost, onRunStopped)");
+    expect(panel).toContain("actAt: run?.last_agent_activity_at");
+    const host = readFileSync(resolve(__dirname, "TaskPanel.tsx"), "utf-8");
+    expect(host).toContain("stopped={stopped.id === task.id && stopped.stopped}");
+    expect(host).toContain("onRunStopped={(id, s) => setStopped({ id, stopped: s })}");
+    expect(readFileSync(resolve(__dirname, "TaskBody.tsx"), "utf-8")).toContain("onRunStopped={onRunStopped}");
   });
 });

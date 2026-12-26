@@ -205,6 +205,8 @@ export function TaskPanel({
   // SW-121e3: nobody can answer the open question of the run, for the pill.
   // It lives here and not in the task row, so a save of the row keeps it.
   const [gone, setGone] = useState<{ id: string; gone: boolean }>({ id: "", gone: false });
+  // FORGE-10c: the run panel says that the agent stopped before it finished.
+  const [stopped, setStopped] = useState<{ id: string; stopped: boolean }>({ id: "", stopped: false });
   const { current: currentStatus, tone: statusTone } = resolveStatus(task, statuses);
   // OP-2b — the store's row for this task, when the one task store holds it.
   // The strip writes through the store, so the My work list moves with it.
@@ -399,6 +401,7 @@ export function TaskPanel({
             note={task.agent_note}
             waiting={task.agent_waiting}
             gone={gone.id === task.id && gone.gone}
+            stopped={stopped.id === task.id && stopped.stopped}
             viewerEmail={me}
             labels={personLabels}
           />
@@ -463,6 +466,7 @@ export function TaskPanel({
         statuses={statuses}
         onChanged={onChanged}
         onRunGone={(id, g) => setGone({ id, gone: g })}
+        onRunStopped={(id, s) => setStopped({ id, stopped: s })}
         onTaskAdded={onTaskAdded}
         fields={fields}
         tags={tags}
