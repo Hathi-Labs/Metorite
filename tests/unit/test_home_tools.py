@@ -577,9 +577,9 @@ async def test_the_setup_read_lists_the_steps_that_are_not_done(gw: Gateway, car
         got = await ht.home_read("setup")
     assert gw.handlers() == ["get_setup"] and cards.shown == []
     assert [(s["id"], s["status"]) for s in got["steps"]] == [
-        ("invite_team", "open"), ("first_project", "open"), ("ask_assistant", "open"),
-        ("org_profile", "open"), ("know_me", "open"), ("phone_push", "skipped")]
-    assert (got["open"], got["done"], got["total"]) == (5, 1, 7)
+        ("connect_surfaces", "open"), ("invite_team", "open"), ("first_project", "open"),
+        ("ask_assistant", "open"), ("org_profile", "open"), ("know_me", "open"), ("phone_push", "skipped")]
+    assert (got["open"], got["done"], got["total"]) == (6, 1, 8)
     assert "The member checks it and presses the button" in got["note"]
 
 
@@ -590,7 +590,7 @@ async def test_the_setup_read_with_nothing_open_and_with_a_step_it_does_not_know
     with _run():
         got = await ht.home_read("setup")
     assert got["steps"] == [] and got["note"] == ht.SETUP_DONE_NOTE
-    assert (got["open"], got["done"], got["total"]) == (0, 7, 7)
+    assert (got["open"], got["done"], got["total"]) == (0, 8, 8)
 
 
 def test_each_step_of_the_registry_has_its_words_in_the_order_of_the_card() -> None:
