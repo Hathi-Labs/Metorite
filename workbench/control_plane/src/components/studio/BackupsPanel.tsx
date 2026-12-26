@@ -15,7 +15,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Modal from "@/components/ui/Modal";
 import {
   EMPTY_LINE, LIST_FAILED, canRestoreRow, countsLine, deleteBackup, deleteCopy, doneLine, expiryLine, freshPrepared, listBackups,
-  readRestore, restoreBackup, restoreCopy, titleLine, type BackupList, type DataBackup, type RestoreChange,
+  readRestore, restoreBackup, restorePress, restoreCopy, titleLine, type BackupList, type DataBackup, type RestoreChange,
 } from "@/lib/studio/dataBackups";
 
 /** The backups of an app. `shown` is false until the list says that this member may see them. */
@@ -89,13 +89,15 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
   };
 
   async function confirm() {
-    if (!asked || busy || checking) return;
-    if (asked.act === "restore" && !change) { await check(asked.row); return; }
+    if (!asked) return;
+    const press = asked.act === "restore" ? restorePress(change, asked.row.id, busy || checking) : null;
+    if (busy || press === "wait") return;
+    if (press === "read") { await check(asked.row); return; }
     const run = new AbortController();
     stop.current = run;
     setBusy(true);
     setProblem(null);
-    if (asked.act === "delete") {
+    if (press === null) {
       const failed = await deleteBackup(pkg, asked.row.id);
       if (run.signal.aborted) return;
       setBusy(false);
@@ -104,7 +106,7 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
       await load();
       return;
     }
-    const end = await restoreBackup(pkg, asked.row.id, asked.key, change?.liveVersion ?? 0, { signal: run.signal });
+    const end = await restoreBackup(pkg, press, asked.key, { signal: run.signal });
     if (run.signal.aborted) return;
     setBusy(false);
     if (end.kind === "done") {

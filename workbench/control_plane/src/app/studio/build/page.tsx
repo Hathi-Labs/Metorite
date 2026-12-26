@@ -623,7 +623,7 @@ function BuildBody() {
       </Frame>
     );
   }
-  return <Ide pkg={pkg} />;
+  return <Ide key={pkg} pkg={pkg} />;
 }
 
 export default function StudioBuildPage() {

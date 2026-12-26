@@ -355,6 +355,30 @@ def test_r8_a_listing_is_no_code_for_a_group(world) -> None:  # noqa: F811
     assert _run(world, go) == [False, True, False]
 
 
+@pytest.mark.parametrize(("approval", "screens", "waits"), [
+    (False, False, True), (True, False, True), (True, True, False)])
+def test_r8_the_page_says_that_a_code_app_waits_like_the_approval_does(
+        world, monkeypatch, approval, screens, waits) -> None:  # noqa: F811
+    """S3f. A screen file opens with both flags only. Mutation: no ``_review_waits``
+    in ``approval_waits`` -> red."""
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store as store
+    from sqlalchemy import text
+
+    async def go() -> bool:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("SET LOCAL session_replication_role = replica"))
+            c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'auto', "
+                           "files_sha256 = repeat('a', 64) WHERE app_id = CAST(:p AS uuid) AND version = 1"),
+                      {"f": '{"screens/a.tsx": "1"}', "p": world.pid})
+        async with tenant_session(world.a) as db:
+            return await store.approval_waits(
+                db, OWEN, world.pid, 1, org=True, group=False, self_install=True,
+                code_approval=approval, code_screens=screens)
+
+    assert _run(world, go) is waits
+
+
 async def _route2(name: str, w: Any, member: str, version: int) -> tuple[int, Any]:
     """An approval route, which takes the version in its path."""
     got = await _call(w.a, member, getattr(packages, name), package_id=w.pid, version=str(version),

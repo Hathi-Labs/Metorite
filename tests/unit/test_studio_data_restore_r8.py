@@ -1153,6 +1153,9 @@ def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> N
     assert early["more_roles"] == done["more_roles"] == [["wage", "total"]]
     _no(old, "app_changed")
     assert bad.status_code == 422
+    [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                                "AND detail->>'op' = 'package.data_restore'", p=world.pid)
+    assert detail["more_roles"] == ["wage.total"]
 
 
 def test_r8_the_read_of_a_table_that_went_equals_the_restore(world, monkeypatch) -> None:  # noqa: F811

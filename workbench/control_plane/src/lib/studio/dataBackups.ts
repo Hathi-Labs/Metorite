@@ -108,7 +108,7 @@ const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go
 
 /** Start the restore, or read the job of `key`, until it ends. */
 export async function restoreBackup(
-  pkg: string, id: string, key: string, liveVersion: number,
+  pkg: string, { backupId: id, liveVersion }: Pick<RestoreChange, "backupId" | "liveVersion">, key: string,
   deps: { fetchImpl?: typeof fetch; wait?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
 ): Promise<RestoreEnd> {
   const { fetchImpl = fetch, wait = pause, signal } = deps;
@@ -150,8 +150,14 @@ export async function restoreBackup(
   return { kind: "unknown", message: RESTORE_LONG };
 }
 
-/** What a restore opens and closes, and the live version that it is true for. The press sends that version. */
-export interface RestoreChange extends SensitiveChange { liveVersion: number }
+/** What the restore of one backup opens and closes, and the live version that it is true for. The press sends both. */
+export interface RestoreChange extends SensitiveChange { backupId: string; liveVersion: number }
+
+/** What a press of Restore does: nothing while a read runs, a new read when the box holds no read of THIS backup, else the restore. */
+export function restorePress(change: RestoreChange | null, rowId: string, running: boolean): RestoreChange | "wait" | "read" {
+  if (running) return "wait";
+  return change?.backupId === rowId ? change : "read";
+}
 
 /** Read what a restore of this backup opens and closes, for the owner before the press (S3f). Else the words of the failure. */
 export async function readRestore(pkg: string, id: string, fetchImpl: typeof fetch = fetch): Promise<RestoreChange | string> {
@@ -159,7 +165,7 @@ export async function readRestore(pkg: string, id: string, fetchImpl: typeof fet
     const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}`));
     const body: unknown = res.ok ? await res.json().catch(() => null) : null;
     if (isObject(body) && isObject(body.restore) && typeof body.restore.live_version === "number") {
-      return { ...opensAndCloses(body.restore, "ahead"), liveVersion: body.restore.live_version };
+      return { ...opensAndCloses(body.restore, "ahead"), backupId: id, liveVersion: body.restore.live_version };
     }
     // The backup can be gone. A 5xx says nothing, so its words are ours.
     return (res.status >= 400 && res.status < 500 ? plain(serverMessage(await res.json().catch(() => null))) : null) ?? OPENS_FAILED;
