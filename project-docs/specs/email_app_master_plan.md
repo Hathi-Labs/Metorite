@@ -959,7 +959,7 @@ behind the member, so the labels at the mail server decide, message by message.
 - It takes off the labels of `labels_before` that a message wears, and no other one. The
   one exception is the second send after a write during the sends (`converge`). That send
   takes off each status label that the app does not show. When a rule kept the Done, it
-  takes off only the labels that the first send named.
+  takes off a label that the first send named, and only where the app does not show it.
 - It adds the label of the act only where it takes an old STATUS label off. That
   is a message that the act labelled (the table below). It adds no cleanup label, ever.
 - A move back can restore "Follow-up" too. It goes only to the message that shows it in
@@ -1019,12 +1019,18 @@ The cases that stay:
   replaced status labels off the messages that the act changed (`may_wear`). It sends
   nothing else, so a label that the member just set on a newer mail stays, and the
   next sync learns it. When the member sets a replaced label on an older mail in that moment,
-  it goes off. When the mail server refuses the call, the status that was learned becomes an
-  open act (`open_again`, task 6778). So no later sync learns the old label, and the sweep
-  takes it off. The list then holds the replaced labels only. Two limits stay. The refused
-  act can have put its own label on a mail before the refusals began. That label can
-  still be learned. And until the sweep ran, the member cannot set a replaced label by hand
-  on an older mail.
+  it goes off. The repair can fail: the mail server refuses the call or the sign-in, or
+  another writer holds the rows. The status that was learned then becomes an
+  open act (`open_again`, task 6778). While it stays open, no sync learns the old label, and
+  the sweep takes it off. The list then holds the replaced labels only.
+
+  Three limits stay after such a repair:
+  - A new mail comes before the next sweep, and the rules write a new status. That ends the
+    open act. A sync can then learn the old label, and the new status is lost. Main loses
+    that status too.
+  - The refused act can have put its own label on a mail before the refusals began. That
+    label can still be learned.
+  - Until the sweep ran, the member cannot set a replaced label by hand on an older mail.
 - **The member goes back in the app.** A Fix was refused, a new mail came, and the member
   sets the first status again. The old mail can still wear that label at the mail server,
   and the app shows it on the new mail only. It names the right status. After the next Fix,
@@ -1077,7 +1083,8 @@ The cases that stay:
 - **A "Done" that stays at the mail server while a writer holds the rows (task 6778).** A
   rule kept the Done, and the second send did not take the label off. `_show_left` tries
   for 1.7 s. When the rows stay busy, the app does not show that "Done", and the next sync
-  can learn it. So can a sync that stores its read before `_show_left` runs. That sync
+  can learn it. It is the same after a fault of the database, and the log is then
+  `email.label_sweep_not_shown`. So can a sync that stores its read before `_show_left` runs. That sync
   writes Done again, and it sends its labels itself.
 - **An old label by hand between the two sends (task 6778).** The second send reads nothing
   before it writes. When the member puts "Done" or a replaced label on an old mail in these
@@ -1089,7 +1096,8 @@ The cases that stay:
 - **The cleanup labels of a newer act that was whole (task 6778).** `open_again` keeps the
   list of an act that is still open. From a status that is not open it takes no cleanup
   label over. A Done by hand, a reopen and a Move back can be whole there, because `converge`
-  pushes them. A Fix or a tick over an open act stays open, so it keeps its list. The cost
+  pushes them. A Fix or a tick over an open act stays open, so it keeps its list. It keeps that list
+  also when `converge` closes it and a draft opens it again. The cost
   needs three things. The newer act took a Newsletter off, a sync from
   before that brings it back in the app, and no repair runs. The next sync then teaches a
   false exclude for that sender. The other choice costs more often: a rule can have put a

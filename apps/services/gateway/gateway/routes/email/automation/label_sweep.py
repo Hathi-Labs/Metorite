@@ -267,13 +267,15 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
             # An act or a rule wrote the status during the sends, so a label of
             # the older act can be the last one at the server. Show the new
             # state there, now or in a later sweep.
-            await stale_labels.open_again(account_id, plan.act)
+            opened = await stale_labels.open_again(account_id, plan.act)
             if stop is not None:
                 raise _MailboxStops from stop
             await _converge(watched, account_id, thread_id)
             if plan.drafts & (sent | faults):
                 # ``converge`` sends to no draft, so our label can still be there.
-                await stale_labels.open_again(account_id, plan.act)
+                # It can have closed the newer status, which keeps its own list.
+                await stale_labels.open_again(
+                    account_id, plan.act, opened=opened)
             return "newer"
         if stamp != plan.act.classified_at:
             # The act stands, but a rule kept its Done during the sends. The label
@@ -289,7 +291,7 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
                 if stop is None:
                     again = await _converge(
                         watched, account_id, thread_id, (ours, labels))
-            finally:
+            finally:  # it never raises, so a stop of the mailbox passes up
                 await _show_left(account_id, plan, ours - watched.told)
             faults |= ours if again == "refused" else set()
             how = "busy" if again == "busy" else how
@@ -568,22 +570,28 @@ async def _show_left(account_id: str, plan: _Plan, pmids: set[str]) -> None:
 
     It takes no label off: a label too many in the app teaches nothing. When a
     newer status came, that one opens again. When the rows stay busy, nothing
-    changes, and the next sync can learn that label (a known limit)."""
+    changes, and the next sync can learn that label (a known limit). It never
+    raises: after a fault it is the same limit, and the log names the mailbox."""
     left = {pmid: add for pmid in pmids if (add := plan.send[pmid][0])}
     if not left:
         return
-    for delay in stale_labels._REPAIR_DELAYS:
-        if delay:
-            await asyncio.sleep(delay)
-        async with _tenant_session() as db:
-            if not await _hold(db, account_id, plan.act.thread_id):
-                continue
-            if _stands(await stale_labels._act_of(
-                    db, account_id, plan.act.thread_id), plan.act):
-                await stale_labels.show_more(db, account_id, left)
-                return
-        await stale_labels.open_again(account_id, plan.act)
-        return
+    try:
+        for delay in stale_labels._REPAIR_DELAYS:
+            if delay:
+                await asyncio.sleep(delay)
+            async with _tenant_session() as db:
+                if not await _hold(db, account_id, plan.act.thread_id):
+                    continue
+                if _stands(await stale_labels._act_of(
+                        db, account_id, plan.act.thread_id), plan.act):
+                    await stale_labels.show_more(db, account_id, left)
+                    return
+            await stale_labels.open_again(account_id, plan.act)
+            return
+    except Exception as exc:
+        _log.warning("email.label_sweep_not_shown", account_id=account_id,
+                     thread_id=plan.act.thread_id,
+                     error_type=type(exc).__name__)
 
 
 async def _refused(account_id: str, act: Any, *, why: str) -> None:

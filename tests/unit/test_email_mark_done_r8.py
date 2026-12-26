@@ -8943,3 +8943,110 @@ async def test_a_busy_row_after_the_send_does_not_stop_the_sweep(
         w.server.set_labels = real
         await w.sync()
     assert w.state() == _FIXED
+
+
+async def test_a_refused_newer_act_keeps_its_list_beside_a_draft(
+    db, monkeypatch,
+):
+    """(6778) The sweep sends "Done" to a draft. Meanwhile the member makes a Fix
+    that takes a Newsletter off, and the server refuses that push. The repair of
+    the sweep closes the Fix, and the draft opens it again. The Fix keeps its own
+    list, so the Newsletter is still on it."""
+    from gateway.routes.email.automation import label_sweep
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    real = w.server.set_labels
+    async with _as_member(db, db.org_b):
+        draft = _newest(db, w, "drafts")
+        await w.fix("REPLY")
+        await _refused_fix(db, w, key="DONE")
+        w.server.remote[_pmid(db, draft)] = {"Needs Reply"}
+        w.server.remote[w.pmid] = {"Newsletter"}
+        _set_labels(db, w.mail, ["Newsletter"])
+        monkeypatch.setattr(label_sweep, "sorted", lambda sends: sorted(
+            sends, key=lambda one: one[0] != _pmid(db, draft)), raising=False)
+
+        async def first(pmid, add=None, remove=None) -> None:
+            w.server.set_labels = real
+            w.server.refuse_labels = True
+            await w.fix("FYI")
+            w.server.refuse_labels = False
+            assert "Newsletter" in w.opinion()[0]
+            await real(pmid, add, remove)
+
+        w.server.set_labels = first
+        assert await _sweep(w) == 1
+        labels, whole = w.opinion()
+        assert ("Newsletter" in labels, "Done" in labels, whole) == (
+            True, True, False)
+        assert "Done" in w.server.remote[_pmid(db, draft)]
+        await _stands(db, w)
+    assert _row(db, w.box, w.thread).status == "FYI"
+
+
+@pytest.mark.parametrize("why", ["sign_in", "sign_in_fault", "busy", "push_fault"])
+async def test_a_label_that_the_member_set_stands_when_the_repair_is_skipped(
+    db, monkeypatch, why,
+):
+    """(6778) The learner cannot start its repair: the provider refuses the sign-in
+    or gives no answer, another writer holds the rows, or the push fails. The
+    refused old label is still on the newest mail. It teaches nothing, and the
+    sweep takes it off. This is Outlook: the first sync reads the old mail only, so
+    the app does not show that label."""
+    from gateway.routes.email.automation import label_settle, replyzero
+
+    async def refuses(*_a, **_kw) -> bool:
+        if why.endswith("fault"):
+            raise RuntimeError("no answer")
+        return False
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    w.server.REKEYS_MESSAGE_IDS = True
+    w.server.told = {pmid: set(x) for pmid, x in w.server.remote.items()}
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        w.server.remote[_pmid(db, w.others[0])] = {"Awaiting Reply"}
+        with monkeypatch.context() as m:
+            if why.startswith("sign_in"):
+                m.setattr(label_settle.Mailbox, "sign_in", refuses)
+            else:
+                m.setattr(replyzero, "settle_thread", refuses)
+            await w.sync()
+        assert _row(db, w.box, w.thread).status == "AWAITING"
+        assert w.server.remote[w.pmid] == {"FYI"}
+        await _stands(db, w)
+        _age(db, w.thread, 21)
+        assert await _sweep(w) == 1
+        assert "FYI" not in w.server.remote[w.pmid]
+        await _stands(db, w)
+    assert _row(db, w.box, w.thread).status == "AWAITING"
+
+
+async def test_a_fault_of_the_app_does_not_hide_a_stop(db, monkeypatch):
+    """(6778) A 429 stops the second send, and then the app cannot store the "Done"
+    that stays. The log names both, and the sweep of the mailbox reports a stop."""
+    import structlog
+    from gateway.routes.email.automation import stale_labels
+
+    w = _fix_world(db, monkeypatch, flag="off", older=2)
+
+    async def refuses(*_a, **_kw) -> None:
+        raise _Answer(429)
+
+    async def broken(*_a, **_kw) -> None:
+        raise RuntimeError("the database is away")
+
+    async def looked() -> None:
+        w.server.set_labels = refuses
+
+    async with _as_member(db, db.org_b):
+        race = _SendRace(db, monkeypatch, w, "rule_keeps", "before_the_sends",
+                         "at_once")
+        await race.refused("DONE")
+        race.after_look = looked
+        monkeypatch.setattr(stale_labels, "show_more", broken)
+        with structlog.testing.capture_logs() as logs:
+            assert await _sweep(w) == 1
+    names = [x["event"] for x in logs if "label_sweep" in x["event"]]
+    assert names == ["email.label_sweep_not_shown", "email.label_sweep_stopped",
+                     "email.label_sweep"]
