@@ -1005,8 +1005,6 @@ def relay_scene(as_app, monkeypatch):
     """The flags on, and the real run route with stand-ins for the agent
     check, the memory and the executor. The relay and the late-approve
     records go to the PRIVATE Redis that :func:`_real_relay` binds."""
-    import types
-
     import acb_auth
     import gateway.memory_preread as mp
     from acb_common import get_settings

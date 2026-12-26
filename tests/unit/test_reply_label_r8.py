@@ -53,6 +53,13 @@ from tests.unit.test_integration_access_r8 import (  # noqa: F401 (fixtures)
 _SECRET = "The deal is worth 4 crore."
 
 
+def _interrupted() -> str:
+    """The mark of a reply that a restart cut."""
+    from orchestrator.run_liveness import INTERRUPTED_EVENT
+
+    return json.dumps([{"name": INTERRUPTED_EVENT}])
+
+
 @pytest.fixture
 def chats(ns, monkeypatch):  # noqa: F811
     """``acb_graph`` on the app role, and the switch on for each org."""
@@ -228,6 +235,12 @@ async def test_the_stored_history_of_a_run_leaves_the_reply_out(chats) -> None:
     async with tenant_engine_scope(w.dsn):
         token = bind_tenant(w.a)
         try:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE chat_message SET custom_events = CAST(:e AS jsonb) "
+                               "WHERE session_id = :s"), {"s": room, "e": _interrupted()})
+            access_mod.invalidate()
+            assert await agent._resume_note_for(room, member, w.a) is None
+            assert _SECRET in str(await agent._resume_note_for(room, _email("owner"), w.a))
             for person, turns in ((member, 0), (_email("owner"), 1)):
                 access_mod.invalidate()
                 reader = await chat.reader_access(person, w.a)
@@ -258,8 +271,9 @@ def test_the_label_names_grants_and_denials_of_the_two_families() -> None:
         "caps": ["agents:run:orchestrator", "integrations:use:*"],
         "denied": ["agents:run:x", "integrations:use:zoho"]}
     assert access_label(_access("*", denied=("integrations:use:*",)))["caps"] == ["agents:run:*"]
-    assert access_label(EffectiveAccess(
-        role_granted=frozenset({"*"}), is_active=False)) == {"caps": [], "denied": []}
+    # Nobody can say what the run held, so only a cleared person reads it.
+    assert access_label(EffectiveAccess(is_active=False)) == {
+        "caps": ["agents:run:*", "integrations:use:*"], "denied": []}
 
 
 @pytest.mark.parametrize(("reader", "run_denied", "missing"), [

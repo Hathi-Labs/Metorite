@@ -156,8 +156,8 @@ not after:
   reply holds what the run held: its grants and its denials for apps and agents
   (`acb_auth.access_label`). A later reader gets the stub when `acb_auth.label_missing`
   names something. A label from before this date names nothing, so its reply stays
-  readable. **Fence:**
-  `tests/unit/test_reply_label_r8.py`.
+  readable. **Fence:** `tests/unit/test_reply_label_r8.py`. The task lists the
+  steps before the flip.
 - Because the room runs at intersection from the moment it *becomes* shared,
   redaction stubs only ever appear for messages that predate a
   participant's joining — the "declare shared mid-conversation" flow

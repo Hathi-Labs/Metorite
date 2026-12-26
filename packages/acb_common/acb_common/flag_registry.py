@@ -933,19 +933,6 @@ class FlagRegistry(BaseSettings):
     # (`work_plan.md` §6.0 D4). Fence: tests/unit/test_paste_frame_seam.py.
     chat_paste_frame_orgs: str = ""
 
-    # ── Hide a reply from a later reader (groups_sessions_authority.md §4) ──
-    #
-    # `chat_reply_label_orgs` (task 6875) lists the organization ids where a
-    # person who joined a chat later sees a notice in place of a reply that a
-    # run made with access they do not hold, or `*` for each one. Empty means
-    # off: the reply shows in full. Each new reply of a shared chat stores its
-    # label in both states. The one reader is
-    # `gateway.routes.chat.reply_label_on`. A `*_ORGS` key, so a SIGHUP reload
-    # applies it (`docs/flag_reload.md`). The flip is the owner's act, after a
-    # preview, because people then see less.
-    # Fences: tests/unit/test_reply_label_r8.py, tests/unit/test_flag_reload.py.
-    chat_reply_label_orgs: str = ""
-
     # ── Pin a chat (chat_organization.md §18, WS-CO CO-11) ─────────────────
     #
     # `chat_pin_orgs` lists the organization ids where a member may pin a
@@ -990,6 +977,19 @@ class FlagRegistry(BaseSettings):
     # change (`gateway/flag_reload.py`). It calls no model.
     # Fence: tests/unit/test_progress_notice.py.
     chat_progress_notice_orgs: str = ""
+
+    # ── Hide a reply from a later reader (groups_sessions_authority.md §4) ──
+    #
+    # `chat_reply_label_orgs` (task 6875) lists the organization ids where a
+    # person who joined a chat later sees a notice in place of a reply that a
+    # run made with access they do not hold, or `*` for each one. Empty means
+    # off: the reply shows in full. Each new reply of a shared chat stores its
+    # label in both states. The one reader is
+    # `gateway.routes.chat.reply_label_on`. A `*_ORGS` key, so a SIGHUP reload
+    # applies it (`docs/flag_reload.md`). The flip is the owner's act, after a
+    # preview, because people then see less.
+    # Fences: tests/unit/test_reply_label_r8.py, tests/unit/test_flag_reload.py.
+    chat_reply_label_orgs: str = ""
 
     # ── A card stores its call (RESUME-1a, chat_run_continuity.md §4.12.4) ──
     #
@@ -4188,6 +4188,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     chat_packs_batch_orgs
     chat_paste_frame_orgs
     chat_pin_tool_orgs
+    chat_reply_label_orgs
     chat_voice_orgs
     crm_cutover_orgs
     crm_decide_orgs

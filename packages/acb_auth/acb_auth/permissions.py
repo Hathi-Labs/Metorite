@@ -502,11 +502,12 @@ def access_label(access: EffectiveAccess) -> dict[str, list[str]]:
     """What a run held, for the label of its reply: ``caps`` and ``denied``.
 
     Both hold patterns, as the access does. ``denied`` counts too: a run that
-    could not use an app read nothing from it. An access that is not active
-    held nothing.
+    could not use an app read nothing from it. An access that is not active is
+    a room that passed the size limit, or a person suspended, maybe during the
+    run. Nobody can say what the run held, so the label names everything.
     """
     if not access.is_active:
-        return {"caps": [], "denied": []}
+        return {"caps": sorted(f"{f}*" for f in LABEL_FAMILIES), "denied": []}
     denied = _in_families(access.denied)
     caps = [
         c for c in _in_families(access.granted)
