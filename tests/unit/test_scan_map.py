@@ -209,6 +209,12 @@ def test_an_entry_goes_old_with_a_test_module_or_a_data_file_that_it_uses(repo):
         assert not _left_out(repo, "lib/two.py")
 
 
+def test_a_loaded_name_that_is_no_file_is_no_source(repo):
+    """exec(compile(text, "tests/unit/fake.py", "exec")) loads a name with no file behind it."""
+    got = scan_map.entry(SCANNER, _seen(loads=["tests/unit/fake.py", "tests/unit/test_leaf.py"]), repo)
+    assert got is not None and got["sources"] == ["tests/unit/test_leaf.py", SCANNER]
+
+
 def test_the_baseline_only_shrinks_and_the_kept_entries_get_what_left_it(repo):
     have = {SCANNER: _entry(repo), scan_map.BASELINE: {"loads": ["core/a.py", "old/b.py"], "files": []}}
     other = "tests/unit/test_leaf.py"
@@ -357,6 +363,7 @@ from pathlib import Path
 
 def test_a():
     assert not Path("fixtures/R03b.xml").exists() and not os.path.isdir("nowhere")
+    assert not list(Path("lib").glob("plain.json"))
     assert not os.access("no_access.txt", os.R_OK) and Path("lib/one.py").exists()
     async def look():
         await asyncio.to_thread(os.listdir, "src")
@@ -366,7 +373,7 @@ def test_a():
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
 """)
     assert seen["outcomes"] == {"passed": 1}
-    assert seen["files"] == ["fixtures/R03b.xml", "lib/one.py", "no_access.txt", "nowhere"]
+    assert seen["files"] == ["fixtures/R03b.xml", "lib/one.py", "lib/plain.json", "no_access.txt", "nowhere"]
     assert seen["folders"] == ["src"] and "apps/agents.py" in seen["loads"]
 
 
