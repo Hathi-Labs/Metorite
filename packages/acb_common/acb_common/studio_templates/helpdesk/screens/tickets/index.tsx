@@ -341,6 +341,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setBusy(true);
     setNotice(null);
     let stored = false;
+    let edited = false;
     try {
       if (!(await checkFresh("Your typed edits are not kept. Edit it again if it still needs your change.", at))) return;
       // One write: the ticket. On the live app it is one approval.
@@ -355,16 +356,18 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         return;
       }
       stored = true;
+      edited = !!res.edited;
       await reopen(form.id ?? createdId(res.data), true, at);
       setTried(false);
-      setNotice(res.edited ? { tone: "error", title: "Check the ticket", text: FIRST_SAVE_TEXT }
+      setNotice(edited ? { tone: "error", title: "Check the ticket", text: FIRST_SAVE_TEXT }
         : { tone: "success", title: ["Ticket", form.number, "is saved"].join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);
       if (stored) {
         // The write landed, and only the read after it failed. The editor closes, because a second save would log it twice.
         setOpen((o) => (openRun.current === at ? null : o));
-        setNotice({ tone: "success", title: ["Ticket", form.number, "is saved"].join(" "), text: "The page could not read it again. Open it from the queue to check it." });
+        setNotice(edited ? { tone: "error", title: "Check the ticket", text: FIRST_SAVE_TEXT }
+          : { tone: "success", title: ["Ticket", form.number, "is saved"].join(" "), text: "The page could not read it again. Open it from the queue to check it." });
       } else setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: "The connection dropped. Open the queue to check, then try again." });
     } finally {
       setBusy(false);
