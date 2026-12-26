@@ -75,6 +75,15 @@ WRITERS = {
 }
 
 
+def _crm_rule(db, org: str, access: str, groups: tuple[str, ...] = ()) -> None:
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_settings (organization_id, access, access_groups) "
+            "VALUES (CAST(:o AS uuid), :a, :g) ON CONFLICT (organization_id) "
+            "DO UPDATE SET access = :a, access_groups = :g"),
+            {"o": org, "a": access, "g": list(groups)})
+
+
 async def _read(org: str, email: str) -> tuple[dict[str, str], str]:
     from gateway.connect_surfaces import connect_surfaces
     from gateway.setup_status import setup_status
@@ -95,6 +104,7 @@ async def test_a_real_row_moves_its_surface_only_for_who_connected_it(db_ns, sur
     org, email, colleague = _new_org(db), _addr(), _addr()
     _seed_member(db, org, email)
     _seed_member(db, org, colleague)
+    _crm_rule(db, org, "everyone")
     async with tenant_engine_scope(_app_dsn(db)):
         before, step_before = await _read(org, email)
         WRITERS[surface](db, org, email)
@@ -113,6 +123,7 @@ async def test_a_row_of_another_org_never_counts(db_ns, role) -> None:
     """``owner`` bypasses RLS, so the step's own tenant predicate is the fence there."""
     db = db_ns
     org_a, org_b, email = _new_org(db), _new_org(db), _addr()
+    _crm_rule(db, org_a, "everyone")
     for write in WRITERS.values():
         write(db, org_b, email)
     async with tenant_engine_scope(_app_dsn(db) if role == "app" else _admin_dsn(db)):
@@ -141,6 +152,7 @@ async def test_a_dead_token_needs_a_fix_and_a_disconnect_opens_the_step(db_ns) -
 async def test_an_org_in_its_own_crm_reads_no_crm_row(db_ns) -> None:
     db = db_ns
     org, email = _new_org(db), _addr()
+    _crm_rule(db, org, "everyone")
     async with tenant_engine_scope(_app_dsn(db)):
         assert "crm" in (await _read(org, email))[0]
         with db.admin_engine.begin() as c:
@@ -148,3 +160,38 @@ async def test_an_org_in_its_own_crm_reads_no_crm_row(db_ns) -> None:
                            "VALUES (CAST(:o AS uuid), 'native') ON CONFLICT (organization_id) "
                            "DO UPDATE SET mode = 'native'"), {"o": org})
         assert "crm" not in (await _read(org, email))[0]
+
+
+async def test_the_crm_row_follows_the_access_rule_of_the_crm(db_ns) -> None:
+    """No settings row means admins only. ``groups`` admits its members only."""
+    from gateway.connect_surfaces import connect_surfaces
+
+    db = db_ns
+    org, email, colleague = _new_org(db), _addr(), _addr()
+    _seed_member(db, org, email)
+    _seed_member(db, org, colleague)
+    slug = f"sales-{org[:8]}"
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "WITH g AS (INSERT INTO org_group (organization_id, slug, display_name) "
+            "VALUES (CAST(:o AS uuid), :s, 'Sales') RETURNING id) "
+            "INSERT INTO org_group_member (organization_id, group_id, user_id) "
+            "SELECT CAST(:o AS uuid), g.id, u.id FROM g, app_user u "
+            "WHERE lower(u.email) = lower(:m)"), {"o": org, "s": slug, "m": email})
+    _zoho(db, org, "boss@ob15.test")
+
+    async def shown(who: str, *perms: str) -> bool:
+        token = bind_tenant(org)
+        try:
+            rows = await connect_surfaces(org, _user(org, who, *perms))
+        finally:
+            release_tenant(token)
+        return any(r["id"] == "crm" for r in rows)
+
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert not await shown(email)
+        assert await shown(email, "admin:access:manage")
+        _crm_rule(db, org, "everyone")
+        assert await shown(email) and await shown(colleague)
+        _crm_rule(db, org, "groups", (f"group:{slug}",))
+        assert await shown(email) and not await shown(colleague)

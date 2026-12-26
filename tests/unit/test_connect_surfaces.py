@@ -43,7 +43,7 @@ def _row(provider: str, scope: str = "member", owner: str | None = ME,
 @pytest.fixture
 def world(monkeypatch):
     """Every surface is live. ``rows`` and ``down`` are what the registry answers."""
-    state = SimpleNamespace(rows=[], down=[], native=False, asked=None)
+    state = SimpleNamespace(rows=[], down=[], native=False, crm_open=True, asked=None)
 
     async def _build(org, user, *, sources=None):
         assert org == ORG
@@ -53,8 +53,12 @@ def world(monkeypatch):
     async def _native(_org):
         return state.native
 
+    async def _opens(_user):
+        return state.crm_open
+
     monkeypatch.setattr(registry, "build_rows", _build)
     monkeypatch.setattr(cs, "_native_crm", _native)
+    monkeypatch.setattr(cs, "_crm_opens", _opens)
     monkeypatch.setattr(cs, "_live", lambda *_a: True)
     monkeypatch.setattr(get_settings(), "connect_surfaces_orgs", "*", raising=False)
     return state
@@ -212,6 +216,27 @@ async def test_the_calendar_row_needs_the_router_of_its_consent(world) -> None:
     """Both consents come back to ``/email/oauth/{provider}/callback``."""
     assert "calendar" not in await _rows(_user(features=("tasks",)))
     assert "calendar" in await _rows(_user(features=("tasks", "email")))
+
+
+async def test_a_member_outside_the_crm_rule_has_no_crm_row(world) -> None:
+    world.crm_open = False
+    world.rows = [_row("zoho", "org", "boss@ob15.test")]
+    got = await _rows(_user())
+    assert "crm" not in got and "mail" in got
+
+
+async def test_the_crm_row_asks_the_gate_of_the_router(monkeypatch) -> None:
+    """A refusal and a fault both cost the row. The panel never fails."""
+    from gateway.routes.crm import access
+
+    answers = {"yes": None, "refused": HTTPException(403), "fault": RuntimeError("db")}
+    for name, raised in answers.items():
+        async def _gate(_user, raised=raised):
+            if raised:
+                raise raised
+
+        monkeypatch.setattr(access, "require_crm_access", _gate)
+        assert await cs._crm_opens(_user()) is (name == "yes"), name
 
 
 async def test_an_org_in_its_own_crm_has_no_crm_row(world) -> None:

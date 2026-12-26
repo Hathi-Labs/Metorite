@@ -18,7 +18,8 @@ owner leaves this module.
 **Two gates.** A surface that each member connects (``scope`` "member") opens
 for the member. A surface of the org opens only for a member who holds the
 permission of its connect route. Every other member reads "your admin connects
-this", with no page to open.
+this", with no page to open. The CRM row also asks the access rule of the CRM
+(``require_crm_access``), so a member who cannot open the CRM has no row.
 
 **The import is a choice.** It is no connection, so it has no state. It shows
 only to a member who may import, and it opens the settings of Projects, which
@@ -171,6 +172,24 @@ async def _native_crm(org: str) -> bool:
     return await works_native(org)
 
 
+async def _crm_opens(user: Any) -> bool:
+    """The CRM router admits *user*. It asks the router's own gate, so the access
+    rule of the org has one copy. A member outside the rule never learns the
+    state of the CRM. A fault reads as no, because the gate did not say yes."""
+    from fastapi import HTTPException
+
+    from gateway.routes.crm.access import require_crm_access
+
+    try:
+        await require_crm_access(user)
+    except HTTPException:
+        return False
+    except Exception as exc:  # one fault costs one row, never the panel
+        _log.warning("connect_surfaces.crm_access_failed", error=type(exc).__name__)
+        return False
+    return True
+
+
 async def connect_surfaces(org: str, user: Any) -> list[dict[str, Any]]:
     """The rows for *user* in *org*: ``{id, who, state, href}``.
 
@@ -182,6 +201,8 @@ async def connect_surfaces(org: str, user: Any) -> list[dict[str, Any]]:
     member = str(user.email or "").strip().lower()
     shown = offered(org, member, permission=user.has_permission, feature=user.can_use_feature)
     failed: set[str] = set()
+    if any(s.id == "crm" for s in shown) and not await _crm_opens(user):
+        shown = [s for s in shown if s.id != "crm"]
     if any(s.id == "crm" for s in shown):
         try:
             if await _native_crm(org):
