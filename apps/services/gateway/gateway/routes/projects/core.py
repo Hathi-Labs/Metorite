@@ -2933,13 +2933,23 @@ def _bindable(values: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def insert_row(db: Any, table: str, values: dict[str, Any]) -> Any:
+async def insert_row(
+    db: Any, table: str, values: dict[str, Any], *, unless: str | None = None,
+) -> Any:
+    """Insert one row and return it.
+
+    *unless* names one unique index as an ``ON CONFLICT`` target: its columns
+    and its predicate. It is SQL from a constant, never from a request. When a
+    row already holds that key, the insert does nothing and the answer is None.
+    Each other violation still raises.
+    """
     columns = list(values)
     placeholders = ", ".join(_placeholder(c) for c in columns)
+    conflict = f"ON CONFLICT {unless} DO NOTHING " if unless else ""
     return (await db.execute(
         text(
             f"INSERT INTO {table} ({', '.join(columns)}) "
-            f"VALUES ({placeholders}) RETURNING *"
+            f"VALUES ({placeholders}) {conflict}RETURNING *"
         ),
         _bindable(values),
     )).fetchone()

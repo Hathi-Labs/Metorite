@@ -223,17 +223,25 @@ class TestWhatItRefuses:
         assert r.status_code == 403
         assert "serve" in r.json()["detail"]
 
-    def test_an_unknown_member_is_403_that_names_NOTHING(self, client, db):
+    def test_an_unknown_member_is_403_that_names_NOTHING(self, client, db, caplog):
         """⚠️ An existence oracle over every tenant on the box.
 
         "No such member" told apart from "not on this deployment" reads out
         the membership of every organization placed here, one probe at a time.
         """
         token = _mint_deployment_key(db, capabilities=["serve"])
-        r = _chat(client, token, member=f"ghost-{uuid.uuid4().hex}@example.com")
+        ghost = f"ghost-{uuid.uuid4().hex}"
+        with caplog.at_level("WARNING", logger="platform.auth"):
+            r = _chat(client, token, member=f"{ghost}@example.com")
         assert r.status_code == 403
         body = r.json()["detail"]
         assert body == "no organization for this member"
+        # Task 6818: one line for the operator, and it names nobody either.
+        # Mutation: drop the log line in `_caller_for_member`, and this fails.
+        lines = [rec for rec in caplog.records if rec.getMessage().startswith("deployment_key.")]
+        assert [rec.getMessage() for rec in lines] == ["deployment_key.no_organization"]
+        assert ghost not in repr(vars(lines[0]))
+        assert "organization_id" not in vars(lines[0]) and "email" not in vars(lines[0])
 
     def test_a_member_in_TWO_orgs_is_409_and_the_Console_picks_neither(
         self, client, db

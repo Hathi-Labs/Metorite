@@ -8,7 +8,7 @@ Gate: AGENT-SAFE. After SHARE-1g
 
 **The chat twin of "Who can edit" (task 6698).** A tool reads the role map, and a second one saves it on a class C card. The card names each person and team that it adds or removes.
 
-- `PUT /install/roles` replaces the whole map. So it takes the map that the caller read, and refuses a stale one.
+- `PUT /install/roles` replaces the whole map. SHARE-1g-1 built the guard: send the `map_hash` of the read as `based_on`, and a stale one is 409 `roles_changed`.
 - Only the owner with `studio:publish` reads or saves it. The audit row holds counts only.
 - The parity row of the route leaves the gap list of `chat_parity.py`. A new tool fits the limit of `test_studio_split_matrix.py`.
 

@@ -378,6 +378,7 @@ from acb_common import jsonb_casts, studio_query
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
     MARK,
+    MAX_ROLES,
     SURFACE_APP,
     SURFACE_CHAT,
     SURFACE_EXPORT,
@@ -2220,8 +2221,14 @@ def move_guard(live: Sequence[StudioObject], objects: Sequence[Any],
 
 #: The rules that write their target.
 _FILLS = (FORMULA, ROLLUP, LOOKUP)
-#: The most bytes that a hidden value counts for in :func:`check_move_size`.
-_MOVE_HIDDEN_BYTES = MAX_RECORD_BYTES // 2
+#: The most bytes that the kept hidden values of a record count for, in
+#: :func:`check_move_size` and in :func:`_record_text`: half of the record cap.
+_HIDDEN_ROOM = MAX_RECORD_BYTES // 2
+#: SHARE-1h. A hidden field with a bound of at most this counts at its bound, so
+#: its value and its absence never show. A larger one counts in steps
+#: (:func:`_kept_bytes`).
+_SMALL_FIELD = 4_096
+_HIDDEN_STEP = 1_024
 
 
 def _reads_hidden(name: str, rule: Rule, secret: Mapping[str, frozenset[str]]) -> bool:
@@ -2274,7 +2281,7 @@ def check_move_size(fields: Sequence[FieldSpec], secret: Collection[str],
     known = sum(entry_bytes(k, v) for k, v in data.items())
     seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in secret)
     most = sum(max_entry_bytes(f) for f in fields if f.key in secret)
-    if known + min(most, max(MAX_RECORD_BYTES - seen, 0), _MOVE_HIDDEN_BYTES) > MAX_RECORD_BYTES:
+    if known + min(most, max(MAX_RECORD_BYTES - seen, 0), _HIDDEN_ROOM) > MAX_RECORD_BYTES:
         raise RecordError(_SIZE_TEXT)
 
 
@@ -2375,6 +2382,22 @@ def start_states(rules: Sequence[Rule], data: Mapping[str, Any],
         elif (out[key] != (before or {}).get(key)
               and not (isinstance(out[key], str) and out[key] in states_of(rule))):
             raise FieldError(key, STATE_UNKNOWN.format(key=key, rule=rule.name))
+    return out
+
+
+def one_of_each_file(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+                     before: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Task 6735. The checked record *data* with each file of a ``many`` file field once, in the order of its
+    first place. A list that held one file twice showed one file as two, and a remove by id took out both.
+
+    ``validate_record`` ran first, so each id is in its one form. A value equal to the stored one of *before*
+    stays: a double that is stored already is no change, so no access rule and no history row reads one. The
+    card of an ask counts the files in the same way (``invoke._canon_file_ids``)."""
+    out = dict(data)
+    for f in fields:
+        value = out.get(f.key)
+        if f.type == "file" and f.many and isinstance(value, list) and value != (before or {}).get(f.key):
+            out[f.key] = list({v["id"]: v for v in value}.values())
     return out
 
 
@@ -6306,8 +6329,30 @@ def _check_line_of(held: _Held, link: _Lines, parent: str,
 
 #: Fix round 4 (rule 18). The one text of a record over the cap, for a viewer
 #: that cannot read each value of the record.
-_SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The store counts "
-              "each value that you cannot read at its largest size, so shorten a long value.")
+_SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The store keeps room "
+              "for the values that you cannot read. Keep the text that you can read shorter.")
+
+
+def _kept_bytes(field: FieldSpec | None, real: int) -> tuple[int, int]:
+    """SHARE-1h. What one kept hidden value of *field* counts for: its part of
+    the test against :data:`_HIDDEN_ROOM`, and the most bytes that it can take.
+    *real* is the stored size of its entry, or 0 with no value. Neither number is
+    ever less than *real*, and the first one never tells *real*.
+
+    A field with a bound of at most :data:`_SMALL_FIELD` bytes counts at the
+    bound. A larger one counts at *real*, rounded up to a step of
+    :data:`_HIDDEN_STEP`, and no value counts one step. ⚠️ An exact size here is
+    a leak: a second member, who reads another hidden key, moves the edge one
+    byte at a time. A value over its bound comes from an older version of the
+    field, so it counts as a whole record. A key with no field has the whole
+    record as its bound."""
+    bound = MAX_RECORD_BYTES if field is None else max_entry_bytes(field)
+    if real > bound:
+        return MAX_RECORD_BYTES, MAX_RECORD_BYTES
+    if bound <= _SMALL_FIELD:
+        return bound, bound
+    steps = max(1, -(-real // _HIDDEN_STEP))
+    return min(bound, steps * _HIDDEN_STEP), bound
 
 
 def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[str, Any],
@@ -6315,18 +6360,31 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     """Fix round 4 (rule 18). The JSON of a change, under the record cap. For a
     viewer that cannot read each value of the record, the cap decides on
     data that the viewer can read: the size of each value that the viewer
-    reads, plus the largest size of each value that it cannot. That bound is
-    at least the real size, so the real cap never decides on hidden data.
+    reads, plus a room for the values that it cannot. That room is at least
+    the real size, so the real cap never decides on hidden data.
 
-    A hidden value that the change keeps counts at the smaller of two bounds:
-    the largest value of its field (``max_entry_bytes``), and the room that
-    the visible values of the stored record leave. A hidden roll-up target in
-    *fresh*, which a derived write computes again, counts at its largest. A
-    hidden formula target that does not read hidden data counts as it is.
+    The hidden values that the change keeps take the smallest of three rooms:
+    the largest value of each field (``max_entry_bytes``), what the other values
+    of the stored record leave, and half of the cap (SHARE-1h). ⚠️ The half
+    holds only while their counted size (:func:`_kept_bytes`) is at most that
+    half. Above it, only the first two hold, so the visible data cannot grow. A
+    member write that does not grow the visible data always fits.
+
+    ⚠️ What a member can still learn. One member learns one fact at any time:
+    "over half or not". Beside a hidden roll-up target, whose own save and
+    whose child write count differently, the fact is also "in the last 1 KB
+    under half". Two members whose roles hide different keys can together
+    learn the size of a hidden text or list, to a step of 1 KB. They learn no
+    checkbox, choice, number or date of a field with one value.
+
+    A hidden roll-up target in *fresh*, which a derived write computes again,
+    counts at its largest, outside these rooms. A hidden formula target that does
+    not read hidden data counts as it is, before and after the change.
     Each refusal gets one text. The owner gets the real cap. A value that only
     the surface withholds counts as it is (SHARE-2b, :meth:`_View.no_right_on`)."""
-    hidden = (frozenset() if held.scope is None or before is None
-              else held.view().no_right_on(before))
+    if held.scope is None or before is None:
+        return record_json(after)
+    hidden = held.view().no_right_on(before)
     if not hidden:
         return record_json(after)
     by_key = {f.key: f for f in held.fields}
@@ -6335,12 +6393,15 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     new = hidden & set(fresh)
     same = hidden - again - new
 
-    def most(keys: Collection[str]) -> int:
-        return sum(max_entry_bytes(by_key[k]) if k in by_key else MAX_RECORD_BYTES for k in keys)
-
     known = sum(entry_bytes(k, v) for k, v in after.items() if k not in same and k not in new)
-    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in hidden)
-    room = min(most(same), max(MAX_RECORD_BYTES - seen, 0)) + most(new)
+    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in same and k not in new)
+    counts = [_kept_bytes(by_key.get(k), entry_bytes(k, before[k]) if k in before else 0)
+              for k in same]
+    room = min(sum(most for _, most in counts), max(MAX_RECORD_BYTES - seen, 0))
+    if sum(size for size, _ in counts) <= _HIDDEN_ROOM:
+        room = min(room, _HIDDEN_ROOM)
+    # A derived write computes these again, so each counts at its largest.
+    room += sum(_kept_bytes(by_key.get(k), 0)[1] for k in new)
     if known + room > MAX_RECORD_BYTES:
         raise RecordError(_SIZE_TEXT)
     try:
@@ -6596,7 +6657,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         data = await _fill_autonumbers(db, batch, oid, held, data)
         # D22b-1: the author and the time of a note come from the session and the clock.
         data = await _fill_notes(db, batch, held, data)
-        checked = validate_record(plain, data)
+        checked = one_of_each_file(plain, validate_record(plain, data), None)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked,
                      _sent(held, step.data) | _lookup_pins(held, checked) | set(step.lines))
@@ -6650,7 +6711,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     refuse_computed_keys(held.plan, held.name, changes)
     refuse_lookup_keys(held.rules, held.name, changes)
     merged = without_targets(held.plan, {**(mark.after or {}), **changes})
-    checked = validate_record(plain, merged)
+    checked = one_of_each_file(plain, validate_record(plain, merged), mark.after)
     # Fix round 3 (rule 2): the access rules come before each formula, so no
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
@@ -8484,6 +8545,7 @@ async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collectio
     checked = validate_record(held.fields if plan is None else list(plan.plain), data)
     before = rec.before if kept and rec.before is not None else None
     if rec.staged:
+        checked = one_of_each_file(held.fields, checked, rec.before)
         check_file_counts(held.fields, checked, rec.before)
     checked = await _fill_lookups(db, batch, held, before, checked)
     if plan is not None and plan.rollups:
@@ -8727,3 +8789,608 @@ async def org_usage(db: Any) -> tuple[int, int]:
 def file_ids(value: Any) -> list[str]:
     """The file ids of one value of a ``file`` field (:func:`_file_ids`)."""
     return _file_ids(value)
+
+
+# ── STU-MCP S3c: the writer of a restore (ai_studio.md §6.9) ────────────────
+#
+# ``data_restore.py`` owns the job. This part puts the rows of a backup back into
+# the live tables: each id, author and time stays, and no value comes into a
+# message. It copies in SQL, so a record keeps its bytes. Only the hot rows
+# pass through this process, because :func:`hot_value` makes them.
+#
+# An append-only table of now is a ledger. Its rows and its shape stay as they are,
+# so :func:`fit_to_rows` can give it the entry of now.
+
+_BACKUP_SHAPE_SQL = (
+    "SELECT kind, object_id::text, body FROM studio_backup_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
+    "AND kind IN ('object', 'field') "
+    "ORDER BY kind, object_id, (body ->> 'position')::int, row_key"
+)
+_CLEAR_HISTORY_SQL = (
+    f"DELETE FROM studio_record_changes WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid)"
+)
+_CLEAR_FIELDS_SQL = (
+    f"DELETE FROM studio_object_fields WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid)"
+)
+_ORG_OBJECTS_SQL = f"SELECT count(*) FROM studio_objects WHERE organization_id = {_BOUND_ORG}"
+_BACK_OBJECTS_SQL = (
+    "INSERT INTO studio_objects (id, package_id, name, label, created_by, created_at, updated_at, "
+    "constraints, access, append_only, writer) "
+    "SELECT r.id, CAST(:pid AS uuid), r.name, r.label, r.created_by, r.created_at, r.updated_at, "
+    "r.constraints, r.access, r.append_only, r.writer FROM studio_backup_rows b "
+    "CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(id uuid, name text, label text, "
+    "created_by text, created_at timestamptz, updated_at timestamptz, constraints jsonb, "
+    "access jsonb, append_only boolean, writer text) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'object' AND b.object_id <> ALL(CAST(:stay AS uuid[])) "
+    "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, label = EXCLUDED.label, "
+    "created_by = EXCLUDED.created_by, created_at = EXCLUDED.created_at, "
+    "updated_at = EXCLUDED.updated_at, constraints = EXCLUDED.constraints, "
+    "access = EXCLUDED.access, append_only = EXCLUDED.append_only, writer = EXCLUDED.writer"
+)
+_BACK_FIELDS_SQL = (
+    "INSERT INTO studio_object_fields (object_id, key, type, spec, hot, position, created_at) "
+    "SELECT x.object_id, x.key, x.type, x.spec, x.hot, x.position, x.created_at "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(object_id uuid, key text, type text, "
+    "spec jsonb, hot boolean, position integer, created_at timestamptz)"
+)
+#: A counter of a field that the backup does not have goes with the field.
+_CLEAR_COUNTERS_SQL = (
+    f"DELETE FROM studio_object_counters c WHERE c.organization_id = {_BOUND_ORG} "
+    "AND c.object_id = CAST(:oid AS uuid) AND NOT EXISTS (SELECT 1 FROM studio_object_fields f "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.object_id = c.object_id "
+    "AND f.key = c.field_key AND f.type = 'autonumber')"
+)
+#: The larger value wins, so no number comes twice.
+_BACK_COUNTERS_SQL = (
+    "INSERT INTO studio_object_counters (object_id, field_key, period, last_value, updated_at) "
+    "SELECT r.object_id, r.field_key, r.period, r.last_value, r.updated_at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(object_id uuid, "
+    "field_key text, period text, last_value bigint, updated_at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'counter' AND b.object_id <> ALL(CAST(:stay AS uuid[])) "
+    "ON CONFLICT (organization_id, object_id, field_key, period) DO UPDATE SET "
+    "last_value = EXCLUDED.last_value, updated_at = EXCLUDED.updated_at "
+    "WHERE studio_object_counters.last_value < EXCLUDED.last_value"
+)
+_BACK_RECORDS_SQL = (
+    "INSERT INTO studio_records "
+    "(object_id, id, data, created_by, updated_by, created_at, updated_at) "
+    "SELECT r.object_id, r.id, r.data, r.created_by, r.updated_by, r.created_at, r.updated_at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(object_id uuid, "
+    "id uuid, data jsonb, created_by text, updated_by text, created_at timestamptz, "
+    "updated_at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id <> ALL(CAST(:stay AS uuid[]))"
+)
+_BACK_HISTORY_SQL = (
+    "INSERT INTO studio_record_changes "
+    "(id, object_id, record_id, op, actor, via_kind, via_id, changes, at) "
+    "SELECT r.id, r.object_id, r.record_id, r.op, r.actor, r.via_kind, r.via_id, r.changes, r.at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(id bigint, "
+    "object_id uuid, record_id uuid, op text, actor text, via_kind text, via_id text, "
+    "changes jsonb, at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'history' AND b.object_id <> ALL(CAST(:stay AS uuid[]))"
+)
+_BACK_PAGE_SQL = (
+    "SELECT row_key, body -> 'data' FROM studio_backup_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
+    "AND kind = 'record' AND object_id = CAST(:oid AS uuid) AND row_key > :after "
+    "ORDER BY row_key LIMIT :n"
+)
+#: The records of now that the backup does not have.
+_NEWER_SQL = (
+    "SELECT count(*) FROM studio_records r JOIN studio_objects o "
+    "ON o.organization_id = r.organization_id AND o.id = r.object_id "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND o.package_id = CAST(:pid AS uuid) "
+    "AND NOT o.append_only AND NOT EXISTS (SELECT 1 FROM studio_backup_rows b "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id = r.object_id AND b.row_key = r.id::text)"
+)
+
+
+class CapReached(ObjectStoreError):
+    """A restore passes a cap of the org: *holds* is the count after it."""
+
+    def __init__(self, message: str, holds: int, limit: int) -> None:
+        super().__init__(message)
+        self.holds, self.limit = holds, limit
+
+
+@dataclass(frozen=True)
+class PutBack:
+    """What :func:`put_copy_back` did."""
+
+    #: The append-only tables of now. Their rows and files stayed.
+    stay: tuple[str, ...]
+    #: The tables that the backup does not have. They went.
+    gone: tuple[str, ...]
+    #: The records of now that the backup does not have. They went.
+    newer: int
+
+
+def _hot_needs(rows: Sequence[StudioObject]) -> set[tuple[str, str]]:
+    """The fields that must stay hot, as table and key: each one that a rule, a
+    roll-up, a lookup or a row rule of ``access`` finds records by. A cold one would
+    stop each write of its table."""
+    out: set[tuple[str, str]] = set()
+    for o in rows:
+        out |= {(o.name, k) for k in access_reads(o.access)}
+        for rule in o.constraints:
+            out |= {(o.name, k) for k in rule.hot_keys()}
+            keys = lookup_source_keys(rule) if rule.kind == LOOKUP else rule.source_keys()
+            out |= {(str(rule.source), k) for k in keys}
+    return out
+
+
+#: The role of a table that must stay closed when no grant of it is left. No member has
+#: it until the owner of the app gives it to one.
+_CLOSED_ROLE = "restored_closed"
+
+
+@dataclass(frozen=True)
+class Fitted:
+    """What :func:`fit_to_rows` gives."""
+
+    #: The manifest of the version that comes back, as the rows are now.
+    manifest: dict[str, Any]
+    #: Its objects for :func:`sync_objects`, with ``hot`` as the rows have it.
+    objects: list[Any]
+    #: Each field that came back with no index, for want of room.
+    cold: list[tuple[str, str]]
+    #: The ledgers that keep their entry of now, because the old one does not fit.
+    ledgers: list[str]
+    #: The manifest with no level that the old version left out (:func:`_name_levels`). A member who
+    #: agreed to the old version agreed to these terms.
+    agreed: dict[str, Any]
+
+
+def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[StudioObject],
+                before: Sequence[StudioObject], stay: Collection[str]) -> Fitted:
+    """The *manifest* of the version of a backup, as :func:`put_copy_back` left the
+    tables. The new version and the draft hold it, so the next publish and an undo
+    find a manifest that equals the rows.
+
+    *rows* are the tables that are in place, *before* the tables before the restore,
+    and *now* the objects of the version that was live. The sync takes no field away
+    and lowers no level. So:
+
+    - A table of *stay* is a ledger. When its old entry does not hold each field of
+      now, or has other computed fields, it keeps its entry of *now*.
+    - A declared level is never lower than the stored one.
+    - An open table with a restricted field keeps the ``access`` of *before*, less what
+      names a field that is not there.
+    - A field that has a level now leaves ``exports`` (BRAIN-9a). The door gives no such
+      field to another app, so the export must not stop an undo.
+    - A field with a stored level declares it (S3f). Then ``packages_store.declared_levels``,
+      which reads the versions only, never gives a lower level than the store."""
+    held = {r.name: r for r in rows}
+    ledgers = {e.get("name"): e for e in now if isinstance(e, Mapping)}
+    grants = {o.name: o.access for o in before}
+    needs = _hot_needs(rows)
+    entries: list[Any] = []
+    synced: list[Any] = []
+    cold: list[tuple[str, str]] = []
+    kept: list[str] = []
+    closed: list[dict[str, Any]] = []
+    for old in manifest.get("objects") or []:
+        row = held.get(old["name"])
+        if row is None:
+            entries.append(old)
+            synced.append(old)
+            continue
+        stored = {f.key: f for f in row.fields}
+        keys = {f["key"] for f in old.get("fields") or []}
+        entry = dict(old)
+        if row.id in stay and not (
+                keys >= set(stored) and bool(old.get("append_only")) == row.append_only
+                and _computed_forms(stored_rules(old.get("rules") or []))
+                == _computed_forms(row.constraints)):
+            entry = dict(ledgers.get(row.name, old))
+            kept.append(row.name)
+        fields = [_fit_field(raw, stored.get(raw["key"])) for raw in entry.get("fields") or []]
+        entry["fields"] = fields
+        if (entry.get("access") is None and grants.get(row.name) is not None
+                and any(f.level == RESTRICTED for f in row.fields)):
+            entry["access"] = _fit_grants(grants[row.name] or (), {f["key"] for f in fields})
+            closed.append(entry)
+        entries.append(entry)
+        synced.append(entry)
+        cold += [(row.name, f["key"]) for f in fields
+                 if f.get("hot") and f["key"] in stored and not stored[f["key"]].hot
+                 and (row.name, f["key"]) not in needs]
+    roles = _roles_of(manifest, entries)
+    if len(roles) > MAX_ROLES:
+        for entry in closed:
+            entry["access"] = [{"role": _CLOSED_ROLE, "read": "all"}]
+        roles = _roles_of(manifest, entries)
+    synced = [e if (row := held.get(e["name"])) is None else {**e, "fields": [
+        _fit_hot(f, next((x for x in row.fields if x.key == f["key"]), None),
+                 (row.name, f["key"]) in needs) for f in e["fields"]]} for e in synced]
+    fitted = {**manifest, "objects": entries, **({"roles": roles} if roles else {})}
+    if manifest.get("exports"):
+        fitted["exports"] = _fit_exports(manifest["exports"], entries, rows)
+    named = {**fitted, "objects": _name_levels(entries, rows)}
+    return Fitted(named, synced, cold, kept, fitted)
+
+
+def _entry_levels(entries: Sequence[Mapping[str, Any]],
+                  rows: Sequence[StudioObject]) -> dict[str, dict[str, str]]:
+    """The level of each field of *entries*, as :func:`_plan_levels` finds it over *rows*."""
+    held = {r.name: r for r in rows}
+    return package_levels([LevelObject(
+        o["name"], [FieldSpec(key=f["key"], type=f["type"], sensitivity=f.get("sensitivity"))
+                    for f in o.get("fields") or []],
+        stored_rules(o.get("rules") or []), None,
+        {} if (row := held.get(o["name"])) is None else {f.key: f.level for f in row.fields},
+        () if row is None else row.constraints) for o in entries])
+
+
+def _name_levels(entries: Sequence[Mapping[str, Any]],
+                 rows: Sequence[StudioObject]) -> list[dict[str, Any]]:
+    """The *entries*, where each field that declares no level declares the stored one. A field that
+    the sync raises above the stored level stays as it is: its rule gives that level again, and an
+    explicit lower one would be refused (``studio_sensitivity.level_problems``)."""
+    levels = _entry_levels(entries, rows)
+    stored = {(r.name, f.key): f.level for r in rows for f in r.fields}
+
+    def field(name: str, f: Mapping[str, Any]) -> dict[str, Any]:
+        level = stored.get((name, f["key"]), NORMAL)
+        if f.get("sensitivity") is not None or level == NORMAL or levels[name][f["key"]] != level:
+            return dict(f)
+        return {**f, "sensitivity": level}
+    return [{**o, "fields": [field(o["name"], f) for f in o.get("fields") or []]} for o in entries]
+
+
+def _fit_exports(exports: Sequence[Mapping[str, Any]], entries: Sequence[Mapping[str, Any]],
+                 rows: Sequence[StudioObject]) -> list[dict[str, Any]]:
+    """The *exports* of an old version, less each field that has a level now or that its
+    entry does not declare. An export with no field left goes."""
+    # The objects as :func:`_plan_levels` reads them, so the sync refuses no export that is left.
+    levels = _entry_levels(entries, rows)
+    out = []
+    for e in exports:
+        own = levels.get(e["object"], {})
+        left = [k for k in e["fields"] if own.get(k) == NORMAL]
+        if left:
+            out.append({**e, "fields": left})
+    return out
+
+
+def _roles_of(manifest: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The roles of the *manifest*, and each other role that a grant of *entries* names."""
+    return list(dict.fromkeys([*(manifest.get("roles") or []), *(
+        g["role"] for e in entries for g in e.get("access") or [])]))
+
+
+def _computed_forms(rules: Sequence[Rule]) -> set[str]:
+    """The rules that fill a field. None of them can come to a table with records."""
+    return {_rule_form(r) for r in rules if r.kind in (FORMULA, ROLLUP, LOOKUP)}
+
+
+def _fit_field(raw: Mapping[str, Any], at: FieldSpec | None) -> dict[str, Any]:
+    """One field entry with the level of its row, when the entry declares a lower one.
+    A restricted field takes no index."""
+    out = dict(raw)
+    if at is not None:
+        declared = out.get("sensitivity")
+        if declared is not None and rank(declared) < rank(at.level):
+            out["sensitivity"] = at.level
+        if at.level == RESTRICTED:
+            out.pop("hot", None)
+    return out
+
+
+def _fit_hot(raw: Mapping[str, Any], at: FieldSpec | None, needed: bool) -> dict[str, Any]:
+    if at is None:
+        return dict(raw)
+    return {**raw, "hot": bool(needed or (raw.get("hot") and at.hot))}
+
+
+def _fit_grants(grants: Sequence[Grant], keys: Collection[str]) -> list[dict[str, Any]]:
+    """The *grants* less each name of a field that is not in *keys*. A row rule on such a
+    field goes with its grant, because a grant with no rule would open each record."""
+    left = [replace(g, hide=tuple(k for k in g.hide if k in keys),
+                    reveal=tuple(k for k in g.reveal if k in keys)).stored()
+            for g in grants if g.where is None or g.where in keys]
+    return left or [{"role": _CLOSED_ROLE, "read": "all"}]
+
+
+def _back_fields(shape: Sequence[Any], live: Sequence[StudioObject], stay: Collection[str],
+                 needs: Collection[tuple[str, str]], room: int) -> list[dict[str, Any]]:
+    """The field rows to write. The higher level of the copy and of now wins, so a
+    restore opens no value that is closed now. The *room* for an index goes to the
+    fields of *needs* first, and a restricted field takes none."""
+    now: dict[tuple[str, str], str] = {}
+    for o in live:
+        for f in o.fields:
+            now[(o.id, f.key)] = now[(o.name, f.key)] = f.level
+    names = {str(oid): str(_json(body)["name"]) for kind, oid, body in shape if kind == "object"}
+    rows: list[dict[str, Any]] = []
+    for kind, oid, raw in shape:
+        if kind != "field" or oid in stay:
+            continue
+        body = _json(raw)
+        key, spec = str(body["key"]), body["spec"]
+        level = stored_field(key, str(body["type"]), spec, bool(body["hot"])).level
+        high = max(level, now.get((oid, key), NORMAL), now.get((names[oid], key), NORMAL), key=rank)
+        if high != level:
+            spec = {**spec, "sensitivity": high}
+        rows.append({**body, "spec": spec, "hot": bool(body["hot"]) and high != RESTRICTED})
+    first = [r for r in rows if r["hot"] and (names[r["object_id"]], r["key"]) in needs]
+    if len(first) > room:
+        most = MAX_HOT_PER_ORG
+        raise CapReached(f"Your organization can hold {most} hot fields, and the rules of the "
+                         f"backup need {len(first) - room} more.", most - room + len(first), most)
+    room -= len(first)
+    for r in rows:
+        if r["hot"] and (names[r["object_id"]], r["key"]) not in needs:
+            r["hot"] = room > 0
+            room -= r["hot"]
+    return rows
+
+
+async def _back_hot(db: Any, backup_id: str, objects: Sequence[StudioObject]) -> None:
+    """Write the index rows of the records that came back, a page at a time."""
+    for o in objects:
+        hot = [f for f in o.fields if f.hot]
+        after = "" if hot else None
+        while after is not None:
+            page = (await db.execute(text(_BACK_PAGE_SQL), {
+                "bid": backup_id, "oid": o.id, "after": after, "n": MOVE_PAGE})).all()
+            rows = [{"r": rid, **row} for rid, data in page for f in hot
+                    if (row := hot_value(f, _json(data).get(f.key))) is not None]
+            if rows:
+                await db.execute(text(_PUT_HOT_SQL), {
+                    "oid": o.id, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
+            after = str(page[-1][0]) if len(page) == MOVE_PAGE else None
+            await asyncio.sleep(0)
+
+
+#: The parents that the relation ``:via`` names in the rows of a ledger that came,
+#: went or changed since the backup. The total of any other parent is right.
+_FOLLOW_SAME = (
+    "b.organization_id = r.organization_id AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id = r.object_id AND b.row_key = r.id::text "
+    "AND b.body -> 'data' = r.data"
+)
+_FOLLOW_PARENTS_SQL = (
+    "SELECT DISTINCT d #>> ARRAY[CAST(:via AS text), 'id'] FROM ("
+    f"SELECT r.data AS d FROM studio_records r WHERE r.organization_id = {_BOUND_ORG} "
+    "AND r.object_id = CAST(:oid AS uuid) "
+    f"AND NOT EXISTS (SELECT 1 FROM studio_backup_rows b WHERE {_FOLLOW_SAME}) "
+    "UNION ALL "
+    f"SELECT o.body -> 'data' FROM studio_backup_rows o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.backup_id = CAST(:bid AS uuid) AND o.kind = 'record' "
+    "AND o.object_id = CAST(:oid AS uuid) AND NOT EXISTS (SELECT 1 FROM studio_records r "
+    "WHERE r.organization_id = o.organization_id AND r.object_id = o.object_id "
+    "AND r.id::text = o.row_key AND r.data = o.body -> 'data')) x "
+    "WHERE d #>> ARRAY[CAST(:via AS text), 'id'] IS NOT NULL"
+)
+_FOLLOW_PAGE_SQL = (
+    "SELECT id::text, data FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    "AND id = ANY(CAST(:ids AS uuid[])) ORDER BY id"
+)
+#: The children of a ledger whose money is in another currency than the roll-up takes.
+_OTHER_MONEY_SQL = (
+    "SELECT id::text FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    "AND data -> CAST(:key AS text) ->> 'currency' <> :currency"
+)
+#: A value that follows the ledger is no edit, so the times of the record stay.
+_FOLLOW_SQL = (
+    "UPDATE studio_records r SET data = x.data "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(id uuid, data jsonb) "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) AND r.id = x.id"
+)
+_FOLLOW_HOT_SQL = (
+    f"DELETE FROM studio_record_hot WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = ANY(CAST(:ids AS uuid[])) "
+    "AND field_key = ANY(CAST(:keys AS text[]))"
+)
+
+
+async def follow_ledgers(db: Any, actor: str, *, package_id: str, backup_id: str,
+                         ledgers: Collection[str], viewer: Viewer, deadline: float,
+                         tick: Callable[[], Awaitable[None]]) -> None:
+    """Compute each roll-up of the package *package_id* over a table of *ledgers*
+    again, and each formula of the record. A restore keeps the rows of a ledger, so
+    the total that came back from the backup is not the total of those rows. Only the
+    parents of a ledger row that differs from the backup are read.
+
+    The caller holds the org lock, and :func:`sync_objects` ran. *tick* runs before
+    each page, and it holds the time limit. Raises :class:`AppendOnly` when a roll-up
+    of the old version cannot read the ledger of now, or when a rule refuses a new
+    total. Its text is the labels of the ledgers."""
+    pid = _uuid(package_id, "package_id")
+    tables = await list_objects(db, pid)
+    by_name = {o.name: o for o in tables}
+    kept = {o.name for o in tables if o.id in ledgers}
+    moved: list[Moved] = []
+    names: dict[str, set[str]] = {}
+    for o in tables:
+        rules = [r for r in o.constraints if r.kind == ROLLUP and str(r.source) in kept]
+        if not rules or o.id in ledgers:
+            continue
+        names[o.name] = {by_name[str(r.source)].label or str(r.source) for r in rules}
+        try:
+            check_rollups(rules, o.fields, o.name, {n: RollupSource(
+                n, tuple(by_name[n].fields), by_name[n].constraints)
+                for n in {str(r.source) for r in rules}})
+            moved += await _follow_table(db, o, rules, by_name, backup_id, tick)
+        except (ConstraintError, RuleViolation, FieldError) as exc:
+            raise AppendOnly(", ".join(sorted(names[o.name]))) from exc
+    if not moved:
+        return
+    batch = await _move_batch(db, _actor(actor), pid, _check_viewer(viewer), None)
+    problems = _Problems()
+    await _check_move_rules(db, batch, moved, {}, {o.name: rule_forms(o) for o in tables},
+                            problems, deadline)
+    if problems.count:
+        raise AppendOnly(", ".join(sorted(set().union(
+            *(names[str(p["object"])] for p in problems.found)))))
+
+
+async def _follow_table(db: Any, o: StudioObject, rules: Sequence[Rule],
+                        by_name: Mapping[str, StudioObject], backup_id: str,
+                        tick: Callable[[], Awaitable[None]]) -> list[Moved]:
+    """The records of *o* whose total changed, after their write."""
+    plan = plan_formulas(o.constraints, o.name, list(o.fields))
+    assert plan is not None  # the table holds a roll-up
+    keys = {str(r.target) for r in o.constraints if r.kind in (FORMULA, ROLLUP)}
+    hot = [f for f in o.fields if f.hot and f.key in keys]
+    targets = {f.key: f for f in o.fields}
+    stale: dict[str, set[str]] = {}
+    other: dict[str, list[str]] = {}
+    for rule in rules:
+        await tick()
+        source = by_name[str(rule.source)].id
+        found = [relation_key(str(r[0])) for r in (await db.execute(text(_FOLLOW_PARENTS_SQL), {
+            "oid": source, "bid": backup_id, "via": rule.via})).all()]
+        stale[rule.name] = {rid for rid in found if _is_uuid(rid)}
+        if rule.currency is not None and stale[rule.name]:
+            other[rule.name] = [str(r[0]) for r in (await db.execute(text(_OTHER_MONEY_SQL), {
+                "oid": source, "key": rule.field, "currency": rule.currency})).all()]
+    ids = sorted(set().union(*stale.values()))
+    out: list[Moved] = []
+    for start in range(0, len(ids), MOVE_PAGE):
+        await tick()
+        page = (await db.execute(text(_FOLLOW_PAGE_SQL), {
+            "oid": o.id, "ids": ids[start:start + MOVE_PAGE]})).all()
+        moved: list[Moved] = []
+        for rid, raw in page:
+            old = dict(_json(raw))
+            data = without_targets(plan, old)
+            for rule in rules:
+                if rid not in stale[rule.name]:
+                    continue
+                source_table = by_name[str(rule.source)]
+                sql, params = build_rollup(
+                    rule, source_table.fields, object_id=source_table.id,
+                    package_id=o.package_id, parent_id=rid, mine=other.get(rule.name, ()))
+                row = (await db.execute(text(sql), params)).one()
+                if rule.currency is not None and row[1]:
+                    raise RollupError(rule.name, o.name, "currency_mismatch",
+                                      "The ledger holds another currency.")
+                value = rollup_result(rule, o.name, targets[str(rule.target)], row[0])
+                if value is None:
+                    data.pop(str(rule.target), None)
+                else:
+                    data[str(rule.target)] = value
+            clean = run_formulas(plan, o.name, data)
+            if clean != old:
+                moved.append(Moved(o.name, rid, clean, old))
+        if moved:
+            await db.execute(text(_FOLLOW_SQL), {"oid": o.id, "rows": json.dumps(
+                [{"id": m.id, "data": m.data} for m in moved],
+                ensure_ascii=False, allow_nan=False)})
+        if moved and hot:
+            await db.execute(text(_FOLLOW_HOT_SQL), {
+                "oid": o.id, "ids": [m.id for m in moved], "keys": [f.key for f in hot]})
+            rows = [{"r": m.id, **row} for m in moved for f in hot
+                    if (row := hot_value(f, m.data.get(f.key))) is not None]
+            if rows:
+                await db.execute(text(_PUT_HOT_SQL), {
+                    "oid": o.id, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
+        out += moved
+        await asyncio.sleep(0)
+    return out
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:
+    """Make the tables, the records and the history of the package *package_id*
+    equal to the backup *backup_id*. Each row keeps its id and its times.
+
+    ⚠️ The caller holds the ``apps`` row and the org lock, and it copied the data
+    of now in this transaction. It then runs :func:`sync_objects`. The files are
+    of ``files_store.put_copy_back``. Raises :class:`AppendOnly` for a ledger that
+    the backup does not have, and :class:`CapReached`."""
+    pid, bid = _uuid(package_id, "package_id"), _uuid(backup_id, "backup_id")
+    shape = (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": bid})).all()
+    held = {str(oid) for kind, oid, _ in shape if kind == "object"}
+    live = await list_objects(db, pid)
+    usage = await _org_usage(db)
+    newer = int((await db.execute(text(_NEWER_SQL), {"pid": pid, "bid": bid})).scalar_one())
+    gone = [o for o in live if o.id not in held]
+    for o in gone:
+        await drop_object(db, o.id)
+    stay = sorted(o.id for o in live if o.append_only and o.id in held)
+    for o in live:
+        if o.id in held and o.id not in stay:
+            for sql in (_LIFT_SQL, _CLEAR_HISTORY_SQL, _CLEAR_FIELDS_SQL):
+                await db.execute(text(sql), {"oid": o.id})
+    binds = {"pid": pid, "bid": bid, "stay": stay}
+    await db.execute(text(_BACK_OBJECTS_SQL), binds)
+    tables = int((await db.execute(text(_ORG_OBJECTS_SQL))).scalar_one())
+    if tables > MAX_OBJECTS_PER_ORG:
+        raise CapReached(f"Your organization can hold {MAX_OBJECTS_PER_ORG} tables, and the "
+                         f"restore makes {tables}.", tables, MAX_OBJECTS_PER_ORG)
+    fields = _back_fields(shape, live, stay, _hot_needs(await list_objects(db, pid)),
+                          MAX_HOT_PER_ORG - await _org_hot(db))
+    await db.execute(text(_BACK_FIELDS_SQL), {"rows": json.dumps(fields, ensure_ascii=False)})
+    back = [o for o in await list_objects(db, pid) if o.id not in stay]
+    for o in back:
+        await db.execute(text(_CLEAR_COUNTERS_SQL), {"oid": o.id})
+    for sql in (_BACK_COUNTERS_SQL, _BACK_RECORDS_SQL, _BACK_HISTORY_SQL):
+        await db.execute(text(sql), {"bid": bid, "stay": stay})
+    for was, now, limit, what in zip(
+            usage, await _org_usage(db), (MAX_RECORDS_PER_ORG, MAX_RECORD_BYTES_PER_ORG),
+            ("records", "bytes of records"), strict=True):
+        if now > limit and now > was:
+            raise CapReached(f"Your organization can hold {limit:,} {what}, and the restore makes "
+                             f"{now:,}.", now, limit)
+    await _back_hot(db, bid, back)
+    return PutBack(tuple(stay), tuple(sorted(o.name for o in gone)), newer)
+
+
+async def rows_after(db: Any, live: Sequence[StudioObject], backup_id: str
+                     ) -> tuple[list[StudioObject], list[str]]:
+    """The tables as :func:`put_copy_back` would leave them over the tables *live*, and the ids of
+    the ledgers that stay (S3f). It writes nothing and takes no lock, so the owner can read what
+    a restore opens before the press. It does not check a cap or the room for an index."""
+    shape = (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": _uuid(backup_id, "backup_id")})).all()
+    tables = [(str(oid), _json(body)) for kind, oid, body in shape if kind == "object"]
+    held = {oid for oid, _ in tables}
+    stay = {o.id: o for o in live if o.append_only and o.id in held}
+    fields: dict[str, list[FieldSpec]] = {}
+    for r in _back_fields(shape, live, stay, (), MAX_HOT_PER_ORG):
+        fields.setdefault(str(r["object_id"]), []).append(
+            stored_field(str(r["key"]), str(r["type"]), r["spec"], bool(r["hot"])))
+    return [stay.get(oid) or StudioObject(
+        id=oid, package_id=str(b.get("package_id") or ""), name=str(b["name"]), label=b.get("label"),
+        created_by=str(b["created_by"]), created_at=b["created_at"], updated_at=b["updated_at"],
+        fields=tuple(fields.get(oid, ())), constraints=tuple(stored_rules(b["constraints"])),
+        access=stored_access(b["access"]), append_only=bool(b["append_only"]),
+        writer=b.get("writer")) for oid, b in tables], sorted(stay)
+
+
+async def same_reach(db: Any, *, package_id: str, backup_id: str) -> bool:
+    """STU-MCP S3c. True when each table of the backup *backup_id* has the ``access``
+    and the field levels of the backup now. A render prints its record, the lines and
+    the titles of other tables, so one table that differs answers False for the app.
+
+    ⚠️ Call it after :func:`sync_objects`, which can raise a computed field too."""
+    pid, bid = _uuid(package_id, "package_id"), _uuid(backup_id, "backup_id")
+    now = {o.id: (o.access, {f.key: f.level for f in o.fields}) for o in await list_objects(db, pid)}
+    for kind, oid, raw in (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": bid})).all():
+        body = _json(raw)
+        access, levels = now.get(str(oid), ((), {}))
+        if kind == "object":
+            if str(oid) not in now or stored_access(_json(body["access"])) != access:
+                return False
+        elif levels.get(str(body["key"])) != stored_field(
+                str(body["key"]), str(body["type"]), body["spec"], bool(body["hot"])).level:
+            return False
+    return True

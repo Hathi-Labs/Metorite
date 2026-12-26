@@ -641,13 +641,12 @@ async def test_r8_the_unbound_live_wanted_read_does_not_see_the_meeting(
 ) -> None:
     """Task 4120 keeps ``GET /live/wanted`` gated, and this case is the why.
 
-    The worker has no member, so the route calls ``live_wanted`` with no
-    ``db``. That read runs in an unbound session, and FORCE RLS hides the
-    meeting and its settings. Alice set ``never``. The bound read answers
+    The worker has no member. A read on an unbound session gets nothing,
+    because FORCE RLS hides the meeting and its settings. Alice set ``never``. The bound read answers
     "switched off". The unbound read must not give that answer, because it
     cannot see her row. If this case goes red, the unbound read crosses the
     tenant wall, and that is a leak, not a repair."""
-    from acb_common.db import tenant_session
+    from acb_common.db import get_db, tenant_session
     from gateway.routes.notes import live
 
     mid = world.alice["meeting"]
@@ -667,7 +666,8 @@ async def test_r8_the_unbound_live_wanted_read_does_not_see_the_meeting(
                 bound = await live.live_wanted(mid, db)
         finally:
             release_tenant(token)
-        unbound = await live.live_wanted(mid)
+        async with await get_db() as raw:
+            unbound = await live.live_wanted(mid, raw)
     assert bound[0] is False and "switched off" in bound[1], bound
     assert "switched off" not in unbound[1], (
         f"the unbound read saw Alice's setting: {unbound}"

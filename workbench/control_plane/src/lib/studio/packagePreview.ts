@@ -10,8 +10,9 @@ import { cardSlots, idName, isSensitive, isWithheld, readsFor, titleFieldOf, tit
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
+import { isCoreWrite } from "./doorVet";
 import { type MemberCan, type Rights, mayRun, withClosed } from "./memberCan";
-import { readActions, type DeclaredAction, type ObjectRow, type PackageAccess } from "./realDoor";
+import { viewerActions, type DeclaredAction, type ObjectRow, type PackageAccess } from "./realDoor";
 
 /** The most columns that the Table draws. The Form and the Detail show every field. */
 export const MAX_TABLE_COLUMNS = 8;
@@ -20,8 +21,9 @@ export const MAX_TABLE_COLUMNS = 8;
  * What the page offers to who reads it (J2a). The owner gets every control, as
  * before. A viewer reads an app that another member owns, through an install, and
  * gets only the reads: no cell edit, no drag, no form, no record delete, no IDE and
- * no app delete. The door of a viewer holds the read actions only. SHARE-1f-2: with `can`, it also holds each
- * create, update and delete that the roles of the viewer run, and the blocks draw them.
+ * no app delete. The door of a viewer holds the read actions, and the core writes (BRAIN-8c), which run only after
+ * an approval card and with the access of the viewer. SHARE-1f-2: with `can`, it also holds each create, update and
+ * delete that the roles of the viewer run, and the blocks draw them.
  */
 export interface PreviewControls extends Rights {
   /** The actions that the door of the page holds. */
@@ -32,10 +34,13 @@ export function previewControls(
   access: PackageAccess, actions: readonly DeclaredAction[] | undefined, can?: MemberCan,
 ): PreviewControls {
   if (access === "owner") return { owner: true, actions: [...(actions ?? [])] };
-  const reads = readActions(actions);
-  if (!can) return { owner: false, actions: reads };
+  const held = viewerActions(actions);
+  if (!can) return { owner: false, actions: held };
   const who = { owner: false, can };
-  return { ...who, actions: (actions ?? []).filter((a) => reads.includes(a) || (!!a && mayRun(who, a))) };
+  return {
+    ...who, ...(held.some((a) => isCoreWrite(a.uses)) ? { cards: true } : {}),
+    actions: (actions ?? []).filter((a) => held.includes(a) || (!!a && mayRun(who, a))),
+  };
 }
 
 /** The empty state of a viewer when the installed version has no object. */

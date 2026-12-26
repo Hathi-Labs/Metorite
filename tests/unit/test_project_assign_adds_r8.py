@@ -27,10 +27,13 @@ with no ``org`` grant, so a person with no grant is not in the project.
   ``test_members_come_first_and_the_rest_say_so``.
 * A12. ``personal.py``: no ``members_added`` in the answer of organize.
   ``test_the_delegate_decision_names_who_joined``.
+* A13. ``A`` ``admit_assignees``: no ``names_of``, or it sets a missing name (PJM-8).
+  ``test_the_answer_holds_the_directory_name``.
 """
 
 from __future__ import annotations
 
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -106,6 +109,24 @@ class TestTheAssign:
                         {"project_id": t.sub, "assignees": [OUT2]})
         assert r.status_code == 200, r.text
         assert OUT2 not in m._rows(on, src.sub) and _held(on, task) == {OUT2}
+
+    async def test_the_answer_holds_the_directory_name(self, on):
+        t = _closed(on)
+        with on.admin.begin() as c:
+            c.execute(m.text("DELETE FROM people WHERE lower(email) = ANY(:who)"),
+                      {"who": [OUT, OUT2]})
+            other = str(uuid.uuid4())
+            c.execute(m.text("INSERT INTO organization (id, slug, display_name)"
+                             " VALUES (CAST(:o AS uuid), :o, 'Other')"), {"o": other})
+            # Another company names the same address. RLS keeps that name out.
+            c.execute(m.text(
+                "INSERT INTO people (organization_id, name, email) VALUES "
+                "(CAST(:o AS uuid), 'Vera Rao', :e), (CAST(:x AS uuid), 'Not Mine', :f)"),
+                {"o": on.org, "x": other, "e": OUT, "f": OUT2})
+        r = await _put(on, m.PADMIN, m._task(on, t, t.sub), OUT, OUT2)
+        assert r.status_code == 200, r.text
+        got = {g["subject"]: g.get("name", "absent") for g in r.json()["members_added"]}
+        assert got == {OUT: "Vera Rao", OUT2: "absent"}
 
     async def test_the_move_adds_to_the_new_project(self, on):
         t, src = _closed(on), _closed(on)

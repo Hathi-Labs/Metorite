@@ -423,13 +423,15 @@ def test_the_flag_names_are_platform_names() -> None:
 
 
 def test_one_caller_reads_the_flag() -> None:
-    """Mutation: a module outside ``tool_packs.py`` reads the flag, or a
-    second module calls ``packs_on``. OA-7a shipped the reader with no
+    """Mutation: a module outside ``tool_packs.py`` reads the flag, or an
+    unlisted module calls ``packs_on``. OA-7a shipped the reader with no
     caller. OA-7c added the one caller, ``executor._start_pack_turn``."""
     allowed = {
         "packs_on(": {
             "packages/acb_skills/acb_skills/tool_packs.py",
             "apps/services/orchestrator/orchestrator/executor.py",
+            # RSA-3 row A: a consult run, with the read tools of one pack.
+            "apps/services/orchestrator/orchestrator/consult.py",
         },
         "tool_packs_orgs": {
             "packages/acb_skills/acb_skills/tool_packs.py",
@@ -828,7 +830,7 @@ CODE_TOOLS = ("studio_files", "studio_file_save", "studio_check_screen")
 LOOK_TOOLS = ("studio_check_look",)
 #: The one tool of the pack of the app logo (WS-STU STU-LOGO, task 5588).
 LOGO_TOOLS = ("studio_logo",)
-ART_TOOLS = ("studio_image",)
+ART_TOOLS = ("studio_image", "studio_image_delete")
 #: The one tool of the pack of the saved versions (WS-STU BRAIN-4a, task 6662).
 HISTORY_TOOLS = ("studio_revisions",)
 #: The one tool of the pack of the people of an app (WS-STU SHARE-3a-3b, task 6701).
@@ -1744,9 +1746,10 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                              "set_chat_history", "add_chat_agent",
                                              "remove_chat_agent"}
                                           | set(CHAT_FILES_TOOLS)
-                                          # TC-3b: the three reads of the team-chats pack.
+                                          # TC-3b: the reads of the team-chats pack.
                                           | {"list_team_chats", "search_team_chats",
-                                             "read_team_chat", "team_chats_day"}
+                                             "read_team_chat", "team_chats_day",
+                                             "open_team_chat_file"}
                                           # MAPS-1b-i, MAPS-2 slice B and MAPS-3a: the three tools of the maps pack.
                                           | {"show_map", "map_route", "map_place"}
                                           # TC-WA-3b: the three tools of the whatsapp-groups pack.

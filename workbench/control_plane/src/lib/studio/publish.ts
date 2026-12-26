@@ -156,8 +156,16 @@ export async function publishDraft(
   };
 }
 
-/** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level. */
-function openedLines(sync: Record<string, unknown>): string[] {
+/** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level.
+ * With *ahead* (STU-MCP S3d) nothing is live yet, and it gives the words of the page for a table. */
+export function openedLines(sync: Record<string, unknown>, ahead?: (table: string) => string): string[] {
+  const raw = (v: unknown, size: number): string[][] => (Array.isArray(v) ? v : []).map(strings).filter((r) => r.length === size);
+  if (ahead) {
+    return [
+      ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}».`),
+      ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
+    ];
+  }
   const rows = (v: unknown, size: number): string[][] =>
     (Array.isArray(v) ? v : []).map((r) => strings(r).map(cleanName)).filter((r) => r.length === size);
   return [

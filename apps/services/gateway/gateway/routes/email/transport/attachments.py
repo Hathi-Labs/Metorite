@@ -16,7 +16,8 @@ import re
 import tempfile
 import threading
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -44,7 +45,7 @@ from acb_skills.attachment_text import (
     unsupported_sentence,
 )
 from acb_skills.attachment_tools import parse_bounded, parse_large_bounded
-from email_ingestion.providers.base import ProviderFileRefused
+from email_ingestion.providers.base import ProviderFileRefused, ProviderSignInUnchecked
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from gateway.db import TenantUnbound
@@ -53,9 +54,9 @@ from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
     _log,
     _persist_rotated_creds,
+    _provider_for_account,
     _provider_for_account_any,
     _tenant_session,
-    provider_session,
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
@@ -183,10 +184,11 @@ class _OwnedAttachment:
     ``stopped`` holds what the caller's ``stop`` returned, and then
     ``content`` is empty: the helper read no cache and called no provider.
 
-    ``pending`` is the read of a file of an IMAP mailbox, which is still to
-    come (task 6029). ⚠️ Each caller gives the answer to
-    ``imap_files.read_pending``, after its session has closed. Fence:
-    ``tests/unit/test_email_imap_files_source.py``.
+    ``pending`` is the provider read, which is still to come. It is a
+    :class:`_PendingFile` for Gmail and Outlook (EM-T4a-4), and an
+    ``imap_files.PendingRead`` for IMAP (task 6029). ⚠️ Each caller gives the
+    answer to ``imap_files.read_pending``, after its session has closed.
+    Fence: ``tests/unit/test_email_imap_files_source.py``.
     """
 
     row: Any
@@ -194,6 +196,50 @@ class _OwnedAttachment:
     cached: bool = False
     stopped: Any = None
     pending: Any = None
+
+
+@dataclass(frozen=True)
+class _PendingFile:
+    """What the read of a Gmail or Outlook file needs, with no session open."""
+
+    provider: Any
+    store: Any
+    account_id: str
+    #: The organization of the cache entry. None: the read writes no cache.
+    cache_org: Any
+    max_bytes: int | None
+
+
+@asynccontextmanager
+async def _signed_in(
+    provider: Any, store: Any, account_id: str, *, db: Any = None,
+) -> AsyncIterator[Any]:
+    """*provider*, signed in, with NO session open (EM-T4a-4).
+
+    A refused sign-in is 401. ``ProviderSignInUnchecked`` goes up, for the 503
+    of ``main.py``. A new session stores a rotated token, also when the read
+    failed. A failed store never fails the read.
+
+    *db* is for a caller that still holds its own session: a send or a
+    forward. The token then goes into that session, and only after a good
+    read, as ``core.provider_session`` does. A second session there takes a
+    second connection of the pool.
+    """
+    try:
+        if not await provider.authenticate():
+            raise HTTPException(
+                status_code=401, detail="Email account authentication failed")
+        yield provider
+        if db is not None:
+            await _persist_rotated_creds(db, store, account_id, provider)
+    finally:
+        if db is None and provider.credentials_dirty():
+            try:
+                async with _tenant_session() as own:
+                    await _persist_rotated_creds(own, store, account_id, provider)
+            except Exception as exc:  # never fail the read on it
+                _log.warning("email.file.creds_persist_failed", account_id=account_id,
+                             error=type(exc).__name__)
 
 
 async def _fetch_owned_attachment(
@@ -220,9 +266,11 @@ async def _fetch_owned_attachment(
        ``organization_scope``, on the binary pool, keyed by the id of the ROW.
        So two spellings of one id share one entry. A Redis failure turns the
        cache off for this request.
-    5. The provider fetch, through ``provider_session`` inside the caller's
-       tenant session, with the default ``require_auth``.
-    6. A cache write, only for bytes that are not empty and not over
+    5. The load of the provider, inside the caller's tenant session. The
+       answer is then ``pending``.
+    6. ``imap_files.read_pending``, which the caller calls after its session
+       has closed (EM-T4a-4). It signs in, downloads the file and writes the
+       cache. It caches only bytes that are not empty and not over
        *max_bytes*. A file that the text route refuses takes no cache space.
 
     ⚠️ **The caller opens the tenant session, OUTSIDE its own ``try``**
@@ -230,11 +278,6 @@ async def _fetch_owned_attachment(
     the handlers of ``main.py`` (403 or 503, and 503 "busy"), as they did
     before EM-T11. Inside a route's ``except Exception`` they became a 500 or
     a 502. Fence: ``TestTheSessionFaultsReachTheHandlers``.
-
-    ⚠️ The session holds one pooled connection, in an open transaction,
-    across ``authenticate()`` and the provider download. The download route
-    on main had the same shape. EM-T4a-4 owns the split (§10.4.12, the known
-    limits).
     """
     aid = _canonical_uuid(attachment_id) or attachment_id
     # Look up attachment and verify user owns the parent message
@@ -272,16 +315,17 @@ async def _bytes_of_row(
     max_bytes: int | None,
 ) -> _OwnedAttachment:
     """The bytes of an attachment row that a caller already proved it may
-    read: the cache, then the provider, then a cache write.
+    read, from the cache, or the ``pending`` read of them.
 
     The ONE inner fetch of :func:`_fetch_owned_attachment` (the owner proof of
     a member) and :func:`fetch_attachment_for_account` (the account proof of
     a background job). Both share the cache and its caps (§13.5 item 4).
-    ``user_email`` None selects the unscoped loader of ``provider_session``,
-    which the background jobs use.
+    ``user_email`` None selects the unscoped loader, which the background
+    jobs use.
 
-    A file of an IMAP mailbox comes back ``pending`` when it is not in the
-    cache (task 6029, ``imap_files``). Its caller calls ``read_pending``.
+    A file that is not in the cache comes back ``pending``, and this calls no
+    provider. The caller closes its session and calls ``read_pending``
+    (task 6029 for IMAP, EM-T4a-4 for Gmail and Outlook).
     """
     if str(getattr(row, "provider", None) or "").lower() == "imap":
         from gateway.routes.email.transport import imap_files
@@ -315,14 +359,24 @@ async def _bytes_of_row(
     if cached:
         return _OwnedAttachment(row=row, content=cached, cached=True)
 
-    # Fetch through the ONE provider dance. This path used to instantiate
-    # the provider raw — never authenticating (an expired access token just
-    # 401'd) and never persisting a rotated refresh token (silently dropped,
-    # so the NEXT request re-authed from a stale token).
-    async with provider_session(
-        db, user_email, account_id=str(row.account_id),
-    ) as sess:
-        content = await sess.provider.get_attachment(
+    account_id = str(row.account_id)
+    if user_email is None:
+        provider, store, _owner = await _provider_for_account_any(db, account_id)
+    else:
+        provider, store, _owner = await _provider_for_account(db, account_id, user_email)
+    return _OwnedAttachment(row=row, pending=_PendingFile(
+        provider=provider, store=store, account_id=account_id,
+        cache_org=org_id if use_cache else None, max_bytes=max_bytes))
+
+
+async def _read_file(got: _OwnedAttachment, db: Any = None) -> _OwnedAttachment:
+    """*got* with the bytes of its :class:`_PendingFile`, and the cache write.
+
+    ⚠️ Only ``imap_files.read_pending`` calls it. *db*: see :func:`_signed_in`.
+    """
+    row, due = got.row, got.pending
+    async with _signed_in(due.provider, due.store, due.account_id, db=db) as provider:
+        content = await provider.get_attachment(
             row.provider_message_id, row.provider_attachment_id
         )
 
@@ -330,11 +384,11 @@ async def _bytes_of_row(
     #    reference attachment gives b"", and a cached b"" reads as a miss.
     #    Never bytes over *max_bytes* either: the stored size can be NULL or
     #    wrong, and the caller refuses such a file (review round 1).
-    fits = max_bytes is None or len(content or b"") <= max_bytes
-    if use_cache and content and fits:
+    fits = due.max_bytes is None or len(content or b"") <= due.max_bytes
+    if due.cache_org and content and fits:
         try:
             async with _binary_redis_gate():
-                with organization_scope(org_id):
+                with organization_scope(due.cache_org):
                     await get_tenant_redis(binary=True).setex(
                         key("email-att", str(row.id)),
                         ATTACHMENT_CACHE_TTL_SECS,
@@ -369,8 +423,8 @@ async def fetch_attachment_for_account(
     file of another mailbox answers None (fence: M6 of §13.9.2). Row level
     security binds the organization, which comes from ``current_tenant()``.
     A file over ``max_bytes`` by its stored size answers None before the
-    cache and the provider. The caller opens the tenant session. The
-    provider fetch runs inside it, as for the route.
+    cache and the provider. The caller opens the tenant session. It calls
+    ``read_pending`` after that session has closed, as the route does.
     """
     from gateway.db import current_tenant
 
@@ -394,12 +448,11 @@ async def fetch_file_for_account(
     session open across the provider call (WS-MIQ MIQ-2, R-MIQ-5).
 
     The account proof and the SQL are those of
-    :func:`fetch_attachment_for_account`, which holds its session across the
-    download. This one takes three steps, as ``inline_images`` does: a session
-    that reads the row and the credentials, the provider with no session, and a
-    new session only when the provider rotated its tokens. None means that the
-    row is gone, or that its stored size is over *max_bytes*. A file that the
-    provider gives over *max_bytes* raises ``ProviderFileRefused`` (413).
+    :func:`fetch_attachment_for_account`. This one takes three steps, as
+    ``inline_images`` does: a session that reads the row and the credentials,
+    the provider with no session, and a new session only when the provider
+    rotated its tokens. None means that the row is gone, or that its stored
+    size is over *max_bytes*. A file that the provider gives over *max_bytes* raises ``ProviderFileRefused`` (413).
 
     A file of Gmail or Outlook goes into NO cache. A file of an IMAP mailbox
     goes through ``imap_files``, which reads the whole mail once and keeps its
@@ -439,21 +492,10 @@ async def fetch_file_for_account(
             got = replace(got, pending=replace(got.pending, keep_s=BACKGROUND_KEEP_S))
         return await read_pending(got)
     out = io.BytesIO()
-    try:
-        if not await provider.authenticate():
-            raise HTTPException(
-                status_code=401, detail="Email account authentication failed")
+    async with _signed_in(provider, store, acc):
         await provider.save_attachment(
             row.provider_message_id, row.provider_attachment_id, out,
             max_bytes=max_bytes)
-    finally:
-        if provider.credentials_dirty():
-            try:
-                async with _tenant_session() as db:
-                    await _persist_rotated_creds(db, store, acc, provider)
-            except Exception as exc:  # never fail the read on it
-                _log.warning("email.file.creds_persist_failed", account_id=acc,
-                             error=type(exc).__name__)
     return _OwnedAttachment(row=row, content=out.getvalue())
 
 
@@ -496,7 +538,15 @@ async def download_attachment(
             raise HTTPException(status_code=500, detail="Failed to download attachment")
     from gateway.routes.email.transport.imap_files import read_pending
 
-    got = await read_pending(got)
+    # EM-T4a-4: no session is open here.
+    try:
+        got = await read_pending(got)
+    except (HTTPException, ProviderSignInUnchecked):
+        raise  # its own answer: 401, or the 503 of main.py
+    except Exception as exc:
+        _log.error("download_attachment.failed", aid=attachment_id, error=str(exc)[:200])
+        raise HTTPException(
+            status_code=500, detail="Failed to download attachment") from None
     row = got.row
     attached_mail = _mime_base(row.mime_type).startswith("message/")
     if not got.content and (attached_mail or getattr(row, "size_bytes", None)):
@@ -1037,9 +1087,9 @@ TEXT_ROUTE_BUDGET_S = 55.0
 FETCH_TIMEOUT_S = 30.0
 
 #: The fetches that may run on after their route answered 504 (fix round 4).
-#: Each one holds a connection of the member lane, so this count caps the
-#: extra connections. Above it, the route cancels its fetch at its timeout,
-#: as in round 2. The fetch takes NO background mark (fix round 5): the
+#: Each one can hold a whole file in memory, and no connection during the
+#: download (EM-T4a-4). Above this count, the route cancels its fetch at its
+#: timeout, as in round 2. The fetch takes NO background mark (fix round 5): the
 #: H-390 gate has 4 slots for sync, rules, classify and embed, and a member's
 #: read that waited there answered 504 before the provider was asked.
 MAX_BACKGROUND_FETCHES = 2
@@ -1212,18 +1262,20 @@ async def _save_large(
 ) -> int:
     """Write the bytes of *row* to *out*, a chunk at a time, and return their count.
 
-    The download may take *seconds*, and then the route answers 504.
+    The download may take *seconds*, and then the route answers 504. No
+    session is open during the sign-in and the download (EM-T4a-4).
 
     No Redis cache: a large file never goes into the bytes cache. The session
     opens outside the fault mapping, as in the route (review round 1).
     """
 
-    async def _save(db: Any) -> int:
+    deadline = asyncio.get_running_loop().time() + seconds
+    account_id = str(row.account_id)
+
+    async def _save() -> int:
         try:
-            async with provider_session(
-                db, user.email or "anonymous", account_id=str(row.account_id),
-            ) as sess:
-                return await sess.provider.save_attachment(
+            async with _signed_in(provider, store, account_id):
+                return await provider.save_attachment(
                     row.provider_message_id, row.provider_attachment_id, out,
                     max_bytes=MAX_LARGE_TEXT_INPUT_BYTES)
         except ProviderFileRefused as exc:
@@ -1231,7 +1283,9 @@ async def _save_large(
             raise HTTPException(status_code=exc.status, detail=detail) from None
 
     async with _tenant_session() as db:
-        return await _fetch_for_text(_save(db), aid, seconds)
+        provider, store, _owner = await _fetch_for_text(
+            _provider_for_account(db, account_id, user.email or "anonymous"), aid, seconds)
+    return await _fetch_for_text(_save(), aid, _left(deadline))
 
 
 def _remove(path: Path) -> None:
@@ -1440,15 +1494,13 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
         refused connect still reach main.py's handlers, because
         ``_fetch_for_text`` raises each fault of the database as it is.
         """
-        async with _tenant_session() as own:
-            got = await asyncio.wait_for(
-                _fetch_owned_attachment(
+        async with asyncio.timeout(BACKGROUND_FETCH_LIMIT_S):
+            async with _tenant_session() as own:
+                got = await _fetch_owned_attachment(
                     own, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES,
                     stop=partial(_answer_first, own),
-                ),
-                BACKGROUND_FETCH_LIMIT_S,
-            )
-        return await asyncio.wait_for(read_pending(got), BACKGROUND_FETCH_LIMIT_S)
+                )
+            return await read_pending(got)
 
     async def _fetch_once() -> Any:
         if use_ocr:
@@ -1685,9 +1737,9 @@ async def owned_attachment_files(
                 status_code=404,
                 detail="Attachment not found. Remove the pasted file and copy it again.",
             )
-        # The session is the caller's, so it stays open here.
+        # The session is the caller's, so it stays open here (a later slice).
         got = await read_pending(await _fetch_owned_attachment(
-            db, aid, user, max_bytes=MAX_REFERENCED_BYTES))
+            db, aid, user, max_bytes=MAX_REFERENCED_BYTES), db=db)
         if not got.content:
             raise HTTPException(
                 status_code=422,

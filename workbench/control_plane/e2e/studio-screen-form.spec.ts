@@ -34,7 +34,7 @@ const ROOT = path.resolve(__dirname, "..");
 const ORIGIN = "http://localhost:3992";
 const PKG = "123e4567-e89b-12d3-a456-426614174001";
 
-/** Four forms, each in the shape that Mira writes. Each submit writes what it saw into data-out. */
+/** Forms, each in the shape that Mira writes. Each submit writes what it saw into data-out. */
 const SCREEN = {
   "index.tsx": [
     'import { useState } from "react";',
@@ -43,6 +43,7 @@ const SCREEN = {
     '  const [out, setOut] = useState("none");',
     "  const [n, setN] = useState(0);",
     "  const [editing, setEditing] = useState(false);",
+    "  const [off, setOff] = useState(false);",
     "  const saw = (text: string) => { setN((x) => x + 1); setOut(text); };",
     '  return <div className="flex flex-col gap-2 p-3">',
     '    <form data-f1="" onSubmit={(e) => { e.preventDefault(); saw("saved:" + String(new FormData(e.currentTarget).get("note") ?? "")); }}>',
@@ -71,6 +72,11 @@ const SCREEN = {
     '      <input data-in7="" name="t" />',
     '      {editing ? <Button data-swap="" type="submit">Save</Button> : <Button data-swap="" type="button" onClick={() => { setEditing(true); setOut("editing"); }}>Edit</Button>}',
     "    </form>",
+    '    <form id="f8" data-f8="" onSubmit={(e) => { e.preventDefault(); saw("outside-saved"); }}>',
+    '      <input data-in8="" name="o" />',
+    "    </form>",
+    '    <button data-go8="" type="submit" form="f8" disabled={off}>Save outside</button>',
+    '    <button data-off8="" type="button" onClick={() => setOff(true)}>Switch off</button>',
     '    <p data-out={out} data-n={String(n)}>{out}</p>',
     "  </div>;",
     "}",
@@ -233,4 +239,18 @@ test("a button that turns into the Save button during the click does not submit,
   await frame.locator("[data-swap]").click();
   await expect(out(frame)).toHaveAttribute("data-out", "swap-saved");
   await expect(out(frame)).toHaveAttribute("data-n", "1");
+});
+
+test("Enter with the save button outside the form runs onSubmit once, and not while it is off (task 6677)", async ({ page }) => {
+  const frame = await open(page);
+  await frame.locator("[data-in8]").fill("one");
+  await frame.locator("[data-in8]").press("Enter");
+  await expect(out(frame)).toHaveAttribute("data-out", "outside-saved");
+  await expect(out(frame)).toHaveAttribute("data-n", "1");
+  await frame.locator("[data-off8]").click();
+  await expect(frame.locator("[data-go8]")).toBeDisabled();
+  await frame.locator("[data-in8]").press("Enter");
+  await page.waitForTimeout(800);
+  await expect(out(frame)).toHaveAttribute("data-n", "1");
+  expect(blocked).toEqual([]);
 });

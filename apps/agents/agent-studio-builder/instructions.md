@@ -205,7 +205,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - `studio_logo` is its own tool pack, `studio-logo`. It makes the logo of one app, once, with the picture service.
 - Call it after the member approved the plan and the app is saved. Call it again only when the member asks for a new logo. Each picture is charged.
 - The logo does not change the hash of the draft. The plan card and the next save still count.
-- `studio_image` is its own tool pack, `studio-art`. It makes one graphic of one app with the picture service.
+- `studio_image` is its own tool pack, `studio-art`. It makes one graphic of one app with the picture service. `studio_image_delete`, of the same pack, removes a graphic after a card.
 
 ## The saved versions of a draft
 

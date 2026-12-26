@@ -225,7 +225,7 @@ _LIVE_COPILOT_SQL = (
 )
 
 
-async def live_wanted(meeting_id: str, db=None) -> tuple[bool, str]:
+async def live_wanted(meeting_id: str, db) -> tuple[bool, str]:
     """Should this meeting be streaming right now, and why/why not.
 
     Streaming ASR is billed per minute for the whole meeting; the archival
@@ -236,37 +236,18 @@ async def live_wanted(meeting_id: str, db=None) -> tuple[bool, str]:
 
     Both routes pass a tenant-bound session ``db``. The member route binds
     the tenant of the member (task 3966). The bot-token route binds the
-    tenant of the meeting, which ``_meeting_org`` resolves (task 4126). With
-    no ``db`` the read runs unbound, and FORCE RLS hides the meeting."""
+    tenant of the meeting, which ``_meeting_org`` resolves (task 4126)."""
     try:
-        from gateway.routes.notes.core import _get_db
         from gateway.routes.notes.settings import (
-            NotesSettings,
             load_for_meeting,
             wants_live_transcription,
         )
         from sqlalchemy import text as _text
 
-        # Task 3886: ``load_for_meeting`` needs a bound session. With no
-        # ``db`` the defaults apply, as the unbound read gave them before.
-        settings = (
-            (await load_for_meeting(meeting_id, db))[0]
-            if db is not None
-            else NotesSettings()
-        )
-        if db is not None:
-            row = (
-                await db.execute(_text(_LIVE_COPILOT_SQL), {"m": meeting_id})
-            ).fetchone()
-        else:
-            # H4/H6: no route reaches this branch since task 4126. The
-            # bot-token route binds the tenant of the meeting first. An
-            # unbound read sees no row under FORCE RLS
-            # (test_notes_meeting_owner_r8.py pins that).
-            async with await _get_db() as unbound:
-                row = (
-                    await unbound.execute(_text(_LIVE_COPILOT_SQL), {"m": meeting_id})
-                ).fetchone()
+        settings = (await load_for_meeting(meeting_id, db))[0]
+        row = (
+            await db.execute(_text(_LIVE_COPILOT_SQL), {"m": meeting_id})
+        ).fetchone()
         copilot_on = bool(row.copilot_enabled) if row is not None else False
         if wants_live_transcription(settings.live_transcription, copilot_on):
             return True, "wanted"

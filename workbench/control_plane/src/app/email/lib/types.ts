@@ -755,6 +755,8 @@ export interface AssistantSettings {
   /** Each form that a stored draft of this mailbox can hold, in any reply
    *  mode. An older gateway does not send it. */
   signature_texts_held?: string[];
+  /** SG-3d: each form from before the last edits. It has a stricter rule. */
+  signature_texts_earlier?: string[];
   /** What the server's clean took out of the signature at this save (WS-17
    *  SG-1, D-EM-70): each link or image whose address is not https, mailto
    *  or tel. Empty on a GET. */

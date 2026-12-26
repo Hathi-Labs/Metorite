@@ -222,3 +222,11 @@ def app_roles_on(organization_id: str | None) -> bool:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_app_roles_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def sensitive_words_on(organization_id: str | None) -> bool:
+    """True when Mira may teach the level of a field (SHARE-2c-2c, task 6729). It needs both
+    :func:`field_sensitivity_on` and :func:`app_roles_on`. With no roles, no grant gives a value to a person,
+    so only the owner reads a closed one, and "HR can read the salary" is false. The org is the bound
+    tenant, never request input (R5)."""
+    return field_sensitivity_on(organization_id) and app_roles_on(organization_id)

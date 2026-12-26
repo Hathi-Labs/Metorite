@@ -746,8 +746,11 @@ _TREE_SAVE = "save_draft_tree"
 #: the gate of ``save_draft_tree`` for the two folder checks. It writes
 #: nothing, so a check and a push agree.
 _TREE_CHECK = "tree_code_refusal"
+#: STU-MCP S3d (task 6516) adds one scope: ``make_live``, the press on a prepared
+#: version. It asks the gate again, because the right can go after the prepare.
+_MAKE_LIVE = "make_live"
 _STORE_GATE = (frozenset({"get_draft_files", _FILE_WRITER, "screen_paused", _TREE_SAVE,
-                          _TREE_CHECK})
+                          _TREE_CHECK, _MAKE_LIVE})
                | _PUBLISH_GATE)
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"

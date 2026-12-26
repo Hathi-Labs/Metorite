@@ -90,6 +90,7 @@ from email_ingestion.providers.app_credentials import MICROSOFT_OAUTH_BASE, OAut
 from email_ingestion.providers.base import RefreshingBearer, _refresh_refused
 from email_ingestion.providers.gmail import GmailProvider
 from email_ingestion.providers.outlook import GRAPH_API_BASE, OutlookProvider
+from gateway.routes.email import core as core_mod
 from gateway.routes.email.automation import actions as actions_mod
 from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.transport import messages as messages_mod
@@ -279,6 +280,34 @@ async def test_a_401_refreshes_once_and_sends_again_with_the_new_token(kind, wir
     assert p.credentials_dirty() is True
     assert p.export_credentials()["refresh_token"] == "r-2"
     assert p.export_credentials()["access_token"] == "at-2"
+
+
+@KINDS
+async def test_a_refresh_in_a_call_that_then_fails_is_stored(kind, wire, monkeypatch):
+    """EM-T4a-4 slice 2. ``signed_in_provider`` opens one session after the
+    call, and it stores the refreshed token when the call fails too."""
+    path = f"{kind.prefix}/x"
+    service = wire(_service(kind, {path: lambda _r: httpx.Response(500, json={})}))
+    service.expire_on = lambda r: r.url.path == path
+    stored: list[dict[str, Any]] = []
+
+    class _Db:
+        async def execute(self, _sql: Any, params: dict[str, Any]) -> None:
+            stored.append(params)
+
+    session = bind_db(_Db())
+    monkeypatch.setattr(core_mod, "_tenant_session", session)
+    p = _provider(kind)
+    with pytest.raises(httpx.HTTPStatusError):
+        async with core_mod.signed_in_provider(
+                p, SimpleNamespace(encrypt=lambda v: v), "acc-1"):
+            assert session.calls == []
+            (await (await p._get_client()).get("/x")).raise_for_status()
+
+    assert session.calls == [1]
+    [row] = stored
+    assert row["id"] == "acc-1"
+    assert json.loads(row["creds"])["refresh_token"] == "r-2"
 
 
 @KINDS

@@ -1112,11 +1112,10 @@ line — never reclaim a number by deleting the other entry.
 
 ### H-73 · CP-7's per-member cap rests on an identity the member controls · [AGENT+OWNER]
 - **Metorite:** #12. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `grep -n "x-cc-member" apps/services/gateway/gateway/routes/v1_compat.py`
-  → a `request.headers.get(...)` hit means the member identity is still taken
-  from the inbound request, and this is open. A hit that reads it from a
-  verified session means somebody fixed it, and CP-7's engine can proceed.
-- **Added:** 2026-08-28 · WS-31 CP-7 slice 1. **Updated:** 2026-09-23.
+- **Check:** `grep -n -A 12 "^KNOWN_GAPS" tests/unit/test_member_paths_send_proof.py`. A row in `KNOWN_GAPS` means that a path to the
+  Router still names no proven member, and this is open. The unsigned
+  `x-cc-member` stays on purpose, for reports only (PLN-6a, task 1285).
+- **Added:** 2026-08-28 · WS-31 CP-7 slice 1. **Updated:** 2026-12-25.
 
 ### H-74 · mypy is strict over a tree nobody has swept — 1508 errors · [AGENT]
 - **Metorite:** #270. The task holds the full entry (moved 2026-10-27, D118).
@@ -1552,20 +1551,6 @@ line — never reclaim a number by deleting the other entry.
   A `user:` prefix in the artifacts CHECK and a bare email in
   `validate_grant_subject` means this is open.
 - **Added:** 2026-10-15 · WS-61 KB-0 audit
-
-### H-328 · The workflow run lifecycle outside the agent tools names no tenant (H4 slice 6c) · [AGENT]
-- **Metorite:** #856. The task holds the full entry (moved 2026-10-28, D118).
-- **Check:** `git grep -n "await _get_db()" -- apps/services/gateway/gateway/routes/workflows/`.
-  Each hit is an unbound read or write on a FORCE RLS table. This entry is
-  open until the only hits left are tenant-discovery reads.
-- **State (2026-11-12):** Parts (a), (b) and (c) are built. Each door binds an org, and the list `WORKFLOW_UNATTENDED_ORGS` ships empty.
-  The hook door reads the token in each listed org. The event door uses the tenant that the emitter bound. The manual door uses the org of the row.
-  A replayed webhook delivery starts no second run (migration 420). The list stays empty, and only the owner flips it (OWNER-GATE `enforcement-flip`).
-  A run with no member has no billing member, so an agent node fails, and five failures disable the workflow.
-  Before the owner lists an org, read two lists for that org: its published workflows with an agent node, and its paused waits of a kind other than schedule, webhook and event.
-  Four `await _get_db()` hits stay in `service.py`. `_organization_ids` and `_workflow_billing_member` are discovery reads.
-  `_resolve_workflow_organization` and `_run_session(None)` serve only a run with no org, and no door starts one now. Remove them in a later slice, then close this entry.
-- **Added:** 2026-10-15 · PR #1052 review round 1
 
 ### H-320 · An unticked checkbox has no visible edge · [AGENT]
 - **Metorite:** #754. The task holds the full entry (moved 2026-10-28, D118).

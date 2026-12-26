@@ -257,6 +257,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
+    # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
+    # approves the flip, so only the operator writes it.
+    "SETUP_CHAT_ORGS",
     # WS-67 RX-1: the orgs where a chat that read outside mail keeps the writes
     # that a card shows. It moves a guard, so only the operator writes it.
     "HELD_CARD_WRITES_ORGS",
@@ -407,6 +410,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # `EMAIL_` prefix covers it too, and the exact name keeps the fence if that
     # prefix ever narrows.
     "EMAIL_SIGNATURE_TEMPLATES_ORGS",
+    # WS-17 SG-3e: the orgs whose mailboxes keep the last pasted signatures. It
+    # changes the signature of a send, so only the operator writes it.
+    "EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS",
     # WS-63 PZ-33: the orgs that get a summary of each private chat. The job
     # spends the org's AI credits with no request of the member, so only the
     # owner writes it (D-PZ-35). The `ASSISTANT_PROFILE_` prefix below does
@@ -577,6 +583,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU BRAIN-8a: STUDIO_CORE_READS_ORGS opens the CRM records and the project
     # tasks of an org to its Studio apps. Only the operator writes it.
     "STUDIO_CORE_READS_ORGS",
+    # STU BRAIN-8c: STUDIO_CORE_WRITES_ORGS lets the Studio apps of an org ask for
+    # a change of a CRM deal and for a new project task. Only the operator writes it.
+    "STUDIO_CORE_WRITES_ORGS",
     # WS-KG KG-4: GRAPH_SWEEP_ORGS opens the nightly sweep that writes graph
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
@@ -630,6 +639,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # TC-8b (task 6464): TEAM_CHATS_VOICE_ORGS sends the voice notes of a group
     # to a speech service, and the org pays. Only the owner writes it.
     "TEAM_CHATS_VOICE_ORGS",
+    # FILES-1a (task 6748): TEAM_CHATS_FILES_ORGS keeps the photos and the files
+    # of a group. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_FILES_ORGS",
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
