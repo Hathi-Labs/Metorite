@@ -42,7 +42,7 @@ export interface RestoreDone {
 }
 export type RestoreEnd =
   | { kind: "done"; done: RestoreDone }
-  /** The job may still run. The caller keeps the key, and the next press reads the same job. */
+  /** The job may still run, or it ended and nobody read it. The caller keeps the key, and the next press reads the same job. */
   | { kind: "unknown"; message: string }
   /** The server refused, and nothing changed. The next press needs a new key. */
   | { kind: "refused"; message: string; problems: string[] };
@@ -50,6 +50,7 @@ export type RestoreEnd =
 export const LIST_FAILED = "The backups did not load. Check your connection, then press Try again.";
 export const RESTORE_UNKNOWN = "The server did not answer, so the restore may still run. Press Restore again to read its result.";
 export const RESTORE_LONG = "The restore still runs. Press Restore again in a moment to read its result.";
+export const RESTORE_MAYBE = "The restore may have worked, but Studio could not read its result. Check the app and the list of backups before you try again.";
 export const RESTORE_REFUSED = "Studio could not restore the backup. Nothing changed. Try again in a moment.";
 export const OPENS_FAILED = "Studio could not read what this restore opens. Check your connection, then press Restore to try again.";
 export const DELETE_FAILED = "Studio could not delete the backup. Check your connection, then try again.";
@@ -106,18 +107,27 @@ const plain = (m: string | null): string | null => m?.replaceAll("`", "") ?? nul
 
 const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go, ms); });
 
-/** Start the restore, or read the job of `key`, until it ends. */
+/** A refusal of the READ of a job, which says nothing about the job (task 6887): a sign-in, a closed switch, a
+ * limit, or a key whose backup went. A 403 with a code is the end of the job itself. The twin of the rule in
+ * `_bkp_restore` of `studio_tools.py`. */
+function lostRead(status: number, body: unknown): boolean {
+  const code = isObject(body) && isObject(body.detail) ? text(body.detail.code) : null;
+  return code === "key_used" || [401, 404, 429].includes(status) || (status === 403 && code === null);
+}
+
+/** Start the restore, or read the job of `key`, until it ends. `ran`: an earlier press with this key may have started the job. */
 export async function restoreBackup(
   pkg: string, { backupId: id, liveVersion }: Pick<RestoreChange, "backupId" | "liveVersion">, key: string,
-  deps: { fetchImpl?: typeof fetch; wait?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
+  deps: { fetchImpl?: typeof fetch; wait?: (ms: number) => Promise<void>; signal?: AbortSignal; ran?: boolean } = {},
 ): Promise<RestoreEnd> {
   const { fetchImpl = fetch, wait = pause, signal } = deps;
+  let ran = deps.ran === true;
   for (let i = 0; i < MAX_POLLS; i++) {
     if (signal?.aborted) break;
     let status: number;
     let body: unknown;
     try {
-      const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}/restore`), {
+      const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/backups/${encodeURIComponent(id)}/restore`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, live_version: liveVersion }), signal,
       });
       status = res.status;
@@ -127,6 +137,7 @@ export async function restoreBackup(
     }
     // A 5xx says nothing about the job, so the key stays.
     if (status >= 500) return { kind: "unknown", message: RESTORE_UNKNOWN };
+    if (status >= 400 && ran && lostRead(status, body)) return { kind: "unknown", message: RESTORE_MAYBE };
     if (status >= 400) return { kind: "refused", message: plain(serverMessage(body)) ?? RESTORE_REFUSED, problems: problemsOf(body) };
     if (isObject(body) && body.state === "done") {
       const version = isObject(body.version) ? body.version.version : null;
@@ -145,13 +156,22 @@ export async function restoreBackup(
       };
     }
     if (!isObject(body) || body.state !== "running") return { kind: "unknown", message: RESTORE_UNKNOWN };
+    ran = true;
     await wait(POLL_MS);
   }
   return { kind: "unknown", message: RESTORE_LONG };
 }
 
 /** What the restore of one backup opens and closes, and the live version that it is true for. The press sends both. */
-export interface RestoreChange extends SensitiveChange { backupId: string; liveVersion: number }
+export interface RestoreChange extends SensitiveChange {
+  backupId: string;
+  liveVersion: number;
+  /** One line for each version that waits for Publish and that the restore ends for good (task 6887). */
+  ends: string[];
+}
+
+const endsLine = (n: number): string =>
+  `Version ${n} waits for your Publish. It cannot go live after this restore, and the undo does not bring it back.`;
 
 /** What a press of Restore does: nothing while a read runs, a new read when the box holds no read of THIS backup, else the restore. */
 export function restorePress(change: RestoreChange | null, rowId: string, running: boolean): RestoreChange | "wait" | "read" {
@@ -164,8 +184,11 @@ export async function readRestore(pkg: string, id: string, fetchImpl: typeof fet
   try {
     const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}`));
     const body: unknown = res.ok ? await res.json().catch(() => null) : null;
-    if (isObject(body) && isObject(body.restore) && typeof body.restore.live_version === "number") {
-      return { ...opensAndCloses(body.restore, "ahead"), backupId: id, liveVersion: body.restore.live_version };
+    const restore = isObject(body) && isObject(body.restore) ? body.restore : {};
+    const { live_version: liveVersion, ends_prepared: ends } = restore;
+    // With no good list of the versions that end, the box would promise a full undo. So the read then failed.
+    if (typeof liveVersion === "number" && Array.isArray(ends) && ends.every((n): n is number => Number.isInteger(n))) {
+      return { ...opensAndCloses(restore, "ahead"), backupId: id, liveVersion, ends: ends.map(endsLine) };
     }
     // The backup can be gone. A 5xx says nothing, so its words are ours.
     return (res.status >= 400 && res.status < 500 ? plain(serverMessage(await res.json().catch(() => null))) : null) ?? OPENS_FAILED;
@@ -177,7 +200,7 @@ export async function readRestore(pkg: string, id: string, fetchImpl: typeof fet
 /** Null when the backup is gone. Else the words of the failure. */
 export async function deleteBackup(pkg: string, id: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
   try {
-    const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}`), { method: "DELETE" });
+    const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/backups/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (res.ok || res.status === 404) return null;
     return res.status === 409 ? serverMessage(await res.json().catch(() => null)) ?? DELETE_FAILED : DELETE_FAILED;
   } catch {

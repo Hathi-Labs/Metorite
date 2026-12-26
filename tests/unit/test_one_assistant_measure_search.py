@@ -337,7 +337,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_image_delete" in names
     # SHARE-3a-3b (task 6701): the people of an app in studio-people (57 to 58).
     assert "studio_app_people" in names
-    assert len(names) == 58
+    # STU-MCP S5 (task 6734): the data backups of an app in studio-history (58 to 59).
+    assert "studio_backups" in names
+    assert len(names) == 59
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA

@@ -5203,6 +5203,16 @@ async def live_version(db: Any, package_id: str) -> int | None:
                              {"pid": package_id})).scalar_one()
 
 
+async def read_tree_sha(db: Any, member: str, package_id: str) -> str | None:
+    """The ``tree_sha`` of the draft of *member*, as :func:`name_draft_tree` compares it, or None.
+    It takes no lock and it splits no folder, so a draft that a folder cannot show has one too."""
+    row = (await db.execute(text(_DRAFT_TREE_SQL), {
+        "m": _member(member), "id": _package_id(package_id)})).first()
+    if row is None:
+        return None
+    return tree_sha(manifest_hash(_json_doc(row[0])), None if row[2] is None else str(row[2]))
+
+
 async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
                           ) -> NamedTree | None:
     """Lock the draft of *member* and name it by its ``tree_sha`` (STU-MCP S1,
