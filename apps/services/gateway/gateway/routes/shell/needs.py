@@ -1914,6 +1914,88 @@ async def _whatsapp_numbers(user: UserContext) -> Found:
     return Found(shown, len(shown), capped=len(items) > PER_APP)
 
 
+# ── The member's own mail and calendar that need a new sign-in (OB-16a) ─────
+#
+# onboarding.md §12.5, task 1357. Two sources behind one flag, one for each app,
+# so a member with one app gets the rows of that app, and a failed read of one
+# app keeps the rows of the other. The kind is `connection_attention`.
+#   - `own_mailboxes`, gate `feature:email`: the member's private mailboxes. A
+#     shared mailbox is never here, because a reader cannot sign in for it.
+#   - `own_calendars`, gate `feature:tasks`, the gate of the calendar routes. It
+#     also needs `CALENDAR_SYNC_READ`, as the Reconnect button does.
+#
+# The link opens the screen that holds the one-click Reconnect, never the page of
+# the provider. The row goes on the next read after the sign-in. `at` is the last
+# good sync, so a retry of the loop does not move the row. This file writes no
+# SQL. `OWN_RECONNECT_ORGS` gates both inside (SourceAbsent), before any SQL.
+#
+# Each row is also a feed signal, so My Day has a card for it. The card has one
+# act, "Reconnect", which opens the same screen. The id starts with the source,
+# because an id `email:<account>:...` is a mail thread. `waiting_since` is a state
+# fact, so a dismissed card comes back when a later sign-in ends. The client
+# `NEEDS_SOURCE_APP` does not map the sources, so they change no count of an app.
+# Fences: `test_own_reconnect.py` and `test_own_reconnect_r8.py` (R8).
+
+OWN_RECONNECT_TITLE = {"email": "Reconnect your mailbox", "calendar": "Reconnect your calendar"}
+OWN_RECONNECT_WHY = {
+    "email": "The sign-in ended, so new mail does not arrive.",
+    "calendar": "The sign-in ended, so new events do not arrive.",
+}
+
+
+def _own_reconnect_found(source: str, app: str, rows: list[dict[str, Any]]) -> Found:
+    """The rows and the cards of one app. The address comes first in a row,
+    because the bell cuts a long line."""
+    items: list[Item] = []
+    signals: dict[str, Signal] = {}
+    title, why = OWN_RECONNECT_TITLE[app], OWN_RECONNECT_WHY[app]
+    for row in rows:
+        account, at = str(row["id"]).lower(), _iso(row.get("at"))
+        address = str(row.get("address") or "").strip()
+        ref = f"{source}:{account}"
+        href = ("/email?" + urlencode({"account": account}) if app == "email"
+                else "/calendar?settings=1")
+        items.append(_item(
+            id=ref, app=app, kind="connection_attention", title=title,
+            detail=f"{address}: {why}" if address else why, href=href, at=at))
+        signals[ref] = Signal(
+            signal_id=ref, app=app, kind="connection_attention",
+            entity={"type": "connection", "id": account, "label": address or title},
+            title=f"{title}: {address}" if address else title,
+            facts={"own": app, "waiting_since": at}, href=href,
+            acts=(link("reconnect", "Reconnect", href),), at=at)
+    shown = _sort(items)[:PER_APP]
+    return Found(shown, len(items), capped=len(items) > PER_APP,
+                 signals=lambda: [signals[i["id"]] for i in shown])
+
+
+def _own_reconnect_org(user: UserContext) -> str:
+    from gateway.own_reconnect import own_reconnect_on
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not own_reconnect_on(org):
+        raise SourceAbsent("OWN_RECONNECT_ORGS does not hold the org")
+    return org
+
+
+async def _own_mailboxes(user: UserContext) -> Found:
+    from gateway.routes.email.transport.accounts import dead_mailboxes
+
+    _own_reconnect_org(user)
+    return _own_reconnect_found("own_mailboxes", "email", await dead_mailboxes(user))
+
+
+async def _own_calendars(user: UserContext) -> Found:
+    from gateway.calendar_sync.flags import read_allowed
+    from gateway.own_reconnect import dead_calendars
+
+    org = _own_reconnect_org(user)
+    me = str(getattr(user, "email", None) or "").strip().lower()
+    if not me or not read_allowed(org, me):
+        raise SourceAbsent("the calendar sync is off for the member")
+    return _own_reconnect_found("own_calendars", "calendar", await dead_calendars(org, me))
+
+
 # ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
 #
 # crm_conversational.md "S8 build notes", navigation_shell.md §7.2 amendment.
@@ -2155,6 +2237,13 @@ register(Provider("mcp_health", ("integrations",), _servers_down, SERVER_DOWN_KI
 register(Provider("whatsapp_numbers", ("whatsapp",), _whatsapp_numbers,
                   CONNECTION_ATTENTION_KINDS, hash_permission=CONNECT_RIGHT,
                   app="integrations"))
+# OB-16a: the member's own mailboxes and calendars that need a new sign-in register
+# right after the WhatsApp numbers. No permission: each row is the member's own.
+# The flag lives inside (SourceAbsent).
+register(Provider("own_mailboxes", ("email",), _own_mailboxes,
+                  CONNECTION_ATTENTION_KINDS, app="email"))
+register(Provider("own_calendars", ("tasks",), _own_calendars,
+                  CONNECTION_ATTENTION_KINDS, app="calendar"))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
 # skill rows inside the run (`hash_permission`), so a member with no right

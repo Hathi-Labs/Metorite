@@ -156,7 +156,9 @@ NOT_ON_WHATSAPP = frozenset({"reminder_due", "reminder_check", "reminder_unconfi
 #: Each kind that ``plan.on_whatsapp`` drops: the reminders, and a late Studio
 #: record (BRAIN-11), whose title is text of an app of the company. The class
 #: ``none`` alone does not do it, because the brief takes a card by its group.
-OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late"}
+#: The Reconnect card of an own account (OB-16a) stays in the app too: its title
+#: holds the address of the account.
+OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late", "connection_attention"}
 
 #: The notification reasons that interrupt. A comment or a change does not.
 INTERRUPTING_NOTIFICATIONS = frozenset({"assigned", "mention"})

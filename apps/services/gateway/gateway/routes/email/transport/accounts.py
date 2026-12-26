@@ -424,6 +424,35 @@ async def feed_mailboxes(user: UserContext) -> list[dict[str, Any]]:
     return [{"id": str(r.id), "in_all_inboxes": bool(r.in_all_inboxes)} for r in rows]
 
 
+async def dead_mailboxes(user: UserContext) -> list[dict[str, Any]]:
+    """The member's PRIVATE mailboxes that need a new sign-in, for the bell
+    (OB-16a, ``onboarding.md`` §12.5).
+
+    :func:`needs_reconnect` decides, the rule of the banner of the Email page,
+    so a 429 or a 503 gives no row. A shared mailbox is never here, because a
+    reader of it cannot sign in for it. ``at`` is the last good sync, so a retry
+    of the loop does not move the row. The error text stays in this function:
+    it can hold a URL of the provider. Not a route. The read names the bound
+    tenant, as :func:`list_accounts` does (R5, H-334b).
+    """
+    owner = user.email or "anonymous"
+    async with _tenant_session() as db:
+        rows = (await db.execute(
+            text(
+                f"""SELECT id, email_address, sync_status, sync_error,
+                          COALESCE(last_synced_at, created_at) AS at
+                   FROM email_accounts
+                   WHERE {private_predicate(uid="user_id")}
+                     AND organization_id = {_bound_org()}
+                     AND sync_status = 'error'
+                   ORDER BY is_default DESC, created_at"""
+            ),
+            {"user_id": owner},
+        )).fetchall()
+    return [{"id": str(r.id), "address": r.email_address, "at": r.at}
+            for r in rows if needs_reconnect(r.sync_status, r.sync_error)]
+
+
 @router.get(
     "/admin/connections",
     response_model=OrgConnectionCounts,

@@ -2224,6 +2224,15 @@ Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
+`OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
+or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
+The row goes to the member who owns the account, and it opens the screen with
+the Reconnect button. `*` lists every org, and the default is empty. Off, the
+sources `own_mailboxes` and `own_calendars` read `absent` and send no SQL. The
+calendar rows also need `CALENDAR_SYNC_READ`. Its one reader is
+`gateway.own_reconnect.own_reconnect_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `PACKAGE_HOST_ORGS` opens `GET /shell/manifest` (`package_host.md` §10). It
 also selects the orgs where the daily expiry tick may delete installs
 (PKG-10b). A reload that widens it to `*` widens the delete to every org at
