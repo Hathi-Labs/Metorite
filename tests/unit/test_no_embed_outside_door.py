@@ -21,9 +21,11 @@ Each entry has a reason. The list must not grow without a cited reason.
 gone, so a moved call cannot hide behind a stale entry.
 
 * the door itself,
-* ``capability.py``: the capability index. It moves in a later slice,
+* ``acb_llm/routed.py``: the door of a PACKAGE. ``acb_memory`` cannot import the
+  gateway, so Mem0 and Graphiti call ``embed_on_router`` there (PLN-6c),
 * ``customer_console/``: the Router IS the place that calls a vendor.
 
+``capability.py`` left the list in PLN-6c. It calls ``embed.embed``.
 ``main.py`` of the gateway left the list in task 3553 (2449 S2). Its
 ``/v1/embeddings`` route calls ``embed.relay`` in the door, so it calls no
 verb itself.
@@ -46,8 +48,9 @@ _VERBS = frozenset({"aembedding", "embeddings_on_console"})
 _ALLOWED: dict[str, str] = {
     "apps/services/gateway/gateway/kb_index/embed.py":
         "The embed door. The one function that makes a vector.",
-    "apps/services/gateway/gateway/routes/tasks/capability.py":
-        "The capability index. It moves to the door in a later slice.",
+    "packages/acb_llm/acb_llm/routed.py":
+        "embed_on_router, for a package that cannot import the gateway "
+        "(seat_plans.md §11.1, PLN-6c, task 6801).",
     "apps/services/customer_console/":
         "The Console is the Router, the one place that calls a vendor.",
 }
@@ -87,7 +90,8 @@ def test_no_embed_call_outside_the_door() -> None:
         found += [f"{rel}:{n}" for n in _calls(tree)]
     assert not found, (
         "These files make a vector outside the embed door "
-        "(gateway/kb_index/embed.py). Call embed.embed() instead: "
+        "(gateway/kb_index/embed.py). Call embed.embed() instead, or "
+        "acb_llm.routed.embed_on_router() from a package: "
         + ", ".join(found)
     )
 
