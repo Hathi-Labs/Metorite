@@ -188,8 +188,9 @@ async def settle(
     it opens no session. A fault is logged, and the learner learns as before."""
     if not changes or not own_label_on():
         return
-    pids = sorted({m.provider_message_id for m, _ in changes})
     try:
+        pids = sorted({pid for m, _ in changes
+                       if (pid := getattr(m, "provider_message_id", None))})
         async with _tenant_session() as db:
             rows = (await db.execute(_OPEN, {
                 "aid": str(account_id), "pids": pids,
@@ -197,11 +198,11 @@ async def settle(
             if not rows:
                 return
             notes: dict[str, dict[str, list[Any]]] = {}
-            for row in rows:
+            for row in (r for r in rows if r.pid is not None):
                 notes.setdefault(row.pid, {}).setdefault(row.label, []).append(row)
             ended = {n for n in rows if n.pid is None}
             for message, _old in changes:
-                mine = notes.get(message.provider_message_id, {})
+                mine = notes.get(getattr(message, "provider_message_id", None), {})
                 for label, found in mine.items():
                     ended.update(_judge(message, label, found))
             if ended:
