@@ -1,6 +1,6 @@
 # GitHub — a Metorite-owned GitHub App, webhooks, and pull requests on the task
 
-**Status: 🔨 GH-1 to GH-7 BUILT on branch `github-batch-a`, fix rounds 1 to 5 done, in review (2026-10-18).** GH-1 to GH-6 ship dark behind `github_app_enabled`. GH-7 goes live at the merge (§16). The migration is 282. GH-0 (register the two Apps) and GH-8 (go live) wait for the owner. §16.1 records each slice and the fix round.
+**Status: 🔨 GH-1 to GH-7 BUILT on branch `github-batch-a`, fix rounds 1 to 5 done, in review (2026-10-18).** GH-1 to GH-6 ship dark behind `github_app_enabled`. GH-7 goes live at the merge (§16). The migration is 282. GH-0 (register the two Apps) and GH-8 (go live) wait for the owner. §16.1 records each slice and the fix round. **The Aroh deploy path is 🔨 BUILT, dark (task 6868, 2026-12-26).** §14.1 holds its facts. The registration of the Aroh App and its flip wait for a person.
 
 The owner decided G-1 to G-9 on 2026-10-18 (§3). No owner question is open (§20). **Verified against code on 2026-10-18 at `origin/main` `1625cca13`.** The GitHub facts in §4.2 were read on docs.github.com on 2026-10-18.
 
@@ -556,6 +556,25 @@ The code reads the same settings in both places, and only the values differ.
 
 Each box holds eight: `GITHUB_APP_ENABLED`, `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_WEBHOOK_SECRET`, `GITHUB_APP_PRIVATE_KEY_PATH` and `APP_PUBLIC_URL`. `APP_PUBLIC_URL` is `https://app.metorite.com` in production and `https://dev.metorite.com` on staging. `acb-gateway` and `acb-agent-edge` both read it (EA-13f). It names the origin, so §10.1 accepts only its own environment's task URLs. The hard-coded `APP_URL` of `routes/whatsapp_channel/views.py:43` stays out of scope.
 
+### 14.1 The third App: Aroh (task 6868)
+
+Aroh production (`aroh.si`) runs the same code in its own Google project. An App has one webhook URL, so Aroh has its own App. §13.2 holds its permissions, with no difference.
+
+| | Aroh production |
+|---|---|
+| App name | `Aroh` |
+| Homepage | `https://aroh.si` |
+| Webhook URL | `https://api.aroh.si/webhooks/github` |
+| Callback URL | `https://app.aroh.si/api/integrations/github/callback` |
+| Public | Yes. Any customer installs it |
+| Box | `aroh-prod-1` |
+| Local files | `github-app-aroh.env` and `github-app-aroh.pem` |
+| Where the values live | Six secrets `aroh-prod-github-app-*` in Secret Manager |
+| Key file on the box | `/etc/aroh/github-app.pem`, `root:acb`, 0640 |
+| Settings | `deploy/gcp/render_env.sh` writes them at each release. `GITHUB_APP_ENABLED` and `GITHUB_APP_ORGS` come from `deploy/gcp/gcp.prod.conf` |
+
+`infra.sh github-app` refuses a file whose `APP_PUBLIC_URL` is not `https://app.aroh.si`. So a Metorite App never lands on Aroh. The Aroh test stack has no App. Fence: `tests/unit/test_aroh_github_app.py`.
+
 ## 15. The owner runbook: register the two Apps (GH-0)
 
 ⚠️ **Run the script on your own PC.** It writes a private key into `%USERPROFILE%\.metorite\secrets`, and the key must not reach the repo.
@@ -589,6 +608,8 @@ The script is `scripts/github_app_manifest.py`, from GH-1. It holds the manifest
 - `request_oauth_on_install` is true, so there is no `setup_url` (§4.2 fact 6).
 - `hook_attributes` is `{"url": <webhook URL>, "active": true}`.
 - `default_permissions` and `default_events` are §13.2, and `public` is §14.
+
+**Aroh.** The same script takes `--env aroh`. The files go to Secret Manager and never through `scripts/secrets.sh`. The runbook is `deploy/gcp/GITHUB_APP.md`.
 
 **If it goes wrong.** A code older than one hour fails the exchange. Delete the half-made App in GitHub's App settings, and run the command again.
 
@@ -781,3 +802,4 @@ R9 does not apply. This spec adds no app. The Integrations app's manifest is in 
 - 2026-10-18 — Fix round 3 closes 3 P2. A merge after a lost reopen runs §12 (a move INTO `merged` counts from `closed` too, §8.6). A failed checks read of the poll stamps `checks_fetched_at`, so unreadable rows do not starve an org (§11). §7.6 narrows the redaction claim: the model's marker is never stored, and a member's pasted secret is not detected.
 - 2026-10-18 — Fix round 4 closes 1 P1, 1 P2 and 3 more points. A refused read of a merged reference no longer runs §12 again (§12.3). The session preview and the memory route store no marker. The lazy read fails closed. New fences hold `FOR UPDATE` and the rank promotion of a read, and §8.6 records the stale-read window.
 - 2026-10-18 — Fix round 5 closes 2 P2 and one point of R7. `redact` takes the whole value of a marker, quotes too, on decoded text only (§7.6). Every write of Mem0 and Graphiti redacts (§17). A fence holds the closed half of the transition, and a merge is final (§8.6).
+- 2026-12-26 — Task 6868 adds the deploy path of the Aroh App, dark (§14.1). The registration script takes `--env aroh`. The Metorite manifests did not change.

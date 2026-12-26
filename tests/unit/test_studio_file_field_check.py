@@ -219,6 +219,28 @@ def test_a_many_field_refuses_a_21st_file(reads) -> None:
     assert len(twenty.added) == 20
 
 
+def test_a_list_keeps_each_file_once_and_a_stored_double_stays() -> None:
+    """Task 6735. The first place of a file counts. A value equal to the stored one is no change."""
+    fields = _held().fields
+    a, b = {"id": F2}, {"id": F3}
+    checked = store.validate_record(fields, {"title": "x", "pdf": {"id": F1},
+                                             "photos": [b, a, {"id": F3.upper()}]})
+    assert store.one_of_each_file(fields, checked, None) == {**checked, "photos": [b, a]}
+    assert checked["photos"] == [b, a, b]
+    assert store.one_of_each_file(fields, {"photos": [a, a]}, {"photos": [a, a]}) == {"photos": [a, a]}
+    assert store.one_of_each_file(fields, {"photos": [a, a, b]}, {"photos": [a, a]}) == {"photos": [a, b]}
+    assert store.one_of_each_file(fields, {"photos": []}, {"photos": [a]}) == {"photos": []}
+    assert store.one_of_each_file(fields, {}, None) == {}
+
+
+def test_each_check_of_a_whole_record_drops_the_doubles() -> None:
+    """Task 6735. A create, an update, the check of a migration and its publish. A derived write takes no file."""
+    path = _GATEWAY / "studio/objects_store.py"
+    assert ast.unparse(_function(path, "_apply_write")).count("one_of_each_file(") == 2
+    assert "one_of_each_file(" in ast.unparse(_function(path, "_compute"))
+    assert "one_of_each_file(" in (_GATEWAY / "studio/data_migrate.py").read_text(encoding="utf-8")
+
+
 def test_held_files_refuses_a_bad_id_before_a_statement_and_skips_an_empty_list() -> None:
     class _Db:
         async def execute(self, *a: Any, **k: Any) -> Any:  # pragma: no cover

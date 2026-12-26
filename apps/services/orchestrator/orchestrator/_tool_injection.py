@@ -6222,7 +6222,8 @@ def _turn_persona(
     from acb_skills import tool_packs
 
     if read_only:
-        rules = tool_packs.batch_rules((b.slug for b in builds), acts, loader=bool(retired))
+        rules = tool_packs.batch_rules((b.slug for b in builds), acts, loader=bool(retired),
+                                       mail=retired >= tool_packs.BATCH_KEPT_OWNERS)
         try:
             # RSA-3 row E: no line may name an owner that the run retires.
             persona = tool_packs.swap_retired_text(
@@ -6259,13 +6260,14 @@ def _turn_persona(
 _DELEGATE_TOOL = "delegate_to_agent"
 
 
-def _retired_owners(org: str, *, read_only: bool) -> frozenset[str]:
+def _retired_owners(org: str) -> frozenset[str]:
     """The owners that this run retires (``tool_packs.RETIRED_OWNERS``), or
     none.
 
     *org* is the bound tenant of the run (``current_tenant()``), never a
     request field (R5, B7). A read-only WhatsApp turn keeps the owners of
-    ``tool_packs.BATCH_KEPT_OWNERS`` (RSA-3 row E, B2b). A covered org keeps
+    ``tool_packs.BATCH_KEPT_OWNERS`` where no mail pack can load
+    (:func:`_batch_mail_open`, RSA-3 row E). A covered org keeps
     each owner (B2a, row K of §10.4): its Projects
     specialist is the one path that the sandbox pins, so RSA-Q5 keeps it,
     and the set acts for no owner there. ``_run_covered`` fails closed, so a
@@ -6278,8 +6280,59 @@ def _retired_owners(org: str, *, read_only: bool) -> frozenset[str]:
     if _run_covered("projects-assistant", org):
         _log.info("executor.specialists_kept", reason="covered")
         return frozenset()
-    return tool_packs.RETIRED_OWNERS - (
-        tool_packs.BATCH_KEPT_OWNERS if read_only else frozenset())
+    return tool_packs.RETIRED_OWNERS
+
+
+async def _batch_mail_open(
+    agent: Any, agent_name: str, allow: frozenset[str], run_ctx: Mapping[str, Any],
+    is_authorized: Any,
+) -> bool:
+    """RSA-3 row E, email half: True when a WhatsApp turn may load the email
+    packs in place of the email assistant.
+
+    Each of these must hold: the pack ``email`` is on for the run (*allow*, after
+    the admin's toggles), its owner module loads, no MCP server can attach
+    (:func:`_mcp_may_attach`), and no API or dataset tool can attach
+    (:func:`_api_may_attach`). Both lookaheads fail closed. A run that reads the
+    mail of strangers holds none of those tools (OA-7b), and the member must not
+    lose them, so the turn then keeps the email assistant."""
+    if "email" not in allow or _pack_owner_module("email-assistant") is None:
+        return False
+    if await _mcp_may_attach(
+            agent, agent_name, no_egress=bool(run_ctx.get("no_egress")),
+            is_authorized=is_authorized, held_untrusted=False):
+        _log.info("executor.specialists_kept", reason="mcp_beside_mail")
+        return False
+    if await _api_may_attach(agent, agent_name, run_ctx, is_authorized):
+        _log.info("executor.specialists_kept", reason="api_beside_mail")
+        return False
+    return True
+
+
+async def _api_may_attach(
+    agent: Any, agent_name: str, run_ctx: Mapping[str, Any], is_authorized: Any,
+) -> bool:
+    """True when :func:`_inject_api_connections` can put a tool in this WhatsApp
+    run, asked before the packs load (RSA-3 row E). It asks the one gate
+    (:func:`_api_run_gate`) for the bound tenant, then the connections of the
+    member. A connection that needs a reconnect counts too, because its line leaves
+    with the tools. A dataset needs no read of its own: only ``data_fetch`` makes
+    one, and it needs a connection. So ``DATASETS_ORGS`` alone keeps no specialist.
+    The mirror tools refuse a WhatsApp run. A fault reads as True."""
+    try:
+        gate = _api_run_gate(agent, agent_name, organization_id=None,
+                             is_authorized=is_authorized, batch_thread=False,
+                             no_egress=bool(run_ctx.get("no_egress")), strict=True)
+        if gate is None:
+            return False
+        from gateway.routes import api_connections as routes
+
+        org, member, has = gate
+        return bool(await routes.chat_connections(routes.ChatCaller(
+            organization_id=org, email=member, has_permission=has)))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.pack_api_lookahead_failed", error=type(exc).__name__)
+        return True
 
 
 def _log_retired(record: Any, pool: Sequence[Any]) -> None:
@@ -6363,6 +6416,7 @@ async def _apply_tool_packs(
     offer_loader: bool = False,
     is_authorized: Any = None,
     read_only: bool = False,
+    batch_mail: bool | None = None,
 ) -> PackApply | None:
     """Put the packs of this turn in the run (layer (a), §4.2.2).
 
@@ -6371,7 +6425,9 @@ async def _apply_tool_packs(
     (``tool_packs.batch_read_tools``) and skips a build with none. The record
     is read-only: no owner leaves, no hand-off refuses, and the persona keeps
     its bytes with ``tool_packs.batch_rules`` after it. The executor passes
-    no loader with it.
+    no loader with it. RSA-3 row E: *batch_mail* is the first answer of
+    :func:`_batch_mail_open`, which a retry passes, so both attempts hold the
+    same path to the mail.
 
     *turn* is the ``tool_packs.PackTurn`` that the executor read beside the
     load. *allowed* is ``tool_packs.packs_on`` of the bound tenant. The
@@ -6431,11 +6487,9 @@ async def _apply_tool_packs(
     # RSA-2 (B7): the owners that this run retires, decided ONCE from the bound
     # tenant. Nothing changes on the agent until the last exit with None is
     # behind (B9), so such an exit keeps every specialist.
-    retired = _retired_owners(org, read_only=read_only)
-    # RSA-3 row E: a WhatsApp turn that retires owners may hold the acts that
-    # park behind Confirm. It gets the load tool, because a pack is then the
-    # one path to the work of those owners. It gets no ``find_tools``.
-    acts = tool_packs.batch_acts(org) if read_only and retired else frozenset()
+    retired = _retired_owners(org)
+    # RSA-3 row E: a WhatsApp turn that retires owners gets the load tool,
+    # because a pack is then the one path to their work. It gets no ``find_tools``.
     offer_loader = bool(retired) if read_only else offer_loader
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
     # its parent off, as it is on where the pack flag names its parent. STU-LAND:
@@ -6454,6 +6508,20 @@ async def _apply_tool_packs(
     # coding agents and no team chat.
     if read_only:
         allow -= tool_packs.WEB_CHAT_PACKS
+    # RSA-3 row E: the tools that such a turn may hold beside the reads of the
+    # registry. The acts park behind Confirm or the member's code.
+    acts: frozenset[str] = frozenset()
+    if read_only and retired:
+        acts = tool_packs.batch_acts(org)
+        if batch_mail is None:
+            batch_mail = await _batch_mail_open(
+                agent, agent_name, allow, run_ctx, is_authorized)
+        if batch_mail:
+            acts |= tool_packs.batch_mail_tools()
+        else:
+            retired -= tool_packs.BATCH_KEPT_OWNERS
+    if read_only and not retired >= tool_packs.BATCH_KEPT_OWNERS:
+        allow = tool_packs.batch_allowed(allow)
     # RSA-2a: the four CRM set-up packs take the place of the CRM assistant. A run that
     # keeps it (a covered org) holds none of them.
     if "crm-assistant" not in retired:
@@ -8852,6 +8920,7 @@ def _api_run_gate(
     is_authorized: Any,
     batch_thread: bool,
     no_egress: bool,
+    strict: bool = False,
 ) -> tuple[str, str, Any] | None:
     """THE gate of the API tools of one run: ``(org, member, has)``, or None.
 
@@ -8861,7 +8930,8 @@ def _api_run_gate(
     is the run's stamp or the run binding, the member is the verified member
     of the run binding, and *has* is the folded check of *is_authorized*. No
     model argument and no channel text sets one. The list of checks is in
-    :func:`_inject_api_connections`. A fault reads as None."""
+    :func:`_inject_api_connections`. A fault reads as None. With *strict* it raises,
+    so a lookahead (:func:`_api_may_attach`) can tell it from a closed gate."""
     if no_egress or batch_thread or is_authorized is None:
         return None
     has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
@@ -8895,6 +8965,8 @@ def _api_run_gate(
         member = _verified_run_member()
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
+        if strict:
+            raise
         return None
     return (str(org), member, has) if member else None
 
