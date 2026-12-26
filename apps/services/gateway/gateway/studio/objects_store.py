@@ -2385,6 +2385,22 @@ def start_states(rules: Sequence[Rule], data: Mapping[str, Any],
     return out
 
 
+def one_of_each_file(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+                     before: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Task 6735. The checked record *data* with each file of a ``many`` file field once, in the order of its
+    first place. A list that held one file twice showed one file as two, and a remove by id took out both.
+
+    ``validate_record`` ran first, so each id is in its one form. A value equal to the stored one of *before*
+    stays: a double that is stored already is no change, so no access rule and no history row reads one. The
+    card of an ask counts the files in the same way (``invoke._canon_file_ids``)."""
+    out = dict(data)
+    for f in fields:
+        value = out.get(f.key)
+        if f.type == "file" and f.many and isinstance(value, list) and value != (before or {}).get(f.key):
+            out[f.key] = list({v["id"]: v for v in value}.values())
+    return out
+
+
 def check_file_counts(fields: Sequence[FieldSpec], data: Mapping[str, Any],
                       before: Mapping[str, Any] | None) -> None:
     """STU-FILE Q5 for a migration: the cap of a ``many`` file field, as a record
@@ -6641,7 +6657,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         data = await _fill_autonumbers(db, batch, oid, held, data)
         # D22b-1: the author and the time of a note come from the session and the clock.
         data = await _fill_notes(db, batch, held, data)
-        checked = validate_record(plain, data)
+        checked = one_of_each_file(plain, validate_record(plain, data), None)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked,
                      _sent(held, step.data) | _lookup_pins(held, checked) | set(step.lines))
@@ -6695,7 +6711,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     refuse_computed_keys(held.plan, held.name, changes)
     refuse_lookup_keys(held.rules, held.name, changes)
     merged = without_targets(held.plan, {**(mark.after or {}), **changes})
-    checked = validate_record(plain, merged)
+    checked = one_of_each_file(plain, validate_record(plain, merged), mark.after)
     # Fix round 3 (rule 2): the access rules come before each formula, so no
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
@@ -8529,6 +8545,7 @@ async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collectio
     checked = validate_record(held.fields if plan is None else list(plan.plain), data)
     before = rec.before if kept and rec.before is not None else None
     if rec.staged:
+        checked = one_of_each_file(held.fields, checked, rec.before)
         check_file_counts(held.fields, checked, rec.before)
     checked = await _fill_lookups(db, batch, held, before, checked)
     if plan is not None and plan.rollups:
