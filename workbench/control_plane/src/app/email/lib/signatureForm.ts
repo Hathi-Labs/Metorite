@@ -289,16 +289,34 @@ export function shownAccent(html: string): string | null {
 
 export type PreviewLook = "light" | "dark" | "phone";
 
+// The gallery draws a grey box in the place of a logo or a photo that the member
+// did not add yet. Without it, three of the five layouts look the same. The
+// address has the shape that the renderer asks for, and no request goes to it.
+const SAMPLE_PATH = `/email/signature-image/00000000-0000-0000-0000-000000000000/${"0".repeat(43)}.png`;
+const SAMPLE = `https://sample.invalid${SAMPLE_PATH}`;
+const CLEAR_PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+/** The fields of one card of the gallery, with the box for a missing picture. */
+export function galleryFields(layout: SignatureLayout, fields: SignatureFields): SignatureFields {
+  const out = { ...fields };
+  if (shows(layout, "logo") && !out.logo) {
+    out.logo = { url: SAMPLE, width: 240, height: layout === "stacked" ? 60 : 120 };
+  }
+  if (shows(layout, "photo") && !out.photo) out.photo = { url: SAMPLE, width: 80, height: 80 };
+  return out;
+}
+
 /** The document of a preview frame. It has no script and it loads https pictures
- *  only. Its ground is the browser's own page colour. A dark mail app turns the
+ *  only. `data:` is for the grey box of the gallery. Its ground is the browser's own page colour. A dark mail app turns the
  *  text and leaves the pictures, and the filter does the same. */
 export function previewDocument(html: string, look: PreviewLook): string {
   const turn = "filter:invert(1) hue-rotate(180deg)";
   const dark = look === "dark" ? `html{${turn}}img{${turn}}` : "";
   return (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src https:; style-src 'unsafe-inline'\">" +
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src https: data:; style-src 'unsafe-inline'\">" +
+    `<style>img[src^="data:"]{background:GrayText;opacity:.3}</style>` +
     "<style>:root{color-scheme:light}html{background:Canvas}body{margin:0;padding:16px;overflow-wrap:anywhere}" +
-    `${dark}</style></head><body>${html}</body></html>`
+    `${dark}</style></head><body>${html.replaceAll(SAMPLE, CLEAR_PIXEL)}</body></html>`
   );
 }

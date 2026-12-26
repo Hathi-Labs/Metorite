@@ -68,6 +68,10 @@ export function cleanSignatureHtml(html: string): string {
     // The load list, not the save list: the server removes what a save may
     // not keep, and reports it (D-EM-70). No script and no handler pass.
     ALLOWED_URI_REGEXP: SIG_LOAD_URI,
+    // DOMPurify holds EACH attribute to the list of schemes, unless it is named
+    // here. Without this, `width="120"` is no https address, so a load dropped
+    // it and the logo grew to its full size (SG-3b).
+    ADD_URI_SAFE_ATTR: SIG_ALLOWED_ATTR.filter((a) => a !== "href" && a !== "src"),
     ADD_ATTR: ["target"],
   });
 }

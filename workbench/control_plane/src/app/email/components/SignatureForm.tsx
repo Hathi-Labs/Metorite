@@ -12,7 +12,7 @@ import { failureWords } from "@/lib/failureWords";
 
 import { previewSignature, uploadSignatureImage } from "../lib/api";
 import {
-  CAPS, LAYOUTS, MAX_LINKS, canLink, cleanFields, customReply, layoutName, previewDocument,
+  CAPS, LAYOUTS, MAX_LINKS, canLink, cleanFields, customReply, galleryFields, layoutName, previewDocument,
   shownAccent, shows,
   type PreviewLook, type ReplyMode, type SignatureFields, type SignatureLayout,
   type SignatureTextField,
@@ -136,16 +136,18 @@ function LayoutCard({ id, name, note, fields, picked, onPick }: {
   id: SignatureLayout; name: string; note: string; fields: SignatureFields;
   picked: boolean; onPick: (id: SignatureLayout) => void;
 }) {
-  const { html, error } = useSignaturePreview(id, fields);
+  const { html, error } = useSignaturePreview(id, galleryFields(id, fields));
   return (
     <li className={`relative rounded-xl border bg-card ${picked ? "border-primary" : "border-border"} ${id === "compact" ? "sm:col-span-2" : ""}`}>
       {/* The button fills the card, under the words and the frame. They take no
           pointer, so each click of the card reaches it. */}
-      <Button
-        variant="ghost" size="none" radius="keep" layout="absolute inset-0 block"
-        className="rounded-xl" aria-label={`${name}. ${note}`} onClick={() => onPick(id)}
-        data-signature-layout={id}
-      />
+      <div className="absolute inset-0">
+        <Button
+          variant="ghost" size="none" radius="keep" layout="block"
+          className="h-full w-full rounded-xl" aria-label={`${name}. ${note}`}
+          onClick={() => onPick(id)} data-signature-layout={id}
+        />
+      </div>
       <div className="pointer-events-none relative flex h-full flex-col gap-2 p-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -158,7 +160,7 @@ function LayoutCard({ id, name, note, fields, picked, onPick }: {
             </span>
           )}
         </div>
-        <div className="mt-auto overflow-hidden rounded-lg border border-border">
+        <div className="overflow-hidden rounded-lg border border-border">
           {html ? (
             <Frame html={html} look="light" title={`${name}, with your details`} floor={64} />
           ) : (

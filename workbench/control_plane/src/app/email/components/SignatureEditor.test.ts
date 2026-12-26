@@ -177,3 +177,12 @@ describe("the email proxy passes a multipart body through", () => {
     expect(route).toMatch(/"Content-Type": isMultipart \? reqType : "application\/json"/);
   });
 });
+
+describe("signature editor: a size is not an address (SG-3b)", () => {
+  it("holds only href and src to the list of schemes", () => {
+    // DOMPurify holds each attribute to ALLOWED_URI_REGEXP. `width="120"` does
+    // not match it, so a load dropped the size and the logo grew.
+    expect(SIG_LOAD_URI.test("120")).toBe(false);
+    expect(editor).toContain('ADD_URI_SAFE_ATTR: SIG_ALLOWED_ATTR.filter((a) => a !== "href" && a !== "src")');
+  });
+});

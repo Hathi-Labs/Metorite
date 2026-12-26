@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 
 import { useAccess } from "@/components/AccessProvider";
@@ -78,7 +78,7 @@ export function SignatureSetup({ classic, ...props }: Props & { classic: React.R
 const WORDS: Record<SignatureView, { title: string; description: string }> = {
   gallery: {
     title: "Set up your signature",
-    description: "Pick a layout. Each one shows your own details, and you can change them in the next step.",
+    description: "Pick a layout. Each one shows your own details. A grey box is the place for a logo or a photo, which you can add next.",
   },
   form: { title: "Your signature", description: "Check your details. The preview shows what people get." },
   saved: { title: "Your signature", description: "Your new mails carry this signature." },
@@ -108,6 +108,15 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   const fields = edited ?? startFields(row, profile);
   const [reply, setReply] = useState<ReplyMode>(() => startReply(open.row, settings));
   const [draft, setDraft] = useState(settings.signature || "");
+  // The editor rewrites the HTML when it loads it, and it reports that as a
+  // change. So a change counts only after the member acts in the editor. Then a
+  // save of the reply choice alone sends the HTML as it was.
+  const touched = useRef(false);
+  const load = (html: string) => {
+    touched.current = false;
+    setDraft(html);
+  };
+  const touch = () => { touched.current = true; };
   // True when the text of the editor came from a layout and not from the store.
   const [fromLayout, setFromLayout] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,6 +124,10 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const drawn = useSignaturePreview(layout, fields);
+  // Each step takes the focus, so Tab goes to its first control and not to the
+  // page behind the window.
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => { body.current?.focus(); }, [view]);
 
   const go = (next: SignatureView) => {
     setError(null);
@@ -164,7 +177,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     setBusy(true);
     setError(null);
     try {
-      setDraft((await previewSignature(layout, layoutBody(accountId, layout, fields, reply).fields)).html);
+      load((await previewSignature(layout, layoutBody(accountId, layout, fields, reply).fields)).html);
       setFromLayout(true);
       go("html");
     } catch (e) {
@@ -187,11 +200,11 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     if (result.ok && result.row) setRow({ ...row, ...result.row });
     if (!result.ok) {
       setError(result.error);
-      if (result.html) setDraft(result.html.settings.signature ?? "");
+      if (result.html) load(result.html.settings.signature ?? "");
       return;
     }
     const next = dialogAfterSave(draft, result.html);
-    setDraft(next.draft);
+    load(next.draft);
     setNotice(next.notice);
     if (!next.open) onClose();
   };
@@ -201,7 +214,9 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   const errorText = view === "html" ? shownError(error, !uploadAvailable) : error;
   const words = view === "gallery" && (stored || row.mode === "template")
     ? { ...WORDS.gallery, title: "Choose a layout" } : WORDS[view];
-  const wide = view !== "html";
+  const width = { gallery: "max-w-4xl", form: "max-w-4xl", saved: "max-w-2xl", html: "max-w-3xl" }[view];
+  // The free signature that a save of the editor would write over.
+  const replaces = fromLayout && !!stored && stored !== draft.trim();
 
   const backButton = views.length > 1 && (
     <Button variant="ghost" size="lg" onClick={back} disabled={busy}>Back</Button>
@@ -248,8 +263,9 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   }[view];
 
   return (
-    <Modal {...words} onClose={onClose} footer={footer} maxWidth={wide ? "max-w-4xl" : "max-w-2xl"}>
-      <div className="space-y-4" data-signature-view={view}>
+    <Modal {...words} onClose={onClose} footer={footer} maxWidth={width}>
+      <div ref={body} tabIndex={-1} role="group" aria-label={words.title}
+        className="space-y-4 outline-none" data-signature-view={view}>
         {errorText && (
           <p role="alert" data-signature-error className="text-xs text-destructive">{errorText}</p>
         )}
@@ -293,32 +309,30 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
         )}
         {view === "html" && (
           <>
-            {fromLayout ? (
-              <p className="text-xs text-muted-foreground">
-                Your mail keeps the layout until you save here.
-                {stored && stored !== draft.trim() && (
-                  <>
-                    {" "}You also have an earlier signature of your own, and Save replaces it.{" "}
-                    <Button variant="secondary" size="sm" className="mt-1"
-                      onClick={() => setDraft(settings.signature)}>
-                      Use my earlier signature
-                    </Button>
-                  </>
-                )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 flex-1 basis-64 text-xs text-muted-foreground">
+                {!fromLayout ? "Or pick a layout, and we draw it with your name and company."
+                  : replaces
+                    ? "Your mail keeps the layout until you save here. Save replaces the earlier signature that you wrote."
+                    : "Your mail keeps the layout until you save here. An edit can change its spacing and colours."}
               </p>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-muted-foreground">
-                  Or let us draw it, with your name and company.
-                </p>
+              {!fromLayout ? (
                 <Button variant="secondary" size="sm" icon="LayoutTemplate"
                   onClick={() => (views.length > 1 ? back() : go("gallery"))}>
                   Try a layout
                 </Button>
-              </div>
-            )}
-            <SignatureEditor value={draft} onChange={setDraft} accountId={accountId}
-              uploadAvailable={uploadAvailable} />
+              ) : replaces && (
+                <Button variant="secondary" size="sm" icon="Undo2"
+                  onClick={() => load(settings.signature)}>
+                  Use my earlier signature
+                </Button>
+              )}
+            </div>
+            <div onKeyDownCapture={touch} onPointerDownCapture={touch} onPasteCapture={touch}
+              onDropCapture={touch} onInputCapture={touch}>
+              <SignatureEditor value={draft} accountId={accountId} uploadAvailable={uploadAvailable}
+                onChange={(html) => { if (touched.current) setDraft(html); }} />
+            </div>
             <ReplyChoice custom value={reply} onChange={setReply} />
           </>
         )}

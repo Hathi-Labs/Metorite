@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  LAYOUTS, canLink, cardSignature, cleanFields, customBody, customReply, firstView, layoutBody,
+  LAYOUTS, canLink, cardSignature, cleanFields, customBody, customReply, firstView, galleryFields,
+  layoutBody,
   openSignature, prefill, previewDocument, profileLinks, profilePhone, saveAsHtml, saveError,
   shownAccent, shows, startFields, startReply,
   type SignatureFields, type SignatureProfile, type SignatureSettings,
@@ -239,10 +240,21 @@ describe("the preview frame", () => {
   it("forbids each script and loads https pictures only", () => {
     for (const look of ["light", "dark", "phone"] as const) {
       const doc = previewDocument("<table></table>", look);
-      expect(doc).toContain("default-src 'none'; img-src https:; style-src 'unsafe-inline'");
+      expect(doc).toContain("default-src 'none'; img-src https: data:; style-src 'unsafe-inline'");
       expect(doc).toContain("<table></table>");
       expect(doc.includes("invert(1)")).toBe(look === "dark");
     }
+  });
+  it("draws a box for a missing picture in the gallery, and asks nobody for it", () => {
+    const fields: SignatureFields = { name: "Ravi Kumar" };
+    const { logo } = galleryFields("classic", fields);
+    // The shape that `signature_render.hosted_image_src` asks for.
+    expect(logo?.url).toMatch(/^https:\/\/[^/]+\/email\/signature-image\/[0-9a-f-]{36}\/[A-Za-z0-9_-]{43}\.png$/);
+    expect(galleryFields("photo", fields)).toHaveProperty("photo");
+    expect(galleryFields("minimal", fields)).toEqual(fields);
+    const own = { url: "https://api.example.com/logo.png", width: 10, height: 10 };
+    expect(galleryFields("classic", { ...fields, logo: own }).logo).toBe(own);
+    expect(previewDocument(`<img src="${logo?.url}">`, "light")).not.toContain("sample.invalid");
   });
   it("reads the colour that the server gave the name", () => {
     expect(shownAccent('<div style="color:#5f6368;font-weight:bold">Ravi</div>')).toBe("#5f6368");
@@ -264,6 +276,12 @@ describe("the window is wired to the rules", () => {
     expect(setup).toMatch(/await saveAsHtml\(draft, customBody\(row,/);
     expect(setup.match(/<SignatureEditor\b/g)).toHaveLength(1);
     expect(form).not.toMatch(/useEditor\(|contentEditable/);
+  });
+  it("sends the grey box of the gallery to no save", () => {
+    expect(setup).not.toContain("galleryFields");
+  });
+  it("takes a change of the editor only after the member acts in it", () => {
+    expect(setup).toContain("if (touched.current) setDraft(html);");
   });
   it("gives the frame no script", () => {
     expect(form).toContain('sandbox="allow-same-origin"');
