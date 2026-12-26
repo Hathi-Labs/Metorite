@@ -93,6 +93,14 @@ const WORDS: Record<SignatureView, { title: string; description: string }> = {
   },
 };
 
+function SaveButton({ save, busy, disabled }: { save: () => Promise<void>; busy: boolean; disabled: boolean }) {
+  return (
+    <Button size="lg" icon="Check" loading={busy} disabled={disabled} onClick={() => void save()}>
+      {busy ? "Saving…" : "Save"}
+    </Button>
+  );
+}
+
 function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Props & {
   open: Extract<SignatureOpen, { kind: "ready" }>;
 }) {
@@ -250,11 +258,6 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
       Edit as HTML
     </Button>
   );
-  const saveButton = (save: () => Promise<void>, disabled = false) => (
-    <Button size="lg" icon="Check" loading={busy} disabled={disabled} onClick={() => void save()}>
-      {busy ? "Saving…" : "Save"}
-    </Button>
-  );
   const footer = {
     gallery: (
       <>
@@ -272,18 +275,18 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     form: (
       <>
         {htmlButton}
-        <div className="ml-auto flex gap-2">{backButton}{saveButton(saveLayout, uploads.busy)}</div>
+        <div className="ml-auto flex gap-2">{backButton}<SaveButton save={saveLayout} busy={busy} disabled={uploads.busy} /></div>
       </>
     ),
     saved: (
       <>
         {htmlButton}
         <div className="ml-auto flex gap-2">
-          {saveButton(saveReply, uploads.busy || reply === row.reply_mode)}
+          <SaveButton save={saveReply} busy={busy} disabled={uploads.busy || reply === row.reply_mode} />
         </div>
       </>
     ),
-    html: <div className="ml-auto flex gap-2">{backButton}{saveButton(saveHtml, uploads.busy)}</div>,
+    html: <div className="ml-auto flex gap-2">{backButton}<SaveButton save={saveHtml} busy={busy} disabled={uploads.busy} /></div>,
   }[view];
 
   return (

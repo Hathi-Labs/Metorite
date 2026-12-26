@@ -178,12 +178,12 @@ describe("the window is wired to the steps", () => {
   it("changes a field on the state of now, and holds the uploads above the form", () => {
     expect(setup).toContain("setW((now) => changeFields(now, startNow.current, patch));");
     expect(setup).toContain("const uploads = usePictureUploads(accountId, change);");
-    expect(setup).toContain("saveButton(saveLayout, uploads.busy)");
+    expect(setup).toContain("<SaveButton save={saveLayout} busy={busy} disabled={uploads.busy} />");
   });
   it("draws the store in the saved view, and saves the store there", () => {
     expect(setup).toContain('useSignaturePreview(view === "saved" ? row.layout : null, row.fields)');
     expect(setup).toContain("<PreviewPanel drawn={savedDrawn} />");
-    expect(setup).toContain("saveButton(saveReply, uploads.busy || reply === row.reply_mode)");
+    expect(setup).toContain("<SaveButton save={saveReply} busy={busy} disabled={uploads.busy || reply === row.reply_mode} />");
   });
   it("asks for the name before a save and before Edit as HTML (V2)", () => {
     expect(setup).toMatch(/const saveLayout = async \(\) => \{\s*if \(!layout \|\| busy \|\| uploads\.busy\) return;\s*if \(needsName\(\)\) return;/);
@@ -240,7 +240,7 @@ describe("no code after a wait uses the state of the click", () => {
 
   it("holds each save for an upload, and says why", () => {
     for (const save of ["saveLayout", "saveReply", "saveHtml"]) {
-      expect(body).toMatch(new RegExp(`saveButton\\(${save}, uploads\\.busy`));
+      expect(body).toMatch(new RegExp(`<SaveButton save=\\{${save}\\} busy=\\{busy\\} disabled=\\{uploads\\.busy`));
     }
     expect(body).toContain("Your picture is still uploading.");
     const of = (busy: string) => ({ of: (k: string) => ({ busy: k === busy, error: null }) });
