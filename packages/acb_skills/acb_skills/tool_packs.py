@@ -8582,11 +8582,13 @@ def _plain_schema(item: Any) -> dict[str, Any] | None:
 
     Pydantic gives each argument a ``title`` made from its own name (``about``
     gets ``"About"``), and the model gets its class name. They tell the model
-    nothing, and they were 11% of the tool text of a request. A title that a
+    nothing, and they were 11% of the text of all pack tools. A title that a
     person wrote stays. Only a schema that MAF made from a pydantic model
     changes: a mapping, such as the schema of an MCP server, stays as it came.
-    MAF checks the arguments of a call with ``input_model``, which never
-    changes, so the same calls pass and fail."""
+
+    Take out nothing but ``title``. MAF checks a call with ``input_model``,
+    which never changes, and then with THIS schema: it reads ``required``,
+    ``additionalProperties``, ``properties``, ``enum`` and ``type``."""
     model = getattr(item, "input_model", None)
     if not isinstance(model, type) or not callable(getattr(item, "parameters", None)):
         return None
@@ -8633,6 +8635,14 @@ def _agent_shape(tools: Sequence[Any]) -> tuple[Any, ...]:
         _log.warning("tool_packs.load_refused", reason="normalize_tools")
         return ()
     return tuple(clean_descriptions(normalize_tools(list(tools))))
+
+
+def _sendable(tools: Sequence[Any]) -> list[Any]:
+    """*tools* as they join a request in the middle of a turn (task 4412):
+    :func:`_agent_shape`, or *tools* when MAF gives no shape. ``add_tools``
+    makes a new ``FunctionTool`` of each function too, so its rule for two tools
+    of one name acts as before."""
+    return list(_agent_shape(tools) or tools)
 
 
 def run_lock(record: Any) -> asyncio.Lock:
@@ -8935,7 +8945,7 @@ class LoadSkillTools(FunctionMiddleware):
             return admitted
         tools, held, rules, closing, leaving = admitted
         try:
-            context.add_tools(list(tools))
+            context.add_tools(_sendable(tools))
         except Exception as exc:  # ValueError, RuntimeError: nothing loads
             _log.warning("tool_packs.load_refused", pack=slug, reason="add_tools",
                          error=type(exc).__name__)
@@ -9032,7 +9042,7 @@ class LoadSkillTools(FunctionMiddleware):
         if not loaded:
             return "\n\n".join(refusals)
         try:
-            context.add_tools([t for entry in loaded for t in entry[1]])
+            context.add_tools(_sendable([t for entry in loaded for t in entry[1]]))
         except Exception as exc:  # ValueError, RuntimeError: nothing of the set loads
             return "\n\n".join([*_undo_set(run, loaded, exc, backs), *refusals])
         parts: list[str] = []
@@ -9616,7 +9626,8 @@ class FindTools(FunctionMiddleware):
                 out.refusals.append(refused)
                 continue
             build = await self._build(slug, dict(ctx), names)
-            built = {tool_name(item): item for item in getattr(build, "tools", None) or ()}
+            built = {tool_name(item): item
+                     for item in _sendable(getattr(build, "tools", None) or ())}
             if not built:
                 continue
             held = getattr(build, "held", True) is not False
