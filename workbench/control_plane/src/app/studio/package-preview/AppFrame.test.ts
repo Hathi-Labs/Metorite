@@ -279,7 +279,7 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
       codeFlag.on = false;
     }
   });
-  it("a member whose app needs an update reads that, once, and no word of a role", () => {
+  it("a member whose app needs an update reads that, once, and a role only when a part of the app did not change", () => {
     const UPDATE = "Ask the owner of the app to update it, then try again.";
     const moved = { ...NOTHING, changed: "read" };
     const all = show("pkg=p1", { job: moved, material: moved });
@@ -287,9 +287,9 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     expect(all).not.toContain("role");
     const one = show("pkg=p1&page=a", { job: moved, material: READS });
     expect(times(one, UPDATE)).toBe(1);
-    // The bar speaks of the app. The materials did not change, so a role helps there.
+    // The bar speaks of the app and names both ways: an update for the jobs, and a role for the materials (SHARE-3a-2a).
     expect(times(one, "for a role")).toBe(1);
-    expect(one).toContain("You can read this app. Ask its owner for a role to change it.");
+    expect(one).toContain("You can read a part of this app. Ask its owner to update the app, or for a role to change more.");
   });
   it("a hidden page by its address says so, with no filter, no count and no read", () => {
     const html = show("pkg=p1&page=a", MIXED);

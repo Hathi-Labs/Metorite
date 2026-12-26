@@ -72,7 +72,7 @@ function Panel({ step, view, rolesOn, panelId, onPress, onAgain, onFix, onCancel
     <section aria-labelledby={panelId} aria-busy={step.kind === "checking" || view.busy || undefined} data-step={step.kind}
       className="flex flex-col gap-3 rounded-lg border border-border bg-secondary/40 p-3">
       <div>
-        <h3 id={panelId} tabIndex={-1} className="break-words text-sm font-semibold text-foreground focus-visible:outline-none">{cardTitle(step.act, name)}</h3>
+        <h3 id={panelId} tabIndex={-1} className="break-words text-sm font-semibold text-foreground rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{cardTitle(step.act, name)}</h3>
         {name === shown(person.email) ? null : <p className="break-all text-xs text-muted-foreground">{shown(person.email)}</p>}
       </div>
       {step.kind === "checking" ? <SkeletonRows count={2} label="Reading what this changes" /> : null}
@@ -153,7 +153,7 @@ export function ShareTab(p: ShareTabProps & { ids: ReturnType<typeof shareIds> }
         <Panel step={step} view={view} rolesOn={p.rolesOn} panelId={ids.panel} onPress={p.onPress} onAgain={p.onAgain} onFix={p.onFix} onCancel={p.onCancel} />
       ) : (
         <section aria-labelledby={ids.people} className="flex flex-col gap-3">
-          <h3 id={ids.people} tabIndex={-1} className="text-sm font-semibold text-foreground focus-visible:outline-none">People you share with</h3>
+          <h3 id={ids.people} tabIndex={-1} className="text-sm font-semibold text-foreground rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">People you share with</h3>
           {stopped !== null ? <p role={step.kind === "stopped" ? "alert" : undefined} className="break-words text-sm text-foreground">{stopped}</p> : null}
           {stopped === null && view.notice ? <p aria-hidden className="break-words text-sm text-success">{view.notice}</p> : null}
           {stopped === null && block ? (
