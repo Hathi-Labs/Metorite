@@ -3173,6 +3173,18 @@ class FlagRegistry(BaseSettings):
     # 🔴 A change on a box is gate `enforcement-flip`.
     sequence_marks_orgs: str = ""
 
+    # ── "Connect your work" (onboarding.md §12.4 OB-15a, task 1356) ─────────
+    #
+    # `connect_surfaces_orgs` lists the organization ids whose Get started card
+    # has the step "Connect your work" and its panel, or `*` for each one. The
+    # panel reads states and opens the connect page of each app. It connects
+    # nothing itself. Empty means off: the route answers 404 and the step is
+    # not in the list. The one reader is `gateway.connect_surfaces.surfaces_on`.
+    # A SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_connect_surfaces.py.
+    connect_surfaces_orgs: str = ""
+
     # ── The setup steps in the chat (onboarding.md OB-5, task 1346) ─────────
     #
     # `setup_chat_orgs` lists the organization ids where `home_read` serves the
@@ -4205,6 +4217,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     chat_pin_tool_orgs
     chat_reply_label_orgs
     chat_voice_orgs
+    connect_surfaces_orgs
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs

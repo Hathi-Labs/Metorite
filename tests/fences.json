@@ -437,6 +437,7 @@
       "tests/unit/test_cloud_places_r8.py",
       "tests/unit/test_company_search_vector_read_r8.py",
       "tests/unit/test_concern_reads_no_access.py",
+      "tests/unit/test_connect_surfaces_r8.py",
       "tests/unit/test_connection_semantic_model_r8.py",
       "tests/unit/test_connector_link_access_r8.py",
       "tests/unit/test_connector_link_r8.py",

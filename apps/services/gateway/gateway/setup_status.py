@@ -64,6 +64,9 @@ class Step:
     #: "Done when": a statement that gives one row ``(n, done_at)``. It takes
     #: ``:m``, the member's address, and names the bound tenant itself.
     done_sql: str
+    #: One more test of the audience, for a step that is dark for some orgs:
+    #: ``(org, member, feature check)``. ``None`` lets the step through.
+    offered: Callable[[str, str, Callable[[str], bool]], bool] | None = None
 
 
 #: The member's own settings rows, in any spelling of the address (a row keys
@@ -72,6 +75,13 @@ _MY_SETTINGS = (
     f"FROM user_settings WHERE organization_id = {_BOUND_ORG} "
     "AND lower(user_id) = lower(:m)"
 )
+
+
+def _connect_surfaces_offered(org: str, member: str, feature: Callable[[str], bool]) -> bool:
+    from gateway.connect_surfaces import step_offered
+
+    return step_offered(org, member, feature)
+
 
 #: The steps, in the order of the card (spec §4, with D153's order in §12.3).
 REGISTRY: tuple[Step, ...] = (
@@ -121,6 +131,22 @@ REGISTRY: tuple[Step, ...] = (
         "SELECT NULLIF(assistant_profile->'interview'->>'started_at', '') AS stamp "
         f"{_MY_SETTINGS}) s WHERE stamp IS NOT NULL",
     ),
+    Step(
+        "connect_surfaces", "settings", None, None,
+        # One surface beside mail that this member connected (OB-15a): a
+        # calendar, a Drive or a number of their own, or the CRM of the org.
+        # The states of the panel come from the registry read model.
+        "SELECT count(*) AS n, min(created_at) AS done_at FROM ("
+        "SELECT created_at FROM integration_connections "
+        f"WHERE organization_id = {_BOUND_ORG} AND status <> 'disconnected' "
+        "AND ((scope_kind = 'member' AND lower(member_email) = lower(:m) "
+        "AND provider IN ('google_calendar', 'outlook_calendar', 'google_drive')) "
+        "OR (scope_kind = 'org' AND provider = 'zoho' AND lower(connected_by) = lower(:m))) "
+        "UNION ALL SELECT created_at FROM wa_accounts "
+        f"WHERE organization_id = {_BOUND_ORG} AND owner_kind <> 'org' "
+        "AND lower(user_id) = lower(:m)) c",
+        offered=_connect_surfaces_offered,
+    ),
 )
 
 #: The skip marks of the member (spec §7.2). ``->`` gives NULL on a value
@@ -156,15 +182,22 @@ def _skipped_ids(rows: list[Any]) -> set[str]:
 
 
 def visible_steps(
+    org: str | None = None,
+    member: str = "",
     *,
     permission: Callable[[str], bool] | None = None,
     feature: Callable[[str], bool] | None = None,
 ) -> list[Step]:
-    """The steps whose audience holds. A missing check lets the step through."""
+    """The steps whose audience holds. A missing check lets the step through.
+
+    A step with an ``offered`` test shows only when *org* is given and the test
+    says yes, so a dark step never shows by accident."""
     return [
         s for s in REGISTRY
         if (s.permission is None or permission is None or permission(s.permission))
         and (s.feature is None or feature is None or feature(s.feature))
+        and (s.offered is None
+             or (org is not None and s.offered(org, member, feature or (lambda _f: True))))
     ]
 
 
@@ -181,7 +214,7 @@ async def setup_status(
     the caller's session (R5). *permission* and *feature* are the session's
     own checks, for example ``user.has_permission`` and ``user.can_use_feature``.
     """
-    steps = visible_steps(permission=permission, feature=feature)
+    steps = visible_steps(org, member, permission=permission, feature=feature)
     answers: list[dict[str, Any]] = []
     async with tenant_session(org) as db:
         marks = _skipped_ids([

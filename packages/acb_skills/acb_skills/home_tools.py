@@ -111,6 +111,8 @@ VIEWS = ("feed", "needs", "brief", "closeout", "find", "prefs", "setup")
 #: ``know_me`` has no page: the interview runs in the chat.
 SETUP_STEPS: dict[str, dict[str, str]] = {
     "connect_email": {"title": "Connect your email", "open": "/email?connect=1"},
+    "connect_surfaces": {"title": "Connect your work",
+                         "how": "The list is on Home, in Get started. It opens no page."},
     "invite_team": {
         "title": "Invite your team",
         "open": "/settings/organization?do=invite&fill.emails=<addresses>&fill.name=<name>"},

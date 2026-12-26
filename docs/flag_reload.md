@@ -875,6 +875,15 @@ The one reader of `CONNECT_GUIDE_ORGS` is
 gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
 
+`CONNECT_SURFACES_ORGS` turns on the step "Connect your work" in the Get
+started card of each listed org, and its panel (`onboarding.md` §12.4, OB-15a,
+task 1356). The panel shows the state of each surface from the connection
+registry, and it opens the connect page of the app. It connects nothing
+itself. `*` lists every org, and the default is empty. Off, `GET /shell/connect`
+answers 404 and the step is not in the list. Its one reader is
+`gateway.connect_surfaces.surfaces_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
