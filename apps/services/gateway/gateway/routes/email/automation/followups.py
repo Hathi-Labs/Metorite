@@ -17,7 +17,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common.db import BackgroundSlotTimeout
 from email_ingestion.import_window import history_sql
 from fastapi import Depends
-from gateway.routes.email.automation import mark_done
+from gateway.routes.email.automation import mark_done, own_labels
 from gateway.routes.email.automation.assistant import (
     EMAIL_TASK_TIERS,
     _load_assistant_about,
@@ -475,6 +475,8 @@ async def _look_and_mirror(scan: _Scan, r: Any) -> tuple[_Reminders | None, bool
                       account_id=scan.account_id,
                       error_type=type(exc).__name__)
             return want, False
+        # Task 6680: the push of the caller is ours, so it teaches no pattern.
+        await own_labels.note(db, r.last_message_id, added=[_FOLLOW_UP_LABEL])
         return want, True
 
 
