@@ -8,7 +8,8 @@
  * It needs no dev server. It proves nothing about the frame, the real store or the approval card.
  *
  * Mutations, each turns a test red: keep only the newest lost try; drop `settleLate` from `reopen`; close the ticket after
- * each failed read; let `reopen` go on when the list does not load; drop `ownSince`; drop the fresh read of a refusal.
+ * each failed read; let `reopen` go on when the list does not load; drop `ownSince` from `reopen` or from `checkFresh`; drop the
+ * fresh read of a refusal, or empty the box after each refusal.
  */
 import path from "node:path";
 
@@ -29,7 +30,7 @@ const ticket = { id: "t1", number: "TKT-2026-0001", subject: "Wrong GST number",
   opened_by_email: "dev@example.in", opened_at: "2026-12-20T08:00:00Z", reply_count: 0, files: [] };
 const s = window.store = {
   replies: [], held: [], writes: 0, sent: [],
-  /** What the next writes do, in order: ok, lost (it can land later), land (a lost one lands first), refuse (it lands, and the write is refused). */
+  /** What the next writes do, in order: ok, lost (it can land later), land (a lost one lands first), refuse (it lands, and the write is refused), other (another member changes the ticket, and the write is refused). */
   next: [], failReads: 0, failAfterWrite: "",
   apply(data) {
     const { replies = [], ...rest } = data;
@@ -52,7 +53,8 @@ const door = {
     s.writes += 1;
     if (how === "lost") { s.held.push(args.data); return { ok: false, unsure: true, message: "The connection dropped." }; }
     if (how === "land" || how === "refuse") for (const data of s.held.splice(0)) s.apply(data);
-    if (how === "refuse") return { ok: false, message: "This record changed after the card was made, so ask for the change again." };
+    if (how === "other") ticket.priority = "urgent";
+    if (how === "refuse" || how === "other") return { ok: false, message: "This record changed after the card was made, so ask for the change again." };
     if (!s.apply(args.data)) return { ok: false, message: "Another entry was added to this ticket at the same time." };
     if (s.failAfterWrite) failing.add(s.failAfterWrite);
     return { ok: true, data: { id: "t1" } };
@@ -64,7 +66,7 @@ s.mount = () => { root?.unmount(); root = createRoot(document.getElementById("ro
 s.mount();
 `;
 
-interface Store { replies: { body: string }[]; next: string[]; held: unknown[]; failAfterWrite: string; writes: number; mount(): void; connect(): void }
+interface Store { replies: { body: string }[]; next: string[]; held: unknown[]; failAfterWrite: string; writes: number; apply(data: unknown): boolean; mount(): void; connect(): void }
 
 let js = "";
 test.beforeAll(async () => {
@@ -130,8 +132,38 @@ test("a lost reply that lands under the card of another change empties the box a
   await add(page, "Sent the invoice.");
   await expect(page.getByText("The change may not be saved")).toBeVisible();
   await takeOwner(page);
-  await expect(page.getByText("Check ticket TKT-2026-0001")).toBeVisible();
+  await expect(page.getByText("The change is not saved")).toBeVisible();
+  await expect(page.getByText(/reply or note on ticket TKT-2026-0001 is stored too.*Make the change again/)).toBeVisible();
   await expect(box(page)).toHaveValue("");
+  expect(await bodies(page)).toEqual(["Sent the invoice."]);
+});
+
+test("a lost reply that did not land stays in the box when another member changed the ticket under the card", async ({ page }) => {
+  await start(page, ["lost", "other"]);
+  await add(page, "Sent the invoice.");
+  await expect(page.getByText("The change may not be saved")).toBeVisible();
+  await takeOwner(page);
+  await expect(page.getByText("The change is not saved")).toBeVisible();
+  await expect(page.getByText(/The ticket changed before you approved the card, so nothing is written/)).toBeVisible();
+  await expect(box(page)).toHaveValue("Sent the invoice.");
+  expect(await bodies(page)).toEqual([]);
+  // The page read the ticket again, so the reply goes out with one more press, once.
+  await add(page);
+  await expect(page.getByText("The reply is recorded")).toBeVisible();
+  expect(await bodies(page)).toEqual(["Sent the invoice."]);
+});
+
+test("after a reload, a lost reply that landed before another change is named, and the change is not saved", async ({ page }) => {
+  await start(page, ["lost"]);
+  await add(page, "Sent the invoice.");
+  await expect(page.getByText("The change may not be saved")).toBeVisible();
+  await store(page, (s) => s.mount());
+  await openTicket(page);
+  await box(page).fill("Sent the invoice.");
+  await store(page, (s) => { for (const data of s.held.splice(0)) s.apply(data); });
+  await takeOwner(page);
+  await expect(page.getByText(/Nothing is saved\. A new reply or note of yours is on ticket TKT-2026-0001 now/)).toBeVisible();
+  expect(await store(page, (s) => s.writes)).toBe(1);
   expect(await bodies(page)).toEqual(["Sent the invoice."]);
 });
 

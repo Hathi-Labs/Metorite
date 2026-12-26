@@ -406,9 +406,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       if (!res.ok) {
         // The place of the reply is taken: by the first try of this reply, or by an entry of another member.
-        // Or the ticket changed under the card, and a lost reply can be that change. The fresh read tells.
-        const late = !!next.id && lateReplies.current.has(next.id) && /changed after the card/i.test(res.message ?? "");
-        if ((late || (entry && placeTaken(res.message))) && !(await checkFresh(TYPED_LOST, at))) return;
+        if (entry && placeTaken(res.message) && !(await checkFresh(TYPED_LOST, at))) return;
+        // The ticket changed under the card, and a lost reply can be that change. Only a read that holds it empties the box.
+        if (next.id && lateReplies.current.has(next.id) && /changed after the card/i.test(res.message ?? "")
+          && (await reopen(next.id, false, at).catch(() => null)) === "landed") {
+          lost.current.delete(next.id);
+          setNotice({ tone: "error", title: "The change is not saved", text: [lateReplyText(open.form.number), "Make the change again if it is still needed."].join(" ") });
+          return;
+        }
         setNotice(notSaved(res.message, "The change"));
         return;
       }
