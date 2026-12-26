@@ -487,6 +487,11 @@ export interface FormViewProps {
    * alone, and the markup is the same as before.
    */
   fieldAction?: (field: FieldSpec) => ReactNode;
+  /**
+   * BRAIN-5d-2. What stands in the place of the control and its hint, such as the words of a value that a
+   * workflow step takes from a record. The node carries *id*, so the label names it. Null, or absent: the control.
+   */
+  fieldValue?: (field: FieldSpec, id: string, errorId?: string) => ReactNode;
   /** REL-R2. The stored relation links of an edit, by field key, and the names of the records. */
   links?: Readonly<Record<string, StoredLinks>>;
   names?: RelationNames;
@@ -532,6 +537,7 @@ interface FieldRowProps {
   errId: string;
   message?: string;
   fieldAction?: (field: FieldSpec) => ReactNode;
+  fieldValue?: (field: FieldSpec, id: string, errorId?: string) => ReactNode;
   linked?: StoredLinks;
   names?: RelationNames;
   pick?: RelationPick;
@@ -541,8 +547,9 @@ interface FieldRowProps {
 }
 
 /** One field of a form: its label, its control, its hint and its error. Both forms draw it. */
-function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, names, pick, withheld, onDraft, onBlur }: FieldRowProps) {
+function FieldRow({ field: f, draft, id, errId, message, fieldAction, fieldValue, linked, names, pick, withheld, onDraft, onBlur }: FieldRowProps) {
   const errorId = message ? errId : undefined;
+  const value = fieldValue?.(f, id, errorId) ?? null;
   // The control of a file states its own line.
   const takesFile = useFormFiles() !== null && f.type === "file";
   // A picked relation names its records and needs no hint (REL-R3, REL-R4b-2, REL-R4c-3). A named
@@ -565,9 +572,9 @@ function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, na
           {fieldAction(f)}
         </div>
       ) : label}
-      <Control field={withheld ? { ...f, required: false } : f} draft={draft} id={id} errorId={errorId} links={linked} names={names} pick={pick} withheld={withheld}
-        onChange={onDraft} onBlur={onBlur} />
-      {hint && !message && !takesFile && <p className="text-xs text-muted-foreground">{hint}</p>}
+      {value ?? <Control field={withheld ? { ...f, required: false } : f} draft={draft} id={id} errorId={errorId} links={linked} names={names} pick={pick} withheld={withheld}
+        onChange={onDraft} onBlur={onBlur} />}
+      {hint && !message && !value && !takesFile && <p className="text-xs text-muted-foreground">{hint}</p>}
       <QuantityFlagLine field={f} draft={draft} />
       {message && (
         <p id={errorId} role="alert" className="text-xs text-destructive">{message}</p>
@@ -632,7 +639,7 @@ function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
 
 /** The form, drawn from props. No state, so a test can draw each case. */
 export function FormView({
-  fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction,
+  fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction, fieldValue,
   links, names, pick, withheld, note, onDraft, onBlur, onSubmit,
 }: FormViewProps) {
   return (
@@ -641,7 +648,7 @@ export function FormView({
       <FieldsLock locked={submitting}>
         {fields.map((f) => (
           <FieldRow key={f.key} field={f} draft={drafts[f.key]} id={controlId(formId, f.key)}
-            errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction}
+            errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction} fieldValue={fieldValue}
             linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick} withheld={withheld?.has(f.key)}
             onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
         ))}

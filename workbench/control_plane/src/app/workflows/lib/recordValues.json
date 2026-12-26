@@ -1,0 +1,56 @@
+{
+  "values": {
+    "types": ["checkbox", "date", "datetime", "duration", "email", "longText", "money", "multiSelect", "number", "percent", "phone", "rating", "select", "text", "url"],
+    "events": ["studio.record.created", "studio.record.updated"],
+    "computing": ["formula", "lookup", "rollup"]
+  },
+  "forms": [
+    { "value": "{{trigger.record.need}}", "key": "need" },
+    { "value": "{{trigger.record.need_2}}", "key": "need_2" },
+    { "value": "Fix the door", "key": null },
+    { "value": "Fix {{trigger.record.need}}", "key": null },
+    { "value": "{{trigger.record.need}} ", "key": null },
+    { "value": "{{ trigger.record.need }}", "key": null },
+    { "value": "{{trigger.record.need}}\n", "key": null },
+    { "value": "{{trigger.record.need}}{{trigger.record.need}}", "key": null },
+    { "value": "{{trigger.record.Need}}", "key": null },
+    { "value": "{{trigger.record.need.more}}", "key": null },
+    { "value": "{{trigger.record}}", "key": null },
+    { "value": "{{trigger.record_id}}", "key": null },
+    { "value": "{{step_1.need}}", "key": null },
+    { "value": ["{{trigger.record.need}}"], "key": null },
+    { "value": { "id": "{{trigger.record.need}}" }, "key": null },
+    { "value": true, "key": null }
+  ],
+  "sources": [
+    { "source": { "package_id": "11111111-1111-4111-8111-111111111111", "object": "request" }, "ok": true },
+    { "source": { "package_id": "11111111-1111-4111-8111-111111111111", "object": "Request" }, "ok": false },
+    { "source": { "package_id": "11111111-1111-4111-8111-111111111111" }, "ok": false },
+    { "source": { "package_id": "11111111-1111-4111-8111-111111111111", "object": "request", "op": "create" }, "ok": false },
+    { "source": { "package_id": "site-visits", "object": "request" }, "ok": false },
+    { "source": "request", "ok": false },
+    { "source": null, "ok": false }
+  ],
+  "targets": {
+    "samples": {
+      "text": "Pump", "longText": "Pump", "number": 4, "select": "a", "multiSelect": ["a"], "checkbox": true,
+      "date": "2026-01-02", "datetime": "2026-01-02T03:04:05Z", "money": { "minor": 1050, "currency": "INR" },
+      "url": "https://example.test/a", "email": "a@b.test", "phone": "+14155550100", "duration": 90, "percent": 12, "rating": 3
+    },
+    "marks": [
+      { "why": "a plain field", "takes": true },
+      { "why": "a required field", "field": { "required": true }, "takes": true },
+      { "why": "a rule that checks a value", "rule": "range", "takes": true },
+      { "why": "a formula fills it", "rule": "formula", "takes": false },
+      { "why": "a roll-up fills it", "rule": "rollup", "takes": false },
+      { "why": "a lookup fills it", "rule": "lookup", "takes": false },
+      { "why": "the store fills the clock", "only": "datetime", "field": { "fill": "created" }, "takes": false },
+      { "why": "the store fills the author", "only": "person", "field": { "fill": "author" }, "takes": false },
+      { "why": "a personal field", "field": { "sensitivity": "personal" }, "takes": false },
+      { "why": "a restricted field", "field": { "sensitivity": "restricted" }, "takes": false },
+      { "why": "a secret word in the name", "key": "door_token", "takes": false },
+      { "why": "a secret pair in the name", "key": "api_key", "takes": false },
+      { "why": "a list of values", "not": ["multiSelect", "checkbox"], "field": { "many": true }, "takes": false }
+    ]
+  }
+}

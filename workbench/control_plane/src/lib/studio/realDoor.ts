@@ -1149,6 +1149,8 @@ export interface ObjectRow {
     lines?: string | null;
     /** SHARE-2b. The stored level of a sensitive field. A normal field has none. */
     sensitivity?: string | null;
+    /** BRAIN-5d-2. What the store fills the field with on a create. Each other field has none. */
+    fill?: string | null;
     /** SHARE-1f-2. No write of this member sets the field (`withClosed`). The gateway never sends it. */
     closed?: boolean;
   }>;
