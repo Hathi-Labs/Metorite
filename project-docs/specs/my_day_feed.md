@@ -86,6 +86,11 @@ no migration). Each card of a listed org holds `why_seen`, and the card menu
 shows it in a box. It is dark behind the same flag. The rest of MD-9 is not
 built. That includes the judged group and weight in words.
 
+**BRAIN-11 is BUILT, 2026-12-25** (task 6597, the row BRAIN-11 of `ai_studio_rows/`,
+no migration). The gated source `studio_late` gives the kind `record_late`: a
+Studio record that is late and names me. It is dark, because
+`MY_DAY_PROVIDERS` does not list it. So the answer keeps its bytes.
+
 The rest of this file is not built. The open AGENT-SAFE tickets are MD-4,
 MD-6b, MD-6c (the build only), MD-7, MD-8, MD-9 and MD-12.
 Each ships dark.
@@ -405,6 +410,7 @@ sets the group. A ticket that adds a kind adds its row in the same PR.
 | `agent_asks` | Needs you |
 | `agent_questions` | Needs you |
 | `idle_work` | Needs you |
+| `record_late` | Needs you |
 | `digest_ready` | For your information (WS-53 CRM-Q28) |
 | `usage_week` | For your information (ORG-USAGE-4a) |
 | `crm_open_questions` | Needs you while a money question is open, else For your information (WS-53 CRM-Q32, specified 2026-10-17) |
@@ -595,6 +601,7 @@ nothing (`navigation_shell.md` §4.5, "No second arithmetic").
 | `agent_asks` | A run waits for my answer (`chat_pending_ask`) | Template | Open chat | None | MD-3. Feed only, until a §7.2 amendment. BUILT in MD-3f, source `chat` (§5.9 item 14) |
 | `agent_questions` | An agent question waits on me: I created the task, I am an assignee, or my agent asked (`GET /projects/agent-questions?scope=mine`) | Template: the project path, the oldest question, its options and how many more wait | Answer (opens the list in Projects) | None | WS-55 EA-18c. One card, source `agent_questions`, dark behind `AGENT_QUESTIONS_ORGS`. BUILT 2026-11-11, not merged (task 1808). Dark behind `AGENT_QUESTIONS_ORGS` and `MY_DAY_PROVIDERS`. A member with no open question sees no card |
 | `idle_work` | The machines that I may see hold idle work: M, the sum of `would` over S1 to S7 and UNKNOWN in the rows that are not offline (`GET /agent-machines`, `agent_coordination.md` §3.12.21) | Template: how many machines hold how many items | Open the Agents map | None. The card shows no text of a box | IDLE-6d (task 4498). One card, source `idle_work`. BUILT 2026-12-02. Dark behind `AGENT_BOX_HEALTH_ORGS` and `MY_DAY_PROVIDERS`. With no count, no card |
+| `record_late` | A Studio record that names me is past the due time of its timer. The timer has `person`, `warn_before` and `pause`, and the record is in no pause value. I may read the due, person and pause fields | Template: "5 days late. For Acme Ltd. Due on 20 Dec." The name shows only when I may open the linked customer or task. On the due day: "Late since 14:00 today." | Open the record | None. The linked name is no state fact of `decide` | BRAIN-11 (task 6597). Source `studio_late`, at most 15 cards, the oldest first. It is gated by `MY_DAY_PROVIDERS`, and `STUDIO_ORGS` gates it too. BUILT 2026-12-25.
 | `whatsapp_waiting` | A WhatsApp thread waits for me | Template | Open thread | None | MD-9 |
 
 ### 5.7 The cards about the day itself
@@ -776,6 +783,7 @@ needs kind still starts above it.
 | `agent_asks` | 43 |
 | `agent_questions` | 43 (WS-55 EA-18c, ties with `decision`) |
 | `idle_work` | 42 (IDLE-6d, below `agent_questions`, ties with `promise_due`) |
+| `record_late` | 42 (the row BRAIN-11 of `ai_studio_rows/`, ties with `promise_due`) |
 | `promise_due` | 42 |
 | `crm_followup_due` | 41 |
 | `block_overlap` | 40 |
@@ -817,6 +825,7 @@ These rows join the table of §4.3 and `feed_rank.group`.
 | `agent_asks` | Needs you |
 | `agent_questions` | Needs you |
 | `idle_work` | Needs you |
+| `record_late` | Needs you |
 | `digest_ready` | For your information (WS-53 CRM-Q28) |
 | `usage_week` | For your information (ORG-USAGE-4a) |
 | `crm_open_questions` | Needs you while a money question is open, else For your information (WS-53 CRM-Q32, specified 2026-10-17) |
@@ -844,6 +853,7 @@ note is a change of the task. The fence covers every kind of `BASE`
 | `agent_asks` | `waiting_since`, the newest `asked_at` on the thread |
 | `agent_questions` | `waiting_since`, the NEWEST `asked_at` of the whole "mine" list, so a new question brings a dismissed card back |
 | `idle_work` | None. The id is the UTC date of the newest report, so a dismiss holds for that day (IDLE-6d) |
+| `record_late` | `due_at`. A new due time brings a dismissed card back (BRAIN-11) |
 | `colleague_out` | None. The id is the day, so a dismiss holds for that day |
 | `digest_ready` | None. The id is the week, so a dismiss holds for that week (WS-53 CRM-Q28) |
 | `usage_week` | None. The id is the Monday of last week, so a dismiss holds for that week (ORG-USAGE-4a) |
@@ -883,6 +893,7 @@ Two names are not allowed:
 | `agent_asks` | Waiting for your answer |
 | `agent_questions` | Waiting for your answer |
 | `idle_work` | Idle work |
+| `record_late` | Late |
 | `usage_week` | Weekly usage (ORG-USAGE-4a) |
 
 #### 7. The budget, and the rule for the flip
@@ -1041,6 +1052,7 @@ slice gives these facts and no others:
 | `agent_asks` | `waiting_since` |
 | `agent_questions` | `waiting_since` |
 | `idle_work` | `total` (M) and `machines` |
+| `record_late` | `due_at` and `linked`, the name of the linked record, or None |
 
 ⚠️ **No task kind of MD-3c carries a state fact, also not `due_at`.** A
 notification card has no `due_at`. A task kind that carried one would change
