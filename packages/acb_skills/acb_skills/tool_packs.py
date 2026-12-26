@@ -78,8 +78,11 @@ _log = get_logger("acb_skills.tool_packs")
 __all__ = [
     "AGENTS_PACK",
     "ALL",
+    "BATCH_KEPT_OWNERS",
+    "BATCH_LOADER_RULES",
     "BATCH_NAMESPACE",
     "BATCH_READ_RULES",
+    "BATCH_WRITES_ONLY",
     "BATCH_WRITE_REFUSED",
     "DECAY_TURNS",
     "LOAD_RETIRED_PLAIN",
@@ -118,6 +121,7 @@ __all__ = [
     "PackRun",
     "PackTurn",
     "Sticky",
+    "batch_acts",
     "batch_allowed",
     "batch_read_tools",
     "batch_rules",
@@ -4742,7 +4746,9 @@ def specialists_retired_on(org: object) -> bool:
     ``orchestrator._tool_injection._apply_tool_packs`` and
     ``gateway.routes.agent._refuse_retired_agent`` and ``_stamp_retired`` there
     (RSA-3 rows H and M), and ``agent_dispatch.run_check`` and
-    ``assignees._agent_rows`` of the Projects routes (row I). Any value other than
+    ``assignees._agent_rows`` of the Projects routes (row I), the thread consult
+    of ``drafting`` (row A), the lookup of ``copilot_context`` (row B), and
+    :func:`batch_acts` and ``whatsapp_acts.busy_line`` (row E). Any value other than
     empty on a box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
     ``tests/unit/test_specialists_retired.py``.
     """
@@ -4771,15 +4777,16 @@ def retired_refusal(agent_name: Any, ctx: Mapping[str, Any] | None = None) -> st
     run of *ctx* (else the run binding) retires that owner, else None.
 
     It reads only the record of the run (:attr:`PackRun.retired`), which the
-    apply built from the bound tenant. So a run with no record, a read-only
-    record and a delegated run refuse nothing. :meth:`PackRun.refusal` holds
+    apply built from the bound tenant. So a run with no record and a delegated
+    run refuse nothing. A WhatsApp turn refuses each owner that it retired
+    (RSA-3 row E). :meth:`PackRun.refusal` holds
     the same rule for :func:`delegation_refusal`. The two seams that do not ask
     that rule call this one: ``agent_tools.call_agent_background`` and the
     batch path of ``orchestrator.agents.delegate_to_agent``."""
     if ctx is None:
         ctx = _run_context()
     run = (ctx or {}).get(PACKS_KEY)
-    if not isinstance(run, PackRun) or run.read_only:
+    if not isinstance(run, PackRun):
         return None
     return LOAD_RETIRED_PLAIN if _owner_name(agent_name) in run.retired else None
 
@@ -4895,6 +4902,30 @@ BATCH_READ_RULES = (
     "app, as you do with no pack."
 )
 
+#: RSA-3 row E: the rules of a WhatsApp turn that retires owners. The
+#: turn holds ``load_skill_tools``, so no line sends work to an assistant that
+#: the run does not have.
+BATCH_LOADER_RULES = (
+    "WHATSAPP TOOLS. {held}Call load_skill_tools to get the tools of another "
+    "app, and then use them yourself. In WhatsApp they are read tools{acts}. "
+    "Where another rule says to ask the Projects assistant, use these tools "
+    "yourself: that assistant is not here. They make no other change. For "
+    "email and for the member's own profile, follow the other rules. For any "
+    "other change, tell the member to make it in the web app."
+)
+
+#: RSA-3 row E: the answer of a load in a WhatsApp turn whose pack holds no
+#: read tool and no act there. The build says it, and no name list decides it:
+#: the risk registry knows the tools of an owner only once its module loads.
+BATCH_WRITES_ONLY = (
+    "These tools only make changes that WhatsApp cannot make. Tell the member "
+    "to make this change in the web app.")
+
+#: RSA-3 row E: the owners that a WhatsApp turn keeps with
+#: ``SPECIALISTS_RETIRED_ORGS`` on. No email pack loads there
+#: (:func:`batch_allowed`), so the email assistant is the one path to the mail.
+BATCH_KEPT_OWNERS = frozenset({"email-assistant"})
+
 
 def packs_batch_on(org: object) -> bool:
     """True when ``CHAT_PACKS_BATCH_ORGS`` names organization *org*. THE one
@@ -4930,7 +4961,30 @@ def batch_allowed(allowed: Iterable[str]) -> frozenset[str]:
                      and not _reads_strangers(slug))
 
 
-def batch_read_tools(tools: Iterable[Any]) -> list[Any]:
+def batch_acts(org: object) -> frozenset[str]:
+    """RSA-3 row E: the write tools that a WhatsApp turn of organization *org*
+    may hold beside its read tools, or none.
+
+    They are ``whatsapp_acts.ALLOWED_ACTS``: the acts that park behind the
+    member's Confirm today, and no other write (RSA-Q3). Each one asks one
+    card, and ``whatsapp_acts.answer_card`` parks that card whichever agent
+    makes the call. Only while ``SPECIALISTS_RETIRED_ORGS`` names *org*, and
+    only in a WhatsApp run with writes on. A fault gives none, so the turn
+    keeps its read tools only."""
+    if not specialists_retired_on(org):
+        return frozenset()
+    try:
+        from acb_skills.whatsapp_acts import ALLOWED_ACTS
+        from acb_skills.whatsapp_ui import current_run
+
+        run = current_run()
+        return frozenset(ALLOWED_ACTS) if run is not None and run.writes else frozenset()
+    except Exception as exc:  # fail closed: read tools only
+        _log.warning("tool_packs.batch_acts_failed", error=type(exc).__name__)
+        return frozenset()
+
+
+def batch_read_tools(tools: Iterable[Any], acts: Iterable[str] = ()) -> list[Any]:
     """The tools of *tools* that a WhatsApp turn may hold, in order: each
     that the risk registry marks read-only (``subagent_contract.
     annotated_read_only``). A tool with no entry counts as a write, so the
@@ -4940,25 +4994,38 @@ def batch_read_tools(tools: Iterable[Any]) -> list[Any]:
     as well. It acts on the web page or needs a card, a relative link does
     not open on a phone, and a live web run on the same thread would get its
     page moved. Mutation: drop the DISPLAY_TOOLS test -> red
-    (``test_every_pack_tool_in_the_batch_subset_is_a_read``)."""
+    (``test_every_pack_tool_in_the_batch_subset_is_a_read``).
+
+    RSA-3 row E: a tool that *acts* names (:func:`batch_acts`) stays too."""
     from acb_skills.subagent_contract import DISPLAY_TOOLS, annotated_read_only
     from acb_skills.tool_guard import tool_name
 
+    may_act = frozenset(acts)
     kept: list[Any] = []
     for item in tools:
         try:
             name = tool_name(item)
-            if name not in DISPLAY_TOOLS and annotated_read_only(name):
+            if name in may_act or (name not in DISPLAY_TOOLS and annotated_read_only(name)):
                 kept.append(item)
         except Exception:  # an unreadable tool is a write
             continue
     return kept
 
 
-def batch_rules(slugs: Iterable[str]) -> str:
+def batch_rules(
+    slugs: Iterable[str], acts: Iterable[str] = (), *, loader: bool = False,
+) -> str:
     """The one rules text of the read packs *slugs* of a WhatsApp turn
-    (:data:`BATCH_READ_RULES`), or "" for no pack."""
+    (:data:`BATCH_READ_RULES`), or "" for no pack. With *loader*, the turn
+    retired its specialists (:data:`BATCH_LOADER_RULES`), and *acts* names the
+    acts that the turn may get (:func:`batch_acts`)."""
     labels = [_label(slug) for slug in dict.fromkeys(slugs) if slug]
+    if loader:
+        may = ", ".join(sorted(acts))
+        return BATCH_LOADER_RULES.format(
+            held=f"You hold the tools of {', '.join(labels)}. " if labels else "",
+            acts=(f", and {may} of Projects, which write nothing until the member "
+                  "taps Confirm" if may else ""))
     return BATCH_READ_RULES.format(labels=", ".join(labels)) if labels else ""
 
 
@@ -4966,12 +5033,16 @@ def batch_write_refusal(tool: Any, ctx: Mapping[str, Any] | None) -> str | None:
     """:data:`BATCH_WRITE_REFUSED` for a call of the pack tool *tool* in a run
     whose record is read-only, else None. ``_tool_injection._pack_call`` asks
     it before any await. It is its own check, apart from
-    :func:`pack_write_refusal`: a fault in the read-only test refuses."""
+    :func:`pack_write_refusal`: a fault in the read-only test refuses. RSA-3
+    row E: an act of the record (:attr:`PackRun.acts`) passes, because its
+    card parks for the member's Confirm."""
     try:
         run = (ctx or {}).get(PACKS_KEY)
     except Exception:
         return None
     if not isinstance(run, PackRun) or run.read_only is not True:
+        return None
+    if str(tool or "") in run.acts:
         return None
     try:
         from acb_skills.subagent_contract import annotated_read_only
@@ -5426,6 +5497,9 @@ class PackRun:
     #: hand-off is refused. ``_tool_injection._pack_call`` refuses any call of
     #: a tool that is not read-only (:func:`batch_write_refusal`).
     read_only: bool = False
+    #: RSA-3 row E. The write tools that a read-only record may call
+    #: (:func:`batch_acts`). Empty for every other run.
+    acts: frozenset[str] = frozenset()
     #: STL-2 (§11.5.2). For each pack, the tokens of the tools that
     #: ``find_tools`` added to this run from it, with the rules block of the
     #: answer. Only :meth:`FindTools._find` adds to it, and only with
@@ -5479,6 +5553,7 @@ class PackRun:
         read_only: bool = False,
         retired: Iterable[str] = (),
         retired_off: Iterable[str] = (),
+        acts: Iterable[str] = (),
     ) -> PackRun:
         """The record of a run that loaded *loaded*, pairs of a slug and its
         held answer, in load order. *via_loader* names the owners that the
@@ -5493,9 +5568,11 @@ class PackRun:
 
         RSA-2: *retired* names the owners that the run retires
         (:attr:`retired`). Each one leaves the run with no pack loaded, and
-        none of them is a via owner. A read-only record retires none."""
+        none of them is a via owner. RSA-3 row E: a read-only record never
+        retires an owner of :data:`BATCH_KEPT_OWNERS`."""
         slugs = tuple(slug for slug, _held in loaded)
-        gone_owners = frozenset() if read_only else frozenset(str(o) for o in retired)
+        gone_owners = frozenset(str(o) for o in retired) - (
+            BATCH_KEPT_OWNERS if read_only else frozenset())
         via = (frozenset() if read_only
                else frozenset(str(owner) for owner in via_loader) - gone_owners)
         gone = tuple(slug for slug in dict.fromkeys(choice.evicted)
@@ -5519,7 +5596,7 @@ class PackRun:
             words=tuple(slug for slug in slugs if choice.layers.get(slug) == "words"),
             skills=tuple(str(slug) for slug in skills),
             needs=frozenset(str(slug) for slug in needs),
-            namespace=turn.namespace, read_only=bool(read_only),
+            namespace=turn.namespace, acts=frozenset(acts) if read_only else frozenset(), read_only=bool(read_only),
             named=frozenset(slug for slug in PACKS if matched_layer(slug, turn.words) is not None),
             surface=frozenset(slug for slug in slugs if choice.layers.get(slug) == "surface"),
             retired=gone_owners,
@@ -5706,14 +5783,17 @@ class PackRun:
         True for an ask that starts a hand-off (:func:`delegation_refusal`).
 
         G2 (task 3494): a read-only record refuses no hand-off. The specialist
-        does the writes of a WhatsApp turn, as before the packs.
+        does the writes of a WhatsApp turn, as before the packs. RSA-3 row E:
+        that holds after an act of :attr:`acts` too, because the specialist
+        may still have to read. One run parks one act, so a second card writes
+        nothing (``whatsapp_acts.BUSY_TEXT``).
 
         RSA-2 (B2c, B3): a hand-off to a retired owner (:attr:`retired`)
         answers :data:`LOAD_RETIRED_PLAIN` first, and records nothing."""
-        if self.read_only:
-            return None
         if self.retired and _owner_name(agent_name) in self.retired:
             return LOAD_RETIRED_PLAIN
+        if self.read_only:
+            return None
         name = str(agent_name or "")
         found = None if self.left else self.refusals.get(name)
         if not found and (self.later or self.left):
@@ -8680,6 +8760,10 @@ class LoadSkillTools(FunctionMiddleware):
         held = getattr(build, "held", True) is not False
         out = {*leaving, *gone}
         before = tuple(s for s in run.holds() if s not in out)
+        if run.read_only:
+            # RSA-3 row E: a WhatsApp turn holds the read tools and the acts of
+            # the pack only, so the rules of the web chat are not true there.
+            return tools, held, batch_rules((slug,), run.acts, loader=True), [], leaving
         try:
             rules = _rules_block(found, held, (*before, slug), run.via_loader, ctx,
                                  retired=run.retired, offered=self.offered)

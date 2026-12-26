@@ -2034,6 +2034,13 @@ act, and the member's Confirm button answers it.
    `whatsapp_acts.approving`. The turn names the call and its arguments. The
    first call whose tool and arguments equal the act runs. A call with other
    arguments parks again, so the member sees its own summary.
+   **The same call a second time (task 6852).** The approved call can come
+   again in one run, for example after a rate limit. It parks again, and it does
+   not run. The model reads `EGRESS_REPEAT_PARKED_TEXT`, which says that the first
+   run can have gone through. The summary starts its detail with
+   `EGRESS_REPEAT_NOTE`, so the member knows that Confirm runs the call again.
+   When another act waits already, nothing parks, and the model reads
+   `EGRESS_REPEAT_TEXT`. The rule is the same for a read and for a send.
 5. **The close.** `acts.finish` closes the act `done` when the call ran, and
    `void` with `unused` when it did not. The yes closes with the run.
 

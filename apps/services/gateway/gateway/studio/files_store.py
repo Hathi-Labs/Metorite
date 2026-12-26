@@ -758,3 +758,52 @@ async def put_back(db: Any, *, package_id: str, backup_id: str,
             "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id"),
             "rows": json.dumps([dict(p) for p in places[start:start + SWEEP_LIMIT]])})).rowcount or 0)
     return done
+
+
+#: STU-MCP S3c. An upload that the record let go of may still have its row.
+_CLEAR_COPIES_SQL = (
+    f"DELETE FROM studio_record_files f WHERE f.organization_id = {_BOUND_ORG} "
+    "AND f.package_id = CAST(:pid AS uuid) AND f.id = ANY(ARRAY("
+    f"SELECT b.id FROM studio_backup_files b WHERE b.organization_id = {_BOUND_ORG} "
+    "AND b.backup_id = CAST(:bid AS uuid) AND b.object_id <> ALL(CAST(:stay AS uuid[]))))"
+)
+#: Each render keeps its number. :func:`renew_renders` gives the new one.
+_PUT_COPY_BACK_SQL = (
+    f"INSERT INTO studio_record_files (package_id, {_FILE_COPY_COLUMNS}) "
+    "SELECT CAST(:pid AS uuid), id, object_id, record_id, field_key, name, mime, size_bytes, "
+    "content, created_by, created_at, app_version, source, object_key, sha256 "
+    f"FROM studio_backup_files WHERE organization_id = {_BOUND_ORG} "
+    "AND backup_id = CAST(:bid AS uuid) AND object_id <> ALL(CAST(:stay AS uuid[]))"
+)
+
+
+async def put_copy_back(db: Any, *, package_id: str, backup_id: str, stay: Sequence[str]) -> int:
+    """STU-MCP S3c. Write each file of the backup *backup_id* back at its old record
+    and field, and answer the count. *stay* holds the tables whose files did not go.
+    ``objects_store.put_copy_back`` runs first, because a file needs its record."""
+    binds = {"pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id"),
+             "stay": list(stay)}
+    await db.execute(text(_CLEAR_COPIES_SQL), binds)
+    return int((await db.execute(text(_PUT_COPY_BACK_SQL), binds)).rowcount or 0)
+
+
+_RENEW_RENDERS_SQL = (
+    "UPDATE studio_record_files f SET app_version = CAST(:version AS integer) "
+    f"FROM studio_backup_files b WHERE b.organization_id = {_BOUND_ORG} "
+    "AND b.backup_id = CAST(:bid AS uuid) AND b.object_id <> ALL(CAST(:stay AS uuid[])) "
+    f"AND f.organization_id = {_BOUND_ORG} AND f.package_id = CAST(:pid AS uuid) "
+    "AND f.id = b.id AND f.app_version = CAST(:was AS integer)"
+)
+
+
+async def renew_renders(db: Any, *, package_id: str, backup_id: str, stay: Sequence[str],
+                        was: int, version: int) -> int:
+    """STU-MCP S3c. Give each render that was current at the backup the number *version*,
+    and answer the count. An older one keeps its number, so the app makes it again.
+
+    ⚠️ A viewer opens a render of the live version. So the caller asks
+    ``objects_store.same_reach`` first: a render of then may print a value that is
+    closed now."""
+    return int((await db.execute(text(_RENEW_RENDERS_SQL), {
+        "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id"),
+        "stay": list(stay), "was": was, "version": version})).rowcount or 0)

@@ -206,6 +206,9 @@ def test_each_product_caller_names_an_author_and_only_persist_tool_is_exempt() -
         # STU-ART (task 6523): the graphics routes keep the map of names in the draft, as the member.
         ("apps/services/gateway/gateway/routes/studio/art.py", "_keep", "_draft_author(user)"),
         ("apps/services/gateway/gateway/routes/studio/art.py", "delete_asset", "_draft_author(user)"),
+        # STU-MCP S3c (task 6509): the restore of a backup writes the old version to the draft.
+        ("apps/services/gateway/gateway/routes/studio/backups.py", "_restore",
+         "_draft_author(user)"),
         (routes, "_create_checked", "_draft_author(user)"),
         # Task 5554 (STU-CF-EX): the install of a reference app saves its files as the session member.
         (routes, "_create_template_draft", "_draft_author(user)"),

@@ -2,6 +2,8 @@
 
 **5a to 5e and 5d-2 are 🔨 BUILT, dark behind `WORKFLOW_STUDIO_WRITE_ORGS` (2026-12-25, tasks 6686 to 6690 and 6774).** The default is empty, and the six slices have no migration. 5d is the server part, and 5d-2 is the editor.
 
+**5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. 5f-2, 5f-3a, 5f-3b and 5f-3c are 📋 SPEC'D.
+
 Tier: HIGH
 
 Gate: AGENT-SAFE. The flip is OWNER-GATE
@@ -34,6 +36,13 @@ Task: 6538
 | **5d** | 6689 | HIGH | 🔨 BUILT, dark. The step takes values of the record. The card shows the final values, and the approval binds them. Server only |
 | **5d-2** | 6774 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a value of the record |
 | **5e** | 6690 | HIGH | 🔨 BUILT, dark. The workflow helper of Mira can add the step. It adds create actions only, never a delete |
+| **5f-1** | 6821 | HIGH | 🔨 BUILT, dark. A workflow starts only when one field of the record gets one value. Server only |
+| **5f-2** | 6847 | STANDARD, UI | 📋 SPEC'D. The editor sets the condition, and the helper names it. It needs 5f-1 and 5d-2 |
+| **5f-3a** | 6855 | HIGH | 📋 SPEC'D, first of the three. The owner is told of each match that ends with no card |
+| **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
+| **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
+
+The flag flip waits for 5f-3a and 5f-3b. It also waits for task 6850, the race of two first cards that make the personal project of one person.
 
 ## 5a, the stop limit
 
@@ -230,3 +239,90 @@ The offer is no security boundary. The save, the publish, the card and the write
 - The reply does not say that another switch of 5b is off. The form of the step says it.
 
 **Fences**: `test_workflows_record_offer.py` and `test_workflows_record_offer_r8.py` (R8).
+
+## 5f, the condition on the record
+
+Verified against code on 2026-12-25. This section is slice 5f-1, task 6821. `routes/workflows/record_condition.py` holds the condition. The approval and the write are those of 5b.
+
+**What a person gets.** The trigger says "Status becomes Approved". The owner of the workflow gets a card when a claim becomes approved. Each other edit of the claim starts nothing and takes no place.
+
+```json
+{"source": "studio", "event_type": "studio.record.updated",
+ "filter": {"package_id": "<app A>", "object": "claim",
+            "when": {"field": "status", "value": "Approved"}}}
+```
+
+1. **The shape.** `when` holds one field and one value. It needs the app, the list, and the event type of a created or an updated record. The types are `text`, `select`, `number`, `date` and `checkbox`.
+2. **The meaning is "becomes".** Each of these facts must be true:
+   - The history row of this write names the field, and its new value matches.
+   - For an updated record, the row has an old value, and that value does not match.
+   - The record holds the value now.
+   - No later history row changed the same field. A later change has its own event, so a late event starts no second run.
+3. **A missing fact starts nothing.** Examples are a write with no history row, another row, no old value, a fault and a timeout.
+4. **The compare** is `studio_rules.guard_holds`, the compare of the state machine. No second one exists.
+5. **The reader is the owner of the workflow**, through `record_values.open_source`, the reader of 5d. It refuses an unknown, sensitive, secret-named, computed or hidden field. The refusal comes before the read of the record. The owner of the app gets the same refusal.
+6. **The order at the door.** First the trigger matches. Then the owner may hear the event, and the condition holds. Then come the pause, the limit of 5a, the cap of 5b and the start.
+7. **Two triggers.** One true condition starts one run. A matching trigger with no condition starts the run at each change.
+8. **The cost.** The reads of one event have their own sessions and one deadline of 1 second. The workflows of one owner share one read. A lost connection stops one workflow only.
+9. **The history.** A change that does not match writes no row. A condition that cannot be read writes one plain row in 60 seconds. A paused workflow writes no such row, because the door asks for the pause first.
+10. **A match with no free place** writes one row for each change. The row holds the ids of the app, the record and the history row. The limit of 5a, the cap of 5b and a rush of runs give such a row. 5f-3a tells the owner, and 5f-3b builds the later start from it. A match that meets the cap at the gate has a run row with the same three ids.
+11. **The write asks again**, in its own transaction and before the claim. The card does not ask. One enabled trigger must answer for the run:
+   - Its condition became true in the change that started the run (`workflow_runs.change_id`).
+   - Its field holds the value now, or the last change of the field is an earlier write of this same run. The history row names the run (`via_id`).
+
+   Else the run ends as `cancelled` with `condition_gone`, and nothing is written. The condition of another trigger never lets an old card write. A trigger with no condition answers for the run when it matches the event.
+12. **The save.** A new or changed condition needs the flag and the owner of the workflow. The field must pass rule 5, and the value must fit it. Else the answer is 422, or 403 for another member. A bad app id gives 422 too. A stored condition that did not change saves with the flag off too.
+13. **A copy.** A copy for another owner takes a condition only when it passes the save check as that owner. Else the copy has no such trigger.
+14. **No value in another place.** No log, run row, pause or skipped row holds the value.
+
+**The flag off.** A stored condition starts nothing. A trigger with no condition behaves as before and sends the same number of statements, with the flag on or off.
+
+### Acceptance
+
+1. An edit of a pending claim starts no run and writes no row.
+2. A change from pending to approved starts exactly one run. Another edit of an approved claim starts none.
+3. Two fast changes start one run, also when the first event is late.
+4. A record that is created with the value starts one run.
+5. A claim that goes back before the yes gives no record, and the run says `condition_gone`. The same holds when the claim gets the value of another trigger of the workflow.
+6. The save and the door refuse a sensitive, secret-named, computed or hidden field, for the app owner too.
+7. A signed webhook with the source `studio` starts nothing on a trigger with a condition.
+8. An event of one organization never reads a record of another one.
+9. A lost connection in the reads does not stop a second workflow, and the deadline holds.
+10. Each match with no free place has one row with the three ids.
+11. A trigger with no condition sends the same number of statements as before.
+12. A value can come, go and come back before the first event is read. Then the late event starts nothing, and the last one starts one run.
+13. A run with two approved writes does its second write after its first one moved the field. A person who changes the field between them stops it.
+
+### Commands
+
+```bash
+uv run pytest tests/unit/test_workflows_record_condition.py tests/unit/test_studio_record_trigger_filter.py -q
+uv run pytest tests/unit/test_workflows_record_condition_r8.py tests/unit/test_workflows_triggers_r8.py -q
+uv run pytest tests/unit/test_studio_workflow_write_r8.py tests/unit/test_studio_workflow_write_values_r8.py -q
+uv run ruff check apps/services/gateway/gateway/routes/workflows tests/unit/test_workflows_record_condition.py
+uv run mypy apps/services/gateway/gateway/routes/workflows/record_condition.py
+```
+
+The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
+
+**The limits that stay.**
+
+- An import emits no event, so it starts nothing. An import that changes the field again before the door reads can also end the start of the earlier change. A roll-up that changes a parent record emits none for the parent.
+- When the owner edits or adds the condition while a card waits, that run ends as `condition_gone`. It is the safe side.
+- The write check passes when no enabled trigger with a condition hears the event any more, or when one with no condition does. The run then has the rules of 5b.
+- An owner with a row rule reads the history from the last change of a field of that rule. When such a field changes while a card waits, the run ends as `condition_gone`.
+- More than one page of later history rows (`PAGE_MAX`) reads as "a later change". The door then starts nothing, and an earlier write of the run does not count.
+- A trigger on `studio.record.created` only can lose a match. The record is created as approved, goes to pending, and comes back before the door reads the first event. The later change is an update, and this trigger does not hear it.
+- A match that finds no free place at the door does not start later before 5f-3b. One that meets the cap at the gate waits for 5f-3c.
+- A match of a paused workflow is lost and writes no row, as each event of a paused workflow.
+- A fault or a timeout can lose a match. The plain row does not name the record.
+- The change that brings a record into the rows of an owner with a row rule shows no old value. So it starts nothing.
+- A stored condition whose field changed its type or lost its option starts nothing, and the plain row says so.
+- The code reads the record with no lock. A change in the instant of the write comes too late, as in 5d.
+- Each member who reads the workflow reads the value in its trigger, as each other setting.
+
+**Out of scope:** the editor and the helper (5f-2), the message to the owner (5f-3a), the later start (5f-3b) and the repeat (5f-3c). "Or", "is not", a second condition, money, a relation and a deleted record are out too. So is a scan of old records.
+
+**Flag and migration.** The flag is `WORKFLOW_STUDIO_WRITE_ORGS`, read by `core.studio_write_on` only. No migration.
+
+**Fences**: `test_workflows_record_condition.py` and `test_workflows_record_condition_r8.py` (R8).
