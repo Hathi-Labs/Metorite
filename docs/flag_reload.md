@@ -2651,8 +2651,10 @@ the tool and the inputs, and each route answers 404, to a person too. Its one re
 `acb_auth.agent_oauth.studio_migrate_allowed`, which
 `gateway.routes.studio.flags.data_migrate_allowed` calls. It also needs
 `STUDIO_DATA_HANDOVER_ORGS`, and `flag_flip.py` refuses a flip that opens this
-flag while the two files hold different values of that one. A reload applies a
-change. The flip stays OWNER-GATE (`enforcement-flip`), and it waits for S3c.
+flag while the two files hold different values of that one. S3c adds the restore:
+the flag also opens the restore route, the Restore button of the page and
+`studio_restore_data`. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`

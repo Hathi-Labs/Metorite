@@ -619,7 +619,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     Compass: CompassIcon, Computer: DesktopIcon, Contact: IdentificationCardIcon, Copy: CopyIcon,
     CopyX: CopySimpleIcon, CornerDownLeft: ArrowElbowDownLeftIcon,
     CornerDownRight: ArrowElbowDownRightIcon, Cpu: CpuIcon, CreditCard: CreditCardIcon,
-    Crosshair: CrosshairIcon, Currency: CurrencyCircleDollarIcon, Database: DatabaseIcon,
+    Crosshair: CrosshairIcon, Currency: CurrencyCircleDollarIcon, Database: DatabaseIcon, DatabaseBackup: DatabaseIcon,
     Delete: BackspaceIcon, Diff: PlusMinusIcon, Donut: ChartDonutIcon, DoorOpen: DoorOpenIcon, Droplets: DropIcon, Dot: DotIcon,
     Download: DownloadSimpleIcon, Edit: NotePencilIcon, Ellipsis: DotsThreeIcon,
     Eraser: EraserIcon, Expand: ArrowsOutIcon, ExternalLink: ArrowSquareOutIcon, Eye: EyeIcon,
