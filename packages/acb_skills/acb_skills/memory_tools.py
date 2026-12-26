@@ -386,10 +386,10 @@ async def recall_timeline(entity_name: str, query: str) -> str:
 MEMORY_OFF = "(memory is off — nothing was saved)"
 
 
-#: Task 6172: the answer of ``save_episode`` in a chat that not every member
-#: of the organization may read.
-NOT_OPEN_CHAT = ("The timeline is shared with the whole organization, and not "
-                 "everyone may read this chat. Nothing was recorded.")
+#: Task 6172: the answer of a write into a shared store, from a chat that not
+#: every member of the organization may read.
+NOT_OPEN_CHAT = ("This store is shared with the whole organization, and not "
+                 "everyone may read this chat. Nothing was saved.")
 
 
 def _open_chat() -> bool:
@@ -583,6 +583,10 @@ async def save_agent_memory(fact: str) -> str:
         if not _mem0_on():
             _log.info("memory_tools.save_agent_memory_skipped_mem0_off")
             return MEMORY_OFF
+        # Every member who runs this agent reads the store (task 6172).
+        if not _open_chat():
+            _log.info("memory_tools.save_agent_memory_refused_audience")
+            return NOT_OPEN_CHAT
         messages = [
             {"role": "user", "content": f"Remember this for your work: {fact}"},
             {"role": "assistant", "content": f"Saved to agent memory: {fact}"},
@@ -672,6 +676,11 @@ async def save_org_memory(fact: str) -> str:
         if not _mem0_on():
             _log.info("memory_tools.save_org_memory_skipped_mem0_off")
             return MEMORY_OFF
+        # The permission says who may write, and never what they may share
+        # (task 6172).
+        if not _open_chat():
+            _log.info("memory_tools.save_org_memory_refused_audience")
+            return NOT_OPEN_CHAT
         messages = [
             {"role": "user", "content": f"Remember this company-wide fact: {fact}"},
             {"role": "assistant", "content": f"Saved to organisation memory: {fact}"},

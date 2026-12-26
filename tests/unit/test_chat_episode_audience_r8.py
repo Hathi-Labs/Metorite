@@ -20,7 +20,8 @@ Mutations this suite catches (R7):
 * the route passes no ``org_readable``:
   ``test_the_stream_route_passes_the_audience_of_the_chat`` goes red.
 * task 6172, ``_open_chat`` out of ``memory_tools.save_episode``, or True for
-  each run: ``test_the_episode_tool_follows_the_audience`` goes red.
+  each run: ``test_the_episode_tool_follows_the_audience`` goes red. Out of one
+  of the other two tools: ``test_the_two_shared_memories_follow_the_audience``.
 * ``_bind_org_room`` keeps the parent's value for a run that states its own
   room: ``test_a_run_inside_an_open_chat_states_its_own_audience`` goes red.
 
@@ -229,6 +230,34 @@ def test_a_run_inside_an_open_chat_states_its_own_audience(stores) -> None:
     assert asyncio.run(inside()) is True, "the outer run gets its value back"
     assert asyncio.run(_tool_in_run("no run around")) and stores["episodes"] == []
     assert executor.run_is_org_readable() is False
+
+
+@pytest.mark.parametrize("open_chat", [False, True])
+def test_the_two_shared_memories_follow_the_audience(monkeypatch, open_chat: bool) -> None:
+    """Task 6172. The agent memory and the org memory have the same readers as
+    the graph, or almost the same. Mem0 is on here, and off by default."""
+    import acb_memory
+    from acb_skills import memory_tools
+    from orchestrator import executor
+
+    saved: list[str] = []
+
+    async def write(scope: str, *_a: Any, **_kw: Any) -> None:
+        saved.append(scope)
+
+    monkeypatch.setattr(acb_memory, "add_scoped_memories", write)
+    monkeypatch.setattr(acb_memory, "org_scope", lambda: "org:a")
+    monkeypatch.setattr(memory_tools, "_mem0_on", lambda: True)
+
+    async def turn() -> list[str]:
+        memory_tools._set_memory_agent_name("orchestrator")
+        executor._bind_org_room(False, open_chat)
+        return [await memory_tools.save_agent_memory("x"),
+                await memory_tools.save_org_memory("x")]
+
+    answers = asyncio.run(turn())
+    assert len(saved) == (2 if open_chat else 0)
+    assert (answers == [memory_tools.NOT_OPEN_CHAT] * 2) is not open_chat
 
 
 def test_the_stream_route_states_the_audience_of_the_run() -> None:
