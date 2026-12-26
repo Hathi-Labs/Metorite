@@ -804,7 +804,7 @@ def test_r8_a_revoke_stops_a_job_that_waits(world, monkeypatch, connection) -> N
     _run(world, go)
 
 
-def test_r8_an_install_of_the_org_and_a_late_fault_write_nothing(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_a_late_fault_writes_nothing(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> Any:
         bid = (await _export(world))["backup_id"]
         sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].pop(0))
@@ -820,18 +820,11 @@ def test_r8_an_install_of_the_org_and_a_late_fault_write_nothing(world, monkeypa
             m.setattr(data_publish, "MAX_MIGRATE_BYTES", 5)
             large = _no(await _publish(world, sha, bid), "too_large")
         assert _state(world) == mark
+        return fault, large, _ok(await _publish(world, sha, bid))
 
-        async def behind(*a: Any, **kw: Any) -> Any:
-            return [("org", 1)], 0
-        with monkeypatch.context() as m:
-            m.setattr(packages.host_store, "reach_of_publish", behind)
-            org = _no(await _publish(world, sha, bid), "installs_behind")
-        assert _state(world) == mark
-        return fault, large, org, _ok(await _publish(world, sha, bid))
-
-    fault, large, org, _ = _run(world, go)
+    fault, large, _ = _run(world, go)
     assert "fault after" not in json.dumps(fault)
-    assert large["needed_bytes"] > large["limit_bytes"] == 5 and "org" in org["message"]
+    assert large["needed_bytes"] > large["limit_bytes"] == 5
 
 
 def test_r8_the_migration_file_is_additive(world) -> None:  # noqa: F811

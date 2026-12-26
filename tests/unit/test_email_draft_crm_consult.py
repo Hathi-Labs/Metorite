@@ -23,9 +23,11 @@ async def test_the_crm_consult_carries_the_members_email(monkeypatch) -> None:
     import orchestrator.executor as executor
 
     calls: list[tuple[str, dict]] = []
+    orgs: list[Any] = []
 
     async def fake_run_agent(agent: str, payload: dict, *_a: Any, **_k: Any) -> dict:
         calls.append((agent, dict(payload)))
+        orgs.append(_k.get("organization_id"))
         return {"answer": "Deal Acme AMC is in Negotiation."}
 
     async def plan(*_a: Any, **_k: Any) -> list[dict[str, str]]:
@@ -37,13 +39,21 @@ async def test_the_crm_consult_carries_the_members_email(monkeypatch) -> None:
     draft = AsyncMock(return_value="Hi Alice")
     monkeypatch.setattr(drafting, "_llm_draft_reply", draft)
 
-    out = await asyncio.wait_for(drafting._orchestrate_draft(
-        _EMAIL, "", "", "owner@a.test", account_id="acct-1"), 5.0)
+    from acb_common.db import bind_tenant, release_tenant
+
+    token = bind_tenant("org-of-the-mailbox")
+    try:
+        out = await asyncio.wait_for(drafting._orchestrate_draft(
+            _EMAIL, "", "", "owner@a.test", account_id="acct-1"), 5.0)
+    finally:
+        release_tenant(token)
 
     assert out == "Hi Alice"
     assert calls == [("crm-assistant", {
         "message": "Where is the Acme deal?", "user_email": "owner@a.test",
     })]
+    # The consult acts in the bound org of the request or rule run (task 6833).
+    assert orgs == ["org-of-the-mailbox"]
     context = draft.await_args.kwargs.get("context", "")
     assert "Negotiation" in context
 
