@@ -285,6 +285,43 @@ class TestTheOutboundWire:
         assert "org_slug" not in seen["body"]
         assert "source" not in seen["body"]
 
+    def test_a_tier_change_forwards_the_session_actor_and_no_org(self, wired, monkeypatch):
+        """PLN-3. Mutation: take ``actor_email`` from the body -> red."""
+        seen = self._seen_for(monkeypatch, body={"changed": True})
+
+        r = _client(PERSON).post(
+            "/seats/tier",
+            json={"member_email": "target@customer.example", "seat_tier": "pro"},
+        )
+
+        assert r.status_code == 200
+        assert seen["url"].endswith("/registry/seats/tier")
+        assert seen["auth"] == f"Bearer {DEPLOYMENT_KEY}"
+        assert seen["body"] == {
+            "actor_email": "admin@customer.example",
+            "member_email": "target@customer.example",
+            "seat_tier": "pro",
+        }
+
+    def test_a_cancel_forwards_the_session_actor(self, wired, monkeypatch):
+        seen = self._seen_for(monkeypatch, body={"cancelled": True})
+        r = _client(PERSON).post(
+            "/seats/tier/cancel", json={"member_email": "target@customer.example"})
+        assert r.status_code == 200
+        assert seen["url"].endswith("/registry/seats/tier/cancel")
+        assert seen["body"] == {
+            "actor_email": "admin@customer.example",
+            "member_email": "target@customer.example",
+        }
+
+    def test_a_tier_change_that_names_an_actor_is_refused(self, wired, monkeypatch):
+        seen = self._seen_for(monkeypatch)
+        r = _client(PERSON).post("/seats/tier", json={
+            "member_email": "t@customer.example", "seat_tier": "pro",
+            "actor_email": "boss@customer.example"})
+        assert r.status_code == 400
+        assert "url" not in seen
+
 
 # ══ done-when 5 · the Console's verdict surfaces through the relay ════════════
 

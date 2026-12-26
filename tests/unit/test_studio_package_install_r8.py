@@ -1034,6 +1034,11 @@ def test_r8_the_owner_maps_roles_at_each_scope_and_the_audit_holds_counts(rworld
         }
 
     got = _run(rworld, go)
+    # SHARE-1g-1 adds keys beside these, and `test_studio_install_roles_r8.py` holds them.
+    new = {"map_hash", "gone", "can", "core", "changed", "reach"}
+    for name in ("empty", "group", "private", "read", "clear"):
+        assert new <= set(got[name][1])
+        got[name] = (got[name][0], {k: v for k, v in got[name][1].items() if k not in new})
     base = {"scope": OPS, "version": 1, "roles": [*_ROLED, "+editor"]}
     assert got["empty"] == (200, {**base, "role_map": {}})
     want = {"clerk": sorted([ANA_LOW, OPS]), "+editor": [ENG]}

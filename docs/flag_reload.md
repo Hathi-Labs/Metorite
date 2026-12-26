@@ -1533,8 +1533,11 @@ With the flag off, no act reads or writes the two columns of the rule. An act
 from before a flip on has no protection. A flip off and on again is safe: each
 status write between the two ends the older act.
 
-⚠️ Do not flip it before part 2b of task 6501 is live. Until then, nobody sends
-a label again that the mail server refused.
+The same flag turns on the sweep of part 2b (`automation/label_sweep.py`). In
+each sync cycle it sends a label again that the mail server refused.
+
+⚠️ Do not flip it before part 2b of task 6501 is on production. §6.6 lists what
+must be true first ("Before the flag goes on").
 
 Its one reader is
 `gateway.routes.email.automation.stale_labels.stale_label_on`. Each sync asks
@@ -2390,7 +2393,9 @@ the four CRM set-up packs for an org that has `crm-records`
 (`one_assistant_context.md` §10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
 is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
 asks it at the start of each run, so a reload applies to the next run. The routes
-`/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3). Any
+`/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
+An assignment of a Projects task to a retired agent starts no run. The draft consult of
+Email and the lookups of the notes copilot run the one assistant with read tools only. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
@@ -2608,6 +2613,17 @@ and the door answers as before. Its one reader is
 door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
 change. The owner approves the flip.
 
+`STUDIO_CORE_WRITES_ORGS` opens the core writes of a Studio app
+(`ai_studio_rows/BRAIN-8c.md`). For each listed org, a package asks to change a
+CRM deal or to add a project task (`crm.update_deal`, `projects.create_task`).
+The member who uses it approves a card each time, and the write runs as that
+member. `*` lists every org, and the default is empty. Empty means the catalog
+lists none, and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_writes_allowed`, and each request asks it. The
+reader also needs `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and
+`APP_REQUESTS_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
 (`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may
 back up its records and files. The MCP edge shows `studio_export_data`, which
@@ -2660,8 +2676,15 @@ sensitive a field is (`ai_studio_rows/SHARE-2.md`, task 6585). For each listed
 org, a field takes `sensitivity` and a grant takes `reveal`. `*` lists every
 org, and the default is empty. Empty means that a publish with a new
 `sensitivity` or `reveal` is refused. Its one reader is
-`acb_common.studio_flags.field_sensitivity_on`. The object store asks it at each
-publish, so a reload applies to the next one.
+`acb_common.studio_flags.field_sensitivity_on`.
+
+The object store asks it at each publish, and the build prompt at each turn. So a
+reload applies to the next one.
+
+⚠️ **It depends on `STUDIO_APP_ROLES_ORGS`.** With no roles, no grant gives a value to a
+person, and only the owner reads it. So open the roles first, for the same orgs. The window
+"Who can use this app" (SHARE-1g-2) must be on each box too. Mira sends the owner to
+"the sharing of the app", and that window is the place.
 
 A stored level binds with the flag on or off, and no publish without the flag
 changes it. When you close the flag, each stored level stays. The flip stays
@@ -2682,12 +2705,18 @@ has `reveal`.
 - A publish refuses a filter, sort, group or measure over a `restricted` field in a view. A
   view of a draft from before the raise stops the publish that raises the level. Remove it first.
 - The publish answer, the publish cards and the consent of an install name each role that can now
-  read a sensitive field, and each level that goes down. An object that turns open shows its
+  read a sensitive field. They also name each level that goes down. An object that turns open shows its
   `personal` fields to every member who reaches the app, and they name that too.
 
-⚠️ **SHARE-2c-2c must be on each box too.** It is open. The build prompt of Mira in the product
-then explains `sensitivity`, `reveal` and `access`. The answer of `studio_publish` to an outside
-agent then names what the publish opened.
+⚠️ **SHARE-2c-2c must be on each box too.** It is built (task 6729). For an org on both lists, the build
+prompt of Mira explains `sensitivity`, `reveal` and `access`, from her next turn. She marks a
+salary or a bank account, and she says who can read it. She asks one question before she closes
+an open object of a published app.
+
+For each other org, her prompt does not change. An outside agent reads the same rules in its guide, with the flag on or off.
+
+⚠️ **SHARE-2c-2d is open** (it waits for task 6516). The answer of `studio_publish` to an outside
+agent then names what the publish opened. Until then, that agent does not see it.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no
@@ -3229,9 +3258,12 @@ asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
 `WORKFLOW_STUDIO_WRITE_ORGS` is the switch of a workflow that writes to a
-Studio app (`ai_studio_rows/BRAIN-5.md`, tasks 6686 and 6687). For each listed
-org, a run that a record change started may write one record, after the yes of
-the owner of the workflow. One workflow holds at most 5 open cards. One workflow
+Studio app (`ai_studio_rows/BRAIN-5.md`, tasks 6686, 6687 and 6689). For each
+listed org, a run that a record change started may write one record, after the yes
+of the owner of the workflow. The write can take values of the record that
+changed (5d).
+
+One workflow holds at most 5 open cards. One workflow
 also starts at most 20 runs in 60 seconds from Studio record events, and at most
 500 in a day. `*` lists every org, and the default is empty. Empty writes
 nothing from an event run, and sets no limit on record events.

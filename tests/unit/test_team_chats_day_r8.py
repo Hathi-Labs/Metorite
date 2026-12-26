@@ -258,6 +258,23 @@ async def test_only_a_named_reader_gets_a_group(ns) -> None:  # noqa: F811
     assert await _chats(ns, "asha", messages=True) == []
 
 
+async def test_the_tool_gives_the_two_groups_of_three_that_the_member_reads(ns, gateway) -> None:  # noqa: F811
+    """FO-75 done-whens 1 and 2 (task 5108, D251). The third group of the same
+    org is not named, and no id and no word of it comes. Each message links."""
+    a = await _dispatch(ns, "asha")
+    b = await _group(ns, "asha", "ben", title="Accounts")
+    await _fill(ns, b, [_msg("a1", _at(9), "the bill is paid")])
+    third = await _group(ns, "ben", title="Payroll")
+    await _fill(ns, third, [_msg("p1", _at(9), "the salary list")])
+    text = await _ask(ns, "asha", "team_chats_day", day=_start().date().isoformat())
+    for chat, key, body in ((a, "d1", "the secret box is late"), (b, "a1", "the bill is paid")):
+        assert body in text and f"/team-chats/{chat}?message={_mid(ns, key)}" in text
+    for word in ("Payroll", "salary", third):
+        assert word not in text, word
+    other = await _ask(ns, "ben", "team_chats_day", day=_start().date().isoformat())
+    assert "the salary list" in other and "Dispatch" not in other, "the positive control"
+
+
 # ── Items 1, 4, 5 and 8: the chat tool ──────────────────────────────────────
 
 async def test_the_tool_marks_the_chat_and_gives_the_day(ns, gateway) -> None:  # noqa: F811

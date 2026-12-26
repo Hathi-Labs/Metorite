@@ -1551,6 +1551,15 @@ def _bodies(w: Any) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
     }
 
 
+def test_r8_half_of_a_surrogate_pair_opens_no_card(rworld) -> None:
+    """BRAIN-8c P3-3. UTF-8 cannot write the character, so the digest raised."""
+    w, before = rworld, _studio_runs(rworld)
+    status, body = _run(w, lambda: _delegated(
+        w.a, ANA, w.pkg, "add", {"data": {**_DATA, "site": "a\ud800"}}))
+    assert (status, body[0]["code"]) == (422, "bad_args")
+    assert _studio_runs(w) == before
+
+
 @pytest.mark.parametrize("action,cls", [("add", "B"), ("change", "B"), ("remove", "C")])
 def test_r8_a_delegated_write_runs_only_after_the_card_and_runs_the_stored_call(
         rworld, action, cls) -> None:

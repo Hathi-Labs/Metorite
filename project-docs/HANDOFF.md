@@ -1112,11 +1112,10 @@ line — never reclaim a number by deleting the other entry.
 
 ### H-73 · CP-7's per-member cap rests on an identity the member controls · [AGENT+OWNER]
 - **Metorite:** #12. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `grep -n "x-cc-member" apps/services/gateway/gateway/routes/v1_compat.py`
-  → a `request.headers.get(...)` hit means the member identity is still taken
-  from the inbound request, and this is open. A hit that reads it from a
-  verified session means somebody fixed it, and CP-7's engine can proceed.
-- **Added:** 2026-08-28 · WS-31 CP-7 slice 1. **Updated:** 2026-09-23.
+- **Check:** `grep -n -A 12 "^KNOWN_GAPS" tests/unit/test_member_paths_send_proof.py`. A row in `KNOWN_GAPS` means that a path to the
+  Router still names no proven member, and this is open. The unsigned
+  `x-cc-member` stays on purpose, for reports only (PLN-6a, task 1285).
+- **Added:** 2026-08-28 · WS-31 CP-7 slice 1. **Updated:** 2026-12-25.
 
 ### H-74 · mypy is strict over a tree nobody has swept — 1508 errors · [AGENT]
 - **Metorite:** #270. The task holds the full entry (moved 2026-10-27, D118).

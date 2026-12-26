@@ -135,6 +135,11 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   `POST /registry/orgs/rename` and the gateway's rename door joined them on
   2026-10-27 (CP-8). They are the "Organization name" panel on the Access
   tab.
+  `POST /registry/seats/tier` and `POST /registry/seats/tier/cancel` joined them
+  on 2026-12-25 (PLN-5b, `seat_plans.md` §11.2). They are "Change tier" and
+  "Cancel change" in the roster, and only an org with two or more seat tiers
+  shows them. `src/lib/seatTiers.ts` holds the rules and the words. After such a
+  write the page reads `GET /billing/summary` again, and it does not reload.
   `POST /catalog/decide/try` joined them on 2026-09-23 (CP-13b). It is the
   "Try a decision" panel on `/tiers`, and it never calls the customer door.
   `POST /catalog/transcribe/try` and `POST /catalog/vision/try` joined them on
