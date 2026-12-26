@@ -24,7 +24,7 @@ from gateway.routes import integrations_connections as registry
 
 ORG = "00000000-0000-0000-0000-0000000000a1"
 ME, OTHER = "me@ob15.test", "other@ob15.test"
-FEATURES = ("email", "calendar", "whatsapp", "integrations", "crm", "knowledge", "projects")
+FEATURES = ("email", "tasks", "whatsapp", "integrations", "crm", "knowledge", "projects")
 ADMIN = "admin:access:manage"
 
 
@@ -168,6 +168,14 @@ async def test_each_page_is_the_one_of_the_console(world) -> None:
             assert got[s.id]["href"] == registry.setup_href_for(s.connector), s.id
 
 
+def test_each_surface_asks_for_a_feature_that_exists() -> None:
+    """No member holds a feature outside the catalog, so its row would show to nobody
+    but a holder of ``*``. The calendar routes and the nav ask for ``feature:tasks``."""
+    from acb_auth.permissions import FEATURES as CATALOG
+
+    assert {f for s in cs.SURFACES for f in s.features} <= set(CATALOG)
+
+
 async def test_a_feature_or_a_live_flag_that_is_off_hides_the_row(world, monkeypatch) -> None:
     assert list(await _rows(_user(features=("email", "whatsapp")))) == ["mail"]
     monkeypatch.setattr(cs, "_live", lambda sid, *_a: sid != "calendar")
@@ -206,11 +214,11 @@ def test_the_step_shows_only_with_the_flag_and_a_surface_of_the_member(world, mo
         return [s.id for s in visible_steps(
             ORG, ME, permission=lambda _p: False, feature=lambda f: f in features)]
 
-    assert cs.STEP_ID in _ids("calendar")
+    assert cs.STEP_ID in _ids("tasks")
     assert cs.STEP_ID not in _ids("email")  # mail has its own step
     assert cs.STEP_ID not in _ids("crm", "projects")  # only an admin can do these
     monkeypatch.setattr(get_settings(), "connect_surfaces_orgs", "", raising=False)
-    assert cs.STEP_ID not in _ids("calendar")
+    assert cs.STEP_ID not in _ids("tasks")
 
 
 def test_each_connector_is_in_the_one_list_with_the_same_scope() -> None:

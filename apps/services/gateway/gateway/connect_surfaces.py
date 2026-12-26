@@ -81,7 +81,8 @@ class Surface:
 SURFACES: tuple[Surface, ...] = (
     Surface("mail", ("email",), "member", "mailbox",
             frozenset({"gmail", "outlook", "imap"}), "mailboxes"),
-    Surface("calendar", ("calendar",), "member", "google_calendar",
+    # The Calendar app has no feature of its own: `feature:tasks` opens it (`nav.ts`).
+    Surface("calendar", ("tasks",), "member", "google_calendar",
             frozenset({"google_calendar", "outlook_calendar"}), "registry"),
     Surface("crm", ("crm",), "org", "zoho", frozenset({"zoho"}), "registry",
             permissions=("admin:access:manage",)),

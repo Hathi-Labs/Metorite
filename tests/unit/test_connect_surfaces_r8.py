@@ -34,7 +34,7 @@ from tests.unit.test_setup_status_r8 import (
 pytestmark = _DB_GATE
 
 FEATURES = [f"feature:{f}" for f in (
-    "email", "calendar", "crm", "knowledge", "projects")]
+    "email", "tasks", "crm", "knowledge", "projects")]
 STEP = "connect_surfaces"
 
 
