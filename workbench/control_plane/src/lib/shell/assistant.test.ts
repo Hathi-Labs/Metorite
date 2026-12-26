@@ -1085,6 +1085,8 @@ describe("the phone opens on the chat (WS-62 CF-2, §4.2, D-CF-2, D-CF-3)", () =
     expect(src).toMatch(/if \(!settled\) return;[\s\S]*decided\.current = true;/);
     expect(src).toContain("helloOpens({ guideAllowed, fresh, hasChats, guideActive })");
     expect(src.match(/decided\.current = true;/g)?.length).toBe(1);
+    // GD-5c: a running guide takes the place of both opens.
+    expect(src).toMatch(/decided\.current = true;\s+if \(touring\) return;/);
     expect(src).toContain('window.sessionStorage.setItem(CHAT_LANDED_KEY, "1");');
     expect(src).toContain('openAssistant({ mode: "full" });');
     expect(read("components/AppShell.tsx")).toContain("useChatFirstLanding(isMobile);");
