@@ -308,7 +308,8 @@ describe("who reads", () => {
   });
 });
 
-/** Mutation 11: drop `old` from `createRolesFlow`. Three tests of this part turn red. */
+/** Mutation 11: drop `old` from `createRolesFlow`. "a read that fails leaves a mark" turns red.
+ *  Mutation 12: let a save start with no new number of `reads`. "a late read" turns red. */
 describe("the owner changes who has the app in the other tab", () => {
   const change = (g: Awaited<ReturnType<typeof open>>) => { g.state.map = { accountant: ["org"] }; };
   it("the list reads again, says nothing about somebody else, and the next save meets no 409", async () => {
@@ -339,6 +340,25 @@ describe("the owner changes who has the app in the other tab", () => {
     expect(g.state.calls.slice(n).filter((c) => c.method === "GET").length).toBeGreaterThan(0);
     await g.flow.add("accountant", "org", "x");
     expect(g.flow.view()).toMatchObject({ problem: null, notice: SAVED_WORDS });
+  });
+  it("a late read never covers the list of a newer save", async () => {
+    const g = await open();
+    let release = () => {};
+    const gate = new Promise<void>((ok) => { release = ok; });
+    let first = true;
+    const flow = createRolesFlow(PKG, "private", { onChange: () => {}, fetchImpl: (async (input: string, init?: RequestInit) => {
+      const answer = await g.fetchImpl(input, init);
+      if (armed && first && !init?.method) { first = false; await gate; }
+      return answer;
+    }) as unknown as typeof fetch });
+    let armed = false;
+    await flow.load();
+    armed = true;
+    const late = flow.refresh();
+    await flow.add("manager", "org", "x");
+    release();
+    await late;
+    expect(flow.view().answer!.map).toEqual({ manager: ["org"] });
   });
   it("a change that waits stays in the list", async () => {
     const g = await open();
