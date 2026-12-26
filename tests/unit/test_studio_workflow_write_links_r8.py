@@ -25,6 +25,8 @@ from sqlalchemy import text
 from tests.unit import _r8_lists as r8_lists
 from tests.unit import test_studio_workflow_write_r8 as base
 from tests.unit import test_studio_workflow_write_values_r8 as vals
+from tests.unit import test_workflows_record_condition_r8 as cond
+from tests.unit import test_workflows_record_loss_r8 as loss
 from tests.unit.test_studio_workflow_write_r8 import (  # noqa: F401
     _DB_GATE,
     OWNER_A,
@@ -101,11 +103,12 @@ def test_a_held_target_and_a_lines_relation_never_copy() -> None:
     assert record_links.link_kind(held) is None and record_links.link_kind(lines) is None
 
 
-def test_the_offer_names_no_link() -> None:
-    """The picker and the helper compare types only, so ``COPIES`` stays plain."""
+def test_the_types_of_the_offer_name_no_link() -> None:
+    """The helper compares types only, so ``COPIES`` stays plain. The editor reads ``links``."""
     assert set(FIELD_TYPES) >= record_links.LINKS
     assert not any(record_values.COPIES[t] for t in record_links.LINKS)
     assert not record_links.LINKS & set(record_values.offer()["types"])
+    assert set(record_values.offer()["links"]["types"]) == record_links.LINKS
 
 
 def test_a_ref_holds_the_plain_uuid_and_a_bad_id_opens_nothing() -> None:
@@ -658,6 +661,43 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         assert set(after) == set(ids) and all(t.startswith(("crm_", "studio_")) for t in after), after
         said = "".join(capfd.readouterr()) + caplog.text + json.dumps(
             [payload for _t, payload in k.events], default=str)
+        assert marker not in said and rid not in said
+
+    def test_a_customer_that_closes_before_the_card_gives_the_owner_one_task(
+            self, k, monkeypatch, capfd, caplog):
+        """BRAIN-5f-3a and 5g-1 together. The record met the condition, and its customer is
+        closed. So the match ends with no card, and one task tells the owner, with no id and
+        no name of the customer."""
+        from gateway.routes.workflows import record_condition, record_loss
+
+        monkeypatch.setattr(record_condition, "BUDGET_S", 20.0)
+        monkeypatch.setattr(record_loss, "SCAN_EVERY_S", 0.0)
+        monkeypatch.setattr(record_loss, "_next", {})
+        app, marker = k.intake[k.org_a], f"zq{uuid.uuid4().hex[:10]}"
+        # The customer is real, and another organization holds it.
+        rid = _company(k, marker, org=k.org_b)
+        wid = _wf(k, _step(k, {"title": "Paid", **_PAY}))
+        _sql(k, "UPDATE workflow_triggers SET config = CAST(:c AS jsonb) "
+                "WHERE workflow_id = CAST(:wid AS uuid)",
+             c=json.dumps(cond._config(app, "Approved", "need")), wid=wid)
+        rec = cond._write(k, app, "request", {"need": "Open", "customer": _id(rid)})[1]
+        wrote = cond._write(k, app, "request", {"need": "Approved"}, rec)
+        capfd.readouterr()
+        caplog.clear()
+        cond._emit(k, app, "request", wrote, changed=("need",))
+        [run] = loss._rows(k, wid)
+        assert (run.status, run.error) == (
+            "cancelled", record_write.words(record_values.LINK_CLOSED, "company"))
+        assert run.trigger_payload[record_loss.WHY] == record_loss.CARD
+        assert _decisions_of(k, str(run.id)) == [] and _written(k) == []
+        assert loss._told(k) == 1 and loss._told(k) == 0
+        [task] = loss._tasks(k)
+        assert f"- {record_loss.SAID[record_loss.CARD]}: 1" in task.description
+        assert _one(k, "SELECT count(*) AS n FROM pm_tasks WHERE source = 'automation' "
+                       "AND created_at >= (SELECT started_at FROM workflow_runs "
+                       "WHERE id = CAST(:r AS uuid))", r=run.id).n == 1
+        said = "".join(capfd.readouterr()) + caplog.text + json.dumps(
+            [dict(run._mapping), dict(task._mapping), k.events], default=str)
         assert marker not in said and rid not in said
 
     def test_a_refusal_names_no_customer(self, k):

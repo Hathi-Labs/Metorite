@@ -801,23 +801,6 @@ class TestTheLostMatchesOnARealDatabase:
         _lose(v, monkeypatch, "full")
         analyze = "ANALYZE workflow_runs, workflow_run_pauses, workflows"
         tables = ("workflow_runs", "workflow_run_pauses")
-        for table in tables:
-            _sql(v, f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
-        _sql(v, analyze)
-        _sql(v, "INSERT INTO workflow_runs (workflow_id, version, trigger_kind, status, "
-                "trigger_payload, delivery_key, organization_id) SELECT r.workflow_id, "
-                "r.version, r.trigger_kind, CASE WHEN i % 2 = 0 THEN 'paused' ELSE r.status END, "
-                "CASE WHEN i % 4 = 0 THEN r.trigger_payload - 'not_started' || "
-                "jsonb_build_object('no_card_since', now() - interval '1 hour') "
-                "WHEN i % 4 = 2 THEN r.trigger_payload - 'not_started' ELSE r.trigger_payload "
-                "END, 'record:many:' || i, r.organization_id "
-                "FROM workflow_runs r, generate_series(1, :n) i", n=many)
-        _sql(v, "INSERT INTO workflow_run_pauses (run_id, node_id, reason, status, resolved_at, "
-                "organization_id) SELECT id, 'wait', 'approval', 'resolved', "
-                "now() - interval '1 day', organization_id FROM workflow_runs "
-                "WHERE delivery_key LIKE 'record:many:%'")
-        if statistics == "fresh":
-            _sql(v, analyze)
         asks = {"wid": wid, "org": v.org_a, "apps": [v.intake[v.org_a][0]]}
 
         def reads(node: dict[str, Any]) -> float:
@@ -836,7 +819,25 @@ class TestTheLostMatchesOnARealDatabase:
                     await db.rollback()
             return out
 
+        # From here, a fault anywhere must turn the autovacuum of the tables on again.
         try:
+            for table in tables:
+                _sql(v, f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
+            _sql(v, analyze)
+            _sql(v, "INSERT INTO workflow_runs (workflow_id, version, trigger_kind, status, "
+                    "trigger_payload, delivery_key, organization_id) SELECT r.workflow_id, "
+                    "r.version, r.trigger_kind, CASE WHEN i % 2 = 0 THEN 'paused' ELSE r.status END, "
+                    "CASE WHEN i % 4 = 0 THEN r.trigger_payload - 'not_started' || "
+                    "jsonb_build_object('no_card_since', now() - interval '1 hour') "
+                    "WHEN i % 4 = 2 THEN r.trigger_payload - 'not_started' ELSE r.trigger_payload "
+                    "END, 'record:many:' || i, r.organization_id "
+                    "FROM workflow_runs r, generate_series(1, :n) i", n=many)
+            _sql(v, "INSERT INTO workflow_run_pauses (run_id, node_id, reason, status, resolved_at, "
+                    "organization_id) SELECT id, 'wait', 'approval', 'resolved', "
+                    "now() - interval '1 day', organization_id FROM workflow_runs "
+                    "WHERE delivery_key LIKE 'record:many:%'")
+            if statistics == "fresh":
+                _sql(v, analyze)
             got = _on_app_role(v, plans)
             assert all(n <= 10 * many for n in got.values()), got
             assert min(got.values()) > 0
