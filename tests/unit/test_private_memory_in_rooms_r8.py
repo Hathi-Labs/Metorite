@@ -1,11 +1,12 @@
 """Task 6173: the private memory of a member and a chat that others read (R8).
 
-Three paths kept or read a member's own memory with no room check:
+Four paths kept or read a member's own memory with no room check:
 
 1. the save that the chat sends when its panel closes
    (``routes/memory.py::add_memories``);
 2. ``POST /copilot/chat``, which also ran in a chat of another member;
-3. the stored native session (``native_session_store.load_turn``).
+3. the stored native session (``native_session_store.load_turn``);
+4. ``POST /agent/run`` and ``/agent/run/async`` (task 6876).
 
 The chats are real rows on the H3 rehearsal catalog, read as the app role
 under FORCE RLS. The memory store is a fake, and the tests hold what reaches it.
@@ -22,7 +23,9 @@ Mutations this suite catches (R7):
   loads its stored session;
 * ``_guard_run_thread`` out of ``copilot_chat``: Bob runs in Alice's chat;
 * ``not _shared_room`` out of ``copilot_chat``: a room gets private memory;
-* the visibility out of ``solo_thread``: an open chat of one loads a session.
+* the visibility out of ``solo_thread``: an open chat of one loads a session;
+* ``_bind_room_memory`` out of a batch route: ``save_memory`` of a run in a
+  shared chat writes to the private memory of the caller.
 
 Run::
 
@@ -32,6 +35,7 @@ Run::
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -367,3 +371,76 @@ async def test_a_plain_run_in_a_room_writes_no_message_and_is_never_solo(
 
 async def _runs(*_a: Any, **_k: Any) -> None:
     return None
+
+
+# ── 5. The two batch routes (task 6876) ─────────────────────────────────────
+
+
+@pytest.fixture
+def batch(monkeypatch):
+    """The real routes, the real identity step of the executor and the real tool."""
+    import acb_memory
+    import orchestrator.executor as executor
+    from acb_skills import memory_tools
+    from gateway.routes import agent
+
+    seen = SimpleNamespace(saved=[], payloads=[])
+
+    async def keep(scope: str, _messages: Any, **_k: Any) -> None:
+        seen.saved.append(scope)
+
+    async def run_agent(name: str, payload: dict, **_k: Any) -> dict:
+        seen.payloads.append(dict(payload))
+        binding = executor._bind_run_identity(payload, name)
+        try:
+            return {"result": await memory_tools.save_memory("Asha likes tea.")}
+        finally:
+            memory_tools._unbind_memory_user_id(binding)
+
+    async def no_run(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(acb_memory, "add_memories_background", keep)
+    monkeypatch.setattr(memory_tools, "_mem0_on", lambda: True)
+    monkeypatch.setattr(executor, "run_agent", run_agent)
+    monkeypatch.setattr(agent, "_refuse_if_another_run_is_active", no_run)
+    # The module may hold the real grant check from an earlier import.
+    monkeypatch.setattr(agent, "assert_can_run_agent_in_session", no_run)
+
+    async def call(path: str, sid: str | None, org: str) -> list[str]:
+        seen.saved.clear()
+        req = agent.AgentRunRequest(
+            agent="orchestrator", thread_id=sid,
+            payload={"message": "Hi", "user_email": _ALICE, "user_id": _ALICE})
+        if path == "sync":
+            out = await agent.run_agent_sync(req, user=_user(_ALICE, org))
+            assert out.result == "Memory saved.", out
+        else:
+            jobs = BackgroundTasks()
+            await agent.run_agent_async(req, jobs, user=_user(_ALICE, org))
+            # The job runs in a context of its own, as after a sent answer.
+            await asyncio.create_task(jobs(), context=contextvars.Context())
+        return list(seen.saved)
+
+    seen.call = call
+    return seen
+
+
+@pytest.mark.parametrize("path", ["sync", "async"])
+async def test_a_batch_run_in_a_shared_chat_saves_to_the_room(
+        db, batch, path) -> None:  # noqa: F811
+    async with tenant_engine_scope(_app_dsn(db)):
+        for members, visibility in (((_BOB,), "private"), ((), "org")):
+            sid = _chat(db, org=db.org_a, owner=_ALICE, members=members,
+                        visibility=visibility)
+            assert await batch.call(path, sid, db.org_a) == [f"room:{sid}"]
+            assert _ALICE not in batch.payloads[-1].values()
+
+
+@pytest.mark.parametrize("path", ["sync", "async"])
+async def test_a_batch_run_in_the_members_own_chat_saves_to_the_member(
+        db, batch, path) -> None:  # noqa: F811
+    async with tenant_engine_scope(_app_dsn(db)):
+        own = _chat(db, org=db.org_a, owner=_ALICE)
+        for sid in (own, None):
+            assert await batch.call(path, sid, db.org_a) == [_ALICE]

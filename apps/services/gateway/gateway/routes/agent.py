@@ -1763,7 +1763,7 @@ def _shadow_join_first_message(
 
 async def _guard_run_thread(
     user: UserContext, thread_id: str | None, agent_name: str = "",
-) -> None:
+) -> Any:
     """The room check and the new-chat step of the two run doors with no stream.
 
     H-227, fix round 3 of PR #616. ``POST /agent/run`` and ``/agent/run/async``
@@ -1773,15 +1773,16 @@ async def _guard_run_thread(
     stream door does. The internal service principal has no room to check.
     These doors have no mint, so before H-242 a new thread got its row only
     at the fold. *agent_name* is the run's agent, for the row of a new chat.
+    Returns the room, or None with no thread, no row or a service caller.
     """
     import asyncio
 
     from gateway.routes.workspace import _is_service_caller
 
     if not thread_id:
-        return
+        return None
     if _is_service_caller(user):
-        return
+        return None
     org = getattr(user, "organization_id", None)
     room = await asyncio.to_thread(
         _resolve_room, thread_id, getattr(user, "email", "") or "", org,
@@ -1801,6 +1802,34 @@ async def _guard_run_thread(
     await chat_deleted.refuse_if_deleted(room, thread_id, org)  # task 6075
     await _refuse_forward_thread(thread_id, org)
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
+    return room
+
+
+def _bind_room_memory(
+    room: Any, payload: dict[str, Any], user: UserContext, agent: str,
+    thread_id: str | None,
+) -> None:
+    """Task 6876: a batch run in a chat that others read gets the memory of the room.
+
+    The two batch routes keep the caller's own address in the payload, and the
+    executor makes it the memory id. In a shared chat ``save_memory`` then
+    wrote the facts of the room into the caller's private memory. So the claim
+    goes, and the run takes the id that the stream route binds. In the member's
+    own chat, and with no thread, nothing changes. Fence:
+    ``tests/unit/test_private_memory_in_rooms_r8.py``.
+    """
+    from gateway.rooms import room_reads_as_shared
+
+    if not thread_id or not room_reads_as_shared(room):
+        return
+    from acb_memory import resolve_clearance
+    from acb_skills.memory_tools import _set_memory_user_id
+
+    _drop_identity_claims(payload, user)
+    _set_memory_user_id(resolve_clearance(
+        actor=getattr(user, "email", "") or "", agent_name=agent, thread_id=thread_id,
+        shared=True, organization_id=getattr(user, "organization_id", None),
+    ).write)
 
 
 #: The answer of a web door to a thread that holds a forwarded WhatsApp turn
@@ -6287,7 +6316,7 @@ async def run_agent_sync(
     await assert_can_run_agent_in_session(user, agent, req.thread_id)
     # H-227 fix round 3: the room check of the stream route, and the new-chat
     # step before the run's first row.
-    await _guard_run_thread(user, req.thread_id, agent)
+    room = await _guard_run_thread(user, req.thread_id, agent)
     # H-201 part 3: the same live-run guard as the stream route. The thread id
     # is client input, and a run on it must not supersede another person's.
     if req.thread_id:
@@ -6298,6 +6327,7 @@ async def run_agent_sync(
     # H-337: a claim that names another member goes. An API caller's own
     # claim stays, because this route sets no memory id of its own.
     _drop_identity_claims(req.payload, user, keep_own=True)
+    _bind_room_memory(room, req.payload, user, agent, req.thread_id)
     run_id = req.run_id or str(uuid.uuid4())
 
     try:
@@ -6359,7 +6389,7 @@ async def run_agent_async(
     await assert_can_run_agent_in_session(user, agent, req.thread_id)
     # H-227 fix round 3: the room check of the stream route, and the new-chat
     # step before the run's first row.
-    await _guard_run_thread(user, req.thread_id, agent)
+    room = await _guard_run_thread(user, req.thread_id, agent)
     # H-201 part 3: the same live-run guard as the stream route. The thread id
     # is client input, and a run on it must not supersede another person's.
     if req.thread_id:
@@ -6381,6 +6411,7 @@ async def run_agent_async(
             # watches this run (AUTO-7a). The mark makes the MCP gate count
             # no member, so a write of an outside app is refused, never run
             # with no card, and no card waits for an answer.
+            _bind_room_memory(room, req.payload, user, agent, req.thread_id)
             with no_person_scope():
                 await run_agent(agent, req.payload, run_id=run_id,
                                 thread_id=req.thread_id, model=req.model,
