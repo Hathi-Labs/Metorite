@@ -348,6 +348,8 @@ export function capabilityLabel(capability: string): string {
   const [domain, , ...rest] = capability.split(":");
   const slug = rest.join(":");
   if (!slug) return capability;
+  // A role grants the whole family, so the server names it with a star.
+  if (slug === "*") return domain === "agents" ? "All agents" : "All connected apps";
   const pretty = slug
     .split("-")
     .map((w) => (w.length <= 3 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
