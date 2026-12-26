@@ -28,6 +28,8 @@ from fastapi import HTTPException
 from gateway.routes.studio import click_write
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from tests.unit._door_clock import hold_door_clock
+
 ORG_A = "org-a"
 ORG_B = "org-b"
 ANA = "ana@alpha.example"
@@ -160,6 +162,7 @@ def test_release_gives_the_key_back(raw: _Raw) -> None:
 
 
 def test_the_cap_of_the_member_refuses_with_a_wait(raw: _Raw, monkeypatch: pytest.MonkeyPatch) -> None:
+    hold_door_clock(monkeypatch)
     monkeypatch.setattr(click_write, "WINDOWS", (door_limiter.Window("minute", 60, 2),))
     codes = [_run(click_write.admit(ORG_A, ANA, str(uuid.uuid4()))) for _ in range(3)]
     assert [c.code for c in codes] == [None, None, click_write.CAPPED]

@@ -7,8 +7,9 @@
 # (sa-aroh-app-test on the test VM, sa-aroh-prod on aroh-prod-1). Root reads them over the REST API
 # with the token of the metadata server. The user acb cannot reach that server
 # (units/aroh-metadata-guard.service). No value is printed, and no value
-# touches the disk outside the five env files and the CA file. One value comes
-# from the VM itself: the secret of the WhatsApp link service (wa_link.sh).
+# touches the disk outside the five env files, the CA file and the key file of
+# the GitHub App (root:acb 0640). One value comes from the VM itself: the
+# secret of the WhatsApp link service (wa_link.sh).
 #
 # Each env file keeps its inode. The gateway sandbox binds the inode of .env
 # at start (deploy/hostinger/AGENTS.md, tests/unit/test_env_inode.py). So the
@@ -21,6 +22,8 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=deploy/gcp/gcp.conf
 . "$GCP_DIR/gcp.conf"
+# shellcheck source=deploy/gcp/envfile.sh
+. "$GCP_DIR/envfile.sh"
 umask 077
 
 require_aroh_vm
@@ -246,6 +249,82 @@ if ca="$(fetch sql-server-ca)"; then
   note "wrote $AROH_ETC/sql-server-ca.pem"
 else
   missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
+fi
+
+# The GitHub App (task 6868, GITHUB_APP.md). Two metadata keys and six OPTIONAL
+# secrets. aroh-github-app is `on` or `off`, and a missing key is OFF.
+# aroh-github-app-orgs names the orgs: org ids, `none`, or exactly `all`, which
+# renders "*". org_ids refuses "*", so `all` is read here, beside it.
+# The six secrets count only together. A missing or bad one keeps the feature
+# off, names the secret id, and never stops the deploy: no secret at all is the
+# normal state. GITHUB_APP_ENABLED is true only with the key `on` AND all six.
+gh_app="$(md_key instance/attributes/aroh-github-app)" || exit 1
+case "${gh_app:-off}" in on|off) ;; *) fail "aroh-github-app must be on or off" ;; esac
+gh_orgs="$(md_key instance/attributes/aroh-github-app-orgs)" || exit 1
+if [ "$gh_orgs" = all ]; then gh_orgs='*'; else gh_orgs="$(org_ids aroh-github-app-orgs)" || exit 1; fi
+gh_pem="$AROH_ETC/github-app.pem"
+# The loop reads with fetch(), not load(): load() stops the deploy on a bad
+# character, and the key is multi-line, so it does not fit that charset.
+gh_bad=""; gh_none=0; gh_key_gone=false
+for gh_id in github-app-id github-app-slug github-app-client-id github-app-client-secret \
+             github-app-webhook-secret github-app-private-key; do
+  # An answer that is not 200, 403 or 404 is a blip of Secret Manager. Two more
+  # tries, so that one blip does not turn a live feature off.
+  for _ in 1 2 3; do
+    : > "$err_file"
+    gh_v="$(fetch "$gh_id" 2>/dev/null)" || gh_v=""
+    gh_code="$(cat "$err_file")"
+    [ -z "$gh_v" ] || break
+    case "$gh_code" in ""|403|404) break ;; esac
+    sleep 2
+  done
+  # The charset of load(), for the five plain values.
+  [ "$gh_id" = github-app-private-key ] || [[ "$gh_v" =~ ^[A-Za-z0-9._~-]+$ ]] || gh_v=""
+  cache[$gh_id]="$gh_v"
+  [ -z "$gh_v" ] || continue
+  gh_bad="$gh_bad $prefix-$gh_id(${gh_code:+HTTP }${gh_code:-bad value})"
+  case "$gh_code" in
+    404) gh_none=$((gh_none + 1)); [ "$gh_id" != github-app-private-key ] || gh_key_gone=true ;;
+    ""|403) ;;
+    *) break ;;
+  esac
+done
+if [ -z "$gh_bad" ]; then
+  # The file has its owner and its tight mode BEFORE the bytes go in, and it
+  # takes its name only as a whole. The gateway runs as acb and reads it.
+  # Each step is a condition, so a failed write does not stop the deploy.
+  if ! install -m 0640 -o root -g acb /dev/null "$gh_pem.tmp" \
+     || ! cat > "$gh_pem.tmp" <<< "${cache[github-app-private-key]}"; then
+    gh_bad=" $prefix-github-app-private-key(could not write $gh_pem)"
+  elif ! rsa_private_key_ok "$gh_pem.tmp"; then
+    gh_bad=" $prefix-github-app-private-key(not an RSA private key)"
+  elif ! mv -f "$gh_pem.tmp" "$gh_pem"; then
+    gh_bad=" $prefix-github-app-private-key(could not write $gh_pem)"
+  fi
+fi
+cache[github-app-private-key]=""
+gh_enabled=false
+gh_key_path=""
+if [ -z "$gh_bad" ]; then
+  gh_key_path="$gh_pem"
+  [ "${gh_app:-off}" != on ] || gh_enabled=true
+  note "the GitHub App settings are ready: GITHUB_APP_ENABLED=$gh_enabled"
+  if [ "$gh_enabled" = true ] && [ -z "$gh_orgs" ]; then
+    note "!! aroh-github-app is on, but aroh-github-app-orgs names no org: every org stays off"
+  fi
+else
+  # Blank in the cache, so no template line renders a part of the six.
+  for gh_id in github-app-id github-app-slug github-app-client-id github-app-client-secret \
+               github-app-webhook-secret; do cache[$gh_id]=""; done
+  rm -f "$gh_pem.tmp"
+  # The key file goes ONLY when its own secret answers 404: a person deleted
+  # it. All releases share this file, and the .env of the live one may still
+  # name it with the flag on. A refused release or a rollback restarts on that
+  # .env. In each case this render is off, and its .env names no key file.
+  [ "$gh_key_gone" != true ] || rm -f "$gh_pem"
+  if [ "$gh_none" = 6 ]; then gh_bad="no github-app-* secret exists"; else gh_bad="missing or bad:$gh_bad"; fi
+  if [ "${gh_app:-off}" = on ]; then note "!! aroh-github-app is on, but the GitHub App stays off: $gh_bad"
+  else note "the GitHub App is off: $gh_bad"; fi
 fi
 
 # Public self-serve signup (task 6336). `on` renders SELF_SERVE_SIGNUP_ENABLED=true
@@ -509,6 +588,9 @@ declare -A var=(
   [BC_CONNECTOR_ORGS]="$bc_connector_orgs"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
+  [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
+  [GITHUB_APP_ORGS]="${gh_orgs:-}"
+  [GITHUB_APP_KEY_PATH]="${gh_key_path:-}"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
   [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
   [STREET_MAP_PATH]="$AROH_STREET_MAP"

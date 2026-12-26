@@ -257,6 +257,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
+    # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
+    # approves the flip, so only the operator writes it.
+    "SETUP_CHAT_ORGS",
     # WS-67 RX-1: the orgs where a chat that read outside mail keeps the writes
     # that a card shows. It moves a guard, so only the operator writes it.
     "HELD_CARD_WRITES_ORGS",
@@ -407,6 +410,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # `EMAIL_` prefix covers it too, and the exact name keeps the fence if that
     # prefix ever narrows.
     "EMAIL_SIGNATURE_TEMPLATES_ORGS",
+    # WS-17 SG-3e: the orgs whose mailboxes keep the last pasted signatures. It
+    # changes the signature of a send, so only the operator writes it.
+    "EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS",
     # WS-63 PZ-33: the orgs that get a summary of each private chat. The job
     # spends the org's AI credits with no request of the member, so only the
     # owner writes it (D-PZ-35). The `ASSISTANT_PROFILE_` prefix below does

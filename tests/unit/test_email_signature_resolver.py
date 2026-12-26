@@ -40,6 +40,7 @@ from unittest.mock import AsyncMock
 import pytest
 from acb_auth.roles import UserContext, UserRole
 from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
 from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.email import draft_body, signature_preview, signature_render
 from gateway.routes.email import signature as sig
@@ -680,7 +681,7 @@ _FLAG_DECLARED = (
 )
 
 
-def flag_reads(source: str) -> list[int]:
+def flag_reads(source: str, flag: str = _FLAG) -> list[int]:
     """The lines that name the flag in code: a string, an attribute or a name.
     A docstring only describes the flag, so it is not a read."""
     tree = ast.parse(source)
@@ -694,32 +695,36 @@ def flag_reads(source: str) -> list[int]:
     lines: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if id(node) not in docs and _FLAG in node.value.lower():
+            if id(node) not in docs and flag in node.value.lower():
                 lines.add(node.lineno)
-        elif ((isinstance(node, ast.Attribute) and node.attr.lower() == _FLAG)
-              or (isinstance(node, ast.Name) and node.id.lower() == _FLAG)):
+        elif ((isinstance(node, ast.Attribute) and node.attr.lower() == flag)
+              or (isinstance(node, ast.Name) and node.id.lower() == flag)):
             lines.add(node.lineno)
     return sorted(lines)
 
 
-def test_templates_on_is_the_one_reader_of_the_flag() -> None:
+@pytest.mark.parametrize(("flag", "reader"), [
+    (_FLAG, "templates_on"),
+    ("email_signature_earlier_custom_orgs", "earlier_custom_on"),
+])
+def test_templates_on_is_the_one_reader_of_the_flag(flag: str, reader: str) -> None:
     """§23.5 (R7). A second reader could disagree with ``templates_on`` on the
     parse, the ``*`` or the bound tenant, and switch one reader on alone."""
     found = {}
     for path in _product_files():
         if path == _SIGNATURE_PY or path in _FLAG_DECLARED:
             continue
-        lines = flag_reads(path.read_text(encoding="utf-8-sig"))
+        lines = flag_reads(path.read_text(encoding="utf-8-sig"), flag)
         if lines:
             found[path.relative_to(_ROOT).as_posix()] = lines
     assert not found, (
-        f"Code outside signature.templates_on reads {_FLAG.upper()}: {found}. "
-        "Call templates_on().")
+        f"Code outside signature.{reader} reads {flag.upper()}: {found}. "
+        f"Call {reader}().")
     source = _SIGNATURE_PY.read_text(encoding="utf-8")
     fn = next(n for n in ast.walk(ast.parse(source))
-              if isinstance(n, ast.FunctionDef) and n.name == "templates_on")
-    reads = flag_reads(source)
-    assert reads, "templates_on no longer reads the flag"
+              if isinstance(n, ast.FunctionDef) and n.name == reader)
+    reads = flag_reads(source, flag)
+    assert reads, f"{reader} no longer reads the flag"
     assert all(fn.lineno <= line <= (fn.end_lineno or fn.lineno) for line in reads), reads
 
 
@@ -1890,11 +1895,19 @@ _CASES = json.loads(
 
 
 @pytest.mark.parametrize("row", _CASES, ids=[r["id"] for r in _CASES])
-def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(row: dict) -> None:
+def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(
+        monkeypatch: pytest.MonkeyPatch, row: dict) -> None:
     """``openingBody`` of the Email app must answer "is this signed?" as
     ``_signed_draft`` does. Else the box shows a second signature, or it hides
     one that the server adds."""
     old = tuple(row.get("earlier", ()))
+    if "htmls" in row:
+        # The resolver names these texts of the pasted signatures of the row.
+        _flag(monkeypatch, "*")
+        _pasted_flag(monkeypatch, "*")
+        found = sig._with_earlier(sig.SignatureForms(row["pasted"], row["pasted"]),
+                                  [{"html": h} for h in row["htmls"]]).earlier
+        assert tuple(signature_text(f) for f in found) == old
     # The resolver gives a form of one line only when the renderer joined it.
     assert all("\n" in form or signature_render._SEP in form for form in old)
     boxes = {"pasted": sig.SignatureForms(row["pasted"], row["pasted"], earlier=old)}
@@ -2201,6 +2214,17 @@ _OLD_FULL, _OLD_SHORT = (signature_text(signature_render.render(x, _FIELDS)[0])
 _NEW_FULL = signature_text(signature_render.render("classic", _NEW)[0])
 
 
+#: A pasted signature with the text of ``_OLD_FULL``.
+_PASTED = ('<table><tr><td><b>Jane Doe</b></td></tr><tr><td>Head of Sales</td></tr><tr><td>'
+           'Acme Works</td></tr><tr><td><a href="tel:+919845012345">+91 98450 12345</a></td></tr>'
+           '</table><img src="https://img.acme.test/logo.png" alt="">')
+
+
+def _pasted_flag(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", value,
+                        raising=False)
+
+
 def _edited(reply_mode: str = "full", mode: str = "template", **over: Any) -> SimpleNamespace:
     row = _template(reply_mode, fields=_NEW, mode=mode)
     row.earlier_renders = [_OLD]
@@ -2480,10 +2504,10 @@ async def test_sg3d_each_writer_puts_a_blank_line_above_the_signature(
                 assert sig.html_holds_a_form(after, html)
 
 
-def _sg3d_texts() -> Iterator[tuple[str, bool]]:
-    """Texts from parts that a mail can hold, in many orders. True: the old
-    form ends the new text under a blank line, and no sign of a quote header is
-    above. A first copy of the old form holds a phone number of three groups,
+def _sg3d_texts() -> Iterator[tuple[str, str]]:
+    """Texts from parts that a mail can hold, in many orders. The second value
+    is the old form when it ends the new text under a blank line and no sign of a quote header is above, or
+    ``""``. A first copy of the old form holds a phone number of three groups,
     and that is a sign too."""
     plain = ["", "Hi.", "Thanks,", "I wrote last week:", "> Hi.", _OLD_FULL,
              _OLD_SHORT, "Ravi Kumar", "On Mon, Kim wrote:\n> Hi.", *_NO_HEADERS]
@@ -2495,24 +2519,31 @@ def _sg3d_texts() -> Iterator[tuple[str, bool]]:
             [*quotes, "Still true?", "PS: yes."]):
         start = "\n\n".join(p for p in (first, second) if p)
         body = "\n\n".join(p for p in (start + gap + form, last) if p)
-        yield body, (form in (_OLD_FULL, _OLD_SHORT) and last in quotes and first in plain
-                     and first not in (_OLD_FULL, _OLD_SHORT)
-                     and (gap == "\n\n" or not start))
+        yield body, form if (
+            form in (_OLD_FULL, _OLD_SHORT) and last in quotes and first in plain
+            and first not in (_OLD_FULL, _OLD_SHORT) and (gap == "\n\n" or not start)) else ""
 
 
 @pytest.mark.parametrize("kind", ["new", "reply"])
 @pytest.mark.parametrize("mode", ["template", "custom"])
+@pytest.mark.parametrize("pasted", [False, True], ids=["layout", "pasted"])
 async def test_sg3d_a_text_that_main_signs_is_signed_or_ends_with_the_old_form(
-        monkeypatch: pytest.MonkeyPatch, mode: str, kind: str) -> None:
-    """The forms with no earlier one sign as main."""
-    name = {"layout": "classic", "fields": {"name": "Ravi Kumar"}}
-    head = await _forms(monkeypatch, _edited(mode=mode, earlier_renders=[_OLD, name]),
-                        "Jane, by hand")
+        monkeypatch: pytest.MonkeyPatch, mode: str, kind: str, pasted: bool) -> None:
+    """The forms with no earlier one sign as main. A pasted old form (SG-3e)
+    has one text, and a pasted name never counts."""
+    _pasted_flag(monkeypatch, "*")
+    old = [_OLD, {"layout": "classic", "fields": {"name": "Ravi Kumar"}}]
+    if pasted:
+        # The last one is a part of some texts, and it holds no contact fact.
+        old = [{"html": _PASTED}, {"html": "Old words.<br><br>Ravi Kumar"}, {"html": _OLD_SHORT}]
+    head = await _forms(monkeypatch, _edited(mode=mode, earlier_renders=old), "Jane, by hand")
     main, kept = replace(head, earlier=()), 0
     for body, shows_the_old_form in _sg3d_texts():
         want = drafting._signed_draft(main, body, kind)
         got = drafting._signed_draft(head, body, kind)
-        if got != want:
+        if pasted and shows_the_old_form != _OLD_FULL:
+            assert got == want, body
+        elif got != want:
             assert got == body and shows_the_old_form, body
             kept += 1
         else:
@@ -2610,3 +2641,143 @@ async def test_sg3d_with_the_flag_off_and_with_no_row_nothing_changes(
         sent = await _send(monkeypatch, _Db("<p>Jane</p>", row), body, None)
         assert (sent["body_text"], sent["body_html"]) == build_signed_bodies(
             "<p>Jane</p>", body, None)
+
+
+# ── 14. SG-3e: a text from before an edit of a PASTED signature ─────────────
+
+_TENANT, _ELSE = (f"{n * 8}-1111-4111-8111-111111111111" for n in "12")
+
+
+@pytest.mark.parametrize("kind", sig.SIGNATURE_KINDS)
+@pytest.mark.parametrize("mode", ["custom", "template"])
+async def test_sg3e_a_send_keeps_the_old_pasted_signature_and_its_html(
+        monkeypatch: pytest.MonkeyPatch, mode: str, kind: str) -> None:
+    assert signature_text(_PASTED) == _OLD_FULL
+    _flag(monkeypatch, "*")
+    body = f"Hi Kim.\n\n{_OLD_FULL}\n\nOn Mon, Kim wrote:\n> Hi."
+    row = _edited(mode=mode, earlier_renders=[{"html": _PASTED}])
+    signed = {}
+    for value in ("", "*"):
+        _pasted_flag(monkeypatch, value)
+        signed[value] = await _send(monkeypatch, _Db("<p>Jane, by hand</p>", row), body, None, kind)
+    assert signed["*"]["body_text"] == body
+    assert signed["*"]["body_html"].count(_PASTED) == 1
+    assert "by hand" not in signed["*"]["body_html"] and "Director" not in signed["*"]["body_html"]
+    assert signed["*"]["body_html"].index(_PASTED) < signed["*"]["body_html"].index("Kim wrote")
+    # Off, the mail is the one of a row that holds no pasted entry.
+    none = _edited(mode=mode, earlier_renders=None)
+    want = await _send(monkeypatch, _Db("<p>Jane, by hand</p>", none), body, None, kind)
+    assert signed[""] == want and want["body_text"] != body
+
+
+@pytest.mark.parametrize(("templates", "custom", "on"), [
+    ("*", "*", True), ("*", _TENANT, True), ("", "*", False), ("*", "", False),
+    ("*", _ELSE, False), (_ELSE, "*", False),
+])
+async def test_sg3e_the_flag_needs_the_flag_of_the_layouts_too(
+        monkeypatch: pytest.MonkeyPatch, templates: str, custom: str, on: bool) -> None:
+    _flag(monkeypatch, templates)
+    _pasted_flag(monkeypatch, custom)
+    token = bind_tenant(_TENANT)
+    try:
+        assert sig.earlier_custom_on() is on
+        db = _Db("New", _edited(mode="custom", earlier_renders=[{"html": _PASTED}]))
+        assert (await sig.signature_forms(db, _ACC)).earlier == ((_PASTED,) if on else ())
+        # The flag adds no query.
+        assert len(db.sql) == (2 if templates == "*" else 1)
+    finally:
+        release_tenant(token)
+
+
+async def test_sg3e_an_old_entry_gets_the_clean_of_a_save(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signature from before SG-1 was never cleaned."""
+    _pasted_flag(monkeypatch, "*")
+    bad = ('<p onclick="x()">Jane Doe</p><script>steal()</script><p>Lead 98450 1'
+           '<img src="http://img.acme.test/a.png"><a href="javascript:x()">Site</a></p>')
+    forms = await _forms(monkeypatch, _edited(mode="custom", earlier_renders=[{"html": bad}]))
+    [old] = forms.earlier
+    assert old == sig.clean_signature_html(bad) != bad
+    for word in ("onclick", "script", "http:", "javascript"):
+        assert word not in old
+    # Plain text stays, and the send escapes it.
+    forms = await _forms(monkeypatch, _edited(
+        mode="custom", earlier_renders=[{"html": "Jane & Co\nLead 98450 1"}]))
+    assert forms.earlier == ("Jane & Co\nLead 98450 1",)
+
+
+@pytest.mark.parametrize("entry", [
+    {"html": None}, {"html": 3}, {"html": ""}, {"html": "<b>Jane Doe</b>"}, {"html": "Jane | Lead"},
+    {"html": f"Jane{signature_render._SEP}Lead"}, {"html": '<img src="https://x.test/a.png">'},
+    # The text of the signature of now finds the signature of now.
+    {"html": "<i>New</i><br>Lead 98450 1"},
+    # No contact fact in the text: a member types these lines too.
+    {"html": "<p>Best regards,</p><p>Ravi Kumar</p>"},
+    {"html": '<img src="https://x.test/7.png">Best regards,<br>Ravi Kumar'},
+    {"html": 'Ravi Kumar<br><a href="https://contoso.com/7">My site</a>'},
+    {"html": "Ravi Kumar<br>Lead"}, {"html": "Dr. Ravi Kumar, Ph.D.<br>Lead, etc."},
+])
+async def test_sg3e_an_entry_that_never_counts(
+        monkeypatch: pytest.MonkeyPatch, entry: dict[str, Any]) -> None:
+    _pasted_flag(monkeypatch, "*")
+    row = _edited(mode="custom", earlier_renders=[entry])
+    assert (await _forms(monkeypatch, row, "New<br>Lead 98450 1")).earlier == ()
+
+
+@pytest.mark.parametrize("line", [
+    "98450 1", "9-8.4(5)0/+1", "+91\u00a098450\t12345", "\u0967\u0968\u0969\u0967\u0968\u0969",
+    "98450\u201112345", "98\u201045\u201301\u201223", "24.12.2026", "ravi@contoso", "@ravi", "www.contoso", "WWW.CONTOSO", "(www.contoso.com)",
+    "HTTPS://CONTOSO", "See http://x-y.co.in, please",
+])
+async def test_sg3e_a_contact_fact_in_the_text_makes_an_old_one_count(
+        monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    _pasted_flag(monkeypatch, "*")
+    form = f"Ravi Kumar<br>{line}"
+    row = _edited(mode="custom", earlier_renders=[{"html": form}])
+    forms = await _forms(monkeypatch, row, "New")
+    assert forms.earlier == (form,)
+    body = f"Yes.\n\nRavi Kumar\n{line}"
+    assert drafting._signed_draft(forms, body, "reply") == body
+
+
+@pytest.mark.parametrize("line", [
+    "v.kumar", "Dt.sales", "Dr.med", "m.tech", "contoso.com", "mail.contoso.com/ravi",
+    "Acme 360", "Ravi 24x7", "98450", "98450<br>12345", "9845x0123", "98,45,01", "awww.nice",
+    "www.", "http://", "https",
+])
+async def test_sg3e_a_line_that_a_member_also_types_is_no_contact_fact(
+        monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    _pasted_flag(monkeypatch, "*")
+    row = _edited(mode="custom", earlier_renders=[{"html": f"Best regards,<br>{line}"}])
+    forms = await _forms(monkeypatch, row, "New")
+    assert forms.earlier == ()
+    body = "Yes.\n\nBest regards,\n" + line.replace("<br>", "\n")
+    assert drafting._signed_draft(forms, body, "reply") == f"{body}\n\nNew"
+
+
+async def test_sg3e_a_markup_that_does_not_parse_never_stops_a_send(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_html: str) -> str:
+        raise AssertionError("bad markup")
+
+    _pasted_flag(monkeypatch, "*")
+    monkeypatch.setattr(sig, "clean_signature_html", broken)
+    row = _edited(mode="custom", earlier_renders=[{"html": _PASTED}])
+    assert (await _forms(monkeypatch, row, "New")).earlier == ()
+
+
+def test_sg3e_each_writer_of_the_pasted_signature_calls_the_seam() -> None:
+    """A file with SQL that sets ``email_assistant_settings.signature`` calls
+    ``keep_pasted``. Else an old draft gets a second signature.
+    The scan reads string literals, as the fence of the settings table does."""
+    writes = re.compile(r"(?:INSERT INTO email_assistant_settings \([^)]*\bsignature\b"
+                        r"|UPDATE email_assistant_settings\b.*\bsignature =)")
+    found = []
+    for path in _product_files():
+        source = path.read_text(encoding="utf-8-sig")
+        if "email_assistant_settings" in source and any(
+                isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and writes.search(" ".join(n.value.split())) for n in ast.walk(ast.parse(source))):
+            found.append(path.name)
+            assert "await keep_pasted(" in source, path
+    assert found == ["assistant.py"]

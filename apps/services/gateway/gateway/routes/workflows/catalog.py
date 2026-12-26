@@ -245,9 +245,11 @@ def record_write_for(organization_id: str | None) -> dict[str, Any] | None:
     sentence of the first other switch that is off, or None when the step can
     run. ``secret_names`` holds the words that make a field key a secret, whole
     parts and pairs: a card never shows such a value, so the run stops there.
-    ``record_write`` owns all three, so the editor says what a run says. This
-    is the offer and no check: each run and each write asks again."""
-    from gateway.routes.workflows import record_write  # late: it imports service seams
+    ``values`` says which fields of the record a step can take (BRAIN-5d-2,
+    ``record_values.offer``). Those two modules own each word, so the editor says
+    what a run says. This is the offer and no check: each run and each write asks again."""
+    # Late: they import service seams.
+    from gateway.routes.workflows import record_values, record_write
 
     if not studio_write_on(organization_id):
         return None
@@ -257,6 +259,7 @@ def record_write_for(organization_id: str | None) -> dict[str, Any] | None:
         "blocked": None if code is None else record_write.WORDS[code],
         "secret_names": {"parts": sorted(record_write._SECRET_PARTS),
                          "pairs": list(record_write._SECRET_PAIRS)},
+        "values": record_values.offer(),
     }
 
 
