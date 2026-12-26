@@ -49,6 +49,8 @@ describe("what a role opens", () => {
   it("a CRM app says that nobody but the owner changes records, and offers no role that changes nothing", () => {
     const crm = roles("crm");
     expect(crm.core).toBe(true);
+    // `core` is true for an app that reads only another app too (BRAIN-9b), so the reason names that case.
+    expect(CORE_LINE).toMatch(/CRM records, tasks or the records of another app/);
     expect(sectionWords(crm, LABELS)).toEqual([CORE_LINE, "People with no role here do not see these records: Job. A role still decides what a person sees.",
       "Everyone who has the app sees these records: Material."]);
     expect(shownRoles(crm)).toEqual(["manager", "site_crew", "accountant"]);
