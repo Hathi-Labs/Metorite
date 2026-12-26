@@ -18,7 +18,7 @@ In this row, app A gives the records and app B reads them.
 - **The rule.** A member who does not own B saves in B when each read of another app is open for a copy. Each version of B counts, as today.
 - **Open for a copy.** Two things must be true of the object that B reads:
   - The live version of A exports it with the mark.
-  - The marked entry holds each field that any version of A ever exported of this object. An old tab can hold a field that a newer version of A no longer gives. The fields of the old versions are the raw names in `exports`, and not the answer of `exported_fields`.
+  - The marked entry holds each field that any version of A ever exported of this object. A prepared version counts from the press on. An old tab can hold a field that a newer version of A no longer gives. The fields of the old versions are the raw names in `exports`, and not the answer of `exported_fields`.
 - **Two versions of A must agree.**
   - The live version closes. So a removed mark stops the next save of B.
   - The version of A that the member reads now opens. It must hold the mark too, with the same field rule. So a mark waits for the approval of the install.
@@ -28,7 +28,7 @@ In this row, app A gives the records and app B reads them.
 - **One seam.** `package_host.viewer.core_app` gives the answer to the door, the upload and `package.can`. No second check is added.
 - **The words.** The install card of A says that other apps can keep a copy of the fields. A new mark, or a wider marked entry, asks for a new approval.
 - **What it sends.** An app with exports that sends nothing itself says "Nothing, except what other apps can read". The old words "Nothing leaves this app" were false for it.
-- **The publish dialog.** A new mark or a wider marked entry gives "lets other apps keep a copy of «Name» in «Customers»". The cut of the list never hides it. A mark that goes gives "stops new copies of". The answer of an outside publish has `copied`, beside `exported` of BRAIN-9d.
+- **The publish dialog.** A new mark or a wider marked entry gives "lets other apps keep a copy of «Name» in «Customers»". The cut of the list never hides it. A mark that goes gives "stops new copies of". The answer of an outside publish has `copied`, beside `exported` of BRAIN-9d. So has the card of a prepared version (STU-MCP S3d).
 - **The flag.** `STUDIO_APP_EXPORTS_ORGS`, as BRAIN-9a. With the flag off, the strict rule holds.
 
 ## Limits

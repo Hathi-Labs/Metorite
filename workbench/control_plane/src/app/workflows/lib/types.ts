@@ -250,7 +250,12 @@ export type RecordWrite = {
   blocked: string | null;
   /** The words that make a field key a secret: a whole part, or a pair anywhere. The gateway owns them. */
   secret_names?: { parts: string[]; pairs: string[] };
+  /** BRAIN-5d-2. Which fields of the record a step can take. Absent: the form takes fixed values only. */
+  values?: RecordValueRules;
 };
+
+/** The rules of `record_values.py`: the types that copy, the events with values, the rule kinds that compute a field. */
+export type RecordValueRules = { types: string[]; events: string[]; computing: string[] };
 
 export type GeneratedModule = {
   name: string;

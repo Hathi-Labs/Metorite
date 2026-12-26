@@ -68,14 +68,35 @@ export function tierRow(row: SeatRow, tiers: readonly SeatTier[]): SeatRow {
   return { ...row, seats: tier ? [tier.plan_slug] : [] };
 }
 
-/** The words of the badge on a row. With tiers, an app seat follows: "Unassigned · Aroh". */
+/** The product name of the app that this seat opens, or null when it is no app seat. */
+function appName(slug: string): string | null {
+  return slug === "aroh" ? brandFor("aroh").product_name : null;
+}
+
+/**
+ * The words of the badge on a row. An app seat is named: "Unassigned · Aroh" with
+ * tiers. With one tier, "Seated · Aroh", or "Aroh" for a member with that seat only.
+ */
 export function seatBadge(row: SeatRow, tiers: readonly SeatTier[]): string {
-  if (!isTiered(tiers)) return isSeated(row) ? "Seated" : "Unassigned";
+  if (!isTiered(tiers)) {
+    if (!isSeated(row)) return "Unassigned";
+    const apps = row.seats.flatMap((s) => appName(s) ?? []);
+    return [...(apps.length < row.seats.length ? ["Seated"] : []), ...apps].join(" · ");
+  }
   const tier = tierOf(row, tiers);
   const more = row.seats
     .filter((s) => s !== tier?.plan_slug)
-    .map((s) => (s === "aroh" ? brandFor("aroh").product_name : s));
+    .map((s) => appName(s) ?? s);
   return [tier?.display_name ?? "Unassigned", ...more].join(" · ");
+}
+
+/**
+ * The words of the button that frees `slug`. The Console lets an admin free an app
+ * seat from this tab, so the button says it: "Release" alone reads as the main seat.
+ */
+export function releaseLabel(slug: string | undefined): string {
+  const app = appName(slug ?? "");
+  return app ? `Release ${app}` : "Release";
 }
 
 /** The change that waits for this member. Emails match with no regard to case. */
@@ -300,14 +321,18 @@ export function releaseWriteWords(
   const problem = refusal(status, body, who);
   if (problem) return { kind: "problem", text: problem };
   const isTier = tiers.some((t) => t.plan_slug === slug);
+  const app = appName(slug);
+  const named = app ?? (isTier ? planName(slug, tiers) : null);
+  const name = named ? `${named} ` : "";
   if ((body as { released?: unknown } | null)?.released === false) {
     // They can hold another tier now, so the words promise nothing.
-    const name = isTier ? `${planName(slug, tiers)} ` : "";
     return { kind: "done", text: `${who} held no ${name}seat any more, so nothing changed.` };
   }
-  const free = `${who} holds no ${isTier ? `${planName(slug, tiers)} ` : ""}seat now.`;
+  const free = `${who} holds no ${name}seat now.`;
   let next = "They stay on the roster.";
-  if (!isCorePlan(offered)) next = "They stay on the roster and can be reassigned.";
+  // The tab assigns no app seat, so it promises none.
+  if (app) next = "They stay on the roster.";
+  else if (!isCorePlan(offered)) next = "They stay on the roster and can be reassigned.";
   else if (isTier) {
     // Which tier it is depends on an invite, so the words do not name one.
     next = "If a seat is free, the next sign-in can take one.";

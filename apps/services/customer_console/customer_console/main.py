@@ -12839,6 +12839,20 @@ def _record_paid_failure(
     )
 
 
+@app.post("/v1/ai/allowed")
+def ai_allowed(_caller: ServingCaller) -> dict[str, bool]:
+    """May this organization use AI now? Task 6836.
+
+    For a call of a box that goes to a vendor directly, such as speech-to-text.
+    🔴 The dependency is the whole check: ``ServingCaller`` refuses a closed
+    organization with the same 403 as each door that serves AI. So there is one
+    rule (``capabilities_of(state).can_use_ai``) and no second one here.
+
+    It writes no usage row, reads no balance and places no hold. It names no
+    organization, and its answer is not a promise for a later call."""
+    return {"use_ai": True}
+
+
 @app.post("/v1/decide")
 def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     """Answer typed questions about a state, gate the call, and meter tokens.

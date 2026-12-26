@@ -1100,6 +1100,27 @@ def test_r8_a_field_that_an_old_version_exported_must_be_in_the_marked_entry(cop
     assert _run(w, go) == [READ_ONLY, READ_ONLY, SAVED]
 
 
+def test_r8_a_prepared_version_of_a_counts_from_the_press_on(copies) -> None:
+    """STU-MCP S3d. A version of A that waits for a press gives one more field. No tab ran it,
+    so it stops no save. From the press on, it does. Mutation: ``_COPY_TERMS_SQL`` reads each
+    version -> red."""
+    w = copies
+
+    async def go() -> list[Any]:
+        await _mark(w)
+        _admin(w, "INSERT INTO app_versions SELECT (jsonb_populate_record(v, jsonb_build_object("
+                  "'version', 99, 'prepared', true, 'manifest', CAST(:d AS jsonb)) || CASE WHEN to_jsonb(v) ? 'id' "
+                  "THEN jsonb_build_object('id', gen_random_uuid()) ELSE '{}'::jsonb END)).* FROM app_versions v "
+                  "WHERE v.app_id = CAST(:p AS uuid) AND v.version = 1",
+               p=w.stock, d=json.dumps(_stock(w.stock_id, [_give(*GIVEN, "cost", copy=False)])))
+        waits = await _save(w)
+        _admin(w, "UPDATE app_versions SET prepared = false WHERE app_id = CAST(:p AS uuid) AND version = 99",
+               p=w.stock)
+        return [waits, await _save(w)]
+
+    assert _run(w, go) == [SAVED, READ_ONLY]
+
+
 @pytest.mark.parametrize("core", ["crm.list_deals", "projects.list_tasks"])
 @pytest.mark.parametrize("old", [False, True], ids=["now", "old version"])
 def test_r8_a_mark_opens_no_app_that_reads_the_core(copies, core, old) -> None:

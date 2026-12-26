@@ -49,6 +49,7 @@ import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -457,7 +458,7 @@ def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches
     after = _catalog()
     assert after.pop("record_write") == {
         "open_cards_max": record_write.OPEN_CARDS_MAX, "blocked": None,
-        "secret_names": _hidden_fields()["names"]}
+        "secret_names": _hidden_fields()["names"], "values": _record_values()["values"]}
     assert after == before
     # `*` is each org, and a session with no org gets nothing.
     switches("*")
@@ -468,6 +469,96 @@ def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches
 def _hidden_fields() -> dict[str, Any]:
     """The cases that ``studioWrite.test.ts`` runs over ``cardHides``."""
     return json.loads((_FORM_RULES.parent / "hiddenFields.json").read_text(encoding="utf-8"))
+
+
+def _record_values() -> dict[str, Any]:
+    """The rules and the cases that ``recordValues.test.ts`` runs over the picker (BRAIN-5d-2)."""
+    return json.loads((_FORM_RULES.parent / "recordValues.json").read_text(encoding="utf-8"))
+
+
+def test_the_picker_reads_a_value_as_the_gateway_reads_it() -> None:
+    """One file of cases for the form of a value and of its source.
+
+    Mutation: let ``record_refs._REF`` take a space, or drop the set test of ``source_of``."""
+    from gateway.routes.workflows.engine import record_refs
+
+    for case in _record_values()["forms"]:
+        config = {"data": {"to": case["value"]}}
+        assert record_refs.references(config).get("to") == case["key"], case
+        assert (record_refs.problem({**config, "source": _record_values()["sources"][0]["source"]})
+                is None) is (case["key"] is not None or not record_refs.holds_mark(config)), case
+    for case in _record_values()["sources"]:
+        assert (record_refs.source_of({"source": case["source"]}) is not None) is case["ok"], case
+
+
+def test_the_picker_knows_each_kind_of_rule_that_computes_a_field() -> None:
+    """``StudioObject.computed`` decides, so a new kind of rule that computes turns this red.
+
+    Mutation: drop ``LOOKUP`` from ``record_values.COMPUTING``."""
+    from types import SimpleNamespace
+
+    from acb_common import studio_rules
+    from gateway.routes.workflows.record_values import COMPUTING
+    from gateway.studio.objects_store import StudioObject, computed_targets
+
+    kinds = {v for k, v in vars(studio_rules).items() if k.isupper() and isinstance(v, str)}
+    rules = [SimpleNamespace(kind=k, target=k) for k in kinds]
+    computed = StudioObject.computed.fget(SimpleNamespace(constraints=rules))
+    want = _record_values()["values"]["computing"]
+    assert sorted(set(computed)) == sorted(computed_targets(rules)) == sorted(COMPUTING) == want
+
+
+async def _takes(monkeypatch, kind: str, mark: dict[str, Any], value: Any) -> bool:
+    """Ask the two gates of the gateway for one target field: the copy, then the card."""
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.workflows import park, record_values, record_write
+    from gateway.studio import objects_store
+
+    key, parts = mark.get("key", "into"), {"many": False, **mark.get("field", {})}
+    options = {"options": ("a", "b")} if kind in ("select", "multiSelect") else {}
+    source = FieldSpec(key="same", type=kind, **options)
+    into = FieldSpec(key=key, type=kind, **options, **parts)
+    rules = (SimpleNamespace(kind=mark["rule"], target=key),) if "rule" in mark else ()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def listing(name: str, field: FieldSpec, kinds: tuple[Any, ...]) -> Any:
+        return objects_store.StudioObject("o", "p", name, None, "a@b.test", now, now, (field,), kinds)
+
+    target = listing("job", into, rules)
+
+    async def named(*_a: Any, **_k: Any) -> Any:
+        return target
+
+    monkeypatch.setattr(objects_store, "get_object_by_name", named)
+    config = {"package_id": "p", "data": {key: "{{trigger.record.same}}"}}
+    reader = record_values.RecordValues(config, org="o", run_id="r", member="a@b.test")
+    try:
+        found = await reader._fit(
+            None, "job", SimpleNamespace(name="Purchases"), listing("request", source, ()), {"same": value})
+        card = record_write._Card(None, "a@b.test", "p", [], found)
+        return len(await record_write._value_lines(card, target, found.data, change=False)) == 1
+    except park.ParkRefused:
+        return False
+
+
+async def test_the_picker_offers_a_list_exactly_when_the_gateway_takes_the_value(monkeypatch) -> None:
+    """The same cases as ``recordValues.test.ts``, over the real gates. Each type is a target.
+
+    Mutation: drop the ``obj.computed`` test of ``_value_lines``, or the ``fill`` test of ``_said``."""
+    from acb_common.studio_fields import FIELD_TYPES
+    from gateway.routes.workflows.record_values import COPIES
+
+    cases = _record_values()["targets"]
+    assert sorted(cases["samples"]) == sorted(t for t, copies in COPIES.items() if copies)
+    for kind in FIELD_TYPES:
+        for mark in cases["marks"]:
+            if mark.get("only", kind) != kind or kind in mark.get("not", []):
+                continue
+            wants = mark["takes"] and COPIES.get(kind, False)
+            value = cases["samples"].get(kind, "x")
+            assert await _takes(monkeypatch, kind, mark, value) is wants, (kind, mark["why"])
 
 
 def test_the_editor_warns_at_the_fields_that_a_card_hides() -> None:
