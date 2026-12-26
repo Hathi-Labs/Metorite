@@ -334,7 +334,7 @@ SELECT m.id::text, m.media_name
                  WHERE f.organization_id = {_BOUND_ORG}
                    AND f.channel_id = CAST(:cid AS uuid)
                    AND f.state = 'stored')))
- ORDER BY m.sent_at DESC, m.seq DESC
+ ORDER BY m.sent_at DESC NULLS FIRST, m.seq DESC
  LIMIT CAST(:n AS integer)
 """
 
