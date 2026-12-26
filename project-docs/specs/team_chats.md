@@ -410,7 +410,9 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **FILES-3b** | 3 | Mira opens a file and reads it (§7.15.7) | HIGH | FILES-3a | 6784 |
 | **FILES-3c** | 3 | Mira saves files to the chat (§7.15.7) | HIGH, owner answer first | FILES-3b | 6785 |
 | **FILES-4** | 3 | The page shows the picture and the file, and a Files tab (§7.15) | STANDARD, UI, owner preview | FILES-2 | 6748 |
-| **FILES-6** | 3 | An export with media brings its files (§7.15) | HIGH | FILES-1a | 6748 |
+| **FILES-6a** | 3 | The gateway takes the files of an export with media (§7.15.9) | HIGH | FILES-1a | 6839 |
+| **FILES-6b** | 3 | The page opens the zip and sends its files (§7.15.9) | STANDARD, UI | FILES-6a, FILES-4 | 6840 |
+| **FILES-6c** | 3 | Names for older imports, and the documents of an iPhone (§7.15.9) | HIGH | FILES-6a, two real zips | 6841 |
 
 FILES-5 is the bot number. `whatsapp_assistant_channel.md` §5.4 and §5.7 own it.
 
@@ -1159,11 +1161,11 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 
 Fences of 3b: `test_team_chats_pack.py`, `test_team_chats_file_tool.py`, `test_attachment_analyze_image.py` and `test_tool_result_spill.py`. Fences of 3c: `test_email_save_attachment.py`, `test_package_artifacts.py`, `test_held_card_writes.py` and `test_team_chats_files.py`.
 
-FILES-4 and FILES-6 each get their "done when" here from their own audit, before their build.
+FILES-4 gets its "done when" here from its own audit, before its build. §7.15.9 holds the one of FILES-6.
 
 #### 7.15.9 An export brings its files (FILES-6)
 
-**FILES-6a is built dark (task 6839), and the rest is not built. Audited on 2026-12-25: GO-NARROWED.** FILES-6a is the gateway (`routes/team_chats/export_files.py`), and FILES-6b is the page. FILES-6c waits for one real zip of an Android phone and one of an iPhone. Each part is dark behind `TEAM_CHATS_FILES_ORGS`, and needs FILES-1a and FILES-4 on `main`.
+**FILES-6a is built dark (task 6839), and the rest is not built. Audited on 2026-12-25: GO-NARROWED.** FILES-6a is the gateway (`routes/team_chats/export_files.py`), and FILES-6b is the page. FILES-6c waits for one real zip of an Android phone and one of an iPhone. Each part is dark behind `TEAM_CHATS_FILES_ORGS`, and needs FILES-1a on `main`. FILES-6b also needs FILES-4.
 
 **The demo.** An admin who reads the group exports it from the phone with "Include media" and picks the zip. The messages come in, and then a line counts the files. A named reader opens a photo of last month in its message, and asks Mira about it.
 
