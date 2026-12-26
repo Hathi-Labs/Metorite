@@ -169,7 +169,8 @@ model_list:
   # /v1/embeddings on tier-embed. The route stays for the other writers.
   # Mem0 and Graphiti ask the Console Router too (task 6801).
   # ⚠️ Nothing in the repo serves this route on a dev box. With the default
-  # LITELLM_BASE_URL a memory call reaches the gateway, which answers 401. So
+  # LITELLM_BASE_URL a memory call reaches the gateway, which answers 401. The
+  # router of `scripts/dev_up.sh --model` has no embedding model either. So
   # a box with no Console finds no memory, unless the developer runs a LiteLLM
   # proxy with this model (acb_llm.routed.embed_on_router).
   - model_name: text-embedding-3-small

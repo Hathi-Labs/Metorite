@@ -561,8 +561,9 @@ async def embed_on_router(
 
     A box with no Router: a dev box asks ``litellm_base_url``, as
     :func:`image_on_router` does. ⚠️ By default that address is the gateway,
-    and its ``/v1/embeddings`` refuses the LLM key with 401. So memory finds
-    nothing there, unless the developer runs a LiteLLM proxy that serves
+    and its ``/v1/embeddings`` refuses the LLM key with 401. The router of
+    ``scripts/dev_up.sh --model`` has no embedding model either. So memory
+    finds nothing there, unless the developer runs a LiteLLM proxy that serves
     :data:`EMBED_MODEL` and points ``LITELLM_BASE_URL`` at it. Any other box
     is refused (:func:`refuse_direct_arm`). D57.7: nothing falls back.
 
