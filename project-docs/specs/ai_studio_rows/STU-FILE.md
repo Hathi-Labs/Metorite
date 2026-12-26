@@ -120,6 +120,8 @@ The route names no record. A staged row has `record_id` NULL until a create or a
 
 **The release.** A write can change a file field. Then the store sets `released_at = now()` on each **upload** row that the old value named and the new value does not name. The row stays until the sweep, so the org total of Q5 still counts its bytes. A render row stays under the sweep of D13c-3 (`drop_replaced`), so the fences of that row keep their meaning.
 
+**Each file once (task 6735, 2026-12-26).** A list that names one file twice stores it once, in its first place (`objects_store.one_of_each_file`). The rule covers a create, an update and a migration, and the cap of 20 counts the files. A double that is stored already stays until its list changes, so it never reads as a change that a member did not make.
+
 **The card.** Two parts, by the rules of D8 of `AppRequestCard.tsx`:
 
 - **The title holds server words only.** `invoke._run_ask` adds them after `_card_title(ref)`, through the `title` argument of `app_requests.open_request`. For example: "Change a receipt. Attach 1 file (PNG, 2.1 MB)." A write that takes files out adds "Remove 1 file." The type and the size come from the staged rows, never from the screen.

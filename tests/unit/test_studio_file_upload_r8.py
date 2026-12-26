@@ -1069,6 +1069,59 @@ def test_r8_a_many_file_field_refuses_a_21st_file(world) -> None:
     assert len(_data(world, world.r1)["photos"]) == 20
 
 
+def _photos(world: Any, n: int) -> list[str]:
+    async def stage() -> list[str]:
+        return [await _stage(world.a, OWEN, world.pid, world.inv, "photos", content=PNG,
+                             mime="image/png", name=f"{i}.png") for i in range(n)]
+    return _run(world, stage)
+
+
+def _ids(*fids: str) -> list[dict[str, str]]:
+    return [{"id": f} for f in fids]
+
+
+def test_r8_a_write_keeps_each_file_of_a_list_once(world) -> None:
+    """Task 6735. A list that names one file twice, also in another form of the id, stores it once: an update, a
+    create and the action door. The cap counts the files and not the names. Mutation: drop
+    ``one_of_each_file`` from the create or from the update, and this goes red."""
+    f = _photos(world, 23)
+    got = _write(world, "update", {"photos": _ids(f[0], f[1], f[0], f[0].upper(), "{" + f[1] + "}")})
+    assert isinstance(got, objects_store.Record) and got.data["photos"] == _ids(f[0], f[1])
+    assert _data(world, world.r1)["photos"] == _ids(f[0], f[1])
+    made = _write(world, "create", {"title": "New", "photos": _ids(f[2], f[2])})
+    assert isinstance(made, objects_store.Record) and _data(world, made.id)["photos"] == _ids(f[2])
+    assert _door(world, "change", {"id": world.r1, "data": {"photos": _ids(f[1], f[0], f[1])}})[0] == 200
+    assert _data(world, world.r1)["photos"] == _ids(f[1], f[0])
+    # Twenty files and one of them again is twenty files. The one that leaves is released, and no other.
+    got = _write(world, "update", {"photos": _ids(*f[1:2], *f[3:22], f[3])})
+    assert isinstance(got, objects_store.Record), got
+    assert len(_data(world, world.r1)["photos"]) == 20
+    assert _row(world, f[0])["released_at"] is not None
+    assert all(_row(world, x)["released_at"] is None for x in f[1:2] + f[3:22])
+
+
+def test_r8_a_stored_double_stays_until_its_list_changes(world) -> None:
+    """Task 6735. A record from before the rule may hold one file twice. A write of another field, and a form
+    that sends the same list again, change nothing in it: the history names no file field. The next change of the
+    list stores each file once. Mutation: ignore ``before`` in ``one_of_each_file``, and this goes red."""
+    one, two = _photos(world, 2)
+    assert isinstance(_write(world, "update", {"photos": _ids(one)}), objects_store.Record)
+    _admin(world, "UPDATE studio_records SET data = jsonb_set(data, '{photos}', CAST(:v AS jsonb)) "
+                  "WHERE id = CAST(:r AS uuid)", r=world.r1, v=json.dumps(_ids(one, one)))
+
+    def last() -> dict[str, Any]:
+        return _admin(world, "SELECT changes FROM studio_record_changes WHERE record_id = CAST(:r AS uuid) "
+                             "ORDER BY id DESC LIMIT 1", r=world.r1)[0][0]
+
+    assert isinstance(_write(world, "update", {"title": "A"}), objects_store.Record)
+    assert _data(world, world.r1)["photos"] == _ids(one, one) and set(last()) == {"title"}
+    assert isinstance(_write(world, "update", {"title": "B", "photos": _ids(one, one)}), objects_store.Record)
+    assert _data(world, world.r1)["photos"] == _ids(one, one) and set(last()) == {"title"}
+    assert isinstance(_write(world, "update", {"photos": _ids(one, one, two)}), objects_store.Record)
+    assert _data(world, world.r1)["photos"] == _ids(one, two)
+    assert _row(world, one)["released_at"] is None
+
+
 def test_r8_an_append_only_object_claims_on_a_create_and_refuses_each_update(world) -> None:
     async def stage() -> tuple[str, str]:
         return (await _stage(world.a, OWEN, world.pid, world.log, "att"),
