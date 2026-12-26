@@ -29,6 +29,7 @@ from gateway.studio import code_right, data_publish
 
 from tests.unit import test_studio_data_backup_r8 as backup
 from tests.unit import test_studio_file_upload_r8 as upload
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -331,10 +332,9 @@ def test_r8_a_listing_is_no_code_for_a_group(world) -> None:  # noqa: F811
     async def go() -> list[bool]:
         out = []
         for files in ('{"listing.json": "{}"}', '{"lib/a.ts": "1"}', None):
-            with world.p.admin_engine.begin() as c:
+            with world.p.admin_engine.begin() as c, triggers_off(c, "app_versions"):
                 from sqlalchemy import text
                 # The trigger refuses new files of a stored version.
-                c.execute(text("SET LOCAL session_replication_role = replica"))
                 c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'auto', "
                                "files_sha256 = CASE WHEN CAST(:f AS jsonb) IS NULL THEN NULL "
                                "ELSE repeat('a', 64) END "
@@ -535,9 +535,8 @@ def test_r8_a_restore_of_a_code_app_of_a_group_says_what_to_do(world, monkeypatc
         await _install(world, OPS)
         bid, _, _ = await _prepare(world)
         _ok(await _press(world, bid, _ok(await _read(world, bid))))
-        with world.p.admin_engine.begin() as c:
+        with world.p.admin_engine.begin() as c, triggers_off(c, "app_versions"):
             from sqlalchemy import text
-            c.execute(text("SET LOCAL session_replication_role = replica"))
             c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'approved', "
                            "files_sha256 = repeat('a', 64) WHERE app_id = CAST(:p AS uuid)"),
                       {"f": '{"lib/a.ts": "1"}', "p": world.pid})
