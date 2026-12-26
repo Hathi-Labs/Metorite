@@ -391,7 +391,7 @@ def reach(objects: Sequence[LevelObject], levels: Levels) -> dict[str, dict[str,
 
 
 def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[LevelObject],
-               now: Levels, surface: str = SURFACE_APP) -> set[tuple[str, str]]:
+               now: Levels, *, chat: bool = False) -> set[tuple[str, str]]:
     """The sensitive fields that some member with more than one role reads in *after* and not in *before*, when
     no line of :func:`opened` names a role of that member. Each row is an object and a field key. *was* and
     *now* hold the level of each field.
@@ -399,10 +399,15 @@ def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[Level
     It is exact. A member did not read the field when one need of *before* holds none of the roles. So the
     most that such a member can hold is each role out of that need. A role that reads the field alone now has
     a line of its own, so it goes too. More roles never show less, so when that member does not read the field
-    in *after*, no smaller one does. An equal app gives nothing: the same need is still empty."""
+    in *after*, no smaller one does. An equal app gives nothing: the same need is still empty.
+
+    With *chat*, it is the AI chat, and only for a member who read the field in the app before
+    (:func:`chat_opened`). More roles never show less, so the same largest member answers that too."""
     if len(roles := _roles(after)) < 2 or not _has_level(now):
         return set()
+    surface = SURFACE_CHAT if chat else SURFACE_APP
     old, new = (_needs(o, levels, surface) for o, levels in ((before, was), (after, now)))
+    in_app = _needs(before, was, SURFACE_APP) if chat else {}
     out: set[tuple[str, str]] = set()
     for name, own in new.items():
         for key, needs in own.items():
@@ -410,9 +415,12 @@ def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[Level
                 continue
             rest = [r for r in roles if not _shows(needs, (r,))]
             # A field that *before* does not hold showed to nobody.
-            if any(EVERY not in q and _shows(needs, [r for r in rest if r not in q])
-                   for q in old.get(name, {}).get(key, [frozenset()])):
-                out.add((name, key))
+            nobody = [frozenset[str]()]
+            for q in old.get(name, {}).get(key, nobody):
+                most = [r for r in rest if r not in q]
+                if EVERY not in q and _shows(needs, most) and (
+                        not chat or _shows(in_app.get(name, {}).get(key, nobody), most)):
+                    out.add((name, key))
     return out
 
 
@@ -430,7 +438,7 @@ def chat_opened(before: Sequence[LevelObject], was: Levels, after: Sequence[Leve
         return out
     app_was, app_now = readers(before, was), readers(after, now)
     chat_was, chat_now = readers(before, was, SURFACE_CHAT), readers(after, now, SURFACE_CHAT)
-    both = more_roles(before, was, after, now, SURFACE_CHAT) - more_roles(before, was, after, now)
+    both = more_roles(before, was, after, now, chat=True)
     for name in out:
         said = set(opened(app_was.get(name, set()), app_now[name]))
         out[name] = [p for p in opened(chat_was.get(name, set()), chat_now[name])

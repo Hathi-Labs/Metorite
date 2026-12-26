@@ -544,10 +544,18 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
         title["sensitivity"] = "personal"
         _object(d, "invoice")["access"][0]["reveal"] = ["title"]
         other = next(o for o in d["objects"] if o["name"] != "invoice" and not o.get("access"))
-        other["access"] = [{"role": "staff", "read": "all"}]
+        # Task 6886: an open table with a field that was personal all along. Mutation: ``chat_readers`` of the
+        # stored answer, without the key -> red.
+        other["access"] = [{"role": "staff", "read": "all", "reveal": ["fee"]}]
         shut.append(other["name"])
+        chat.append([other["name"], "staff", "fee"])
+
+    def fee(d: Any) -> None:
+        next(o for o in d["objects"] if o["name"] != "invoice" and not o.get("access"))["fields"].append(
+            {"key": "fee", "type": "number", "sensitivity": "personal"})
 
     shut: list[str] = []
+    chat: list[list[str]] = []
     folds: list[int] = []
     declared = packages.store.declared_levels
 
@@ -558,6 +566,7 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
     monkeypatch.setattr(packages.store, "declared_levels", told)
 
     async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, fee), None))
         await _install(world, "org")
         _level(world, "title", "personal")
         bid = (await _export(world))["backup_id"]
@@ -572,8 +581,8 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
         return seen
 
     quiet, opens = _run(world, go)
-    assert quiet["sync"] == {}
-    assert opens["sync"] == {"revealed": [["invoice", "staff", "title"]]}
+    assert quiet["sync"]["chat_readers"] == []
+    assert opens["sync"] == {"revealed": [["invoice", "staff", "title"]], "chat_readers": chat} and chat
     assert quiet["closed_objects"] == [] and opens["closed_objects"] == shut and shut
     assert folds == []
 

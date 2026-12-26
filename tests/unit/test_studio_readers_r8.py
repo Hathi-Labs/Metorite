@@ -124,15 +124,16 @@ def case(rng: random.Random) -> list[dict[str, Any]]:
 
 
 def new_for_a_set(before: dict[Any, set[str]], after: dict[Any, set[str]], stored: dict[str, dict[str, str]],
-                  surface: str = "app") -> set[tuple[str, str]]:
+                  chat: bool = False) -> set[tuple[str, str]]:
     """The sensitive fields that some set of roles reads at the door now and not before, when no role of the
-    set, and no member with no role, got the right alone. So no other line of the card names it."""
-    out = set()
+    set, and no member with no role, got the right alone. So no other line of the card names it. With *chat*, the
+    AI chat of a set that read the field in the app before."""
+    out, surface = set(), "chat" if chat else "app"
     for obj, levels in stored.items():
         for key in (k for k, level in levels.items() if level != "normal"):
             def got(roles: tuple[str, ...], obj: str = obj, key: str = key) -> bool:
                 return key in after[obj, roles, surface] and key not in before.get((obj, roles, surface), ())
-            if any(got(s) and not got(()) and not any(got((r,)) for r in s) for s in SETS):
+            if any(got(s) and (not chat or key in before.get((obj, s, "app"), ())) and not got(()) and not any(got((r,)) for r in s) for s in SETS):
                 out.add((obj, key))
     return out
 
@@ -214,7 +215,7 @@ def test_r8_the_readers_of_random_publishes_equal_the_door(w) -> None:  # noqa: 
                    if levels[k] != "normal" and k in shows[o, () if r == "*" else (r,), "chat"]}
         assert not any(r == "*" for _, r, _ in in_chat)  # an open object gives the chat no sensitive value
         alone = {(o, r, k) for o, r, k in in_chat - chat_rights if (o, r, k) not in new and (o, "*", k) not in new}
-        alone |= {(o, "+", k) for o, k in new_for_a_set(before, shows, stored, "chat") - found}
+        alone |= {(o, "+", k) for o, k in new_for_a_set(before, shows, stored, chat=True)}
         assert set(raw_chat_opened(old, doc)) == alone, (n, objects)
         if old is not None:
             assert set(synced.chat_readers) == alone, (n, objects)

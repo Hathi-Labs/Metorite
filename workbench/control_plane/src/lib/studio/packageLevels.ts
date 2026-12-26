@@ -162,11 +162,16 @@ export function moreRolesOf(before: unknown, was: Levels, after: unknown, now: L
   const sensitive = sensitiveKeys(rows, now);
   if (!sensitive || roles.length < 2) return out;
   const old = needsOf(list(before), was, undefined, chat);
+  // For the AI chat, only a member who read the field in the app before: no line of the app names that one.
+  const inApp = chat ? needsOf(list(before), was) : null;
   for (const [name, own] of needsOf(rows, now, sensitive, chat)) for (const [key, need] of own) {
     if (shows(need, [])) continue;
     const rest = roles.filter((r) => !shows(need, [r]));
-    const had = old.get(name)?.get(key) ?? [new Set<string>()];
-    if (had.some((q) => !q.has(EVERY) && shows(need, rest.filter((r) => !q.has(r))))) out.add(JSON.stringify([name, key]));
+    const nobody = [new Set<string>()];
+    if ((old.get(name)?.get(key) ?? nobody).some((q) => {
+      const most = rest.filter((r) => !q.has(r));
+      return !q.has(EVERY) && shows(need, most) && (inApp === null || shows(inApp.get(name)?.get(key) ?? nobody, most));
+    })) out.add(JSON.stringify([name, key]));
   }
   return out;
 }
@@ -184,8 +189,7 @@ export function openedOf(before: Rights, after: Rights): Rights {
  */
 export function chatOpenedOf(before: unknown, was: Levels, after: unknown, now: Levels): Map<string, Rights> {
   const [appWas, appNow, chatWas, chatNow] = [readersOf(before, was), readersOf(after, now), readersOf(before, was, true), readersOf(after, now, true)];
-  const inApp = moreRolesOf(before, was, after, now);
-  const both = [...moreRolesOf(before, was, after, now, true)].filter((r) => !inApp.has(r)).map((r) => JSON.parse(r) as [string, string]);
+  const both = [...moreRolesOf(before, was, after, now, true)].map((r) => JSON.parse(r) as [string, string]);
   return new Map([...chatNow].map(([name, rights]) => {
     const said = openedOf(appWas.get(name) ?? [], appNow.get(name) ?? []);
     const fresh = openedOf(chatWas.get(name) ?? [], rights)
