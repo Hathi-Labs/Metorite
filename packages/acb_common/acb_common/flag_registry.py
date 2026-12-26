@@ -2081,6 +2081,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_meaning_r8.py.
     email_search_meaning_orgs: str = ""
 
+    # ── A draft from before an edit of a pasted signature (WS-17 SG-3e) ──────
+    #
+    # `email_signature_earlier_custom_orgs` lists the organization ids whose
+    # mailboxes keep the last pasted signatures, or `*` for each one. A draft
+    # with an old one then goes out with one signature. Empty means off, the
+    # default: nothing stores or reads a pasted entry, and the draft gets a
+    # second signature, as before. It counts only where
+    # `email_signature_templates_orgs` also names the org. The one reader is
+    # `gateway.routes.email.signature.earlier_custom_on`, and it fails closed.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart.
+    # A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_signature_resolver.py section 14.
+    email_signature_earlier_custom_orgs: str = ""
+
     # ── Email signature layouts (WS-17 SG-2, email_app_master_plan.md §23.5) ─
     #
     # `email_signature_templates_orgs` lists the organization ids whose
@@ -3146,6 +3160,17 @@ class FlagRegistry(BaseSettings):
     # 🔴 A change on a box is gate `enforcement-flip`.
     sequence_marks_orgs: str = ""
 
+    # ── The setup steps in the chat (onboarding.md OB-5, task 1346) ─────────
+    #
+    # `setup_chat_orgs` lists the organization ids where `home_read` serves the
+    # view `setup`, or `*` for each one. The view names the open setup steps and
+    # the page of each. It writes nothing. It also needs `home_tools_orgs`.
+    # Empty means off. The one reader is `acb_skills.home_tools.setup_view_on`,
+    # and it fails closed. A SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
+    setup_chat_orgs: str = ""
+
     # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
     #
     # SIMILAR_TASKS_ORGS: a comma list of organization ids, or `*` for each
@@ -3423,12 +3448,12 @@ class FlagRegistry(BaseSettings):
 
     # STU-MCP S3b (task 6508): STUDIO_DATA_MIGRATE_ORGS lists the org ids where
     # the owner of a Studio app, or an outside agent of that owner, stages records
-    # with `studio_import_data` and migrates the data of the app. `*` opens every
-    # org. Empty opens none: the edge hides the tool, and the import route answers
-    # 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
+    # with `studio_import_data`, migrates the data of the app, and puts the app back
+    # to a backup with `studio_restore_data`. `*` opens every org. Empty opens none:
+    # the edge hides both tools, and the import and the restore routes answer 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
     # STUDIO_DATA_HANDOVER_ORGS. A SIGHUP reload applies a change. A flip in
-    # production is the gate `enforcement-flip` and OWNER-ONLY, and it waits for
-    # the restore (S3c). Spec: ai_studio.md section 6.9.
+    # production is the gate `enforcement-flip` and OWNER-ONLY.
+    # Spec: ai_studio.md section 6.9.
     studio_data_migrate_orgs: str = ""
 
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
@@ -4201,6 +4226,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
+    setup_chat_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_mcp_publish_orgs

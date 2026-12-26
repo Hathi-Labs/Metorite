@@ -67,3 +67,49 @@ export function resultTone(outcome: InviteOutcome): ResultTone {
   if (!memberExists(outcome)) return "destructive";
   return shouldStayOpen(outcome) ? "warning" : "success";
 }
+
+/** What a link or the chat gave the form to start with (OB-5). */
+export interface InviteFill {
+  /** One address, or one address on each line. */
+  text: string;
+  /** The display name. Only one address takes a name. */
+  name: string;
+  /** True when the text holds more than one token, valid or not. */
+  many: boolean;
+}
+
+export const NO_FILL: InviteFill = { text: "", name: "", many: false };
+
+/** A control, format or other character that no person sees. A line break is not one. */
+const HIDDEN = /[^\P{C}\n\r\t]/u;
+/** A character that draws nothing: a blank letter, a variation selector, a Braille blank. */
+const BLANK = /[\p{Default_Ignorable_Code_Point}\u2800]/u;
+
+/**
+ * A name from a link, with each character that draws nothing taken out, so the
+ * member sees all of what they save. The two joiners stay, because Indic scripts
+ * and emoji need them.
+ */
+export function visibleName(name: string | undefined): string {
+  const seen = [...(name ?? "").replace(/\s+/g, " ").trim()].filter((ch) => /[\u200c\u200d\ufe0f]/.test(ch) || !(/\p{C}/u.test(ch) || BLANK.test(ch)));
+  // The cut counts whole characters, so it never splits an emoji.
+  const text = seen.slice(0, 200).join("").trim();
+  return /[^\s\u200c\u200d\ufe0f]/.test(text) ? text : "";
+}
+
+/**
+ * The start of the form from filled text. The text is a suggestion that a model
+ * or a link wrote, so the admin must SEE each address before they send.
+ * A hidden character empties the fill. Each token gets its own line, so no run
+ * of blank lines can push an address out of sight. One token that is no address
+ * keeps the form for many, which names it and does not send.
+ */
+export function inviteFill(emails: string | undefined, name: string | undefined): InviteFill {
+  const raw = emails ?? "";
+  if (HIDDEN.test(raw) || BLANK.test(raw) || HIDDEN.test((name ?? "").trim())) return NO_FILL;
+  // "Ann <ann@acme.test>" gives the word and the address.
+  const { valid, invalid } = parseAddresses(raw.replace(/[<>"]/g, " "));
+  const tokens = [...valid, ...invalid];
+  const many = tokens.length > 1 || invalid.length > 0;
+  return { text: tokens.join("\n"), name: many ? "" : visibleName(name), many };
+}

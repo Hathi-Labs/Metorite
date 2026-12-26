@@ -33,7 +33,7 @@ In this row, app A gives the records and app B reads them.
 
 ## Limits
 
-- A code screen cannot read an export yet. That is BRAIN-9b.
+- A code screen reads an export with BRAIN-9b (built dark, 2026-12-24).
 - A manifest `table` view needs an object of its own app, so it shows no export.
 - An export gives no count, tree, history, run or file, and it gives no name for a relation.
 - A chat, a search, a workflow, a skill, a form and an outside agent read no export.

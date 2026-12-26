@@ -181,6 +181,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/crm/products.py", "_viewer"): ["none"],
     ("routes/studio/csv_import.py", "_run_chunk"): ["SURFACE_APP"],
     ("studio/data_publish.py", "finish"): ["none"],
+    ("studio/data_restore.py", "follow_ledgers"): ["none"],
     ("routes/studio/files.py", "_may_upload"): ["none"],
     ("routes/studio/files.py", "_read"): ["none"],
     ("routes/studio/invoke.py", "_check"): ["none"],
@@ -198,7 +199,8 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
     ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
-    ("routes/workflows/record_values.py", "RecordValues"): ["none", "none"],
+    ("routes/workflows/record_values.py", "RecordValues"): ["none"],
+    ("routes/workflows/record_values.py", "open_source"): ["none"],
     ("studio/graph_records.py", "open_records"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
@@ -865,3 +867,22 @@ def test_the_package_read_gives_the_level_of_a_sensitive_field_only() -> None:
     a, b, c = _object_out(obj)["fields"]
     assert (a["sensitivity"], c["sensitivity"]) == ("personal", "restricted")
     assert list(a) == [*b, "sensitivity"]
+
+
+def test_the_package_read_says_which_field_the_store_fills() -> None:
+    """BRAIN-5d-2: the editor of a workflow offers no value for such a field. Each other
+    field keeps the answer of before.
+
+    Mutation: drop ``fill`` from ``_object_out``."""
+    from datetime import UTC, datetime
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.studio.packages import _object_out
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    obj = store.StudioObject("o", "p", "note", None, "a@b.test", now, now,
+                             (FieldSpec(key="at", type="datetime", fill="created"),
+                              FieldSpec(key="due", type="datetime")))
+    at, due = _object_out(obj)["fields"]
+    assert at["fill"] == "created"
+    assert list(at) == [*due, "fill"]

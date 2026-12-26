@@ -267,6 +267,7 @@ name = "acb-stt"
 version = "0.0.1"
 source = { editable = "packages/acb_stt" }
 dependencies = [
+    { name = "acb-auth" },
     { name = "acb-common" },
     { name = "acb-llm" },
     { name = "litellm" },
@@ -280,6 +281,7 @@ local-diar = [
 
 [package.metadata]
 requires-dist = [
+    { name = "acb-auth", editable = "packages/acb_auth" },
     { name = "acb-common", editable = "packages/acb_common" },
     { name = "acb-llm", editable = "packages/acb_llm" },
     { name = "litellm", specifier = ">=1.103.0" },
