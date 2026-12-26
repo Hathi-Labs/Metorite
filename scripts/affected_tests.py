@@ -1044,12 +1044,12 @@ def _flag_additions(
     - a NEW plain field of ``class Settings`` or ``class FlagRegistry`` (`_plain_field`),
     - a name in or out of a list of `_FLAG_LISTS`,
     - a new name in a PLATFORM_ENV_* literal of env_guard.py.
-    A comment is not in the tree. It counts for the flag that it stands beside, because a
+    Another mode of a file goes FULL. A comment or a line break is not in the tree. It counts for the flag that it stands beside, because a
     test can read the comment of a flag. No code does. A text that does not parse raises, and the gate goes
     FULL. Another changed file does not matter here: it has its own rules (task 3073).
     """
     touched = [c for c in changed if c in FLAG_FILES]
-    if not diff or not touched or not texts:
+    if not diff or not touched or not texts or re.search(r"^old mode ", diff, re.MULTILINE):
         return None
     lines = _changed_lines(diff)
     flags: set[str] = set()
@@ -1192,7 +1192,7 @@ def close_over_test_imports(
 
 def static_reasons(changed: list[str], needles: tuple[list[str], list[str]] | None) -> list[str]:
     """The FULL reasons that need no import index. A flag-only diff has no reason
-    for the two FLAG_FILES."""
+    for the FLAG_FILES."""
     return [
         r
         for c in changed
@@ -1592,7 +1592,7 @@ def _gate(
     floor |= suffix_scanning_tests(changed, tests)
     picked: set[str] = set(fence_tests)
     if needles is not None:
-        # The two files stay out of `select`: their 150 importers are not
+        # The flag files stay out of `select`: their 150 importers are not
         # affected by a new flag. The tests that name a flag are.
         picked |= _flag_tests([*needles[0], *needles[1]], tests)
 

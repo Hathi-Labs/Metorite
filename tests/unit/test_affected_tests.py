@@ -504,12 +504,20 @@ def test_gate_a_flag_that_joins_or_leaves_a_list_selects_its_tests_and_its_reade
     ("OWNER_ONLY_FLAGS: frozenset[str]", "OWNER_FLAGS: frozenset[str]"),  # a list with a new name
     ('""".split())', '""".upper().split())'),
     ("class FlagRegistry:", "class FlagRegistry(Base):"),
+    ("    # The old one.\n", "    # The old one.\n    model_config: str = 'x'\n"),
     ("    # The old one.\n", "    # The old one.\n    broken(\n"),  # does not parse
 ])
 def test_gate_any_other_edit_of_the_flag_registry_is_full(tmp_path: Path, old: str, new: str) -> None:
     root = _flag_repo(tmp_path)
     _write(root, _REGISTRY, _LISTED)
     assert _gate_flag(root, [_REGISTRY], _edited(_REGISTRY, _LISTED, old, new))["full"] is True
+
+
+def test_gate_another_mode_of_a_flag_file_is_full(tmp_path: Path) -> None:
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    diff = f"diff --git a/{_REGISTRY} b/{_REGISTRY}\nold mode 100644\nnew mode 100755\n"
+    assert _gate_flag(root, [_REGISTRY], (diff, {_REGISTRY: (_LISTED, _LISTED)}))["full"] is True
 
 
 def test_gate_a_flag_beside_another_acb_common_file_has_the_rules_of_that_file(tmp_path: Path) -> None:
