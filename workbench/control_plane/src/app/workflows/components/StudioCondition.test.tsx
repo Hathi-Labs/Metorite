@@ -4,7 +4,7 @@
  * M8. Draw the condition with no `recordWrite.condition`: "is as before with the flag off".
  * M9. Draw the controls for a member who is not the owner: "gives another member the words and no control".
  * M10. Drop the button, or the reason, of a misfit: "shows why a stored condition no longer fits, and how to remove it".
- * M11. Drop `published` from the note: "warns about the cards that wait".
+ * M11. Drop `published`, or `endsWaitingCards`, from the note: "warns about the cards that wait".
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -105,5 +105,8 @@ describe("the condition in the trigger panel (BRAIN-5f-2)", () => {
     expect(html(trig(APPROVED))).toContain(WAITING_NOTE);
     expect(html(trig(APPROVED), { published: false })).not.toContain(WAITING_NOTE);
     expect(html(trig())).not.toContain(WAITING_NOTE);
+    // Another event with no condition hears the same change, so each card writes.
+    expect(html(trig(APPROVED), { triggers: [trig(APPROVED), { ...trig(), id: "plain" }] })).not.toContain(WAITING_NOTE);
+    expect(html(trig(APPROVED), { triggers: [trig(APPROVED), { ...trig(undefined, "studio.record.created"), id: "plain" }] })).toContain(WAITING_NOTE);
   });
 });

@@ -491,9 +491,9 @@ REFUSED = ("I could not build a correct step that writes a record, so I did not 
            "search for \"Add a record\" in the list of steps.")
 REFUSED_OTHER = ("Only the owner of this workflow can add or change a step that writes a record. "
                  "So I did not change the workflow.")
-REFUSED_CONDITION = ("A step cannot read a value of the record that changed, so I did not change the "
-                     "workflow. The trigger can: at the top of the page, open the trigger and set the "
-                     "one field and the value that start the workflow. Without that, each change of "
+REFUSED_CONDITION = ("The step that writes a record can use a value of the record that changed, and no "
+                     "other step can. So I did not change the workflow. The trigger can test one value: at the top of the page, the owner of the workflow can open the trigger and "
+                     "set the one field and the value that start the workflow. Without that, each change of "
                      "the record asks the owner of the workflow, who can answer No.")
 
 

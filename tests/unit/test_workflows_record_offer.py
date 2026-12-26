@@ -321,7 +321,9 @@ def test_the_rules_name_the_condition_that_the_maker_adds_in_the_trigger() -> No
         assert words in rules, words
     said = rules.split("The field is ")[1].split(', with no "many"')[0]
     assert set(re.findall(r"[a-zA-Z]+", said)) - {"or"} == record_condition.TYPES
-    assert "open the trigger" in record_offer.REFUSED_CONDITION
+    said = record_offer.REFUSED_CONDITION
+    assert "the owner of the workflow can open the trigger" in said and "no other step" in said
+    assert "A step cannot" not in said, "the step that writes a record reads one (5d)"
 
 
 # ══ Who gets it ══════════════════════════════════════════════════════════════

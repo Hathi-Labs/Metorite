@@ -567,6 +567,17 @@ def _record_condition() -> dict[str, Any]:
     return json.loads((_FORM_RULES.parent / "recordCondition.json").read_text(encoding="utf-8"))
 
 
+def test_the_note_about_the_waiting_cards_reads_the_other_triggers_as_the_gateway_does() -> None:
+    """The same cases as ``endsWaitingCards`` of ``recordCondition.ts``. A trigger that hears the
+    change with no condition lets each card write (``record_condition.refusal_at_write``)."""
+    from gateway.routes.workflows.triggers import event_trigger_matches
+
+    change = {"package_id": "p", "object": "claim", "op": "update"}
+    for case in _record_condition()["others"]:
+        assert event_trigger_matches(
+            case["config"], "studio", "studio.record.updated", change) is case["hears"], case["why"]
+
+
 async def test_the_trigger_form_offers_a_field_exactly_when_the_gateway_takes_it(monkeypatch) -> None:
     """The same cases as ``recordCondition.test.ts``, over the two tests of
     ``record_condition.save_problem``: the reader of the owner, then the type and the value.

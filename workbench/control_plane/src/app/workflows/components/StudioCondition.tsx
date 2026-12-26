@@ -47,13 +47,13 @@ export function ConditionText({ trigger }: { trigger: TriggerSpec }) {
 }
 
 /** *app* is undefined while the read is on its way or broke, and null for an app that the owner cannot open. */
-export default function StudioCondition({ trigger, app, recordWrite, rules, published, onChange }: {
+export default function StudioCondition({ trigger, app, recordWrite, rules, waiting, onChange }: {
   trigger: TriggerSpec;
   app: PackageDetail | null | undefined;
   recordWrite: RecordWrite;
   rules: RecordConditionRules;
-  /** A workflow with no live version has no card that waits. */
-  published: boolean;
+  /** True when a change of the condition can end a card that waits: a live version, and `endsWaitingCards`. */
+  waiting: boolean;
   onChange: (when: Condition | null) => void;
 }) {
   const id = useId();
@@ -131,7 +131,7 @@ export default function StudioCondition({ trigger, app, recordWrite, rules, publ
         </Button>
       )}
       {has && !wrong && field && <p className={NOTE}>{meaningNote(trigger)}</p>}
-      {has && !wrong && published && <p role="note" className={NOTE}>{WAITING_NOTE}</p>}
+      {has && !wrong && waiting && <p role="note" className={NOTE}>{WAITING_NOTE}</p>}
     </div>
   );
 }

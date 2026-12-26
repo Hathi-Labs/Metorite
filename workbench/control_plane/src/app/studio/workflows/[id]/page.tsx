@@ -64,7 +64,7 @@ import NodePalette, { type PaletteDrop } from "@/app/workflows/components/NodePa
 import RunConsole, { shownStatus, withNoData } from "@/app/workflows/components/RunConsole";
 import TriggerPanel from "@/app/workflows/components/TriggerPanel";
 import { CANVAS_STYLE } from "@/app/workflows/lib/canvasLook";
-import { catalogOffersCrmEvents, catalogOffersWhatsapp, cleanTriggers } from "@/app/workflows/lib/eventTriggers";
+import { catalogOffersCrmEvents, catalogOffersWhatsapp, triggersToSave } from "@/app/workflows/lib/eventTriggers";
 import WorkflowEdge from "@/app/workflows/components/WorkflowEdge";
 import WorkflowNode, { type CCNodeData } from "@/app/workflows/components/WorkflowNode";
 import {
@@ -452,8 +452,9 @@ function EditorInner({ id }: { id: string }) {
 
   // `parts`: "draft" saves the name and the steps, and leaves the triggers out.
   // The gateway puts a saved trigger of a published workflow live at once.
+  // "all" sends the triggers only when they changed here (`triggersToSave`).
   const save = useCallback(async (parts: "all" | "draft" = "all"): Promise<boolean> => {
-    const withTriggers = parts === "all";
+    const withTriggers = parts === "all" && triggersDirty;
     setSaving(true);
     setNotice(null);
     setRefusal(null);
@@ -462,7 +463,7 @@ function EditorInner({ id }: { id: string }) {
       const wf = await updateWorkflow(id, {
         name: name.trim() || "Untitled workflow",
         graph: toGraph(),
-        ...(withTriggers ? { triggers: cleanTriggers(triggers) } : {}),
+        ...triggersToSave(withTriggers, triggers),
       });
       // The save answer holds no versions or hook fields: keep what the page already has.
       setDetail((d) => (d ? { ...d, ...wf } : wf));
@@ -477,7 +478,7 @@ function EditorInner({ id }: { id: string }) {
     } finally {
       setSaving(false);
     }
-  }, [id, name, toGraph, triggers]);
+  }, [id, name, toGraph, triggers, triggersDirty]);
 
   // ── Canvas callbacks ────────────────────────────────────────────────────
   const onNodesChange = useCallback((changes: NodeChange[]) => {

@@ -164,7 +164,26 @@ export const meaningNote = (t: TriggerSpec): string =>
 
 /** Point 7. `record_condition.refusal_at_write` asks the enabled triggers as they are at the write. */
 export const WAITING_NOTE =
-  "If you add or change this condition, an approval card that already waits writes nothing after your yes, unless its change meets the new condition.";
+  "If you add or change this condition, an approval card of this event that already waits writes nothing after your yes, unless its change meets a condition of this workflow.";
+
+/**
+ * True when `WAITING_NOTE` is true for the trigger at *index*. An event that is off
+ * asks nothing at the write. Another event that is on, hears the same change and has
+ * no condition lets each card write (`event_trigger_matches`), so the note does not show.
+ */
+export function endsWaitingCards(triggers: TriggerSpec[], index: number): boolean {
+  const own = triggers[index];
+  if (!own?.enabled) return false;
+  const type = String(own.config.event_type ?? "").trim();
+  const at = filterOf(own);
+  const same = (theirs: string, ours: string | undefined) => theirs === "" || theirs === ours;
+  return !triggers.some((t, i) => {
+    if (i === index || t.kind !== "event" || !t.enabled || !isStudio(t) || hasCondition(t) || Object.hasOwn(rawFilter(t), "timer")) return false;
+    const f = filterOf(t);
+    return same(String(t.config.event_type ?? "").trim(), type) && same(f.package_id, at.package_id)
+      && same(f.object, at.object) && same(f.op, OP_OF[type]);
+  });
+}
 
 /** The first row of the field list: the trigger with no condition. */
 export const noConditionLabel = (t: TriggerSpec): string => (verbOf(t) === "is" ? "Each new record" : "Each change");

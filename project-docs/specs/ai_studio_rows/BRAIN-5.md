@@ -368,10 +368,12 @@ Task 6847. `lib/recordCondition.ts` holds the rules, and `StudioCondition.tsx` d
 4. **A condition never leaves in silence.** A trigger that lost its condition would start at each change. So another app, another list or another event keeps the condition, and the form says why it does not fit. A field with no value yet does not save: the gateway answers 422.
 5. **A stored condition that no longer fits** shows its reason and the button "Remove the condition". Examples are a lost field, a lost option, another type and a closed list. A condition that did not change still saves.
 6. **Another member** reads one sentence with the key of the field. This view starts no read and has no control for the condition.
-7. **The cards that wait.** A published workflow can have an approval card that waits. The form says that a new or changed condition ends such a card. After the yes, it writes nothing. A card whose change meets the new condition still writes. `refusal_at_write` reads the triggers as they are at the write.
+7. **The cards that wait.** A published workflow can have an approval card that waits. The form says that a new or changed condition ends such a card. After the yes, it writes nothing. A card whose change meets a condition of the workflow still writes. `refusal_at_write` reads the triggers as they are at the write. The sentence does not show when the event is off. It also does not show when another event hears the same change with no condition, because then each card writes.
 8. **The helper.** `record_offer.py` tells the model to name the condition in its reply, with the label of the field and the value. The code adds one sentence about it to the reply. No tool and no key of the graph is new.
-9. **The flag off.** The catalog has no `record_write`, so each screen is as before. A save sends the stored condition back as it was.
+9. **The flag off.** The catalog has no `record_write`, so each screen is as before. A save that changes a trigger sends the stored condition back as it was.
 10. **The focus.** After a choice and after Escape, the focus is on the button that opened the list. "Remove the condition" gives it to the list of fields.
+11. **A save sends the triggers only when they changed.** The gateway replaces them as a whole, and it keeps them when the save has none. So an old tab does not remove a new condition with a change of the name. Another member can save the steps with no 403.
+12. **A new event has a key of its own on the screen.** So its controls stay with it when another trigger leaves. No save sends the key.
 
 **A repair of 5d-2.** "Fixed value" can take its own list off the screen, when the workflow has two sources. The focus then fell to the page. Now it goes to the control of the field.
 
@@ -382,5 +384,6 @@ Task 6847. `lib/recordCondition.ts` holds the rules, and `StudioCondition.tsx` d
 - The helper does not check the name or the value of the condition in the reply of the model. The owner picks both from the lists.
 - The view of another member names the key of the field and not its label, because it starts no read.
 - The date shows in the form of the browser.
+- **The last save of a trigger wins.** The gateway has no version check for a workflow. When the owner changes a trigger in an old tab, that save replaces all triggers. A condition that was set after the tab was opened then goes, with no message.
 
-**Fences**: `recordCondition.test.ts`, `StudioCondition.test.tsx`, `recordValues.test.ts`, `test_workflows_node_offer.py` and `test_workflows_record_offer.py`. `recordCondition.json` holds the cases, and the two sides run them.
+**Fences**: `recordCondition.test.ts`, `StudioCondition.test.tsx`, `StudioCondition.live.test.tsx`, `saveKeepsDetail.test.ts`, `recordValues.test.ts`, `test_workflows_record_condition_r8.py`, `test_workflows_node_offer.py` and `test_workflows_record_offer.py`. `recordCondition.json` holds the cases, and the two sides run them.

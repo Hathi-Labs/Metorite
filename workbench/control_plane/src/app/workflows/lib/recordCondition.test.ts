@@ -13,6 +13,8 @@
  * M5. Let `setCondition` drop another key of the filter: "sets and removes one key only".
  * M6. Let `verbOf` say "becomes" for a new record: "says becomes only for a change".
  * M7. Drop the condition in `setStudioApp`: "never drops the condition with another app or list".
+ * M24. Drop `checked.value === value` from `fitsField`: "takes a value exactly when the gateway does".
+ * M25. Let `endsWaitingCards` skip the other triggers, or an event that is off: "knows when a waiting card can end".
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -32,6 +34,7 @@ import {
   conditionOf,
   conditionProblem,
   conditionText,
+  endsWaitingCards,
   fitsField,
   hasCondition,
   meaningNote,
@@ -94,6 +97,9 @@ describe("the offer over the cases of the gateway", () => {
       const spec = { key: "k", type: c.type, options: ["a", "b"] } as FieldSpec;
       expect(fitsField(spec, c.value), JSON.stringify(c)).toBe(c.fits);
     }
+    // The gateway compares letter for letter. So a value that the check rewrites is not the value of the store.
+    expect(fitsField({ key: "k", type: "datetime" } as FieldSpec, "2026-01-02T03:04:05Z")).toBe(true);
+    expect(fitsField({ key: "k", type: "datetime" } as FieldSpec, "2026-01-02T05:04:05+02:00")).toBe(false);
   });
 
   it("takes a condition exactly when the gateway does", () => {
@@ -105,6 +111,19 @@ describe("the offer over the cases of the gateway", () => {
       expect(conditionOf(trig(c.when)) !== null, JSON.stringify(c.when)).toBe(c.ok);
       expect(hasCondition(trig(c.when))).toBe(true);
     }
+  });
+
+  it("knows when a waiting card can end", () => {
+    const own: TriggerSpec = { ...trig(FILE.shapes[0].when), config: { source: "studio", event_type: "studio.record.updated", filter: { package_id: "p", object: "claim", when: FILE.shapes[0].when } } };
+    expect(endsWaitingCards([own], 0)).toBe(true);
+    for (const c of FILE.others) {
+      const other: TriggerSpec = { kind: "event", enabled: true, config: c.config };
+      expect(endsWaitingCards([other, own], 1), c.why).toBe(!c.hears);
+      expect(endsWaitingCards([{ ...other, enabled: false }, own], 1), c.why).toBe(true);
+    }
+    expect(endsWaitingCards([{ kind: "webhook", enabled: true, config: { source: "studio" } }, own], 1)).toBe(true);
+    expect(endsWaitingCards([{ ...own, enabled: false }], 0)).toBe(false);
+    expect(endsWaitingCards([own], 4)).toBe(false);
   });
 
   it("offers nothing of a list that the owner cannot read", () => {

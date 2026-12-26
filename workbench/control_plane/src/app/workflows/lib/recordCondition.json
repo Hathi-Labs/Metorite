@@ -39,6 +39,19 @@
     { "type": "checkbox", "value": "yes", "fits": false },
     { "type": "checkbox", "value": 1, "fits": false }
   ],
+  "others": [
+    { "why": "the same event", "config": { "source": "studio", "event_type": "studio.record.updated", "filter": { "package_id": "p", "object": "claim" } }, "hears": true },
+    { "why": "any event of any app", "config": { "source": "studio" }, "hears": true },
+    { "why": "any record of the app", "config": { "source": "studio", "filter": { "package_id": "p" } }, "hears": true },
+    { "why": "the same operation", "config": { "source": "studio", "filter": { "object": "claim", "op": "update" } }, "hears": true },
+    { "why": "another operation", "config": { "source": "studio", "filter": { "object": "claim", "op": "create" } }, "hears": false },
+    { "why": "another event", "config": { "source": "studio", "event_type": "studio.record.created", "filter": { "package_id": "p", "object": "claim" } }, "hears": false },
+    { "why": "another kind of record", "config": { "source": "studio", "filter": { "package_id": "p", "object": "job" } }, "hears": false },
+    { "why": "another app", "config": { "source": "studio", "filter": { "package_id": "q" } }, "hears": false },
+    { "why": "another source", "config": { "source": "crm", "event_type": "crm.lead.created" }, "hears": false },
+    { "why": "a condition of its own", "config": { "source": "studio", "filter": { "package_id": "p", "when": { "field": "status", "value": "b" } } }, "hears": false },
+    { "why": "a timer", "config": { "source": "studio", "filter": { "package_id": "p", "object": "claim", "timer": "due" } }, "hears": false }
+  ],
   "triggers": [
     { "why": "an updated record", "type": "studio.record.updated", "filter": { "package_id": "p", "object": "claim" }, "takes": true },
     { "why": "a created record", "type": "studio.record.created", "filter": { "package_id": "p", "object": "claim" }, "takes": true },

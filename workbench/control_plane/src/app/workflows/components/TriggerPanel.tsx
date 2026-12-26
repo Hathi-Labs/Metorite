@@ -36,13 +36,14 @@ import {
   setIdleTimeout,
   patchAt,
   removeAt,
+  rowKey,
   setEventType,
   setFilterKey,
   setSource,
   setStudioApp,
   sourceOf,
 } from "../lib/eventTriggers";
-import { hasCondition, setCondition } from "../lib/recordCondition";
+import { endsWaitingCards, hasCondition, setCondition } from "../lib/recordCondition";
 import type { RecordWrite, TriggerSpec } from "../lib/types";
 import StudioCondition, { ConditionText } from "./StudioCondition";
 import StudioEventPicker from "./StudioEventPicker";
@@ -345,7 +346,7 @@ export default function TriggerPanel({
             const filter = filterOf(row);
             return (
               <div
-                key={row.id ?? `event-${index}`}
+                key={rowKey(row, index)}
                 data-testid="event-trigger"
                 className="mt-1.5 space-y-1 rounded-lg border border-border p-2"
               >
@@ -444,6 +445,7 @@ export default function TriggerPanel({
                   <>
                     <SelectButton
                       label="Studio event"
+                      widthClass="w-[11rem]"
                       value={String(row.config.event_type ?? "")}
                       defaultValue=""
                       options={[{ value: "", label: "Any record event" }, ...STUDIO_EVENT_TYPES]}
@@ -461,7 +463,7 @@ export default function TriggerPanel({
                             app={app}
                             recordWrite={recordWrite}
                             rules={conditions}
-                            published={published}
+                            waiting={published && endsWaitingCards(triggers, index)}
                             onChange={(when) => onChange(setCondition(triggers, index, when))}
                           />
                         )}

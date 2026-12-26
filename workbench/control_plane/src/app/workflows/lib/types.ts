@@ -43,8 +43,12 @@ export type WorkflowGraph = {
   edges: WorkflowGraphEdge[];
 };
 
+/** The key of a new event row on the screen. A symbol survives a spread, and JSON leaves it out, so no save sends it. */
+export const ROW_KEY = Symbol("workflow trigger row");
+
 export type TriggerSpec = {
   id?: string;
+  [ROW_KEY]?: string;
   kind: TriggerKind;
   config: Record<string, unknown>;
   enabled: boolean;

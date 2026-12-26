@@ -9,6 +9,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { addEvent, triggersToSave } from "./eventTriggers";
+import type { TriggerSpec } from "./types";
+
 const PAGE = readFileSync(join(__dirname, "../../studio/workflows/[id]/page.tsx"), "utf-8");
 
 describe("the editor save keeps the detail it already holds", () => {
@@ -18,5 +21,30 @@ describe("the editor save keeps the detail it already holds", () => {
     const block = PAGE.slice(at, at + 600);
     expect(block).toMatch(/setDetail\(\(d\) => \(d \? \{ \.\.\.d, \.\.\.wf \} : wf\)\)/);
     expect(block).not.toMatch(/setDetail\(wf\)/);
+  });
+});
+
+/**
+ * BRAIN-5f-2: a save sends the triggers only when they changed in this tab. The gateway replaces them as a whole.
+ * Mutation: send them each time, in `triggersToSave` or in the page.
+ */
+describe("a save leaves the stored triggers when none changed", () => {
+  const stored: TriggerSpec[] = [{ id: "t", kind: "event", enabled: true, config: { source: "studio" } }];
+
+  it("sends no triggers, and not an empty list, for a change of the name or the steps", () => {
+    expect(triggersToSave(false, stored)).toEqual({});
+    expect(triggersToSave(false, [])).toEqual({});
+    expect(triggersToSave(true, stored)).toEqual({ triggers: stored });
+    // The last trigger went: the empty list is the change.
+    expect(triggersToSave(true, [])).toEqual({ triggers: [] });
+    expect(JSON.stringify(triggersToSave(true, addEvent([])))).toBe('{"triggers":[{"kind":"event","enabled":true,"config":{"source":"zoho"}}]}');
+  });
+
+  it("asks the page if a trigger changed", () => {
+    expect(PAGE).toContain('const withTriggers = parts === "all" && triggersDirty;');
+    expect(PAGE).toContain("...triggersToSave(withTriggers, triggers),");
+    expect(PAGE).toContain("[id, name, toGraph, triggers, triggersDirty]");
+    expect(PAGE).not.toContain("triggers: cleanTriggers");
+    expect(PAGE.match(/setTriggersDirty\(true\)/g)).toHaveLength(1);
   });
 });
