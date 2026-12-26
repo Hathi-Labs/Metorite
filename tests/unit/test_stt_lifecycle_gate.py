@@ -28,15 +28,21 @@ _GW = "apps/services/gateway/gateway/routes"
 _VOICE = f"{_GW}/whatsapp/automation/transcription.py"
 
 #: The names that start a paid speech call of the platform.
-SPENDERS = {"resolve_stt_provider", "transcribe_message", "_issue_live_token"}
+SPENDERS = {
+    "resolve_stt_provider", "LiteLLMSTT", "AssemblyAISTT", "transcribe_message",
+    "_transcribe_in_session", "InboxVoiceTranscriber",
+    "_issue_live_token", "_mint_assemblyai_token", "_mint_ephemeral_key",
+}
 #: The names that ask the gate.
 ASKERS = {"stt_access", "_refuse_a_closed_org"}
 
 #: Functions that reach a spender through a caller that asked already.
 ASKED_BY_THE_CALLER = {
-    (_VOICE, "transcribe_message"): "its callers ask, before the download",
+    (_VOICE, "transcribe_message"): "the button asks first. transcribe_pending does not: see NOT_YET",
     (_VOICE, "_transcribe_in_session"): "transcribe_voice_note asks first",
 }
+#: The seam of the live captions. Its two routes stand in NOT_YET.
+ASKED_BY_THE_CALLER[(f"{_GW}/notes/live.py", "_issue_live_token")] = "see NOT_YET"
 #: Functions that spend and do not ask yet. Remove a row when its slice lands.
 NOT_YET = {
     (_VOICE, "transcribe_pending"): "slice 1b: the loop. WHATSAPP_ENRICHMENT stays off until then",
@@ -135,9 +141,14 @@ def _bare_functions(source: str) -> list[str]:
             for a in node.names:
                 assert a.name not in SPENDERS or a.asname is None, (
                     f"{a.name} is imported under another name, which hides it from this fence")
-    return [n.name for n in ast.walk(tree)
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and _names(n) & SPENDERS and not _names(n) & ASKERS]
+    functions = [n for n in ast.walk(tree)
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    inside = {id(x) for f in functions for x in ast.walk(f)}
+    top = [n for n in ast.walk(tree) if id(n) not in inside
+           and isinstance(n, (ast.Name, ast.Attribute))]
+    bare = [f.name for f in functions if _names(f) & SPENDERS and not _names(f) & ASKERS]
+    # A name of module level, such as ``run = resolve_stt_provider``, has no gate.
+    return bare + ["<module>"] * any(_names(n) & SPENDERS for n in top)
 
 
 def test_each_function_that_spends_asks_the_gate():
@@ -158,5 +169,11 @@ def test_the_fence_sees_a_second_function_and_a_new_name():
     asks = "async def a():\n    await stt_access()\n    await resolve_stt_provider()\n"
     assert _bare_functions(asks) == []
     assert _bare_functions(asks + "async def b():\n    await resolve_stt_provider()\n") == ["b"]
+    assert _bare_functions("run = resolve_stt_provider\n") == ["<module>"]
+    # The button passes only because it asks.
+    voice = (_REPO / _VOICE).read_text(encoding="utf-8")
+    ask = "    await _refuse_a_closed_org(message_id, user)\n"
+    assert voice.count(ask) == 1 and "transcribe_voice_note" not in _bare_functions(voice)
+    assert "transcribe_voice_note" in _bare_functions(voice.replace(ask, ""))
     with pytest.raises(AssertionError, match="another name"):
         _bare_functions("from acb_stt import resolve_stt_provider as r\n")
