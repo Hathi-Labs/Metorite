@@ -3226,8 +3226,8 @@ class FlagRegistry(BaseSettings):
     # holds no export, and the door answers `not_in_catalog`. Reader:
     # `gateway.routes.studio.flags.app_exports_allowed`. A SIGHUP reload applies
     # a change (docs/flag_reload.md). The OWNER approves the flip. An app that
-    # declares such a read saves no record for a member who is not its owner
-    # (`studio_manifest.reads_core`). Fences: tests/unit/test_studio_exports.py
+    # declares such a read saves no record for a member who is not its owner,
+    # unless the other app allows a copy (BRAIN-9c, `viewer.core_app`). Fences: tests/unit/test_studio_exports.py
     # and its R8 half. Spec: ai_studio_rows/BRAIN-9.md.
     studio_app_exports_orgs: str = ""
 
@@ -3395,7 +3395,7 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.studio.flags.core_reads_allowed`. A SIGHUP reload applies
     # a change (docs/flag_reload.md). The OWNER approves the flip. An app
     # that declares one saves no record for a member who is not its owner
-    # (owner answer of 2026-12-23, `studio_manifest.reads_core`).
+    # (owner answer of 2026-12-23, `studio_manifest.outside_reads`).
     # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
     studio_core_reads_orgs: str = ""
 

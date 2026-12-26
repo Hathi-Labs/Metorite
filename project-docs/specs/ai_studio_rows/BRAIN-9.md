@@ -26,7 +26,7 @@ In this row, app A gives the records and app B reads them.
 - **The filter.** A filter and a sort take the exported fields that the member may read. Each other field gives the same refusal, also when the field does not exist. The read has no free-text search.
 - **One 404.** Each miss gives `not_found` with the same words. The app has no install, or it is paused, archived or a draft. It is of another organization, or the object has no export.
 - **The catalog.** A read of A is a row of the catalog of a member only when three things are true. The flag holds the organization, the member can read A now, and the version that the member sees exports the object. So the author of B cannot publish a read of an app that the author cannot open.
-- **No save for other members.** A member who does not own B saves nothing in B when any version of B reads another app. This is the rule of BRAIN-8a, and `studio_manifest.reads_core` holds it. A saved copy would reach the owner of B, who may not open A.
+- **No save for other members.** A member who does not own B saves nothing in B when any version of B reads another app. A saved copy would reach the owner of B, who may not open A. One exception: the owner of A can allow the copy with `copy: true` (BRAIN-9c). `viewer.core_app` holds the rule.
 - **The words.** The install card of A says what other apps can read. The install card of B says which app it reads and names the owner of that app. An app that the person cannot open shows as "another app". A new or wider export asks for a new approval, and so does a new read of another app.
 - **The audit.** Each call writes one row. It names the two apps and the version of A, and it holds no record data.
 - **The flag.** `STUDIO_APP_EXPORTS_ORGS`, default empty. The door asks it at each call.
@@ -62,13 +62,13 @@ In this row, app A gives the records and app B reads them.
 7. An installed older version of A with no export gives nothing.
 8. A publish refuses an export of an unknown object, an unknown field, a relation, lines or a file.
 9. The install cards say what A gives and what B reads.
-10. A member who does not own B saves nothing in B when any version of B reads another app.
+10. A member who does not own B saves nothing in B when any version of B reads another app. The exception is a copy that A allowed (BRAIN-9c).
 11. A workflow, a skill, a run with no viewer and an outside agent get no such read.
 12. With the flag off, the catalog has no such row and the door refuses the read.
 13. Each call writes one audit row that names the two apps and holds no record data.
 14. A publish refuses an export of a field with a level. The level can come from the store or from a formula.
 15. A level that comes after an install closes the field for that install. It closes each computed value too.
-16. A member who leaves the group of A reads nothing at the next call. An app that reads B gets nothing of A through B.
+16. A member who leaves the group of A reads nothing at the next call. An app that reads B gets nothing of A through B. The exception is a copy that A allowed (BRAIN-9c).
 
 The fences of points 14 and 15 are `test_studio_exports_r8.py`, `test_studio_sensitivity_r8.py` and `test_studio_exports.py`. The browser twin is `checkExports` in `draftProblems.ts`, and both twins read `tests/fixtures/studio_sensitivity_cases.json`.
 

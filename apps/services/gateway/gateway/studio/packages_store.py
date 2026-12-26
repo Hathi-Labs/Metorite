@@ -574,9 +574,11 @@ _VERSION_USES_SQL = (
 
 #: BRAIN-9c. What decides a copy, for each app of ``:ids`` of the bound org that runs now:
 #: the ``exports`` of the live version, the ``exports`` of each version, and the stored level
-#: of each field that has one. A paused, an archived or a deleted app, an app of another org
-#: and an app with no live version give no row, so the check fails closed. It runs as the
-#: system, with no viewer, and :func:`copy_terms` never leaves the server.
+#: of each field that has one. A paused, an archived or a deleted app and an app of another org
+#: give no row, and an app with no live version gives no live ``exports``, so the check fails
+#: closed. It runs as the
+#: system, with no viewer, and :func:`copy_terms` never leaves the server. The ids go as text,
+#: because a ``uuid[]`` starts a type lookup of asyncpg, and the share check may start none.
 _COPY_TERMS_SQL = (
     "/* copy_terms */ SELECT CAST(a.id AS text), "
     "(SELECT l.manifest -> 'exports' FROM app_versions l WHERE l.organization_id = a.organization_id "
@@ -587,9 +589,9 @@ _COPY_TERMS_SQL = (
     "JOIN studio_object_fields f ON f.organization_id = o.organization_id AND f.object_id = o.id "
     "WHERE o.organization_id = a.organization_id AND o.package_id = a.id "
     f"AND COALESCE(f.spec ->> 'sensitivity', '{NORMAL}') <> '{NORMAL}') "
-    f"FROM apps a WHERE a.organization_id = {_BOUND_ORG} AND a.id = ANY(CAST(:ids AS uuid[])) "
-    "AND a.format = 'manifest' AND a.live_version IS NOT NULL "
-    "AND a.status <> 'archived' AND a.paused_at IS NULL"
+    f"FROM apps a WHERE a.organization_id = {_BOUND_ORG} "
+    "AND a.id IN (SELECT CAST(i AS uuid) FROM unnest(CAST(:ids AS text[])) AS i) "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
 )
 
 #: The paths of the files of version ``:v`` of a package of the member, or

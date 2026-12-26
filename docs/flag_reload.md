@@ -2406,6 +2406,9 @@ means the catalog lists no export, and the door answers `not_in_catalog`. Its on
 reader is `gateway.routes.studio.flags.app_exports_allowed`, and each request
 asks it.
 
+The same flag opens the copy of an export (`ai_studio_rows/BRAIN-9c.md`). With the flag off,
+a member who does not own an app with such a read saves nothing in it.
+
 The door also needs `STUDIO_ORGS`, and a member who does not own the
 other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
 approves the flip.

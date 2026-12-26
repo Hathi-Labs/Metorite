@@ -41,6 +41,7 @@ Without the database every test SKIPS. A skip is not a pass.
   ``test_r8_the_catalog_reads_the_levels_of_each_app_in_two_statements`` goes red for each.
 * M11, the export of the first check. ``invoke._run_executor``: ``export_of = org``. Each case
   of ``test_r8_an_export_that_appears_or_changes_during_the_body_read_never_runs`` goes red.
+* C1 to C23 are the mutations of BRAIN-9c, of 2026-12-26. Each test of that part names its own.
 * M12, the connection need of A. ``invoke._run_export``: drop the call of ``_needs_connection``.
   ``test_r8_an_app_that_waits_for_a_connection_of_the_member_gives_nothing`` goes red.
 """
@@ -63,6 +64,7 @@ from gateway.package_host import store as host_store
 from gateway.routes.studio import actions, invoke
 from gateway.studio import app_exports, objects_store
 
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -995,19 +997,20 @@ def test_r8_a_version_with_no_mark_stops_the_next_save(copies) -> None:
 
 
 def test_r8_one_unmarked_export_stops_the_save(copies) -> None:
-    """Point 4. B reads two objects of A, and one entry has no mark. Mutation C3: ``any``
-    in place of ``all`` over the reads."""
+    """Point 4. B reads two objects of A, and one entry has no mark. The owner of A
+    follows the live version alone, so the test asks that person too. Mutation C3: ``any`` in
+    place of ``all`` over the reads of ``copy_rule``."""
     w = copies
 
     async def go() -> list[Any]:
         await _mark(w, _give(), _give("code", obj="bin", copy=False))
         await _next(w, BEN, w.report, _keeper(w.report_id, (w.stock, "item"), (w.stock, "bin")),
                     install=True)
-        one = await _save(w)
+        one, owner = await _save(w), await _save(w, OWEN)
         await _mark(w, _give(), _give("code", obj="bin"))
-        return [one, await _save(w)]
+        return [one, owner, await _save(w), await _save(w, OWEN)]
 
-    assert _run(w, go) == [READ_ONLY, SAVED]
+    assert _run(w, go) == [READ_ONLY, READ_ONLY, SAVED, SAVED]
 
 
 def test_r8_an_old_version_of_b_that_read_an_unmarked_export_stops_the_save(copies) -> None:
@@ -1063,22 +1066,31 @@ def test_r8_a_mark_opens_no_app_that_reads_the_core(copies, core, old) -> None:
     assert _run(w, go) == [SAVED, READ_ONLY]
 
 
+def _apps(w: Any, change: str, **params: Any) -> None:
+    """Change the row of A, also a column that a trigger holds."""
+    from sqlalchemy import text
+
+    with w.p.admin_engine.begin() as c, triggers_off(c, "apps"):
+        c.execute(text(f"UPDATE apps SET {change} WHERE id = CAST(:p AS uuid)"), {"p": w.stock, **params})
+
+
 def test_r8_an_app_a_that_does_not_run_stops_the_save(copies) -> None:
-    """Point 8. A is paused, archived, has no live version, is of another org or is deleted.
-    The pause and the archive hide the install, so only the live read can refuse. Mutations
-    C8 to C11: drop the pause, the archive, the live version or the org of the statement, and
-    C12: an app that the statement does not give counts as open."""
+    """Point 8. A is paused, archived, has no live version, is no manifest app, is of another
+    org or is deleted. The pause and the archive hide the install, so only the live read can
+    refuse. Mutations: C8 drops the pause of the statement, C9 the archive and C10b the format.
+    C10 takes the newest version when none is live. C12 counts an app with no row as open."""
     w = copies
 
     async def go() -> dict[str, Any]:
         await _mark(w)
         out: dict[str, Any] = {"first": await _save(w)}
         for tag, column, off in (("paused", "paused_at", "now()"), ("archived", "status", "'archived'"),
-                                 ("no live version", "live_version", "NULL")):
+                                 ("no live version", "live_version", "NULL"),
+                                 ("no manifest app", "format", "'code'")):
             old = _one(w, f"SELECT {column} FROM apps WHERE id = CAST(:p AS uuid)", p=w.stock)
-            _admin(w, f"UPDATE apps SET {column} = {off} WHERE id = CAST(:p AS uuid)", p=w.stock)
+            _apps(w, f"{column} = {off}")
             out[tag] = await _save(w)
-            _admin(w, f"UPDATE apps SET {column} = :old WHERE id = CAST(:p AS uuid)", old=old, p=w.stock)
+            _apps(w, f"{column} = :old", old=old)
             out[f"{tag}, back"] = await _save(w)
         # The same marked export, in the org B.
         status, got = await _call("create_package", w.b, ZED, payload=_stock(_mid(), [_give()]))
@@ -1095,7 +1107,8 @@ def test_r8_an_app_a_that_does_not_run_stops_the_save(copies) -> None:
         return out
 
     got = _run(w, go)
-    open_ = {"first", "last", "paused, back", "archived, back", "no live version, back"}
+    open_ = {"first", "last", *(k for k in got if k.endswith(", back"))}
+    assert len(open_) == 6
     assert {k for k, v in got.items() if v == SAVED} == open_, got
     assert {v for k, v in got.items() if k not in open_} == {READ_ONLY}
 
@@ -1281,16 +1294,25 @@ def test_r8_the_answer_to_the_viewer_names_nothing_of_a(copies) -> None:
         assert secret not in text
 
 
-def test_r8_the_share_check_and_the_role_facts_say_what_the_door_says(copies) -> None:
+def test_r8_the_share_check_and_the_role_facts_say_what_the_door_says(copies, monkeypatch) -> None:
     """The card of a share says that a person saves, for each person apart: Ana holds an older
     version of A, and Cat holds none. The facts of the roles name no person, so the live version
     alone decides. Mutation C20: ``share_check`` asks for one person and uses it for the next.
-    Mutation C21: ``role_facts`` gives the strict rule."""
+    Mutation C21: ``role_facts`` gives the strict rule. The check starts no type lookup of
+    asyncpg, as ``test_studio_share_check_r8.py`` says. Mutation C22: ``uuid[]`` in the
+    statement of ``copy_terms``."""
+    asyncpg = pytest.importorskip("asyncpg")
     from gateway.routes.studio import packages
 
     from tests.unit.test_studio_package_viewer_r8 import _Request
 
     w = copies
+    lookups: list[Any] = []
+    real = asyncpg.Connection._introspect_types
+
+    async def spy(self: Any, typeoids: Any, timeout: Any) -> Any:
+        lookups.append(typeoids)
+        return await real(self, typeoids, timeout)
 
     async def said() -> tuple[dict[str, bool], bool, list[str]]:
         token = bind_tenant(w.a)
@@ -1325,7 +1347,11 @@ def test_r8_the_share_check_and_the_role_facts_say_what_the_door_says(copies) ->
         return [*out, await _save(w, ANA, w.solo), await _save(w, CAT, w.solo)]
 
     none, live, both, ana, cat = _run(w, go)
+    # New connections, because one that did the lookup before does not do it again.
+    monkeypatch.setattr(asyncpg.Connection, "_introspect_types", spy)
+    assert _run(w, said) == both
     assert none == ({ANA_LOW: False, CAT: False}, True, [])
     assert live == ({ANA_LOW: False, CAT: True}, False, ["create"])
     assert both == ({ANA_LOW: True, CAT: True}, False, ["create"])
     assert ana == cat == SAVED
+    assert lookups == []
