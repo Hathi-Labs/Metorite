@@ -130,7 +130,6 @@ async def _take(user: UserContext, chat_id: str, message_id: str,
     org = str(user.organization_id)
     async with tenant_session() as db:
         name = await _name(db, user, chat_id, message_id)
-        used = await files.used_bytes(db)
     if name is None:
         raise _no_file()
     form = await _form(request)
@@ -138,6 +137,8 @@ async def _take(user: UserContext, chat_id: str, message_id: str,
         raise _no_file()
     data = form.file
     cap = (files.ORG_BYTES_STORE if object_store.enabled() else files.EXPORT_BYTES_POSTGRES)
+    async with tenant_session() as db:
+        used = await files.used_bytes(db)
     if used + len(data) > cap:
         raise refuse(409, "org_full", "There is no more room for the files of your company.")
     await _reserve(org)

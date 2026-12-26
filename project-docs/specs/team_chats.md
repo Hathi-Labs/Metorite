@@ -1268,7 +1268,7 @@ FILES-6 is in §7.15.9.
 
 **FILES-6c, after two real zips.** It gives a name to a message of an older import. Three things must hold. The minute is not the first one of the file. The store and the file hold the same count of equal messages in it. Their senders are equal, in the same order.
 
-FILES-6c also reads the documents of an iPhone. The iPhone writes the name before `<attached: ...>`, as far as we know, and `_classify` then reads a text. Such a fix changes the kind and so the key, and it must not double an old row.
+FILES-6c also reads the documents of an iPhone, and a photo with its caption on the same line. The iPhone writes the name before `<attached: ...>`, as far as we know, and `_classify` then reads a text. Such a fix changes the kind and so the key, and it must not double an old row.
 
 **Done when** (6a: a real database, `tests/unit/test_team_chats_files_export_r8.py`. 6b: `lib/exportFiles.test.ts` and `src/lib/zipRead.test.ts`):
 

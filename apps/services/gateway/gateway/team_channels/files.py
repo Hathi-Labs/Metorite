@@ -281,15 +281,19 @@ def export_wanted_sql(*, listed: bool) -> str:
 
     * A name that two messages hold places no file.
     * A sticker, a voice note and a contact card do not come.
+    * A message past the period of its group waits for the hourly delete.
     * The live number may hold the same photo, or its delete, in that minute.
       The export then brings no second copy.
 
     An import just wrote the rows, so the database has no counts of them. Each
     ``NOT IN`` reads its rows one time into a hash, also with a bad guess. A
     ``NOT EXISTS`` read them one time for each message. No column of a
-    ``NOT IN`` is ever null.
+    ``NOT IN`` is ever null. ``IS TRUE`` keeps the list of the export a hash
+    too. An ``= ANY(array)`` is one only while the plan knows the array, and a
+    connection forgets it after five runs.
     """
-    pick = ("(m.source_key || E'\\n' || m.media_name) = ANY(CAST(:media AS text[]))"
+    pick = ("""((m.source_key || E'\\n' || m.media_name) IN (
+        SELECT unnest(CAST(:media AS text[])))) IS TRUE"""
             if listed else "m.id = CAST(:mid AS uuid)")
     return f"""
 SELECT m.id::text, m.media_name
@@ -303,6 +307,10 @@ SELECT m.id::text, m.media_name
            AND o.media_name IS NOT NULL) m
  WHERE {pick}
    AND m.same_name = 1
+   AND m.sent_at >= COALESCE((
+        SELECT now() - c.keep_days * interval '1 day' FROM team_channels c
+         WHERE c.organization_id = {_BOUND_ORG}
+           AND c.id = CAST(:cid AS uuid)), '-infinity'::timestamptz)
    AND m.media_name !~* '[.](webp|opus|vcf)$'
    AND m.id NOT IN (
         SELECT f.message_id FROM team_channel_files f

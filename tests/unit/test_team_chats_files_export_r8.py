@@ -11,7 +11,7 @@ real parser and the import route, and each file through its door.
 | X3 | the list goes to an admin who is no reader | ``test_who_may_bring_a_file`` |
 | X4 | a name of two messages is in the list | ``test_a_name_of_two_messages_places_no_file`` |
 | X5 | the live number is not asked | ``test_the_live_number_goes_first`` |
-| X6 | the key alone places a file | ``test_a_key_that_moved_places_no_file`` |
+| X6 | the key alone, or the name alone, places a file | ``test_a_key_that_moved_places_no_file`` |
 | X7 | an object stays after a lock that did not come | ``test_a_group_that_an_import_holds_is_busy`` |
 | X8 | the record skips the second check | ``test_a_change_during_the_put_leaves_nothing`` |
 | X9 | a place does not go back | ``test_one_file_at_a_time_for_each_org`` |
@@ -85,7 +85,7 @@ def test_the_two_forms_of_the_statement_share_each_condition() -> None:
     listed, one = (files.export_wanted_sql(listed=x) for x in (True, False))
     assert listed.partition("   AND m.same_name = 1")[2] == one.partition(
         "   AND m.same_name = 1")[2] != ""
-    assert listed.count(_BOUND_ORG) == one.count(_BOUND_ORG) == 4, "each table names the org"
+    assert listed.count(_BOUND_ORG) == one.count(_BOUND_ORG) == 5, "each table names the org"
 
 
 # ── The world ───────────────────────────────────────────────────────────────
@@ -243,6 +243,26 @@ async def test_a_name_of_two_messages_places_no_file(ex) -> None:
 
 
 @_DB_GATE
+async def test_a_name_that_comes_two_times_in_the_export_places_no_file(ex) -> None:
+    """The store holds one of the two messages. The zip has one entry of that
+    name, and nobody knows of which message it is."""
+    chat = await _chat(ex, keep_days=30)
+    file = _export((_noon(40), "Arun", _attached(OFFER)), (_noon(), "Arun", _attached(OFFER)))
+    assert await _bring(ex, chat, file) == {}
+    assert len(_ids(ex)) == 1
+
+
+@_DB_GATE
+async def test_a_message_past_its_period_waits_for_the_delete(ex) -> None:
+    chat = await _chat(ex, keep_days=30)
+    wanted = await _bring(ex, chat, _two())
+    _admin(ex.p, ex.a, "UPDATE team_channel_messages SET sent_at = sent_at - interval '31 days' "
+                       "WHERE organization_id = CAST(:o AS uuid) AND media_name = 'Offer.pdf'")
+    assert _code(await _send(ex, chat, wanted[OFFER], OFFER)) == "no_file"
+    assert (await _send(ex, chat, wanted[PHOTO], PHOTO, JPG)).status_code == 201
+
+
+@_DB_GATE
 async def test_a_sticker_a_voice_note_and_a_contact_do_not_come(ex) -> None:
     t = _noon()
     names = ["STK-1.webp", "PTT-1.OPUS", "Arun.vcf", "Film.mp4"]
@@ -395,7 +415,7 @@ async def _forget(w: Any, chat: str, label: str) -> None:
 
 
 @_DB_GATE
-@pytest.mark.parametrize("live", ["stored", "deleted", "no file"])
+@pytest.mark.parametrize("live", ["stored", "deleted", "too_large", "no file"])
 async def test_the_live_number_goes_first(ex, live) -> None:
     """The live number and the export hold the same photo of one minute."""
     chat = await intake._link(ex)
@@ -403,7 +423,10 @@ async def test_the_live_number_goes_first(ex, live) -> None:
     at = _noon()
     assert (await intake._say(ex, "M1")).body == {"stored": ["M1"], "files": ["M1"]}
     if live != "no file":
-        assert (await intake._send(ex, "M1")).body == {}
+        kw = {"too_large": True} if live == "too_large" else {}
+        assert (await intake._send(ex, "M1", **kw)).body == {}
+    #: The live number holds no bytes, so the export brings them.
+    comes = live in ("too_large", "no file")
     if live == "deleted":
         await intake._delete_message(ex)
     # The door takes no message from before the link, so its time moves here.
@@ -411,10 +434,10 @@ async def test_the_live_number_goes_first(ex, live) -> None:
                        "WHERE organization_id = CAST(:o AS uuid) AND source = 'trial'",
            at=at + timedelta(seconds=40))
     wanted = await _bring(ex, chat, _two(at))
-    assert set(wanted) == ({OFFER, PHOTO} if live == "no file" else {OFFER})
+    assert set(wanted) == ({OFFER, PHOTO} if comes else {OFFER})
     mid = _ids(ex, f"media_name = '{PHOTO}'")[0]
     r = await _send(ex, chat, mid, PHOTO, JPG)
-    assert r.status_code == (201 if live == "no file" else 404)
+    assert r.status_code == (201 if comes else 404)
 
 
 async def _readers(w: Any, chat: str, *who: str) -> None:
@@ -436,9 +459,10 @@ async def test_a_key_that_moved_places_no_file(ex) -> None:
     chat = await _chat(ex)
     first = await _bring(ex, chat, photos(1, 2, 3))
     assert set(first) == {"IMG-1.jpg", "IMG-2.jpg", "IMG-3.jpg"}
-    for numbers in ((2, 3), (3,)):
-        for name, mid in (await _bring(ex, chat, photos(*numbers))).items():
-            assert first[name] == mid, "a file on the message of another photo"
+    # The key of the second photo is now the one of the first, and its name is
+    # on another message. Neither of the two is enough alone.
+    assert await _bring(ex, chat, photos(2, 3)) == {}
+    assert await _bring(ex, chat, photos(1, 2, 3)) == first
 
 
 # ── Item 8, and a change in the middle ──────────────────────────────────────
@@ -530,8 +554,15 @@ async def test_a_large_group_gets_its_list_in_time(ex) -> None:
 
     media = [(f"k{n}", f"IMG-{n}.jpg") for n in range(10, 40001, 10)]
     async with _as(ex) as db:
-        await db.execute(text("SET LOCAL statement_timeout = '5s'"))
         (channel,) = await readable_channels(db, _email("admin"))
-        found, more = await files.wanted_of_export(db, channel, media)
-        assert (len(found), more, found[0][1]) == (1000, True, "IMG-10.jpg")
+        # The plan of a connection that ran it many times knows no value.
+        for mode in ("force_custom_plan", "force_generic_plan"):
+            await db.execute(text("SELECT set_config('plan_cache_mode', :m, true)"), {"m": mode})
+            await db.execute(text("SET LOCAL statement_timeout = '5s'"))
+            found, more = await files.wanted_of_export(db, channel, media)
+            assert (len(found), more, found[0][1]) == (1000, True, "IMG-10.jpg")
+            plan = "\n".join((await db.execute(
+                text("EXPLAIN " + files.export_wanted_sql(listed=True)),
+                {"cid": channel.id, "media": ["a\nb"], "n": 1})).scalars())
+            assert (plan.count("hashed SubPlan"), "ANY (" in plan) == (4, False), plan
         assert await files.export_name(db, channel, found[0][0]) == "IMG-10.jpg"
