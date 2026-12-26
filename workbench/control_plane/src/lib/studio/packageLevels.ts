@@ -163,14 +163,16 @@ export function moreRolesOf(before: unknown, was: Levels, after: unknown, now: L
   if (!sensitive || roles.length < 2) return out;
   const old = needsOf(list(before), was, undefined, chat);
   // For the AI chat, only a member who read the field in the app before: no line of the app names that one.
+  // A role that only `before` names counts there: it gave the app right, and it gives nothing now.
   const inApp = chat ? needsOf(list(before), was) : null;
+  const gone = rolesOf(list(before)).filter((r) => !roles.includes(r));
   for (const [name, own] of needsOf(rows, now, sensitive, chat)) for (const [key, need] of own) {
     if (shows(need, [])) continue;
     const rest = roles.filter((r) => !shows(need, [r]));
     const nobody = [new Set<string>()];
     if ((old.get(name)?.get(key) ?? nobody).some((q) => {
       const most = rest.filter((r) => !q.has(r));
-      return !q.has(EVERY) && shows(need, most) && (inApp === null || shows(inApp.get(name)?.get(key) ?? nobody, most));
+      return !q.has(EVERY) && shows(need, most) && (inApp === null || shows(inApp.get(name)?.get(key) ?? nobody, [...most, ...gone.filter((r) => !q.has(r))]));
     })) out.add(JSON.stringify([name, key]));
   }
   return out;

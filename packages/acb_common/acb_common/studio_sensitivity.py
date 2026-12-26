@@ -402,12 +402,14 @@ def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[Level
     in *after*, no smaller one does. An equal app gives nothing: the same need is still empty.
 
     With *chat*, it is the AI chat, and only for a member who read the field in the app before
-    (:func:`chat_opened`). More roles never show less, so the same largest member answers that too."""
+    (:func:`chat_opened`). More roles never show less, so the same largest member answers that too. A role that
+    only *before* names counts there: it gave the app right, and it gives nothing now."""
     if len(roles := _roles(after)) < 2 or not _has_level(now):
         return set()
     surface = SURFACE_CHAT if chat else SURFACE_APP
     old, new = (_needs(o, levels, surface) for o, levels in ((before, was), (after, now)))
     in_app = _needs(before, was, SURFACE_APP) if chat else {}
+    gone = [r for r in _roles(before) if r not in roles]
     out: set[tuple[str, str]] = set()
     for name, own in new.items():
         for key, needs in own.items():
@@ -419,7 +421,8 @@ def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[Level
             for q in old.get(name, {}).get(key, nobody):
                 most = [r for r in rest if r not in q]
                 if EVERY not in q and _shows(needs, most) and (
-                        not chat or _shows(in_app.get(name, {}).get(key, nobody), most)):
+                        not chat or _shows(in_app.get(name, {}).get(key, nobody),
+                                           [*most, *(r for r in gone if r not in q)])):
                     out.add((name, key))
     return out
 
