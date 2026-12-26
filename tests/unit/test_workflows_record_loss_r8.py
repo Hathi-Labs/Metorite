@@ -653,8 +653,6 @@ class TestTheLostMatchesOnARealDatabase:
         With a fault about Studio only, the door still finds that the app is closed."""
         from gateway.package_host import viewer
 
-        if where != "installs":
-            monkeypatch.setattr(get_settings(), "package_host_orgs", "")
         wid, real = self._wf(v), triggers._tenant_session
         self._give(v, wid, values.PUBLISHER)
         opened: list[str] = []
@@ -702,7 +700,6 @@ class TestTheLostMatchesOnARealDatabase:
 
     @pytest.mark.parametrize("how", ["full", "cut"])
     def test_a_new_owner_without_the_app_hears_nothing_of_it(self, v, monkeypatch, how):  # noqa: F811
-        monkeypatch.setattr(get_settings(), "package_host_orgs", "")
         if how == "cut":
             wid = self._stuck(v, monkeypatch)
             assert _told(v) == 0
@@ -722,10 +719,9 @@ class TestTheLostMatchesOnARealDatabase:
         """Three apps of one workflow. The fault breaks a statement, as a real one does."""
         from gateway.studio import packages_store
 
-        monkeypatch.setattr(get_settings(), "package_host_orgs", "")
         wid = self._wf(v)
         _lose(v, monkeypatch, "full")
-        mine, shut, bad = v.intake[v.org_a][0], v.slips[0], v.desk[0]
+        mine, shut, bad = v.intake[v.org_a][0], v.intake[v.org_b][0], v.desk[0]
         for app in (shut, bad):
             _sql(v, "INSERT INTO workflow_runs (workflow_id, version, trigger_kind, status, "
                     "trigger_payload, delivery_key, organization_id) SELECT workflow_id, "
@@ -762,6 +758,83 @@ class TestTheLostMatchesOnARealDatabase:
             assert _told(v) == 0 and _tasks(v) == []
         assert _rows(v, wid)[0].trigger_payload[record_loss.WHY] == "full"
         assert _told(v) == 1
+
+    def test_a_no_with_the_package_host_off_is_not_known(self, v, monkeypatch):  # noqa: F811
+        """The owner reads the app through an install. The host goes off for one pass, and
+        the loss must not go with it. The door keeps its answer."""
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        app = v.slips[0]
+        _sql(v, "UPDATE workflow_runs SET trigger_payload = trigger_payload || "
+                "jsonb_build_object('package_id', CAST(:app AS text))", app=app)
+        with monkeypatch.context() as m:
+            m.setattr(get_settings(), "package_host_orgs", "")
+            assert _told(v) == 0 and _tasks(v) == []
+        row = _rows(v, wid)[0]
+        assert row.trigger_payload[record_loss.WHY] == "full" and row.delivery_key
+        assert _told(v) == 1 and len(_tasks(v)) == 1
+
+    def test_a_workflow_that_hangs_leaves_time_for_the_others(self, v, monkeypatch):  # noqa: F811
+        slow, other = self._wf(v), self._wf(v)
+        _lose(v, monkeypatch, "full")
+        _sql(v, "UPDATE workflow_runs SET started_at = started_at - interval '1 hour' "
+                "WHERE workflow_id = CAST(:wid AS uuid)", wid=slow)
+        real = record_loss._tell
+
+        async def hangs(org: str, wid: str) -> int:
+            if wid == slow:
+                await asyncio.sleep(60)
+            return await real(org, wid)
+
+        monkeypatch.setattr(record_loss, "_tell", hangs)
+        monkeypatch.setattr(record_loss, "TELL_MAX_S", 2.0)
+        monkeypatch.setattr(record_loss, "SCAN_MAX_S", 15.0)
+        assert _told(v) == 1 and len(_tasks(v)) == 1
+        assert record_loss.TOLD in _rows(v, other)[0].trigger_payload
+
+    def test_no_statement_reads_the_rows_once_for_each_row(self, v, monkeypatch):  # noqa: F811
+        """The work of each statement grows with the rows and not with their square. The
+        plan says how many rows each step read, so the speed of the box is no part of it."""
+        wid, many = self._wf(v), 1000
+        _lose(v, monkeypatch, "full")
+        _sql(v, "INSERT INTO workflow_runs (workflow_id, version, trigger_kind, status, "
+                "trigger_payload, delivery_key, organization_id) SELECT r.workflow_id, "
+                "r.version, r.trigger_kind, CASE WHEN i % 2 = 0 THEN 'paused' ELSE r.status END, "
+                "CASE WHEN i % 4 = 0 THEN r.trigger_payload - 'not_started' || "
+                "jsonb_build_object('no_card_since', now() - interval '1 hour') "
+                "WHEN i % 4 = 2 THEN r.trigger_payload - 'not_started' ELSE r.trigger_payload "
+                "END, 'record:many:' || i, r.organization_id "
+                "FROM workflow_runs r, generate_series(1, :n) i", n=many)
+        _sql(v, "INSERT INTO workflow_run_pauses (run_id, node_id, reason, status, resolved_at, "
+                "organization_id) SELECT id, 'wait', 'approval', 'resolved', "
+                "now() - interval '1 day', organization_id FROM workflow_runs "
+                "WHERE delivery_key LIKE 'record:many:%'")
+        # The autovacuum does this on a live box. Without it, the plan is a guess.
+        _sql(v, "ANALYZE workflow_runs, workflow_run_pauses, workflows")
+        asks = {"wid": wid, "org": v.org_a, "apps": [v.intake[v.org_a][0]]}
+
+        def reads(node: dict[str, Any]) -> float:
+            seen = sum(float(node.get(k, 0)) for k in (
+                "Actual Rows", "Rows Removed by Filter", "Rows Removed by Join Filter"))
+            return max([seen * float(node["Actual Loops"]), *map(reads, node.get("Plans", []))])
+
+        async def plans() -> dict[str, float]:
+            out = {}
+            for name in ("_STAMP_SQL", "_DUE_SQL", "_APPS_SQL", "_TELL_SQL", "_CLOSE_SQL"):
+                async with record_loss._tenant_session(v.org_a) as db:
+                    got = (await db.execute(text(
+                        "EXPLAIN (ANALYZE, FORMAT JSON) " + getattr(record_loss, name)),
+                        asks)).scalar()
+                    out[name] = reads(got[0]["Plan"])
+                    await db.rollback()
+            return out
+
+        try:
+            got = _on_app_role(v, plans)
+            assert all(n <= 10 * many for n in got.values()), got
+            assert min(got.values()) > 0
+        finally:
+            _sql(v, "DELETE FROM workflow_runs")
 
     def test_a_new_owner_during_the_questions_gets_the_next_pass(self, v, monkeypatch):  # noqa: F811
         """The rights are asked with no session open and before the lock. An owner who

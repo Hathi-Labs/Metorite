@@ -58,6 +58,8 @@ GRACE_MIN = 10
 QUIET_H = 24
 #: The most seconds of one pass for one organization. The schedules wait for it.
 SCAN_MAX_S = 20.0
+#: The most seconds for one workflow, so one that hangs does not take the whole pass.
+TELL_MAX_S = 5.0
 #: The seconds between two passes of one organization in one process. No index holds the
 #: rows of this sweep, and the loop of the scheduler comes each 30 seconds.
 SCAN_EVERY_S = 600.0
@@ -91,11 +93,15 @@ _MATCH = (
 #: Another run can hold any text in its payload, so only the row of a match is cast.
 _SINCE = (f"CASE WHEN {_MATCH} "
           f"THEN CAST(r.trigger_payload ->> '{SINCE}' AS timestamptz) END")
-#: The end of the last pause of the run. A later pause has a time of its own.
-_RESUMED = "(SELECT max(p.resolved_at) FROM workflow_run_pauses p WHERE p.run_id = r.id)"
+#: The paused runs with a pause that ended after :data:`SINCE`. A later pause has a time of
+#: its own. One list for the statement, because no index finds the pauses of one run.
+_RESUMED = (
+    "(SELECT p.run_id FROM workflow_run_pauses p JOIN workflow_runs s ON s.id = p.run_id "
+    f"WHERE s.status = 'paused' AND p.resolved_at > {_SINCE.replace('r.', 's.')})"
+)
 _NO_CARD_NOW = (
-    "r.status = 'paused' AND NOT EXISTS (SELECT 1 FROM workflow_run_pauses p "
-    "WHERE p.run_id = r.id AND p.status = 'pending')"
+    "r.status = 'paused' AND r.id NOT IN (SELECT p.run_id FROM workflow_run_pauses p "
+    "WHERE p.status = 'pending')"
 )
 #: The words of ``service.reconcile_orphaned_runs``.
 _RESTARTED = "interrupted by a platform restart"
@@ -104,10 +110,10 @@ _LOST = (
     f"r.trigger_payload ->> '{WHY}' IS NOT NULL "
     f"OR (r.status = 'failed' AND r.error = '{_RESTARTED}' "
     f"    AND r.finished_at < now() - interval '{GRACE_MIN} minutes' "
-    "    AND NOT EXISTS (SELECT 1 FROM workflow_run_pauses p "
-    "                     WHERE p.run_id = r.id AND p.reason = 'approval')) "
+    "    AND r.id NOT IN (SELECT p.run_id FROM workflow_run_pauses p "
+    "                     WHERE p.reason = 'approval')) "
     f"OR ({_NO_CARD_NOW} AND {_SINCE} < now() - interval '{GRACE_MIN} minutes' "
-    f"    AND {_SINCE} >= COALESCE({_RESUMED}, '-infinity')))"
+    f"    AND r.id NOT IN {_RESUMED}))"
 )
 #: The workflow got no task in the last hours.
 _QUIET = (
@@ -123,13 +129,16 @@ _STAMP_SQL = (
     "UPDATE workflow_runs r SET trigger_payload = r.trigger_payload "
     f"|| jsonb_build_object('{SINCE}', now()) "
     f"WHERE {_MATCH} AND r.trigger_payload ->> '{TOLD}' IS NULL AND {_NO_CARD_NOW} "
-    f"AND (r.trigger_payload ->> '{SINCE}' IS NULL OR {_SINCE} < {_RESUMED})"
+    f"AND (r.trigger_payload ->> '{SINCE}' IS NULL OR r.id IN {_RESUMED})"
 )
+#: The group comes first, so the quiet hours are asked once for each workflow. Asked for each
+#: lost row, they read all rows of the workflow each time.
 _DUE_SQL = (
-    "SELECT r.workflow_id::text AS workflow_id FROM workflow_runs r "
-    "JOIN workflows w ON w.id = r.workflow_id "
-    f"WHERE {_LOST} AND {_QUIET.format(wid='r.workflow_id')} "
-    "GROUP BY r.workflow_id ORDER BY min(r.started_at)"
+    "SELECT g.workflow_id::text AS workflow_id FROM ("
+    "SELECT r.workflow_id, min(r.started_at) AS first FROM workflow_runs r "
+    f"WHERE {_LOST} GROUP BY r.workflow_id) g "
+    "JOIN workflows w ON w.id = g.workflow_id "
+    f"WHERE {_QUIET.format(wid='g.workflow_id')} ORDER BY g.first"
 )
 #: The app of a match: a run has a column for it, and a skipped row has only its payload.
 _APP = "COALESCE(CAST(r.package_id AS text), r.trigger_payload ->> 'package_id', '')"
@@ -203,8 +212,11 @@ async def _tell(org: str, workflow_id: str) -> int:
     A person hears nothing about an app that they may not read (BRAIN-5b), whatever the
     reason of the loss is. So each app is asked again for the present owner. A "no" makes
     its rows plain. A fault leaves them for a later pass, and the other rows go out now.
+    With the package host off, nobody reads an app through an install. That can end again,
+    so a "no" then leaves the rows too.
     The Studio right is asked with no session open, because the resolver opens its own. The
     apps are read before the lock, so no card waits for them."""
+    from gateway.package_host.flags import package_host_allowed
     from gateway.studio import access
 
     async with _tenant_session(org) as db:
@@ -223,7 +235,7 @@ async def _tell(org: str, workflow_id: str) -> int:
                 or not await park._owner_in_org(db, owner, org)):
             return 0
         closed = [app for app, answer in may.items() if answer is False]
-        if closed:
+        if closed and (held is False or package_host_allowed(org)):
             await db.execute(text(_CLOSE_SQL), {"wid": workflow_id, "org": org, "apps": closed})
         rows = (await db.execute(text(_TELL_SQL), {
             "wid": workflow_id, "org": org,
@@ -256,7 +268,8 @@ async def scan(org: str) -> int:
                 due = (await db.execute(text(_DUE_SQL), {"org": org})).fetchall()
             for row in due:
                 try:
-                    told += await _tell(org, row.workflow_id)
+                    async with asyncio.timeout(TELL_MAX_S):
+                        told += await _tell(org, row.workflow_id)
                 except Exception as exc:  # one workflow must not hide the others
                     _log.warning("workflows.lost_matches_tell_failed",
                                  workflow_id=row.workflow_id, error=type(exc).__name__)
