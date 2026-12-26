@@ -212,13 +212,15 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
            now: Iterable[Any]) -> dict[str, Any]:
     """S3f. What a restore opens and closes, in the shape of the prepared version: from the manifest
     *live* over the rows *was* to the manifest *after* over the rows *now*. The sync cannot say it,
-    because the old ``access`` is on the rows before the sync runs."""
+    because the old ``access`` is on the rows before the sync runs. ``exported`` and ``copied`` are what
+    other apps can read and keep a copy of again (BRAIN-9f). Pure. ⚠️ Run it in a thread."""
     old, new = with_levels(live, _stored_levels(was)), with_levels(after, _stored_levels(now))
     revealed, lowered = raw_opened(old, new)
     # The label of the live version wins, because the owner knows it (:func:`read_prepared`).
     labels = {o["name"]: o.get("label") or o["name"]
               for m in (after, live) for o in (m or {}).get("objects") or []}
-    return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered]},
+    return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered],
+                     **app_exports.newly_open(old, new)},
             "more_roles": _more_roles(old, new),
             "closed_objects": closed_objects(old, new), "labels": labels}
 
@@ -243,7 +245,8 @@ async def _restore_opens(db: Any, user: UserContext, pid: str,
         now = await objects_store.list_objects(db, pid)
         rows, stay = await objects_store.rows_after(db, now, backup.id)
     fitted = objects_store.fit_to_rows(old.manifest, _objects_of(live), rows, now, stay)
-    return {"live_version": number, **_opens(live and live.manifest, now, fitted.manifest, rows)}
+    return {"live_version": number, **await asyncio.to_thread(
+        _opens, live and live.manifest, now, fitted.manifest, rows)}
 
 
 def _objects_of(version: store.PackageVersion | None) -> Sequence[Any]:
@@ -584,8 +587,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                               for o, k in fitted.cold],
                 "stale_views": await views_store.stale_views(
                     db, user.email, package_id=pid, tables=keys),
-                **_opens(live and live.manifest, before, fitted.manifest,
-                         await objects_store.list_objects(db, pid)),
+                **await asyncio.to_thread(_opens, live and live.manifest, before, fitted.manifest,
+                                          await objects_store.list_objects(db, pid)),
                 **await _reach_out(db, user, pid, version.version)})
             await data_restore.finish(
                 db, user.email, backup, job_id, answer, version=version.version, via=via)

@@ -1111,6 +1111,37 @@ def test_r8_a_restore_says_who_reads_a_sensitive_field_again(world, monkeypatch)
     assert detail["revealed"] == ["case.hr.pay"]
 
 
+def test_r8_a_restore_says_what_other_apps_can_read_again(world, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-9f (task 6885). A later version dropped an export and a copy mark, and the backup gives
+    them back. The owner reads that before the press, and the answer says it too. Mutation:
+    ``_opens`` leaves out ``newly_open`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", world.a)
+
+    async def read(bid: str) -> Any:
+        return (await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid))["restore"]["sync"]
+
+    def gives(fields: list[str], copy: bool) -> Any:
+        def edit(d: Any) -> None:
+            _case(d)
+            d["exports"] = [{"object": "case", "fields": fields, **({"copy": True} if copy else {})}]
+        return edit
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, gives(["pay", "qty"], True)), None))
+        bid = (await _export(world))["backup_id"]
+        same = await read(bid)
+        _ok(await _publish(world, await _draft(world, gives(["qty"], False)), None))
+        early = await read(bid)
+        done = _ok(await _restore(world, bid, agent=False))
+        return same, early, done["sync"], await read(done["before_backup_id"])
+
+    same, early, done, undo = _run(world, go)
+    nothing = {"revealed": [], "lowered": []}
+    assert same == undo == nothing
+    assert early == done == {**nothing, "exported": [["case", "pay"]],
+                             "copied": [["case", "pay"], ["case", "qty"]]}
+
+
 def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> None:  # noqa: F811
     """S3f. `total` adds two personal fields, and `hr` and `boss` read one each. The backup reveals
     `total` to `hr`, who still needs both. So no role reads it alone, and a member with both roles does.

@@ -57,7 +57,8 @@ from gateway.package_host.flags import package_host_allowed
 from gateway.studio import app_index, objects_store
 from gateway.studio.reach import live_package, reach_package
 
-__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "newly_given", "reach"]
+__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "newly_given",
+           "newly_open", "reach"]
 
 #: The words of a catalog row whose app has no name that may show.
 OTHER_APP = "another app"
@@ -134,6 +135,13 @@ def newly_given(before: Mapping[str, Any] | None, after: Mapping[str, Any],
         said = raw_levels(manifest) if names and manifest else {}
         return {(n, k) for n in names for k in exported_fields(manifest, n, said) or ()}
     return [list(row) for row in sorted(given(after) - given(before))]
+
+
+def newly_open(before: Mapping[str, Any] | None, after: Mapping[str, Any]) -> dict[str, list[list[str]]]:
+    """:func:`newly_given` in the shape of an answer: ``exported`` and ``copied``, each only when it
+    holds a row. A publish and a restore both answer it. Pure. ⚠️ Run it in a thread."""
+    given = {key: newly_given(before, after, copy) for key, copy in (("exported", False), ("copied", True))}
+    return {key: rows for key, rows in given.items() if rows}
 
 
 def _open_now(manifest: Mapping[str, Any], stored: Sequence[objects_store.StudioObject],

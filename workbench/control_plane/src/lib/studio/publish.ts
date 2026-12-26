@@ -161,15 +161,16 @@ export async function publishDraft(
  * With *ahead* (STU-MCP S3d) nothing is live yet, and it gives the words of the page for a table. */
 export function openedLines(sync: Record<string, unknown>, ahead?: (table: string) => string): string[] {
   const raw = (v: unknown, size: number): string[][] => (Array.isArray(v) ? v : []).map(strings).filter((r) => r.length === size);
+  // BRAIN-9d and BRAIN-9c. One line for each record type.
+  const given = (v: unknown, does: string, named: (table: string) => string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
+    `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${key}»`).join(", ")} in «${named(o)}»`);
   if (ahead) {
-    // BRAIN-9d and BRAIN-9c. One line for each record type.
-    const given = (v: unknown, does: string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
-      `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${key}»`).join(", ")} in «${ahead(o)}»`);
+    // Nothing is live yet.
     return [
       ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}».`),
       ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
-      ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
-      ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
+      ...given(sync.exported, "read", ahead).map((line) => `${line}, with the access of the person who uses them.`),
+      ...given(sync.copied, "keep a copy of", ahead).map((line) => `${line}. ${COPY_HOW}`),
     ];
   }
   const rows = (v: unknown, size: number): string[][] =>
@@ -177,6 +178,8 @@ export function openedLines(sync: Record<string, unknown>, ahead?: (table: strin
   return [
     ...rows(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${role}»`} reads the field «${key}» in «${o}» now.`),
     ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
+    ...given(rows(sync.exported, 2), "read", String).map((line) => `${line} now, with the access of the person who uses them.`),
+    ...given(rows(sync.copied, 2), "keep a copy of", String).map((line) => `${line} now. ${COPY_HOW}`),
   ];
 }
 

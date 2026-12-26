@@ -2339,9 +2339,7 @@ async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
         return {}
     old = None if before is None else await store.get_version(db, user.email, pid, before)
     was = None if old is None else old.manifest
-    given = {key: await asyncio.to_thread(app_exports.newly_given, was, manifest, copy)
-             for key, copy in (("exported", False), ("copied", True))}
-    return {key: rows for key, rows in given.items() if rows}
+    return await asyncio.to_thread(app_exports.newly_open, was, manifest)
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,

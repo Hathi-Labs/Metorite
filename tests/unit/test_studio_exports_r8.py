@@ -1121,6 +1121,40 @@ def test_r8_a_prepared_version_of_a_counts_from_the_press_on(copies) -> None:
     assert _run(w, go) == [SAVED, READ_ONLY]
 
 
+def test_r8_a_rollback_of_a_follows_the_rule_of_its_version(copies) -> None:
+    """BRAIN-9f. A goes back to an old version, as a restore does. The mark of the old version counts
+    again, also for a member whose install follows. A field that a version between exported still
+    stops the save. Mutation: ``rollback`` leaves the new version out of ``live_version`` -> red."""
+    from gateway.studio import packages_store as store
+
+    w = copies
+
+    async def back(to: int) -> None:
+        token = bind_tenant(w.a)
+        try:
+            async with tenant_session(w.a) as db:
+                assert await store.rollback(db, OWEN, w.stock, to, catalog={}, author=store.NO_HISTORY)
+        finally:
+            release_tenant(token)
+        await _install(w, OWEN, w.stock, OPS)
+
+    async def go() -> list[Any]:
+        said = [await _save(w)]  # Version 1 exports with no mark.
+        await _mark(w)
+        said.append(await _save(w))
+        await back(1)
+        said.append(await _save(w))
+        await back(2)
+        said.append(await _save(w))
+        await _mark(w, _give(*GIVEN, "cost"))
+        said.append(await _save(w))
+        await back(2)
+        said.append(await _save(w))
+        return said
+
+    assert _run(w, go) == [READ_ONLY, SAVED, READ_ONLY, SAVED, SAVED, READ_ONLY]
+
+
 @pytest.mark.parametrize("core", ["crm.list_deals", "projects.list_tasks"])
 @pytest.mark.parametrize("old", [False, True], ids=["now", "old version"])
 def test_r8_a_mark_opens_no_app_that_reads_the_core(copies, core, old) -> None:
