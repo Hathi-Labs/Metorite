@@ -48,13 +48,13 @@ def test_each_reason_has_one_line_for_the_owner() -> None:
 
 def test_the_task_counts_each_reason_and_the_name_makes_no_line() -> None:
     title, body = record_loss.report("Pay\n- now", Counter(full=2, cut=3, unheard=1))
-    assert title == "6 record changes were not processed: Pay - now"
+    assert title == "6 record changes were not fully processed: Pay - now"
     assert "`Pay - now`" in body and "\n- now" not in body
     assert [x for x in body.splitlines() if x.startswith("- ")] == [
         f"- {record_loss.SAID['cut']}: 3", f"- {record_loss.SAID['full']}: 2",
         f"- {record_loss.SAID['start']}: 1"]
     assert record_loss.report("Pay", Counter(full=1))[0] == (
-        "1 record change was not processed: Pay")
+        "1 record change was not fully processed: Pay")
 
 
 @pytest.mark.parametrize(("changed", "named"), [
@@ -64,6 +64,21 @@ def test_only_a_write_that_names_the_field_can_be_a_lost_match(changed: Any, nam
     assert record_condition.names_field([_cfg()], changed) is named
     assert record_condition.names_field([_cfg("other"), _cfg()], changed) is named
     assert not record_condition.names_field([], changed)
+    # The store fills more fields of a new record, and the event does not name them.
+    made = {**_cfg(), "event_type": "studio.record.created"}
+    assert record_condition.names_field([made], changed)
+    assert not record_condition.names_field([{**made, "filter": {"when": {}}}], changed)
+
+
+def test_no_sentence_says_more_than_the_platform_knows() -> None:
+    """With ``unread`` nobody knows the value. With ``cut`` the workflow can have no
+    approval step, or it can have done a part of its work."""
+    for why in (Counter(unread=1), Counter(cut=2), Counter(unread=1, cut=1, full=4)):
+        title, body = record_loss.report("Pay", why)
+        assert "not fully processed" in title
+        assert "gave a record that value, or possibly did." in body
+    assert "nobody knows if" in record_loss.SAID["unread"]
+    assert "card" not in record_loss.SAID["cut"]
 
 
 @pytest.mark.parametrize(("lost", "exc", "reason"), [
@@ -87,6 +102,7 @@ def test_a_start_that_fails_says_why(monkeypatch, lost, exc, reason) -> None:
 
 def test_with_the_flag_off_the_sweep_opens_no_session(monkeypatch) -> None:
     opened: list[str] = []
+    monkeypatch.setattr(record_loss, "_next", {})
 
     def session(org: str) -> Any:
         opened.append(org)

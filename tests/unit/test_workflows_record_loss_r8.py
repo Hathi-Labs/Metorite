@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from acb_common import get_settings
+from gateway.routes.studio import invoke
 from gateway.routes.workflows import (
     park,
     publish,
@@ -31,6 +32,7 @@ from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit import test_studio_workflow_write_r8 as base
+from tests.unit import test_studio_workflow_write_values_r8 as values
 from tests.unit import test_workflows_record_condition_r8 as cond
 from tests.unit.test_studio_workflow_write_r8 import (  # noqa: F401
     _DB_GATE,
@@ -115,7 +117,7 @@ def _rows(v: Any, wid: str) -> list[Any]:  # noqa: F811
 def _tasks(v: Any, owner: str = OWNER_A) -> list[Any]:  # noqa: F811
     """The reports, with no card. A card is a task of the same source."""
     return base._all(v, "SELECT title, description FROM pm_tasks WHERE source = 'automation' "
-                        "AND created_by = :o AND title LIKE '%not processed%' "
+                        "AND created_by = :o AND title LIKE '%not fully processed%' "
                         "ORDER BY created_at", o=owner)
 
 
@@ -139,14 +141,58 @@ def _told(v: Any, org: str = "") -> int:  # noqa: F811
     return _on_app_role(v, lambda: record_loss.scan(org or v.org_a))
 
 
+def _board() -> dict[str, Any]:
+    """An app whose store fills the first state of a new record."""
+    return values._manifest("Board", [{"name": "job", "label": "Job", "fields": [
+        {"key": "title", "type": "text", "label": "Title"},
+        {"key": "status", "type": "select", "label": "Status", "options": ["New", "Done"]},
+    ], "rules": [{"name": "flow", "kind": "state_machine", "field": "status", "initial": "New",
+                  "moves": [{"from": "New", "to": "Done"}]}]}], [
+        {"id": "add", "uses": "object:job.create"}, {"id": "edit", "uses": "object:job.update"}])
+
+
+async def _press(v: Any, pid: str, action: str, body: dict[str, Any]) -> tuple[int, Any]:  # noqa: F811
+    """A direct call of the owner, through the real handler of the action door."""
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common.db import bind_tenant, release_tenant
+
+    from tests.unit.test_studio_record_runs_read_r8 import _Request
+
+    user = UserContext(email=OWNER_A, role=UserRole.EMPLOYEE, organization_id=v.org_a,
+                       access=build_access(["feature:studio"]))
+    token = bind_tenant(v.org_a)
+    try:
+        return 200, await invoke.invoke_action(pid, action, request=_Request(body), user=user)
+    finally:
+        release_tenant(token)
+
+
+def _no_access(m: Any, where: str) -> None:
+    """One fault of the reads that say if the owner may hear a change."""
+    from acb_auth import access
+    from gateway.studio import packages_store
+
+    async def lost(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("lost")
+
+    async def bad(db: Any, *_a: Any) -> Any:
+        await db.execute(text("SELECT 1 / 0"))
+
+    {"feature": lambda: m.setattr(access, "resolve_access_in_org", lost),
+     "package": lambda: m.setattr(packages_store, "get_package", bad),
+     "session": lambda: m.setattr(triggers, "_event_match", lost)}[where]()
+
+
 @_DB_GATE
 class TestTheLostMatchesOnARealDatabase:
     #: Each statement of this slice holds one of these.
     MARKS = (record_loss.WHY, record_loss.TOLD, record_loss.SINCE, "'record:")
 
     @pytest.fixture(autouse=True)
-    def _a_personal_project(self, v):  # noqa: F811
-        """Two first cards of one person race for the personal project (task 6850)."""
+    def _ready(self, v, monkeypatch):  # noqa: F811
+        """One card first, and each sweep of these tests runs at once."""
+        monkeypatch.setattr(record_loss, "SCAN_EVERY_S", 0.0)
+        monkeypatch.setattr(record_loss, "_next", {})
         if not hasattr(v, "carded"):
             wid = cond._hear(v, cond._config(v.intake[v.org_a]))
             _match(v)
@@ -171,7 +217,7 @@ class TestTheLostMatchesOnARealDatabase:
         assert VALUE not in json.dumps([dict(r._mapping) for r in rows], default=str)
         assert _scan(v) == 0
         [task] = _tasks(v)
-        assert task.title.startswith("2 record changes were not processed: ")
+        assert task.title.startswith("2 record changes were not fully processed: ")
         assert f"- {record_loss.SAID[how]}: 2" in task.description
         assert VALUE not in task.description and lost[0][0] not in task.description
         # A second pass, and a second event of the same change, add nothing.
@@ -409,6 +455,20 @@ class TestTheLostMatchesOnARealDatabase:
                       for x in (first, second)) == [False, True]
         assert _told(v) == 1 and len(_tasks(v)) == 2
 
+    def test_an_owner_who_is_not_active_gets_nothing(self, v, monkeypatch):  # noqa: F811
+        """This person has a personal project already, so only the check of the owner
+        stops the task."""
+        wid = self._wf(v)
+        _lose(v, monkeypatch, "full")
+        status = "UPDATE app_user SET status = :s WHERE email = :e"
+        _sql(v, status, s="suspended", e=OWNER_A)
+        try:
+            assert _told(v) == 0 and _tasks(v) == []
+            assert record_loss.TOLD not in _rows(v, wid)[0].trigger_payload
+        finally:
+            _sql(v, status, s="active", e=OWNER_A)
+        assert _told(v) == 1
+
     def test_an_owner_who_left_gets_nothing_and_the_next_owner_does(self, v, monkeypatch):  # noqa: F811
         wid = self._wf(v)
         _lose(v, monkeypatch, "full")
@@ -464,15 +524,95 @@ class TestTheLostMatchesOnARealDatabase:
         assert said.error == record_condition.UNREAD_REASON
         assert "record_id" not in said.trigger_payload and _told(v) == 0
 
-    def test_the_real_event_of_the_door_names_the_field(self, v, monkeypatch):  # noqa: F811
-        """The keys in ``changed`` come from the action door, not from this file."""
-        from gateway.routes.studio import invoke
+    @pytest.mark.parametrize("op", ["create", "update"])
+    def test_a_fault_after_a_real_write_of_the_action_door_is_told(self, v, monkeypatch, op):  # noqa: F811
+        """The door makes the event. A create does not name the first state, because the
+        store fills it. An edit of another field through the door has no lost row."""
+        app = _on_app_role(v, lambda: values._app(v.org_a, OWNER_A, _board()))
+        value, kind = ("New", cond.CREATED) if op == "create" else ("Done", UPDATED)
+        wid = cond._hear(v, cond._config(app, value, "status", obj="job", kind=kind))
+        monkeypatch.setattr(invoke, "_is_direct", lambda *_a: True)
+        monkeypatch.setattr(invoke, "emit_record_event", v.emit)
 
+        def door(action: str, **body: Any) -> str:
+            _status, got = _on_app_role(v, lambda: _press(v, app[0], action, body))
+            return str(got["record"]["id"])
+
+        with monkeypatch.context() as m:
+            if op == "create":
+                _broken(m, "unread")
+            rec = door("add", data={"title": "One"})
+            if op == "update":
+                _broken(m, "unread")
+                door("edit", id=rec, data={"title": "Two"})
+                assert [x.delivery_key for x in _rows(v, wid)] == [None]
+                door("edit", id=rec, data={"status": value})
+        row = _rows(v, wid)[-1]
+        change = base._one(v, "SELECT max(id) AS id FROM studio_record_changes WHERE "
+                              "record_id = CAST(:r AS uuid)", r=rec).id
+        assert _payload(row) == {
+            "source": "studio", "event_type": kind, "package_id": app[0], "record_id": rec,
+            "change_id": change, record_loss.WHY: "unread"}
+        assert _told(v) == 1
+        assert f"- {record_loss.SAID['unread']}: 1" in _tasks(v)[0].description
+
+    # ── A fault before the condition ────────────────────────────────────
+
+    @pytest.mark.parametrize("where", ["feature", "package", "session"])
+    def test_a_fault_of_the_access_of_the_owner_is_a_loss(self, v, monkeypatch, where):  # noqa: F811
+        """Nobody knows then if the owner may hear the change. A trigger with no condition
+        starts nothing and writes nothing, as before."""
+        wid, plain = self._wf(v), cond._hear(v, cond._plain(cond._config(v.intake[v.org_a])))
+        with monkeypatch.context() as m:
+            _no_access(m, where)
+            _match(v, changed=("need",))
+            assert _rows(v, wid) == [], "the write did not name the field"
+            _match(v, linked=False)
+            assert _rows(v, wid) == [], "a webhook has no link"
+            lost = _match(v)
+        [row] = _rows(v, wid)
+        assert (row.status, row.error) == ("cancelled", record_condition.FAULT_REASON)
+        assert _payload(row) == _ids(v, lost, "unread") and _rows(v, plain) == []
+        assert _told(v) == 1 and len(_tasks(v)) == 1
+
+    @pytest.mark.parametrize("why", ["feature", "package", "version"])
+    def test_a_real_no_of_the_access_stays_silent(self, v, why):  # noqa: F811
         app = v.intake[v.org_a]
-        payload = invoke._record_payload(
-            base.SimpleNamespace(id=app[0]), base.SimpleNamespace(name="request", id="x"),
-            "update", str(uuid.uuid4()), OWNER_A, sorted({"state": VALUE, "need": "x"}))
-        assert record_condition.names_field([cond._config(app)], payload["changed"])
+        wid = self._wf(v)
+        if why == "version":
+            _sql(v, "DELETE FROM workflow_versions WHERE workflow_id = CAST(:wid AS uuid)", wid=wid)
+        elif why == "package":
+            _sql(v, "UPDATE workflows SET owner_email = :e WHERE id = CAST(:wid AS uuid)",
+                 e=values.PUBLISHER, wid=wid)
+        hosts = get_settings().package_host_orgs
+        rec = cond._write(v, app, "request", {"state": "Open"})[1]
+        wrote = cond._write(v, app, "request", {"state": VALUE}, rec)
+        try:
+            get_settings().package_host_orgs = ""
+            if why == "feature":
+                _sql(v, "UPDATE user_permission_override SET effect = 'deny'")
+            cond._emit(v, app, "request", wrote, changed=("state",))
+        finally:
+            get_settings().package_host_orgs = hosts
+            _sql(v, "UPDATE user_permission_override SET effect = 'allow'")
+        assert _rows(v, wid) == []
+
+    # ── The clock of the sweep ──────────────────────────────────────────
+
+    def test_one_organization_has_one_pass_in_ten_minutes(self, v, monkeypatch):  # noqa: F811
+        at = [5.0]
+        monkeypatch.setattr(record_loss, "SCAN_EVERY_S", 600.0)
+        monkeypatch.setattr(record_loss, "_clock", lambda: at[0])
+        self._wf(v)
+        _lose(v, monkeypatch, "full")
+        assert _told(v) == 1, "the first pass runs at once"
+        self._lost_in_b(v)
+        for now, sends in ((5.0, False), (604.0, False), (605.0, True), (606.0, False)):
+            at[0] = now
+            with cond._statements() as seen:
+                _told(v)
+            assert bool(seen) is sends, now
+        assert _told(v, v.org_b) == 1, "each organization has its own time"
 
     # ── The flag, the cost and a trigger with no condition ──────────────
 

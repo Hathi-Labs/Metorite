@@ -416,6 +416,65 @@ def _candidates(
     return candidates
 
 
+async def _heard(
+    org: str, link: tuple[str, str, int | None] | None, source: str, event_type: str,
+    payload: dict[str, Any], candidates: list[Any], asked: dict[str, Any],
+) -> list[tuple[Any, dict[str, Any], Any]]:
+    """Each one of *candidates* whose author may hear the event, with its version and the
+    facts of its pause.
+
+    BRAIN-5f-3a: for a workflow of *asked*, a fault is no "no". Nobody knows if the change
+    met its condition, so a write that can have set the field has a row of a lost match. A
+    real "no" stays silent. Each other workflow has the reads and the answer of before."""
+    from gateway.studio import access
+    from gateway.studio.preview import STUDIO_EVENT_SOURCES
+
+    if not candidates:
+        return []
+    # The access of each DISTINCT author, asked once and outside any session: the
+    # resolver opens a session of its own.
+    held: dict[str, bool] = {}
+    plain = [r.owner_email for r in candidates if str(r.workflow_id) not in asked]
+    if source in STUDIO_EVENT_SOURCES and plain:
+        held = await access.members_holding_studio(plain, org)
+    state = await access.members_studio_state(
+        [row.owner_email for row, _ in asked.values()], org) if asked else {}
+    matches: list[tuple[Any, dict[str, Any], Any]] = []
+    #: The workflows of *asked* with no answer yet. Each real answer takes one out.
+    unsure = {wid: row for wid, (row, _) in asked.items()}
+    fault: Exception | None = None
+    try:
+        async with _tenant_session(org) as db:
+            for row in candidates:
+                wid = str(row.workflow_id)
+                may: bool | None
+                if wid not in asked:
+                    may = await _author_may_hear(db, row, source, payload, org, held)
+                else:
+                    who = str(row.owner_email or "").strip().lower()
+                    may = await access.member_reads_state(
+                        db, member=who, package_id=payload.get("package_id"),
+                        organization_id=org, studio_held=state.get(who, False))
+                match = await _event_match(db, row, org, source) if may else None
+                if match is not None:
+                    matches.append(match)
+                elif may is not None:
+                    unsure.pop(wid, None)
+    except Exception as exc:  # nothing starts, so each match without an answer is lost
+        fault = exc
+    else:
+        for row, _, _ in matches:
+            unsure.pop(str(row.workflow_id), None)
+    for wid, row in unsure.items():
+        if record_loss.key(link) and record_condition.names_field(
+                asked[wid][1], payload.get("changed")):
+            await _record_skip(
+                org, row, source, event_type, record_condition.FAULT_REASON, link)
+    if fault is not None:
+        raise fault
+    return matches
+
+
 async def _conditions_met(
     org: str, link: tuple[str, str, int | None] | None, source: str, event_type: str,
     payload: dict[str, Any], matches: list[Any], asked: dict[str, Any],
@@ -526,12 +585,7 @@ async def dispatch_event(
     any payload. The take clears the value before a run starts, so the task of
     a run copies no link.
     """
-    from gateway.studio.access import members_holding_studio
-    from gateway.studio.preview import (
-        RECORD_EVENT_SOURCE,
-        STUDIO_EVENT_SOURCES,
-        take_record_link,
-    )
+    from gateway.studio.preview import RECORD_EVENT_SOURCE, take_record_link
 
     taken = take_record_link()  # always taken, so no run task copies it
     link = _checked_link(taken) if source == RECORD_EVENT_SOURCE else None
@@ -546,7 +600,6 @@ async def dispatch_event(
         )
         return started
     try:
-        matches: list[tuple[Any, dict[str, Any], Any]] = []
         # One short session reads the candidate rows and closes. It never
         # holds a second connection (STU-E3 pool fix).
         async with _tenant_session(org) as db:
@@ -556,21 +609,7 @@ async def dispatch_event(
         # matcher above refuses their triggers, so an org off the flag starts none.
         asked = record_condition.asked(org, rows, candidates, source, event_type, payload)
         candidates += [row for row, _ in asked.values()]
-        # The access of each DISTINCT author, asked once and outside any
-        # session: the resolver opens a session of its own.
-        studio_held: dict[str, bool] = {}
-        if source in STUDIO_EVENT_SOURCES and candidates:
-            studio_held = await members_holding_studio(
-                (r.owner_email for r in candidates), org
-            )
-        if candidates:
-            async with _tenant_session(org) as db:
-                for row in candidates:
-                    if not await _author_may_hear(db, row, source, payload, org, studio_held):
-                        continue
-                    match = await _event_match(db, row, org, source)
-                    if match is not None:
-                        matches.append(match)
+        matches = await _heard(org, link, source, event_type, payload, candidates, asked)
         # The session is closed before `start_run`: the run opens its own. The
         # reads of the conditions have their own sessions too.
         matches = await _conditions_met(org, link, source, event_type, payload, matches, asked)

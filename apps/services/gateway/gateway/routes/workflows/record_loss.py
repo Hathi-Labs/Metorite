@@ -24,6 +24,7 @@ No row, task or log holds a value of a record.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import Counter
 
 from gateway.db import tenant_session as _tenant_session
@@ -43,11 +44,12 @@ SAID: dict[str, str] = {
           "answer",
     LIMIT: "The workflow was at its limit of runs for record changes",
     RUSH: "Too many runs were live at the same time",
-    UNREAD: "The condition of the trigger could not be read, so the change possibly met it",
+    UNREAD: "The condition of the trigger could not be read, so nobody knows if the record got "
+            "the value",
     PAUSED: "The workflow was paused, because a connection was missing or could not be checked",
     START: "The run could not start",
     CARD: "The approval card could not be made. The run history gives the reason",
-    CUT: "The run stopped before its card, for example because the platform restarted",
+    CUT: "The run stopped before its end, for example because the platform restarted",
 }
 
 #: The minutes before a run that stopped with no card counts as a loss.
@@ -56,6 +58,12 @@ GRACE_MIN = 10
 QUIET_H = 24
 #: The most seconds of one pass for one organization. The schedules wait for it.
 SCAN_MAX_S = 20.0
+#: The seconds between two passes of one organization in one process. No index holds the
+#: rows of this sweep, and the loop of the scheduler comes each 30 seconds.
+SCAN_EVERY_S = 600.0
+_clock = time.monotonic
+#: The time of the next pass of each organization in this process.
+_next: dict[str, float] = {}
 
 _PREFIX = "record:"
 
@@ -151,17 +159,19 @@ def report(name: str, why: Counter[str]) -> tuple[str, str]:
     """The title and the text of the task: the reasons and the number of each. Pure."""
     total = sum(why.values())
     what = "1 record change was" if total == 1 else f"{total} record changes were"
+    each = "This record change" if total == 1 else "Each of these record changes"
     lines = [
-        f"The workflow {record_write._quoted(name)} listens for a value in a record. These "
-        "changes gave a record that value, but the workflow did not finish its work for them.",
+        f"The workflow {record_write._quoted(name)} waits for a value in a record. {each} gave "
+        "a record that value, or possibly did. The workflow did not finish its work for it.",
         "",
         *(f"- {SAID.get(code, SAID[START])}: {n}" for code, n in sorted(
             why.items(), key=lambda item: (-item[1], item[0]))),
         "",
-        "The platform does not start them again. The run history of the workflow shows each one. "
-        "To start one again, give the field another value, and then give it the value again.",
+        "The platform does not start the workflow again for it. The run history of the workflow "
+        "has a row for each change. To start the workflow again, give the field another value, "
+        "and then give it the value again.",
     ]
-    return f"{what} not processed: {record_write.shown(name)}", "\n".join(lines)
+    return f"{what} not fully processed: {record_write.shown(name)}", "\n".join(lines)
 
 
 async def _tell(org: str, workflow_id: str) -> int:
@@ -186,10 +196,14 @@ async def _tell(org: str, workflow_id: str) -> int:
 async def scan(org: str) -> int:
     """Tell the owners of *org* about the lost matches. It never raises, so a fault stops
     no other organization and no schedule. ``scheduler.scan_due_waits`` is the one caller,
-    and *org* comes from its own list. Answers the number of rows that it told."""
+    and *org* comes from its own list. The first pass after a start of the process runs at
+    once, and the next one after :data:`SCAN_EVERY_S`. Answers the number of rows that it
+    told."""
     org = org.strip().lower()
-    if not studio_write_on(org):
+    now = _clock()
+    if not studio_write_on(org) or now < _next.get(org, now):
         return 0
+    _next[org] = now + SCAN_EVERY_S
     told = 0
     try:
         async with asyncio.timeout(SCAN_MAX_S):

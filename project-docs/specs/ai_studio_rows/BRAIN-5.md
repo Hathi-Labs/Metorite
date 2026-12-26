@@ -44,7 +44,7 @@ Task: 6538
 | **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
 | **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
 
-The flag flip waits for 5f-3b. It also waits for task 6850, the race of two first cards that make the personal project of one person.
+The flag flip waits for 5f-3b. Task 6850, the race of two first cards of one person, is on `main` (330ce52f66).
 
 ## 5a, the stop limit
 
@@ -333,7 +333,7 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 
 Verified against code on 2026-12-26. Task 6855. `routes/workflows/record_loss.py` holds it.
 
-**What a person gets.** Twelve claims become approved while 5 cards wait. The owner gets one task: "12 record changes were not processed: Payments". It names each reason and its number.
+**What a person gets.** Twelve claims become approved while 5 cards wait. The owner gets one task: "12 record changes were not fully processed: Payments". It names each reason and its number.
 
 1. **What a loss is.** A record change met the condition of a trigger, and it got no approval card. Each loss has one row with the ids of the workflow, the record and the change.
 
@@ -341,7 +341,7 @@ Verified against code on 2026-12-26. Task 6855. `routes/workflows/record_loss.py
 |---|---|
 | 5 cards wait | A skipped row at the door, or the run row at the gate |
 | The stop limit of 5a, or a rush | A skipped row |
-| The read of the condition broke or took too long | A skipped row, only when `changed` names the field of the condition |
+| The read of the condition, or of the rights of the owner, broke or took too long | A skipped row, only when the write can have set the field of the condition |
 | The workflow is paused, or its connections could not be checked | A skipped row at the door, or the run row at the gate |
 | A fault in `start_run`, or a count of 5a that could not be read | A skipped row |
 | The card was refused or could not be made | The run row. Its error gives the reason |
@@ -349,10 +349,12 @@ Verified against code on 2026-12-26. Task 6855. `routes/workflows/record_loss.py
 
 2. **The mark of a match** is the `delivery_key` with the ids of the record and the change. The run and the skipped row of a match have it. So one change gives one row, also with two events at one time. A trigger with no condition has no key.
 3. **The code of the reason** is `trigger_payload.not_started`.
+   - **A read that broke.** An update counts when `changed` names the field. A create always counts, because the store fills a first state that the event does not name.
+   - **The rights of the owner.** A fault counts as a read that broke. A real "no" stays silent, as in 5b.
 4. **A process that stopped** wrote no reason. Two kinds of rows count after 10 minutes: a run that the startup sweep failed before a card, and a run that is `paused` with no pending pause. The first pass that sees a paused run writes the time (`no_card_since`), because no column holds it. A later pause of the run gets a new time.
 5. **The status stays.** The sweep ends no run, so an old process can still make its card. 5f-3c ends such a run and starts it again.
-6. **The sweep** is `record_loss.scan`, in the org loop of `scan_due_waits`. For an organization on the flag, a pass with no loss sends two statements in one session. One pass takes at most 20 seconds, and a fault stops one workflow or one organization only.
-7. **The task.** `park.file_owner_report` files it for the present owner of the workflow. One workflow gives one task in 24 hours. The mark `told_at` and the task commit together, under a lock on the row of the workflow. A loss in those hours waits for the next task.
+6. **The sweep** is `record_loss.scan`, in the org loop of `scan_due_waits`. One organization on the flag has one pass in 10 minutes for each process, and the first pass comes at once. No index holds these rows. A pass with no loss sends two statements in one session. One pass takes at most 20 seconds, and a fault stops one workflow or one organization only.
+7. **The task.** `park.file_owner_report` files it for the present owner of the workflow. One workflow gives one task in 24 hours. The mark `told_at` and the task commit together, under a lock on the row of the workflow. A loss in those hours waits for the next task. An owner who is not an active member gets no task.
 8. **One start that breaks** does not stop the other workflows of the same change. This holds with the flag off too.
 9. **No value** of a record is in a row, a task or a log.
 

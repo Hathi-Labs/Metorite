@@ -286,9 +286,13 @@ def _by_run(config: dict[str, Any], facts: _Facts, run_id: str) -> bool:
 
 
 def names_field(configs: Iterable[dict[str, Any]], changed: Any) -> bool:
-    """True when the write named the field of a condition of *configs*. *changed* holds
-    the field keys of the event. Pure."""
-    return isinstance(changed, list) and bool(_keys(configs) & {str(k) for k in changed})
+    """True when the write can have set the field of a condition of *configs*. *changed*
+    holds the field keys of the event. The store fills more fields of a new record, such as
+    a first state, and the event does not name them. So a create always counts. Pure."""
+    good = [c for c in configs if problem(c) is None]
+    if any(_OP_OF[str(c["event_type"]).strip()] == "create" for c in good):
+        return True
+    return isinstance(changed, list) and bool(_keys(good) & {str(k) for k in changed})
 
 
 async def starts(
