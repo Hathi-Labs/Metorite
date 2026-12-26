@@ -3103,7 +3103,7 @@ def fold_message_id(assistant_message_id: str | None, thread_id: str) -> str:
 def _mint_run_row(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
-    make_chat: bool = True,
+    make_chat: bool = True, authority: dict[str, Any] | None = None,
 ) -> None:
     """Create the agent row of a run before its stream opens (WS-27bm S14, §20).
 
@@ -3125,6 +3125,9 @@ def _mint_run_row(
 
     Task 6075: *make_chat* False says that the chat has a row. When a delete
     took it, the mint makes no row again and writes nothing.
+
+    Task 6875: *authority* is the label of the reply, read before the run. The
+    row keeps its first label, so the label of the fold does not replace it.
     """
     import time
 
@@ -3170,6 +3173,7 @@ def _mint_run_row(
                 author_email=agent_name, author_kind="agent",
             )],
             actor_email=run_member, agent_name=agent_name,
+            authority=authority,
             mint=True,
             organization_id=organization_id,
         )
@@ -3190,7 +3194,7 @@ _MINT_TIMEOUT_S = 2.0
 async def _mint_run_row_bounded(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
-    make_chat: bool = True,
+    make_chat: bool = True, authority: dict[str, Any] | None = None,
 ) -> None:
     """``_mint_run_row`` in ONE worker thread, bounded by ``_MINT_TIMEOUT_S``.
 
@@ -3211,6 +3215,7 @@ async def _mint_run_row_bounded(
                 _mint_run_row, thread_id, message_id,
                 member=member, agent_name=agent_name,
                 organization_id=organization_id, prompt=prompt, make_chat=make_chat,
+                authority=authority,
             ),
             _MINT_TIMEOUT_S,
         )
@@ -4371,10 +4376,20 @@ async def run_agent_stream_endpoint(
     # browser's own id. It comes after the supersede above, so an edit's old
     # turn is gone first. One call and one time budget, so a stalled database
     # holds the first byte for one budget, not two.
+    # Task 6875: the label names the people who are here BEFORE the run. The
+    # fold reads it at the end, and then a person who joined during the run is
+    # in it. A chat of one has no label, and the fold then decides, as before.
+    from gateway.chat_fold import _run_authority
+    from gateway.routes.chat import reply_label_on
+
+    _start_label = (
+        await _run_authority(req.thread_id, _mem_user, organization_id=_room_org)
+        if req.thread_id and reply_label_on(_room_org) else None)
     await _mint_run_row_bounded(
         thread_id, _persist_message_id,
         member=_mem_user, agent_name=agent_name,
         organization_id=_room_org, prompt=_prompt, make_chat=not _chat_had_row,
+        authority=_start_label,
     )
     _shadow_join_first_message(
         room, req.thread_id, agent_name, user, _room_org, _new_user_id,
