@@ -1030,6 +1030,7 @@ calls only.
 | The Insights job `insights_job._read_file` (task 5644): a background batch | the batch, with text files only | no (`ocr=False`) |
 | The file text job `attachment_texts._read` (WS-MIQ MIQ-2, task 5656): a background job for each new mail | 200 s for a run, and a parse starts only with 60 s or more left | yes, one file at a time |
 | The viewer text preview `table_preview.text_response` (FV-4): an OpenDocument text, never a scan | the 20 s of the parse | no (`ocr=False`) |
+| The chat tool `open_team_chat_file` (`team_chat_tools.py`, FILES-3b): one file of a team chat | none: a tool call | yes |
 
 A no-OCR read also uses the flag-off cache name. So it never writes a "no
 text" answer where an OCR read looks, and it never reads an OCR answer.
@@ -2113,6 +2114,7 @@ Two guards need new code.
 **The budget (TS-4).**
 - `MAX_REQUEST_TOOLS` stays 110.
 - A new limit holds the schema tokens of each request at about 30 thousand. `_maf_mcp.schema_tokens` (`_maf_mcp.py:539`) measures them, as for `RUN_SCHEMA_TOKENS` (4000, `:142`).
+  - **A pack tool sends no title that repeats a name (task 4412, 2026-12-26).** `tool_packs.clean_descriptions` removes each schema title that only repeats the name of its argument. It acts on the packs of the turn, on a pack that loads in the turn, and on a found tool. The base tools of the run keep their titles. Those titles were 11% of the text of all pack tools. A title that a person wrote stays, and so does the schema of an MCP server. Fence: `test_one_assistant_measure_search.py::test_a_schema_loses_only_the_titles_that_repeat_a_name`.
 - The budget counts the request without its MCP tools: the base, the packs, the found tools and the rules blocks of the answers. MCP keeps its own budget, because its tools attach after layer (a′).
 - Only `find_tools` and layer (a′) refuse at the budget. A pack load by layer (a), (b) or (c) keeps the cap of 110 tools as its limit. The owner decides if the budget binds packs too.
 - A search adds at most 5 tools. A turn makes at most 3 searches and holds at most 15 found tools.

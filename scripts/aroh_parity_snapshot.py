@@ -77,6 +77,10 @@ EXCLUDED: dict[str, str] = {
         "one yes for each org: the metadata key aroh-bc-connector-orgs holds the "
         "list of Aroh, and an overlay line would replace that list (task 6632)"
     ),
+    "GITHUB_APP_ORGS": (
+        "the metadata key aroh-github-app-orgs holds the list of Aroh, and an "
+        "overlay line would replace that list (task 6868)"
+    ),
     "EMAIL_INSIGHTS_ORGS": (
         "owner money: the email insights spend model credits, and a change from "
         "off needs a named approver (task 6305)"

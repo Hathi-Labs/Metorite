@@ -18,8 +18,14 @@ the key; ``AGENT_SCOPE_PREFIX`` / ``ORG_SCOPE_KEY`` are the reserved namespaces.
 Design:
 - Backend: Postgres + pgvector (reuses the existing Metorite Postgres;
   Mem0 creates its own 'mem0_memories' collection automatically).
-- LLM for extraction: gateway /v1 via litellm SDK (same tier-1 model as agents use).
-- Embedding: text-embedding-3-small via gateway /v1 (litellm SDK, cached).
+- LLM for extraction: the gateway /v1 on ``tier-fast``, through
+  ``acb_llm.attribution.attributed_openai_sync``.
+- Embedding: the AI Router on ``tier-embed``, in process, through
+  ``acb_llm.routed.embed_on_router_sync``. 1536 dimensions.
+- 🔴 One Mem0 client serves the whole process, so no member is ever on it. Each
+  request takes the member and its signed proof from the run context of the
+  caller (PLN-6c). The scope key (``user_id``) says whose facts a row holds. It
+  never says who asks. Fence: ``tests/unit/test_memory_calls_send_proof.py``.
 - Graceful degradation: if MEM0_ENABLED=false or Postgres is unavailable,
   every function returns empty results — agents work normally.
 
@@ -31,7 +37,6 @@ Typical usage:
 from __future__ import annotations
 
 import asyncio
-import os
 from functools import lru_cache
 from typing import Any
 
@@ -49,6 +54,7 @@ from acb_memory.compartments import (
     scope_kind,
 )
 
+from ._embed_limit import embed_timeout, search_scope
 from ._gateway_env import gateway_only_env
 from .tenant_guard import memory_tenancy_ok
 
@@ -88,6 +94,57 @@ DELETE_SCOPE_PAGE = 100
 DELETE_SCOPE_MAX_PAGES = 1000
 
 
+#: The key in the Mem0 config. Mem0 cannot build its two clients without one,
+#: and ``_route_as_the_run`` replaces both. It is not a key, so a client that
+#: somebody forgets to replace is refused. It never sends the key of the box.
+_NO_KEY = "replaced-by-acb-memory"
+
+
+class _RouterEmbedder:
+    """The embedder that Mem0 calls. It takes the place of Mem0's OpenAI one.
+
+    Mem0 calls it on the ``asyncio.to_thread`` thread of ``MemoryClient``, which
+    holds the run context. ``config`` is the config of the embedder that it
+    replaces, because the telemetry of Mem0 reads its size.
+
+    ``memory_action`` does not choose the limit: ``_embed_limit`` says why.
+    """
+
+    def __init__(self, config: Any) -> None:
+        self.config = config
+
+    def embed(self, text: str, memory_action: str | None = None) -> list[float]:
+        return self.embed_batch([text])[0]
+
+    def embed_batch(self, texts: list[str], memory_action: str | None = None) -> list[list[float]]:
+        from acb_llm.routed import embed_on_router_sync
+
+        return embed_on_router_sync(
+            [str(t).replace("\n", " ") for t in texts], timeout=embed_timeout())
+
+
+def _route_as_the_run(memory: Any, settings: Any) -> Any:
+    """Replace the two clients that Mem0 built, so each call names its member.
+
+    The chat model goes to the gateway's ``/v1/chat/completions``. The
+    embeddings go to the AI Router in process.
+
+    ⚠️ It raises when Mem0 has no such attribute. A renamed attribute would
+    keep the client of Mem0, and each call would then go out with no member.
+    """
+    from acb_llm.attribution import attributed_openai_sync
+
+    if not hasattr(getattr(memory, "llm", None), "client") or not hasattr(
+            memory, "embedding_model"):
+        raise RuntimeError("mem0 changed: it holds no llm.client or no embedding_model")
+    memory.llm.client = attributed_openai_sync(
+        base_url=settings.litellm_base_url.rstrip("/") + "/v1",
+        api_key=settings.litellm_master_key,
+    )
+    memory.embedding_model = _RouterEmbedder(getattr(memory.embedding_model, "config", None))
+    return memory
+
+
 class MemoryClient:
     """Thin wrapper around the mem0ai MemoryClient with lazy initialisation.
 
@@ -125,20 +182,14 @@ class MemoryClient:
             pg_host, pg_db = dsn.host, dsn.dbname
             pg_port_int = dsn.port
 
-            litellm_url: str = settings.litellm_base_url
-            litellm_key: str = settings.litellm_master_key
-
-            # Use the gateway's /v1/chat/completions endpoint (LiteLLM tiers).
             # Send a tier ALIAS (not a raw provider model) so the gateway routes
             # through its configured tier → provider mapping.  A raw model name
             # the gateway doesn't have in its model_list falls back to OpenRouter
-            # (which can be out of credits → 402).  tier-fast currently maps to
-            # deepseek/deepseek-chat — cheap & fast, right for high-volume
-            # background fact extraction.  No OPENAI_API_KEY needed.
-            _llm_url = litellm_url.rstrip("/") + "/v1"
-            _llm_key = litellm_key
+            # (which can be out of credits → 402).  tier-fast is cheap & fast,
+            # right for high-volume background fact extraction.
             _llm_model = "tier-fast"
 
+            # No address and no key here: `_route_as_the_run` sets both.
             config: dict[str, Any] = {
                 "vector_store": {
                     "provider": "pgvector",
@@ -153,40 +204,21 @@ class MemoryClient:
                 },
                 "llm": {
                     "provider": "openai",
-                    "config": {
-                        "model": _llm_model,
-                        "api_key": _llm_key,
-                        "openai_base_url": _llm_url,
-                    },
+                    "config": {"model": _llm_model, "api_key": _NO_KEY},
                 },
+                "embedder": {"provider": "openai", "config": {"api_key": _NO_KEY}},
                 "history_db_path": "",
             }
-            # Embeddings: route through the gateway /v1/embeddings just
-            # like the LLM.  The gateway's LiteLLM tier maps model names
-            # → actual providers — no OPENAI_API_KEY needed here.
-            # Falls back to gemini-embedding when the primary model has
-            # no configured key, or when OPENAI_API_KEY env var is set.
-            _embed_model = "text-embedding-3-small"
-            if not os.environ.get("OPENAI_API_KEY", "").strip():
-                _embed_model = "gemini-embedding"
-            config["embedder"] = {
-                "provider": "openai",
-                "config": {
-                    "model": _embed_model,
-                    "api_key": _llm_key,
-                    "openai_base_url": _llm_url,
-                },
-            }
 
-            # Build with provider-override env vars removed so mem0's OpenAI
-            # client uses our gateway (openai_base_url) — NOT OpenRouter — and
-            # can resolve the ``tier-fast`` alias.  See gateway_only_env.
+            # Build with provider-override env vars removed, so no client of
+            # mem0 takes a vendor key from the environment.  See gateway_only_env.
             with gateway_only_env():
-                self._client = _Mem0Memory.from_config(config_dict=config)
+                memory = _Mem0Memory.from_config(config_dict=config)
+            self._client = _route_as_the_run(memory, settings)
             _log.info(
                 "mem0.client_ready",
                 backend="pgvector",
-                llm_base_url=_llm_url,
+                llm_base_url=settings.litellm_base_url,
                 llm_model=_llm_model,
             )
             return self._client
@@ -228,7 +260,9 @@ class MemoryClient:
                     return results.get("results", [])
                 return list(results) if results else []
 
-            return await asyncio.to_thread(_sync)
+            # `to_thread` copies the context, so the short limit reaches the embedder.
+            with search_scope():
+                return await asyncio.to_thread(_sync)
         except Exception as exc:  # noqa: BLE001
             _log.debug("mem0.search_error", user_id=user_id[:20], error=str(exc)[:100])
             return []

@@ -9,6 +9,8 @@ Spec: ``project-docs/specs/team_chats.md`` §7.10 and §7.12.2. The wire is
 * ``POST /internal/team-chats/voice``: the audio of one voice note that the
   answer of an ingest asked for (TC-8b, §7.11). ``voice.py`` does
   the work.
+* ``POST /internal/team-chats/file``: one photo or file that the answer of an
+  ingest asked for (FILES-1a, §7.15). ``group_files.py`` does the work.
 
 Each request passes these steps in this order. A step that fails ends it.
 
@@ -33,11 +35,12 @@ Each request passes these steps in this order. A step that fails ends it.
    ``{}``. The counter is in Redis through the tenant wrapper. When Redis does
    not answer, the door takes the message.
 
-The voice path differs in four points. Two requests run at one time, and one
-more gets a plain 503 before its body is read. The body holds :data:`MAX_VOICE`
-bytes at most. Step 7 asks ``team_chats_voice_allowed``. Steps 8 and 9 are in
-``voice.take``, which opens and closes its own sessions, and its flood cap is
-:data:`voice.NOTES_A_DAY`. The answer is a signed 200 ``{}``, also for a repeat.
+The voice path and the file path differ in four points. Two requests run at one
+time over both, and one more gets a plain 503 before its body is read. The body
+holds :data:`MAX_VOICE` bytes at most. Step 7 asks ``team_chats_voice_allowed``
+or ``team_chats_files_allowed``. Steps 8 and 9 are in ``voice.take`` and in
+``group_files.take``, which open and close their own sessions. Their flood caps
+are :data:`voice.NOTES_A_DAY` and :data:`group_files.FILES_A_DAY`. The answer is a signed 200 ``{}``, also for a repeat.
 
 Each answer after step 6 is sealed and signed over
 ``answer.<status>.<signature of the request>`` (rule 8). A group that the org
@@ -49,7 +52,8 @@ signed 503, so the service holds the line and nothing is lost (rule 11).
 JID or a QR code.** Each line holds a fixed code and counts.
 
 Fences: ``tests/unit/test_wa_trial_ingest_r8.py``,
-``tests/unit/test_wa_connect_r8.py``, ``tests/unit/test_team_chats_voice_r8.py``.
+``tests/unit/test_wa_connect_r8.py``, ``tests/unit/test_team_chats_voice_r8.py``,
+``tests/unit/test_team_chats_files_r8.py``.
 """
 
 from __future__ import annotations
@@ -65,11 +69,12 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from fastapi import APIRouter, HTTPException, Request, Response
 from gateway.db import tenant_session
-from gateway.routes.team_chats import voice
+from gateway.routes.team_chats import group_files, voice
 from gateway.routes.team_chats.upload import read_capped
 from gateway.team_channels import answers, ingest, tags, wa_link, wa_wire
 from gateway.team_channels.flags import (
     team_chats_connect_allowed,
+    team_chats_files_allowed,
     team_chats_reply_allowed,
     team_chats_voice_allowed,
 )
@@ -81,12 +86,14 @@ _log = get_logger("gateway.routes.team_chats.wa_door")
 INGEST_PATH = "/internal/team-chats/ingest"
 EVENT_PATH = "/internal/team-chats/wa-event"
 VOICE_PATH = "/internal/team-chats/voice"
+FILE_PATH = "/internal/team-chats/file"
 
 #: The most bytes of a request body (§7.12.2 rule 3).
 MAX_BODY = 1024 * 1024
-#: The same for the voice path: 16 MB of audio, in base64 twice.
+#: The same for the voice path and the file path: 16 MB, in base64 twice.
 MAX_VOICE = 30 * 1024 * 1024
-#: The voice requests that run at one time. One holds about 100 MB for a moment.
+#: The voice and the file requests that run at one time, over both paths. One
+#: holds about 100 MB for a moment.
 VOICE_SLOTS = 2
 #: The most messages of one org in one minute (§7.12.1).
 FLOOD_CAP = 1200
@@ -234,14 +241,21 @@ async def _ingest(db: Any, body: dict[str, Any], org: str
         await ingest.close_gaps(db, cid, stored)
         await wa_link.touch(db, body["device"])
     ids = list(dict.fromkeys(m["id"] for m in messages if m["id"] in stored))
-    answer: dict[str, Any] = {"stored": ids}
-    ask = await voice.asked(db, org, cid, [
-        (m["id"], m["sender_id"], m["sender_phone"] or None) for m in messages
-        if m["op"] == "new" and m["kind"] == "voice" and m["id"] in stored])
-    if ask:
-        answer["voice"] = ask
-    return answer, "stored", {"messages": len(messages), "stored": len(stored),
-                              "voice": len(ask), "tags": tagged}
+    asks = await _asks(db, org, cid, [m for m in messages if m["id"] in stored])
+    counts = {"messages": len(messages), "stored": len(stored), "tags": tagged,
+              "voice": len(asks.get("voice", ())), "files": len(asks.get("files", ()))}
+    return {"stored": ids, **asks}, "stored", counts
+
+
+async def _asks(db: Any, org: str, cid: str, stored: list[dict[str, Any]]) -> dict[str, Any]:
+    """The voice notes and the files whose bytes the gateway wants. No empty list."""
+    def sent(kind: str) -> list[tuple[str, str, str | None]]:
+        return [(m["id"], m["sender_id"], m["sender_phone"] or None) for m in stored
+                if m["op"] == "new" and m["kind"] == kind]
+
+    asks = {"voice": await voice.asked(db, org, cid, sent("voice")),
+            "files": await group_files.asked(db, org, cid, sent("media"))}
+    return {name: ask for name, ask in asks.items() if ask}
 
 
 async def _gap(db: Any, body: dict[str, Any], _org: str
@@ -375,35 +389,50 @@ async def wa_event(request: Request) -> Response:
                        team_chats_connect_allowed)
 
 
-#: The voice requests that run now. One event loop counts them.
+#: The voice and the file requests that run now. One event loop counts them.
 _voice_busy = 0
 
+Take = Callable[[str, dict[str, Any]], Awaitable[tuple[str, dict[str, int]]]]
 
-async def _voice(org: str, body: dict[str, Any]
+
+async def _taken(take: Take, org: str, body: dict[str, Any]
                  ) -> tuple[int, dict[str, Any], str, dict[str, int]]:
     try:
-        code, counts = await voice.take(org, body)
+        code, counts = await take(org, body)
     except Exception as exc:  # the type only, never the text
         _log.warning("team_chats.wa_door_db_fault", error=type(exc).__name__)
         return 503, {}, "db_fault", {}
     return 200, {}, code, counts
 
 
-@door_router.post("/voice", include_in_schema=False)
-async def wa_voice(request: Request) -> Response:
-    """The audio of one voice note (§7.11 item 3)."""
+async def _large(request: Request, path: str, schema: str, take: Take,
+                 allowed: Callable[[str], bool]) -> Response:
+    """One request with a large body, in one of the :data:`VOICE_SLOTS`."""
     global _voice_busy
     if not _loopback(request):
-        _note(VOICE_PATH, 404, "not_loopback")
+        _note(path, 404, "not_loopback")
         return _plain(404)
     if _voice_busy >= VOICE_SLOTS:
-        _note(VOICE_PATH, 503, "busy")
+        _note(path, 503, "busy")
         return _plain(503)
     _voice_busy += 1
     try:
-        return await _door(request, VOICE_PATH, "voice", _voice, team_chats_voice_allowed, MAX_VOICE)
+        return await _door(request, path, schema, lambda org, body: _taken(take, org, body),
+                           allowed, MAX_VOICE)
     finally:
         _voice_busy -= 1
+
+
+@door_router.post("/voice", include_in_schema=False)
+async def wa_voice(request: Request) -> Response:
+    """The audio of one voice note (§7.11 item 3)."""
+    return await _large(request, VOICE_PATH, "voice", voice.take, team_chats_voice_allowed)
+
+
+@door_router.post("/file", include_in_schema=False)
+async def wa_file(request: Request) -> Response:
+    """One photo or file of a group (§7.15.3)."""
+    return await _large(request, FILE_PATH, "file", group_files.take, team_chats_files_allowed)
 
 
 def check_schemas() -> bool:

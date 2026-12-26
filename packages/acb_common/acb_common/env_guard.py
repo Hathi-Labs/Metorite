@@ -410,6 +410,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # `EMAIL_` prefix covers it too, and the exact name keeps the fence if that
     # prefix ever narrows.
     "EMAIL_SIGNATURE_TEMPLATES_ORGS",
+    # WS-17 SG-3e: the orgs whose mailboxes keep the last pasted signatures. It
+    # changes the signature of a send, so only the operator writes it.
+    "EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS",
     # WS-63 PZ-33: the orgs that get a summary of each private chat. The job
     # spends the org's AI credits with no request of the member, so only the
     # owner writes it (D-PZ-35). The `ASSISTANT_PROFILE_` prefix below does
@@ -636,6 +639,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # TC-8b (task 6464): TEAM_CHATS_VOICE_ORGS sends the voice notes of a group
     # to a speech service, and the org pays. Only the owner writes it.
     "TEAM_CHATS_VOICE_ORGS",
+    # FILES-1a (task 6748): TEAM_CHATS_FILES_ORGS keeps the photos and the files
+    # of a group. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_FILES_ORGS",
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",

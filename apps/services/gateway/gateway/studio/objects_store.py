@@ -2385,6 +2385,22 @@ def start_states(rules: Sequence[Rule], data: Mapping[str, Any],
     return out
 
 
+def one_of_each_file(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+                     before: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Task 6735. The checked record *data* with each file of a ``many`` file field once, in the order of its
+    first place. A list that held one file twice showed one file as two, and a remove by id took out both.
+
+    ``validate_record`` ran first, so each id is in its one form. A value equal to the stored one of *before*
+    stays: a double that is stored already is no change, so no access rule and no history row reads one. The
+    card of an ask counts the files in the same way (``invoke._canon_file_ids``)."""
+    out = dict(data)
+    for f in fields:
+        value = out.get(f.key)
+        if f.type == "file" and f.many and isinstance(value, list) and value != (before or {}).get(f.key):
+            out[f.key] = list({v["id"]: v for v in value}.values())
+    return out
+
+
 def check_file_counts(fields: Sequence[FieldSpec], data: Mapping[str, Any],
                       before: Mapping[str, Any] | None) -> None:
     """STU-FILE Q5 for a migration: the cap of a ``many`` file field, as a record
@@ -6641,7 +6657,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         data = await _fill_autonumbers(db, batch, oid, held, data)
         # D22b-1: the author and the time of a note come from the session and the clock.
         data = await _fill_notes(db, batch, held, data)
-        checked = validate_record(plain, data)
+        checked = one_of_each_file(plain, validate_record(plain, data), None)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked,
                      _sent(held, step.data) | _lookup_pins(held, checked) | set(step.lines))
@@ -6695,7 +6711,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     refuse_computed_keys(held.plan, held.name, changes)
     refuse_lookup_keys(held.rules, held.name, changes)
     merged = without_targets(held.plan, {**(mark.after or {}), **changes})
-    checked = validate_record(plain, merged)
+    checked = one_of_each_file(plain, validate_record(plain, merged), mark.after)
     # Fix round 3 (rule 2): the access rules come before each formula, so no
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
@@ -8529,6 +8545,7 @@ async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collectio
     checked = validate_record(held.fields if plan is None else list(plan.plain), data)
     before = rec.before if kept and rec.before is not None else None
     if rec.staged:
+        checked = one_of_each_file(held.fields, checked, rec.before)
         check_file_counts(held.fields, checked, rec.before)
     checked = await _fill_lookups(db, batch, held, before, checked)
     if plan is not None and plan.rollups:
@@ -8927,6 +8944,9 @@ class Fitted:
     cold: list[tuple[str, str]]
     #: The ledgers that keep their entry of now, because the old one does not fit.
     ledgers: list[str]
+    #: The manifest with no level that the old version left out (:func:`_name_levels`). A member who
+    #: agreed to the old version agreed to these terms.
+    agreed: dict[str, Any]
 
 
 def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[StudioObject],
@@ -8945,7 +8965,9 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
     - An open table with a restricted field keeps the ``access`` of *before*, less what
       names a field that is not there.
     - A field that has a level now leaves ``exports`` (BRAIN-9a). The door gives no such
-      field to another app, so the export must not stop an undo."""
+      field to another app, so the export must not stop an undo.
+    - A field with a stored level declares it (S3f). Then ``packages_store.declared_levels``,
+      which reads the versions only, never gives a lower level than the store."""
     held = {r.name: r for r in rows}
     ledgers = {e.get("name"): e for e in now if isinstance(e, Mapping)}
     grants = {o.name: o.access for o in before}
@@ -8992,21 +9014,44 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
     fitted = {**manifest, "objects": entries, **({"roles": roles} if roles else {})}
     if manifest.get("exports"):
         fitted["exports"] = _fit_exports(manifest["exports"], entries, rows)
-    return Fitted(fitted, synced, cold, kept)
+    named = {**fitted, "objects": _name_levels(entries, rows)}
+    return Fitted(named, synced, cold, kept, fitted)
+
+
+def _entry_levels(entries: Sequence[Mapping[str, Any]],
+                  rows: Sequence[StudioObject]) -> dict[str, dict[str, str]]:
+    """The level of each field of *entries*, as :func:`_plan_levels` finds it over *rows*."""
+    held = {r.name: r for r in rows}
+    return package_levels([LevelObject(
+        o["name"], [FieldSpec(key=f["key"], type=f["type"], sensitivity=f.get("sensitivity"))
+                    for f in o.get("fields") or []],
+        stored_rules(o.get("rules") or []), None,
+        {} if (row := held.get(o["name"])) is None else {f.key: f.level for f in row.fields},
+        () if row is None else row.constraints) for o in entries])
+
+
+def _name_levels(entries: Sequence[Mapping[str, Any]],
+                 rows: Sequence[StudioObject]) -> list[dict[str, Any]]:
+    """The *entries*, where each field that declares no level declares the stored one. A field that
+    the sync raises above the stored level stays as it is: its rule gives that level again, and an
+    explicit lower one would be refused (``studio_sensitivity.level_problems``)."""
+    levels = _entry_levels(entries, rows)
+    stored = {(r.name, f.key): f.level for r in rows for f in r.fields}
+
+    def field(name: str, f: Mapping[str, Any]) -> dict[str, Any]:
+        level = stored.get((name, f["key"]), NORMAL)
+        if f.get("sensitivity") is not None or level == NORMAL or levels[name][f["key"]] != level:
+            return dict(f)
+        return {**f, "sensitivity": level}
+    return [{**o, "fields": [field(o["name"], f) for f in o.get("fields") or []]} for o in entries]
 
 
 def _fit_exports(exports: Sequence[Mapping[str, Any]], entries: Sequence[Mapping[str, Any]],
                  rows: Sequence[StudioObject]) -> list[dict[str, Any]]:
     """The *exports* of an old version, less each field that has a level now or that its
     entry does not declare. An export with no field left goes."""
-    held = {r.name: r for r in rows}
     # The objects as :func:`_plan_levels` reads them, so the sync refuses no export that is left.
-    levels = package_levels([LevelObject(
-        o["name"], [FieldSpec(key=f["key"], type=f["type"], sensitivity=f.get("sensitivity"))
-                    for f in o.get("fields") or []],
-        stored_rules(o.get("rules") or []), None,
-        {} if (row := held.get(o["name"])) is None else {f.key: f.level for f in row.fields},
-        () if row is None else row.constraints) for o in entries])
+    levels = _entry_levels(entries, rows)
     out = []
     for e in exports:
         own = levels.get(e["object"], {})
@@ -9308,6 +9353,27 @@ async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:
                              f"{now:,}.", now, limit)
     await _back_hot(db, bid, back)
     return PutBack(tuple(stay), tuple(sorted(o.name for o in gone)), newer)
+
+
+async def rows_after(db: Any, live: Sequence[StudioObject], backup_id: str
+                     ) -> tuple[list[StudioObject], list[str]]:
+    """The tables as :func:`put_copy_back` would leave them over the tables *live*, and the ids of
+    the ledgers that stay (S3f). It writes nothing and takes no lock, so the owner can read what
+    a restore opens before the press. It does not check a cap or the room for an index."""
+    shape = (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": _uuid(backup_id, "backup_id")})).all()
+    tables = [(str(oid), _json(body)) for kind, oid, body in shape if kind == "object"]
+    held = {oid for oid, _ in tables}
+    stay = {o.id: o for o in live if o.append_only and o.id in held}
+    fields: dict[str, list[FieldSpec]] = {}
+    for r in _back_fields(shape, live, stay, (), MAX_HOT_PER_ORG):
+        fields.setdefault(str(r["object_id"]), []).append(
+            stored_field(str(r["key"]), str(r["type"]), r["spec"], bool(r["hot"])))
+    return [stay.get(oid) or StudioObject(
+        id=oid, package_id=str(b.get("package_id") or ""), name=str(b["name"]), label=b.get("label"),
+        created_by=str(b["created_by"]), created_at=b["created_at"], updated_at=b["updated_at"],
+        fields=tuple(fields.get(oid, ())), constraints=tuple(stored_rules(b["constraints"])),
+        access=stored_access(b["access"]), append_only=bool(b["append_only"]),
+        writer=b.get("writer")) for oid, b in tables], sorted(stay)
 
 
 async def same_reach(db: Any, *, package_id: str, backup_id: str) -> bool:

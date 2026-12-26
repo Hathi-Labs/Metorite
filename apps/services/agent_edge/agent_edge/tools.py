@@ -1570,7 +1570,11 @@ REPLACE_INPUT = "replace"
 #: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
 #: publish that migrates records. An answer holds the outputs only after such a call.
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
-                          "record_problems", "problem_count", "stale_views", "revealed", "lowered"})
+                          "record_problems", "problem_count", "stale_views", "stale_workflows",
+                          "revealed", "lowered"})
+
+#: BRAIN-9d. The output of ``studio_publish`` that names what other apps read now.
+EXPORTED_KEY = "exported"
 
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
@@ -1581,8 +1585,13 @@ def shown_outputs(schema: Mapping[str, Any], organization_id: object, *,
     """*schema* as ``tools/list`` shows it. For an organization off
     ``agent_oauth.studio_folder_allowed``, :data:`STUDIO_STEP_KEY` is left out,
     so a dark feature is never named (STU-MCP S0). *migrate* false leaves
-    :data:`MIGRATE_KEYS` out (S3b-2)."""
+    :data:`MIGRATE_KEYS` out (S3b-2). :data:`EXPORTED_KEY` shows only for an
+    organization of ``agent_oauth.studio_exports_allowed`` (BRAIN-9d)."""
     properties = schema.get("properties")
+    if (isinstance(properties, Mapping) and EXPORTED_KEY in properties
+            and not agent_oauth.studio_exports_allowed(organization_id)):
+        properties = {k: v for k, v in properties.items() if k != EXPORTED_KEY}
+        schema = {**schema, "properties": properties}
     if not migrate and isinstance(properties, Mapping):
         properties = {k: v for k, v in properties.items() if k not in MIGRATE_KEYS}
         schema = {**schema, "properties": properties}
@@ -10570,9 +10579,6 @@ _MIGRATE_CODES: Mapping[str, str] = {
     "draft_is_live": "This draft is live already, so it needs no migration." + _NOTHING,
     "batch_open": "A batch of this app is open. Let it end in Studio, then make a new backup."
                   + _NOTHING,
-    "installs_behind": "The organization or a group installed this app, and that install keeps the"
-                       " old version. The old version cannot run on the new tables. Ask the member"
-                       " to remove these installs in Studio first." + _NOTHING,
     "too_large": "This app holds too much data for one migration." + _NOTHING,
     "too_slow": "The migration took too long, so it stopped. Try once more later. When it"
                 " stops again, the app holds too many records for one migration." + _NOTHING,
@@ -10633,9 +10639,17 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
 })
 
+# BRAIN-9d. Not required: an answer holds it only when the publish gives a new field.
+_STUDIO_PUBLISH_OUTPUT["properties"][EXPORTED_KEY] = {
+    "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
+    "description": "Each field that this version newly lets other Studio apps read. With state"
+                   " prepared, that starts at the press. Tell the member about them. When the draft"
+                   " was live already, it is absent, and exports of app.json names what the live"
+                   " version gives."}
+
 # S3b-2. No one is required: an answer holds them only after a call with backup_id.
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
-    "state": {"type": "string", "enum": ["running", "done", "refused"]},
+    "state": {"type": "string", "enum": ["running", "done", "refused", "prepared"]},
     "migrated": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL,
         **{k: {"type": "integer"} for k in ("kept", "changed", "added", "removed")}})},
@@ -10644,6 +10658,8 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {
         "field": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA})},
     "problem_count": {"type": "integer"},
     "stale_views": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
+    "stale_workflows": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
     # SHARE-2c-2. Who can read a sensitive field now. The role `*` is each member who reaches the app.
     "revealed": {"type": "array", "items": _object(
@@ -10694,22 +10710,24 @@ def _dicts(value: Any) -> list[dict[str, Any]]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
+def _sync_rows(body: Mapping[str, Any], key: str, parts: tuple[str, ...]) -> list[dict[str, Any]]:
+    """One list of ``sync`` of a publish or a restore, such as ``revealed``, with *parts* as keys."""
+    sync = body.get("sync")
+    found = sync.get(key) if isinstance(sync, dict) else None
+    return [{k: shaped(v, _READER_RE if k == "role" else _OBJECT_NAME_RE)
+             for k, v in zip(parts, row, strict=True)}
+            for row in (found if isinstance(found, list) else [])
+            if isinstance(row, list) and len(row) == len(parts)]
+
+
 def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
     """The outputs of a publish with ``backup_id`` (:data:`MIGRATE_KEYS`)."""
     moved = body.get("migrated")
     rows = _dicts(body.get("problems"))
-    sync = body.get("sync") if isinstance(body.get("sync"), dict) else {}
-
-    def named(key: str, parts: tuple[str, ...]) -> list[dict[str, Any]]:
-        found = sync.get(key)
-        return [{k: shaped(v, _READER_RE if k == "role" else _OBJECT_NAME_RE)
-                 for k, v in zip(parts, row, strict=True)}
-                for row in (found if isinstance(found, list) else [])
-                if isinstance(row, list) and len(row) == len(parts)]
     return {
         "state": state,
-        "revealed": named("revealed", ("object", "role", "field")),
-        "lowered": named("lowered", ("object", "field", "was", "now")),
+        "revealed": _sync_rows(body, "revealed", ("object", "role", "field")),
+        "lowered": _sync_rows(body, "lowered", ("object", "field", "was", "now")),
         "migrated": [{"object": shaped(name, _OBJECT_NAME_RE),
                       **{k: _whole(n.get(k)) or 0 for k in ("kept", "changed", "added", "removed")}}
                      for name, n in moved.items() if isinstance(n, dict)]
@@ -10722,7 +10740,21 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
                          "name": untrusted(v.get("name")) or untrusted("")}
                         for v in _dicts(body.get("stale_views"))],
+        "stale_workflows": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
+                             "name": untrusted(v.get("name")) or untrusted("")}
+                            for v in _dicts(body.get("stale_workflows"))],
     }
+
+
+def _exported_out(ctx: Context, sync: Mapping[str, Any]) -> dict[str, Any]:
+    """BRAIN-9d. ``exported`` of a publish. No key when it gives nothing new, or while
+    the flag is off, because no app can read an export then."""
+    if not agent_oauth.studio_exports_allowed(ctx.caller.lookup.organization_id):
+        return {}
+    rows = [{"object": shaped(r[0], _OBJECT_NAME_RE), "field": shaped(r[1], _OBJECT_NAME_RE)}
+            for r in (sync.get("exported") if isinstance(sync.get("exported"), list) else [])
+            if isinstance(r, list) and len(r) == 2]
+    return {EXPORTED_KEY: rows} if rows else {}
 
 
 def _migrate_sent(ctx: Context, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -10802,11 +10834,14 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     number = version.get("version") if isinstance(version, dict) else None
     if not isinstance(number, int) or isinstance(number, bool):
         raise ToolError(TEXT_BUSY)
+    # A publish that changed nothing has no ``sync``.
+    sync = out.get("sync") if isinstance(out.get("sync"), dict) else {}
+    if move and out.get("state") == "prepared":
+        return {**_publish_refused(pid, "not_valid", []), "reason": None, "version": number,
+                **_exported_out(ctx, sync), **_migrate_out("prepared", out)}
     behind = out.get("installs_behind")
     shared = out.get("shared_people")
     screens = out.get("unchecked_screens")
-    # A publish that changed nothing has no ``sync``.
-    sync = out.get("sync") if isinstance(out.get("sync"), dict) else {}
     made, added = sync.get("objects_created"), sync.get("fields_added")
     return {
         "published": True, "created": out.get("created") is True, "package_id": pid,
@@ -10824,6 +10859,7 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                           "field": shaped(p[1], _OBJECT_NAME_RE)}
                          for p in added if isinstance(p, list) and len(p) == 2]
         if isinstance(added, list) else [],
+        **_exported_out(ctx, sync),
         **(_migrate_out("done", out) if move else {}),
     }
 
@@ -10836,8 +10872,15 @@ _MIGRATE_NOTE = (
     " nothing changes. With state running, repeat the same call until state is done."
     " record_problems names each record that does not fit. Name a table in remove_objects only"
     " when the member agrees that its records go. stale_views lists the saved views that name a"
-    " table or a field that is gone. revealed names each sensitive field that a role can read now,"
-    " and lowered each field that is less protected. Tell the member about them.")
+    " table or a field that is gone, and stale_workflows lists the workflows that may no"
+    " longer start, because of a table, a field or a value that goes or that they can no longer"
+    " read. An empty name is a workflow of another member. revealed names each sensitive field that a role can read now,"
+    " and lowered each field that is less protected. With state prepared, that starts at the"
+    " press. Tell the member about them. State prepared"
+    " says that the organization or a group installed the app: the version waits, and nothing is"
+    " live. Ask the member to open studio_url and to press Publish there. You cannot do it for"
+    " them. When a record changes before the press, Studio refuses it, and nothing changes. Then"
+    " start again from a new backup.")
 
 STUDIO_PUBLISH = Tool(
     name="studio_publish",
@@ -11291,9 +11334,10 @@ _RESTORE_CODES: Mapping[str, str] = {
     "key_used": "This idempotency_key named another restore. Send a new one.",
     "restore_stopped": "The restore stopped. Send a new idempotency_key to try again." + _STILL,
     "batch_open": "A batch of this app is open. Let it end in Studio, then try again." + _STILL,
-    "installs_behind": "The organization or a group installed this app, and that install keeps"
-                       " another version. Ask the member to remove these installs in Studio"
-                       " first." + _STILL,
+    "app_changed": "A new version of this app went live." + _STILL,
+    "installs_behind": "The organization or a group installed this app, so the member restores it"
+                       " and not an agent. Ask the member to open the app in Studio and to press"
+                       " Restore in Backups." + _STILL,
     "append_only": "An append-only table came or changed after this backup, and it does not fit the"
                    " old version. Its records may not go." + _STILL,
     "org_full": "The organization has no room for the tables, the records or the indexes of the"
@@ -11347,6 +11391,10 @@ _STUDIO_RESTORE_OUTPUT: dict[str, Any] = _object({
     "kept_objects": {"type": "array", "items": _SHAPED_OR_NULL},
     "unindexed": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
+    # S3f. Who can read a sensitive field again, as a publish says it.
+    "revealed": _STUDIO_PUBLISH_OUTPUT["properties"]["revealed"],
+    "more_roles": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
     "stale_views": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
 })
@@ -11392,6 +11440,8 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
         "kept_objects": _names_out(out.get("kept_objects")),
         "unindexed": [{k: shaped(u.get(k), _OBJECT_NAME_RE) for k in ("object", "field")}
                       for u in _dicts(out.get("unindexed"))],
+        "revealed": _sync_rows(out, "revealed", ("object", "role", "field")),
+        "more_roles": _sync_rows({"sync": out}, "more_roles", ("object", "field")),
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
                          "name": untrusted(v.get("name")) or untrusted("")}
                         for v in _dicts(out.get("stale_views"))],
@@ -11411,7 +11461,9 @@ STUDIO_RESTORE_DATA = Tool(
         " With state running, repeat the same call with the same idempotency_key until state is"
         " done. The draft of now stays in the history of Studio. kept_objects names each"
         " append-only table, which keeps the rows of now. unindexed names each field that came"
-        " back without its index, because the organization has no room for it."
+        " back without its index, because the organization has no room for it. revealed names"
+        " each sensitive field that a role can read again, and more_roles each one that a person"
+        " with two roles or more can read again. Tell the member about each one."
         + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_RELEASE,

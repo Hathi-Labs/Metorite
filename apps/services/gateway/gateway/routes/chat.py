@@ -560,7 +560,7 @@ def _upsert_session_rows(
             # The preview is the last reply, so it can hold a NUL too, and
             # a SETUP marker of the model (WS-54 fix round 4, item 2).
             "title": _storable_text(req.title),
-            "last_preview": _storable_text(req.last_preview),
+            "last_preview": _storable_preview(req.last_preview),
             "message_count": req.message_count,
         },
     )
@@ -689,9 +689,10 @@ def _patch_session(
     if req.title is not None:
         sets.append("title = :title")
         params["title"] = _storable_text(req.title)
-    if req.last_preview is not None:
+    preview = _storable_preview(req.last_preview)
+    if preview is not None:
         sets.append("last_preview = :last_preview")
-        params["last_preview"] = _storable_text(req.last_preview)
+        params["last_preview"] = preview
     if req.message_count is not None:
         sets.append("message_count = :message_count")
         params["message_count"] = req.message_count
@@ -1000,8 +1001,8 @@ class ReplyTurn:
 
 def label_of(authority: Any) -> Label | None:
     """The label of an ``authority`` value (``chat_fold._run_authority``):
-    ``(members, caps)``, each sorted, the members in lower case. None for no
-    label. A value of another shape gives :data:`_BAD_LABEL`. RESUME-2b reads
+    ``(members, caps)``, each sorted, the members in lower case. A denial of
+    the run is a cap with a ``-`` before it (task 6875). None for no label. A value of another shape gives :data:`_BAD_LABEL`. RESUME-2b reads
     the label of a row and the label of now through this one function."""
     if authority is None:
         return None
@@ -1016,8 +1017,11 @@ def label_of(authority: Any) -> Label | None:
     if (not isinstance(members, list) or not all(isinstance(m, str) for m in members)
             or not isinstance(caps, list) or not all(isinstance(c, str) for c in caps)):
         return _BAD_LABEL
+    denied = authority.get("denied") or []
+    if not isinstance(denied, list) or not all(isinstance(d, str) for d in denied):
+        return _BAD_LABEL
     return (tuple(sorted({m.strip().lower() for m in members if m.strip()})),
-            tuple(sorted(set(caps))))
+            tuple(sorted({*caps, *(f"-{d}" for d in denied)})))
 
 
 def reply_turn(
@@ -1065,6 +1069,7 @@ def _get_messages(
     *,
     room: RoomAccess | None = None,
     held_permissions: frozenset[str] | None = None,
+    reader: Any = None,
     organization_id: str | None,
 ) -> list[dict]:
     """Fetch messages this person may read, always returned oldest→newest.
@@ -1137,7 +1142,30 @@ def _get_messages(
     if limit is not None and limit > 0:
         rows = list(reversed(rows))
 
-    return [_render_message(r, user_id, held_permissions) for r in rows]
+    check = reply_label_on(organization_id)
+    return [_render_message(r, user_id, held_permissions, reader=reader, check=check)
+            for r in rows]
+
+
+def reply_label_on(organization_id: str | None) -> bool:
+    """True when ``CHAT_REPLY_LABEL_ORGS`` holds the org, or holds ``*``. OFF by default.
+
+    The one reader of the setting (task 6875). On, a member who joined later
+    sees a stub for a reply that a run made with access they do not hold. It
+    reads the settings on each call, so a reload (SIGHUP) applies it. A fault
+    reads as off. The org is the session's (R5).
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "chat_reply_label_orgs", "") or "")
+    except Exception:
+        return False
+    listed = {p.strip().lower() for p in raw.split(",")}
+    return "*" in listed or org in listed
 
 
 #: What a reader sees instead of a turn produced above their clearance.
@@ -1169,8 +1197,56 @@ def _events_for_reader(events: list[Any], run_member: Any, viewer: str) -> list[
             if not (isinstance(e, dict) and e.get("name") in RUN_MEMBER_ONLY_EVENTS)]
 
 
+def _label_gap(
+    authority: Any, viewer: str, held: frozenset[str] | None, reader: Any, check: bool,
+) -> list[str]:
+    """What *viewer* lacks of the label of one reply. Empty: the reply shows."""
+    if not isinstance(authority, dict):
+        return []
+    if viewer.strip().lower() in (authority.get("members") or []):
+        return []
+    caps = [c for c in (authority.get("caps") or []) if isinstance(c, str)]
+    if not caps:
+        return []
+    if authority.get("v") == 2:
+        from acb_auth import label_missing
+
+        denied = [d for d in (authority.get("denied") or []) if isinstance(d, str)]
+        return label_missing(caps, denied, reader) if check else []
+    return [c for c in caps if held is None or c not in held]
+
+
+def chats_with_a_hidden_reply(
+    session_ids: list[str], viewer: str, reader: Any, *, organization_id: str | None,
+) -> set[str]:
+    """The chats of *session_ids* that hold a reply which *viewer* may not read.
+
+    Task 6875. The text of such a reply is also in the preview of the chat list
+    and in the files of the chat, and neither has a label. So the callers hide
+    them for this person. It reads nothing while :func:`reply_label_on` is off.
+    A fault raises, and the caller hides. *reader* is :func:`reader_access`.
+    """
+    if not session_ids or not reply_label_on(organization_id):
+        return set()
+    from acb_graph import tenant_session  # noqa: PLC0415
+    from sqlalchemy import text  # noqa: PLC0415
+
+    with tenant_session(organization_id) as s:
+        rows = s.execute(text(
+            "SELECT DISTINCT session_id, authority FROM chat_message "
+            "WHERE session_id = ANY(:ids) AND authority IS NOT NULL "
+            "AND authority->>'v' = '2'"), {"ids": list(session_ids)}).fetchall()
+    return {r.session_id for r in rows
+            if _label_gap(r.authority, viewer, None, reader, True)}
+
+
+#: What a hidden reply keeps of its row: who and when, and no content.
+_STUB_FIELDS = ("id", "role", "timestamp", "authorEmail", "authorKind", "runMemberEmail")
+
+
 def _render_message(
     r: Any, viewer: str, held: frozenset[str] | None,
+    *, reader: Any = None, check: bool = False,
 ) -> dict[str, Any]:
     """One stored row as the client sees it — redacted if the reader is not cleared.
 
@@ -1182,6 +1258,11 @@ def _render_message(
 
     ``authority`` is NULL on every solo and pre-135 row, which is why this
     function is a no-op for them rather than a filter they have to pass.
+
+    Task 6875: a label with ``v`` 2 holds what the run really held, and *reader*
+    is the resolved access of the viewer. :func:`reply_label_on` gives *check*.
+    Off, such a reply shows in full, as each one did before. An older label
+    keeps the old rule.
 
     PZ-20b: a custom event of :data:`RUN_MEMBER_ONLY_EVENTS` reaches only the
     member who ran the turn (:func:`_events_for_reader`). ``runMemberEmail``
@@ -1203,24 +1284,19 @@ def _render_message(
         "runMemberEmail": run_member,
     }
 
-    authority = getattr(r, "authority", None)
-    if not isinstance(authority, dict):
-        return body
-    if viewer in (authority.get("members") or []):
-        return body
-    caps = [c for c in (authority.get("caps") or []) if isinstance(c, str)]
-    if not caps:
-        return body
-    missing = [c for c in caps if held is None or c not in held]
+    missing = _label_gap(getattr(r, "authority", None), viewer, held, reader, check)
     if not missing:
         return body
 
+    # Only the fields that name no content come from the row, so a new column
+    # cannot leak. ``agent_state`` holds the whole text in its segments.
     return {
-        **body,
+        **{k: body[k] for k in _STUB_FIELDS},
         "content": REDACTION_NOTICE,
         "toolEvents": [],
         "progressLines": [],
         "reasoning": None,
+        "agentState": None,
         "customEvents": [],
         "redacted": True,
         "redactedCaps": sorted(missing),
@@ -1557,6 +1633,15 @@ def _storable_text(value: str | None) -> str | None:
     return storable(redact(value))
 
 
+def _storable_preview(value: str | None) -> str | None:
+    """:func:`_storable_text` of a preview, or None for the notice of a hidden
+    reply. The browser of a refused reader sends the last text that it shows,
+    and the preview belongs to the whole chat (task 6875). The browser cuts the
+    text at 120 characters, so the start decides."""
+    text = _storable_text(value)
+    return None if text is not None and text.startswith(REDACTION_NOTICE[:80]) else text
+
+
 def _without_setup_values(message: MessageRecord) -> MessageRecord:
     """*message* with every SETUP marker replaced (WS-54 fix round 2, item 5)."""
     from acb_common.setup_markers import redact_tree
@@ -1781,10 +1866,22 @@ def _attribute(
 async def list_sessions(
     user: UserContext = Depends(get_current_user),
 ) -> list[dict]:
-    return await asyncio.to_thread(
+    listed = await asyncio.to_thread(
         _get_sessions, user.email or "default",
         organization_id=user.organization_id,
     )
+    # Task 6875: the preview is the start of the last reply. It has no label of
+    # its own, so a chat with a reply that this member may not read shows none.
+    if listed and reply_label_on(user.organization_id):
+        # A private chat of one has no second reader, so nobody reads its rows.
+        hidden = await hidden_reply_chats(
+            [i["id"] for i in listed if i["lastPreview"] and (
+                i["participantCount"] > 1 or i["visibility"] != "private"
+                or not i["isOwner"])], user)
+        for item in listed:
+            if item["id"] in hidden:
+                item["lastPreview"] = None
+    return listed
 
 
 @router.post("/sessions", status_code=status.HTTP_200_OK, summary="Upsert a chat session")
@@ -2055,11 +2152,48 @@ async def get_messages(
     await chat_deleted.refuse_if_deleted(room, session_id, user.organization_id)
 
     held = await _held_permissions(user, room)
+    reader = await reader_access(email, user.organization_id)
     return await asyncio.to_thread(
         _get_messages, session_id, email, limit, before,
-        room=room, held_permissions=held,
+        room=room, held_permissions=held, reader=reader,
         organization_id=user.organization_id,
     )
+
+
+async def reader_access(email: str, organization_id: str | None) -> Any:
+    """The access of a reader, for the reply labels, or None. Never raises.
+
+    It asks nothing while :func:`reply_label_on` is off. ``resolve_access`` keeps
+    its answer for 60 seconds. None hides each labelled reply that the reader
+    did not see when it ran (fail closed). A chat that is open to the
+    organization needs it too, and ``room.is_shared`` is False there.
+    """
+    if not reply_label_on(organization_id):
+        return None
+    try:
+        from acb_auth import resolve_access
+
+        return await resolve_access(email)
+    except Exception as exc:  # the class only
+        _log.warning("chat.reader_access_failed", error_type=type(exc).__name__)
+        return None
+
+
+async def hidden_reply_chats(session_ids: list[str], user: UserContext) -> set[str]:
+    """:func:`chats_with_a_hidden_reply` for a signed-in member. Never raises:
+    a fault names each chat, so the caller hides (fail closed)."""
+    if not reply_label_on(user.organization_id):
+        return set()
+    email = user.email or ""
+    try:
+        return await asyncio.to_thread(
+            chats_with_a_hidden_reply, session_ids, email,
+            await reader_access(email, user.organization_id),
+            organization_id=user.organization_id,
+        )
+    except Exception as exc:  # the class only
+        _log.warning("chat.hidden_reply_read_failed", error_type=type(exc).__name__)
+        return set(session_ids)
 
 
 async def _held_permissions(
