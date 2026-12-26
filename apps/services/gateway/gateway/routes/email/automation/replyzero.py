@@ -2992,8 +2992,8 @@ async def _swap_labels(
     ``stale_labels.before_act``, and None stores nothing. The learner is no act.
     *refused* is ``stale_labels.may_wear``: tell the provider these labels of
     these messages too, and not only what changed here. When that is refused, or
-    when this step ends before it, the status that was learned becomes an open
-    act."""
+    when the sign-in or the rows stop this step, the status that was learned
+    becomes an open act. A fault before the sign-in opens nothing."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()

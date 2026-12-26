@@ -1024,13 +1024,18 @@ The cases that stay:
   open act (`open_again`, task 6778). While it stays open, no sync learns the old label, and
   the sweep takes it off. The list then holds the replaced labels only.
 
-  Three limits stay after such a repair:
+  Five limits stay after such a repair:
   - A new mail comes before the next sweep, and the rules write a new status. That ends the
-    open act. A sync can then learn the old label, and the new status is lost. Main loses
-    that status too.
+    open act. A sync can then learn the old label, and the new status is lost. The
+    code before task 6778 lost it too.
   - The refused act can have put its own label on a mail before the refusals began. That
     label can still be learned.
   - Until the sweep ran, the member cannot set a replaced label by hand on an older mail.
+  - The app still shows the old label too. Then nothing opens, and no sync sees a
+    difference. The thread keeps both labels until its next status.
+  - A fault before the sign-in opens nothing. Examples are a database fault, credentials
+    that Metorite cannot decrypt, and a process that stops. A sync can then learn the old
+    label.
 - **The member goes back in the app.** A Fix was refused, a new mail came, and the member
   sets the first status again. The old mail can still wear that label at the mail server,
   and the app shows it on the new mail only. It names the right status. After the next Fix,
@@ -1096,8 +1101,8 @@ The cases that stay:
 - **The cleanup labels of a newer act that was whole (task 6778).** `open_again` keeps the
   list of an act that is still open. From a status that is not open it takes no cleanup
   label over. A Done by hand, a reopen and a Move back can be whole there, because `converge`
-  pushes them. A Fix or a tick over an open act stays open, so it keeps its list. It keeps that list
-  also when `converge` closes it and a draft opens it again. The cost
+  pushes them. A Fix or a tick over an open act stays open, so it keeps its list. In the draft
+  step of one sweep it keeps that list also when `converge` closes it first. The cost
   needs three things. The newer act took a Newsletter off, a sync from
   before that brings it back in the app, and no repair runs. The next sync then teaches a
   false exclude for that sender. The other choice costs more often: a rule can have put a
