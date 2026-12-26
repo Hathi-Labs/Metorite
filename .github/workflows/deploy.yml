@@ -906,7 +906,7 @@ jobs:
   publish-staging:
     name: "Publish staging ref"
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 45
     needs: [lint, workbench-types]
     if: ${{ always() && needs.lint.result == 'success' && needs.workbench-types.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
     permissions:
@@ -973,7 +973,7 @@ jobs:
       && github.ref == 'refs/heads/main'
       && needs.lint.result == 'success'
       && needs.test.result == 'success' }}
-    timeout-minutes: 10
+    timeout-minutes: 45
     permissions:
       contents: write
       statuses: write
@@ -1380,7 +1380,7 @@ jobs:
   publish-release:
     name: "Publish release ref"
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 45
     # CIV-30: `lint` needs `release-commit`, so a green `lint` means the
     # release commit was picked. The step checks the sha again.
     needs: [lint, workbench-types, test, r8-gate, release-window, release-commit]

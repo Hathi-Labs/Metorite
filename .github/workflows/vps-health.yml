@@ -205,7 +205,7 @@ jobs:
   delivery:
     name: "The deployed commit must match release"
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     # `gh run list` reads when `release` last moved (see below).
     permissions:
       contents: read
