@@ -672,6 +672,29 @@ GATE_FULL_PREFIXES = (
     ".github/actions/",
     "scripts/ci_pc/",
 )
+# Task 5471. These suites hold a hash of the system text of a whole chat turn, and
+# one of them a hash of its tool list. Any file at these paths can write a part of
+# that text, and the tests reach it through `_tool_injection`, a hub. So the import graph lost
+# them: a docstring edit passed the pull request and turned main red.
+# They run about 16 seconds together (.test_durations, 2026-12-26).
+CHAT_TEXT_PATHS = (
+    "packages/acb_skills/acb_skills/",
+    "apps/skills/",
+    "apps/agents/",
+    "apps/services/orchestrator/orchestrator/",
+    "packages/acb_llm/acb_llm/voice.py",  # the voice of the persona
+)
+CHAT_TEXT_GOLDENS = (
+    "tests/unit/test_specialists_retired.py",
+    "tests/unit/test_tool_search_off.py",
+)
+
+
+def chat_text_goldens(changed: list[str]) -> set[str]:
+    """The golden suites of the chat text, when a file of CHAT_TEXT_PATHS changed."""
+    return set(CHAT_TEXT_GOLDENS) if any(c.startswith(CHAT_TEXT_PATHS) for c in changed) else set()
+
+
 # CIV-33c-2. The R8 guard lists (`r8` key) and the fence tiers live here. A diff
 # that edits this file selects the test files it ADDS to a list, plus the
 # guard's own tests, and does not go FULL (see `fence_change`).
@@ -1576,6 +1599,7 @@ def _gate(
         scanners = scanning_tests(tests)
         floor |= scanners - scanners_not_reached(scanners, changed, root)
     floor |= suffix_scanning_tests(changed, tests)
+    floor |= chat_text_goldens(changed)
     picked: set[str] = set(fence_tests)
     if needles is not None:
         # The two files stay out of `select`: their 150 importers are not

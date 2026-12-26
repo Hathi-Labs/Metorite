@@ -1663,6 +1663,13 @@ read. No changed scan reads a Python file there today. The new floor comes from 
 **Fence:** `test_the_word_check_sees_each_string_that_python_sees` in
 `tests/unit/test_service_identity_and_webhook_auth.py`.
 
+**The goldens of the chat text (built 2026-12-26, task 5471).** Two suites hold a hash of
+the system text of a chat turn, and one also holds a hash of the tool list. A text edit changes a hash. The
+import graph reaches the suites only through `_tool_injection`, a hub, and lost them. So a pull request
+stayed green and `main` went red. A change at a path of `CHAT_TEXT_PATHS` now always runs
+`CHAT_TEXT_GOLDENS` (about 16 seconds). **Fence:**
+`test_a_change_to_the_chat_text_runs_its_goldens` in `tests/unit/test_affected_tests_real_tree.py`.
+
 **The scan map (CIV-33f, built 2026-12-25, task 6838).** A scan test lists source
 files, and no rule on its text can say which ones. So each Python change ran all 551 scan tests.
 `scripts/scan_map.py` now runs each scan test alone and records each folder that it
