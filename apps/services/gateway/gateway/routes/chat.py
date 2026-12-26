@@ -2196,6 +2196,58 @@ async def hidden_reply_chats(session_ids: list[str], user: UserContext) -> set[s
         return set(session_ids)
 
 
+def _labelled_replies(
+    session_id: str, organization_id: str | None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """``(id, label)`` of each reply of the chat with a label of ``v`` 2."""
+    from acb_graph import tenant_session  # noqa: PLC0415
+    from sqlalchemy import text  # noqa: PLC0415
+
+    with tenant_session(organization_id) as s:
+        return [(str(r.id), r.authority) for r in s.execute(text(
+            "SELECT id, authority FROM chat_message WHERE session_id = :sid "
+            "AND authority IS NOT NULL AND authority->>'v' = '2'"),
+            {"sid": session_id}).fetchall()]
+
+
+async def replies_hidden_in_room(
+    session_id: str | None, user: UserContext,
+) -> frozenset[str]:
+    """The replies of a shared chat that one of its people may not read.
+
+    Task 6875. Everybody in the chat reads the answer of a run. So a run may
+    use only the replies that each person there may read, and not each one that
+    the person who asks may read. A reply counts as readable when everybody who
+    is there now was in its run, or when the access that they all hold covers
+    its label. Nothing is hidden in a chat of one, and while
+    :func:`reply_label_on` is off. A fault answers 503, so no run starts on a
+    guess. Fence: ``tests/unit/test_room_hidden_replies_r8.py``.
+    """
+    if not session_id or not reply_label_on(user.organization_id):
+        return frozenset()
+    try:
+        rows = await asyncio.to_thread(_labelled_replies, session_id, user.organization_id)
+        if not rows:
+            return frozenset()
+        from acb_auth import resolve_session_access
+
+        folded, members = await resolve_session_access(session_id, user.email or "")
+        if len(members) < 2:
+            return frozenset()
+        here = {m.strip().lower() for m in members}
+        return frozenset(
+            rid for rid, label in rows
+            if not here <= set(label.get("members") or [])
+            and _label_gap(label, "", None, folded, True))
+    except Exception as exc:  # the class only
+        _log.warning("chat.room_hidden_read_failed", error_type=type(exc).__name__)
+        raise HTTPException(
+            status_code=503, headers={"Retry-After": "2"},
+            detail="We could not check who may read this chat just now. "
+                   "Please try again in a moment.",
+        ) from None
+
+
 async def _held_permissions(
     user: UserContext, room: RoomAccess,
 ) -> frozenset[str] | None:
