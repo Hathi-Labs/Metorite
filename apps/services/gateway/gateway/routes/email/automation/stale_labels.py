@@ -237,19 +237,31 @@ def last_write_sql(p: str) -> str:
     ``classified_at``, except on a Done whose act kept its time
     (:func:`act_time_sql`). That later write has no time of its own. It stores
     the message that it read, and a rules job stamps that message in the same
-    transaction. So the newer of those two times stands for it. A reason of the
-    member says that no such write came. With the flag off it is the column."""
+    transaction. So the newer of the stamp and the time that the app stored the
+    message stands for it. A move in Outlook can replace that row, and then its
+    ``received_at`` does, which the write stored too.
+
+    - The act can end whole AFTER the write, by its own push, a late label job
+      or the sweep. ``classified_at`` is then still the time of the act.
+    - ``labels_pushed_at < classified_at``: the act had ended before the write,
+      so the write set its own time.
+    - A reason of the member: no write came after the act. A guess ("· auto")
+      moves the time. Both have the right time in the column.
+
+    With the flag off it is the column."""
     if not stale_label_on():
         return f"{p}.classified_at"
     from gateway.routes.email.automation import mark_done
 
     own = ", ".join(f"'{r}'" for r in sorted(mark_done.STATUS_REASONS_WITH_LABELS))
     return (f"CASE WHEN {p}.status = 'DONE' "
-            f"AND {p}.labels_pushed_at = {p}.classified_at "
+            f"AND {p}.labels_pushed_at >= {p}.classified_at "
             f"AND COALESCE({p}.reason, '') NOT IN ({own}) "
-            f"THEN GREATEST({p}.classified_at, "
-            "(SELECT GREATEST(l.received_at, l.rules_processed_at) "
-            f"FROM email_messages l WHERE l.id = {p}.last_message_id)) "
+            f"AND COALESCE({p}.reason, '') NOT LIKE '%· auto' "
+            f"THEN GREATEST({p}.classified_at, COALESCE("
+            "(SELECT GREATEST(l.created_at, l.rules_processed_at) "
+            f"FROM email_messages l WHERE l.id = {p}.last_message_id), "
+            f"{p}.last_message_at)) "
             f"ELSE {p}.classified_at END")
 
 
@@ -614,8 +626,9 @@ async def may_wear(
 ) -> tuple[set[str], set[str]] | None:
     """What an open act leaves at the mail server when a write that is no act
     ends it (the label learner): the messages that the act changed, by provider
-    id, and the status labels that they can still wear there. None when no act
-    is open. With the flag off it reads nothing."""
+    id, and the status labels that they can still wear there, with the old names
+    ("Reply" for "Needs Reply"). None when no act is open. With the flag off it
+    reads nothing."""
     if not stale_label_on():
         return None
     from gateway.routes.email.automation import mark_done
@@ -626,7 +639,8 @@ async def may_wear(
     return ({r.provider_message_id
              for r in await rows_of(db, account_id, thread_id, act)
              if not r.after_act},
-            {*mark_done._CONVERSATION_LABELS} & set(act.labels_before or ()))
+            {lab for lab in mark_done._CONVERSATION_LABELS
+             if canon([lab]) & _low(act.labels_before)})
 
 
 async def _repair(db: Any, account_id: str, thread_id: str, act: Any) -> None:

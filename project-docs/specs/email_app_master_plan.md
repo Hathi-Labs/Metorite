@@ -825,6 +825,9 @@ Limits that stay:
   The next Mark done must know which mail the later write read. It takes the times of
   the message that this write stored (`last_write_sql`). A mail that came between the
   read of that write and its commit can then still wait for the rules.
+  When the rules take that message again later, or the member runs Apply on it, its new
+  stamp counts. A mail that came before that stamp then counts as seen, and the next Mark
+  done holds over it until more mail comes.
   When the flag goes off while such a Done is open, the next Mark done reads the old time.
   A mail that came in between can then open the thread again.
 - A rule keeps the Done and puts a status label, such as "FYI", on a new mail at the mail
