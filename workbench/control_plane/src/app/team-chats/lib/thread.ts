@@ -71,8 +71,10 @@ export function messageView(m: ChatMessage): MessageView {
   const line = first.trim().toLowerCase();
   if (m.file) {
     // The live number sends the caption alone, and no line of the phone. Some
-    // phones send the name again as the caption, and only that line goes.
-    const again = line !== "" && line === m.media_name?.trim().toLowerCase();
+    // phones send the name again as the caption, and only that line goes. A file
+    // that did not come keeps it, so the person can find the file in WhatsApp.
+    const again =
+      m.file.state === "stored" && line !== "" && line === m.media_name?.trim().toLowerCase();
     return { quiet: null, icon: null, text: (again ? rest.join("\n") : m.body).trim() };
   }
   const placeholder = Object.hasOwn(PLACEHOLDERS, line) ? PLACEHOLDERS[line] : null;

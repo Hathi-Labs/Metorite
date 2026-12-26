@@ -594,6 +594,29 @@ test.describe("the files of a group", () => {
     await expect(page.locator('img[src^="blob:"]')).toHaveCount(0);
   });
 
+  test("the photos of a group leave the memory with the group", async ({ page }) => {
+    await page.addInitScript(() => {
+      const drop = URL.revokeObjectURL.bind(URL);
+      const gone: string[] = [];
+      Object.assign(window, { gone });
+      URL.revokeObjectURL = (url) => {
+        gone.push(url);
+        drop(url);
+      };
+    });
+    const { world, open } = await openWithPhotos(page, [37, 38]);
+    await open();
+    await expect(photos(page)).toHaveCount(2);
+    const urls = await page.locator('img[src^="blob:"]').evaluateAll((all) => all.map((i) => (i as HTMLImageElement).src));
+    expect(urls).toHaveLength(2);
+    world.list = { status: 200, body: { chats: [{ ...CHAT, can_read: false }], can_manage: true } };
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText("You are not on the list for this group.")).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { gone: string[] }).gone))
+      .toEqual(expect.arrayContaining(urls));
+  });
+
   test("a refusal shows our words and a way to try again", async ({ page }) => {
     const { open } = await openWithPhotos(page, [38]);
     let answers = 0;
