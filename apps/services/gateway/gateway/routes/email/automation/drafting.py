@@ -4355,6 +4355,25 @@ async def upsert_draft(
     if req.from_chat:
         req = _chat_draft_text(req)
     req, formatting = _markdown_draft_text(req)
+    # Task 5785: `email-attachment:<id>` entries are pasted references to
+    # attachments of the member's own mail (the owned fetch of the download).
+    from gateway.routes.email.transport.attachments import (
+        owned_attachment_files,
+        split_email_attachment_refs,
+    )
+
+    mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+    pasted: list[dict[str, Any]] = []
+    if mail_ids:
+        # EM-T4a-4: the provider gives these files with no session open. The
+        # checks run first in a short block, so a refused save reads no file.
+        # The main block runs both again, because the draft can change here.
+        async with _tenant_session() as db:
+            await _assert_account_owner(
+                db, req.account_id, user.email or "anonymous", level="send")
+            if req.draft_id and req.expect_digest:
+                await _refuse_changed_draft(db, req)
+        pasted = await owned_attachment_files(user, mail_ids)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
         if req.draft_id and req.expect_digest:
@@ -4389,16 +4408,8 @@ async def upsert_draft(
             cc = [c for c in (req.cc or []) if c]
             bcc = [b for b in (req.bcc or []) if b]
             subject = req.subject or ""
-            # Task 5785: `email-attachment:<id>` entries are pasted references to
-            # attachments of the member's own mail (the owned fetch of the download).
-            from gateway.routes.email.transport.attachments import (
-                owned_attachment_files,
-                split_email_attachment_refs,
-            )
-
-            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
             atts = _resolve_draft_attachments(req.attachments, workspace_refs, user.email)
-            atts = atts + await owned_attachment_files(db, user, mail_ids)
+            atts = atts + pasted
             _refuse_files_no_draft_holds(provider, atts)
             thread_id: str | None = None
             # EM-G3a-f7: only a Gmail save answers ``html``, and only a Gmail
