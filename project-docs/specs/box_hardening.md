@@ -2438,6 +2438,48 @@ Supabase half is the coordinator's act under the owner's choice of
 2026-10-08. OD-9, the Auth provider setting, is an owner gate. A revoke of an
 existing project-wide key is the owner's, in the dashboard.
 
+### BH-9 — The gateway listens on 127.0.0.1 only (task 619, H-260)
+
+**What is open.** `acb-gateway.service` and `50-hardening.conf` start uvicorn
+with `--host 0.0.0.0`. Caddy and the services of the box call port 8080 on
+127.0.0.1. Two callers sit in a container, and a gateway on 127.0.0.1 refuses
+them:
+
+- **The meeting bot** calls `host.docker.internal:8080`, the Docker bridge.
+  After the bind it records, but it writes no captions. BH-9a moves it.
+- **The sandbox egress proxy** calls the address in
+  `SANDBOX_EGRESS_DOOR_UPSTREAM`. The setting is empty by default. A box that
+  sets it needs its own answer before BH-9b.
+
+**Two slices, in this order.**
+
+- **BH-9a. The bot calls the public API host.** The deploy writes
+  `NOTES_LIVE_CALLBACK_BASE` and `NOTES_LIVE_TOKEN_URL` from
+  `GATEWAY_PUBLIC_URL`. Only an https address passes, because the calls carry
+  the bot token. Any other value gives the default host of the deploy.
+- **BH-9b. The bind.** Both unit files start uvicorn with `--host 127.0.0.1`.
+  Its gate is these three reads on the box, after BH-9a:
+  1. The running `acb-meeting-bot` container has an https `LIVE_TOKEN_URL`. A
+     deploy during a call keeps the old container, so the env file is no proof.
+     Print that one variable only, because the env also holds the bot token.
+  2. One call with the notetaker has live captions.
+  3. `SANDBOX_EGRESS_DOOR_UPSTREAM` is empty.
+
+  BH-9b also removes the `extra_hosts` line of the bot in
+  `infra/docker-compose.yml`, its comment and its test.
+
+**Before the merge of BH-9a.** Read on the box that the bot container reaches
+the public host. The commands are on task 619.
+
+**Acceptance.**
+
+1. Port 8080 of the box refuses or times out from outside.
+2. `ss -ltnp` on the box shows port 8080 on 127.0.0.1 only.
+3. A call with the notetaker shows live captions after each slice.
+
+**Fences.** BH-9a is `tests/unit/test_meeting_bot_deploy_wiring.py`. BH-9b
+changes `tests/unit/test_unit_hardening.py`.
+
 ### BH-5 — Narrowed sudo and a deploy user (LATER, recorded only)
 
 **Not dispatchable now.** This records the shape (BH-D9) and its input.

@@ -1471,7 +1471,7 @@ Bearer is `GATEWAY_INTERNAL_TOKEN` only, with no fallback to `LITELLM_MASTER_KEY
 from each inbound request (`deploy/hostinger/caddy/Caddyfile`). A change to
 those lines is an owner action, and `tests/unit/test_caddy_auth_gate.py` fences it.
 
-Every on-box caller reaches the gateway over loopback (`GATEWAY_BASE_URL`,
+Every on-box caller except the meeting bot (task 619, the public API host) reaches the gateway over loopback (`GATEWAY_BASE_URL`,
 `GATEWAY_URL`, `COPILOT_LLM_BASE_URL`). That is
 why the strip is safe. Do not point one of them at the public hostname.
 

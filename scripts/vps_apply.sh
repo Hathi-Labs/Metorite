@@ -1643,15 +1643,24 @@ fi
 echo "==> Meeting bot (self-hosted, headless Chrome)"
 grep -qE '^MEETING_BOT_ENABLED=' "$ENV_FILE" || echo "MEETING_BOT_ENABLED=1" >> "$ENV_FILE"
 # The gateway talks to the worker over the host-published port; the
-# worker calls back to the gateway from inside its container.
+# worker calls back to the gateway over the public API host.
 upsert_env MEETING_BOT_URL "http://127.0.0.1:8095"
 upsert_env NOTES_BOT_PROVIDER "selfhosted"
-upsert_env NOTES_LIVE_CALLBACK_BASE "http://host.docker.internal:8080"
+# Task 619: the worker calls the public API host, and not the Docker bridge.
+# A gateway on 127.0.0.1 does not answer the bridge, so this move comes
+# first. Only an https address passes, because the calls carry the bot token.
+_bot_gw="$(grep -E '^GATEWAY_PUBLIC_URL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' \r" || true)"
+_bot_gw="${_bot_gw%/}"
+case "$_bot_gw" in
+  https://?*) ;;
+  *) _bot_gw="$_gw_default" ;;
+esac
+upsert_env NOTES_LIVE_CALLBACK_BASE "$_bot_gw"
 # Where the worker fetches streaming-ASR credentials. Without this
 # the bot records fine but produces no live captions — the failure
 # mode is silent, so it is wired by default rather than left opt-in.
 upsert_env NOTES_LIVE_TOKEN_URL \
-  "http://host.docker.internal:8080/notes/stt/bot-live-token"
+  "$_bot_gw/notes/stt/bot-live-token"
 # Persistent Chrome profile for the bot. Meet AUTO-DECLINES
 # anonymous participants (they never get to knock) whenever the
 # host isn't in the call yet or link-guests can't ask in — a
