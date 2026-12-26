@@ -3799,6 +3799,10 @@ async def run_agent_stream_endpoint(
             check_supersede,
             settle_active_run,
         )
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        # Task 6875: an edit starts a run. Ask before the live run stops.
+        await refuse_if_a_reply_is_hidden(req.thread_id, user)
         try:
             await asyncio.to_thread(
                 check_supersede, req.thread_id, _supersedes,
@@ -4065,6 +4069,17 @@ async def run_agent_stream_endpoint(
         # claim goes. A repeat of a steer then steers again (PROPOSED).
         await _release_send_claim()
         return _steered
+
+    # Task 6875: a steer that no live run heard starts a run after all.
+    if _decision.route.name != "ENGAGE":
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        try:
+            await refuse_if_a_reply_is_hidden(req.thread_id, user)
+        except HTTPException:
+            await _give_back_taken()
+            await _release_send_claim()
+            raise
 
     # A second follow-up, or a new run, took the steers between the gate and
     # here. With no words there is nothing to answer, so no run starts.
@@ -5645,6 +5660,11 @@ async def respond_user_input(
         # WS-51 S2: the card's durable row, when it has one. A PARKED run
         # ended on purpose, so its answer always starts a new run, and the
         # question comes from the row, which outlives the stream.
+        if not str(req.answer or "").strip().upper().startswith("REJECT"):
+            # Task 6875: the new run would be refused, so the card stays open.
+            from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+            await refuse_if_a_reply_is_hidden(req.thread_id, user)
         resend, has_row = await _late_answer_from_row(req, user)
         if not has_row:
             resend = await card_answer_after_restart(

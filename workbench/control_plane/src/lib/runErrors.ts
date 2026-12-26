@@ -480,12 +480,17 @@ export function refusalWordsFor(view: RunErrorView): RunErrorWords | null {
     if (/\bno_membership\b/.test(view.raw)) return CHAT_REFUSAL_WORDS.noMembership;
     if (/people can read this chat, so no agent runs/.test(view.raw)) return CHAT_REFUSAL_WORDS.roomSize;
     if (/not runnable by every participant/.test(view.raw)) return CHAT_REFUSAL_WORDS.roomAccess;
-    if (/holds a reply that a person in it may not read/.test(view.raw)) return CHAT_REFUSAL_WORDS.hiddenReply;
+    if (hiddenReplyOf(view.raw)) return CHAT_REFUSAL_WORDS.hiddenReply;
     return view.code === "permission" && !isRoomRoleRefusal(view.raw) ? CHAT_REFUSAL_WORDS.forbidden : null;
   }
   if (status === 503) return view.code === "connection" ? CHAT_REFUSAL_WORDS.unavailable : null;
   if (status >= 500 && (view.code === "unknown" || view.code === "connection")) return CHAT_REFUSAL_WORDS.server;
   return null;
+}
+
+/** True for the 403 of a chat with a reply that one person may not read (task 6875). */
+export function hiddenReplyOf(raw: string): boolean {
+  return /holds a reply that a person in it may not read/.test(raw);
 }
 
 /** The longest wait the chat takes from a `Retry-After` header. */

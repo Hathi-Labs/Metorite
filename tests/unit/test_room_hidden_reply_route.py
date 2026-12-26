@@ -6,7 +6,8 @@ is ``test_room_hidden_reply_r8.py``. Hermetic: no SQL. The route is the REAL
 
 Mutations this suite catches (R7): the call out of the stream door, the call
 after the mint, and a steer that the check
-refuses, and the claim of the send kept.
+refuses, the claim of the send kept, a live run that a refused edit stops, and a
+card that a refused late answer closes.
 """
 from __future__ import annotations
 
@@ -15,6 +16,12 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from tests.unit.test_chat_deploy_recovery import (  # noqa: F401
+    _answer_client,
+    fake_redis,
+    liveness,
+    no_persist,
+)
 from tests.unit.test_steer_follow_up import _body, _post, world  # noqa: F401
 
 
@@ -66,3 +73,57 @@ def test_a_steer_into_a_live_run_is_not_asked(world, asked) -> None:  # noqa: F8
     code, body = _post(_body("t-live", "Also add a due date"))
     assert code == 202 and body["steered"] is True
     assert asked == []
+
+
+def test_a_refused_edit_leaves_the_live_run_alone(world, asked, monkeypatch) -> None:  # noqa: F811
+    from gateway import chat_supersede
+
+    stopped: list[str] = []
+
+    async def _settle(thread_id: str, *_a: Any, **_k: Any) -> None:
+        stopped.append(thread_id)
+
+    monkeypatch.setattr(chat_supersede, "check_supersede", lambda *_a, **_k: None)
+    monkeypatch.setattr(chat_supersede, "settle_active_run", _settle)
+    body = _body("t-room", "Hello again")
+    body["payload"].update(user_message_id="u-2", supersedes="u-1")
+    code, _ = _post(body)
+    assert code == 403 and asked == ["t-room"]
+    assert stopped == []
+
+
+@pytest.mark.parametrize(("answer", "status", "took"), [
+    ("APPROVE", 403, []), ("REJECT", 409, ["REJECT"]),
+])
+def test_a_late_answer_keeps_its_card_and_a_late_no_closes_it(
+    liveness, no_persist, asked, monkeypatch, answer, status, took,  # noqa: F811
+) -> None:
+    from gateway.routes import agent
+
+    seen: list[str] = []
+
+    async def _late(req: Any, _user: Any) -> tuple[None, bool]:
+        seen.append(req.answer)
+        return None, True
+
+    monkeypatch.setattr(agent, "_late_answer_from_row", _late)
+    res = _answer_client(monkeypatch).post("/agent/respond-input", json={
+        "request_id": "req-1", "answer": answer, "thread_id": "t-room",
+    })
+    assert res.status_code == status
+    assert seen == took
+
+
+def test_a_steer_that_no_run_heard_is_asked_too(world, asked, monkeypatch) -> None:  # noqa: F811
+    """The run died, so ``_apply_turn_decision`` turns the steer into a new run."""
+    from gateway.routes import agent
+
+    world.active = True
+
+    async def _starts(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(agent, "_apply_turn_decision", _starts)
+    code, _ = _post(_body("t-dead", "Also add a due date"))
+    assert code == 403 and asked == ["t-dead"]
+    assert world.calls == []
