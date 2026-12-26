@@ -187,6 +187,105 @@ def test_the_operator_has_the_same_door(make_org):
     assert len(org.audits()) == 1
 
 
+# ── The operator arm (PLN-5b) ───────────────────────────────────────────────
+
+
+def _operator(eng, role: str) -> tuple[str, dict[str, str]]:
+    """``(email, headers)`` of a person of our staff with a live session."""
+    from datetime import UTC, datetime, timedelta
+
+    from customer_console import operator_sessions, store
+
+    email = f"{role}-{uuid.uuid4().hex[:8]}@staff.example"
+    now = datetime.now(UTC)
+    issued = operator_sessions.issue(now=now)
+    with eng.begin() as conn:
+        who = conn.execute(text(
+            "INSERT INTO operator (email, role) VALUES (:e, :r) RETURNING id"),
+            {"e": email, "r": role}).scalar_one()
+        store.operator_session_insert(
+            conn, operator_id=str(who), prefix=issued.prefix, key_hash=issued.key_hash,
+            expires_at=now + timedelta(hours=1))
+    return email, {"Authorization": f"Bearer {issued.token}"}
+
+
+def test_the_audit_rows_name_the_operator_who_signed_in(paid, eng):
+    """Schedule, cancel and move: each row names the person, not ``operator``."""
+    org, email = paid
+    who, headers = _operator(eng, "editor")
+    ask = {"org_slug": org.slug, "member_email": email}
+
+    r = org.client.post(_DOOR, headers=headers, json={**ask, "seat_tier": "core"})
+    assert r.status_code == 200, r.text
+    assert org.waiting(email) == "core"
+    r = org.client.post(_DOOR + "/cancel", headers=headers, json=ask)
+    assert r.json() == {"cancelled": True}
+    assert org.waiting(email) is None
+    org.paid_until(None)
+    r = org.client.post(_DOOR, headers=headers, json={**ask, "seat_tier": "core"})
+    assert r.json()["changed"] is True
+
+    for action in ("seat.tier_schedule", "seat.tier_cancel", "seat.tier_change"):
+        assert [actor for actor, _ in org.audits(action)][-1] == who, action
+
+
+@pytest.mark.parametrize("path", [_DOOR, _DOOR + "/cancel"])
+def test_who_may_not_use_the_operator_arm(paid, eng, path):
+    """A viewer, no token, and each credential of the customer. Nothing changes."""
+    org, email = paid
+    assert org.move(email, "core").status_code == 200  # a change waits
+    ask = {"org_slug": org.slug, "member_email": email}
+    if path == _DOOR:
+        ask["seat_tier"] = "pro"
+
+    def answer(headers: dict[str, str]) -> int:
+        return org.client.post(path, headers=headers, json=ask).status_code
+
+    _, viewer = _operator(eng, "viewer")
+    live = org.client.post(
+        "/keys", headers=_OP, json={"org_slug": org.slug, "label": "t"}).json()["token"]
+    assert answer(viewer) == 403
+    assert answer({}) == 401
+    # The key of the organization, and the key of its box with a named org.
+    assert answer({"Authorization": f"Bearer {live}"}) == 401
+    assert answer({"Authorization": f"Bearer {org.key}"}) == 400
+    # The operator names no actor: the row names the session.
+    _, editor = _operator(eng, "editor")
+    ask["actor_email"] = org.owner
+    assert answer(editor) == 400
+
+    assert org.waiting(email) == "core"
+    assert org.tiers(email) == ["pro"]
+    assert org.audits("seat.tier_cancel") == []
+
+
+def test_the_operator_never_touches_org_a_through_org_b(make_org, eng):
+    """One person is in both orgs. A write that names B leaves A as it was."""
+    a, b = make_org(pro=1), make_org(pro=1)
+    a.paid_until(30)
+    both = a.member("pro")
+    alone = a.member("core")
+    with eng.begin() as conn:
+        who = a.store.identity_id_for_email(conn, email=both)
+        conn.execute(text(
+            "INSERT INTO org_membership (organization_id, user_identity_id, status) "
+            "VALUES (:o, :i, 'active')"), {"o": b.id, "i": who})
+        assert a.store.try_assign_seat(
+            conn, org_id=b.id, plan_slug="pro", identity_id=who, source="plan")
+    assert a.move_as_operator(both, "core").status_code == 200
+    assert a.waiting(both) == "core"
+
+    r = b.client.post(_DOOR + "/cancel", headers=_OP, json={
+        "org_slug": b.slug, "member_email": both})
+    assert r.json() == {"cancelled": False}
+    assert b.move_as_operator(both, "core").json()["changed"] is True
+    assert b.move_as_operator(alone, "pro").status_code == 404
+
+    assert a.waiting(both) == "core"
+    assert (a.tiers(both), a.tiers(alone)) == (["pro"], ["core"])
+    assert b.tiers(both) == ["core"]
+
+
 def test_a_second_press_changes_nothing_and_writes_no_audit_row(make_org):
     org = make_org(pro=1)
     email = org.member()

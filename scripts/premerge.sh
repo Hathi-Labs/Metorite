@@ -64,8 +64,9 @@
 # pr-check tested exactly what lands. Off: PREMERGE_MERGE_TEST=0 or --no-tests.
 #
 # EXIT 0: merge now. EXIT 1: merge origin/main into the branch, fix, push, and
-# wait for pr-check. EXIT 75: the release freeze (step 00). Wait, and run it again
-# later. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
+# wait for pr-check. EXIT 75: each check ended as for exit 0, and the release freeze is on
+# (step 00). Do not merge. After the freeze, fetch main: merge when it did not move, and else
+# run premerge again. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
 # ════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -154,16 +155,34 @@ git symbolic-ref -q --short HEAD >/dev/null || fail "HEAD is detached. Check out
 # ── 00. The release freeze (CIV, task 3415) ────────────────────────────────
 # No merge from 04:20, 12:20 and 20:20 UTC until the release run of that slot
 # starts, or slot + 30 minutes. scripts/release_freeze.sh is the ONE copy of the
-# rule, and merge_bot.sh runs it too. Exit 75 = frozen: wait, it is not a defect
-# of the branch. Override: PREMERGE_FREEZE_OK=<task number>.
-# Fence: tests/unit/test_release_freeze.py.
-freeze_rc=0
-bash "$(dirname "$LEDGER_CHECK")/release_freeze.sh" || freeze_rc=$?
-case "$freeze_rc" in
-  0) ;;
-  75) exit 75 ;;
-  *) fail "the release freeze check failed (exit $freeze_rc)." ;;
-esac
+# rule, and merge_bot.sh runs it too. Override: PREMERGE_FREEZE_OK=<task number>.
+# The checks run in a freeze too, and only the last line refuses (task 6843). A run that
+# waited hours for its slot ended here after 2 s, and lost its place in the queue.
+# Fence: tests/unit/test_release_freeze.py and test_premerge.py.
+# frozen: exit 0 in a freeze, and 1 outside of it.
+frozen() {
+  local rc=0
+  bash "$(dirname "$LEDGER_CHECK")/release_freeze.sh" || rc=$?
+  case "$rc" in
+    0) return 1 ;;
+    75) return 0 ;;
+    *) fail "the release freeze check failed (exit $rc)." ;;
+  esac
+}
+# land <what passed> [command]: the ONE way to say yes. It reads the freeze again, because a
+# run can start before a window and end inside it. Callers match the words "Merge now", so the
+# line for a freeze never holds them. It names the main of the START of this run: another
+# worktree can fetch a newer one into the same ref while the tests run.
+base_at_start="$(git rev-parse --short=12 "$BASE")"
+land() {
+  if frozen; then
+    say "$1 The release freeze is on, so wait for the end of the freeze and do not merge yet. Main can move until then. After the freeze, run 'git fetch origin ${BASE#origin/}': when $BASE is no longer at $base_at_start, run premerge again."
+    exit 75
+  fi
+  if [ -n "${2:-}" ]; then say "$1 Merge now: $2"; else say "$1 Merge now."; fi
+  exit 0
+}
+if frozen; then say "the checks run now, and the merge waits for the end of the freeze."; fi
 base="$(git merge-base HEAD "$BASE")"
 
 # ── 0. A reverted patch does not land again unchanged (CIV-31) ─────────────
@@ -296,9 +315,8 @@ pf_show
 
 behind="$(git rev-list --count "HEAD..$BASE")"
 if [ "$behind" = 0 ]; then
-  say "the branch contains $BASE. pr-check tested what will land. Merge now."
   pf_show
-  exit 0
+  land "the branch contains $BASE. pr-check tested what will land."
 fi
 say "the branch is $behind commit(s) behind $BASE"
 
@@ -811,4 +829,4 @@ else
 fi
 
 pf_show
-say "PASS. The merge with $BASE is clean and the fences hold. Merge now: gh pr merge --squash"
+land "PASS. The merge with $BASE is clean and the fences hold." "gh pr merge --squash"

@@ -242,6 +242,15 @@ export const setSeatCount = (body: unknown, d?: Deps) =>
 export const releaseSeat = (body: unknown, d?: Deps) =>
   callConsole("/billing/seats/release", { method: "POST", body }, d ?? {});
 
+// PLN-5b: move one member to another seat tier, and cancel a change that waits.
+// The customer's own admin uses the same two Console doors, so the rules live
+// there once. The operator names the org, and the audit row names the operator.
+export const changeSeatTier = (body: unknown, d?: Deps) =>
+  callConsole("/registry/seats/tier", { method: "POST", body }, d ?? {});
+
+export const cancelSeatTierChange = (body: unknown, d?: Deps) =>
+  callConsole("/registry/seats/tier/cancel", { method: "POST", body }, d ?? {});
+
 // ── CP-APP · the Aroh app (task 1105) ──────────────────────────────────────
 // One org's apps: the switch, the seats, who holds them, and the app's AI use
 // (`viewer`). A seat is freed through `releaseSeat` with `plan_slug: "aroh"`.

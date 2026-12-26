@@ -104,6 +104,7 @@ import {
   releaseWriteWords,
   seatBadge,
   tierBody,
+  tierRow,
   tierOptions,
   tierWriteWords,
   waitingLine,
@@ -373,9 +374,9 @@ function SeatsBody({
   "members" | "loading" | "busy" | "zone" | "listRef" | "canManage" | "onRetry" | "onWrite"
 >) {
   const rows = useMemo(() => buildSeatRows(members, data?.billing ?? null), [members, data]);
-  const counts = useMemo(() => tally(rows), [rows]);
   const grid: SeatPlan[] = data?.plans ?? [];
   const tiers = data?.tiers ?? [];
+  const counts = tally(rows.map((row) => tierRow(row, tiers)));
   /**
    * The plan a seat is assigned ON: the first row of the grid.
    *
@@ -523,7 +524,8 @@ function SeatsBody({
       ) : (
         // `scroll-mb` keeps a focused control clear of the result below (M4).
         <div ref={listRef} className="flex flex-col gap-2 [&_button]:scroll-mb-24">
-          {rows.map((row) => {
+          {rows.map((all) => {
+            const row = tierRow(all, tiers);
             const change = changeFor(row, data?.changes ?? []);
             const who = row.displayName;
             return (
@@ -545,7 +547,7 @@ function SeatsBody({
                     releaseWriteWords(s, p, who, slug, plan, tiers, change),
                   );
                 }}
-                badge={seatBadge(row, tiers)}
+                badge={seatBadge(all, tiers)}
                 waiting={change ? waitingLine(change, tiers, day, data?.readAt ?? 0) : null}
                 blocked={change?.blocked ?? false}
                 moves={tierOptions(row, tiers, change, canManage, grid)}
