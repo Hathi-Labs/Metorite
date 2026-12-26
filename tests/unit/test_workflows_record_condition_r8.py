@@ -115,7 +115,8 @@ def _write(v: Any, app: tuple, obj: str, data: dict[str, Any], rec: str | None =
 
 
 def _emit(v: Any, app: tuple, obj: str, wrote: tuple[str, str, int | None], *,  # noqa: F811
-          org: str = "", linked: bool = True, actor: str = OWNER_A) -> None:
+          org: str = "", linked: bool = True, actor: str = OWNER_A,
+          changed: tuple[str, ...] = ()) -> None:
     """The event of the write *wrote* of *actor*, as the action door sends it."""
     from acb_common.db import bind_tenant, release_tenant
 
@@ -126,7 +127,8 @@ def _emit(v: Any, app: tuple, obj: str, wrote: tuple[str, str, int | None], *,  
         try:
             await v.emit(_WORDS[op], {
                 "package_id": app[0], "object": obj, "record_id": rec, "op": op,
-                "actor": actor, "changed": []}, link=(app[0], rec, change_id) if linked else None)
+                "actor": actor, "changed": list(changed)},
+                link=(app[0], rec, change_id) if linked else None)
             await _drain_runs()
         finally:
             release_tenant(token)
@@ -597,7 +599,7 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             wrote = _write(v, app, "request", {"state": "Shut"}, rec)
             _emit(v, app, "request", wrote)
             lost.append({"source": "studio", "event_type": UPDATED, "package_id": app[0],
-                         "record_id": rec, "change_id": wrote[2]})
+                         "record_id": rec, "change_id": wrote[2], "not_started": "full"})
         assert [(s.error, s.payload) for s in _skips(v, wid)] == [
             (record_write.CAP_REASON, x) for x in lost]
 

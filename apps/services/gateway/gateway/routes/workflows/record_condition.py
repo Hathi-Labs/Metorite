@@ -58,13 +58,20 @@ BUDGET_S = 1.0
 #: The op of the history row for each event that can meet a condition.
 _OP_OF = {"studio.record.created": "create", "studio.record.updated": "update"}
 
-#: The answers of :func:`starts`.
-YES, NO, UNREAD = "yes", "no", "unread"
+#: The answers of :func:`starts`. FAULT is a read that broke or took too long, so nobody
+#: knows if the change met the condition (BRAIN-5f-3a).
+YES, NO, UNREAD, FAULT = "yes", "no", "unread", "fault"
 
 #: The row of a run that did not start because the condition could not be read.
 UNREAD_REASON = (
     "Skipped: the condition of the trigger could not be checked. The app or the field is "
     "closed to the owner of the workflow, or the check took too long."
+)
+
+#: The row of a change that possibly met the condition (:data:`FAULT`).
+FAULT_REASON = (
+    "Skipped: the condition of the trigger could not be read, because of a fault or because the "
+    "check took too long."
 )
 
 GONE = "condition_gone"
@@ -278,12 +285,22 @@ def _by_run(config: dict[str, Any], facts: _Facts, run_id: str) -> bool:
 # ── The event door ──────────────────────────────────────────────────────────
 
 
+def names_field(configs: Iterable[dict[str, Any]], changed: Any) -> bool:
+    """True when the write can have set the field of a condition of *configs*. *changed*
+    holds the field keys of the event. The store fills more fields of a new record, such as
+    a first state, and the event does not name them. So a create always counts. Pure."""
+    good = [c for c in configs if problem(c) is None]
+    if any(_OP_OF[str(c["event_type"]).strip()] == "create" for c in good):
+        return True
+    return isinstance(changed, list) and bool(_keys(good) & {str(k) for k in changed})
+
+
 async def starts(
     org: str, link: tuple[str, str, int | None] | None, listing: str,
     asking: Iterable[tuple[str, str, list[dict[str, Any]]]],
 ) -> dict[str, str]:
-    """:data:`YES`, :data:`NO` or :data:`UNREAD` for each ``(workflow id, owner,
-    configs)`` of *asking*. It never raises.
+    """:data:`YES`, :data:`NO`, :data:`UNREAD` or :data:`FAULT` for each ``(workflow id,
+    owner, configs)`` of *asking*. It never raises.
 
     *link* is the package, the record and the history row of the write, from the
     emit of the door and never from a payload. With no link or no history row,
@@ -316,7 +333,7 @@ async def starts(
                 # Not cached: the next workflow of this owner reads again, in a new session.
                 _log.warning("workflows.event_condition_unread", workflow_id=wid,
                              error=type(exc).__name__)
-                out[wid] = UNREAD
+                out[wid] = FAULT
                 continue
         facts = known[owner]
         if isinstance(facts, str):

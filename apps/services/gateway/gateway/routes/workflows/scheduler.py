@@ -46,7 +46,14 @@ from acb_common.studio_query import QueryError
 # for an org that `STUDIO_ORGS` holds too. It binds no tenant and never calls
 # `triggers.dispatch_event`. It calls `start_run` with the org of the workflow
 # row. Fence: `tests/unit/test_workflows_start_run_org_fence.py`.
-from gateway.routes.workflows import channel_post, conversation, human_step, park, unattended
+from gateway.routes.workflows import (
+    channel_post,
+    conversation,
+    human_step,
+    park,
+    record_loss,
+    unattended,
+)
 from gateway.routes.workflows.core import (
     _log,
     _tenant_session,
@@ -769,6 +776,9 @@ async def scan_due_waits(now: float | None = None) -> int:
     :func:`_scan_studio_timers`, which runs :func:`scan_due_timers` only when
     ``STUDIO_ORGS`` holds the org too. A run that a timer starts is not counted
     in the answer, which counts resumes.
+
+    BRAIN-5f-3a: the same loop tells the owner of a workflow about each record
+    change that got no card (``record_loss.scan``). It never raises.
     """
     now = now if now is not None else time.time()
     resumed = 0
@@ -796,6 +806,7 @@ async def scan_due_waits(now: float | None = None) -> int:
                 error=type(exc).__name__,
             )
         await _scan_studio_timers(org)
+        await record_loss.scan(org)
         try:
             async with _tenant_session(org) as db:
                 rows = (
