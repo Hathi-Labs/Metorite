@@ -33,37 +33,58 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common.db import mark_background, release_background
+from acb_common.studio_consent import consent as consent_of
+from acb_common.studio_consent import consent_hash, widens
+from acb_common.studio_sensitivity import closed_objects, with_levels
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from gateway.db import tenant_session as _tenant_session
+from gateway.package_host import store as host_store
+from gateway.package_host import studio_app
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.files import file_response
 from gateway.routes.studio.packages import (
     AGENT_NAMES_TREE,
+    APPROVAL_REQUIRED,
+    CONSENT_CHANGED,
     MOVE_WAIT_SECONDS,
+    NEEDS_PERSON,
     ORIGIN_IDE,
+    PREPARED_CHANGED,
+    SHARE_RIGHT,
+    Press,
+    _acting_agent,
     _agent_via,
     _based_on,
     _catalog,
     _draft_author,
+    _files_sha_sent,
+    _forbidden,
+    _installed_consent,
+    _InstallMove,
     _job_failed,
     _keep_install,
+    _migrate,
+    _move_installs,
     _move_refused,
     _no_draft,
-    _no_install_behind,
+    _not_found,
+    _open_installs,
     _package_id,
     _parse_json,
     _raw_body,
     _reach_out,
     _still_allowed,
     _store_errors,
+    _stored_levels,
     _studio_held,
     _unprocessable,
     _version_out,
 )
 from gateway.studio import (
+    app_exports,
     data_backups,
     data_migrate,
     data_publish,
@@ -136,6 +157,7 @@ def _out(b: data_backups.Backup) -> dict[str, Any]:
             "expires_at": b.expires_at, "reason": b.reason, "bytes": b.bytes,
             "counts": b.summary.get("counts", {}) if ready else {},
             "objects": b.summary.get("objects", []) if ready else [],
+            "prepared_version": None if b.prepared is None else b.prepared["version"],
             "needed_bytes": b.summary.get("needed"), "limit_bytes": b.summary.get("limit")}
 
 
@@ -332,6 +354,12 @@ RESTORE_SLOW = ("The restore took longer than {seconds} seconds, so nothing chan
 RESTORE_STOPPED = "The restore stopped, and nothing changed. Try again."
 OLD_VERSION = ("The rules of today do not take this version back, so nothing changed. The backup stays "
                "until you delete it.")
+RESTORE_APPROVAL = ("The organization or a group installed this app, and the old version needs a new approval "
+                    "for it. Remove that install in Studio, restore, then install the app again.")
+INSTALLS_CHANGED = "The installs of this app changed during the restore. Nothing changed. Restore again."
+NOT_PREPARED = "No version waits for you here. It went live, or its backup has expired."
+PERSON_PRESSES = "Only the owner of the app publishes a prepared version, in Studio."
+BAD_PRESS = "The body is {\"version\", \"files_sha256\", \"consent_hash\", \"installs\"}, as the read gives them."
 IN_USE = "A job uses this backup now. Try again in a minute."
 #: The refusals that say that the rules of today do not take the old version. A
 #: later rule can take it again, so the backup then loses its expiry.
@@ -463,7 +491,9 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                                                 studio_held=held) if made else old)
                 if version is None:
                     raise data_publish.Refused("no_version", data_restore.NO_VERSION)
-                await _no_install_behind(db, pid, version.version)
+                # The same version stays live, so each install keeps its version too.
+                moves = await _restore_installs(
+                    db, user, pid, version, old, live and live.version) if made else []
                 await data_restore.put_files_back(db, backup, done)
                 # No `reads`, on purpose (SHARE-2c-2): a view of then may read a field that is
                 # restricted now. The door refuses that read, so it must not stop an undo.
@@ -478,6 +508,7 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 raise data_restore.ledger_refused(before, fitted.ledgers) from None
             if made:
                 await _keep_install(db, user, pid, version, ORIGIN_IDE)
+                await _move_installs(db, user, pid, version, moves)
             keys = {str(o["name"]): {str(f["key"]) for f in o.get("fields") or []}
                     for o in fitted.objects}
             kept = {o["name"] for o in backup.summary["objects"] if o["id"] in done.stay}
@@ -496,6 +527,147 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 **await _reach_out(db, user, pid, version.version)})
             await data_restore.finish(
                 db, user.email, backup, job_id, answer, version=version.version, via=via)
+
+
+async def _restore_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
+                            old: store.PackageVersion,
+                            levels_of: int | None) -> list[_InstallMove]:
+    """The installs of the org and of the groups that move with a restore (S3d). Only
+    a person moves them. The owner may approve the copy for the org only when *old*
+    had an approval, because then a member read it before. The consent holds in the same
+    way: an install that agreed to these terms before agrees to them again."""
+    behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version.version)
+    scopes = [scope for scope, _ in behind]
+    if not scopes:
+        return []
+    if _acting_agent(user):
+        raise data_publish.Refused(
+            "installs_behind", NEEDS_PERSON.format(scopes=", ".join(scopes[:20])))
+    if "org" in scopes and old.review_status != "approved":
+        raise data_publish.Refused("approval_needed", RESTORE_APPROVAL)
+    files = await store.version_files_sha256(db, user.email, pid, version.version)
+    asks = consent_hash(version.manifest or {})
+    consent = asks if await data_restore.agreed_before(db, pid, scopes, asks) else None
+    try:
+        return await _open_installs(
+            db, user, pid, version, scopes, Press(version.version, files, consent, dict(behind)),
+            levels_of)
+    except data_publish.Refused as exc:
+        if exc.code == "prepared_changed":  # An install went during the restore.
+            raise data_publish.Refused("installs_changed", INSTALLS_CHANGED) from None
+        raise data_publish.Refused("approval_needed", RESTORE_APPROVAL) from None
+    except HTTPException as exc:
+        # The old version asks for more than the installed one, so its installer agrees again.
+        # Or it holds code, and its copy for a group has no approval. The refusal of the gate
+        # names that copy, which this transaction takes back.
+        code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+        if code not in (CONSENT_CHANGED, APPROVAL_REQUIRED):
+            raise
+        raise data_publish.Refused("approval_needed", RESTORE_APPROVAL) from None
+
+
+# ── the prepared version (S3d) ───────────────────────────────────────────────
+
+
+@router.get("/packages/{package_id}/backups/{backup_id}/prepared")
+async def read_prepared(package_id: str, backup_id: str,
+                        user: UserContext = Depends(migrate_user)) -> dict[str, Any]:
+    """What the owner reads before the press on a prepared version: the counts of its
+    migration, and each install that moves, with the consent that it asks. A line of the
+    consent names another app by its UUID, so ``apps`` gives the name and the owner of each
+    one that the owner can open, as the install card has it (BRAIN-9a). It writes nothing."""
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        backup = await data_backups.read(db, pid, bid)
+        waits = None if backup is None or backup.used_at is not None else backup.prepared
+        if backup is None or waits is None:
+            raise _move_refused(data_publish.Refused("not_prepared", NOT_PREPARED), 404)
+        with _store_errors():
+            version = await store.get_version(db, user.email, pid, waits["version"])
+            if version is None or version.manifest is None:
+                raise _not_found()
+            behind, shared = await host_store.reach_of_publish(
+                db, app_id=pid, version=version.version)
+            live = await store.live_version(db, pid)
+            installs = []
+            for scope, was in behind:
+                kind, subject = studio_app.install_scope(scope)
+                _, lines = await _installed_consent(
+                    db, user, pid, kind, subject, version.manifest, live, lock=False)
+                # An install with no stored version agrees to the whole consent.
+                installs.append({"scope": scope, "version": was, "widens":
+                                 widens({}, version.manifest) if lines is None else lines})
+            files = await store.version_files_sha256(db, user.email, pid, version.version)
+            # The label of the live version wins, because the owner knows it. A new label could
+            # hide the table. The stored label is the one of the creation, so nothing reads it.
+            now = await store.get_version(db, user.email, pid, live) if live else None
+            labels = {o["name"]: o.get("label") for m in (version.manifest, now and now.manifest)
+                      for o in (m or {}).get("objects") or []}
+            stored = _stored_levels(await objects_store.list_objects(db, pid))
+            closes = closed_objects(with_levels(now and now.manifest, stored),
+                                    with_levels(version.manifest, stored))
+            changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
+            scopes = {i["scope"] for i in installs}
+            reads = consent_of(version.manifest).get("app_reads", [])
+            apps = await app_exports.app_names(
+                db, member=user.email, org=user.organization_id,
+                ids=frozenset(str(r["app"]) for r in reads))
+            needs = await store.approval_waits(
+                db, user.email, pid, version.version, org="org" in scopes,
+                group=bool(scopes - {"org"}),
+                self_install=flags.self_install_allowed(user.organization_id))
+    return {"backup_id": bid, "version": _version_out(version), "live_version": live,
+            "files_sha256": files, "consent_hash": consent_hash(version.manifest),
+            "installs": installs, "app_reads": reads, "apps": apps, "shared_people": shared,
+            "removed_objects": waits["remove_objects"],
+            "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
+            # SHARE-2c-2: what the press opens, as the answer of a publish names it.
+            "sync": {k: v for k, v in waits["answer"]["sync"].items()
+                     if k in ("revealed", "lowered")},
+            # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.
+            "closed_objects": closes,
+            "stale_views": waits["stale_views"],
+            "stale_workflows": waits["stale_workflows"], "data_changed": changed,
+            "review_status": version.review_status, "needs_approval": needs,
+            "can_install": not installs or user.has_permission(SHARE_RIGHT)}
+
+
+@router.post("/packages/{package_id}/backups/{backup_id}/publish")
+async def publish_prepared(package_id: str, backup_id: str, request: Request,
+                           user: UserContext = Depends(migrate_user)) -> dict[str, Any]:
+    """The press of the owner on a prepared version (S3d). It makes the version live,
+    migrates the records and moves each install, in one transaction. The body is
+    ``{"version", "files_sha256", "consent_hash", "installs"}``, the values of the read.
+    ``installs`` gives the version of each scope, so no other install moves.
+
+    Only a person presses. An agent, a run and a sandbox call are 403. A repeat reads
+    the job, as the publish with a backup does."""
+    if _acting_agent(user):
+        raise _forbidden(PERSON_PRESSES)
+    pid, bid = _package_id(package_id), _backup_id(backup_id)
+    body = _parse_json(await _raw_body(request))
+    number, sent = body.get("version"), body.get("consent_hash")
+    installs = body.get("installs")
+    if (type(number) is not int or number < 1 or not isinstance(sent, str)
+            or len(sent) > 128 or not isinstance(installs, dict)
+            or not all(v is None or type(v) is int for v in installs.values())):
+        raise _unprocessable(BAD_PRESS)
+    files = _files_sha_sent(body.get("files_sha256"))
+    async with _tenant_session() as db:
+        await _owned(db, user, pid)
+        backup = await data_backups.read(db, pid, bid)
+        if backup is None:
+            raise _move_refused(data_publish.Refused("not_prepared", NOT_PREPARED), 404)
+        _, _, result, used = await data_publish.state(db, bid)
+    if used and isinstance(result, dict) and result["version"]["version"] == number:
+        return {**result, "state": data_publish.DONE}
+    waits = backup.prepared
+    if waits is None or waits["version"] != number:
+        raise _move_refused(data_publish.Refused("prepared_changed", PREPARED_CHANGED))
+    return await _migrate(
+        user, pid, waits["tree"], "", ORIGIN_IDE, bid, tuple(waits["remove_objects"]),
+        Press(number, files, sent, installs))
 
 
 # ── the page (S3c) ───────────────────────────────────────────────────────────

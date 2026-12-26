@@ -13,6 +13,7 @@ Start pytest in the root of the repo, with ``--scan-map-out=<the JSON file to wr
 from __future__ import annotations
 
 import functools
+import glob
 import json
 import os
 import re
@@ -180,4 +181,8 @@ def _notes_a_miss(real):
 
 for _name in ("stat", "lstat", "access"):
     setattr(os, _name, _notes_a_miss(getattr(os, _name)))
+# Path.glob of Python 3.13 with no wildcard asks through its own reference to os.lstat.
+_globber = getattr(glob, "_StringGlobber", None)
+if _globber is not None:
+    _globber.lstat = staticmethod(os.lstat)
 sys.addaudithook(_hook)
