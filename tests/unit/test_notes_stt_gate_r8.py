@@ -51,12 +51,12 @@ def gate(world, monkeypatch):  # noqa: F811
     answer repeats. ``asked`` holds who asked, and in which tenant."""
 
     class Gate:
-        answers = [OPEN]
-        asked: list[tuple] = []
-        vendor_saw: list[Any] = []
+        def __init__(self) -> None:
+            self.answers = [OPEN]
+            self.asked: list[tuple] = []
+            self.vendor_saw: list[Any] = []
 
     g = Gate()
-    g.asked, g.vendor_saw = [], []
 
     async def access() -> SttAccess:
         ctx = get_run_context()
