@@ -62,8 +62,7 @@ def test_a():
 
 
 def test_each_test_file_has_the_files_that_it_ran(small: Path) -> None:
-    """`go` runs in two test files, and the second one counts too. A call at import does not
-    count, and a call in a thread does."""
+    """`go` runs in two test files, and the second one counts too. A call in a thread counts."""
     got = _record(small)
     assert got["ran"] == {
         "tests/unit/test_one.py": ["app/shared.py"],
@@ -71,6 +70,40 @@ def test_each_test_file_has_the_files_that_it_ran(small: Path) -> None:
         "tests/unit/test_three.py": ["app/late.py"],
     }
     assert got["child"] == {}
+
+
+def test_what_runs_in_an_import_does_not_count_and_a_later_call_does(small: Path) -> None:
+    """Only the first test file of a process runs an import, so the map must not hold it."""
+    _write(small, "app/model.py", "from enum import Enum\n\nclass Mode(Enum):\n    A = 1\n")
+    _write(small, "app/deco.py", "def keep(f):\n    return f\n\ndef other():\n    return 1\n")
+    _write(small, "app/user.py", "from app.deco import keep\n\n@keep\ndef use():\n    return 1\n")
+    for name in ("test_x1", "test_x2"):
+        _write(small, f"tests/unit/{name}.py", """
+def test_a():
+    from app.model import Mode
+    from app.user import use
+    assert Mode.A and use()
+""")
+    _write(small, "tests/unit/test_x3.py", """
+def test_a():
+    import importlib, app.user
+    importlib.reload(app.user)
+    app.user.keep(1)
+""")
+    got = _record(small)["ran"]
+    assert got["tests/unit/test_x1.py"] == got["tests/unit/test_x2.py"] == ["app/user.py"]
+    assert got["tests/unit/test_x3.py"] == ["app/deco.py"], "the call after the import counts"
+
+
+def test_a_script_that_runs_as_main_counts(small: Path) -> None:
+    _write(small, "app/tool.py", "def main():\n    return 1\n\nif __name__ == '__main__':\n    main()\n")
+    _write(small, "tests/unit/test_tool.py", """
+import runpy
+
+def test_a():
+    runpy.run_path("app/tool.py", run_name="__main__")
+""")
+    assert _record(small)["ran"]["tests/unit/test_tool.py"] == ["app/tool.py"]
 
 
 def test_the_workers_of_xdist_give_the_same_map(small: Path) -> None:
@@ -93,6 +126,12 @@ def test_a():
     assert got["ran"]["tests/unit/test_child.py"] == []
     [name] = got["child"]["tests/unit/test_child.py"]
     assert name not in ran_map.SAFE_CHILD
+
+
+@pytest.mark.parametrize("call, name", [("os.system('true')", "os.system"), ("os.waitpid(os.fork() or os._exit(0), 0)", "os.fork")])
+def test_a_child_with_no_program_is_named_by_its_call(small: Path, call: str, name: str) -> None:
+    _write(small, "tests/unit/test_child.py", f"import os\n\ndef test_a():\n    {call}\n")
+    assert _record(small)["child"]["tests/unit/test_child.py"] == [name]
 
 
 def test_the_plugin_does_nothing_when_the_slot_is_taken(small: Path) -> None:

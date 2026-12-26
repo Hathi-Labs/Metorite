@@ -6,11 +6,13 @@ file: [programs]}}``. With no ``SHARD_RAN_DIR`` the plugin does nothing. It take
 of the environment, so that a pytest that a test starts records nothing.
 
 ``sys.monitoring`` (Python 3.12) calls ``_start`` once for each code object, and then no more
-until the next test file. So the cost is one call for each function that a test file runs.
+until the next test file. So the cost is one call for each function that a test file runs. A
+function that runs in an import stays armed, because a test can call it later.
 
 What it does not see:
-- the text of a module (a constant, a decorator). A module runs once in a process, in the first
-  test file that imports it, so that would name one test file and hide the others,
+- what runs while a module is imported (a constant, a class body, a decorator). A module runs once
+  in a process, in the first test file that imports it, so that would name one test file and hide
+  the others. A script that ``runpy`` runs is no import,
 - a child process. ``child`` names the programs, so that a reader can leave such a test out,
 - a call that a cache or a session fixture of an earlier test file in the same process made.
 
@@ -23,6 +25,7 @@ Fence: tests/unit/test_ran_map.py.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import os
 import sys
@@ -34,16 +37,32 @@ TOOL = 4  # free: the standard library names 0 (debugger), 1 (coverage), 2 (prof
 ROOT = str(Path(__file__).resolve().parents[1]) + os.sep
 SKIP = (ROOT + "tests" + os.sep, ROOT + ".venv" + os.sep, str(Path(__file__).resolve()))
 
+CHILD = {"subprocess.Popen", "os.system", "os.fork", "os.forkpty", "os.posix_spawn"}
+
 _ran: dict[str, set[str]] = {}
 _child: dict[str, set[str]] = {}
 _now: str | None = None  # the test file that runs
 _folder: Path | None = None  # set while the plugin records
 
 
+def _in_import(frame) -> bool:
+    while frame:
+        if frame.f_code.co_name == "exec_module" and frame.f_code.co_filename.startswith("<frozen importlib"):
+            return True
+        frame = frame.f_back
+    return False
+
+
 def _start(code, _offset):
     try:
         name = code.co_filename
-        if _now and code.co_name != "<module>" and name.startswith(ROOT) and not name.startswith(SKIP):
+        # The code of a module and of a class body has no CO_OPTIMIZED.
+        if name.endswith(".py"):
+            name = os.path.abspath(name)  # runpy keeps the relative path that it got
+        ours = code.co_flags & inspect.CO_OPTIMIZED and name.startswith(ROOT) and not name.startswith(SKIP)
+        if ours and _now:
+            if _in_import(sys._getframe(1)):
+                return None
             _ran[_now].add(name)
     except Exception:  # at the end of the process the globals of this module are gone
         pass
@@ -51,9 +70,12 @@ def _start(code, _offset):
 
 
 def _audit(event, args):
-    if event == "subprocess.Popen" and _folder and _now:
+    if event in CHILD and _folder and _now:
+        name = event
         with contextlib.suppress(Exception):
-            _child.setdefault(_now, set()).add(os.path.basename(os.fsdecode(args[0])))
+            if event == "subprocess.Popen":
+                name = os.path.basename(os.fsdecode(args[0]))
+        _child.setdefault(_now, set()).add(name)
 
 
 def _hands_tests_to_workers(config) -> bool:
