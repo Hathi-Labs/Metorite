@@ -3423,9 +3423,9 @@ class FlagRegistry(BaseSettings):
 
     # STU-MCP S3b (task 6508): STUDIO_DATA_MIGRATE_ORGS lists the org ids where
     # the owner of a Studio app, or an outside agent of that owner, stages records
-    # with `studio_import_data` and migrates the data of the app. `*` opens every
-    # org. Empty opens none: the edge hides the tool, and the import route answers
-    # 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
+    # with `studio_import_data`, migrates the data of the app, and puts the app back
+    # to a backup with `studio_restore_data`. `*` opens every org. Empty opens none:
+    # the edge hides both tools, and the import and the restore routes answer 404. Reader: `acb_auth.agent_oauth.studio_migrate_allowed`, which also needs
     # STUDIO_DATA_HANDOVER_ORGS. A SIGHUP reload applies a change. A flip in
     # production is the gate `enforcement-flip` and OWNER-ONLY, and it waits for
     # the restore (S3c). Spec: ai_studio.md section 6.9.
