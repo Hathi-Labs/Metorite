@@ -1563,7 +1563,18 @@ class FakeProjectsDB:
         else:
             values = {c: args.get(c) for c in columns}
 
-        conflict = _CONFLICT_RE.search(statement)
+        # Task 6850: the key of `uq_pm_projects_personal_root` is an expression
+        # with a predicate, and `_CONFLICT_RE` reads plain columns only.
+        # `DO NOTHING RETURNING` gives no row for a key that is taken.
+        personal_root = "ON CONFLICT (lower(personal_owner)) " in statement
+        if personal_root and any(
+            str(row.get("personal_owner") or "").lower() == values["personal_owner"].lower()
+            and row.get("parent_project_id") is None
+            for row in self.rows(table)
+        ):
+            return _Result([], rowcount=0)
+
+        conflict = None if personal_root else _CONFLICT_RE.search(statement)
         if conflict:
             keys = [k.strip() for k in conflict.group(1).split(",")]
             for row in self.tables.setdefault(table, []):
