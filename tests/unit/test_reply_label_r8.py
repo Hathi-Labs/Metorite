@@ -87,10 +87,16 @@ def _reply(ns: Any, room: str, label: Any) -> None:  # noqa: F811
     with ns.p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO chat_message (id, session_id, role, content, timestamp_ms, "
-            "authority, author_kind, organization_id) VALUES (:i, :s, 'assistant', :w, "
-            "1000, CAST(:l AS jsonb), 'agent', CAST(:o AS uuid))"),
+            "authority, author_kind, organization_id, reasoning, tool_events, "
+            "progress_lines, custom_events, agent_state) VALUES (:i, :s, 'assistant', :w, "
+            "1000, CAST(:l AS jsonb), 'agent', CAST(:o AS uuid), :w, CAST(:t AS jsonb), "
+            "CAST(:t AS jsonb), CAST(:t AS jsonb), CAST(:st AS jsonb))"),
             {"i": f"m-{uuid.uuid4().hex[:8]}", "s": room, "w": _SECRET, "o": ns.a,
-             "l": json.dumps(label) if label is not None else None})
+             "l": json.dumps(label) if label is not None else None,
+             # Every field of the row holds the text, as a streamed reply does.
+             "t": json.dumps([{"name": "x", "text": _SECRET}]),
+             "st": json.dumps({"segments": [{"id": "s1", "text": _SECRET}],
+                               "todos": [{"content": _SECRET}]})})
 
 
 def _join(ns: Any, room: str, email: str) -> None:  # noqa: F811

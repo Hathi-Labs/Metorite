@@ -493,8 +493,8 @@ async def _resume_note_for(
         _log.warning("agent.resume_partial_unread", thread_id=thread_id[:12])
         return None
     last = next((r for r in reversed(rows or []) if r.get("role") == "assistant"), None)
-    # A reply that this member may not read gives no note (task 6875).
-    if last is None or last.get("redacted") or not row_was_interrupted(last):
+    # A reply that this member may not read has no events, so no note (task 6875).
+    if last is None or not row_was_interrupted(last):
         _log.info("agent.resume_refused_no_marker", thread_id=thread_id[:12])
         return None
     return compose_resume_note(str(last.get("content") or ""))

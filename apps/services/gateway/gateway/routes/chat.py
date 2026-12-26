@@ -1196,6 +1196,10 @@ def _events_for_reader(events: list[Any], run_member: Any, viewer: str) -> list[
             if not (isinstance(e, dict) and e.get("name") in RUN_MEMBER_ONLY_EVENTS)]
 
 
+#: What a hidden reply keeps of its row: who and when, and no content.
+_STUB_FIELDS = ("id", "role", "timestamp", "authorEmail", "authorKind", "runMemberEmail")
+
+
 def _render_message(
     r: Any, viewer: str, held: frozenset[str] | None,
     *, reader: Any = None, check: bool = False,
@@ -1254,12 +1258,15 @@ def _render_message(
     if not missing:
         return body
 
+    # Only the fields that name no content come from the row, so a new column
+    # cannot leak. ``agent_state`` holds the whole text in its segments.
     return {
-        **body,
+        **{k: body[k] for k in _STUB_FIELDS},
         "content": REDACTION_NOTICE,
         "toolEvents": [],
         "progressLines": [],
         "reasoning": None,
+        "agentState": None,
         "customEvents": [],
         "redacted": True,
         "redactedCaps": sorted(missing),
