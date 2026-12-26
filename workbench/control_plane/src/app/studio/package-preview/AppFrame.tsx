@@ -101,7 +101,7 @@ import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railMod
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
 import { hidesRecords, linesOf, readOnlyWords, seesNothing, writesAny } from "@/lib/studio/memberCan";
-import { type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
+import { type DeclaredAction, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
 import { liveScreenVersion } from "@/lib/studio/screenFiles";
@@ -135,6 +135,13 @@ export interface AppFrameProps {
   /** Task 6001: the Studio IDE names the app in its own bar, so a one-page frame draws no bar of its own. */
   untitled?: boolean;
 }
+
+/** Does the page draw a code screen? False while the client flag of the code view is off. */
+const drawsCode = (page: PageModel, views: PackageDetail["views"]): boolean =>
+  CODE_SCREENS_ON && pageViewIds(page).some((id) => views.find((v) => v.id === id)?.block === "code");
+
+/** Does the app declare a read or a change of CRM or project data? A code screen of it works with no role of the app. */
+const usesCore = (actions: readonly DeclaredAction[]): boolean => actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses));
 
 /** ONE-2: a view of the draft that threw while the frame built it. Its cell's boundary draws the error. */
 function Rethrow({ error }: { error: unknown }): never {
@@ -325,10 +332,6 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
 }
 
 /** True inside a frame. The server and the first render say false. */
-/** Does the page draw a code screen? False while the client flag of the code view is off. */
-const drawsCode = (page: PageModel, views: PackageDetail["views"]): boolean =>
-  CODE_SCREENS_ON && pageViewIds(page).some((id) => views.find((v) => v.id === id)?.block === "code");
-
 export const framedNow = (): boolean => window.top !== window;
 const noSubscribe = () => () => {};
 
@@ -365,7 +368,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     const objectOf = (page: string) => {
       const p = asked.pages.find((x) => x.id === page);
       // SHARE-1g-2: a code screen can show what no role of the app opens, such as CRM deals. So its page stays in the rail.
-      return p && !(controls.can && drawsCode(p, detail.views)) ? pageObject(p, detail.views, controls.actions) : null;
+      return p && !(controls.can && usesCore(controls.actions) && drawsCode(p, detail.views)) ? pageObject(p, detail.views, controls.actions) : null;
     };
     const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
     const reads = controls.can ? (name: string) => !hidesRecords(controls, name, detail.objects) : undefined;
@@ -800,7 +803,9 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   [cells, detail.views, detail.objects, controls.actions, controls.owner, controls.can]);
   const countRows = useMemo(() => sections.flatMap((s) => s.rows).filter((r) => r.count).map((r) => {
     const p = built.pages.find((x) => x.id === r.page);
-    const source = p ? countSourceFor(p, detail.views, detail.objects, controls.actions) : null;
+    // SHARE-1g-2: the server answers 0 for records that the member does not see. So such a row asks for no count.
+    const source = p && !hidesRecords(controls, pageObject(p, detail.views, controls.actions), detail.objects)
+      ? countSourceFor(p, detail.views, detail.objects, controls.actions) : null;
     const object = source ? detail.objects.find((o) => source.action === `object:${o.name}.list`) : undefined;
     return { page: r.page, source: source ? sourceWithMe(source, email, object) : null };
   }), [sections, built.pages, detail.views, detail.objects, controls.actions, email]);
@@ -815,8 +820,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   const nothing = pageParam === null && !opened && sections.length === 0 && seesNothing(controls, detail.objects);
   const words = readOnlyWords({ ...controls, objects: detail.objects });
   // SHARE-1g-2: a code screen of CRM or project data works with no role of the app, so the bar does not say "you cannot see".
-  const core = seesNothing(controls, detail.objects) && drawsCode(built.page, detail.views)
-    && controls.actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses));
+  const core = seesNothing(controls, detail.objects) && usesCore(controls.actions) && drawsCode(built.page, detail.views);
   const said = nothing || core || !!controls.can && cells.some((c) => {
     const v = detail.views.find((x) => x.id === c.view);
     const m = v ? mapView(v, ctx) : null;

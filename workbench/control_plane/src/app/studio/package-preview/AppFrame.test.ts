@@ -32,7 +32,12 @@ vi.mock("next-auth/react", () => ({
   useSession: () => ({ data: { user: { name: "Asha Rao", email: "asha@example.com" } }, status: "authenticated" }),
 }));
 vi.mock("@/components/AppShell", () => ({ useMobileDrawer: () => ({ open: () => {}, close: () => {} }) }));
-vi.mock("@/lib/studio/useRailCounts", () => ({ useRailCounts: () => new Map() }));
+/** The rows of the rail that the frame asks a count for. */
+const counted = vi.hoisted(() => ({ rows: [] as Array<{ page: string; source: unknown }> }));
+vi.mock("@/lib/studio/useRailCounts", () => ({ useRailCounts: (_door: unknown, rows: Array<{ page: string; source: unknown }>) => {
+  counted.rows = rows;
+  return new Map();
+} }));
 /**
  * The server render always says "not in a frame". This switch stands for the hidden frame of the
  * layout probe (LOOK-4b-3). The real `emptyProbeOn` still reads the key.
@@ -249,6 +254,30 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     }
     // The client flag of the code view off: the code cell shows nothing, so the calm sentence stays.
     expect(times(codeOf([screen, table], true), NO_RECORDS)).toBe(1);
+  });
+  // Mutation 4: drop `usesCore` from `objectOf`. "opens on the page that the member reads" turns red.
+  // Mutation 5: drop `hidesRecords` from `countRows`. "asks no count" turns red.
+  it("a page with a code screen and a hidden table asks no count, and is first only when the app reads core data", () => {
+    const app = (core: boolean) => ({
+      ...TWO, views: [...TWO.views, { id: "own", block: "code", screen: "own", title: "Own" }],
+      pages: [{ id: "p1", title: "Screen", cells: [{ view: "own" }, { view: "jobs" }] }, { id: "p2", title: "Materials", cells: [{ view: "materials" }] }],
+      nav: [{ title: "", rows: [{ page: "p1", label: "Screen", count: true }, { page: "p2", label: "Materials", count: true }] }],
+      actions: [...TWO.actions, ...(core ? [{ id: "deals_list", uses: "crm.list_deals" }] : [])],
+    }) as unknown as PackageDetail;
+    codeFlag.on = true;
+    try {
+      expect(page(show("pkg=p1", MIXED, false, app(false)))).toBe("Materials");
+      expect(counted.rows.map((x) => x.page)).toEqual(["p2"]);
+      expect(page(show("pkg=p1", MIXED, false, app(true)))).toBe("Screen");
+      expect(counted.rows.map((x) => [x.page, x.source === null])).toEqual([["p1", true], ["p2", false]]);
+      // The owner, a reader and the roles off: each row has its count.
+      for (const [can, owner] of [[undefined, true], [undefined, false], [{ job: READS, material: READS }, false]] as const) {
+        show("pkg=p1", can, owner, app(true));
+        expect(counted.rows.map((x) => [x.page, x.source === null])).toEqual([["p1", false], ["p2", false]]);
+      }
+    } finally {
+      codeFlag.on = false;
+    }
   });
   it("a member whose app needs an update reads that, once, and no word of a role", () => {
     const UPDATE = "Ask the owner of the app to update it, then try again.";
