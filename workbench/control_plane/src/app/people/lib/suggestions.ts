@@ -10,6 +10,8 @@
  * PUT behind a human's explicit confirm.
  */
 
+import { personDisplayName } from "@/lib/personName";
+
 export interface Candidate {
   person_id: string | null;
   name: string;
@@ -74,4 +76,14 @@ export function describePickup(task: PickupTask): string {
     parts.push(`helps ${task.holder}`);
   }
   return parts.join(" · ");
+}
+
+/** What the page says after an assign: by name, never by address (PJM-8). */
+export function helperReceipt(
+  helper: { name: string; email: string },
+  title: string,
+  joined: string | null,
+): string {
+  const who = personDisplayName(helper.name, helper.email);
+  return `${who} assigned to “${title}”.${joined ? ` ${joined}` : ""}`;
 }
