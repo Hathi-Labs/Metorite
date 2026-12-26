@@ -26,6 +26,10 @@ describe("a copy mark that gives no copy", () => {
     expect(copyBlockedLines([["item", "cost", "older", "stops"]])).toEqual([
       "New copies of the records in «item» stop, because an older version also gave «cost»."]);
   });
+  it("shows a long name whole, so two alike names stay apart", () => {
+    const [a, b] = ["_a", "_b"].map((end) => "k".repeat(50) + end);
+    expect(copyBlockedLines([["item", a, "older", "waits"], ["item", b, "older", "waits"]])).toEqual([LINE.replace("«cost»", `«${a}», «${b}»`)]);
+  });
   it("gives no line for no row or another shape", () => {
     for (const raw of [undefined, null, "x", [], [["item", "cost"]], [["item", "cost", "other", "waits"]], [7]]) expect(copyBlockedLines(raw)).toEqual([]);
   });

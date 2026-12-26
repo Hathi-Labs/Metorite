@@ -2339,19 +2339,21 @@ async def _manifests_of(db: Any, user: UserContext, pid: str,
 
 async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
                        version: store.PackageVersion,
-                       moved: Iterable[tuple[str, int | None]] = ()) -> dict[str, Any]:
+                       moved: Iterable[tuple[str, int | None]] = (),
+                       levels: store.CopyTerms | None = None) -> dict[str, Any]:
     """BRAIN-9d. ``exported``: each field that the publish lets other apps read, and the
     live version *before* did not. ``copied``: the same for the fields that other apps can keep
     a copy of (BRAIN-9c). ``copy_blocked``: why a mark gives no copy (BRAIN-9e). With none, the
     answer of before, and an app with no export costs no read. *moved* is the installs that a
-    migration moves: their versions count as the live one does."""
+    migration moves, and their versions count too. *levels* is the ``copy_history`` of before the
+    sync, because a publish can protect a field that other apps copied until now."""
     manifest = version.manifest or {}
     if not manifest.get("exports"):
         return {}
     old = None if before is None else await store.get_version(db, user.email, pid, before)
     was = None if old is None else old.manifest
     history = await store.copy_history(db, pid, skip=version.version)
-    return await asyncio.to_thread(app_exports.newly_open, [was, *await _manifests_of(db, user, pid, moved)], manifest, history)
+    return await asyncio.to_thread(app_exports.newly_open, [was, *await _manifests_of(db, user, pid, moved)], manifest, history, levels)
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
@@ -2470,6 +2472,8 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
         moves = await _open_installs(
             db, user, pid, version, [s for s, _ in behind], press, live_version)
     plan = await _start_move(db, pid, migration, objects, live_version)
+    levels = (await store.copy_history(db, pid, skip=version.version)
+              if (version.manifest or {}).get("exports") else None)
     result = await objects_store.sync_objects(
         db, user.email, package_id=pid, objects=objects,
         exports=(version.manifest or {}).get("exports"),
@@ -2482,7 +2486,7 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
     rows = await objects_store.list_objects(db, pid)
     answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
               "sync": {**_sync_out(result), **await _newly_given(
-                  db, user, pid, live_version, version, behind)},
+                  db, user, pid, live_version, version, behind, levels)},
               **({"created": True, **await _reach_out(db, user, pid, version.version)}
                  if reach else {})}
     if plan is not None:

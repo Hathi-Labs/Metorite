@@ -269,7 +269,8 @@ def test_r8_a_mark_that_gives_no_copy_says_why(apps, monkeypatch) -> None:
     """BRAIN-9e. A marked entry copies nothing while it leaves out a field of another version, or
     while such a field holds a level. The publish and the install consent name the field and the
     cause, and the door (``CopyTerms.allows``) agrees each time. Mutations, each red: ``blocks``
-    leaves out the levels, ``effect`` always says ``waits``, no ``copy_blocked`` in the consent."""
+    leaves out the levels, ``effect`` always says ``waits``, no ``copy_blocked`` in the consent,
+    ``_land`` reads the levels of before only after the sync."""
     from gateway.routes.studio import packages
     from gateway.studio import packages_store
 
@@ -289,7 +290,7 @@ def test_r8_a_mark_that_gives_no_copy_says_why(apps, monkeypatch) -> None:
         pid = str(made["package"]["id"])
         said = []
         for d in (doc("title", "qty", copy=False), doc("title"), doc("title", "qty"), doc("title"),
-                  doc("title", level="personal")):
+                  doc("title", "qty"), doc("title", level="personal"), doc("title", level="personal")):
             status, got = await _publish(w, OWEN, pid, d)
             assert status == 200, got
             token = bind_tenant(w.a)
@@ -309,6 +310,8 @@ def test_r8_a_mark_that_gives_no_copy_says_why(apps, monkeypatch) -> None:
         ([["item", "qty", "older", "waits"]], False),
         (None, True),
         ([["item", "qty", "older", "stops"]], False),
+        (None, True),
+        ([["item", "qty", "level", "stops"]], False),
         ([["item", "qty", "level", "waits"]], False)]
 
 

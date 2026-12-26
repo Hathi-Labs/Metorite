@@ -124,20 +124,23 @@ def _names(manifest: Mapping[str, Any]) -> list[str]:
 
 
 def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, Any],
-               history: CopyTerms) -> dict[str, list[list[str]]]:
+               history: CopyTerms, was: CopyTerms | None = None) -> dict[str, list[list[str]]]:
     """BRAIN-9d and BRAIN-9f. What *after* opens to other apps, in the shape of an answer. A publish
     and a restore both answer it, and a key with no row is absent.
 
     ``exported``: each object and field that other apps can read, and could not with one of *before*.
-    *before* holds the live version, and each version of an install that moves to *after*. None is
-    "no version". ``copied``: the same for a copy, by the rule of the door
-    (``CopyTerms.allows``). *history* is ``packages_store.copy_history`` without *after*.
+    *before* holds the live version FIRST, and then each version of an install that moves to *after*.
+    None is "no version". ``copied``: the same for a copy, by the rule of the door
+    (``CopyTerms.allows``). *history* is ``packages_store.copy_history`` without *after*. *was* is the
+    same, read before the sync of *after* changed a level, and it judges *before*. None is *history*.
 
     ``copy_blocked`` (BRAIN-9e): each field that stops a copy of a marked entry of *after*, as
     ``[object, field, cause, effect]``. The cause is that of ``CopyTerms.blocks``. The effect is
-    ``stops`` when one of *before* allowed the copy, and else ``waits``.
+    ``stops`` when the live version allowed the copy, and else ``waits``. The version of an install
+    alone opens no copy (``viewer.copy_rule``), so it does not count here.
 
     Pure. ⚠️ Run it in a thread, as :func:`_open_now`."""
+    was = history if was is None else was
     own = raw_levels(after) if _names(after) else {}
     # The store gets the levels of a prepared version at the press only.
     now = dataclasses.replace(
@@ -150,16 +153,17 @@ def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, A
         said = raw_levels(manifest) if names and manifest else {}
         return {(n, k) for n in names for k in exported_fields(manifest, n, said) or ()}
 
-    def opened(was: CopyTerms | None, copies: CopyTerms | None) -> list[list[str]]:
-        held = set.intersection(*(given(m, was) for m in before)) if before else set()
+    def opened(old: CopyTerms | None, copies: CopyTerms | None) -> list[list[str]]:
+        held = set.intersection(*(given(m, old) for m in before)) if before else set()
         return [list(row) for row in sorted(given(after, copies) - held)]
 
     def effect(name: str) -> str:
-        return "stops" if any(m and history.allows(m.get("exports"), name) for m in before) else "waits"
+        live = before[0] if before else None
+        return "stops" if live and was.allows(live.get("exports"), name) else "waits"
 
     blocked = [[name, key, cause, effect(name)] for name in sorted(_names(after))
                for key, cause in (now.blocks(after.get("exports"), name) or {}).items()]
-    said = {"exported": opened(None, None), "copied": opened(history, now), "copy_blocked": blocked}
+    said = {"exported": opened(None, None), "copied": opened(was, now), "copy_blocked": blocked}
     return {key: rows for key, rows in said.items() if rows}
 
 

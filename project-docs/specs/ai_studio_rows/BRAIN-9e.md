@@ -16,7 +16,7 @@ Task: 6872
 |---|---|
 | `older`, `waits` | Other apps cannot keep a copy of the records in «item» yet, because an older version also gave «cost». |
 | `level`, `waits` | Other apps cannot keep a copy of the records in «item», because this app now protects «cost». |
-| `stops` | New copies of the records in «item» stop, because an older version also gave «cost». |
+| `stops`: the live version allowed the copy until now | New copies of the records in «item» stop, because an older version also gave «cost». |
 
 - **Where.** The publish box after the publish, the box of a prepared version, the restore box, and both install screens. `copyBlocked.ts` holds the words.
 - **The install.** The answer of the install consent holds `copy_blocked`. The consent hash does not bind it, because the installer agrees to no copy with it.
