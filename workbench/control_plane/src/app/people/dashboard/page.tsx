@@ -30,6 +30,7 @@ import { useEffect, useMemo, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import PageHeader from "@/components/PageHeader";
+import { personDisplayName } from "@/lib/personName";
 import { accentForHue } from "@/lib/statusAccent";
 
 import { Avatar } from "../components/Avatar";
@@ -39,6 +40,7 @@ import {
   type SuggestionsResponse,
   describeCandidate,
   describePickup,
+  helperReceipt,
 } from "../lib/suggestions";
 import {
   type DashboardResponse,
@@ -120,11 +122,16 @@ export default function WorkloadDashboardPage() {
    * §5.7.4's "pre-filled assign action a human confirms" — the confirm IS the
    * human act, and the write is the Projects app's ordinary assignees PUT.
    */
-  async function assignHelper(taskId: string, title: string, helper: string) {
-    if (!window.confirm(`Assign ${helper} to “${title}”?`)) return;
+  async function assignHelper(
+    taskId: string,
+    title: string,
+    helper: { name: string; email: string },
+  ) {
+    const who = personDisplayName(helper.name, helper.email);
+    if (!window.confirm(`Assign ${who} to “${title}”?`)) return;
     try {
-      const joined = await peopleApi.assignHelper(taskId, helper);
-      setAssigned(`${helper} assigned to “${title}”.${joined ? ` ${joined}` : ""}`);
+      const joined = await peopleApi.assignHelper(taskId, helper.email);
+      setAssigned(helperReceipt(helper, title, joined));
     } catch (err) {
       setError((err as Error).message);
     }
@@ -287,7 +294,7 @@ export default function WorkloadDashboardPage() {
                         variant="secondary"
                         icon="UserPlus"
                         onClick={() =>
-                          void assignHelper(item.task_id, item.title, c.email)
+                          void assignHelper(item.task_id, item.title, c)
                         }
                       >
                         Assign
@@ -322,7 +329,7 @@ export default function WorkloadDashboardPage() {
                       variant="secondary"
                       icon="UserPlus"
                       onClick={() =>
-                        void assignHelper(task.task_id, task.title, pickup.email)
+                        void assignHelper(task.task_id, task.title, pickup)
                       }
                     >
                       Assign
