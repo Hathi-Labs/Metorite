@@ -16,6 +16,7 @@ are unit-testable without a model.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -23,7 +24,7 @@ from acb_common import get_logger
 from acb_llm.voice import voice_prompt
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp.automation.replyzero import _account_wa_ids
-from gateway.routes.whatsapp.core import _get_db, _tenant_session, router
+from gateway.routes.whatsapp.core import _tenant_session, router
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -37,6 +38,12 @@ _MAX_KEY_POINTS = 5
 _SENTIMENTS = {"positive", "neutral", "negative", "mixed"}
 # Cap how many stale groups one scheduled pass will summarize (LLM cost bound).
 _MAX_GROUPS_PER_PASS = 20
+# A group whose paid call gave no summary waits this long before the next try.
+# Without it, one answer that does not parse is paid again every cycle.
+_NO_SUMMARY_WAIT_SECS = 6 * 3600
+#: chat id → the monotonic time of the next try. In this process only, so a
+#: restart allows one more try.
+_NO_SUMMARY_UNTIL: dict[str, float] = {}
 
 
 def build_group_summary_messages(
@@ -195,61 +202,73 @@ async def summarize_group(db: Any, account_id: str, chat_id: str) -> dict[str, A
     return {**parsed, "mentions_you": mentions_you, "message_count": count}
 
 
-async def summarize_stale_groups(account_id: str) -> int:
-    """Summarize group chats that have new activity since their last summary
-    (or none yet). Bounded per pass. For a schedule/digest trigger, NOT the hot
-    webhook path. Returns the number summarized. Own transaction."""
-    # H4: background enrichment pass (scheduler.run_enrichment_cycle) — no
-    # request, no ambient tenant; H4 threads an explicit one per account.
-    db = await _get_db()
-    try:
-        # H-152: the summaries are model calls with no session behind them,
-        # so they run AS the account's owner, read from `wa_accounts`. The
-        # Router derives the paying organization from that member. This read
-        # rides the pass's EXISTING unbound session (no new H2 site). Once
-        # FORCE RLS covers `wa_accounts` it finds no row, and the pass fails
-        # CLOSED to memberless, like every H4 resolver.
-        from acb_common import job_member_scope
-
-        owner = (await db.execute(
-            text("SELECT user_id FROM wa_accounts WHERE id = :aid"),
-            {"aid": account_id},
-        )).scalar()
-        with job_member_scope(
-            str(owner) if owner else None, app="whatsapp", agent="whatsapp.automation",
-        ):
-            return await _summarize_stale_groups(db, account_id)
-    finally:
-        await db.close()
-
-
 #: The stale groups of one MEMBER account. The join leaves out an org number
 #: (WS-WB WB-1a, ``whatsapp_bots.md`` §6.2), so its groups get no model call
 #: as an owner it does not have. Always on, with no flag. Fence:
 #: tests/unit/test_wa_event_pipeline_r8.py.
+#: Stale means a newer INBOUND message with text, because the transcript reads
+#: nothing else. ``last_message_at`` moves for a sent message too, and such a group would
+#: stay stale and be paid again each cycle.
 STALE_GROUPS_SQL = """SELECT c.id FROM wa_chats c
                 JOIN wa_accounts a
                   ON a.id = c.account_id AND a.owner_kind = 'member'
+                JOIN LATERAL (SELECT max(m.sent_at) AS newest FROM wa_messages m
+                              WHERE m.chat_id = c.id AND m.direction = 'in'
+                                AND btrim(coalesce(m.body_text, '')) <> '') i
+                  ON i.newest IS NOT NULL
                 LEFT JOIN wa_group_summaries s
                   ON s.account_id = c.account_id AND s.chat_id = c.id
                 WHERE c.account_id = :aid AND c.kind = 'group'
-                  AND (s.covered_through IS NULL
-                       OR c.last_message_at > s.covered_through)
-                ORDER BY c.last_message_at DESC NULLS LAST
+                  AND (s.covered_through IS NULL OR i.newest > s.covered_through)
+                  AND c.id <> ALL(CAST(:skip AS uuid[]))
+                ORDER BY i.newest DESC
                 LIMIT :lim"""
 
 
-async def _summarize_stale_groups(db: Any, account_id: str) -> int:
-    """The pass itself, on the caller's session. See :func:`summarize_stale_groups`."""
-    rows = (await db.execute(
-        text(STALE_GROUPS_SQL),
-        {"aid": account_id, "lim": _MAX_GROUPS_PER_PASS},
-    )).fetchall()
+async def summarize_stale_groups(account_id: str) -> int:
+    """Summarize group chats that have new activity since their last summary
+    (or none yet). Bounded per pass. For a schedule/digest trigger, NOT the hot
+    webhook path. Returns the number summarized.
+
+    The caller binds the org (``scheduler.run_enrichment_cycle``). Each group has
+    its own session, so no transaction stays open over the whole pass, and a
+    fault in one group stops no other group (task 566 S3)."""
+    from acb_common import job_member_scope
+
+    now = time.monotonic()
+    for chat in [c for c, until in _NO_SUMMARY_UNTIL.items() if until <= now]:
+        del _NO_SUMMARY_UNTIL[chat]
+    skip = list(_NO_SUMMARY_UNTIL)
+    async with _tenant_session() as db:
+        # H-152: a summary is a model call with no session behind it, so it runs
+        # AS the owner of the account. The Router bills the org of that
+        # member, so the loop proves the owner first (``scheduler._owner_cannot_pay``).
+        owner = (await db.execute(
+            text("SELECT user_id FROM wa_accounts WHERE id = :aid"),
+            {"aid": account_id},
+        )).scalar()
+        rows = (await db.execute(
+            text(STALE_GROUPS_SQL),
+            {"aid": account_id, "lim": _MAX_GROUPS_PER_PASS, "skip": skip},
+        )).fetchall()
     n = 0
-    for r in rows:
-        if await summarize_group(db, account_id, str(r.id)) is not None:
-            n += 1
-    await db.commit()
+    with job_member_scope(
+        str(owner) if owner else None, app="whatsapp", agent="whatsapp.automation",
+    ):
+        for r in rows:
+            chat = str(r.id)
+            # Set before the paid call, so a fault after it waits too.
+            _NO_SUMMARY_UNTIL[chat] = time.monotonic() + _NO_SUMMARY_WAIT_SECS
+            try:
+                async with _tenant_session() as db:
+                    done = await summarize_group(db, account_id, chat) is not None
+            except Exception as exc:
+                _log.warning("whatsapp.group_summary.failed",
+                             chat_id=chat, error_type=type(exc).__name__)
+                continue
+            if done:
+                del _NO_SUMMARY_UNTIL[chat]
+                n += 1
     _log.info("whatsapp.summarize_stale_groups.done",
               account_id=account_id, summarized=n)
     return n

@@ -378,9 +378,8 @@ H2_CONVERTED_PACKAGES: tuple[str, ...] = (
 #: zero — these are service-identity entry points (Meta webhook / the Go
 #: bridge's shared-secret pushes: `system:internal` and signature-authed
 #: callers bind NO tenant, so `tenant_session()` there would 500 every inbound
-#: batch) and background consumers (post-sync hooks, the enrichment loop, the
-#: Action Broker broadcast handler). H4/H6 owns threading an explicit tenant
-#: through each; every site carries the matching `# H4`/`# H4/H6` marker.
+#: batch). The background consumers (post-sync hooks, the broadcast handler, and
+#: the enrichment loop since task 566 S3) bind their tenant.
 #:
 #: WS-20 WA-C1 (2026-10-06) took the two post-sync hooks off the list:
 #: `intent.py` and `replyzero.py` open `_tenant_session()`, and the Meta
@@ -392,9 +391,6 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
     # Task 4637: 2, after the GET verify fallback left. The two are the
     # tenant-discovery reads (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
-    "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
-    "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
-    "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
     # WS-WB WB-1a: the tenant-discovery read of the `wa_event` retention
     # sweep (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/org_events.py": 1,
@@ -537,18 +533,9 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: 16 → 11: task 566 S0 (2026-12-24). Task 6760 moved the broadcast handler
 #: (-1). Four reads of the tenant catalog are discovery sites (-4). The number
 #: is gone: ``H2_OPEN_SITES`` names each site, so a new one cannot take the
-#: place of an old one. S5 (2026-12-25) removed the four of routes/notes, and
-#: S4 the two of routes/workflows.
+#: place of an old one. S5 (2026-12-25) removed the four of routes/notes,
+#: S4 the two of routes/workflows, and S3 the four of the WhatsApp enrichment loop.
 H2_OPEN_SITES: dict[tuple[str, str], str] = {
-    ("apps/services/gateway/gateway/routes/whatsapp/scheduler.py", "_live_account_ids"):
-        "S3: the enrichment loop, off while `WHATSAPP_ENRICHMENT` is off. It "
-        "must go per organization before that flag goes on",
-    ("apps/services/gateway/gateway/routes/whatsapp/scheduler.py", "_embed_account"):
-        "S3: the enrichment loop, as `_live_account_ids`",
-    ("apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py", "transcribe_pending"):
-        "S3: the enrichment loop, as `_live_account_ids`",
-    ("apps/services/gateway/gateway/routes/whatsapp/automation/groups.py", "summarize_stale_groups"):
-        "S3: the enrichment loop, as `_live_account_ids`",
     ("apps/services/gateway/gateway/routes/crm/sync_zoho.py", "_run_cycle_locked"):
         "the old Zoho engine. No loop and no route starts it. CRM-Z11 deletes it",
 }

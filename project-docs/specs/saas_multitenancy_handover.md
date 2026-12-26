@@ -225,8 +225,8 @@ stated values, **and** the baseline test set still passes.
 ## H2 · Convert 561 session-acquisition sites to `tenant_session()` · 🟢 AGENT-SAFE · **the long pole**
 
 > **2026-12-24, task 566 S1.** The figures below are old. `H2_OPEN_SITES` in
-> `test_db_engine_seam.py` names the **5** sites that are left, each with its
-> slice (S0). The five sites of `routes/apps` moved. They were broken, not only unbound: each app
+> `test_db_engine_seam.py` names the **one** site that is left, the old Zoho
+> engine, which CRM-Z11 deletes. The five sites of `routes/apps` moved. They were broken, not only unbound: each app
 > action was a 404, and each publish approval changed no row. Fence:
 > `test_app_actions_bound_r8.py`. The slices that are left are on task 566.
 

@@ -723,7 +723,7 @@ class _WaDb:
 
 
 class TestTheWhatsAppGroupSummaries:
-    """Mutation-checked 2026-09-28: call ``_summarize_stale_groups`` outside
+    """Mutation-checked 2026-09-28: call ``summarize_group`` outside
     the ``job_member_scope`` block and the first test fails."""
 
     @staticmethod
@@ -732,8 +732,10 @@ class TestTheWhatsAppGroupSummaries:
 
         db = _WaDb(owner)
 
-        async def _db():
-            return db
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield db
+            await db.close()
 
         seen: dict = {}
 
@@ -741,7 +743,7 @@ class TestTheWhatsAppGroupSummaries:
             seen.update(attribution_headers())
             return {"ok": True}
 
-        monkeypatch.setattr(groups, "_get_db", _db)
+        monkeypatch.setattr(groups, "_tenant_session", _session)
         monkeypatch.setattr(groups, "summarize_group", _summarize)
         n = asyncio.run(groups.summarize_stale_groups("acc-1"))
         return n, seen, db
