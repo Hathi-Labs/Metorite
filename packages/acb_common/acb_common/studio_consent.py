@@ -240,7 +240,7 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
     },
     "RecordDef": {"tabs": "records"},
     # BRAIN-9a: what other apps may read of this app.
-    "ExportDef": {"object": "exports", "fields": "exports"},
+    "ExportDef": {"object": "exports", "fields": "exports", "copy_": "exports"},
     "ActionDef": {"id": "none", "uses": "reads writes sends app_reads", "title": "none",
                   "set": "action_sets"},
     "ViewDef": {
@@ -443,14 +443,21 @@ def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
     """BRAIN-9a. ``{object, fields}`` of each export. An item of another shape gives
     its text and the field ``?``, so it still shows and widens (fail closed).
 
+    BRAIN-9c: ``copy`` is true when the entry has the mark, and else the key is absent. So
+    the hash of a consent with no mark stays as it is. A mark of another value, which no
+    publish takes, counts too (fail closed).
+
     SHARE-2a: a field with a level is not here, because no read of an export gives it
     (``studio_manifest.exported_fields``)."""
     levels = raw_levels(m)
     raw = m.get("exports")
     items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
     out: dict[str, set[str]] = {}
+    copies: set[str] = set()
     for item in items:
         name = item.get("object") if isinstance(item, Mapping) else None
+        if isinstance(name, str) and "copy" in item:
+            copies.add(name)
         fields = item.get("fields") if isinstance(item, Mapping) else None
         if (isinstance(name, str) and isinstance(fields, list)
                 and all(isinstance(f, str) for f in fields)):
@@ -460,7 +467,8 @@ def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
                 out.setdefault(name, set()).update(given)
         else:
             out.setdefault(_canon(item), set()).add("?")
-    return [{"object": o, "fields": _sorted(f)} for o, f in sorted(out.items())]
+    return [{"object": o, "fields": _sorted(f), **({"copy": True} if o in copies else {})}
+            for o, f in sorted(out.items())]
 
 
 def _hooks(m: Mapping[str, Any]) -> dict[str, Any]:
@@ -702,12 +710,17 @@ def _needs_by_name(c: dict[str, Any]) -> dict[str, tuple[set[str], set[str], boo
 
 def _export_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
     """BRAIN-9a. A new export, a new field of one, and a new read of another app
-    widen. The app is its UUID here, and an install card gives its name."""
+    widen. The app is its UUID here, and an install card gives its name.
+    BRAIN-9c: a new mark and a new field of a marked entry widen too."""
     given = {e["object"]: set(e["fields"]) for e in a.get("exports", ())}
+    kept = {e["object"]: set(e["fields"]) for e in a.get("exports", ()) if e.get("copy")}
     for e in b.get("exports", ()):
         added = set(e["fields"]) - given.get(e["object"], set())
         if added:
             out.append(f"Lets other apps read `{e['object']}`: {', '.join(sorted(added))}.")
+        copied = set(e["fields"]) - kept.get(e["object"], set()) if e.get("copy") else set()
+        if copied:
+            out.append(f"Lets other apps keep a copy of `{e['object']}`: {', '.join(sorted(copied))}.")
     read = {(r["app"], r["object"]): set(r["ops"]) for r in a.get("app_reads", ())}
     for r in b.get("app_reads", ()):
         ops = set(r["ops"]) - read.get((r["app"], r["object"]), set())

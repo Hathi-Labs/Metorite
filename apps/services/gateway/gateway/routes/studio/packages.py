@@ -1446,8 +1446,10 @@ async def get_package(
             rows = await objects_store.list_objects(db, pid)
             shown = [app.project(o) for o in rows if o.name in names]
             who = viewer.row_viewer(user.email, app, user.organization_id)
-            # With the roles flag off, ``can_do`` answers None and asks no version.
-            core = who.installed is not None and await viewer.core_app(db, app)
+            # With the roles flag off, ``can_do`` answers None. A viewer who writes no object
+            # gets no write verb, so neither one reads a version (BRAIN-9c).
+            core = (any(viewer.may_write(who, name) for name in names)
+                    and await viewer.core_app(db, app, user.email))
             can = viewer.can_do(app, who, rows, core)
             return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
         if live == "1":
@@ -2330,14 +2332,16 @@ async def get_layout_report(
 async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
                        manifest: Mapping[str, Any]) -> dict[str, Any]:
     """BRAIN-9d. ``exported``: each field that the publish lets other apps read, and the
-    live version *before* did not. With none, the answer of before, and an app with no
-    export costs no read."""
+    live version *before* did not. ``copied``: the same for the fields that other apps can keep
+    a copy of (BRAIN-9c). With none, the answer of before, and an app with no export costs no
+    read."""
     if not manifest.get("exports"):
         return {}
     old = None if before is None else await store.get_version(db, user.email, pid, before)
-    rows = await asyncio.to_thread(
-        app_exports.newly_given, None if old is None else old.manifest, manifest)
-    return {"exported": rows} if rows else {}
+    was = None if old is None else old.manifest
+    given = {key: await asyncio.to_thread(app_exports.newly_given, was, manifest, copy)
+             for key, copy in (("exported", False), ("copied", True))}
+    return {key: rows for key, rows in given.items() if rows}
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,

@@ -38,6 +38,18 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(lines(give(units("site")), give({ ...units("site"), later: true }))).toEqual(["changes the list of what other apps can read"]);
     expect(lines(give(units("site", "phone")), give(units("phone", "site")))).toEqual(["changes other parts of the app"]);
   });
+  // BRAIN-9c. Mutations: no `copy-add`, no `copy-remove`, `ends` holds each field of `kept`, or `copy-add` leaves `OPENS`.
+  it("names what other apps can keep a copy of, and when that ends", () => {
+    const mark = (...fields: string[]) => give({ ...units(...fields), copy: true });
+    const KEEP = "lets other apps keep a copy of «site» in «Units»";
+    expect(lines(null, mark("site")).slice(0, 2)).toEqual(["lets other apps read «site» in «Units»", KEEP]);
+    expect(lines(give(units("site")), mark("site"))).toEqual([KEEP]);
+    expect(lines(mark("site"), mark("site"))).toEqual([]);
+    expect(lines(mark("site"), mark("site", "phone"))).toEqual(["lets other apps read «Phone» in «Units»", "lets other apps keep a copy of «Phone» in «Units»"]);
+    expect(lines(mark("site"), give(units("site")))).toEqual(["stops new copies of «site» in «Units» by other apps"]);
+    expect(lines(mark("site"), base())).toEqual(["stops other apps from reading «site» in «Units»"]);
+    expect(lines(give(units("site")), give({ ...units("site"), copy: "yes" }))).toEqual(["changes the list of what other apps can read"]);
+  });
   // Review of PR 5104. Mutations: `shown` reads the raw label, or `told` answers `shown`.
   const phones = (...fields: Record<string, string>[]) => ({ ...base(), objects: [{ name: "pay", label: "Pay", fields }], exports: [{ object: "pay", fields: fields.map((f) => f.key) }] });
   it("names the key for a label that shows nothing, and both for a label that two fields share", () => {
@@ -54,7 +66,7 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
     expect(said.slice(14)).toEqual(["and 14 more changes"]);
   });
-  it.each(["reveal-add", "more-roles", "level-down", "object-access", "export-add"] as const)("never cuts a %s line, which can open data", (kind) => {
+  it.each(["reveal-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"] as const)("never cuts a %s line, which can open data", (kind) => {
     const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
     const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
     const changes = [...plain(12), opens, ...plain(3)];

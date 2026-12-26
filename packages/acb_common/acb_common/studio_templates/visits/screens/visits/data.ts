@@ -145,9 +145,9 @@ export function filesOf(value: unknown): FileItem[] {
   return [...new Set(ids)].map((id) => ({ key: newKey(), id, name: "" }));
 }
 
-/** The value of a file field that a write sends: each file with an id. A pick of the preview has none, so it stays out. */
+/** The value of a file field that a write sends: each file with an id, once. A pick of the preview has no id, so it stays out. */
 export function filesValue(files: readonly FileItem[]): { id: string }[] {
-  return files.filter((f): f is FileItem & { id: string } => !!f.id).map((f) => ({ id: f.id }));
+  return [...new Set(files.flatMap((f) => f.id ?? []))].map((id) => ({ id }));
 }
 
 export function visitRowOf(row: Record<string, unknown>): VisitRow {

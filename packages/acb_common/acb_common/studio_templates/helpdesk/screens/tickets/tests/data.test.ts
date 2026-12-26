@@ -4,8 +4,8 @@
  * `expect` fit the `TestKit`.
  */
 import {
-  MAX_FILES, NO_VIEWER, changedSince, createdId, filesOf, formProblems, isMine, newTicket, ownerChoices, ownerPlan, priorityPlan,
-  replyPlan, replyProblem, repliesOf, savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf,
+  MAX_FILES, NO_VIEWER, changedSince, createdId, filesOf, filesValue, formProblems, holdsReply, isMine, newTicket, nextPlace, ownerChoices,
+  ownerPlan, placeTaken, priorityPlan, replyPlan, settleReplies, replyProblem, repliesOf, savePlan, statusAfter, statusPlan, ticketFormOf, ticketRowOf,
   type FileItem, type ReplyForm, type TicketForm,
 } from "../data";
 import { isoTime } from "../desk";
@@ -25,7 +25,7 @@ const F1 = "file-1";
 const file = (id: string | null, name = ""): FileItem => ({ key: ["f", id ?? name].join("-"), id, name, mime: "", size: 0 });
 const reply = (n: number, extra: Partial<ReplyForm> = {}): ReplyForm => ({
   key: ["r", n].join("-"), id: ["l", n].join(""), kind: "reply", body: "We sent the invoice.", author: "Asha", authorEmail: ASHA.email,
-  writtenAt: "2026-12-20T09:00:00Z", ...extra,
+  writtenAt: "2026-12-20T09:00:00Z", position: n, ...extra,
 });
 const ticket = (extra: Partial<TicketForm> = {}): TicketForm => ({
   ...newTicket(["TKT-2026-0004"], NOW, ASHA), subject: "Wrong GST number", customer: "Kaveri Agro Foods", ...extra,
@@ -88,11 +88,47 @@ export default function dataTests({ test, expect }: TestKit): void {
     const plan = replyPlan(t, "reply", "  Sent the corrected invoice.  ", by(DEV), [file("file-2", "screen.png"), file(null, "preview.png")]);
     expect(plan?.action).toBe("object:ticket.update");
     expect(dataOf(plan?.args ?? {})).toEqual({
-      replies: [{ data: { kind: "reply", body: "Sent the corrected invoice.", author: "Dev Malhotra", author_email: "dev@example.in", written_at: isoTime(NOW), position: 2 } }],
+      replies: [{ data: { kind: "reply", body: "Sent the corrected invoice.", author: "Dev Malhotra", author_email: "dev@example.in", written_at: isoTime(NOW), position: 2, slot: "t1:2" } }],
       reply_count: 2, last_reply_at: isoTime(NOW), files: [{ id: F1 }, { id: "file-2" }], status: "open", solved_at: null,
     });
     // A note changes no status.
     expect("status" in dataOf(replyPlan(t, "note", "Check the master.", by(DEV))?.args ?? {})).toBe(false);
+  });
+
+  test("a second try of one reply names the same place, so the store takes one of them", () => {
+    // Mutation: name the time and not the place in `slot`.
+    const t = saved({ replies: [reply(1)] });
+    const slot = (form: TicketForm, now: number) => {
+      const data = dataOf(replyPlan(form, "reply", "Done.", { ...DEV, now })?.args ?? {});
+      return (data.replies as { data: { slot: string } }[])[0].data.slot;
+    };
+    expect([slot(t, NOW), slot(t, NOW + 60_000)]).toEqual(["t1:2", "t1:2"]);
+    // The place goes past the last one, also when an earlier reply was taken out, and a reply with no place counts.
+    expect(slot({ ...t, replies: [reply(1), reply(3)] }, NOW)).toBe("t1:4");
+    expect(nextPlace(saved({ replies: [reply(0), reply(0)] }))).toBe(3);
+    expect(nextPlace(saved())).toBe(1);
+    // The stored count holds the place of a reply that this page cannot read.
+    expect(nextPlace(saved({ replies: [reply(1)], storedReplyCount: 4 }))).toBe(5);
+    expect([placeTaken("Another entry was added to this ticket at the same time."), placeTaken("You declined the change."), placeTaken(undefined)])
+      .toEqual([true, false, false]);
+  });
+
+  test("the page knows a lost reply that landed later, and no other entry", () => {
+    // Mutation: compare the text only.
+    const t = saved({ replies: [reply(1)] });
+    const plan = replyPlan(t, "reply", " Done. ", by(DEV), [file("file-2")])!;
+    const landed = reply(2, { body: "Done.", author: DEV.name, authorEmail: DEV.email, writtenAt: isoTime(NOW) });
+    const holds = (r: ReplyForm) => holdsReply({ ...t, replies: [reply(1), r] }, plan);
+    expect([holds(landed), holds({ ...landed, authorEmail: ASHA.email }), holds({ ...landed, writtenAt: "2026-12-21T10:00:01Z" }),
+      holds({ ...landed, body: "Done" }), holds({ ...landed, position: 3 }), holdsReply(t, plan), holdsReply(t, priorityPlan(t, "urgent")!)])
+      .toEqual([true, false, false, false, false, false, false]);
+    // Two tries of one reply differ in their time only, so the page keeps both. Mutation: keep the newest try only.
+    const again = replyPlan(t, "reply", "Done.", { ...DEV, now: NOW + 5_000 })!;
+    const after = { ...t, replies: [reply(1), landed] };
+    expect(settleReplies(t, [plan, again])).toEqual({ landed: false, left: [plan, again] });
+    expect([settleReplies(after, [plan, again]), settleReplies(after, [again])]).toEqual([{ landed: true, left: [] }, { landed: false, left: [] }]);
+    // A file that the ticket holds already goes once.
+    expect(filesValue([file(F1), file("file-2"), file(F1), file(null)])).toEqual([{ id: F1 }, { id: "file-2" }]);
   });
 
   test("a reply opens a new ticket, a message of the customer opens a waiting or solved one, and a note opens nothing", () => {
