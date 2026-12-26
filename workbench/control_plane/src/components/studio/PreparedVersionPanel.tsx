@@ -148,7 +148,7 @@ export default function PreparedVersionBox({ pkg, name, backupId, onClose, onUse
   const canAsk = !!prepared && prepared.needsApproval && !state.asked && prepared.review === "auto";
   return (
     <Modal open onClose={() => guardedClose(busy, onClose)} icon="Rocket" size="md"
-      title={prepared ? `Publish «${cleanName(name) || "this app"}» as version ${prepared.version}` : "Publish the prepared version"}>
+      title={prepared ? `Publish version ${prepared.version} of «${cleanName(name) || "this app"}»` : "Publish the prepared version"}>
       <div className="max-h-[70vh] space-y-3 overflow-y-auto px-3 py-3 text-xs" data-publish-dialog>
         <PreparedVersionPanel state={state} />
         {done !== null ? (
