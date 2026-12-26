@@ -50,6 +50,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._door_clock import hold_door_clock
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
@@ -398,6 +399,7 @@ class TestTwoProcessesShareTheCount:
             return clients[turn["n"] % 2]
 
         monkeypatch.setattr(tenant_redis, "get_tenant_redis", next_client)
+        hold_door_clock(monkeypatch)
         address = f"203.0.113.{uuid.uuid4().int % 200 + 1}"
         try:
             async with tenant_engine_scope(_app_dsn(p)):
@@ -421,7 +423,8 @@ class TestTwoProcessesShareTheCount:
                 assert keys and all(k.startswith(f"cc:{p.org_a}:door-rl:") for k in keys)
                 for k in keys:
                     assert address not in k
-                    assert 0 < await one.ttl(k) <= 86_400 + 5
+                    # The held clock is up to one minute ahead of Redis.
+                    assert 0 < await one.ttl(k) <= 86_400 + 5 + 60
         finally:
             for c in (one, two):
                 await c.aclose()
