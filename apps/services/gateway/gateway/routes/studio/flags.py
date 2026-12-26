@@ -272,12 +272,10 @@ def core_writes_allowed(organization_id: str | None) -> bool:
 
 def app_exports_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_APP_EXPORTS_ORGS`` holds the org, or holds ``*``
-    (BRAIN-9a). Default OFF. The one reader of the setting. The org comes from
-    the session, never from request input (R5)."""
-    if not organization_id:
-        return False
-    listed = _parse_orgs(str(getattr(get_settings(), "studio_app_exports_orgs", "") or ""))
-    return "*" in listed or str(organization_id).strip().lower() in listed
+    (BRAIN-9a). Default OFF. The reader of the setting is
+    ``agent_oauth.studio_exports_allowed``, which the agent edge asks too. The org
+    comes from the session, never from request input (R5)."""
+    return agent_oauth.studio_exports_allowed(organization_id)
 
 
 def logic_allowed(organization_id: str | None) -> bool:

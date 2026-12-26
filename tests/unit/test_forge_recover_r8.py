@@ -1,6 +1,6 @@
-"""FORGE-10a (task 5963): one press starts the lost jobs of a machine again (R8).
+"""FORGE-10 (task 5963): one press starts the lost jobs of a machine again (R8).
 
-Spec: ``project-docs/specs/metorite_forge.md`` §14.2 FORGE-10, C1 to C8.
+Spec: ``project-docs/specs/metorite_forge.md`` §14.2 FORGE-10, C1 to C10.
 
 A machine restarts. Its Foreman reads the journal, and it reports each dead
 job as ``ended`` with the result ``lost`` (§4.10). The person of the seat then
@@ -33,6 +33,10 @@ Without the database every R8 test SKIPS. A skip is not a pass.
   ``test_a_dead_seat_is_refused``.
 * M8. ``S`` :func:`start_answer_run` drops the savepoint.
   ``test_one_conflict_keeps_the_others``.
+* M9. ``S`` :func:`restart_lost_jobs` drops ``named``.
+  ``test_a_press_starts_only_what_the_person_saw``.
+* M10. ``S`` :data:`_LOST_SQL` drops :data:`RECOVER_MAX_AGE_DAYS`, or it counts the
+  age from ``ended_at``. ``test_an_old_lost_job_is_not_offered``.
 """
 
 from __future__ import annotations
@@ -127,8 +131,15 @@ async def _job(g: Any, call: Any, *, end: bool = True) -> tuple[str, str]:
     return run, order
 
 
-async def _press(g: Any, call: Any, *, who: Any = None, seat: str | None = None) -> Any:
-    return await call(who or g.alice, "POST", _path(g, seat))
+async def _press(g: Any, call: Any, *runs: str, who: Any = None,
+                 seat: str | None = None) -> Any:
+    """The press on the runs that the person saw."""
+    return await call(who or g.alice, "POST", _path(g, seat), {"run_ids": list(runs)})
+
+
+def _both(run: str) -> tuple[tuple[str, Any], ...]:
+    """The read and the press, each with a body that the route takes."""
+    return (("GET", None), ("POST", {"run_ids": [run]}))
 
 
 async def _listed(g: Any, call: Any, *, who: Any = None) -> list[str]:
@@ -141,7 +152,7 @@ async def _untouched(g: Any, call: Any, run: str, *, who: Any = None) -> None:
     """The read lists no job, and a press makes nothing."""
     before = _status(g, run)
     assert await _listed(g, call, who=who) == []
-    got = await _press(g, call, who=who)
+    got = await _press(g, call, run, who=who)
     assert got.status_code == 200 and got.json() == {"starts": [], "left": 0}, got.text
     assert len(_runs_of(g, run)) == 1 and _status(g, run) == before
 
@@ -168,7 +179,7 @@ class TestOnePress:
                 (run, order, kinds[run]) for run, order in jobs}
             assert all(j["ended_at"] and j["agent"] == "claude" for j in seen.json()["jobs"])
 
-            got = await _press(g, call)
+            got = await _press(g, call, *(run for run, _ in jobs))
             assert got.status_code == 200, got.text
             assert got.json()["left"] == 0 and len(got.json()["starts"]) == 3
             folders, made = [], {}
@@ -202,9 +213,9 @@ class TestOnePress:
         """C2, one after the other. The old session is fenced out (§4.5)."""
         async with _session(g.p) as call:
             run, _ = await _job(g, call)
-            assert len((await _press(g, call)).json()["starts"]) == 1
+            assert len((await _press(g, call, run)).json()["starts"]) == 1
             assert await _listed(g, call) == []
-            again = await _press(g, call)
+            again = await _press(g, call, run)
             old = await call(g.worker, "POST", f"/projects/agent-runs/{run}/activities",
                              {"type": "thought", "body": "Still here.",
                               "idempotency_key": _key()})
@@ -217,7 +228,7 @@ class TestOnePress:
         for _ in range(3):
             async with _session(g.p) as call:
                 runs = [(await _job(g, call))[0] for _ in range(3)]
-                got = await asyncio.gather(*(_press(g, call) for _ in range(3)))
+                got = await asyncio.gather(*(_press(g, call, *runs) for _ in range(3)))
             assert [r.status_code for r in got] == [200] * 3, [r.text for r in got]
             assert sum(len(r.json()["starts"]) for r in got) == 3
             assert [len(_runs_of(g, run)) for run in runs] == [2, 2, 2]
@@ -229,13 +240,13 @@ class TestOnePress:
         """The machine restarts two times. The new run names the run before it."""
         async with _session(g.p) as call:
             run, _ = await _job(g, call)
-            await _press(g, call)
+            await _press(g, call, run)
             second = str(_new_run(g, run).id)
             (order,) = _orders_of(g, second)
             await _sync(g, folders=[{"label": "repo", "project_id": _project(g, run)}])
             await _sync(g, jobs=[_report(str(order.id))])
             assert await _listed(g, call) == [second]
-            got = await _press(g, call)
+            got = await _press(g, call, second)
         (made,) = got.json()["starts"]
         (prompt,) = _acts(g, made["run_id"], "prompt")
         assert prompt.content["body"].endswith(second) and _status(g, second) == "abandoned"
@@ -303,6 +314,78 @@ class TestWhatCounts:
             assert said.status_code == 201, said.text
             await _untouched(g, call, run)
 
+    @pytest.mark.parametrize(("case", "offered"), [
+        ("order_and_act_old", False), ("order_old_act_new", True), ("no_act_order_old", False),
+        ("just_inside", True)])
+    async def test_an_old_lost_job_is_not_offered(self, g, case, offered) -> None:
+        """C10. The age counts from the last sign of life, at 7 days. Each order
+        here ended a moment ago, because a machine that was off for a month
+        reports an old job with a new ``ended_at``."""
+        old, new = "interval '7 days 1 minute'", "interval '6 days 23 hours'"
+        async with _session(g.p) as call:
+            run, order = await _job(g, call)
+            act = {"order_and_act_old": f"now() - {old}", "order_old_act_new": f"now() - {new}",
+                   "no_act_order_old": "NULL", "just_inside": "NULL"}[case]
+            _admin(g, f"UPDATE pm_agent_runs SET last_agent_activity_at = {act}"
+                      " WHERE id = CAST(:r AS uuid)", r=run)
+            _order_set(g, order, f"made_at = now() - {new if case == 'just_inside' else old}")
+            if not offered:
+                await _untouched(g, call, run)
+                return
+            assert await _listed(g, call) == [run]
+            got = await _press(g, call, run)
+        assert len(got.json()["starts"]) == 1 and got.json()["left"] == 0, got.text
+
+
+@_DB_GATE
+class TestWhatThePersonSaw:
+
+    async def test_a_press_starts_only_what_the_person_saw(self, g) -> None:
+        """C9. A second job got lost after the person looked. It stays, and
+        ``left`` counts it. The next look names both its task and its number."""
+        async with _session(g.p) as call:
+            seen, _ = await _job(g, call)
+            assert await _listed(g, call) == [seen]
+            later, _ = await _job(g, call)
+            got = await _press(g, call, seen)
+            assert got.status_code == 200 and got.json()["left"] == 1, got.text
+            assert [_status(g, r) for r in (seen, later)] == ["abandoned", "in_progress"]
+            assert len(_runs_of(g, later)) == 1
+            (row,) = (await call(g.alice, "GET", _path(g))).json()["jobs"]
+            task = (await call(g.alice, "GET", f"/projects/tasks/{row['task_id']}")).json()
+        assert row["run_id"] == later
+        assert (row["title"], row["task_number"]) == (task["title"], task["task_number"])
+        assert row["title"] and row["task_number"]
+
+    async def test_a_run_that_is_no_lost_job_of_the_seat_gets_nothing(self, g) -> None:
+        """C9. A run id opens nothing: a job that still runs, a job of another
+        seat of the same person, and an id that no run has."""
+        async with _session(g.p) as call:
+            lives, _ = await _job(g, call, end=False)
+            elsewhere, _ = await _job(g, call)
+            here = g.seat
+            g.seat = _seat(g.p, g.org, ALICE,
+                           _connection(g.p, g.org, ALICE, CLIENT_ID, "Second PC"))
+            got = await _press(g, call, lives, elsewhere, str(uuid.uuid4()))
+            assert got.status_code == 200 and got.json() == {"starts": [], "left": 0}, got.text
+            g.seat = here
+            got = await _press(g, call, lives, elsewhere)
+        assert [s["run_id"] for s in got.json()["starts"]] == [str(_new_run(g, elsewhere).id)]
+        assert _status(g, lives) == "in_progress" and len(_runs_of(g, lives)) == 1
+
+    @pytest.mark.parametrize("body", [
+        None, {}, {"run_ids": []}, {"run_ids": ["nonsense"]},
+        {"run_ids": [str(uuid.uuid4()) for _ in range(starts.RECOVER_MAX + 1)]},
+        {"run_ids": [str(uuid.uuid4())], "member_email": ALICE},
+    ], ids=["none", "empty", "no_run", "not_an_id", "too_many", "extra"])
+    async def test_a_press_that_names_no_run_is_refused(self, g, body) -> None:
+        """C9. No body means "start each one", so the route refuses it."""
+        async with _session(g.p) as call:
+            run, _ = await _job(g, call)
+            got = await call(g.alice, "POST", _path(g), body)
+        assert got.status_code == 422, got.text
+        assert len(_runs_of(g, run)) == 1 and _status(g, run) == "in_progress"
+
 
 @_DB_GATE
 class TestWho:
@@ -312,11 +395,11 @@ class TestWho:
         async with _session(g.p) as call:
             run, _ = await _job(g, call)
             for who, code in ((g.worker, "member_only"), (g.bob, "not_your_machine")):
-                for verb in ("GET", "POST"):
-                    got = await call(who, verb, _path(g))
+                for verb, body in _both(run):
+                    got = await call(who, verb, _path(g), body)
                     assert got.status_code == 403, got.text
                     assert got.json()["detail"]["error"] == code
-            bad = await _press(g, call, seat="nonsense")
+            bad = await _press(g, call, run, seat="nonsense")
         assert bad.status_code == 404
         assert len(_runs_of(g, run)) == 1
 
@@ -328,8 +411,8 @@ class TestWho:
         async with _session(g.p) as call:
             run, _ = await _job(g, call)
             _admin(g, f"UPDATE agent_connection SET {sets} WHERE id = CAST(:c AS uuid)", c=g.seat)
-            for verb in ("GET", "POST"):
-                got = await call(g.alice, verb, _path(g))
+            for verb, body in _both(run):
+                got = await call(g.alice, verb, _path(g), body)
                 assert got.status_code == 403, got.text
                 assert got.json()["detail"]["error"] == "not_your_machine"
         assert len(_runs_of(g, run)) == 1
@@ -342,8 +425,8 @@ class TestWho:
         async with _session(g.p) as call:
             run, _ = await _job(g, call)
             for who in (_person(CAROL_B, g.p.org_b), _person(ALICE, g.p.org_b)):
-                for verb in ("GET", "POST"):
-                    got = await call(who, verb, _path(g))
+                for verb, body in _both(run):
+                    got = await call(who, verb, _path(g), body)
                     assert got.status_code == 403, got.text
         assert len(_runs_of(g, run)) == 1
 
@@ -371,8 +454,8 @@ class TestWho:
             run, _ = await _job(g, call)
             for orgs in ("", str(g.p.org_b)):
                 monkeypatch.setattr(get_settings(), "forge_orgs", orgs)
-                for verb in ("GET", "POST"):
-                    assert (await call(g.alice, verb, _path(g))).status_code == 404
+                for verb, body in _both(run):
+                    assert (await call(g.alice, verb, _path(g), body)).status_code == 404
         assert len(_runs_of(g, run)) == 1
 
 
@@ -391,7 +474,7 @@ class TestTheLocks:
                 return None if str(run.id) == runs[1] else made
 
             monkeypatch.setattr(agent_runs, "hand_run_to_seat", one_fails)
-            got = await _press(g, call)
+            got = await _press(g, call, *runs)
         assert got.status_code == 200, got.text
         assert len(got.json()["starts"]) == 2 and got.json()["left"] == 1
         assert [_status(g, r) for r in runs] == ["abandoned", "in_progress", "abandoned"]
@@ -407,7 +490,7 @@ class TestTheLocks:
                 tx = c.begin()
                 c.execute(text("UPDATE pm_agent_runs SET last_agent_activity_at ="
                                " clock_timestamp() WHERE id = CAST(:r AS uuid)"), {"r": run})
-                press = asyncio.create_task(_press(g, call))
+                press = asyncio.create_task(_press(g, call, run))
                 await asyncio.sleep(1)
                 assert not press.done()
                 tx.commit()

@@ -181,7 +181,7 @@ async def _shown(w: Any) -> tuple[Any, Any]:
     async with kit.bound(w.dsn, w.a) as db:
         channel = (await chat_read.readable_channels(db, _email("asha")))[0]
         page = await chat_messages.read_page(db, channel)
-    row = reads._row(page.messages[-1])
+    row = reads._row(page.messages[-1], {})
     return row["body"], row["voice"]
 
 
