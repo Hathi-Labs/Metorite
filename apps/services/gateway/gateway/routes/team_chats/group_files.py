@@ -156,28 +156,49 @@ async def _delete(org: str, key: str) -> bool:
     return True
 
 
+async def _give_to_sweep(org: str, key: str) -> None:
+    try:
+        async with tenant_session(org) as db:
+            await files.drop_key(db, key)
+    except (SQLAlchemyError, TeamChannelError) as exc:  # then it is an orphan
+        _log.warning("team_chats.files_drop_failed", organization_id=org,
+                     error=type(exc).__name__)
+
+
 async def keep(org: str, data: bytes, new: files.NewFile,
                record: Callable[[str | None, bytes | None], Awaitable[bool]]) -> bool:
     """Put the bytes in their one home, and then write the row with *record*.
     True when the row is there. The live number and an export share this step.
 
     *record* gets the key of the object, or the bytes on a box with no store. An
-    object whose row did not come goes at once. A fault of the database leaves
-    the object to the sweep: the commit may have worked, and then a row names
-    it. Only a lock that did not come in its time is sure to have no row.
+    object whose row did not come goes at once. A statement that failed also
+    has no row: the store gives it as a ``TeamChannelError``, and a lock that did
+    not come in its time is one too. Each other fault of the database leaves the
+    object to the sweep: the commit may have worked, and then a row names it.
+
+    A put that failed may have left its object. The sweep gets its key, and
+    does not count it as an orphan.
     """
     if not object_store.enabled():
         return await record(None, data)
-    put = await object_store.put_bytes(files.SLUG, data, content_type=new.mime,
-                                       organization_id=org, max_bytes=files.MAX_BYTES)
+    key = object_store.new_key(files.SLUG, organization_id=org)
     try:
-        kept = await record(put.key, None)
+        await object_store.put_bytes(files.SLUG, data, content_type=new.mime, key=key,
+                                     organization_id=org, max_bytes=files.MAX_BYTES)
+    except object_store.ObjectStoreError:
+        await _give_to_sweep(org, key)
+        raise
+    try:
+        kept = await record(key, None)
+    except TeamChannelError:
+        await _delete(org, key)
+        raise
     except SQLAlchemyError as exc:
         if getattr(getattr(exc, "orig", None), "sqlstate", None) == _NO_LOCK:
-            await _delete(org, put.key)
+            await _delete(org, key)
         raise
     if not kept:
-        await _delete(org, put.key)
+        await _delete(org, key)
     return kept
 
 

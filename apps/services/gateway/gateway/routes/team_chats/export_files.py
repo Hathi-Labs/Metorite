@@ -10,8 +10,8 @@ Rules that must stay true:
 
 * **Three checks**: the right of an import, the flag of the files, and
   ``readable``. An admin who does not read the group brings nothing.
-* **The message chooses, and never the caller.** ``files.export_name`` gives
-  the one name that the message still wants. Each other message gives the one
+* **The message chooses, and never the caller.** ``files.export_target``
+  gives the one name that the message still wants. Each other message gives the one
   404 ``no_file``, and so does another name.
 * **The message is checked before the body is read**, and once more under the
   lock of the group, before the row.
@@ -36,6 +36,7 @@ from acb_common import get_logger, object_store
 from fastapi import Depends, HTTPException, Request
 from gateway.db import tenant_session
 from gateway.jobs import daily_cap
+from gateway.routes.admin._common import record_admin_change
 from gateway.routes.team_chats import group_files
 from gateway.routes.team_chats.core import (
     MANAGE,
@@ -96,11 +97,15 @@ def _failed() -> HTTPException:
     return refuse(503, "store_failed", "This did not work. Try again in a minute.")
 
 
-async def _name(db: Any, user: UserContext, chat_id: str, message_id: str) -> str | None:
-    """The name of the file that the message wants from this caller, or None."""
+async def _target(db: Any, user: UserContext, chat_id: str, message_id: str,
+                  ) -> tuple[str, str, str] | None:
+    """The group, the message and the name of the file that it wants from this
+    caller, or None. Both ids are the ones of the rows."""
     if not team_chats_files_allowed(user.organization_id):
         return None
-    return await files.export_name(db, await readable(db, user, chat_id), message_id)
+    channel = await readable(db, user, chat_id)
+    found = await files.export_target(db, channel, message_id)
+    return None if found is None else (channel.id, *found)
 
 
 async def _form(request: Request) -> UploadForm:
@@ -129,9 +134,10 @@ async def _take(user: UserContext, chat_id: str, message_id: str,
                 request: Request) -> dict[str, Any]:
     org = str(user.organization_id)
     async with tenant_session() as db:
-        name = await _name(db, user, chat_id, message_id)
-    if name is None:
+        target = await _target(db, user, chat_id, message_id)
+    if target is None:
         raise _no_file()
+    chat, message, name = target  # and never the two ids of the request again
     form = await _form(request)
     if clean_text(form.one("name") or "", ingest.MAX_MEDIA_NAME) != name:
         raise _no_file()
@@ -148,8 +154,8 @@ async def _take(user: UserContext, chat_id: str, message_id: str,
         """The lock of the group, each check once more, and the row."""
         async with write_session(turn=False) as db:
             try:
-                await ingest.lock_open(db, chat_id)
-                if await _name(db, user, chat_id, message_id) != name:
+                await ingest.lock_open(db, chat)
+                if await _target(db, user, chat, message) != target:
                     return False
             except TeamChannelError as exc:
                 if exc.code != "no_channel":
@@ -157,7 +163,7 @@ async def _take(user: UserContext, chat_id: str, message_id: str,
                 return False  # an admin removed the group
             except HTTPException:
                 return False  # this person lost the group
-            return await files.put(db, chat_id, message_id, "stored", name=name, new=new,
+            return await files.put(db, chat, message, "stored", name=name, new=new,
                                    object_key=key, content=content)
 
     failed = None
@@ -170,6 +176,9 @@ async def _take(user: UserContext, chat_id: str, message_id: str,
         raise _failed()
     if not kept:
         raise _no_file()
+    # Who brought the bytes. The page shows them under the name of the sender.
+    record_admin_change(user.email, "org.team_chat_file_added", f"team_chat:{chat}",
+                        message=message, bytes=new.size)
     _log.info("team_chats.export_file_stored", organization_id=org, bytes=new.size)
     return {"stored": True}
 

@@ -15,6 +15,9 @@ real parser and the import route, and each file through its door.
 | X7 | an object stays after a lock that did not come | ``test_a_group_that_an_import_holds_is_busy`` |
 | X8 | the record skips the second check | ``test_a_change_during_the_put_leaves_nothing`` |
 | X9 | a place does not go back | ``test_one_file_at_a_time_for_each_org`` |
+| X10 | the id of the request goes to the row | ``test_each_way_to_write_an_id`` |
+| X11 | an object stays after a fault | ``test_a_fault_leaves_no_orphan`` |
+| X12 | nothing says who brought a file | ``test_the_audit_names_the_admin`` |
 
 Run (real Postgres)::
 
@@ -40,9 +43,9 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 import structlog
 from acb_common import get_settings
 from gateway.jobs import daily_cap
-from gateway.routes.team_chats import core, export_files, sweep, upload
+from gateway.routes.team_chats import core, export_files, group_files, sweep, upload
 from gateway.team_channels import files
-from gateway.team_channels.store import _BOUND_ORG
+from gateway.team_channels.store import _BOUND_ORG, TeamStoreError
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
@@ -337,6 +340,71 @@ async def test_each_cap_has_its_code_and_the_same_file_comes_later(ex, monkeypat
     assert (await _send(ex, chat, mid, OFFER)).status_code == 201
 
 
+@_DB_GATE
+@pytest.mark.parametrize("form", ["{%s}", "urn:uuid:%s", "upper"])
+async def test_each_way_to_write_an_id(ex, form) -> None:
+    """A UUID has more than one text form. The row gets the one of the message."""
+    chat = await _chat(ex)
+    mid = (await _bring(ex, chat, _two()))[OFFER]
+    said = mid.upper() if form == "upper" else form % mid
+    assert (await _send(ex, chat, said, OFFER)).status_code == 201
+    listed = (await _files(ex, chat)).json()["files"]
+    assert [f["message_id"] for f in listed] == [mid] and len(ex.bucket.objects) == 1
+
+
+@_DB_GATE
+async def test_a_fault_leaves_no_orphan(ex, monkeypatch) -> None:
+    """Many tries of a page must not stop the sweep at its brake."""
+    chat = await _chat(ex)
+    mid = (await _bring(ex, chat, _two()))[OFFER]
+
+    async def broken(*_a: Any, **_kw: Any) -> bool:
+        raise TeamStoreError("store_failed", "the database refused the statement")
+
+    with monkeypatch.context() as m:
+        m.setattr(files, "put", broken)
+        assert _code(await _send(ex, chat, mid, OFFER)) == "store_failed"
+    assert ex.bucket.objects == {}
+    # The store took the bytes, and then the answer did not come.
+    ex.bucket.put_fault = ex.bucket.took_it = True
+    assert _code(await _send(ex, chat, mid, OFFER)) == "store_failed"
+    ex.bucket.put_fault = False
+    assert (len(ex.bucket.objects), _kept(ex)) == (1, 0)
+    async with tenant_engine_scope(ex.dsn):
+        assert await group_files._sweep_drops(ex.a) == 1
+    assert ex.bucket.objects == {} and _count(ex, "team_channel_file_drops") == 0
+
+
+@_DB_GATE
+async def test_the_room_is_read_after_the_body(ex, monkeypatch) -> None:
+    chat = await _chat(ex)
+    mid = (await _bring(ex, chat, _two()))[OFFER]
+    real = export_files.read_form
+
+    async def slow(*a: Any, **kw: Any) -> Any:
+        """The live number fills the org while the body comes in."""
+        form = await real(*a, **kw)
+
+        async def full(_db: Any) -> int:
+            return files.ORG_BYTES_STORE
+
+        monkeypatch.setattr(files, "used_bytes", full)
+        return form
+
+    monkeypatch.setattr(export_files, "read_form", slow)
+    assert _code(await _send(ex, chat, mid, OFFER)) == "org_full"
+
+
+@_DB_GATE
+async def test_the_audit_names_the_admin(ex) -> None:
+    chat = await _chat(ex)
+    mid = (await _bring(ex, chat, _two()))[OFFER]
+    assert (await _send(ex, chat, mid, OFFER)).status_code == 201
+    assert _code(await _send(ex, chat, mid, OFFER)) == "no_file"
+    (row,) = [e for e in ex.audit if e.action == "org.team_chat_file_added"]
+    assert _email("admin") in repr(row) and chat in repr(row) and OFFER not in repr(row)
+
+
 def test_an_export_leaves_room_for_the_live_number() -> None:
     assert files.ORG_BYTES_POSTGRES - files.EXPORT_BYTES_POSTGRES == 100 * 1024 * 1024
     assert export_files.CAP != "team_chats.files" and export_files.FILES_A_DAY == 1000
@@ -367,7 +435,7 @@ async def test_two_orgs_fill_the_process(monkeypatch) -> None:
     assert export_files._in == {"a", "b"}
 
 
-async def test_a_body_that_stops_gives_its_place_back(monkeypatch) -> None:
+async def test_a_body_that_stops_ends(monkeypatch) -> None:
     from fastapi import Request
 
     async def receive() -> dict[str, Any]:
@@ -565,4 +633,4 @@ async def test_a_large_group_gets_its_list_in_time(ex) -> None:
                 text("EXPLAIN " + files.export_wanted_sql(listed=True)),
                 {"cid": channel.id, "media": ["a\nb"], "n": 1})).scalars())
             assert (plan.count("hashed SubPlan"), "ANY (" in plan) == (4, False), plan
-        assert await files.export_name(db, channel, found[0][0]) == "IMG-10.jpg"
+        assert await files.export_target(db, channel, found[0][0].upper()) == found[0]

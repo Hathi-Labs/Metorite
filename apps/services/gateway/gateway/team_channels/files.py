@@ -3,8 +3,8 @@
 Spec: ``project-docs/specs/team_chats.md`` §7.15. Migrations 860 and 861.
 
 This module is the ONE writer and the ONE reader of ``team_channel_files``.
-A trigger writes ``team_channel_file_drops``, and only :func:`forget_drops`
-deletes from it.
+A trigger writes ``team_channel_file_drops``, and :func:`drop_key` adds the key
+of a put that failed. Only :func:`forget_drops` deletes from it.
 
 Rules that must stay true:
 
@@ -260,6 +260,12 @@ SELECT object_key
  LIMIT CAST(:n AS integer)
 """
 
+_DROP_KEY_SQL = f"""
+INSERT INTO team_channel_file_drops (organization_id, object_key)
+VALUES ({_BOUND_ORG}, CAST(:key AS text))
+ON CONFLICT DO NOTHING
+"""
+
 _FORGET_DROPS_SQL = f"""
 DELETE FROM team_channel_file_drops
  WHERE organization_id = {_BOUND_ORG}
@@ -290,7 +296,9 @@ def export_wanted_sql(*, listed: bool) -> str:
     ``NOT EXISTS`` read them one time for each message. No column of a
     ``NOT IN`` is ever null. ``IS TRUE`` keeps the list of the export a hash
     too. An ``= ANY(array)`` is one only while the plan knows the array, and a
-    connection forgets it after five runs.
+    connection forgets it after five runs. A hash needs a guess under
+    ``work_mem`` times 2, about 149,000 names at 4 MB. An export has 100,000
+    messages at most.
     """
     pick = ("""((m.source_key || E'\\n' || m.media_name) IN (
         SELECT unnest(CAST(:media AS text[])))) IS TRUE"""
@@ -348,15 +356,18 @@ async def wanted_of_export(db: Any, channel: ReadableChannel, media: Iterable[tu
     return [(r[0], r[1]) for r in rows[:EXPORT_PAGE]], len(rows) > EXPORT_PAGE
 
 
-async def export_name(db: Any, channel: ReadableChannel, message_id: str) -> str | None:
-    """The name of the file that the message *message_id* still wants from an
-    export. None for each other message, and for a bad id."""
+async def export_target(db: Any, channel: ReadableChannel, message_id: str,
+                        ) -> tuple[str, str] | None:
+    """The id and the name of the file of the message *message_id*, while it
+    still wants one from an export. None for each other message, and for a bad
+    id. The id is the one of the row, because a caller can write one id in more
+    than one way."""
     mid = _channel_uuid(message_id)
     if mid is None:
         return None
     row = (await _execute(db, export_wanted_sql(listed=False),
                           {"cid": channel.id, "mid": mid, "n": 1})).first()
-    return None if row is None else row[1]
+    return None if row is None else (row[0], row[1])
 
 
 async def wanted(db: Any, channel_id: Any, source: str, keys: Iterable[str]) -> dict[str, Wanted]:
@@ -429,6 +440,11 @@ async def holds_objects(db: Any) -> bool:
 async def drops(db: Any, limit: int) -> list[str]:
     """The oldest keys whose row went."""
     return [str(r[0]) for r in (await _execute(db, _DROPS_SQL, {"n": limit})).all()]
+
+
+async def drop_key(db: Any, key: str) -> None:
+    """Give the sweep one key that no row names, and that may have an object."""
+    await _execute(db, _DROP_KEY_SQL, {"key": key})
 
 
 async def forget_drops(db: Any, keys: Sequence[str]) -> None:
