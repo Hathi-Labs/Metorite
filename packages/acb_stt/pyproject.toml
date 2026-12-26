@@ -7,6 +7,8 @@ dependencies = [
     "litellm>=1.103.0",
     "acb-common",
     "acb-llm",
+    # `acb_stt.gate` asks the Console through `acb_auth.console_resolve`.
+    "acb-auth",
 ]
 
 [project.optional-dependencies]

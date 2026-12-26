@@ -300,6 +300,18 @@ async def test_a_job_that_runs_is_not_a_publish(edge, migrate):  # noqa: F811
         False, "running", None, None)
 
 
+async def test_a_prepared_version_is_not_a_publish(edge, migrate):  # noqa: F811
+    edge.gateway.answers[("POST", VERSIONS)] = (201, {
+        **LIVE, "state": "prepared", "migrated": {"visit": {"changed": 2}},
+        "stale_workflows": [{"object": "visit", "name": None}]})
+    out = _structured(await _tool("studio_publish", MOVE))
+    assert (out["published"], out["created"], out["state"], out["version"], out["reason"]) == (
+        False, False, "prepared", 3, None)
+    assert out["migrated"][0]["changed"] == 2
+    assert out["stale_workflows"][0]["name"] == {"untrusted_text": ""}
+    assert "press Publish" in tools.STUDIO_PUBLISH.migrate_note
+
+
 async def test_the_records_that_do_not_fit_come_back_as_problems(edge, migrate):  # noqa: F811
     edge.gateway.answers[("POST", VERSIONS)] = (409, {"detail": {
         "code": "records_do_not_fit", "message": "x", "problem_count": 70, "problems": [

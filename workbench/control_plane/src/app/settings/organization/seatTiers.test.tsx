@@ -27,6 +27,7 @@ import {
   notConfirmed,
   planName,
   readSeatTiers,
+  releaseLabel,
   releaseWriteWords,
   seatBadge,
   tierOptions,
@@ -163,6 +164,36 @@ describe("with one tier, or with no tier list, the row is the row of today", () 
   });
 });
 
+describe("with one tier, an app seat is named", () => {
+  it.each([
+    [["aroh"], "Aroh"],
+    [["aroh", "core"], "Seated · Aroh"],
+  ])("%j reads %s, and the button names the seat that it frees", (seats, badge) => {
+    const member = row({ seats });
+    expect(seatBadge(member, [STANDARD])).toBe(badge);
+    const html = drawn(member, [STANDARD], null);
+    expect(html).toContain(`>${badge}<`);
+    expect(html).toContain("Release Aroh");
+    // On a phone the button takes its own line, so the name stays whole.
+    expect(html).toContain("flex-wrap sm:flex-nowrap");
+    expect(html).toContain("w-full shrink-0 items-center justify-end gap-2 sm:w-auto");
+  });
+
+  it("another plan keeps the plain words", () => {
+    expect(seatBadge(row({ seats: ["center-ops"] }), [STANDARD])).toBe("Seated");
+    expect(releaseLabel("center-ops")).toBe("Release");
+    expect(releaseLabel(undefined)).toBe("Release");
+  });
+
+  it("the answer names the app, and promises no new seat", () => {
+    const say = (released: boolean, offered: string) =>
+      releaseWriteWords(200, { released }, "Cy", "aroh", offered, [STANDARD], null).text;
+    expect(say(true, "core")).toBe("Cy holds no Aroh seat now. They stay on the roster.");
+    expect(say(true, "center-ops")).toBe("Cy holds no Aroh seat now. They stay on the roster.");
+    expect(say(false, "core")).toBe("Cy held no Aroh seat any more, so nothing changed.");
+  });
+});
+
 describe("with two tiers", () => {
   it("names the tier and never the slug", () => {
     expect(seatBadge(row({ seats: ["core"] }), TWO)).toBe("Standard");
@@ -171,8 +202,10 @@ describe("with two tiers", () => {
     expect(planName("center-ops", TWO)).toBe("center-ops");
   });
 
-  it("keeps Seated for a member who holds a plan that is no tier", () => {
-    expect(seatBadge(row({ seats: ["center-ops"] }), TWO)).toBe("Seated");
+  it("reads a plan that is no tier beside the tier, and never as the seat", () => {
+    expect(seatBadge(row({ seats: ["aroh"] }), TWO)).toBe("Unassigned · Aroh");
+    expect(seatBadge(row({ seats: ["aroh", "pro"] }), TWO)).toBe("Pro · Aroh");
+    expect(seatBadge(row({ seats: ["center-ops"] }), TWO)).toBe("Unassigned · center-ops");
     expect(tierOptions(row({ seats: ["center-ops"] }), TWO, null, true, PLANS)).toEqual([]);
   });
 
@@ -528,6 +561,48 @@ describe("the tab is wired to what it read", () => {
       ["move", "tier", { member_email: asha.email, seat_tier: "pro" }],
       ["cancel", "tier/cancel", { member_email: ben.email }],
     ]);
+  });
+
+  it("an app seat is no seat here: Assign for its holder, and Release names the tier", async () => {
+    const cy = { email: "cy@example.com", display_name: "Cy", status: "active" as const, roles: [] };
+    const seats = (email: string, slugs: string[]) => ({ ...billed(email, ""), seats: slugs });
+    const body = {
+      ...payload,
+      // A plan that a person can be given, so the tab draws Assign.
+      plans: [{ ...payload.plans[1] }],
+      members: [seats(cy.email, ["aroh"]), seats(ben.email, ["aroh", "pro"])],
+    };
+    const { html, onWrite } = await draw(body, [cy, ben]);
+    expect(html).toContain("Unassigned · Aroh");
+    expect(html).toContain("1 of 2");
+    drew.controls.get("Assign seat")?.onClick?.();
+    drew.controls.get("Release")?.onClick?.();
+    expect(onWrite.mock.calls.map((c) => [c[1], c[3]])).toEqual([
+      ["assign", { member_email: cy.email, plan_slug: "pro", source: "alacarte" }],
+      ["release", { member_email: ben.email, plan_slug: "pro" }],
+    ]);
+  });
+
+  it("with one tier, the button that names Aroh frees that seat and no other", async () => {
+    const cy = { email: "cy@example.com", display_name: "Cy", status: "active" as const, roles: [] };
+    const body = {
+      ...payload,
+      tiers: [STANDARD],
+      tier_changes: [],
+      plans: [payload.plans[0]],
+      members: [{ ...billed(cy.email, ""), seats: ["aroh", "core"] }],
+    };
+    const { onWrite } = await draw(body, [cy]);
+    expect(drew.controls.has("Release")).toBe(false);
+    drew.controls.get("Release Aroh")?.onClick?.();
+    expect(onWrite.mock.calls.map((c) => [c[1], c[3]])).toEqual([
+      ["release", { member_email: cy.email, plan_slug: "aroh" }],
+    ]);
+  });
+
+  it("does not say that a seat went away when none was released", () => {
+    const said = releaseWriteWords(200, { released: false }, "Ben", "pro", "pro", TWO, null);
+    expect(said).toEqual({ kind: "done", text: "Ben held no Pro seat any more, so nothing changed." });
   });
 
   it("a write goes to the door that it names", async () => {

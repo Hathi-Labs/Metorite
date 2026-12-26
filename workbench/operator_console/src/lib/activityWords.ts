@@ -25,6 +25,7 @@ export const ACTION_WORDS: Record<string, string> = {
   "seat.tier_schedule": "Scheduled a lower seat tier",
   "seat.tier_cancel": "Cancelled a scheduled seat tier",
   "seat.tier_blocked": "Could not lower a seat tier, because the tier is full",
+  "seat.tier_dropped": "Dropped a waiting seat tier change, because the seat had changed",
   "seat.release": "Released a seat",
   "seat.count": "Changed the seat count",
   "app.set": "Changed a customer's Aroh seats",

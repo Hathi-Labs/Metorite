@@ -235,8 +235,8 @@ def test_the_pack_rules_say_what_the_tools_do() -> None:
 def _no_app_yet(monkeypatch) -> None:
     """SHARE-2c-2. The plan reads the levels of the app, and this file has no gateway."""
     async def none(*_a):
-        return {}
-    monkeypatch.setattr(st, "_app_levels", none)
+        return {}, []
+    monkeypatch.setattr(st, "_plan_app", none)
 
 
 def _small_cap(monkeypatch) -> None:

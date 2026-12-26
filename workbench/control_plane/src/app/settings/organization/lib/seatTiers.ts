@@ -19,6 +19,7 @@ import {
 } from "@/app/settings/billing/lib/manage";
 
 import type { SeatPlan } from "@/app/settings/billing/lib/seats";
+import { brandFor } from "@/lib/brand";
 
 import {
   isCorePlan,
@@ -55,10 +56,47 @@ export function tierOf(row: SeatRow, tiers: readonly SeatTier[]): SeatTier | nul
   return tiers.find((t) => row.seats.includes(t.plan_slug)) ?? null;
 }
 
-/** The words of the badge on a row. */
+/**
+ * The row with the TIER seat only, for each question of this tab: seated or not,
+ * Release or Assign, and the tally. Else "Release" could free the Aroh seat of a
+ * member, because the plans of a member come in slug order. With one tier the row
+ * stays as it is.
+ */
+export function tierRow(row: SeatRow, tiers: readonly SeatTier[]): SeatRow {
+  if (!isTiered(tiers)) return row;
+  const tier = tierOf(row, tiers);
+  return { ...row, seats: tier ? [tier.plan_slug] : [] };
+}
+
+/** The product name of the app that this seat opens, or null when it is no app seat. */
+function appName(slug: string): string | null {
+  return slug === "aroh" ? brandFor("aroh").product_name : null;
+}
+
+/**
+ * The words of the badge on a row. An app seat is named: "Unassigned · Aroh" with
+ * tiers. With one tier, "Seated · Aroh", or "Aroh" for a member with that seat only.
+ */
 export function seatBadge(row: SeatRow, tiers: readonly SeatTier[]): string {
-  if (!isSeated(row)) return "Unassigned";
-  return (isTiered(tiers) && tierOf(row, tiers)?.display_name) || "Seated";
+  if (!isTiered(tiers)) {
+    if (!isSeated(row)) return "Unassigned";
+    const apps = row.seats.flatMap((s) => appName(s) ?? []);
+    return [...(apps.length < row.seats.length ? ["Seated"] : []), ...apps].join(" · ");
+  }
+  const tier = tierOf(row, tiers);
+  const more = row.seats
+    .filter((s) => s !== tier?.plan_slug)
+    .map((s) => appName(s) ?? s);
+  return [tier?.display_name ?? "Unassigned", ...more].join(" · ");
+}
+
+/**
+ * The words of the button that frees `slug`. The Console lets an admin free an app
+ * seat from this tab, so the button says it: "Release" alone reads as the main seat.
+ */
+export function releaseLabel(slug: string | undefined): string {
+  const app = appName(slug ?? "");
+  return app ? `Release ${app}` : "Release";
 }
 
 /** The change that waits for this member. Emails match with no regard to case. */
@@ -283,9 +321,18 @@ export function releaseWriteWords(
   const problem = refusal(status, body, who);
   if (problem) return { kind: "problem", text: problem };
   const isTier = tiers.some((t) => t.plan_slug === slug);
-  const free = `${who} holds no ${isTier ? `${planName(slug, tiers)} ` : ""}seat now.`;
+  const app = appName(slug);
+  const named = app ?? (isTier ? planName(slug, tiers) : null);
+  const name = named ? `${named} ` : "";
+  if ((body as { released?: unknown } | null)?.released === false) {
+    // They can hold another tier now, so the words promise nothing.
+    return { kind: "done", text: `${who} held no ${name}seat any more, so nothing changed.` };
+  }
+  const free = `${who} holds no ${name}seat now.`;
   let next = "They stay on the roster.";
-  if (!isCorePlan(offered)) next = "They stay on the roster and can be reassigned.";
+  // The tab assigns no app seat, so it promises none.
+  if (app) next = "They stay on the roster.";
+  else if (!isCorePlan(offered)) next = "They stay on the roster and can be reassigned.";
   else if (isTier) {
     // Which tier it is depends on an invite, so the words do not name one.
     next = "If a seat is free, the next sign-in can take one.";

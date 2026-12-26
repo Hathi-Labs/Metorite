@@ -223,6 +223,13 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
     # STU-MCP S3b-1, the import (behind STUDIO_DATA_MIGRATE_ORGS too).
     ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
+    # STU-MCP S3c, the restore, and the list and the delete of the page.
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"),
+    ("GET", "/studio/packages/{package_id}/backups"),
+    ("DELETE", "/studio/packages/{package_id}/backups/{backup_id}"),
+    # STU-MCP S3d, the prepared version: the read and the press of the owner.
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/prepared"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/publish"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
     # I8b-1a, the ask of an admin and its withdraw.
