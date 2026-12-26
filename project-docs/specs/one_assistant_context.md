@@ -6,6 +6,8 @@ built, dark behind `CHAT_CONSTRAINTS` (2026-10-25, "As built" below). OA-5
 is BUILT (2026-10-25): the report is `docs/one_assistant_measure_2026-10-25.md`.
 TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `search` arm, scripted only, in `evals/one_assistant_measure`. TS-5b is BUILT (2026-11-15, task 3289, stacked on TS-2a PR 3): the `find_tools` plans, the scripted pass of the `search` arm and the cap chat `stu_cap`. No live run, no spend.
 
+**Task 6857 is BUILT (2026-12-25, not merged).** `create_project` is in `projects-bulk`. A named pack comes back after the cap loop, and leave order 6 lets one Projects pack replace its sibling (§11.5.4).
+
 **CAPS-2 is BUILT (2026-12-06, task 5429, owner order).** It raises the spawn caps of §6.2 and the store caps of §7.1. The new values are in §6.2 and §7.1. The older "As built" notes keep the values of their date.
 
 **RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
@@ -2602,6 +2604,7 @@ The orchestrator offers each registry agent as a tool (`orchestrator/agents.py:7
 
 **As built, OA-8b (2026-10-28).**
 - **Changed by PJP-2 (2026-11-02).** The pack sizes above are old. `projects-plan` is 26, `projects-structure` is 27, `projects-reminders` is 19, `projects-bulk` is 22, and the new pack `projects-reports` is 11. See `project_planning.md` §3.3. `projects-reports` is on wherever `projects-plan` is on (§4.2.7), so `TOOL_PACKS` need not name it. Task 3190 counted the `tools` of each family in `SKILL_FAMILIES` again on 2026-11-14 (`_tool_count` reads them). This note said 24 and 24 before.
+- **Changed by task 6857 (2026-12-25).** `create_project` is in `projects-bulk`, beside `create_tasks`, and `set_project_github_repo` is in `projects-plan`. Each pack keeps its size (23, 26 and 23). A request that held the core pack could not load `projects-plan` at the 128 tools of seamless tools, so the chat said that it cannot create a project. The words "new project" and "sub-projects" name `projects-bulk` now, so one pack makes the project, its subprojects and its tasks. Fence: `test_projects_plan_request.py`.
 - There are 120 tools, not 113. The four families are `projects` (23 tools), `projects-plan` (35), `projects-structure` (34) and `projects-bulk` (28). No tool is in two packs. The union is `skill_projects.__all__` and the `own_tool_scope` of the owner.
 - The core pack holds 23 tools, not 27. The base is 55 tools, because it counts the four specialist tools. The request also carries `load_skill_tools` (1) and the `email` pack (31). That leaves 23 for the core pack, and the total is 110, the cap. `choose` does not credit the specialist tool that a pack removes, so a larger core pack would drop out beside `email`. The fence is `test_the_core_pack_loads_beside_the_email_pack_at_the_measured_base`. It fails when the base grows or when the core pack grows. `edit_task`, `watch`, `create_project`, `needs_attention`, `show_view` and `my_led_projects` moved out of the core pack, and the summary of its new family names each one.
 - The owner builds `FunctionTool` objects of the class `_StrictTool`. The old builder skipped every tool that was no coroutine function, so each Projects pack was empty. `_pack_func` reads `fn.func`. `_pack_call` returns a shallow copy of the tool with `func` swapped, as `_gate_own_maf_tools` does. The class and the input model stay, so the schema keeps `additionalProperties: false`. `_as_agent_tools` already keeps a `FunctionTool` as it is. `owner_tools` and the catalog price read the name through `tool_guard.tool_name`.
@@ -4047,7 +4050,7 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 | Triage: `my_tasks_clarify`, `my_tasks_organize`, `my_tasks_move` | `set_my_overlay`, `update_task`, `move_task` and `defer` of `projects`. The model proposes the next step itself |
 | Change: `my_tasks_update`, `my_tasks_complete`, `my_tasks_set_stage`, `my_tasks_delegate`, `my_tasks_add_subtasks` | `update_task`, `complete`, `assign` and `add_subtasks` of `projects`. `set_my_overlay` and `defer` hold my context, energy, deep work and snooze date. A delegation is `assign` and then `set_my_overlay` with the list WAITING and the person |
 | Archive: `my_tasks_archive` | `archive_task` and `unarchive_task` of `projects-bulk` |
-| Plan a project: `my_tasks_plan_project` | `propose_plan` and `create_project` of `projects-plan` |
+| Plan a project: `my_tasks_plan_project` | `propose_plan` of `projects-plan`, and `create_project` of `projects-bulk` |
 | The day: `my_tasks_schedule`, `my_tasks_unschedule`, `my_tasks_list_schedule`, `my_tasks_plan_day`, `my_tasks_replan_day`, `my_tasks_rollover`, `my_tasks_day_digest`, `my_tasks_set_one_thing` | The same tools, in the `calendar-day` pack |
 | No connector: `my_tasks_accounts`, `my_tasks_sync` | No home, by choice. Each one only answers that no outside tool exists (D52) |
 | The health of my lists: `my_tasks_inbox_insights` | `my_work` of `projects` with `view="health"`. It reads `GET /projects/my/health`, which gives the answer of the old route from the one function (RSA-2e) |
@@ -4267,8 +4270,9 @@ When a needed pack does not fit, held packs leave in this order until it fits:
 3. Packs that came in only by the words of the member, the last one first (step 2, D169 item 8 as amended).
 4. **New.** A pack of the surface, or a pack whose calls all returned, that the words of this turn do not name. The least recently called leaves first.
 5. **New.** A pack that this turn names and whose calls all returned, when the words of this turn name the pack that comes in too. The least recently called leaves first.
+6. **New (task 6857).** A pack of the same family as the pack that comes in, whose calls all returned, also when the words of this turn name it. A family is a core pack and the packs that name it in `replaces_core`. The least recently called leaves first. A pack that a load added and that never ran leaves after the packs that ran. A sibling that does not make the room stays.
 
-**Never.** A pack with a call in flight, or with a card that waits (D169 item 8). A pack that a loaded skill needs (`PackRun.needs`).
+**Never.** A pack with a call in flight, or with a card that waits (D169 item 8). A pack that a loaded skill needs (`PackRun.needs`). For orders 4 to 6, a pack that the same step added (`PackRun.loads`), by a load call or by the load of an unknown tool name (§11.5.6). The refusal then says to use the loaded pack first (`LOAD_PAST_CAP_STEP`).
 
 - **The room rule has its own switch.** With `SEAMLESS_TOOLS_ORGS` on, `spare` and `_leave_order` act also where `HELD_CARD_WRITES_ORGS` is off. The held writes of D169 keep their own switch.
 - **G1 (rung 0).** In the cap loop of `choose`, packs leave in this order, until the count guard holds:
@@ -4277,6 +4281,8 @@ When a needed pack does not fit, held packs leave in this order until it fits:
   3. a sticky pack that this turn names, least recently used first
 
   This order keeps D169 item 8: a new need never loses to an old sticky pack. It agrees with steps 2 and 3 of the list above. Among the new packs, STL-1 keeps the rule of task 1573. A pack of the surface only leaves before a pack of the words.
+
+  **Task 6857.** After the loop, a named specific pack comes back when it fits then (`_bring_back`). This acts only when the loop moved out two or more named specific packs of one family. `projects-bulk` comes first, then the pack with the fewest tools. When a new core pack is alone and no specific pack fits beside it, the first one that fits takes its place.
 
   Named packs can remain over the guard. Then the pack that came in last by the words of this turn stays out of the request. Its load fails closed, and the model-only note says: finish this part first, then load it. This is a real limit (L6), and no text names a tool or a later message.
 - **The terms in code (the STL-4 audit).**
