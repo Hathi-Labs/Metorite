@@ -127,6 +127,14 @@ export function mergeServerRows(
   return same ? (local as ChatMessage[]) : out;
 }
 
+/** Whether the server now hides a reply that this page shows, or shows one
+ *  that this page hides (task 6875). The words can be shorter, so the length
+ *  of the text does not tell it. */
+export function redactionChanged(local: readonly ChatMessage[], remote: readonly ChatMessage[]): boolean {
+  const mine = new Map(local.map((m) => [m.id, !!m.redacted]));
+  return remote.some((m) => mine.has(m.id) && mine.get(m.id) !== !!m.redacted);
+}
+
 /**
  * The poll's "only grows" rule for one row of the same id. Returns `local`
  * itself when the server's row holds nothing new.

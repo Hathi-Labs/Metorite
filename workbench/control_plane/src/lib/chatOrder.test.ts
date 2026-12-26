@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { ChatMessage } from "@/lib/chatStore";
-import { growRow, hydrateRows, mergePolledRows, mergeServerRows, placeReplayRows } from "@/lib/chatOrder";
+import { growRow, hydrateRows, mergePolledRows, redactionChanged, mergeServerRows, placeReplayRows } from "@/lib/chatOrder";
 import { planReplay, rejectFor } from "@/lib/runReplay";
 
 const T = 1_795_816_137_033; // 2026-11-28 05:48:57.033, the prompt's stamp
@@ -312,6 +312,13 @@ describe("a hidden reply follows the server on each read (task 6875)", () => {
     const row = growRow(full, stub);
     expect(row.redacted).toBe(true);
     expect(JSON.stringify(row)).not.toContain("4 crore");
+  });
+
+  it("sees the change in both directions, and only for a row it holds", () => {
+    expect(redactionChanged([full], [stub])).toBe(true);
+    expect(redactionChanged([stub], [full])).toBe(true);
+    expect(redactionChanged([full], [full])).toBe(false);
+    expect(redactionChanged([], [stub])).toBe(false);
   });
 
   it("drops the notice when the reader gets the access back", () => {

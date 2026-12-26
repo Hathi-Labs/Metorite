@@ -1420,7 +1420,9 @@ export function saveMessages(sessionId: string, messages: PersistedMessage[]): v
   // exists.  Don't "fix" that by re-adding streaming-row writes — it
   // reintroduces the truncation race on the copilot/executor path (which IS
   // persisted server-side during the stream).
-  const forDb = settled.filter((m) => !(m.role === "assistant" && m.streaming));
+  // The notice of a hidden reply is what this reader sees, never what the reply
+  // says, so it stays in the cache.
+  const forDb = settled.filter((m) => !m.redacted && !(m.role === "assistant" && m.streaming));
   if (forDb.length === 0) return;
   const payload = forDb.map((m) => ({
     id: m.id,

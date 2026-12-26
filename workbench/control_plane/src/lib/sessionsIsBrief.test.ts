@@ -17,8 +17,10 @@ import {
   bindChatScope,
   enrichSession,
   fetchAndMergeSessionsFromDb,
+  getMessages,
   getSessions,
   renameSession,
+  saveMessages,
   setSessionArchived,
   upsertSession,
   type ChatSession,
@@ -135,5 +137,16 @@ describe("the preview of a chat that others read (task 6875)", () => {
     const merged = await fetchAndMergeSessionsFromDb();
     expect(merged.find((s) => s.id === "shared")?.lastPreview).toBeUndefined();
     expect(merged.find((s) => s.id === "own")?.lastPreview).toBe("My words");
+  });
+
+  it("never sends the notice of a hidden reply back to the server", async () => {
+    serve([]);
+    const notice = { id: "a1", role: "assistant" as const, content: "Not shown to you.", timestamp: 2, redacted: true };
+    saveMessages("shared", [{ id: "u1", role: "user", content: "How is it?", timestamp: 1 }, notice]);
+    await vi.waitFor(() => expect(SENT.some((r) => r.method === "POST")).toBe(true));
+    const bodies = SENT.map((r) => r.body).join();
+    expect(bodies).toContain("How is it?");
+    expect(bodies).not.toContain("Not shown to you.");
+    expect(getMessages("shared").find((m) => m.id === "a1")?.redacted).toBe(true);
   });
 });
