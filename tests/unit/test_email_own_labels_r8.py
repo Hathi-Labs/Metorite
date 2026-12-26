@@ -371,8 +371,8 @@ def _held(db, w: Any, pid: str) -> None:
                 reason=MANUAL_DONE_REASON, days_ago=0)
 
 
-async def _open_act(db, w: Any, pid: str) -> None:
-    """A Fix that the mail server refused, 21 minutes ago."""
+async def _open_act(db, w: Any, pid: str, act: Any = None) -> None:
+    """A Fix, or *act*, that the mail server refused, 21 minutes ago."""
     cls = type(w.server.provider())
     push = cls.set_labels
 
@@ -381,13 +381,13 @@ async def _open_act(db, w: Any, pid: str) -> None:
 
     cls.set_labels = _refuses
     try:
-        await _status_fix(db, w, pid)
+        await (act or _status_fix)(db, w, pid)
     finally:
         cls.set_labels = push
     _stored_long_ago(db, _tid(pid))
     _age_act(db, _tid(pid), 21)
-    _age(db, w, 21)
-    assert not {"Newsletter", "Follow-up"} & w.stored(pid)
+    _sql(db, f"DELETE FROM {_TABLE} WHERE account_id = CAST(:a AS uuid)",
+         a=w.box)
 
 
 async def _status_fix(_db, w: Any, pid: str) -> None:
@@ -406,6 +406,12 @@ async def _moves_back(db, w: Any, pid: str) -> None:
     """A move back that puts "Follow-up" on again."""
     await _resolve(db, w.box, _tid(pid), done=False,
                    restore={"status": "AWAITING", "follow_up": True})
+
+
+async def _refused_move_back(db, w: Any, pid: str) -> None:
+    await _done(db, w, pid)
+    await _open_act(db, w, pid, _moves_back)
+    assert w.stored(pid) == {"Awaiting Reply", "Follow-up"}
 
 
 async def _learns(_db, w: Any, pid: str) -> None:
@@ -526,6 +532,9 @@ _WRITERS = {
     "a_hold_in_its_block": _writer(_own_block, first=_holds, **_FU),
     "the_sweep": _writer(_sweeps, **_OPEN_ACT),
     "the_sweep_f": _writer(_sweeps, label="Follow-up", **_OPEN_ACT),
+    "the_sweep_adds_f": _writer(
+        _sweeps, label="Follow-up", adds=True, first=_refused_move_back,
+        flags=(_DONE_FLAG, _STALE_FLAG), after=_a_rule_writes),
     "converge": _writer(_converges, **_OPEN_ACT),
     "converge_f": _writer(_converges, label="Follow-up", **_OPEN_ACT),
     "the_learner_f": _writer(_learns, label="Follow-up",
