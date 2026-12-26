@@ -6,9 +6,10 @@ workflow starts only when that field BECOMES that value. ``core.studio_write_on`
 reader of the flag. With an org off the flag, a stored ``when`` starts nothing, because
 ``triggers.event_trigger_matches`` refuses the key.
 
-**Three callers.** ``crud.py`` asks :func:`problem` and :func:`save_problem` at a save.
+**Four callers.** ``crud.py`` asks :func:`problem` and :func:`save_problem` at a save.
 ``triggers.dispatch_event`` asks :func:`starts` for each workflow that hears the event.
 ``record_write.refusal_at_write`` asks :func:`refusal_at_write` before the claim.
+``studio/data_publish.py`` asks :func:`gone` after a migration of the app (STU-MCP S3g).
 
 **"Becomes".** The history row of the write (``change_id``) names the field, its new value
 matches, its old value does not, and the record holds the value now. For a created record,
