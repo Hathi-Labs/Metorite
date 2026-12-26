@@ -31,7 +31,8 @@ export interface SignatureDraft {
   /** True after the member acts in the editor. The editor rewrites the HTML when
    *  it loads it and reports a change. That report is not an edit. */
   touched: boolean;
-  /** The source of the drawing as one string. "" for own text. */
+  /** The source of the drawing as one string. The own text in the place of a
+   *  drawing keeps it, so its edit comes back too. "" for own text outside one. */
   from: string;
   /** What a save of this text stores beside it. Null for own text, which stores
    *  the layout and the fields of the form. */
@@ -124,16 +125,18 @@ export const editDraft = (w: W, html: string): W =>
 
 export const openOwnText = (w: W): W => goTo({ ...w, editing: "own" }, "html");
 
-/** "Edit as HTML" on the layout that the member sees. An edit of the same
- *  drawing stays. `w` is the state of NOW: the drawing comes from the server,
+/** "Edit as HTML" on the layout that the member sees. An edited text comes back
+ *  while the layout and the fields are the same. A text with no edit gives the
+ *  drawing. `w` is the state of NOW: the drawing comes from the server,
  *  and the window can change during that wait. A member who left the view that
  *  asked for the drawing keeps the view of now. */
 export function openDrawing(w: W, asked: SignatureView, source: SignatureSource, html: string): W {
   if (viewOf(w) !== asked) return w;
   const from = JSON.stringify([source.layout, source.fields]);
-  const same = !!w.drawn?.touched && w.drawn.from === from;
-  const drawn = same ? w.drawn : { ...ownText(html), from, source };
-  return goTo({ ...w, editing: "drawn", drawn, redrawn: !same && isEdited(w.drawn) }, "html");
+  const edited = isEdited(w.drawn);
+  const same = w.drawn?.from === from;
+  const drawn = edited && same ? w.drawn : { ...ownText(html), from, source };
+  return goTo({ ...w, editing: "drawn", drawn, redrawn: edited && !same }, "html");
 }
 
 /** What the save of the editor stores beside the text: the layout and the fields
@@ -143,11 +146,13 @@ export const htmlSource = (w: W, form: { layout: SignatureLayout | null; fields:
   draftOf(w).source ?? form;
 
 /** "Use my earlier signature": the member's own text, with an edit that is not
- *  saved. The own draft itself does not change. The text is from no layout now,
- *  so the next "Edit as HTML" shows the layout again. The save still stores the
- *  source of the drawing. */
-export const withOwnText = (w: W): W =>
-  ({ ...putDraft(w, { ...ownText(w.own.html), source: draftOf(w).source }), redrawn: false });
+ *  saved. The own draft itself does not change. The text takes the place of the
+ *  drawing and keeps its source. So the next "Edit as HTML" shows the layout, or
+ *  the words that the member typed here. */
+export const withOwnText = (w: W): W => {
+  const { from, source } = draftOf(w);
+  return { ...putDraft(w, { ...ownText(w.own.html), from, source }), redrawn: false };
+};
 
 /** True when a save of the drawing writes over the member's own text. */
 export const replacesOwnText = (w: W): boolean =>

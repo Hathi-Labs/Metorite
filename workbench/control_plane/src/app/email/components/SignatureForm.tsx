@@ -263,10 +263,14 @@ export interface PictureUploads {
   start: (kind: PictureKind, file: File) => Promise<void>;
 }
 
-/** True when an upload runs and the form shows no row of it, so the window must
- *  say why Save waits. */
-export const hiddenUpload = (uploads: Pick<PictureUploads, "of">, shown: SignatureLayout | null): boolean =>
-  (["logo", "photo"] as const).some((k) => uploads.of(k).busy && !(shown && shows(shown, k)));
+/** The uploads with no row on screen. The window says there that one runs, so
+ *  Save waits, and it shows the error of one that failed. */
+export function hiddenUploads(
+  uploads: Pick<PictureUploads, "of">, shown: SignatureLayout | null,
+): { busy: boolean; errors: string[] } {
+  const hidden = (["logo", "photo"] as const).filter((k) => !(shown && shows(shown, k))).map(uploads.of);
+  return { busy: hidden.some((u) => u.busy), errors: hidden.flatMap((u) => u.error ?? []) };
+}
 
 /** The uploads of the window. The state lives above the form, so a change of
  *  the layout loses neither the picture nor its error. The server hosts the

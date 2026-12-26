@@ -26099,12 +26099,19 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 
 - `signatureWindow.ts` holds the steps of the window as pure functions. A change of a field builds on
   the state of now, so an upload that ends late erases no text. The uploads live above the form, so a
-  change of the layout loses neither the picture nor its error. Save waits for the upload.
+  change of the layout loses neither the picture nor its error. Save waits for an
+  upload of the form. A line says so, or shows the error, where the picture has no row.
 - The saved view draws and saves the stored signature only. When the member leaves changes in the
   form, the view says so, keeps them for Edit, and offers "Drop my changes". A save of the reply
   choice there keeps the window open while such changes exist.
 - The member's own text and the text drawn from a layout are two drafts. Back brings the own text
   back. When a changed detail replaces an edit of the drawing, the window says so.
+- During a save, and while a drawing loads, the window locks its fields and its steps. Only the close
+  works then.
+- A drawing keeps the layout and the fields that it came from. A save of the HTML stores those, and
+  not the open changes of the form.
+- **Known gap (task 2642).** Save in the HTML editor does not wait for an image upload of that editor.
+  An image that arrives after the save is not in the signature.
 - "Edit as HTML" asks for the name, as Save does. With each field empty, a save could store an empty
   signature.
 - After a save of the HTML, the window has no layout view to go back to.

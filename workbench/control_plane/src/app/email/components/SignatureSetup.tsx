@@ -27,7 +27,7 @@ import type { AssistantSettings } from "../lib/types";
 import { Modal } from "./automation/ui";
 import { SignatureEditor } from "./SignatureEditor";
 import {
-  LayoutGallery, PreviewPanel, hiddenUpload, ReplyChoice, SignatureFieldsForm, usePictureUploads, useSignaturePreview,
+  LayoutGallery, PreviewPanel, hiddenUploads, ReplyChoice, SignatureFieldsForm, usePictureUploads, useSignaturePreview,
 } from "./SignatureForm";
 
 /**
@@ -156,6 +156,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     setW((now) => changeFields(now, startNow.current, patch));
   };
   const uploads = usePictureUploads(accountId, change);
+  const hidden = hiddenUploads(uploads, view === "form" ? layout : null);
 
   // The saved view saves the reply choice on the stored signature. Changes that
   // the member left in the form keep the window open, so they are not lost.
@@ -299,7 +300,10 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
         {errorText && (
           <p role="alert" data-signature-error className="text-xs text-destructive">{errorText}</p>
         )}
-        {hiddenUpload(uploads, view === "form" ? layout : null) && (
+        {hidden.errors.map((words) => (
+          <p key={words} role="alert" data-signature-upload-error className="text-xs text-destructive">{words}</p>
+        ))}
+        {hidden.busy && (
           <p role="status" data-signature-uploading className="text-xs text-muted-foreground">
             Your picture is still uploading.
           </p>

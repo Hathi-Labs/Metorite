@@ -20,7 +20,7 @@ const SAVED: Row = {
 };
 
 /** Opens the window. A gate that is set holds each request of its kind. */
-async function openWindow(page: Page, row: Row) {
+async function openWindow(page: Page, row: Row, own = "") {
   const gates: Record<string, Promise<void> | undefined> = {};
   const puts: Row[] = [];
   const hold = (kind: "preview" | "put" | "upload") => {
@@ -31,7 +31,8 @@ async function openWindow(page: Page, row: Row) {
   const json = (r: Route, body: unknown, status = 200) =>
     r.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   let stored = row;
-  let html = "";
+  let html = own;
+  let uploadFails = false;
 
   // The fallback first: Playwright tries the LAST route first.
   await page.route("**/api/**", (r) => json(r, {}));
@@ -58,6 +59,7 @@ async function openWindow(page: Page, row: Row) {
   });
   await page.route("**/api/email/signature/images", async (r) => {
     await gates.upload;
+    if (uploadFails) return json(r, { detail: "This image is too large. Use a smaller one." }, 422);
     return json(r, { id: "i", url: "https://api.example.com/a.png", width: 300, height: 120, kind: "logo" });
   });
   await page.route("**/api/email/signature/settings**", async (r) => {
@@ -75,7 +77,7 @@ async function openWindow(page: Page, row: Row) {
   await page.getByRole("button", { name: "Advanced Settings" }).click();
   await settingsCard(page, "Email signature").click();
   await expect(view(page)).toBeVisible({ timeout: 15_000 });
-  return { hold, puts };
+  return { hold, puts, failUploads: () => { uploadFails = true; } };
 }
 
 const settingsCard = (page: Page, name: string) =>
@@ -142,6 +144,9 @@ test("a save of the reply choice keeps the window open for the open changes", as
   await page.getByRole("radio", { name: "Full", exact: true }).click();
   await button(page, "Save").click();
   await expect(page.getByText("Your choice for replies is saved.")).toBeVisible();
+  // The wait took the focus from Save. Without this the keyboard starts again
+  // at the page behind the window.
+  await expect(view(page)).toBeFocused();
   expect(puts.map((p) => [p.reply_mode, p.fields.title])).toEqual([["full", "Head of Sales"]]);
   await edit(page).click();
   await expect(title(page)).toHaveValue("Director");
@@ -183,4 +188,41 @@ test("the window says why Save waits for a picture", async ({ page }) => {
   await expect(why).toHaveCount(0);
   await expect(button(page, "Save")).toBeEnabled();
   await expect(title(page)).toHaveValue("Director");
+});
+
+test("words typed after Use my earlier signature come back", async ({ page }) => {
+  await openWindow(page, SAVED, "<p>My own words</p>");
+  const editor = page.locator(".ProseMirror");
+  await button(page, "Edit as HTML").click();
+  await button(page, "Use my earlier signature").click();
+  await expect(editor).toContainText("My own words");
+  // No typed change: the next time shows the layout.
+  await editor.locator("p").first().click();
+  await button(page, "Back").click();
+  await button(page, "Edit as HTML").click();
+  await expect(editor).toContainText("Head of Sales");
+  await button(page, "Use my earlier signature").click();
+  await expect(editor).toContainText("My own words");
+  await editor.locator("p").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and more");
+  await button(page, "Back").click();
+  await button(page, "Edit as HTML").click();
+  await expect(editor).toContainText("My own words and more");
+  await expect(page.locator("[data-signature-redrawn]")).toHaveCount(0);
+});
+
+test("an upload that fails with no picture row on screen shows its error", async ({ page }) => {
+  const { hold, failUploads } = await openWindow(page, NO_ROW);
+  await layout(page, "classic").click();
+  const answer = hold("upload");
+  failUploads();
+  await page.locator('[data-signature-picture] input[type="file"]').first()
+    .setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await button(page, "Change layout").click();
+  await layout(page, "minimal").click();
+  await expect(page.getByText("Your picture is still uploading.")).toBeVisible();
+  answer();
+  await expect(page.getByRole("alert").filter({ hasText: "This image is too large. Use a smaller one." })).toBeVisible();
+  await expect(button(page, "Save")).toBeEnabled();
 });

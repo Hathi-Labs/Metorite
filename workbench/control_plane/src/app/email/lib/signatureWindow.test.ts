@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { hiddenUpload } from "../components/SignatureForm";
+import { hiddenUploads } from "../components/SignatureForm";
 import type { SignatureFields, SignatureSettings } from "./signatureForm";
 import {
   changeFields, draftOf, dropChanges, editDraft, editorLine, goBack, goTo, hasOpenChanges,
@@ -102,10 +102,6 @@ describe("the own text and the drawing are two drafts (P2-1)", () => {
     expect(replacesOwnText(w)).toBe(true);
     expect([draftOf(withOwnText(w)).html, replacesOwnText(withOwnText(w))]).toEqual(["<p>Ravi, my edit</p>", false]);
   });
-  it("shows the layout again after Use my earlier signature (round 2, P3-2)", () => {
-    const used = goBack(type(withOwnText(draw(own, "a", "<i>1</i>")), "<p>Ravi, more</p>"));
-    expect(draftOf(draw(used, "a", "<i>1</i>")).html).toBe("<i>1</i>");
-  });
   it("does not open over a view that the member moved to (round 2)", () => {
     const saved = openWindow(SAVED, { signature: "" });
     const moved = changeFields(goTo(saved, "form"), START, { title: "Director" });
@@ -143,6 +139,60 @@ describe("the own text and the drawing are two drafts (P2-1)", () => {
     // The store holds that text, so it is the own text now (P3-H).
     expect([w.own.html, draftOf(openOwnText(goBack(w))).html]).toEqual(["<i>clean</i>", "<i>clean</i>"]);
   });
+});
+
+// Round 3: each state of the text, against each way back to the editor. A text
+// that the member typed comes back, or the window says why it is gone.
+describe("each state of the HTML text against each way back in", () => {
+  const LAYOUT = { layout: "classic", fields: { title: "a" } } as const;
+  const WAYS = {
+    "same details": LAYOUT,
+    "changed details": { layout: "classic", fields: { title: "b" } },
+    "changed layout": { layout: "stacked", fields: { title: "a" } },
+  } as const;
+  const enter = (w: ReturnType<typeof openWindow>, to: (typeof WAYS)[keyof typeof WAYS]) =>
+    openDrawing(w, viewOf(w), to, `<i>${to.layout} ${to.fields.title}</i>`);
+  const drawing = enter(openWindow(SAVED, { signature: "<p>Mine</p>" }), LAYOUT);
+  // The editor reports its own form of the HTML at the load, and then a click.
+  const click = (w: typeof drawing) => touchDraft(editDraft(w, `${draftOf(w).html} `));
+  const STATES = {
+    "drawing untouched": drawing,
+    "drawing clicked": click(drawing),
+    "drawing typed": type(click(drawing), "<i>typed</i>"),
+    "own text untouched": withOwnText(drawing),
+    "own text clicked": click(withOwnText(drawing)),
+    "own text typed": type(click(withOwnText(drawing)), "<p>typed</p>"),
+  } as const;
+  const TYPED: Record<string, string> = { "drawing typed": "<i>typed</i>", "own text typed": "<p>typed</p>" };
+
+  for (const [state, w] of Object.entries(STATES)) {
+    for (const [way, to] of Object.entries(WAYS)) {
+      const drawn = `<i>${to.layout} ${to.fields.title}</i>`;
+      const typed = TYPED[state];
+      it(`${state}, ${way}`, () => {
+        const next = enter(goBack(w), to);
+        const kept = !!typed && way === "same details";
+        expect(draftOf(next).html).toBe(kept ? typed : drawn);
+        expect(next.redrawn).toBe(!!typed && !kept);
+        expect(htmlSource(next, { layout: null, fields: {} })).toEqual(to);
+        expect(next.own.html).toBe("<p>Mine</p>");
+      });
+      // The store holds the text of the editor. So it is the own text, no way
+      // back loses it, and the notice has nothing to say.
+      it(`${state}, a half save, ${way}`, () => {
+        const saved = draftOf(w).html;
+        const next = enter(goBack(htmlHalfSaved(w, saved)), to);
+        expect([draftOf(next).html, next.redrawn, next.own.html]).toEqual([drawn, false, saved]);
+        expect(draftOf(withOwnText(next)).html).toBe(saved);
+      });
+      it(`${state}, a half save, more words, ${way}`, () => {
+        const more = type(htmlHalfSaved(w, draftOf(w).html), "<p>more</p>");
+        const next = enter(goBack(more), to);
+        const same = way === "same details";
+        expect([draftOf(next).html, next.redrawn]).toEqual([same ? "<p>more</p>" : drawn, !same]);
+      });
+    }
+  }
 });
 
 describe("the line above the editor follows the stored mode (P2-2)", () => {
@@ -244,10 +294,18 @@ describe("no code after a wait uses the state of the click", () => {
     }
     expect(body).toContain("Your picture is still uploading.");
     const of = (busy: string) => ({ of: (k: string) => ({ busy: k === busy, error: null }) });
-    expect(hiddenUpload(of("logo"), "classic")).toBe(false);
-    expect(hiddenUpload(of("logo"), "minimal")).toBe(true);
-    expect(hiddenUpload(of("logo"), "photo")).toBe(true);
-    expect(hiddenUpload(of("logo"), null)).toBe(true);
-    expect(hiddenUpload(of(""), null)).toBe(false);
+    expect(hiddenUploads(of("logo"), "classic").busy).toBe(false);
+    expect(hiddenUploads(of("logo"), "minimal").busy).toBe(true);
+    expect(hiddenUploads(of("logo"), "photo").busy).toBe(true);
+    expect(hiddenUploads(of("logo"), null).busy).toBe(true);
+    expect(hiddenUploads(of(""), null).busy).toBe(false);
+  });
+
+  it("shows the error of an upload whose row is not on screen (round 3)", () => {
+    const failed = { of: (k: string) => ({ busy: false, error: k === "logo" ? "Too large." : null }) };
+    expect(hiddenUploads(failed, "classic").errors).toEqual([]);
+    expect(hiddenUploads(failed, "minimal").errors).toEqual(["Too large."]);
+    expect(hiddenUploads(failed, null).errors).toEqual(["Too large."]);
+    expect(body).toContain("hidden.errors.map(");
   });
 });
