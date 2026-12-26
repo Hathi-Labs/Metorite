@@ -101,7 +101,8 @@ def entry(test: str, seen: dict, root: Path = ROOT, base: dict | None = None) ->
     # Another test module can hold the folder list, and a data file can hold a list of files.
     decide = {m for m in more if m.startswith("tests/")}
     decide |= {f for f in below if not f.endswith(".py") and f not in base["files"] and (root / f).is_file()}
-    sources = sorted({test, *seen["sources"], *named_helpers(test, root), *decide})
+    # A text that a test compiles under a name of its own is no file, so it has no text to hash.
+    sources = sorted(s for s in {test, *seen["sources"], *named_helpers(test, root), *decide} if (root / s).is_file())
     return {"scan": scan, "files": below, "loads": loads, "sources": sources,
             "sig": affected_tests.scan_signature(sources, root)}
 

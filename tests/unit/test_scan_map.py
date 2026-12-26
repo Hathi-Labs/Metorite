@@ -209,6 +209,13 @@ def test_an_entry_goes_old_with_a_test_module_or_a_data_file_that_it_uses(repo):
         assert not _left_out(repo, "lib/two.py")
 
 
+@pytest.mark.parametrize("where", ["loads", "sources"])
+def test_a_name_that_is_no_file_is_no_source(repo, where):
+    """exec(compile(text, "tests/unit/fake.py", "exec")) runs a name with no file behind it."""
+    got = scan_map.entry(SCANNER, _seen(**{where: ["tests/unit/fake.py", "tests/unit/test_leaf.py"]}), repo)
+    assert got is not None and got["sources"] == ["tests/unit/test_leaf.py", SCANNER]
+
+
 def test_the_baseline_only_shrinks_and_the_kept_entries_get_what_left_it(repo):
     have = {SCANNER: _entry(repo), scan_map.BASELINE: {"loads": ["core/a.py", "old/b.py"], "files": []}}
     other = "tests/unit/test_leaf.py"
@@ -368,6 +375,21 @@ def test_a():
     assert seen["outcomes"] == {"passed": 1}
     assert seen["files"] == ["fixtures/R03b.xml", "lib/one.py", "no_access.txt", "nowhere"]
     assert seen["folders"] == ["src"] and "apps/agents.py" in seen["loads"]
+
+
+def test_the_recorder_sees_a_glob_with_no_wildcard_that_finds_nothing(tmp_path):
+    """Python 3.13 asks for the path. Python 3.12 lists the folder. A new file hits both."""
+    root = tmp_path / "repo"
+    _write(root, "lib/one.py")
+    seen = _record(root, """
+from pathlib import Path
+
+def test_a():
+    assert not list(Path("lib").glob("plain.json"))
+""")
+    assert seen["outcomes"] == {"passed": 1}
+    entry = {"scan": seen["folders"], "files": seen["files"], "loads": []}
+    assert sel.scan_hits(entry, ["lib/plain.json"])
 
 
 def test_a_scanner_runs_when_a_file_comes_below_a_folder_that_was_not_there(repo):
