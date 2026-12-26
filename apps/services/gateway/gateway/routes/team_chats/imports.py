@@ -62,12 +62,15 @@ from gateway.routes.team_chats.core import (
     write_session,
 )
 from gateway.routes.team_chats.upload import UploadForm, read_form
-from gateway.team_channels import chat_admin, store
+from gateway.team_channels import chat_admin, files, store
+from gateway.team_channels.chat_read import readable_channels
+from gateway.team_channels.flags import team_chats_files_allowed
 from gateway.team_channels.ingest import (
     IngestCounts,
     SourceMessage,
     from_export,
     ingest_messages,
+    media_of,
     record_import,
 )
 from gateway.team_channels.store import TeamChannelError
@@ -133,12 +136,18 @@ class _File:
     messages: deque[ParsedMessage] = field(repr=False)
     pasted_lines: int
     dropped_lines: int
+    #: The key and the name of each file that the export names (FILES-6a).
+    media: list[tuple[str, str]] = field(default_factory=list, repr=False)
 
     def drain(self) -> Iterator[SourceMessage]:
         """Each message once, oldest first. It goes from here as it goes out,
         so a big file is not in memory twice."""
         while self.messages:
-            yield from_export(self.messages.popleft())
+            message = from_export(self.messages.popleft())
+            media = media_of(message)
+            if media is not None:
+                self.media.append(media)
+            yield message
 
 
 async def _parse(form: UploadForm, tz: str | None) -> _File:
@@ -170,6 +179,21 @@ async def _store(
         db, chat_id, "export", file.drain(), import_id=import_id)
     await record_import(db, chat_id, import_id=import_id, imported_by=by, tz=tz, counts=counts)
     return counts
+
+
+async def _wanted(db: Any, user: UserContext, chat_id: str, file: _File) -> dict[str, Any]:
+    """The files that this export can bring now: ``files`` and ``files_more``
+    (§7.15.9 item 3). Empty off the flag, and for a caller who does not read the
+    group, because the list says which messages it holds."""
+    if not team_chats_files_allowed(user.organization_id):
+        return {}
+    chat = str(uuid.UUID(chat_id))
+    for channel in await readable_channels(db, user.email or ""):
+        if channel.id == chat:
+            found, more = await files.wanted_of_export(db, channel, file.media)
+            return {"files": [{"message_id": mid, "name": name} for mid, name in found],
+                    "files_more": more}
+    return {}
 
 
 def _counts(counts: IngestCounts, file: _File) -> dict[str, Any]:
@@ -210,6 +234,7 @@ async def _add(request: Request, user: UserContext) -> dict[str, Any]:
             # until the commit, and a suspension must not wait for an import.
             await store.set_readers(db, made.id, readers, changed_by=by)
             chat = await chat_row(db, user, made.id)
+            wanted = await _wanted(db, user, made.id, file)
     finally:
         release_background(token)
     record_admin_change(
@@ -217,7 +242,7 @@ async def _add(request: Request, user: UserContext) -> dict[str, Any]:
         readers=[r["email"] for r in chat["readers"]], added=counts.added,
         too_old=counts.too_old)
     await _look(user, made.id, counts)
-    return {"chat": chat, "counts": _counts(counts, file)}
+    return {"chat": chat, "counts": _counts(counts, file), **wanted}
 
 
 async def _add_file(chat_id: str, request: Request, user: UserContext) -> dict[str, Any]:
@@ -233,13 +258,14 @@ async def _add_file(chat_id: str, request: Request, user: UserContext) -> dict[s
     try:
         async with write_session(turn=True) as db:
             counts = await _store(db, chat_id, file, tz=str(tz), by=by)
+            wanted = await _wanted(db, user, chat_id, file)
     finally:
         release_background(token)
     record_admin_change(
         by, "org.team_chat_imported", f"team_chat:{uuid.UUID(chat_id)}", added=counts.added,
         skipped=counts.skipped, too_old=counts.too_old)
     await _look(user, chat_id, counts)
-    return {"counts": _counts(counts, file)}
+    return {"counts": _counts(counts, file), **wanted}
 
 
 def _chat_uuid(raw: str | None) -> str | None:
