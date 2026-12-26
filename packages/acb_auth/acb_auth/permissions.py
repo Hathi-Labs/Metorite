@@ -480,6 +480,74 @@ class EffectiveAccess:
         )
 
 
+#: The permissions that a reply label holds: what a run could read through an
+#: app, and which agents it could run (``groups_sessions_authority.md`` §4).
+LABEL_FAMILIES = ("integrations:use:", "agents:run:")
+
+
+def _in_families(patterns: Iterable[str]) -> list[str]:
+    """The patterns that touch a label family, cut down to it. ``*`` gives
+    ``integrations:use:*`` and ``agents:run:*``."""
+    found: set[str] = set()
+    for pattern in patterns:
+        for family in LABEL_FAMILIES:
+            if pattern.startswith(family):
+                found.add(pattern)
+            elif permission_matches(pattern, f"{family}*"):
+                found.add(f"{family}*")
+    return sorted(found)
+
+
+def access_label(access: EffectiveAccess) -> dict[str, list[str]]:
+    """What a run held, for the label of its reply: ``caps`` and ``denied``.
+
+    Both hold patterns, as the access does. ``denied`` counts too: a run that
+    could not use an app read nothing from it. An access that is not active is
+    a room that passed the size limit, or a person suspended, maybe during the
+    run. Nobody can say what the run held, so the label names everything.
+    """
+    if not access.is_active:
+        return {"caps": sorted(f"{f}*" for f in LABEL_FAMILIES), "denied": []}
+    denied = _in_families(access.denied)
+    caps = [
+        c for c in _in_families(access.granted)
+        if access.has(c)
+        # An exact allow of one person wins over a wildcard denial, so a
+        # wildcard cap stays while such an allow is there.
+        or (c.endswith("*") and access.allowed)
+    ]
+    return {"caps": caps, "denied": denied}
+
+
+def label_missing(
+    label_caps: Iterable[str], label_denied: Iterable[str], reader: EffectiveAccess | None,
+) -> list[str]:
+    """What the run held and *reader* does not. Empty means: may read.
+
+    *reader* ``None`` means that nobody could say, so each cap is missing (fail
+    closed). A denial of the reader inside a cap of the run counts, unless the
+    run had the same denial.
+    """
+    caps, run_denied = sorted(set(label_caps)), tuple(label_denied)
+    if reader is None or not reader.is_active:
+        return caps
+    missing: set[str] = set()
+    reader_denied = _in_families(reader.denied)
+    for cap in caps:
+        if not cap.endswith("*"):
+            if not reader.has(cap):
+                missing.add(cap)
+            continue
+        if matched_by(reader.granted, cap) is None:
+            missing.add(cap)
+            continue
+        for denial in reader_denied:
+            inside = permission_matches(cap, denial) or permission_matches(denial, cap)
+            if inside and matched_by(run_denied, denial) is None:
+                missing.add(denial)
+    return sorted(missing)
+
+
 def build_access(
     role_permissions: Iterable[str],
     overrides: Iterable[tuple[str, str]] = (),

@@ -1989,3 +1989,37 @@ def test_no_chat_or_room_path_opens_an_unbound_session() -> None:
                run_trace.record_run_trace, agent._mint_run_row):
         param = inspect.signature(fn).parameters["organization_id"]
         assert param.default is inspect.Parameter.empty, fn.__name__
+
+
+async def test_the_room_panel_names_what_a_role_or_a_denial_takes_away(monkeypatch) -> None:
+    """Task 6875. A role grants with a wildcard, and a rule denies. Neither is a
+    personal allow, so the panel named nothing and said that nobody lost a thing."""
+    import acb_auth
+    from acb_auth.permissions import build_access
+    from gateway.routes import rooms
+
+    both = ["integrations:use:*", "agents:run:*"]
+    people = {
+        "asha@x.test": build_access(both),
+        "ravi@x.test": build_access(both, [("integrations:use:zoho-crm", "deny")]),
+        "guest@x.test": build_access(["feature:crm"]),
+        "gone@x.test": build_access(both, is_active=False),
+    }
+
+    async def resolve(email: str):
+        return people[email]
+
+    monkeypatch.setattr(acb_auth, "resolve_access", resolve)
+
+    async def cap(*names: str) -> dict:
+        return await rooms._capability_cap("s1", [f"{n}@x.test" for n in names])
+
+    assert await cap("asha", "ravi") == {
+        "capped": [{"capability": "integrations:use:zoho-crm", "missingFor": ["ravi@x.test"]}],
+        "inactive": [], "degraded": False}
+    assert (await cap("asha", "guest"))["capped"] == [
+        {"capability": "agents:run:*", "missingFor": ["guest@x.test"]},
+        {"capability": "integrations:use:*", "missingFor": ["guest@x.test"]}]
+    assert (await cap("ravi", "ravi"))["capped"] == []
+    gone = await cap("asha", "gone")
+    assert gone["inactive"] == ["gone@x.test"] and gone["capped"] == []

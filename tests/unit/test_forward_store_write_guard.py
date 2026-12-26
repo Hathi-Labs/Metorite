@@ -538,6 +538,13 @@ def test_the_agent_run_end_still_saves_in_a_clean_thread(monkeypatch, route_worl
     # Task 6098: a chat that the company reads, so the graph episode goes too.
     from gateway import rooms
     monkeypatch.setattr(rooms, "room_is_org_readable", lambda _room: True)
+
+    # Task 6173: the author read needs a database. Its test is
+    # ``test_private_memory_in_rooms_r8.py``.
+    async def own_words(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("gateway.routes.memory.other_member_wrote", own_words)
     hook = _stream_run(monkeypatch, route_world, writes, "orchestrator", "clean-5519")
     assert writes.none(), "nothing at the run start"
     _complete(hook)
