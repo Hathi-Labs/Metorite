@@ -267,10 +267,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   /**
    * Read the list and the ticket `id` again after a write, and show the ticket. `reset` empties the reply box. Answers
    * true when a reply whose answer was lost is stored now: the box is emptied too, so the reply does not go out twice.
+   * It throws when the read fails, and then the page stays as it is.
    */
   const reopen = async (id: string | null, reset: boolean, at: number): Promise<boolean> => {
     const fresh = await load();
-    const record = id ? (fresh ?? []).find((r) => String(r.id) === id) as Record<string, unknown> | undefined : undefined;
+    if (!fresh) throw new Error("The tickets did not load.");
+    const record = id ? fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined : undefined;
     const form = record ? await readTicket(door, record) : null;
     const landed = !!id && !!form && settleLate(id, form) && !reset;
     setSamplesHidden(false);
@@ -409,9 +411,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     } catch {
       if (openRun.current === at) setLeaving(null);
       if (stored) {
-        // The write landed, and only the read after it failed. The ticket closes, because a second try would store a reply twice.
-        setOpen((o) => (openRun.current === at ? null : o));
-        setNotice({ ...done, text: "The page could not read the ticket again. Open it from the queue to check it." });
+        // The write landed, and only the read after it failed. After a new entry the ticket closes, because a second try
+        // would store the entry twice. After another change it stays, because the reply box can hold typed text.
+        if (entry) setOpen((o) => (openRun.current === at ? null : o));
+        setNotice({ ...done, tone: "error", text: entry ? "It is saved, but the page could not read the ticket again. Open it from the queue to check it."
+          : "It is saved, but the page could not read the ticket again, so it can show old values. Copy any text in the reply box, then open the ticket again from the queue." });
       } else setNotice({ tone: "error", title: "The change may not be saved", text: "The connection dropped. Open the queue to check, then try again." });
     } finally {
       setBusy(false);
