@@ -263,6 +263,13 @@ def _refusal_text(raw: Any) -> tuple[str, str] | None:
     return None
 
 
+def org_is_closed(status: int, body: Any) -> bool:
+    """True only for the Console's fixed 403 that says that the organization is
+    closed for AI (task 6836). Any other answer proves nothing about its state."""
+    found = _refusal_text(body) if status == 403 else None
+    return found is not None and found[1] == "org_suspended"
+
+
 def known_refusal(status: int, body: Any) -> str:
     """What a log line may say about a Router refusal (task 6818).
 

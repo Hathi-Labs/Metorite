@@ -26,7 +26,7 @@ import { createRealDoor, readActions, type PackageDetail } from "@/lib/studio/re
 
 import NodeInspector, { type StudioWriteContext } from "./NodeInspector";
 import { recordGetSource, recordListSource, type WriterRole } from "../lib/studioWrite";
-import type { Catalog, WorkflowGraphNode } from "../lib/types";
+import type { Catalog, TriggerSpec, WorkflowGraphNode } from "../lib/types";
 
 beforeEach(() => clearAll());
 
@@ -462,5 +462,258 @@ describe("a record change can start the step (BRAIN-5c)", () => {
     // An approval that clears no write, and an org with the flag off, keep the old text.
     expect(draw(gate, ctx("owner", false), on())).toContain("appears in the Approvals inbox");
     expect(draw(gate, ctx("owner"), off)).toBe(draw(gate, ctx("owner")));
+  });
+});
+
+/**
+ * BRAIN-5d-2. The owner takes a value of the record that starts the workflow.
+ *
+ * Mutations (each was run, and each turned this block red):
+ * M7. Give `useValueContext` empty rules when the gateway sends none: "changes nothing without the flag".
+ * M8. Drop `record?.problems` from the errors of either form: "says at the field why".
+ * M9. Drop the refresh of the "Try again" button: "reads the package again".
+ * M11. Draw the button in each case, or in none: "has one way back to a fixed value".
+ * M10. Drop the owner test of `useValueContext`: "reads the source app for the owner only".
+ */
+describe("a value of the record (BRAIN-5d-2)", () => {
+  const SRC = "44444444-4444-4444-8444-444444444444";
+  const { values } = JSON.parse(readFileSync(new URL("../lib/recordValues.json", import.meta.url), "utf8"));
+  const cat = (record_write?: Catalog["record_write"]): Catalog => ({
+    node_types: [], condition_ops: [], agents: [], integrations: [], tools: [], modules: [], record_write,
+  });
+  const on = cat({ open_cards_max: 5, blocked: null, values });
+  const trigger = (object = "request", package_id = SRC): TriggerSpec => ({
+    kind: "event", enabled: true, config: { source: "studio", event_type: "studio.record.created", filter: { package_id, object } },
+  });
+  const started = (role: WriterRole = "owner", triggers = [trigger()]) => ({ ...ctx(role), started: true, triggers });
+  const seedSource = (more: Record<string, PackageDetail | null> = {}) => {
+    const base = detail().objects[0];
+    const source = detail({
+      id: SRC, name: "Purchases", objects: [{
+        ...base, name: "request", label: "Request", fields: [
+          { ...base.fields[0], key: "need", label: "Need", required: false },
+          { ...base.fields[1], key: "urgent", label: "Urgent" },
+          { ...base.fields[0], key: "salary", label: "Salary", sensitivity: "personal" },
+        ],
+      }],
+    });
+    put(`studio:workflow-value-sources:${[SRC, ...Object.keys(more)].sort().join(",")}`, { [SRC]: source, ...more });
+  };
+  const source = { package_id: SRC, object: "request" };
+  const taken = (data: Record<string, unknown>, more = {}) => write({ ...stored, data, source, ...more });
+  const REF = "{{trigger.record.need}}";
+
+  it("offers the picker by the label, and says where the value comes from", () => {
+    seed();
+    seedSource();
+    const html = draw(write(stored), started(), on);
+    expect(html).toContain("Where Title comes from");
+    expect(html).toContain("Type a fixed value, or take it from the Request in Purchases that starts the workflow.");
+    expect(html).not.toContain("The step cannot copy a value");
+    expect(html).not.toContain("People who can read");
+  });
+
+  it("shows a chosen value in words, who can read it, and no id", () => {
+    seed();
+    seedSource();
+    const html = draw(taken({ title: REF }), started(), on);
+    expect(html).toContain("From the Request in Purchases that starts the workflow");
+    // The list beside the label holds "Fixed value", so no button says it twice.
+    expect(html).toContain("Where Title comes from");
+    expect(html).not.toContain("Use a fixed value for Title");
+    expect(html).toContain("People who can read Tickets can then read these values");
+    expect(html).toContain("a record with no value here stops the run");
+    expect(html).not.toContain("trigger.record");
+    expect(html).not.toContain(SRC);
+    expect(html).not.toContain('aria-invalid="true"');
+  });
+
+  it("says at the field why the gateway refuses a stored value", () => {
+    seed();
+    seedRecords();
+    seedSource();
+    const said = (n: WorkflowGraphNode, triggers = [trigger()]) => draw(n, started("owner", triggers), on);
+    expect(said(taken({ title: "{{trigger.record.salary}}" }))).toContain("Salary is a sensitive field.");
+    expect(said(taken({ title: "{{trigger.record.gone}}" }))).toContain("The Request has no field &quot;gone&quot; now.");
+    expect(said(taken({ title: "{{trigger.record.urgent}}" }))).toContain("Urgent does not hold the same kind of value");
+    expect(said(taken({ title: "For {{trigger.record.need}}" }))).toContain("in a form that the step cannot read");
+    expect(said(taken({ title: "A", done: "{{x}}" }))).toContain("A value that the step cannot read");
+    expect(said(taken({ title: REF }, { source: undefined }))).toContain("does not name the app that this value comes from");
+    expect(said(taken({ title: REF }, { source: { package_id: PID, object: "request" } }))).toContain("another app than the one");
+    expect(said(taken({ title: REF }, { source: { package_id: SRC, object: "visit" } }))).toContain("another kind of record");
+    const edit = write({ ...change, data: { title: "{{trigger.record.salary}}" }, source });
+    expect(said(edit)).toContain("Salary is a sensitive field.");
+  });
+
+  it("has one way back to a fixed value: the list, or a button where there is no list", () => {
+    seed();
+    seedSource();
+    const ways = (n: WorkflowGraphNode, triggers = [trigger()]) => {
+      const html = draw(n, started("owner", triggers), on);
+      expect(html).toContain("data-taken-value");
+      return [html.includes("Where Title comes from"), html.includes("Use a fixed value for Title")];
+    };
+    const [LIST, BUTTON] = [[true, false], [false, true]];
+    // "Pick again": the stored field is refused, and the list still offers others.
+    expect(ways(taken({ title: "{{trigger.record.gone}}" }))).toEqual(LIST);
+    expect(draw(taken({ title: "{{trigger.record.gone}}" }), started(), on)).toContain("Pick again");
+    expect(ways(taken({ title: REF }, { source: undefined }))).toEqual(LIST);
+    expect(ways(taken({ title: REF }), [{ kind: "schedule", enabled: true, config: {} }])).toEqual(BUTTON);
+    const gone = trigger();
+    expect(ways(taken({ title: REF }), [{ ...gone, config: { ...gone.config, event_type: "studio.record.deleted" } }])).toEqual(BUTTON);
+    // A keyboard reaches both lists. The browser run showed that Tab skips a list without this.
+    const src = readFileSync(new URL("./RecordValues.tsx", import.meta.url), "utf8");
+    expect(src.match(/^\s+containFocus$/gm) ?? []).toHaveLength(src.match(/<SelectButton\b/g)!.length);
+    // The app of the source is not read yet.
+    clearAll();
+    seed();
+    expect(ways(taken({ title: REF }))).toEqual(BUTTON);
+  });
+
+  it("offers no list for a field that the app fills, and says why at a stored value", () => {
+    const base = detail().objects[0];
+    const [title] = base.fields;
+    const copy = { ...title, key: "copy", label: "Copy", required: false };
+    const more = [copy, { ...copy, key: "at", label: "Made at", type: "datetime", fill: "created" }, { ...copy, key: "total", label: "Total" },
+      { ...copy, key: "api_key", label: "Door code" }];
+    seed(detail({ objects: [{ ...base, fields: [...base.fields, ...more],
+      rules: [{ kind: "lookup", target: "copy" }, { kind: "formula", target: "total" }] }] }));
+    seedRecords();
+    seedSource();
+    const said = (n: WorkflowGraphNode, c = on) => draw(n, started(), c);
+    const plainStep = said(write(stored));
+    expect(plainStep).toContain("The app computes Copy, so a step cannot set it.");
+    expect(plainStep).toContain("The app fills Made at by itself, so a step cannot set it.");
+    for (const label of ["Copy", "Made at", "Total"]) expect(plainStep, label).not.toContain(`Where ${label} comes from`);
+    expect(plainStep.match(/data-closed-field/g)).toHaveLength(2);
+    // A stored fixed value there stops each run, so the form says how to take it out.
+    expect(plainStep).not.toContain("still holds a value");
+    expect(said(write({ ...stored, data: { title: "A", at: "2026-01-01" } })).match(/still holds a value for it/g)).toHaveLength(1);
+    // The formula field has no row until a stored value needs a reason. It was a step that nobody could edit.
+    expect(plainStep).not.toContain("computes Total");
+    for (const key of ["copy", "at", "total"]) {
+      const html = said(taken({ title: "A", [key]: REF }));
+      expect(html, key).toContain("so a step cannot set it. Leave it out.");
+      expect(html, key).toContain(">Leave it out</button>");
+      const edit = said(write({ ...change, data: { [key]: REF }, source }));
+      expect(edit, key).toContain("so a step cannot set it. Remove the field from this step.");
+      expect(edit, key).not.toContain("Leave it out");
+      const old = said(write({ ...change, data: { [key]: "A" } }));
+      expect(old, key).toContain("Remove the field from this step.");
+      expect(old, key).not.toContain("still holds a value");
+    }
+    // The form of 5c keeps its input, without the rules in the catalog.
+    expect(said(write(stored), cat({ open_cards_max: 5, blocked: null }))).not.toContain("data-closed-field");
+    // The owner cannot add such a field to a change.
+    clearAll();
+    seed(detail({ objects: [{ ...base, fields: [title, copy], rules: [{ kind: "lookup", target: "copy" }] }] }));
+    seedRecords();
+    seedSource();
+    expect(said(write({ ...change, data: {} }))).toContain("Add a field to change");
+    expect(said(write({ ...change, data: { title: "A" } }))).not.toContain("Add a field to change");
+    clearAll();
+    seed(detail({ objects: [{ ...base, fields: [...base.fields, ...more], rules: [] }] }));
+    seedSource();
+    // A field that a card hides.
+    const named = cat({ open_cards_max: 5, blocked: null, values, secret_names: { parts: [], pairs: ["api_key"] } });
+    expect(said(taken({ title: "A", api_key: REF }), named)).toContain("Use a fixed value, then leave the field empty.");
+  });
+
+  it("names no list in the reason where no list is", () => {
+    seed();
+    seedSource();
+    const html = (triggers: TriggerSpec[]) => draw(taken({ title: "For {{trigger.record.need}}" }), started("owner", triggers), on);
+    expect(html([trigger()])).toContain("Take the whole value of one field from the list");
+    const alone = html([{ kind: "schedule", enabled: true, config: {} }]);
+    expect(alone).toContain("in a form that the step cannot read. Type a fixed value");
+    expect(alone).not.toContain("from the list");
+  });
+
+  it("saves a field of the draft only, and reads the source apps again", () => {
+    const form = readFileSync(new URL("./StudioWriteForm.tsx", import.meta.url), "utf8");
+    expect(form).toContain("added.filter(record.fixed)");
+    expect(form).toContain("fields.filter((f) => record.fixed(f.key))");
+    const src = readFileSync(new URL("./RecordValues.tsx", import.meta.url), "utf8");
+    expect(src).toContain("fixed: (key) => !taken[key] && !closed(key),");
+    // The hook seats an error only after a real read, so the source holds the button.
+    expect(src).toContain("retry: read.refresh,");
+    expect(src).toMatch(/\{ctx\.state === "failed" && \([\s\S]*?<Button variant="secondary" size="sm" onClick=\{ctx\.retry\}>Try again<\/Button>/);
+    expect(src).toContain('read.error && !read.loading ? "failed" : "loading"');
+  });
+
+  it("offers no picker without one app and one kind of record, and says why", () => {
+    seed();
+    const none = (triggers: TriggerSpec[]) => {
+      const html = draw(write(stored), started("owner", triggers), on);
+      expect(html).not.toContain("Where Title comes from");
+      return html;
+    };
+    expect(none([{ kind: "schedule", enabled: true, config: {} }])).toContain("Only a schedule starts this workflow");
+    expect(none([trigger("")])).toContain("one app and one kind of record");
+    const deleted = trigger();
+    expect(none([{ ...deleted, config: { ...deleted.config, event_type: "studio.record.deleted" } }])).toContain("Only a deleted record");
+  });
+
+  it("takes the values from one source, and says it", () => {
+    seed();
+    seedSource({ [FAR]: null });
+    const two = [trigger(), trigger("order", FAR)];
+    expect(draw(write(stored), started("owner", two), on)).toContain("Record that gives the values");
+    const html = draw(taken({ title: REF }), started("owner", two), on);
+    expect(html).not.toContain("Record that gives the values");
+    expect(html).toContain("a step takes values from one of them: Request in Purchases");
+    expect(html).toContain("A run that another kind of record starts stops at this step");
+    expect(html).not.toContain(FAR);
+  });
+
+  it("gives another member the choice as text, and no control and no id", () => {
+    seed();
+    const html = draw(taken({ title: REF }), started("other"), on);
+    expect(html).toContain("Taken from the field &quot;need&quot; of the record that starts the workflow");
+    expect(html).toContain("can then read these values");
+    for (const absent of [PID, SRC, "Use a fixed value", "Where Title comes from", "trigger.record"]) expect(html).not.toContain(absent);
+  });
+
+  it("keeps the record of a change fixed", () => {
+    seed();
+    seedRecords();
+    seedSource();
+    const html = draw(write(change), started(), on);
+    expect(html).toContain("Record that this step changes");
+    expect(html).not.toContain("Where Record");
+    const bad = draw(write({ ...change, record_id: "{{trigger.record.need}}" }), started(), on);
+    expect(bad).toContain("The record cannot come from the trigger, so pick it here.");
+    expect(bad).not.toContain("trigger.record");
+  });
+
+  it("changes nothing without the flag, and nothing without the rules", () => {
+    seed();
+    seedSource();
+    for (const node of [write(stored), write(change), taken({ title: REF }), write({ ...stored, data: { title: REF } })]) {
+      for (const role of ["owner", "other", "loading"] as const) {
+        const old = draw(node, ctx(role));
+        expect(draw(node, started(role), cat(undefined))).toBe(old);
+        expect(old).not.toMatch(/Where Title|Use a fixed value|Try again|data-taken-value/);
+      }
+    }
+    // An older gateway sends no `values`: the text of BRAIN-5c.
+    const older = cat({ open_cards_max: 5, blocked: null });
+    expect(draw(write(stored), started(), older)).toContain("The step cannot copy a value");
+    expect(draw(write(stored), started(), older)).not.toContain("Where Title comes from");
+  });
+
+  it("reads the source app for the owner only, and runs no action", () => {
+    const src = readFileSync(new URL("./RecordValues.tsx", import.meta.url), "utf8");
+    expect(src).toContain("const rules = isOwner ? recordWrite?.values : undefined;");
+    expect(src.match(/useCachedResource\(/g) ?? []).toHaveLength(1);
+    expect(src).not.toMatch(/fetch\(|\.run\(|\.read\(|<(input|select|textarea|button)\b/);
+  });
+
+  // The hook seats an error only after a real read, so the source holds this one. The capture shows it.
+  it("reads the package again after a failed read, with no pick", () => {
+    const src = readFileSync(new URL("./StudioWriteForm.tsx", import.meta.url), "utf8");
+    expect(src).not.toContain("Could not read this package. Pick it again");
+    expect(src).toContain("onClick={detailRead.refresh}");
+    expect(src).toContain("isOwner && recordWrite && detailKey && known !== false && detailRead.error && !detailRead.data");
   });
 });

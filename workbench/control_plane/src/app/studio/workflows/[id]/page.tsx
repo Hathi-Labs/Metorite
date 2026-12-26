@@ -635,6 +635,7 @@ function EditorInner({ id }: { id: string }) {
         sourceHandle: (e.sourceHandle as string | null | undefined) ?? null,
       })),
       started: startsRecordWrite(triggers),
+      triggers,
     }),
     [studioRole, detail?.owner_email, nodes, edges, triggers],
   );

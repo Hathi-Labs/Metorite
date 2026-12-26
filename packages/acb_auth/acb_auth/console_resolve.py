@@ -3544,6 +3544,52 @@ async def transcribe_on_console(
     return response.status_code, body
 
 
+#: The yes-or-no question is one read, so a slow Console must not hold a click.
+_AI_ALLOWED_TIMEOUT_SECONDS = 5.0
+
+
+async def ai_allowed_on_console(
+    *,
+    member: str | None = None,
+    member_proven: bool = False,
+    agent: str | None = None,
+    module_slug: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Console's ``POST /v1/ai/allowed`` door: may this org use AI now?
+
+    Task 6836. For a call that goes to a vendor directly, such as speech-to-text
+    (``acb_stt.gate`` is the one caller). It sends no content and no org: the
+    Console finds the org from the credential, or from the proven member.
+
+    Returns ``(status_code, body)`` for EVERY answer. A 200 holds
+    ``{"use_ai": true}``. It raises :class:`ConsoleRouterUnavailable` only when no
+    answer came. The credential path is the chat client's, exactly. There is no
+    retry, because the caller treats "no answer" as "do not spend"."""
+    if not router_is_wired():
+        raise ConsoleRouterUnavailable("unwired")
+    base = get_settings().customer_console_url.strip().rstrip("/")
+    chosen = router_credential()
+    if chosen is None:  # pragma: no cover - `router_is_wired` guards above
+        raise ConsoleRouterUnavailable("unwired")
+    kind, key = chosen
+    _require_proven_member_on_deployment(kind, member, member_proven)
+    headers = {"Authorization": f"Bearer {key}"}
+    headers.update(_attribution_headers(
+        member=member, agent=agent, module_slug=module_slug, run_id=None,
+        member_proven=member_proven,
+    ))
+    try:
+        async with _new_http_client(_AI_ALLOWED_TIMEOUT_SECONDS) as client:
+            response = await client.post(f"{base}/v1/ai/allowed", headers=headers)
+    except Exception as exc:
+        raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    return response.status_code, body if isinstance(body, dict) else {}
+
+
 class ConsoleRouterVerdict(Exception):
     """The Router ANSWERED a streamed request, and the answer was not 200.
 
