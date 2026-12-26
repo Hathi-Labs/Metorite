@@ -1570,7 +1570,8 @@ REPLACE_INPUT = "replace"
 #: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
 #: publish that migrates records. An answer holds the outputs only after such a call.
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
-                          "record_problems", "problem_count", "stale_views", "revealed", "lowered"})
+                          "record_problems", "problem_count", "stale_views", "stale_workflows",
+                          "revealed", "lowered"})
 
 #: STU-MCP S0. The key of the Studio step in ``whoami`` and ``read_playbook``.
 STUDIO_STEP_KEY = "studio_access"
@@ -10570,9 +10571,6 @@ _MIGRATE_CODES: Mapping[str, str] = {
     "draft_is_live": "This draft is live already, so it needs no migration." + _NOTHING,
     "batch_open": "A batch of this app is open. Let it end in Studio, then make a new backup."
                   + _NOTHING,
-    "installs_behind": "The organization or a group installed this app, and that install keeps the"
-                       " old version. The old version cannot run on the new tables. Ask the member"
-                       " to remove these installs in Studio first." + _NOTHING,
     "too_large": "This app holds too much data for one migration." + _NOTHING,
     "too_slow": "The migration took too long, so it stopped. Try once more later. When it"
                 " stops again, the app holds too many records for one migration." + _NOTHING,
@@ -10635,7 +10633,7 @@ _STUDIO_PUBLISH_OUTPUT: dict[str, Any] = _object({
 
 # S3b-2. No one is required: an answer holds them only after a call with backup_id.
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
-    "state": {"type": "string", "enum": ["running", "done", "refused"]},
+    "state": {"type": "string", "enum": ["running", "done", "refused", "prepared"]},
     "migrated": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL,
         **{k: {"type": "integer"} for k in ("kept", "changed", "added", "removed")}})},
@@ -10644,6 +10642,8 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {
         "field": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA})},
     "problem_count": {"type": "integer"},
     "stale_views": {"type": "array", "items": _object({
+        "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
+    "stale_workflows": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
     # SHARE-2c-2. Who can read a sensitive field now. The role `*` is each member who reaches the app.
     "revealed": {"type": "array", "items": _object(
@@ -10722,6 +10722,9 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
                          "name": untrusted(v.get("name")) or untrusted("")}
                         for v in _dicts(body.get("stale_views"))],
+        "stale_workflows": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
+                             "name": untrusted(v.get("name")) or untrusted("")}
+                            for v in _dicts(body.get("stale_workflows"))],
     }
 
 
@@ -10802,6 +10805,9 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     number = version.get("version") if isinstance(version, dict) else None
     if not isinstance(number, int) or isinstance(number, bool):
         raise ToolError(TEXT_BUSY)
+    if move and out.get("state") == "prepared":
+        return {**_publish_refused(pid, "not_valid", []), "reason": None, "version": number,
+                **_migrate_out("prepared", out)}
     behind = out.get("installs_behind")
     shared = out.get("shared_people")
     screens = out.get("unchecked_screens")
@@ -10836,8 +10842,14 @@ _MIGRATE_NOTE = (
     " nothing changes. With state running, repeat the same call until state is done."
     " record_problems names each record that does not fit. Name a table in remove_objects only"
     " when the member agrees that its records go. stale_views lists the saved views that name a"
-    " table or a field that is gone. revealed names each sensitive field that a role can read now,"
-    " and lowered each field that is less protected. Tell the member about them.")
+    " table or a field that is gone, and stale_workflows lists such workflows. An empty name is"
+    " a workflow of another member. revealed names each sensitive field that a role can read now,"
+    " and lowered each field that is less protected. With state prepared, that starts at the"
+    " press. Tell the member about them. State prepared"
+    " says that the organization or a group installed the app: the version waits, and nothing is"
+    " live. Ask the member to open studio_url and to press Publish there. You cannot do it for"
+    " them. When a record changes before the press, Studio refuses it, and nothing changes. Then"
+    " start again from a new backup.")
 
 STUDIO_PUBLISH = Tool(
     name="studio_publish",
@@ -11291,9 +11303,9 @@ _RESTORE_CODES: Mapping[str, str] = {
     "key_used": "This idempotency_key named another restore. Send a new one.",
     "restore_stopped": "The restore stopped. Send a new idempotency_key to try again." + _STILL,
     "batch_open": "A batch of this app is open. Let it end in Studio, then try again." + _STILL,
-    "installs_behind": "The organization or a group installed this app, and that install keeps"
-                       " another version. Ask the member to remove these installs in Studio"
-                       " first." + _STILL,
+    "installs_behind": "The organization or a group installed this app, so the member restores it"
+                       " and not an agent. Ask the member to open the app in Studio and to press"
+                       " Restore in Backups." + _STILL,
     "append_only": "An append-only table came or changed after this backup, and it does not fit the"
                    " old version. Its records may not go." + _STILL,
     "org_full": "The organization has no room for the tables, the records or the indexes of the"
