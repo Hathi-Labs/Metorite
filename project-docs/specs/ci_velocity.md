@@ -1685,7 +1685,7 @@ because no record shows what the child reads. The batch of main runs every test,
 entry turns main red and does not stay hidden. The nightly timing refresh (CIV-33b) measures the
 new and the edited scan tests. An R8 scan test needs `scripts/dev_db.sh` and a run by hand.
 
-**Result.** 539 of 553 scan tests have an entry, and 445 of them are not SAFETY. A replay of the last 400
+**Result.** 536 of 553 scan tests have an entry, and 443 of them are not SAFETY. A replay of the last 400
 commits of main gives the recorded time of the scan tests that are not SAFETY:
 
 | Commit | Before | With the map (mean) |
