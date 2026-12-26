@@ -123,6 +123,7 @@
     "revoke_agent_connection",
     "search_team_chats",
     "team_chats_day",
+    "open_team_chat_file",
     "set_chat_history",
     "set_github_repo_issues",
     "set_mcp_server",

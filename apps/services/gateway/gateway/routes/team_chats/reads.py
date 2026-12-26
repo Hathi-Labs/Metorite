@@ -20,8 +20,9 @@ admin who is not named for a group gets the 404 of an unknown id.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query, Request
@@ -36,7 +37,7 @@ from gateway.routes.team_chats.core import (
     router,
 )
 from gateway.routes.team_chats.upload import read_json
-from gateway.team_channels import chat_messages, insights, wa_link
+from gateway.team_channels import chat_messages, files, insights, wa_link
 from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.store import clean_text
@@ -62,15 +63,21 @@ class Search(BaseModel):
     after: str | None = Field(None, max_length=_MAX_ID)
     before: str | None = Field(None, max_length=_MAX_ID)
     before_id: str | None = Field(None, max_length=_MAX_ID)
+    #: FILES-3a: only the messages with a file, of any kind or of one kind.
+    files: Literal["any", "image", "video", "audio", "document"] | None = None
 
 
 def _no_message() -> HTTPException:
     return refuse(404, "no_message", "This message is not here any more.")
 
 
-def _row(m: ChatMessage) -> dict[str, Any]:
+def _row(m: ChatMessage, found: Mapping[str, files.FileFacts]) -> dict[str, Any]:
+    """One message. *found* holds the file of each message that has one."""
+    f = found.get(m.id)
     return {"id": m.id, "sent_at": m.sent_at, "kind": m.kind, "sender": m.sender,
-            "body": m.body, "media_name": m.media_name, "voice": m.voice, "edited": m.edited}
+            "body": m.body, "media_name": m.media_name, "voice": m.voice, "edited": m.edited,
+            "file": None if f is None else {"id": f.id, "state": f.state, "kind": f.kind,
+                                            "mime": f.mime, "size": f.size}}
 
 
 @router.get("", summary="The team chats that you see")
@@ -90,13 +97,13 @@ async def _search(request: Request, user: UserContext) -> dict[str, Any]:
         asked = None
     if asked is None:
         # Outside the `except`: the text of that error holds the words.
-        raise refuse(422, "bad_search", "A search holds q, sender, chat, after, before "
-                                        "and before_id, with 200 characters at most.")
+        raise refuse(422, "bad_search", "A search holds q, sender, chat, after, before, "
+                                        "before_id and files, with 200 characters at most.")
     # `clean_text` takes a NUL out. Else a search for one NUL has no word left
     # in the statement, and it gives every message.
     q, sender, chat = (clean_text(v or "", chat_messages.MAX_QUERY).strip()
                        for v in (asked.q, asked.sender, asked.chat))
-    if not q and not sender:
+    if not q and not sender and not asked.files:
         raise refuse(422, "no_words", "Type a word or the name of a person.")
     after, before = moment(asked.after), moment(asked.before)
     async with tenant_session() as db:
@@ -104,12 +111,13 @@ async def _search(request: Request, user: UserContext) -> dict[str, Any]:
                     else await readable_channels(db, user.email or ""))
         found = await chat_messages.search(
             db, channels, q=q, sender=sender, after=after, before=before,
-            before_id=asked.before_id or None)
-    if found is None:
-        raise _no_message()
+            before_id=asked.before_id or None, files=asked.files)
+        if found is None:
+            raise _no_message()
+        with_file = await files.of_messages(db, channels, (m.id for m in found.messages))
     titles = {c.id: c.title for c in channels}
     return {
-        "messages": [{**_row(m), "chat_id": m.channel_id, "chat_title": titles[m.channel_id]}
+        "messages": [{**_row(m, with_file), "chat_id": m.channel_id, "chat_title": titles[m.channel_id]}
                      for m in found.messages],
         "read_back_to": found.read_back_to,
         "more": found.more,
@@ -148,9 +156,10 @@ async def read_team_chat(
                 raise _no_message()
             holes = await chat_messages.read_holes(
                 db, channel, page, before=before, after=after)
+            with_file = await files.of_messages(db, (channel,), (m.id for m in page.messages))
         return {
             "chat": {"id": channel.id, "title": channel.title, "kind": channel.kind},
-            "messages": [_row(m) for m in page.messages],
+            "messages": [_row(m, with_file) for m in page.messages],
             "has_older": page.has_older, "has_newer": page.has_newer,
             # Where messages may be missing (TC-8a). A closed hole is not here.
             "holes": [{"from": h.from_at, "to": h.to_at} for h in holes],
@@ -215,6 +224,8 @@ async def read_team_chats_day(
             channels = await readable_channels(db, user.email or "")
             days = await chat_messages.read_day(db, channels, since, until, messages=messages)
             found = await insights.read_day(db, channels, since, until)
+            with_file = await files.of_messages(
+                db, channels, (m.id for d in days.values() for m in d.messages))
             live = set(await wa_link.linked_channels(db)) if channels else set()
         chats: list[dict[str, Any]] = []
         for c in channels:
@@ -225,7 +236,7 @@ async def read_team_chats_day(
                 "items": [_item(i, words=messages) for i in found.get(c.id, ())],
             }
             if messages:
-                row["messages"] = [_row(m) for m in day.messages]
+                row["messages"] = [_row(m, with_file) for m in day.messages]
                 row["left_out"] = max(day.count - len(day.messages), 0)
             chats.append(row)
         chats.sort(key=lambda r: (-r["message_count"], r["title"].casefold(), r["id"]))

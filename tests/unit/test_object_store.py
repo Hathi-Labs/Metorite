@@ -27,6 +27,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -301,6 +302,44 @@ class _Stall:
 
     def free(self) -> None:
         self._go_on.set()
+
+
+def _no_answer(kind: str) -> Exception:
+    """What botocore raises when a store stops. The first three hold a
+    ``response`` of None, and the text can hold the URL with the key."""
+    from botocore import exceptions as boto
+
+    url = f"https://store.example/{ORG_A}/studio-files/the-key"
+    return {"timeout": lambda: boto.ReadTimeoutError(endpoint_url=url),
+            "broken": lambda: boto.ResponseStreamingError(error=url),
+            "closed": lambda: boto.ConnectionClosedError(endpoint_url=url),
+            "refused": lambda: boto.EndpointConnectionError(endpoint_url=url, error=url)}[kind]()
+
+
+@pytest.mark.parametrize("kind", ["timeout", "broken", "closed", "refused"])
+@pytest.mark.parametrize("op", ["get", "body", "put", "head", "delete", "open"])
+async def test_a_store_that_stops_is_a_store_error_with_no_key(
+        cfg, org_a, monkeypatch, op, kind) -> None:
+    """FILES-2 (task 6748). Mutation: read ``exc.response`` with no test for
+    None. Each case but ``refused`` is then an AttributeError, and its
+    traceback can hold the key."""
+    import traceback
+
+    def stops(*_a: Any, **_kw: Any) -> Any:
+        raise _no_answer(kind)
+
+    body = {"ContentLength": 3, "Body": SimpleNamespace(read=stops, close=lambda: None)}
+    client = SimpleNamespace(
+        get_object=(lambda **_kw: body) if op == "body" else stops,
+        put_object=stops, head_object=stops, delete_object=stops)
+    monkeypatch.setattr(store, "_CREDS", SimpleNamespace(client=lambda: client))
+    key = f"{ORG_A}/studio-files/{uuid.uuid4().hex}"
+    calls = {"put": lambda: store.put_bytes("studio-files", b"x"), "head": lambda: store.head(key),
+             "delete": lambda: store.delete(key), "open": lambda: store.iter_chunks(key)}
+    with pytest.raises(store.ObjectStoreError) as got:
+        await calls.get(op, lambda: store.get_bytes(key))()
+    assert type(got.value) is store.ObjectStoreError
+    assert "the-key" not in "".join(traceback.format_exception(got.value))
 
 
 def _stalled_call(op: str, stall: _Stall, monkeypatch) -> Any:

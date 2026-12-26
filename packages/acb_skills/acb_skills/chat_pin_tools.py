@@ -49,6 +49,7 @@ Fences: ``tests/unit/test_chat_pin_tool.py`` and
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from urllib.parse import quote
 
@@ -217,6 +218,48 @@ async def _send(
     except Exception:
         body = None
     return int(resp.status_code), body
+
+
+#: The times of :func:`_send_bytes`. The gateway waits up to 10 seconds for a
+#: place, and it ends an answer after 120 seconds (``routes/team_chats/file_reads.py``).
+BYTES_FIRST_S = 30.0
+BYTES_TOTAL_S = 130.0
+
+
+async def _send_bytes(path: str, member: str, most: int) -> tuple[int, Any]:
+    """GET the bytes of *path* as *member*, with the two identity headers of
+    :func:`_send`. Returns 200 and the bytes, or another status and its JSON
+    body. A body over *most* bytes, one that ends early and each fault give
+    status 0, so a part of a file never passes as the file. Never raises."""
+    headers = {**internal_auth_headers(), "X-User-Email": member,
+               "Accept-Encoding": "identity"}
+    out = bytearray()
+    try:
+        async with (
+            asyncio.timeout(BYTES_TOTAL_S),
+            httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
+                              timeout=httpx.Timeout(TIMEOUT_S, read=BYTES_FIRST_S)) as client,
+            client.stream("GET", path, headers=headers) as resp,
+        ):
+            status = int(resp.status_code)
+            if status != 200:
+                await resp.aread()
+                try:
+                    return status, resp.json()
+                except ValueError:
+                    return status, None
+            async for part in resp.aiter_bytes():
+                out += part
+                if len(out) > most:
+                    _log.warning("chat_pin_tool.bytes_too_many")
+                    return 0, None
+            if resp.headers.get("content-length") != str(len(out)):
+                _log.warning("chat_pin_tool.bytes_cut")
+                return 0, None
+    except Exception as exc:
+        _log.warning("chat_pin_tool.request_failed", error=type(exc).__name__)
+        return 0, None
+    return 200, bytes(out)
 
 
 def _detail(body: Any) -> str:

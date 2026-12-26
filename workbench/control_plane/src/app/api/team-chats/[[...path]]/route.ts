@@ -10,6 +10,8 @@
  * - POST   /api/team-chats/search          search the messages (JSON)
  * - GET    /api/team-chats/{id}/messages   one page of a group
  * - GET    /api/team-chats/{id}/insights   what happened in a group
+ * - GET    /api/team-chats/{id}/files      the files of a group
+ * - GET    /api/team-chats/{id}/files/{file}/content   the bytes of one file
  * - GET    /api/team-chats/my-day          the three items of My Day
  * - POST   /api/team-chats/insights/{id}/not-needed   hide one of them
  * - POST   /api/team-chats/insights/{id}/task         make a task from one (JSON)
@@ -31,6 +33,9 @@
  * URL, no log and no history. It is a read: it waits as a read does, and a
  * connection that the gateway refused is tried again.
  *
+ * The bytes of a file pass as a stream, with {@link FILE_HEADERS} only. The
+ * gateway picks the type, and it lets a browser show a safe type only (§7.15.6).
+ *
  * Each answer is `no-store`: it can hold the words of a group.
  */
 import { NextRequest, NextResponse } from "next/server";
@@ -45,6 +50,17 @@ const NO_STORE = { "Cache-Control": "no-store" };
 /** Longer than `IMPORT_S` (170 s) of the gateway's `routes/team_chats/imports.py`. */
 const UPLOAD_MS = 180_000;
 const CALL_MS = 30_000;
+/** 16 MB on a slow line. The wait ends the stream too. */
+const FILE_MS = 180_000;
+
+/** What a file answer keeps of the headers of the gateway. */
+const FILE_HEADERS = [
+  "Content-Type",
+  "Content-Disposition",
+  "Content-Length",
+  "X-Content-Type-Options",
+  "Content-Security-Policy",
+];
 
 /** `MAX_BODY_BYTES` of the gateway's `routes/team_chats/upload.py`. */
 const MAX_UPLOAD_BYTES = 30 * 1024 * 1024 + 512 * 1024;
@@ -67,6 +83,21 @@ function upstreamUrl(path: string[], req: NextRequest): string {
     : `${GATEWAY_URL}/team-chats`;
   const qs = req.nextUrl.searchParams.toString();
   return qs ? `${base}?${qs}` : base;
+}
+
+/** True for `{chat}/files/{file}/content`, the one path that answers bytes. */
+function isFilePath(method: Method, path: string[]): boolean {
+  return method === "GET" && path.length === 4 && path[1] === "files" && path[3] === "content";
+}
+
+/** The bytes of a file, not read here. */
+function fileAnswer(res: Response): NextResponse {
+  const headers = new Headers({ "Cache-Control": "private, no-store" });
+  for (const name of FILE_HEADERS) {
+    const value = res.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return new NextResponse(res.body, { status: 200, headers });
 }
 
 /** The bytes of an upload, with its boundary, or a refusal. */
@@ -105,6 +136,7 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
   // A new group, or a later file of one. Each other POST is JSON.
   const isUpload =
     method === "POST" && (path.length === 0 || (path.length === 2 && path[1] === "import"));
+  const isFile = isFilePath(method, path);
   const extra: Record<string, string> = {};
   let body: BodyInit | undefined;
   if (isUpload) {
@@ -126,10 +158,14 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
       headers: await gatewayHeaders(extra),
       body,
       cache: "no-store",
-      signal: AbortSignal.timeout(isUpload ? UPLOAD_MS : CALL_MS),
+      signal: AbortSignal.timeout(isUpload ? UPLOAD_MS : isFile ? FILE_MS : CALL_MS),
     };
     // A search changes nothing, so a second try is harmless.
     const res = await gatewayFetch(upstreamUrl(path, req), init, isSearch ? { retry: true } : {});
+    // A disposition says that these are the bytes. A refusal has none.
+    if (isFile && res.status === 200 && res.headers.has("Content-Disposition")) {
+      return fileAnswer(res);
+    }
     const answer = await res.json().catch(() => null);
     if (answer === null) {
       return refusal(res.ok ? 502 : res.status, "no_answer", "The server did not answer. Try again.");

@@ -36,6 +36,10 @@ type stateFields struct {
 	VoiceSent      int    `json:"voice_sent,omitempty"`
 	VoiceLost      int    `json:"voice_lost,omitempty"`
 	LastVoiceError string `json:"last_voice_error,omitempty"`
+	// The same for the photos and the files.
+	FileSent      int    `json:"file_sent,omitempty"`
+	FileLost      int    `json:"file_lost,omitempty"`
+	LastFileError string `json:"last_file_error,omitempty"`
 	// Announced is true once the gateway took the event `paired` of this
 	// device with a signed answer (rule 10). No message goes before it.
 	Announced bool `json:"announced"`
@@ -163,17 +167,20 @@ func (s *state) notTaken(code string) {
 	s.mu.Unlock()
 }
 
-func (s *state) voiceSent() {
+// fetched counts one voice note or one file. An empty code says that the
+// gateway took it.
+func (s *state) fetched(voice bool, code string) {
 	s.mu.Lock()
-	s.now.VoiceSent++
-	s.mu.Unlock()
-	s.save()
-}
-
-func (s *state) voiceLost(code string) {
-	s.mu.Lock()
-	s.now.VoiceLost++
-	s.now.LastVoiceError = code
+	sent, lost, last := &s.now.FileSent, &s.now.FileLost, &s.now.LastFileError
+	if voice {
+		sent, lost, last = &s.now.VoiceSent, &s.now.VoiceLost, &s.now.LastVoiceError
+	}
+	if code == "" {
+		*sent++
+	} else {
+		*lost++
+		*last = code
+	}
 	s.mu.Unlock()
 	s.save()
 }

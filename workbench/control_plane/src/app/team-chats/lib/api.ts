@@ -37,6 +37,15 @@ export interface TeamChat {
   readers?: ChatReader[];
 }
 
+/** The file of a message (FILES-2). Only a `stored` one has the last three. */
+export interface ChatFile {
+  id: string;
+  state: "stored" | "too_large" | "org_full" | "failed";
+  kind: "image" | "video" | "audio" | "document" | null;
+  mime: string | null;
+  size: number | null;
+}
+
 export interface ChatMessage {
   id: string;
   sent_at: string;
@@ -47,6 +56,8 @@ export interface ChatMessage {
   /** What became of a voice note (TC-8d). An older gateway gives none. */
   voice?: string | null;
   edited: boolean;
+  /** An older gateway gives none. */
+  file?: ChatFile | null;
 }
 
 export interface MessagePage {

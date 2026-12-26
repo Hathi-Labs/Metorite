@@ -48,12 +48,12 @@ the tenant wrapper (R5). Fences: ``tests/unit/test_tool_packs_registry.py``,
 from __future__ import annotations
 
 import asyncio
-import copy
-import inspect
 import contextlib
 import contextvars
+import copy
 import functools
 import hashlib
+import inspect
 import json
 import re
 import sys
@@ -2873,7 +2873,7 @@ _CHAT_THREADS_DELEGATION_REFUSED = (
 #: owner (``org-admin``) has no persona text, and it never runs as an agent.
 #: Fences: ``tests/unit/test_team_chats_pack.py`` and
 #: ``tests/unit/test_team_chats_pack_r8.py``.
-_TEAM_CHATS_RULES = """TEAM CHAT TOOLS. You hold four reads of the company's group chats, such as its
+_TEAM_CHATS_RULES = """TEAM CHAT TOOLS. You hold five reads of the company's group chats, such as its
 WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
 - list_team_chats lists the groups that this member reads, and the days that each
   history covers. search_team_chats finds messages by words, by person and by day.
@@ -2906,6 +2906,14 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
 - "Show me the message": search for the word, and for its other words, such as date,
   shift, postpone, kal, parso, agle hafte. Then give the message as it stands, with its
   link.
+- "Which photos did Arun send in Dispatch on Monday?", "the PDF from the group":
+  search with files (any, image, video, audio or document), and with the person, the
+  group and the days. Each row says what the file is, or why it is not kept.
+  A voice note is a message and no file, so look for it by its person and its day.
+- "What does that PDF say?", "read the photo": open_team_chat_file with the link of the
+  message. It gives the words of a PDF, a scan, an Office file and a picture. Give a
+  question only for a picture, and only when its words are not enough, because a look
+  at a picture costs AI credits. Then answer with the link of the message.
 - People mix Hindi and English, and they spell freely. Before you say that a thing was
   not said, search with at least two other words: tomorrow and kal, send and bhej,
   dispatch and nikal, paid and payment or paisa, late and der.

@@ -1597,8 +1597,9 @@ def pdf_filename(name: str) -> str:
     return f"{stem[:120]}.pdf"
 
 
-def attachment_disposition(filename: str) -> str:
-    """A ``Content-Disposition: attachment`` value that survives any name.
+def attachment_disposition(filename: str, *, inline: bool = False) -> str:
+    """A ``Content-Disposition`` value that survives any name. With *inline* the
+    browser may show the file, else it downloads.
 
     The plain ``filename`` carries an ASCII copy for old clients. ``filename*``
     carries the real name, UTF-8 and percent-encoded (RFC 6266), so a report
@@ -1606,7 +1607,8 @@ def attachment_disposition(filename: str) -> str:
     """
     ascii_name = filename.encode("ascii", "replace").decode("ascii").replace("?", "_")
     ascii_name = _UNSAFE_NAME.sub("_", ascii_name)
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+    how = "inline" if inline else "attachment"
+    return f"{how}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
 
 
 __all__ = [

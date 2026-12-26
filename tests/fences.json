@@ -858,6 +858,8 @@
       "tests/unit/test_team_channel_write_as_asker_r8.py",
       "tests/unit/test_team_chats_day_push_r8.py",
       "tests/unit/test_team_chats_day_r8.py",
+      "tests/unit/test_team_chats_files_r8.py",
+      "tests/unit/test_team_chats_files_read_r8.py",
       "tests/unit/test_team_chats_forget_r8.py",
       "tests/unit/test_team_chats_guards_r8.py",
       "tests/unit/test_team_chats_holes_r8.py",
