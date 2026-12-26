@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 222
+-- Tables in this phase: 223
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -2280,6 +2280,13 @@ ALTER TABLE workflow_channel_post_levels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE workflow_channel_post_levels FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS workflow_channel_post_levels_tenant_isolation ON workflow_channel_post_levels;
 CREATE POLICY workflow_channel_post_levels_tenant_isolation ON workflow_channel_post_levels
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE workflow_http_hosts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workflow_http_hosts FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS workflow_http_hosts_tenant_isolation ON workflow_http_hosts;
+CREATE POLICY workflow_http_hosts_tenant_isolation ON workflow_http_hosts
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

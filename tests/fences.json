@@ -904,6 +904,7 @@
       "tests/unit/test_workflow_stop_r8.py",
       "tests/unit/test_workflows_author_gate_r8.py",
       "tests/unit/test_workflows_connections_r8.py",
+      "tests/unit/test_workflows_http_allow_list_r8.py",
       "tests/unit/test_workflows_human_step_r8.py",
       "tests/unit/test_workflows_lifecycle_rls_r8.py",
       "tests/unit/test_workflows_record_offer_r8.py",

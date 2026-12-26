@@ -140,9 +140,11 @@ from gateway.routes.workflows.engine.handlers import (
 from gateway.routes.workflows.engine.runner import WORKFLOW_STOPPED, execute_workflow
 from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE, safe_services
 from gateway.routes.workflows.tools import (
+    HTTP_REQUEST,
     NOTIFY_ACTIVITY,
     NOTIFY_WHATSAPP,
     execute_tool,
+    http_request,
     notify_activity,
     notify_owner_whatsapp,
 )
@@ -562,6 +564,10 @@ def _tool_runner(workflow_id: str, organization_id: str | None) -> Any:
             # The feed is keyed for each tenant (H-201c): the run's org,
             # never the ambient value, which a scheduled run does not have.
             return await notify_activity(args, actor, organization_id=organization_id)
+        if action == HTTP_REQUEST:
+            # FO-62a: the run's org picks the list of allowed hosts. A run with
+            # no org goes here too, so that the check can refuse it.
+            return await http_request(args, actor, organization_id=organization_id)
         if action != NOTIFY_WHATSAPP:
             return await execute_tool(action, args, actor)
         if not workflow_id:

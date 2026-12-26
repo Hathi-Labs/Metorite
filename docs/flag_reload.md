@@ -3218,6 +3218,15 @@ gateway reads it, so the env file of the edge does not need it. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
 preview of WA-C4b.
 
+`WORKFLOW_HTTP_ALLOWLIST_ORGS` restricts the workflow step `http.request` to the
+allowed hosts of the org (`workflows_app.md` §16.6, FO-62, task 4476). For each
+listed org, a call to a host off the list fails with a reason. An empty list
+refuses each host, so an admin fills the list before the flip. `*` lists every
+org, and the default is empty. Empty lets a step call any public host. While the
+flag lists any org, a call with no org is refused. Its one reader is
+`gateway.routes.workflows.core.http_allowlist_on`, and each call asks it. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts
 no new node after a disable, and the run ends `cancelled`. A resume of a paused

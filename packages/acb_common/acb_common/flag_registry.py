@@ -4064,6 +4064,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_wa_reauth_r8.py.
     whatsapp_reauth_orgs: str = ""
 
+    # FO-62 (workflows_app.md section 16.6, task 4476): the orgs whose workflow
+    # step `http.request` calls only a host on the list of the org. An empty
+    # list refuses each host, so an admin fills the list before the flip. `*`
+    # is every org. While the flag lists any org, a call with no org is refused.
+    # Empty, the default, lets a step call any public host. The one reader is
+    # `gateway.routes.workflows.core.http_allowlist_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fence:
+    # tests/unit/test_workflows_http_allow_list_r8.py.
+    workflow_http_allowlist_orgs: str = ""
+
     # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
     # workflow run that is running. The engine starts no new node, and a
     # resume of a paused run of a disabled workflow starts nothing. Empty, the

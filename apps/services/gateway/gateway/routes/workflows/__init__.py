@@ -20,6 +20,7 @@ from gateway.routes.workflows import safe_test as _safe_test  # noqa: F401
 from gateway.routes.workflows import publish as _publish  # noqa: F401
 from gateway.routes.workflows import channel_post_level as _channel_post_level  # noqa: F401
 from gateway.routes.workflows import channel_post_view as _channel_post_view  # noqa: F401
+from gateway.routes.workflows import http_hosts as _http_hosts  # noqa: F401
 from gateway.routes.workflows import copilot as _copilot  # noqa: F401
 from gateway.routes.workflows import crud as _crud  # noqa: F401
 from gateway.routes.workflows.core import router
