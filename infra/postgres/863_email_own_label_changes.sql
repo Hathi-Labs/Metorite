@@ -4,7 +4,7 @@
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §6.6.1 · R1 · R5 · R6.
 --
--- R1: main holds 861 on 2026-12-26, and PR 5110 holds 862.
+-- R1: main held 861 on 2026-12-26, and PR 5110 brought 862.
 --   Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: the label learner compares our copy of a mail with the read of a sync.

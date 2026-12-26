@@ -146,8 +146,8 @@ class FlagRegistry(BaseSettings):
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. On, the chat tools `agent_places`, `start_agent`,
-    # `agent_sessions` and `stop_agent` work in the member's own chat. Each
-    # start and each stop shows one card first. Off, no chat holds the tools, and
+    # `agent_sessions`, `stop_agent`, `stopped_agents` and `restart_agents` work in
+    # the member's own chat. Each start and each stop shows one card first. Off, no chat holds the tools, and
     # their pack is hidden (`tool_packs.hidden_packs`). The one reader is
     # `acb_common.agent_chat_start_flag.agent_chat_start_on`. A SIGHUP reload
     # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
@@ -3812,6 +3812,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_team_chats_day_push_r8.py, tests/unit/test_flag_reload.py.
     team_chats_day_push_orgs: str = ""
 
+    # ── The photos and the files of a linked group (FILES-1a, task 6748) ────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS and TEAM_CHATS_CONNECT_ORGS on
+    # too, the gateway asks the link service for each photo and file of a
+    # linked group, and keeps it. Off, no file is asked for, and the door of
+    # the files answers a signed 404. The one reader is
+    # `gateway.team_channels.flags.team_chats_files_allowed`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Never `*` while OBJECT_STORE_ENABLED is off,
+    # because the bytes then go to Postgres. Fences:
+    # tests/unit/test_team_chats_files_r8.py, tests/unit/test_flag_reload.py.
+    team_chats_files_orgs: str = ""
+
     # ── Team chats off for one company (TC-L8, task 6174) ───────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty closes no
@@ -4253,6 +4267,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     team_channels_orgs
     team_chats_connect_orgs
     team_chats_day_push_orgs
+    team_chats_files_orgs
     team_chats_off_orgs
     team_chats_orgs
     team_chats_reply_orgs

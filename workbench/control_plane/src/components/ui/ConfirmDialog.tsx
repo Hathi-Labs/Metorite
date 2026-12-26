@@ -69,6 +69,8 @@ export interface ConfirmDialogProps {
   /** A Lucide name for the heading and the confirm button. */
   icon?: string;
   busy?: boolean;
+  /** The dialog still reads a fact that the answer needs. Only the confirm button waits. */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -87,6 +89,7 @@ export default function ConfirmDialog({
   children,
   icon = "Trash2",
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -152,6 +155,7 @@ export default function ConfirmDialog({
           size="sm"
           icon={words.icon}
           loading={busy}
+          disabled={confirmDisabled}
           onClick={onConfirm}
           data-confirm=""
         >

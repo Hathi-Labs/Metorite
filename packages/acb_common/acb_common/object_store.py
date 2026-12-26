@@ -411,13 +411,19 @@ def _cap(max_bytes: int | None) -> int:
     return min(limit, max_bytes) if max_bytes else limit
 
 
+def _code_of(exc: Exception) -> str:
+    """The code of the store, or "". An error of the connection holds a
+    ``response`` of None: the store gave no answer."""
+    response = getattr(exc, "response", None) or {}
+    return str(response.get("Error", {}).get("Code", ""))
+
+
 def _missing(exc: Exception) -> bool:
-    code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", ""))
-    return code in ("404", "NoSuchKey", "NotFound")
+    return _code_of(exc) in ("404", "NoSuchKey", "NotFound")
 
 
 def _fail(op: str, exc: Exception) -> ObjectStoreError:
-    code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", "")) or type(exc).__name__
+    code = _code_of(exc) or type(exc).__name__
     _log.warning("object_store.failed", op=op, code=code)
     return ObjectStoreError(f"the object store refused {op}: {code}")
 
@@ -507,17 +513,18 @@ async def put_file(
 def _sync_get(key: str, max_bytes: int) -> bytes:
     try:
         obj = _CREDS.client().get_object(Bucket=_bucket(), Key=key)
+        if int(obj.get("ContentLength") or 0) > max_bytes:
+            obj["Body"].close()
+            raise ObjectTooLarge("the object is over the cap of get_bytes; use iter_chunks")
+        # The store can also stop in the middle of the body.
+        data = obj["Body"].read(max_bytes + 1)
+        obj["Body"].close()
     except ObjectStoreError:
         raise
     except Exception as exc:
         if _missing(exc):
             raise ObjectNotFound("no object at that key") from None
         raise _fail("get", exc) from None
-    if int(obj.get("ContentLength") or 0) > max_bytes:
-        obj["Body"].close()
-        raise ObjectTooLarge("the object is over the cap of get_bytes; use iter_chunks")
-    data = obj["Body"].read(max_bytes + 1)
-    obj["Body"].close()
     if len(data) > max_bytes:
         raise ObjectTooLarge("the object is over the cap of get_bytes; use iter_chunks")
     return data

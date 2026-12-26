@@ -7,11 +7,11 @@
   },
   "projects_pack": {
    "system_sha256": "ac854139ab3bc77712fff8e989f6bc20a0ef5f236159558b494e8d66a90ab9ec",
-   "tools_sha256": "aba8de57f05d18a366e25e8e0f248c0225e3d9075eb262f5caf94ae5cca07d58"
+   "tools_sha256": "ce61f519d9940df4af1d0189bf8fb67598b5c65d7cce96a577a8feae9a3f5e37"
   },
   "studio_surface": {
    "system_sha256": "a47a4474898b95291c470ce90b670e88150402d0cd7d1fa3c1c08d2791a85a00",
-   "tools_sha256": "de15f918b9a21753ea973e2c0b3c80f7d0b63f0aa56ffc58748804ee9b836b83"
+   "tools_sha256": "078121f2706200b5d4cb0ba4255d005748a23b47892189d3aa3d981ee8f92893"
   }
  }
 }
