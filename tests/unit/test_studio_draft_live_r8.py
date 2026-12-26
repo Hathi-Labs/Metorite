@@ -135,7 +135,7 @@ async def go_live(db: Any, member: str, package_id: str, *,
         "id": package_id, "manifest": encoded, "notes": "", "m": member.strip().lower(),
         "sha": hashlib.sha256(encoded.encode()).hexdigest(), "files": held,
         "files_sha": None if held is None else hashlib.sha256(held.encode()).hexdigest(),
-        "rev": None})).first()
+        "rev": None, "prepared": None})).first()
     version = int(row[1])
     await db.execute(text(store._PUBLISH_POINT_SQL), {
         "m": member.strip().lower(), "id": package_id, "v": version})

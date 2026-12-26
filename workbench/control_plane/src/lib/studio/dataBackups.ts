@@ -8,6 +8,7 @@
  * Pure of React. Fence: `dataBackups.test.ts`.
  */
 import { serverMessage } from "./draftSave";
+import { opensAndCloses, type SensitiveChange } from "./sensitiveChange";
 
 export interface DataBackup {
   id: string;
@@ -21,6 +22,8 @@ export interface DataBackup {
   records: number;
   files: number;
   tables: number;
+  /** The version that waits for the owner (S3d), or null. */
+  preparedVersion: number | null;
 }
 
 export type BackupList = { kind: "rows"; rows: DataBackup[]; canRestore: boolean } | { kind: "off" } | { kind: "failed" };
@@ -34,6 +37,8 @@ export interface RestoreDone {
   keptTables: string[];
   /** The words of each field that came back with no index, such as "Title of Quote". */
   unindexed: string[];
+  /** What came back open or closed (S3f). */
+  change: SensitiveChange;
 }
 export type RestoreEnd =
   | { kind: "done"; done: RestoreDone }
@@ -46,6 +51,7 @@ export const LIST_FAILED = "The backups did not load. Check your connection, the
 export const RESTORE_UNKNOWN = "The server did not answer, so the restore may still run. Press Restore again to read its result.";
 export const RESTORE_LONG = "The restore still runs. Press Restore again in a moment to read its result.";
 export const RESTORE_REFUSED = "Studio could not restore the backup. Nothing changed. Try again in a moment.";
+export const OPENS_FAILED = "Studio could not read what this restore opens. Check your connection, then press Restore to try again.";
 export const DELETE_FAILED = "Studio could not delete the backup. Check your connection, then try again.";
 export const EMPTY_LINE = "No backups yet. An agent makes one before it changes the data of this app.";
 
@@ -70,6 +76,7 @@ export function parseBackup(raw: unknown): DataBackup | null {
     createdAt: text(raw.created_at) ?? "", expiresAt: text(raw.expires_at),
     records: whole(counts.record), files: whole(counts.file),
     tables: Array.isArray(raw.objects) ? raw.objects.length : 0,
+    preparedVersion: typeof raw.prepared_version === "number" ? raw.prepared_version : null,
   };
 }
 
@@ -101,7 +108,7 @@ const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go
 
 /** Start the restore, or read the job of `key`, until it ends. */
 export async function restoreBackup(
-  pkg: string, id: string, key: string,
+  pkg: string, { backupId: id, liveVersion }: Pick<RestoreChange, "backupId" | "liveVersion">, key: string,
   deps: { fetchImpl?: typeof fetch; wait?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
 ): Promise<RestoreEnd> {
   const { fetchImpl = fetch, wait = pause, signal } = deps;
@@ -111,7 +118,7 @@ export async function restoreBackup(
     let body: unknown;
     try {
       const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}/restore`), {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }), signal,
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, live_version: liveVersion }), signal,
       });
       status = res.status;
       body = await res.json().catch(() => null);
@@ -133,6 +140,7 @@ export async function restoreBackup(
           keptTables: (Array.isArray(body.kept_labels) ? body.kept_labels : []).map(text).filter((n): n is string => n !== null),
           unindexed: (Array.isArray(body.unindexed) ? body.unindexed : []).filter(isObject)
             .map((u) => text(u.label)).filter((l): l is string => l !== null),
+          change: opensAndCloses(body, "done"),
         },
       };
     }
@@ -140,6 +148,30 @@ export async function restoreBackup(
     await wait(POLL_MS);
   }
   return { kind: "unknown", message: RESTORE_LONG };
+}
+
+/** What the restore of one backup opens and closes, and the live version that it is true for. The press sends both. */
+export interface RestoreChange extends SensitiveChange { backupId: string; liveVersion: number }
+
+/** What a press of Restore does: nothing while a read runs, a new read when the box holds no read of THIS backup, else the restore. */
+export function restorePress(change: RestoreChange | null, rowId: string, running: boolean): RestoreChange | "wait" | "read" {
+  if (running) return "wait";
+  return change?.backupId === rowId ? change : "read";
+}
+
+/** Read what a restore of this backup opens and closes, for the owner before the press (S3f). Else the words of the failure. */
+export async function readRestore(pkg: string, id: string, fetchImpl: typeof fetch = fetch): Promise<RestoreChange | string> {
+  try {
+    const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}`));
+    const body: unknown = res.ok ? await res.json().catch(() => null) : null;
+    if (isObject(body) && isObject(body.restore) && typeof body.restore.live_version === "number") {
+      return { ...opensAndCloses(body.restore, "ahead"), backupId: id, liveVersion: body.restore.live_version };
+    }
+    // The backup can be gone. A 5xx says nothing, so its words are ours.
+    return (res.status >= 400 && res.status < 500 ? plain(serverMessage(await res.json().catch(() => null))) : null) ?? OPENS_FAILED;
+  } catch {
+    return OPENS_FAILED;
+  }
 }
 
 /** Null when the backup is gone. Else the words of the failure. */
@@ -179,6 +211,21 @@ export function expiryLine(b: DataBackup): string | null {
   return `${why}${b.expiresAt ? `Goes on ${day(b.expiresAt)}.` : "Stays until you delete it."}`;
 }
 
+/** The backup whose prepared version waits for the owner (S3d), or null. */
+export const preparedOf = (list: BackupList | null): string | null =>
+  list?.kind === "rows" ? list.rows.find((b) => b.preparedVersion !== null)?.id ?? null : null;
+
+/** How long the press of Publish waits for the list. */
+export const LIST_WAIT_MS = 2_000;
+
+/** The prepared version of now, for the press of Publish: an agent can prepare one while the page is open. A slow
+ * or failed list gives the one that the page knows. An app with no backups for this member asks nothing. */
+export async function freshPrepared(known: BackupList | null, load: () => Promise<BackupList>, wait: (ms: number) => Promise<void> = pause): Promise<string | null> {
+  if (known?.kind === "off") return null;
+  const got = await Promise.race([load(), wait(LIST_WAIT_MS).then(() => known)]);
+  return preparedOf(got?.kind === "failed" ? known : got);
+}
+
 /** A backup with no published version cannot come back. */
 export const canRestoreRow = (b: DataBackup): boolean => b.state === "ready" && b.appVersion !== null;
 
@@ -211,5 +258,5 @@ export function doneLine(d: RestoreDone): string {
     parts.push(`Your organization has no room for more indexes, so a search by these fields is slower or off: ${d.unindexed.join(", ")}.`);
   }
   if (d.staleViews.length > 0) parts.push(`Check these saved views: ${d.staleViews.join(", ")}.`);
-  return parts.join(" ");
+  return [...parts, ...d.change.opens, ...d.change.closes].join(" ");
 }

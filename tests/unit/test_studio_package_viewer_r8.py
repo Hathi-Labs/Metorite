@@ -1865,6 +1865,51 @@ def test_r8_can_and_the_door_count_each_version_that_reads_core_records(cworld, 
         "note": ["list", "get"], "slip": ["list", "get"]}
 
 
+def test_r8_a_version_that_waits_for_the_owner_closes_no_write_of_a_member(cworld) -> None:
+    """STU-MCP S3d. A prepared version that reads core records and raises a level is not
+    live, so the member still saves and no level moves. The press makes it count.
+    Mutations: drop ``_VERSION_WAS_LIVE`` from ``_VERSION_USES_SQL`` or from
+    ``_LEVEL_PARTS_SQL``, or drop its ``EXISTS``."""
+    from gateway.studio import packages_store
+
+    w = cworld
+
+    async def go() -> tuple[Any, ...]:
+        pid = await w.new_app()
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        body = _can_manifest(w.cmid, core=True)
+        note = next(o for o in body["objects"] if o["name"] == "note")
+        note["fields"][0]["sensitivity"] = "personal"
+        status, got = await _call("save_draft", w.a, OWEN, pid, payload=body)
+        assert status == 200, got
+        token = bind_tenant(w.a)
+        try:
+            known = await packages._catalog(_user(w.a, OWEN, STUDIO))
+        finally:
+            release_tenant(token)
+
+        async def seen() -> tuple[Any, ...]:
+            async with tenant_session(w.a) as db:
+                levels = await packages_store.declared_levels(db, OWEN, pid, 9)
+            return ((await _can(w, pid))["note"]["verbs"],
+                    await _verbs_of_the_door(w, pid, ANA, "note"), levels["note"].get("text"))
+
+        before = await seen()
+        async with tenant_session(w.a) as db:
+            version = await packages_store.publish_version(
+                db, OWEN, pid, "", catalog=known, live=False, studio_held=True)
+        waiting = await seen()
+        async with tenant_session(w.a) as db:
+            assert await packages_store.make_live(
+                db, OWEN, pid, version.version, catalog=known, studio_held=True)
+        return before, waiting, await seen()
+
+    before, waiting, live = _run(w, go)
+    assert "create" in before[0] and before[0] == before[1] and before[2] == "normal"
+    assert waiting == before
+    assert live == (["list", "get"], ["list", "get"], "personal")
+
+
 def test_r8_can_is_no_part_of_an_answer_with_the_flag_off_or_of_the_owner(
         cworld, monkeypatch) -> None:
     """Flag off, or another org on it: the answer of before, key for key. The owner

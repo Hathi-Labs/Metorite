@@ -180,6 +180,17 @@ function Ide({ pkg }: { pkg: string }) {
   // STU-MCP S3c: the backups of the data. The entry shows only when the server gives the list.
   const backups = useDataBackups(pkg);
   const [backupsOpen, setBackupsOpen] = useState(false);
+  /** The prepared version that the Publish box shows (S3d). Read at the press, and undefined while that read runs, so the draft never shows first. */
+  const [prepared, setPrepared] = useState<string | null | undefined>(null);
+  const publishSeq = useRef(0);
+  const openPublish = () => {
+    setPublishProblems([]);
+    setPrepared(undefined);
+    setPublishOpen(true);
+    // The newest press wins, so an older read never swaps the box.
+    const mine = ++publishSeq.current;
+    void backups.fresh().then((id) => { if (mine === publishSeq.current) setPrepared(id); });
+  };
   const backupItems = backups.shown ? [{ label: "Backups", icon: "DatabaseBackup", onSelect: () => setBackupsOpen(true) }] : [];
   const params = useSearchParams();
   const { isMobile } = useViewMode();
@@ -393,7 +404,7 @@ function Ide({ pkg }: { pkg: string }) {
       <Badge tone={live ? "success" : "warning"} size="xs">{live ? `Live v${draft.liveVersion}` : "Draft"}</Badge>
       <Button variant="primary" size={isMobile ? "icon" : "sm"} icon="Rocket" disabled={block !== null}
         aria-label={block ? `Publish. ${block}` : "Publish"} title={block ?? "Publish the saved draft"}
-        onClick={() => { setPublishProblems([]); setPublishOpen(true); }}>
+        onClick={openPublish}>
         {isMobile ? null : "Publish"}
       </Button>
       <Button variant="secondary" size="sm" icon="ExternalLink" href={previewHref(pkg, object ?? undefined)}>
@@ -505,7 +516,8 @@ function Ide({ pkg }: { pkg: string }) {
   );
   const dialog = (
     <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash} files={filesSeen}
-      liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}
+      liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={() => { watch.refresh(); void backups.load(); }}
+      preparedBackup={prepared}
       onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }}
       onReload={() => { editor.reload(); if (FILES_ON) files.reload(); }} />
   );
@@ -536,7 +548,7 @@ function Ide({ pkg }: { pkg: string }) {
         panel={{ problems: problems.filter((x) => !isEmptyHint(x)), connections: panel.lines, missing: panel.missing, failure: panel.failure, onRetry: refreshConns, retrying }}
         problemCount={problemCount - problems.filter(isEmptyHint).length} problemsOpen={problemsOpen} onProblemsOpen={setProblemsOpen}
         change={changeBar} changed={change.landed !== null} versions={versions}
-        publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}
+        publishBlock={block} onPublish={openPublish}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
         onAppView={() => {
           const qs = switchedQuery(params.toString());
@@ -611,7 +623,7 @@ function BuildBody() {
       </Frame>
     );
   }
-  return <Ide pkg={pkg} />;
+  return <Ide key={pkg} pkg={pkg} />;
 }
 
 export default function StudioBuildPage() {
