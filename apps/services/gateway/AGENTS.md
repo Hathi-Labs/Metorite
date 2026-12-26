@@ -1019,9 +1019,12 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
     - **BRAIN-11, the late records of a member** (`objects_store.late_timers` and `late_records`, `studio/late_records.py`). No migration and no route.
         - A timer joins when its rule names `warn_before`, `person` and `pause`. With no pause, a closed record would stay late for all time.
         - ⚠️ `_open_timer` is the ONE check of a timer, for the bell and for this read. A change of a right goes there, never in one of the two.
-        - ⚠️ `late_timers` is one statement for all apps, and it checks no right. Its answer never reaches a member. `late_records` checks each timer against the version that RUNS for the member, so a rule of a newer publish gives a viewer nothing.
+        - ⚠️ `late_timers` is one statement for all apps, and it checks no right. Its answer never reaches a member. The rights come before the limits: a timer that the member may not read takes no place and never sets `capped`. A full list of 200 gives one log line with a count. `late_records` checks each timer against the version that RUNS for the member, so a rule of a newer publish gives a viewer nothing.
         - ⚠️ `late_records._linked_names` reads the linked name as the MEMBER, through `invoke.CORE_NAME_SOURCES`, after the store session closes. Never read it as the owner of the app. A name that the member cannot open looks the same as no link.
-        - The store reads share one deadline of 1 s, and the names have 0.5 s. A store fault reads `failed`. A fault of the names leaves the card with no name.
+        - ⚠️ `late_records` gives nothing when the member may not read the pause field. The bell does not check that field.
+        - ⚠️ Each late statement runs with `jit` off, because the compile takes longer than the read. `_late_walk` drops the closed records first. Fence: the page counts in the R8 file.
+        - Known limit: one slow app drops the cards of the other Studio apps, because all apps share one deadline.
+        - The store statements share one deadline of 1 s, the outer limit waits 0.2 s more, and the names have 0.5 s. A store fault reads `failed`. A fault of the names leaves the card with no name.
         - Fences: `test_feed_studio_late.py`, `test_feed_studio_late_r8.py` (R8).
     - **B2a, the action door** (`routes/studio/invoke.py`, `ai_studio.md` §14 B2a). It registers on the router of `routes/studio/actions.py`. The org is the bound session and the member is `user.email`, never request input.
         - ⚠️ The order of the checks binds: the switch, then the shape of the action, then `packages_store.get_package` for the caller, then the declared `actions[].id`, then the class, then the executor. A package of another member or org, an App Workshop app and an id that names nothing get 404 `Not found`. A 404 before the package names nothing and writes no audit row.

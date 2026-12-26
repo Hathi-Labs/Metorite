@@ -1812,20 +1812,21 @@ def _idle_work_line(facts: dict[str, Any]) -> str:
 
 
 def _record_late_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:
-    """The why line of ``record_late`` (BRAIN-11). A code template. The days are
-    those between the local due date and the local today, so two members in two
-    zones can read two counts. The date is always a date, because "on Monday"
-    does not say which Monday for a record that is late."""
+    """The why line of ``record_late`` (BRAIN-11). A code template. A phone shows
+    about 30 characters, so the days late come first, then the name, then the
+    date. The days are those between the local due date and the local today, so two
+    members in two zones can read two counts. The date is always a date, because
+    "on Monday" does not say which Monday for a record that is late."""
     due = _instant(facts.get("due_at"))
-    if due is None:
-        line = "It is late."
-    else:
-        day = due.astimezone(tz).date()
-        late = (today - day).days
-        line = (f"Due on {day.day} {day.strftime('%b')}. {_days(late)} late." if late > 0
-                else f"Due today at {_clock(due, tz)}. It is late.")
     linked = str(facts.get("linked") or "").rstrip(". ")
-    return f"{line} For {linked}." if linked else line
+    named = f" For {linked}." if linked else ""
+    if due is None:
+        return f"It is late.{named}"
+    day = due.astimezone(tz).date()
+    late = (today - day).days
+    if late <= 0:
+        return f"Late since {_clock(due, tz)} today.{named}"
+    return f"{_days(late)} late.{named} Due on {day.day} {day.strftime('%b')}."
 
 
 def _usage_week_line(facts: dict[str, Any]) -> str:

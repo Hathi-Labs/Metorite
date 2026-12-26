@@ -1864,7 +1864,7 @@ describe("the record_late card kind", () => {
     group: "needs_you",
     score: 42,
     title: "Broken pump",
-    why: "Due on 20 Dec. 5 days late. For Acme Ltd.",
+    why: "5 days late. For Acme Ltd. Due on 20 Dec.",
     at: "2026-12-20T09:00:00.000000Z",
     href: HREF,
     acts: [{ id: "open-record", label: "Open the record", class: "A", way: "open", href: HREF }],

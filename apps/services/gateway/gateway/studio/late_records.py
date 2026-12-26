@@ -11,6 +11,10 @@ writes no SQL and no words of a card. The store holds each rule of a record
   from request input.
 * **The first read is one statement.** With no timer that holds a late record of
   the member, the read ends there.
+* **The rights come before the limits.** The first read lists up to
+  ``objects_store.MAX_TIMER_LIST`` timers, before any right is known. A timer
+  that the member may not read takes no place, and it never sets ``capped``. A
+  full list gives one log line with a count.
 * **The app.** ``app_index.live_apps`` gives the apps of the member, and it
   leaves out a paused app and an install that the member does not see. An owned
   app with the status ``archived`` leaves here. ``invoke.connected_apps`` keeps
@@ -54,11 +58,20 @@ from gateway.studio.search import _reads_declared, _stop_if_cancelled
 
 _log = get_logger("gateway.studio.late_records")
 
-#: The most cards of one read.
-MAX_CARDS = 5
-#: Seconds for the whole read of the store. With :data:`NAMES_BUDGET_S` it stays
-#: below the limit of one feed provider (``feed.FEED_PROVIDER_TIMEOUT_S``).
+#: The most cards of one read, as each other source gives (``needs.PER_APP``). So
+#: a card that the member dismissed makes room for the next one.
+MAX_CARDS = 15
+#: The most timers that give cards, and the most timers that one read opens. Both
+#: count only the timers of the apps that run for the member.
+MAX_LATE_TIMERS = 10
+MAX_TIMER_READS = 30
+#: Seconds for the statements of the store. Postgres ends a slow one.
 STORE_BUDGET_S = 1.0
+#: Seconds after :data:`STORE_BUDGET_S` that the outer limit waits, so the end of a
+#: slow statement comes from Postgres and not from a cancel. The three budgets
+#: together stay below the limit of one feed provider
+#: (``feed.FEED_PROVIDER_TIMEOUT_S``).
+STORE_GRACE_S = 0.2
 #: Seconds for the names of all cards together.
 NAMES_BUDGET_S = 0.5
 #: The core targets that a card names: one CRM record or one task.
@@ -120,12 +133,16 @@ async def _running_apps(db: Any, member: str, org: str, wanted: frozenset[str]) 
     return out
 
 
-def _running_rule(version: InstalledApp, obj: objects_store.StudioObject, name: str) -> Rule | None:
-    """The rule *name* of *obj* as *version* declares it, or None. The version
-    must also declare a read action on the object, as the door needs."""
-    if obj.name not in version.object_names or not _reads_declared(version.manifest, obj.name):
+def _running_rule(version: InstalledApp, timer: objects_store.LateTimer) -> Rule | None:
+    """The rule of *timer* as *version* declares it, or None. The version must
+    also declare a read action on the object, as the door needs, and the rule must
+    hold the three keys of a late timer. It runs no statement."""
+    if not _reads_declared(version.manifest, timer.object_name):
         return None
-    return next((r for r in version.project(obj).constraints if r.name == name), None)
+    rule = next((r for r in version.rules_of(timer.object_name) if r.name == timer.rule), None)
+    if rule is None or rule.person is None or rule.warn_before is None or rule.pause is None:
+        return None
+    return rule
 
 
 def _link(fields: Sequence[FieldSpec], data: Mapping[str, Any],
@@ -157,38 +174,44 @@ async def _read_store(org: str, member: str) -> tuple[list[tuple[LateCard, Link 
         return deadline - time.monotonic()
 
     async with tenant_session(org) as db:
-        timers, capped = await objects_store.late_timers(db, Viewer(member), budget_s=left())
+        timers, full = await objects_store.late_timers(db, Viewer(member), budget_s=left())
+        if full:
+            # An operator reads it. The member hears nothing of a timer whose app
+            # does not run for them.
+            _log.warning("studio.late_records.list_full", timers=len(timers))
         if not timers:
             return [], False
         apps = await _running_apps(db, member, org, frozenset(t.package_id for t in timers))
-        objects: dict[tuple[str, str], objects_store.StudioObject | None] = {}
+        # The rights come before the limits. A timer of an app that does not run for
+        # the member, and one that gives no record, takes no place.
+        mine = [(t, r) for t in timers if t.package_id in apps
+                and (r := _running_rule(apps[t.package_id].version, t)) is not None]
         due: dict[tuple[str, str, str], str] = {}
-        for timer in timers:
-            app = apps.get(timer.package_id)
-            if app is None:
-                continue
-            key = (timer.package_id, timer.object_name)
-            if key not in objects:
-                objects[key] = await objects_store.get_object_by_name(
-                    db, timer.object_name, package_id=timer.package_id)
-            obj = objects[key]
-            rule = None if obj is None else _running_rule(app.version, obj, timer.rule)
-            if rule is None:
-                continue
+        given, capped = 0, False
+        for timer, rule in mine[:MAX_TIMER_READS]:
+            app = apps[timer.package_id]
             found, more = await objects_store.late_records(
                 db, app.viewer, timer, rule, app=app.version, limit=MAX_CARDS, budget_s=left())
+            if not found:
+                continue
+            if given == MAX_LATE_TIMERS:
+                capped = True  # the member reads this record, so it is no secret
+                break
+            given += 1
             capped = capped or more
             for rec in found:
                 # Two late timers of one record give one card, the oldest due time.
-                place = (*key, rec.record_id)
+                place = (timer.package_id, timer.object_name, rec.record_id)
                 due[place] = min(rec.due_at, due.get(place, rec.due_at))
         chosen = sorted(due, key=lambda place: (due[place], place))
         capped = capped or len(chosen) > MAX_CARDS
         chosen = chosen[:MAX_CARDS]
         cards: dict[tuple[str, str, str], tuple[LateCard, Link | None]] = {}
         for pid, name in dict.fromkeys(place[:2] for place in chosen):
-            app, obj = apps[pid], objects[(pid, name)]
-            assert obj is not None
+            app = apps[pid]
+            obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+            if obj is None:
+                continue
             try:
                 records = await objects_store.read_records_by_id(
                     db, obj.id, [p[2] for p in chosen if p[:2] == (pid, name)],
@@ -252,7 +275,7 @@ async def late_cards(user: Any) -> LateFound:
         return _NOTHING
     # The deadline of the store reads binds each statement in Postgres. This one
     # binds the wait for a connection and the read of the apps too.
-    async with asyncio.timeout(STORE_BUDGET_S):
+    async with asyncio.timeout(STORE_BUDGET_S + STORE_GRACE_S):
         found, capped = await _read_store(org, member)
     names = await _linked_names(user, org, (link for _, link in found if link is not None))
     return LateFound(tuple(

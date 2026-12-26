@@ -138,14 +138,15 @@ def test_the_why_key_has_the_short_life() -> None:
 # ── 1 and 15: the words ─────────────────────────────────────────────────────
 
 @pytest.mark.parametrize(("due", "why"), [
-    (NOW - timedelta(days=5), "Due on 20 Dec. 5 days late."),
-    (NOW - timedelta(days=1), "Due on 24 Dec. 1 day late."),
-    (NOW - timedelta(hours=3), "Due today at 07:00. It is late."),
+    (NOW - timedelta(days=5), "5 days late.{} Due on 20 Dec."),
+    (NOW - timedelta(days=1), "1 day late.{} Due on 24 Dec."),
+    (NOW - timedelta(hours=3), "Late since 07:00 today.{}"),
 ])
-def test_the_line_names_the_due_date_and_the_days(due, why) -> None:
+def test_the_line_starts_with_the_days_then_the_name_then_the_date(due, why) -> None:
+    """A phone shows about 30 characters of the line."""
     card = _card(due)
-    assert card["why"] == why and card["group"] == "needs_you" and card["app"] == "studio"
-    assert _card(due, linked="Acme Ltd.")["why"] == f"{why} For Acme Ltd."
+    assert card["why"] == why.format("") and card["group"] == "needs_you" and card["app"] == "studio"
+    assert _card(due, linked="Acme Ltd.")["why"] == why.format(" For Acme Ltd.")
     assert card["facts"] == {"due_at": due.isoformat(), "linked": None}
     assert card["score"] == 42
     [act] = card["acts"]
@@ -156,9 +157,9 @@ def test_two_members_read_the_days_of_their_own_local_dates() -> None:
     """23 December 20:00 UTC is 24 December in Kolkata, and 23 in New York."""
     due = datetime(2026, 12, 23, 20, 0, tzinfo=UTC)
     now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
-    assert _card(due, now=now, tz=ZoneInfo("Asia/Kolkata"))["why"] == "Due on 24 Dec. 1 day late."
+    assert _card(due, now=now, tz=ZoneInfo("Asia/Kolkata"))["why"] == "1 day late. Due on 24 Dec."
     assert _card(due, now=now, tz=ZoneInfo("America/New_York"))["why"] == (
-        "Due on 23 Dec. 2 days late.")
+        "2 days late. Due on 23 Dec.")
 
 
 def test_a_long_name_is_cut_and_a_card_with_no_name_says_nothing_of_a_link() -> None:
@@ -347,7 +348,22 @@ async def test_the_whole_store_read_has_one_deadline(monkeypatch) -> None:
 
     monkeypatch.setattr(late_records, "_read_store", slow)
     monkeypatch.setattr(late_records, "STORE_BUDGET_S", 0.02)
+    monkeypatch.setattr(late_records, "STORE_GRACE_S", 0.02)
     with pytest.raises(TimeoutError):
+        await late_records.late_cards(USER)
+
+
+async def test_the_outer_limit_waits_for_the_end_of_the_statement(monkeypatch) -> None:
+    """Postgres ends a slow statement at STORE_BUDGET_S. The outer limit comes later,
+    so its error is the clean one, and no cancel breaks the connection."""
+    async def ends_at_the_budget(org: str, member: str) -> Any:
+        await asyncio.sleep(0.1)
+        raise objects_store.QueryError("query_timeout", "too long")
+
+    monkeypatch.setattr(late_records, "_read_store", ends_at_the_budget)
+    monkeypatch.setattr(late_records, "STORE_BUDGET_S", 0.02)
+    monkeypatch.setattr(late_records, "STORE_GRACE_S", 30.0)
+    with pytest.raises(objects_store.QueryError):
         await late_records.late_cards(USER)
 
 
@@ -364,8 +380,8 @@ async def test_a_session_with_no_org_or_no_address_opens_no_session(monkeypatch)
 
 
 def test_the_budgets_fit_in_the_limit_of_one_provider() -> None:
-    assert (late_records.STORE_BUDGET_S, late_records.NAMES_BUDGET_S) == (1.0, 0.5)
-    assert late_records.STORE_BUDGET_S + late_records.NAMES_BUDGET_S < feed.FEED_PROVIDER_TIMEOUT_S
+    parts = (late_records.STORE_BUDGET_S, late_records.STORE_GRACE_S, late_records.NAMES_BUDGET_S)
+    assert parts == (1.0, 0.2, 0.5) and sum(parts) < feed.FEED_PROVIDER_TIMEOUT_S
 
 
 def test_one_helper_holds_the_check_of_a_timer() -> None:

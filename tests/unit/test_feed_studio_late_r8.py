@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -233,7 +234,7 @@ def test_r8_the_member_that_the_record_names_gets_one_card(late) -> None:
     pid, rid, ana, *others = _run(late, go)
     [card] = ana
     assert card["signal_id"] == f"studio_late:{pid}:claim:{rid}"
-    assert card["title"] == "Broken pump" and "5 days late." in card["why"]
+    assert card["title"] == "Broken pump" and card["why"].startswith("5 days late. Due on ")
     assert card["group"] == "needs_you" and card["facts"]["linked"] is None
     # The link that the bell uses too. It names the app and the record.
     href = needs.timer_href(pid, "claim", rid)
@@ -425,7 +426,7 @@ async def test_r8_the_crm_decides_who_reads_the_linked_name(late, firm) -> None:
                 await _cards(late.a, CY, ("feature:studio",)))
 
     plain, [ana], cy = await _scoped(late, go)
-    assert ana["facts"]["linked"] == FIRM and ana["why"].endswith(f"For {FIRM}.")
+    assert ana["facts"]["linked"] == FIRM and ana["why"].startswith(f"5 days late. For {FIRM}. Due on ")
     assert firm not in json.dumps(ana)
     assert len(cy) == 2
     for card in cy:
@@ -646,21 +647,184 @@ def test_r8_two_late_timers_of_one_record_give_one_card_for_the_oldest(late) -> 
         return rid, await _cards(late.a, ANA)
 
     rid, cards = _run(late, go)
-    assert _rids(cards) == [rid] and "9 days late." in cards[0]["why"]
+    assert _rids(cards) == [rid] and cards[0]["why"].startswith("9 days late.")
 
 
-def test_r8_the_five_oldest_records_show_and_the_count_is_a_floor(late) -> None:
+def test_r8_each_source_place_is_filled_so_a_dismiss_makes_room(late, monkeypatch) -> None:
+    """The source gives up to PER_APP cards, the oldest due first, as the other
+    sources do. A card that the member dismissed leaves the feed, and the sixth
+    record still shows. One more record than PER_APP sets ``capped``."""
     async def go() -> Any:
         one, two = await _shared(late), await _shared(late)
-        ids = {}
-        for day in range(1, 8):
-            ids[day] = await _claim(late, one if day % 2 else two, ANA, f"-{day} days")
-        return ids, await _found(late.a, ANA)
+        ids = [await _claim(late, one if day % 2 else two, ANA, f"-{day} days")
+               for day in range(1, needs.PER_APP + 1)]
+        full = await _found(late.a, ANA)
+        await _claim(late, one, ANA, "-60 days")
+        return ids, full, await _found(late.a, ANA)
 
-    ids, found = _run(late, go)
-    signals = found.signals()
-    assert [s.entity["id"] for s in signals] == [ids[d] for d in (7, 6, 5, 4, 3)]
-    assert found.capped is True and found.total == 5
+    ids, full, over = _run(late, go)
+    assert late_records.MAX_CARDS == needs.PER_APP
+    assert [x.entity["id"] for x in full.signals()] == ids[::-1]
+    assert full.capped is False and full.total == needs.PER_APP
+    assert len(over.signals()) == needs.PER_APP and over.capped is True
+
+
+# ── The rights come before the limits (review of PR 5108) ───────────────────
+
+def _many_apps(w: Any, owner: str, count: int, status: str = "live") -> None:
+    """*count* apps of *owner* in org A, each with one late record that names Ana.
+    Each due time is older than the one of :func:`_claim`."""
+    tag = uuid.uuid4().hex[:6]
+    binds = {"t": f"c5a{TAG}-{tag}-", "e": owner, "o": w.a, "s": status, "n": count,
+             "r": json.dumps([RULE]), "d": json.dumps(_manifest(f"c5a{TAG}-{tag}")), "me": ANA}
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "WITH p AS (INSERT INTO apps (slug, name, owner_email, organization_id, status, "
+            "workspace_path, format, manifest, live_version) SELECT :t || n, 'Claims', :e, "
+            "CAST(:o AS uuid), :s, '', 'manifest', CAST(:d AS jsonb), 1 "
+            "FROM generate_series(1, CAST(:n AS int)) n RETURNING id), "
+            "v AS (INSERT INTO app_versions (app_id, version, manifest, bundle_html, "
+            "bundle_sha256, published_by, organization_id) SELECT id, 1, CAST(:d AS jsonb), '', "
+            "'', :e, CAST(:o AS uuid) FROM p) "
+            "INSERT INTO studio_objects (organization_id, package_id, name, label, constraints, "
+            "created_by) SELECT CAST(:o AS uuid), id, 'claim', 'Claim', CAST(:r AS jsonb), :e "
+            "FROM p"), binds)
+        mine = ("FROM studio_objects o JOIN apps a ON a.id = o.package_id "
+                "WHERE a.slug LIKE :t || '%'")
+        c.execute(text(
+            "INSERT INTO studio_object_fields (organization_id, object_id, key, type, hot) "
+            "SELECT o.organization_id, o.id, f.k, f.t, true "
+            "FROM (VALUES ('due', 'datetime'), ('owner', 'person')) f(k, t), "
+            "studio_objects o JOIN apps a ON a.id = o.package_id WHERE a.slug LIKE :t || '%'"),
+            binds)
+        c.execute(text(
+            "INSERT INTO studio_records (organization_id, object_id, data, created_by, "
+            f"updated_by) SELECT o.organization_id, o.id, '{{}}', :e, :e {mine}"), binds)
+        c.execute(text(
+            "INSERT INTO studio_record_hot (organization_id, object_id, record_id, field_key, "
+            "v_text, v_ts) SELECT r.organization_id, r.object_id, r.id, f.k, "
+            "CASE f.k WHEN 'owner' THEN :me END, "
+            "CASE f.k WHEN 'due' THEN now() - interval '30 days' END "
+            "FROM (VALUES ('owner'), ('due')) f(k), studio_records r "
+            "JOIN studio_objects o ON o.id = r.object_id JOIN apps a ON a.id = o.package_id "
+            "WHERE a.slug LIKE :t || '%'"), binds)
+
+
+def _answer(found: needs.Found) -> tuple[Any, ...]:
+    return (found.rows, found.total, found.capped, found.signals(), found.next_edge)
+
+
+def test_r8_hidden_timers_take_no_place_and_say_nothing(late) -> None:
+    """12 late timers in archived apps of Ana, and 12 in live apps of Owen that she
+    does not have. Each names Ana, and each is older than her one real record."""
+    async def nothing() -> Any:
+        return _answer(await _found(late.a, ANA))
+
+    before = _run(late, nothing)
+    _many_apps(late, ANA, 12, "archived")
+    _many_apps(late, OWEN, 12)
+
+    async def go() -> Any:
+        async with tenant_session(late.a) as db:
+            timers, _full = await objects_store.late_timers(db, Viewer(ANA), budget_s=20)
+        hidden = _answer(await _found(late.a, ANA))
+        pid = await _shared(late)
+        return timers, hidden, await _claim(late, pid, ANA, "-1 day"), await _found(late.a, ANA)
+
+    timers, hidden, rid, found = _run(late, go)
+    assert len(timers) == 24, "control: the store lists each hidden timer"
+    assert hidden == before == ([], 0, False, [], None)
+    assert [x.entity["id"] for x in found.signals()] == [rid]
+    assert found.capped is False and found.total == 1
+
+
+def test_r8_timers_that_the_role_of_the_member_cannot_read_take_no_place(late) -> None:
+    """12 timers in an app that runs for Ana. Her role reads no record of them."""
+    names = [f"t{n}" for n in range(12)]
+    rules = [{**RULE, "name": n} for n in names]
+
+    async def go() -> Any:
+        shut = await _shared(late, rules=rules, access=[{"role": "hr", "read": "all"}])
+        await _claim(late, shut, ANA, "-30 days")
+        hidden = _answer(await _found(late.a, ANA))
+        pid = await _shared(late)
+        return hidden, await _claim(late, pid, ANA, "-1 day"), await _found(late.a, ANA)
+
+    hidden, rid, found = _run(late, go)
+    assert hidden == ([], 0, False, [], None)
+    assert [x.entity["id"] for x in found.signals()] == [rid] and found.capped is False
+
+
+def test_r8_ten_timers_give_cards_and_one_more_makes_the_count_a_floor(late) -> None:
+    rules = [{**RULE, "name": f"t{n}"} for n in range(11)]
+
+    async def go() -> Any:
+        ten = await _shared(late, rules=rules[:10])
+        await _claim(late, ten, ANA)
+        first = await _found(late.a, ANA)
+        eleven = await _shared(late)
+        await _claim(late, eleven, ANA, "-1 day")
+        return first.capped, len(first.signals()), await _found(late.a, ANA)
+
+    capped, cards, more = _run(late, go)
+    assert (capped, cards) == (False, 1)
+    assert len(more.signals()) == 1 and more.capped is True
+
+
+def test_r8_a_full_list_logs_a_count_and_tells_the_member_nothing(late, monkeypatch) -> None:
+    said: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(objects_store.late_timers, "__kwdefaults__",
+                        {**objects_store.late_timers.__kwdefaults__, "limit": 5})
+    monkeypatch.setattr(late_records, "_log", SimpleNamespace(
+        warning=lambda name, **kw: said.append((name, kw))))
+    _many_apps(late, OWEN, 6)
+
+    async def go() -> Any:
+        return _answer(await _found(late.a, ANA))
+
+    assert _run(late, go) == ([], 0, False, [], None)
+    assert said == [("studio.late_records.list_full", {"timers": 5})]
+
+
+# ── A hidden or sensitive pause field (review of PR 5108) ───────────────────
+
+@pytest.mark.parametrize("how", ["hidden", "personal"])
+def test_r8_a_pause_field_that_the_member_may_not_read_gives_no_card(
+        late, monkeypatch, how) -> None:
+    """A card would tell that the record is not closed. The bell keeps its answer for
+    a field that a role hides. A save refuses a sensitive field that a rule reads, so
+    the test raises the stored level by hand."""
+    monkeypatch.setattr(get_settings(), "studio_timer_bell_orgs", "*", raising=False)
+    kw: dict[str, Any] = {}
+    if how == "hidden":
+        kw = {"access": [{"role": "guest", "read": "all", "hide": ["stage"]}]}
+
+    async def go() -> Any:
+        pid = await _shared(late, **kw)
+        if how == "hidden":
+            _role(late, pid, guest=ANA)
+        await _claim(late, pid, ANA)
+        soon = await _claim(late, pid, ANA, "30 minutes")
+        before = len((await _found(late.a, ANA)).signals())
+        if how == "personal":
+            with late.p.admin_engine.begin() as c:
+                assert c.execute(text(
+                    "UPDATE studio_object_fields SET spec = "
+                    "jsonb_set(spec, '{sensitivity}', '\"personal\"') WHERE key = 'stage' "
+                    "AND object_id IN (SELECT id FROM studio_objects "
+                    "WHERE package_id = CAST(:p AS uuid))"), {"p": pid}).rowcount == 1
+        token = bind_tenant(late.a)
+        try:
+            bell = await needs._studio_timers(base._user(late.a, ANA, CRM))
+        finally:
+            release_tenant(token)
+        return soon, before, [r["id"].rsplit(":", 1)[1] for r in bell.rows], \
+            await _found(late.a, ANA)
+
+    soon, before, bell, found = _run(late, go)
+    assert before == (1 if how == "personal" else 0)
+    assert found.signals() == [] and found.capped is False
+    assert bell == [soon]
 
 
 # ── 13: the cost ────────────────────────────────────────────────────────────
@@ -716,6 +880,56 @@ _BIG_HOT_SQL = (
     "CROSS JOIN (VALUES ('owner'), ('due')) f(k)")
 
 
+def _measure(w: Any, monkeypatch: Any) -> tuple[needs.Found, list[tuple[float, int]]]:
+    """The answer of the source, and ``(ms, pages)`` of each statement that reads
+    the person field, by Postgres, the best of three runs."""
+    seen: list[tuple[str, dict[str, Any]]] = []
+    real = objects_store._Timed.execute
+
+    async def spy(self: Any, statement: Any, params: Any = None) -> Any:
+        if "studio_record_hot pr" in str(statement):
+            seen.append((str(statement), dict(params)))
+        return await real(self, statement, params)
+
+    async def go() -> Any:
+        with monkeypatch.context() as m:
+            m.setattr(objects_store._Timed, "execute", spy)
+            found = await _found(w.a, ANA)
+        plans = []
+        async with tenant_session(w.a) as db:
+            for sql, params in seen:
+                best = (1e9, 0)
+                await db.execute(text(objects_store._LATE_PLAN_SQL))
+                for _ in range(3):
+                    got = (await db.execute(
+                        text(f"EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {sql}"), params)).scalar_one()
+                    [plan] = json.loads(got) if isinstance(got, str) else got
+                    pages = plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
+                    best = min(best, (plan["Execution Time"], pages))
+                plans.append(best)
+        return found, plans
+
+    return _run(w, go)
+
+
+def _loose(admin: Any, *statements: str) -> None:
+    """Run each statement with no transaction. The scratch database keeps its files
+    in memory, and a checkpoint frees the log."""
+    with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        for one in statements:
+            c.execute(text(one))
+
+
+_FRESH = ("CHECKPOINT", "VACUUM (ANALYZE) studio_record_hot", "VACUUM (ANALYZE) studio_records")
+
+
+def _forget(admin: Any, oid: str) -> None:
+    with admin.begin() as c:
+        for table in ("studio_record_hot", "studio_records"):
+            c.execute(text(f"DELETE FROM {table} WHERE object_id = CAST(:i AS uuid)"), {"i": oid})
+    _loose(admin, *_FRESH)
+
+
 def test_r8_the_two_reads_stay_small_on_a_big_object(late, monkeypatch) -> None:
     """200,000 late records, 50 of them of Ana. Each read starts from the rows of
     Ana, so it touches few pages. The page count is the fence, and the time of
@@ -736,60 +950,97 @@ def test_r8_the_two_reads_stay_small_on_a_big_object(late, monkeypatch) -> None:
             if lo == 1:
                 c.execute(text("ANALYZE studio_records"))
             c.execute(text(_BIG_HOT_SQL), {**binds, "me": ANA, "every": BIG // MINE})
-        # The scratch database keeps its files in memory, and a checkpoint frees the log.
-        with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-            c.execute(text("CHECKPOINT"))
+        _loose(admin, "CHECKPOINT")
     with admin.begin() as c:
         c.execute(text("ANALYZE studio_records"))
         c.execute(text("ANALYZE studio_record_hot"))
         c.execute(text("ANALYZE studio_objects"))
 
-    seen: list[tuple[str, dict[str, Any]]] = []
-    real = objects_store._Timed.execute
-
-    async def spy(self: Any, statement: Any, params: Any = None) -> Any:
-        if "studio_record_hot pr" in str(statement):
-            seen.append((str(statement), dict(params)))
-        return await real(self, statement, params)
-
-    monkeypatch.setattr(objects_store._Timed, "execute", spy)
-
-    async def go() -> Any:
-        found = await _found(late.a, ANA)
-        plans = []
-        async with tenant_session(late.a) as db:
-            for sql, params in seen:
-                best = None
-                for _ in range(3):
-                    got = (await db.execute(
-                        text(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"), params)).scalar_one()
-                    [plan] = json.loads(got) if isinstance(got, str) else got
-                    pages = plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
-                    best = min(best or (1e9, 0), (plan["Execution Time"], pages))
-                plans.append(best)
-        return found, plans
-
     try:
-        found, plans = _run(late, go)
+        found, plans = _measure(late, monkeypatch)
     finally:
-        with admin.begin() as c:
-            c.execute(text("DELETE FROM studio_record_hot WHERE object_id = CAST(:i AS uuid)"),
-                      {"i": oid})
-            c.execute(text("DELETE FROM studio_records WHERE object_id = CAST(:i AS uuid)"),
-                      {"i": oid})
-        with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-            c.execute(text("CHECKPOINT"))
-            c.execute(text("VACUUM (ANALYZE) studio_record_hot"))
-            c.execute(text("VACUUM (ANALYZE) studio_records"))
+        _forget(admin, oid)
     print(f"\nstudio_late reads (ms, pages): {plans}")
-    assert len(found.signals()) == 5 and found.capped is True
+    assert len(found.signals()) == needs.PER_APP and found.capped is True
     assert len(plans) == 2, "the read of the timers, and the read of the records"
     for took_ms, pages in plans:
         assert pages < 2_500, plans
         assert took_ms < 300, plans
 
 
+#: The closed records of Ana, and the due fields of the four timers.
+CLOSED, DUES = 50_000, ("due", "seen", "plan", "ship")
+_OWN_HOT_SQL = (
+    "INSERT INTO studio_record_hot (organization_id, object_id, record_id, field_key, v_text, "
+    "v_ts) SELECT CAST(:o AS uuid), CAST(:oid AS uuid), CAST(md5(:oid || '-' || g) AS uuid), f.k, "
+    "CASE f.k WHEN 'owner' THEN :me WHEN 'stage' THEN "
+    f"CASE WHEN g > {CLOSED} THEN 'open' ELSE 'closed' END END, "
+    "CASE WHEN f.k NOT IN ('owner', 'stage') THEN now() - "
+    f"CASE WHEN g > {CLOSED} THEN make_interval(hours => (g - {CLOSED}) * 40) "
+    "WHEN CAST(:old AS boolean) THEN make_interval(days => 91 + g % 300) "
+    "ELSE make_interval(mins => 1 + g * 2) END END "
+    "FROM generate_series(CAST(:lo AS int), CAST(:hi AS int)) g CROSS JOIN "
+    "(VALUES ('owner'), ('stage'), ('due'), ('seen'), ('plan'), ('ship')) f(k)")
+
+
+@pytest.mark.parametrize("late_n", [50, 0])
+@pytest.mark.parametrize("old", [True, False], ids=["closed_before_90_days", "closed_in_90_days"])
+def test_r8_the_closed_records_of_the_member_stay_cheap(late, monkeypatch, old, late_n) -> None:
+    """One member is the person on 50,000 closed records, and on 50 late ones or on
+    none, in an object with four timers. The date limit cuts the old ones."""
+    rules = [{**RULE, "name": f"t_{k}", "field": k} for k in DUES]
+    fields = [*FIELDS, *({"key": k, "type": "datetime", "hot": True} for k in ("plan", "ship"))]
+
+    async def app() -> str:
+        pid = await _shared(late, rules=rules, fields=fields)
+        async with tenant_session(late.a) as db:
+            obj = await objects_store.get_object_by_name(db, "claim", package_id=pid)
+        return obj.id
+
+    oid = _run(late, app)
+    admin = late.p.admin_engine
+    try:
+        for lo in range(1, CLOSED + late_n + 1, STEP // 2):
+            binds = {"o": late.a, "oid": oid, "lo": lo,
+                     "hi": min(lo + STEP // 2 - 1, CLOSED + late_n)}
+            with admin.begin() as c:
+                c.execute(text(_BIG_RECORDS_SQL), {**binds, "a": OWEN})
+            with admin.begin() as c:
+                if lo == 1:
+                    c.execute(text("ANALYZE studio_records"))
+                c.execute(text(_OWN_HOT_SQL), {**binds, "me": ANA, "old": old})
+            _loose(admin, "CHECKPOINT")
+        _loose(admin, "ANALYZE studio_records", "ANALYZE studio_record_hot",
+               "ANALYZE studio_objects")
+        found, plans = _measure(late, monkeypatch)
+    finally:
+        _forget(admin, oid)
+    print(f"\nclosed records old={old} late={late_n} (ms, pages): {plans}")
+    assert len(found.signals()) == min(late_n, needs.PER_APP)
+    assert len(plans) == (1 + len(DUES) if late_n else 1)
+    for took_ms, pages in plans:
+        assert took_ms < 300, plans
+        # The old records cost no page. The walk of the member costs 4 pages for each
+        # record, one time for all four timers.
+        assert pages < (2_500 if old else 300_000), plans
+
+
 # ── 14: a timeout ───────────────────────────────────────────────────────────
+
+def test_r8_the_reads_give_the_jit_setting_back(late) -> None:
+    async def go() -> Any:
+        pid = await _shared(late)
+        await _claim(late, pid, ANA)
+        async with tenant_session(late.a) as db:
+            await db.execute(text("SET LOCAL jit TO DEFAULT"))
+            was = (await db.execute(text("SELECT current_setting('jit')"))).scalar_one()
+            timers, _full = await objects_store.late_timers(db, Viewer(ANA), budget_s=20)
+            return len(timers), was, (await db.execute(
+                text("SELECT current_setting('jit')"))).scalar_one()
+
+    count, was, now = _run(late, go)
+    assert count == 1 and was == now == "on"
+
 
 def test_r8_a_slow_store_read_meets_its_deadline_and_raises(late, monkeypatch) -> None:
     """The LOCAL statement_timeout ends the statement in Postgres."""
@@ -828,7 +1079,7 @@ def test_r8_a_due_time_reads_in_the_zone_of_the_member(late) -> None:
         lines.append(feed.build_cards([signal], now, tz, local)[0]["why"])
     in_kolkata, in_new_york = (due.astimezone(ZoneInfo(z)) for z in
                                ("Asia/Kolkata", "America/New_York"))
-    assert lines == [f"Due on {d.day} {d.strftime('%b')}. 4 days late."
+    assert lines == [f"4 days late. Due on {d.day} {d.strftime('%b')}."
                      for d in (in_kolkata, in_new_york)]
     assert in_kolkata.date() != in_new_york.date()
 
