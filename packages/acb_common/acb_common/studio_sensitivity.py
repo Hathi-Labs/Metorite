@@ -530,10 +530,10 @@ def with_levels(manifest: Any, levels: Levels) -> Any:
     return {**manifest, "objects": [obj(o) for o in objects]} if isinstance(objects, list) else manifest
 
 
-def raw_readers(manifest: Any) -> list[tuple[str, str, str]]:
+def raw_readers(manifest: Any, surface: str = SURFACE_APP) -> list[tuple[str, str, str]]:
     """Each object, role and field of :func:`readers` in a manifest, sorted."""
     objects = _raw_objects(manifest)
-    return sorted({(name, r, k) for name, pairs in readers(objects, package_levels(objects)).items()
+    return sorted({(name, r, k) for name, pairs in readers(objects, package_levels(objects), surface).items()
                    for r, k in pairs})
 
 

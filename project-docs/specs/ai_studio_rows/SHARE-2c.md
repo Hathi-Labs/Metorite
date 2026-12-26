@@ -12,7 +12,7 @@ This row has five parts. **The flag goes on only when all five are on each box.*
 - 🔨 **SHARE-2c-2a BUILT, dark (2026-12-23, PR 4921): the screens.** Titles, pickers, forms, the sheet and the page address. A save sends no value that the member did not see and did not type.
 - 🔨 **SHARE-2c-2b BUILT, dark (2026-12-24, PR 4940): the views, the publish and the guide.** It refuses a saved view that filters on a sensitive field, and a view that filters on a `restricted` one. It repairs a cleared sheet cell that two fresh reads drop, and a prefilled create form.
 - 🔨 **SHARE-2c-2c BUILT, dark (2026-12-25, task 6729): the words of Mira and five review points.** The build prompt explains `sensitivity`, `reveal` and `access`. It needs this flag and `STUDIO_APP_ROLES_ORGS`. Off the two flags, not one character of her prompt or of `studio_describe` changes. Two repairs of 2c-2c have no flag, and they are below.
-- **SHARE-2c-2d, open: the MCP answer of a plain publish.** The answer of `studio_publish` in `agent_edge` names `sync.revealed` and `sync.lowered`. It waits for S3d of the MCP lane (task 6516). The answer of a publish that migrates names both already.
+- **SHARE-2c-2d, open: the MCP answer of a plain publish.** The answer of `studio_publish` in `agent_edge` names `sync.revealed`, `sync.lowered` and `sync.chat_readers`. It waits for S3d of the MCP lane (task 6516). The answer of a publish that migrates names both already.
 
 **What a publish names (2c-2b).** It compares who can read each sensitive field before and after. So it names a new `reveal`, a `hide` that goes, and an object that turns open. A first publish with a `personal` field in an open object gets the line too. The stored levels count, because a manifest can leave a level out. A computed field opens only for a role that sees each value that fills it, as at the door.
 
@@ -32,10 +32,10 @@ More roles never show less, so no smaller set of roles can escape the rule. The 
 **What a publish opens to the AI chat (task 6886, BUILT 2026-12-26).** An open object gives the value of a `personal` field in the app only. So its first `access` with a `reveal` gives the value to the AI chat of a role that read it in the app before. A `restricted` field that goes down to `personal` does the same for a role with a `reveal`. No line said so.
 
 - **The rule.** `studio_sensitivity.chat_opened` compares the readers on the surface `chat` of both versions. It leaves out each right that a line of the app names already, so one new right gives one line. The role `+` is a member with more than one role. `chatOpenedOf` in `packageLevels.ts` is its twin, and `tests/fixtures/studio_readers_cases.json` binds the two.
-- **The places.** The publish cards and the install consent read it through `widens`. The publish dialog reads the twin. The sync answer, the prepared version and the restore read it as `sync.chat_readers`, and so do the MCP tools and the audit row.
-- **The hash.** The consent hash of an install does not change, so no install asks again by itself.
-- **Not here.** The owner of the app has each right, so no line names the owner's own chat.
-- **The flag.** It has no flag of its own. A line shows only for a field with a level, so `STUDIO_FIELD_SENSITIVITY_ORGS` keeps it dark.
+- **The places.** The publish cards and the install consent read it through `widens`. The publish dialog reads the twin. The sync answer, the prepared version and the restore read it as `sync.chat_readers`, and so does the audit row. The plan card names each role whose AI chat reads a sensitive field. Over the MCP, a publish that migrates and `studio_restore_data` name it. A plain publish does not yet (2c-2d).
+- **The hash.** The consent hash of an install does not change, so no install asks again by itself. An update that opens a field to a chat now widens the install. So an update with no hash gets 409 `consent_changed`, as for each other line of `widens`.
+- **Not here, by choice.** The first `access` also opens the field to the chat of the owner of the app. No line says so, because the owner makes that change and has the right to the field.
+- **The flag.** It has no flag of its own. A line shows only for a field with a level, and `STUDIO_FIELD_SENSITIVITY_ORGS` gates a new level. So it is dark for an organization that was never on that list.
 - **Tests.** `tests/unit/test_studio_readers_r8.py` compares it with the door on 180 random publishes (R8). `tests/unit/test_studio_data_restore_r8.py` holds `test_r8_a_restore_says_who_reads_a_sensitive_field_in_the_chat` (R8).
 
 **What a publish closes (2c-2c).** A version can give `access` to an open object. Then the publish card, the publish dialog and the plan card say: "a person with no role for it no longer sees its records". The plan card compares with the live version.
@@ -78,7 +78,7 @@ With no roles in the organization, no grant gives a value to a person, and only 
 
 **The surfaces.** `Viewer.surface`, the door, chat, search, logic, the PDF and the mark `[restricted]`.
 
-The decisions are in [SHARE-2](SHARE-2.md). Verify: `uv run pytest tests/unit/test_studio_sensitivity.py tests/unit/test_studio_sensitivity_r8.py tests/unit/test_studio_row_rules.py tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_manifest.py tests/unit/test_studio_manifest_ts_parity.py tests/unit/test_studio_action_door.py tests/unit/test_flag_reload.py tests/unit/test_studio_readers_r8.py tests/unit/test_studio_sensitive_words.py tests/unit/test_studio_revision_tool.py -q` on a database.
+The decisions are in [SHARE-2](SHARE-2.md). Verify: `uv run pytest tests/unit/test_studio_sensitivity.py tests/unit/test_studio_sensitivity_r8.py tests/unit/test_studio_row_rules.py tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_manifest.py tests/unit/test_studio_manifest_ts_parity.py tests/unit/test_studio_action_door.py tests/unit/test_flag_reload.py tests/unit/test_studio_readers_r8.py tests/unit/test_studio_sensitive_words.py tests/unit/test_studio_revision_tool.py tests/unit/test_studio_data_restore_r8.py tests/unit/test_studio_publish_card.py tests/unit/test_studio_backup_tool.py tests/unit/test_mcp_edge_studio_publish.py tests/unit/test_mcp_edge_studio_restore.py -q` on a database, and `npx vitest run src/lib/studio` in `workbench/control_plane`.
 
 ## Done when
 

@@ -36,8 +36,8 @@ from acb_common.studio_sensitivity import (
     level_problems,
     levels_over,
     package_levels,
-    raw_levels,
     raw_chat_opened,
+    raw_levels,
     raw_more_roles,
     raw_readers,
     with_levels,
@@ -213,7 +213,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
 }
 #: The places that may name the surface `app`.
 APP_PLACES = {*(("packages/acb_common/acb_common/studio_sensitivity.py", f)  # they read no record
-                for f in ("readers", "reach", "more_roles")),
+                for f in ("readers", "reach", "more_roles", "raw_readers")),
               ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk"),
               # SHARE-1f-2: it answers NAMES of keys for the screens of the app. It reads no record.
               ("studio/objects_store.py", "unread_keys")}
@@ -709,6 +709,10 @@ def test_the_plan_names_every_member_and_a_stored_level() -> None:
     left_out = _doc([_hr("iban", "note")], None)
     assert "sensitive field" not in outline_text(left_out)
     assert "(1): hr reads pay.iban" in outline_text(left_out, levels={"pay": {"iban": "restricted"}})
+    # Task 6886. The AI chat reads no restricted value, and no sensitive value of an open object.
+    chat = "Whose AI chat reads it too"
+    assert chat not in outline_text(left_out, levels={"pay": {"iban": "restricted"}}) + outline_text(_doc(None))
+    assert f"{chat} (1): hr reads pay.iban" in outline_text(_doc([_hr("iban")]))
 
 
 async def test_the_chat_cards_take_the_stored_levels_of_the_server(monkeypatch: pytest.MonkeyPatch) -> None:

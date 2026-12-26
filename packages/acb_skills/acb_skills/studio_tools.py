@@ -157,6 +157,7 @@ from acb_common.studio_sensitivity import (
     MORE,
     MORE_ROLES,
     NO_ROLE_LOSES,
+    SURFACE_CHAT,
     Levels,
     closed_objects,
     names_level,
@@ -581,6 +582,10 @@ def outline_text(manifest: Any, fence: bool = False, levels: Levels | None = Non
             for obj, role, key in seen])]
           if (seen := raw_readers(held := with_levels(manifest, levels or {}))) else []),
         *([MORE_ROLES] if raw_more_roles(None, held) else []),
+        # Task 6886: an open object gives the chat no such value, so these are roles, and never every member.
+        *([_line("Whose AI chat reads it too", [
+            f"{_name(role, fence)} reads {_name(f'{obj}.{key}', fence)}" for obj, role, key in chat])]
+          if (chat := raw_readers(held, SURFACE_CHAT)) else []),
         _line("Actions", _names(manifest.get("actions"), "id", fence)),
         _line("Views", _names(manifest.get("views"), "id", fence)),
         *_frame_lines(manifest, fence),
