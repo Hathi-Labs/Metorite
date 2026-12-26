@@ -1,11 +1,11 @@
 -- ============================================================================
--- 852_email_thread_status_label_act_at.sql - the time of the act whose labels
+-- 862_email_thread_status_label_act_at.sql - the time of the act whose labels
 -- the mail server does not have yet (WS-17, Metorite task 6797)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §6.6 · R1 · R5 · R6.
 --
--- R1: main holds 850 on 2026-12-26, and open branches hold 849, 851, 860
---   and 861. Check the number again at merge (scripts/premerge.sh).
+-- R1: main holds 861 on 2026-12-26. Check the number again at merge
+--   (scripts/premerge.sh).
 --
 -- Why: an act of the member stays open while the mail server refuses its
 --   labels. A rules run can write the status after that and keep the Done.

@@ -104,7 +104,7 @@
 >
 > **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
 >
-> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, MERGED (#4959, `4ce49d649d`). Its races with other work on the thread (task 6797) are repaired, BUILT, NOT MERGED, on branch `mt-ee84380a-sweep-races`. Migrations 814, 846 and 852, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b and task 6797 on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 13 (R8).
+> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, MERGED (#4959, `4ce49d649d`). Its races with other work on the thread (task 6797) are repaired, BUILT, NOT MERGED, on branch `mt-ee84380a-sweep-races`. Migrations 814, 846 and 862, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b and task 6797 on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 13 (R8).
 >
 > **Dated 2026-11-26, the chat asks which draft (task 3977, §18.13).** Merged in #2878, dark behind `CHAT_DRAFT_CHOICE_ORGS`, and task 4026 closes the gaps before the flip (§18.13.2). A trash of a draft reads Drafts, and the answer names each draft that stays.
 >
@@ -766,13 +766,13 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
 - An automated write that keeps a Done carries an open act: it moves
   `labels_pushed_at` along in the same statement. A whole act ends there. A held row
   keeps its `classified_at`, so it keeps the act.
-- `labels_act_at` (migration 852, task 6797) is the time of the act. `classified_at` is the
+- `labels_act_at` (migration 862, task 6797) is the time of the act. `classified_at` is the
   time of the last write, and a write that keeps a Done moves it. A mail that came after
   the act wears no label that the act replaced, so the sweep, the learner and the local
   repair ask this column (`act_time_sql`). It counts only while the act does, and only on a
   Done, because no other status is kept. In each other case, and for NULL, `classified_at`
   stands for it.
-- ⚠️ **Turn the flag off before a rollback to code from before migration 852.** That code can
+- ⚠️ **Turn the flag off before a rollback to code from before migration 862.** That code can
   write a new Done over an old one, and it leaves `labels_act_at`. Nothing stored tells that
   act from a Done that a rule kept. The app then takes a mail between the two times for a
   newer one, and its old label can undo the Done.
@@ -918,6 +918,9 @@ With the flag off it opens no session.
   app, and our send then comes later. So `converge` sends the labels of the app again, but
   only to the mails that this sweep sent to. A rule can have put a label on a newer mail
   that the app does not show yet. A mail that refuses uses a try, and the act stays open.
+  A later sweep does not repair that mail, because "Done" is not in `labels_before`. The
+  same is true when a 401 or a 429 stops the FIRST sends after the rule kept the Done. The
+  next sync then learns "Done", and a later "Needs Reply" can end as Done (task 6778).
   When the label step comes after that, it finds "Done" in the app and takes it off at both.
 - **A newer status came during the sends (task 6797).** A label of the old act can be the
   last one at the mail server. `stale_labels.open_again` makes the newer status an open
@@ -947,7 +950,9 @@ With the flag off it opens no session.
 🔴 **The sweep only replaces. When it is unsure, the member wins.** The app can be
 behind the member, so the labels at the mail server decide, message by message.
 
-- It takes off the labels of `labels_before` that a message wears, and no other one.
+- It takes off the labels of `labels_before` that a message wears, and no other one. The
+  one exception is the second send after a write during the sends (`converge`). That send
+  takes off each status label that the app does not show.
 - It adds the label of the act only where it takes an old STATUS label off. That
   is a message that the act labelled (the table below). It adds no cleanup label, ever.
 - A move back can restore "Follow-up" too. It goes only to the message that shows it in
@@ -1078,7 +1083,7 @@ pipeline for new mail runs. That run asks no model and runs no rule.
 
 **Before the flag goes on.** All of these must be true:
 
-1. Part 2b is on production, and the ledger names migrations 814, 846 and 852.
+1. Part 2b is on production, and the ledger names migrations 814, 846 and 862.
 2. Turn it on for one organization first. Read `email.label_sweep` for a day, by its
    counts `whole`, `refused`, `member`, `left`, `busy` and `newer`.
 3. Somebody read each `email.label_sweep_gave_up` line. One mail that always gives a
@@ -1091,7 +1096,7 @@ pipeline for new mail runs. That run asks no model and runs no rule.
    that is in its block for more than 15.7 s after its label calls can lose a status. To
    flip earlier, the owner accepts that case.
 6. The runbook of a rollback names this flag. It goes off before a rollback to code from
-   before migration 852 (`labels_act_at` above).
+   before migration 862 (`labels_act_at` above).
 
 **Fences.** `tests/unit/test_email_mark_done.py` holds the flag, and the statement with
 the flag off. `tests/unit/test_email_mark_done_r8.py` holds the hold and each race of

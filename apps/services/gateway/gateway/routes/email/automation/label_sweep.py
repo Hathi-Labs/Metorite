@@ -14,7 +14,8 @@ each message, from the labels that the mail server shows now. The app can be
 behind the member, so the app never says what to add.
 
 - It takes off the labels of ``labels_before`` that the message wears, and no
-  other one. It puts the label of the act on only where it takes a STATUS label
+  other one. Only the second send after a write during the sends (``converge``)
+  takes off each status label that the app does not show. It puts the label of the act on only where it takes a STATUS label
   off, on the message that the act labelled (``stale_labels.rows_of``). It never
   adds a cleanup label.
 - An empty row in the app is no evidence about the member: the app writes empty
