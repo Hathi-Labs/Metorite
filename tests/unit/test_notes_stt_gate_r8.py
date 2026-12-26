@@ -11,6 +11,10 @@ of the Console, the vendor and the model are fakes.
 * ``notes-stt-payer``: the owner of the meeting pays for the question. A payer who
   left the org asks nothing. The scope ends with the question.
 * ``notes-stt-captions``: 403 only on a clear "closed", after the owner check.
+
+R8, on ``TENANT_LADDER_DATABASE_URL``. The imported ``pytestmark`` skips without it.
+⚠️ Keep the name here: ``affected_tests.py --r8`` reads the text of this file, and it
+puts only a file that names it into the release gate (task 6877).
 """
 from __future__ import annotations
 

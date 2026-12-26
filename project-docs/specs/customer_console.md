@@ -9668,7 +9668,7 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
-### 6A.10d May this organization use AI now? (task 6836) — SLICE 1a BUILT 2026-12-26
+### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a AND 2a BUILT 2026-12-26
 
 **Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
 largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
