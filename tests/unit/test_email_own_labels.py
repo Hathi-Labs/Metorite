@@ -126,6 +126,8 @@ def test_each_label_writer_leaves_a_note_or_has_a_reason() -> None:
     state = {f: _called(node) for f, node in _functions(_ROUTES / _STATE[0])}
     assert {f for f, calls in state.items() if "_push_state" in calls} == {
         "converge", "recheck_after_io"}, "a new caller of _push_state"
+    assert [p.relative_to(_ROUTES).as_posix() for p in _python_files()
+            if "_push_state" in p.read_text(encoding="utf-8")] == [_STATE[0]]
     for function, helper in _STATE_CALLERS.items():
         assert helper in state[function], f"{function} leaves no note"
     assert pushers, "nobody calls push_label"
