@@ -352,6 +352,21 @@ class TestTheLostMatchesOnARealDatabase:
         _ago(v, wid, record_loss.SINCE, 11)
         assert _told(v) == 1
 
+    def test_a_pause_that_ends_between_the_stamp_and_the_mark_is_no_loss(self, v, monkeypatch):  # noqa: F811
+        """The race: the pass found the run, and then its card came and got an answer. The
+        old time must not count, so the mark is asked here with no stamp before it."""
+        wid = self._stuck(v, monkeypatch)
+        assert _told(v) == 0
+        _ago(v, wid, record_loss.SINCE, 11)
+        _sql(v, "INSERT INTO workflow_run_pauses (run_id, node_id, reason, status, resolved_at, "
+                "organization_id) VALUES (CAST(:r AS uuid), 'gate', 'approval', 'resolved', "
+                "now() - interval '1 minute', CAST(:o AS uuid))",
+             r=_runs_of(v, wid)[0].id, o=v.org_a)
+        assert _on_app_role(v, lambda: record_loss._tell(v.org_a, wid)) == 0
+        assert _tasks(v) == []
+        _sql(v, "UPDATE workflow_run_pauses SET resolved_at = now() - interval '20 minutes'")
+        assert _on_app_role(v, lambda: record_loss._tell(v.org_a, wid)) == 1
+
     def test_a_run_with_its_card_is_never_told(self, v):  # noqa: F811
         wid = self._wf(v)
         _match(v)
@@ -692,6 +707,23 @@ class TestTheLostMatchesOnARealDatabase:
                 "'record:x:1', CAST(:o AS uuid))",
              wid=wid, o=v.org_b, p=json.dumps({record_loss.WHY: "full"}))
         return wid
+
+    def test_the_filter_alone_keeps_the_other_organization_out(self, v, monkeypatch):  # noqa: F811
+        """The admin role reads past the row security, so only the SQL keeps B out."""
+        mine, theirs = self._wf(v), self._lost_in_b(v)
+        _lose(v, monkeypatch, "full")
+        due, tell = text(record_loss._DUE_SQL), text(record_loss._TELL_SQL)
+        with v.admin_engine.connect() as conn:
+            def found(org: str) -> list[str]:
+                return [r.workflow_id for r in conn.execute(due, {"org": org})]
+
+            def told(org: str, wid: str) -> int:
+                return len(conn.execute(tell, {"org": org, "wid": wid}).fetchall())
+
+            assert found(v.org_a) == [mine] and found(v.org_b) == [theirs]
+            assert told(v.org_a, theirs) == 0 and told(v.org_b, mine) == 0
+            assert told(v.org_a, mine) == 1 and told(v.org_b, theirs) == 1
+            conn.rollback()
 
     def test_the_sweep_of_one_organization_leaves_the_other_one_alone(self, v, monkeypatch):  # noqa: F811
         mine, theirs = self._wf(v), self._lost_in_b(v)
