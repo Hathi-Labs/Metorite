@@ -20,10 +20,10 @@ const SESSION = { user: { email: "asha@example.com", name: "Asha Rao" }, expires
 const KNOWN = ["/tasks", "/calendar", "/email", "/projects", "/chat", "/crm"];
 const SURFACES = [
   { id: "mail", who: "you", state: "connected", href: "/email" },
-  { id: "calendar", who: "you", state: "not_connected", href: "/calendar?settings=1" },
-  { id: "whatsapp", who: "you", state: "attention", href: "/integrations?view=keys&service=whatsapp" },
+  { id: "calendar", who: "you", state: "attention", href: "/calendar?settings=1" },
   { id: "crm", who: "admin", state: "not_connected", href: null },
-  { id: "documents", who: "you", state: "unknown", href: "/knowledge/sources" },
+  { id: "documents", who: "you", state: "not_connected", href: "/knowledge/sources" },
+  { id: "import", who: "you", state: null, href: "/projects?app=settings" },
 ];
 
 async function setup(page: Page, held: { down: boolean } = { down: false }) {
@@ -72,14 +72,14 @@ for (const [where, width, height] of [["desktop", 1440, 900], ["phone", 390, 844
     const rows = panel.locator("li");
     await expect(rows).toHaveCount(5);
     const ids = await rows.evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-    expect(ids).toEqual(["mail", "crm", "whatsapp", "calendar", "documents"].map((i) => `connect-work-${i}`));
+    expect(ids).toEqual(["mail", "crm", "calendar", "documents", "import"].map((i) => `connect-work-${i}`));
     await expect(rows.nth(0)).toContainText("Connected");
     await expect(rows.nth(0).getByRole("link")).toHaveCount(0);
     await expect(rows.nth(1)).toContainText("Your admin connects this.");
     await expect(rows.nth(1).getByRole("link")).toHaveCount(0);
     await expect(rows.nth(1).getByRole("button")).toHaveCount(0);
-    await expect(panel.getByRole("link", { name: "Fix WhatsApp" })).toHaveAttribute("href", SURFACES[2].href!);
-    await expect(panel.getByRole("link", { name: "Connect Calendar" })).toHaveAttribute("href", SURFACES[1].href!);
+    await expect(panel.getByRole("link", { name: "Fix Calendar" })).toHaveAttribute("href", SURFACES[1].href!);
+    await expect(panel.getByRole("link", { name: "Connect Google Drive" })).toHaveAttribute("href", SURFACES[3].href!);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await panel.getByRole("button", { name: "Close" }).click();
     await expect(panel).toHaveCount(0);

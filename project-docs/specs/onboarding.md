@@ -381,7 +381,8 @@ who connects each row, its state and its page. The states come from
 member reads their own connections and those of the org only.
 
 A row shows when the connect flow of its app is on for the org. An org in the
-CRM of Metorite has no CRM row. The import has no state, and only a member who may import sees it.
+CRM of Metorite has no CRM row. The import has no state, and only a member who
+may import sees it. No row connects the WhatsApp of a person (D241.14).
 
 The rank of each preset is in `connectWorkModel.ts`. The step ticks when the
 member connected one surface beside mail. Fences: `test_connect_surfaces.py`,

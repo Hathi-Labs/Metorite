@@ -618,7 +618,10 @@ async def test_the_setup_read_gives_the_rows_of_connect_your_work(gw: Gateway) -
         {"title": "Calendar", "who": "you", "state": "not_connected", "open": "/calendar?settings=1"},
         {"title": "Zoho CRM", "who": "admin", "state": "connected"}])
     gw.surfaces_on = False
-    assert await _rows() == (True, [])
+    assert await _rows() == (True, None)
+    with _run():
+        steps = (await ht.home_read("setup"))["steps"]
+    assert "did not load" in next(s for s in steps if s["id"] == "connect_surfaces")["surfaces_note"]
     gw.surfaces_on, gw.calls[:] = True, []
     gw.setup = _steps(connect_surfaces="done")
     assert await _rows() == (True, None)

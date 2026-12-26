@@ -33,7 +33,7 @@ const row = (over: Partial<SurfaceRow> = {}): SurfaceRow => ({
 describe("the rank of each preset", () => {
   const FIRST: Record<string, SurfaceId[]> = {
     founder: ["mail", "calendar", "crm"],
-    "sales-manager": ["mail", "crm", "whatsapp"],
+    "sales-manager": ["mail", "crm", "calendar"],
     "marketing-lead": ["mail", "documents", "calendar"],
     "finance-manager": ["mail", "documents", "calendar"],
     "operations-manager": ["calendar", "mail", "documents"],

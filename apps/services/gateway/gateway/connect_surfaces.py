@@ -21,7 +21,11 @@ permission of its connect route. Every other member reads "your admin connects
 this", with no page to open.
 
 **The import is a choice.** It is no connection, so it has no state. It shows
-only to a member who may import.
+only to a member who may import, and it opens the settings of Projects, which
+hold it (D81.5).
+
+**No row for WhatsApp.** Nobody connects the WhatsApp of a person (D241.14). The
+page of a member's old number only disconnects it, and that deletes its chats.
 
 **Dark.** ``CONNECT_SURFACES_ORGS`` names the orgs. :func:`surfaces_on` is its
 one reader. Off, the route answers 404 and the step is not in the setup list.
@@ -35,7 +39,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from acb_common import get_settings
+from acb_common import get_logger, get_settings
+
+_log = get_logger("gateway.connect_surfaces")
 
 #: The answers of ``state``. ``None`` is a row with no connection (the import).
 CONNECTED, ATTENTION, NOT_CONNECTED, UNKNOWN = (
@@ -77,15 +83,12 @@ SURFACES: tuple[Surface, ...] = (
             frozenset({"gmail", "outlook", "imap"}), "mailboxes"),
     Surface("calendar", ("calendar",), "member", "google_calendar",
             frozenset({"google_calendar", "outlook_calendar"}), "registry"),
-    # A number is connected on a page of the console, so it needs both features.
-    Surface("whatsapp", ("whatsapp", "integrations"), "member", "whatsapp",
-            frozenset({"whatsapp"}), "whatsapp"),
     Surface("crm", ("crm",), "org", "zoho", frozenset({"zoho"}), "registry",
             permissions=("admin:access:manage",)),
     Surface("documents", ("knowledge",), "member", "google_drive",
             frozenset({"google_drive"}), "registry"),
     Surface("import", ("projects",), "org", None, frozenset(), "",
-            permissions=("admin:access:manage",), href="/projects"),
+            permissions=("admin:access:manage",), href="/projects?app=settings"),
 )
 
 
@@ -146,8 +149,7 @@ def step_offered(org: str, member: str, feature: Check) -> bool:
 
 def _state(rows: Iterable[Any]) -> str:
     """One state for the rows of one surface. A row that needs work wins."""
-    found = [r for r in rows
-             if r.status != "disconnected" and r.last_error != "number_retired"]
+    found = [r for r in rows if r.status != "disconnected"]
     if not found:
         return NOT_CONNECTED
     return CONNECTED if all(r.status == "connected" for r in found) else ATTENTION
@@ -177,8 +179,14 @@ async def connect_surfaces(org: str, user: Any) -> list[dict[str, Any]]:
 
     member = str(user.email or "").strip().lower()
     shown = offered(org, member, permission=user.has_permission, feature=user.can_use_feature)
-    if any(s.id == "crm" for s in shown) and await _native_crm(org):
-        shown = [s for s in shown if s.id != "crm"]
+    failed: set[str] = set()
+    if any(s.id == "crm" for s in shown):
+        try:
+            if await _native_crm(org):
+                shown = [s for s in shown if s.id != "crm"]
+        except Exception as exc:  # one fault costs one state, never the panel
+            _log.warning("connect_surfaces.crm_mode_failed", error=type(exc).__name__)
+            failed.add("crm")
     sources = frozenset(s.source for s in shown if s.source)
     rows, unavailable = (
         await registry.build_rows(org, user, sources=sources) if sources else ([], []))
@@ -187,7 +195,7 @@ async def connect_surfaces(org: str, user: Any) -> list[dict[str, Any]]:
         may = s.scope == "member" or all(user.has_permission(p) for p in s.permissions)
         if s.connector is None:
             state = None
-        elif s.source in unavailable:
+        elif s.source in unavailable or s.id in failed:
             state = UNKNOWN
         else:
             state = _state(r for r in rows if _counts(s, r, member))

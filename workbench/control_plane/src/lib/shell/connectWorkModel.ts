@@ -12,7 +12,7 @@ import type { BadgeTone } from "@/components/ui/Badge";
 
 import type { PresetId } from "./presets";
 
-export type SurfaceId = "mail" | "calendar" | "whatsapp" | "crm" | "documents" | "import";
+export type SurfaceId = "mail" | "calendar" | "crm" | "documents" | "import";
 /** `null`: the row is no connection, so it has no state (the import). */
 export type SurfaceState = "connected" | "attention" | "not_connected" | "unknown" | null;
 
@@ -34,10 +34,9 @@ export interface SurfaceCopy {
 export const SURFACE_COPY: Readonly<Record<SurfaceId, SurfaceCopy>> = {
   mail: { title: "Email", unlocks: "Your assistant finds what needs a reply.", icon: "Mail" },
   calendar: { title: "Calendar", unlocks: "Your day shows your meetings beside your tasks.", icon: "Calendar" },
-  whatsapp: { title: "WhatsApp", unlocks: "Customer messages come in beside your email.", icon: "MessageCircle" },
   crm: { title: "Zoho CRM", unlocks: "Your deals and contacts show here.", icon: "Handshake" },
   documents: { title: "Google Drive", unlocks: "Your assistant answers from your documents.", icon: "FileText" },
-  import: { title: "Import from ClickUp", unlocks: "Bring your old projects and tasks. This is your choice.", icon: "Upload" },
+  import: { title: "Import from ClickUp", unlocks: "Bring your old projects and tasks. It is under Import, in the settings of Projects.", icon: "Upload" },
 };
 
 /**
@@ -46,14 +45,14 @@ export const SURFACE_COPY: Readonly<Record<SurfaceId, SurfaceCopy>> = {
  * a choice, and never a step that the member must do.
  */
 export const SURFACE_RANK: Readonly<Record<PresetId, readonly SurfaceId[]>> = {
-  founder: ["mail", "calendar", "crm", "documents", "whatsapp", "import"],
-  "sales-manager": ["mail", "crm", "whatsapp", "calendar", "documents", "import"],
-  "marketing-lead": ["mail", "documents", "calendar", "whatsapp", "crm", "import"],
-  "finance-manager": ["mail", "documents", "calendar", "crm", "whatsapp", "import"],
-  "operations-manager": ["calendar", "mail", "documents", "whatsapp", "crm", "import"],
-  engineer: ["calendar", "documents", "mail", "whatsapp", "crm", "import"],
-  "accounts-assistant": ["mail", "documents", "calendar", "whatsapp", "crm", "import"],
-  "new-hire": ["mail", "calendar", "documents", "whatsapp", "crm", "import"],
+  founder: ["mail", "calendar", "crm", "documents", "import"],
+  "sales-manager": ["mail", "crm", "calendar", "documents", "import"],
+  "marketing-lead": ["mail", "documents", "calendar", "crm", "import"],
+  "finance-manager": ["mail", "documents", "calendar", "crm", "import"],
+  "operations-manager": ["calendar", "mail", "documents", "crm", "import"],
+  engineer: ["calendar", "documents", "mail", "crm", "import"],
+  "accounts-assistant": ["mail", "documents", "calendar", "crm", "import"],
+  "new-hire": ["mail", "calendar", "documents", "crm", "import"],
 };
 
 const STATES: readonly unknown[] = ["connected", "attention", "not_connected", "unknown", null];

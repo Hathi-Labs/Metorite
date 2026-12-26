@@ -60,7 +60,7 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
   },
   connect_surfaces: {
     title: "Connect your work",
-    why: "Your calendar, documents and messages, in one place.",
+    why: "Your calendar and your documents, in one place.",
     act: "Choose",
     href: "/integrations",
     icon: "Plug",

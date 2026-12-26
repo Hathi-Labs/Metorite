@@ -134,17 +134,14 @@ REGISTRY: tuple[Step, ...] = (
     Step(
         "connect_surfaces", "settings", None, None,
         # One surface beside mail that this member connected (OB-15a): a
-        # calendar, a Drive or a number of their own, or the CRM of the org.
+        # calendar or a Drive of their own, or the CRM of the org.
         # The states of the panel come from the registry read model.
-        "SELECT count(*) AS n, min(created_at) AS done_at FROM ("
-        "SELECT created_at FROM integration_connections "
+        "SELECT count(*) AS n, min(created_at) AS done_at "
+        "FROM integration_connections "
         f"WHERE organization_id = {_BOUND_ORG} AND status <> 'disconnected' "
         "AND ((scope_kind = 'member' AND lower(member_email) = lower(:m) "
         "AND provider IN ('google_calendar', 'outlook_calendar', 'google_drive')) "
-        "OR (scope_kind = 'org' AND provider = 'zoho' AND lower(connected_by) = lower(:m))) "
-        "UNION ALL SELECT created_at FROM wa_accounts "
-        f"WHERE organization_id = {_BOUND_ORG} AND owner_kind <> 'org' "
-        "AND lower(user_id) = lower(:m)) c",
+        "OR (scope_kind = 'org' AND provider = 'zoho' AND lower(connected_by) = lower(:m)))",
         offered=_connect_surfaces_offered,
     ),
 )

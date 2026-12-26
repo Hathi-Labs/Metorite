@@ -34,7 +34,7 @@ from tests.unit.test_setup_status_r8 import (
 pytestmark = _DB_GATE
 
 FEATURES = [f"feature:{f}" for f in (
-    "email", "calendar", "whatsapp", "integrations", "crm", "knowledge", "projects")]
+    "email", "calendar", "crm", "knowledge", "projects")]
 STEP = "connect_surfaces"
 
 
@@ -63,14 +63,6 @@ def _connect(db, org: str, provider: str, app: str, email: str | None,
              "m": email, "s": status, "b": by or email})
 
 
-def _number(db, org: str, email: str) -> None:
-    with db.admin_engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO wa_accounts (organization_id, user_id, phone_number_id, phone_number, "
-            "credentials_encrypted) VALUES (CAST(:o AS uuid), :u, :n, '+10000000000', 'x')"),
-            {"o": org, "u": email, "n": email})
-
-
 def _zoho(db, org, email):
     _connect(db, org, "zoho", "crm", None, by=email)
 
@@ -78,7 +70,6 @@ def _zoho(db, org, email):
 WRITERS = {
     "mail": _w_email,
     "calendar": lambda db, o, e: _connect(db, o, "google_calendar", "calendar", e),
-    "whatsapp": _number,
     "crm": _zoho,
     "documents": lambda db, o, e: _connect(db, o, "google_drive", "knowledge", e),
 }

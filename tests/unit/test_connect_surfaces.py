@@ -79,7 +79,7 @@ async def test_the_route_answers_404_when_dark_and_for_an_agent(world, monkeypat
     from gateway.routes.shell.setup import get_connect
 
     assert [r["id"] for r in (await get_connect(user=_user()))["surfaces"]] == [
-        "mail", "calendar", "whatsapp", "crm", "documents"]
+        "mail", "calendar", "crm", "documents"]
     world.asked = None
     agent = _user()
     object.__setattr__(agent, "agent", SimpleNamespace(name="x"))
@@ -96,7 +96,7 @@ async def test_the_route_answers_404_when_dark_and_for_an_agent(world, monkeypat
 @pytest.mark.parametrize(("surface", "provider", "scope"), [
     ("mail", "gmail", "member"), ("mail", "outlook", "member"), ("mail", "imap", "member"),
     ("calendar", "google_calendar", "member"), ("calendar", "outlook_calendar", "member"),
-    ("whatsapp", "whatsapp", "member"), ("documents", "google_drive", "member"),
+    ("documents", "google_drive", "member"),
     ("crm", "zoho", "org"),
 ])
 async def test_each_state_comes_from_the_registry_row(world, surface, provider, scope) -> None:
@@ -115,14 +115,28 @@ async def test_a_row_that_needs_work_wins_over_a_healthy_one(world) -> None:
     assert (await _rows(_user()))["mail"]["state"] == "attention"
 
 
-async def test_a_retired_number_reads_as_not_connected(world) -> None:
-    world.rows = [_row("whatsapp", status="error", last_error="number_retired")]
-    assert (await _rows(_user()))["whatsapp"]["state"] == "not_connected"
+async def test_no_row_connects_the_whatsapp_of_a_person(world) -> None:
+    """D241.14. The page of an old number only disconnects it, and deletes its chats."""
+    world.rows = [_row("whatsapp"), _row("whatsapp", status="needs_reconnect")]
+    got = await _rows(_user(ADMIN))
+    assert "whatsapp" not in repr(got) and got["mail"]["state"] == "not_connected"
+    wa = {s.connector for s in cs.SURFACES} | {p for s in cs.SURFACES for p in s.providers}
+    assert "whatsapp" not in wa
 
 
-async def test_a_colleague_and_an_org_number_never_count_and_no_label_leaves(world) -> None:
+async def test_a_fault_of_the_crm_mode_costs_that_row_only(world, monkeypatch) -> None:
+    async def _boom(_org):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(cs, "_native_crm", _boom)
+    world.rows = [_row("gmail")]
+    got = await _rows(_user())
+    assert got["crm"]["state"] == "unknown" and got["mail"]["state"] == "connected"
+
+
+async def test_a_colleague_and_a_row_with_no_owner_never_count_and_no_label_leaves(world) -> None:
     world.rows = [_row("gmail", owner=OTHER), _row("google_drive", owner=OTHER),
-                  _row("whatsapp", scope="org", owner=None), _row("google_calendar", owner=None)]
+                  _row("google_calendar", owner=None)]
     got = await cs.connect_surfaces(ORG, _user())
     assert {r["state"] for r in got} == {"not_connected"}
     assert all(set(r) == {"id", "who", "state", "href"} for r in got)
@@ -133,7 +147,7 @@ async def test_a_source_that_failed_reads_unknown(world) -> None:
     world.down = ["registry"]
     got = await _rows(_user())
     assert {i: r["state"] for i, r in got.items()} == {
-        "mail": "not_connected", "calendar": "unknown", "whatsapp": "not_connected",
+        "mail": "not_connected", "calendar": "unknown",
         "crm": "unknown", "documents": "unknown"}
 
 
@@ -142,7 +156,8 @@ async def test_a_member_never_sees_an_org_act_they_cannot_do(world) -> None:
     assert member["crm"] == {"id": "crm", "who": "admin", "state": "not_connected", "href": None}
     assert "import" not in member
     assert admin["crm"]["who"] == "you" and admin["crm"]["href"] == "/crm"
-    assert admin["import"] == {"id": "import", "who": "you", "state": None, "href": "/projects"}
+    assert admin["import"] == {"id": "import", "who": "you", "state": None,
+                               "href": "/projects?app=settings"}
 
 
 async def test_each_page_is_the_one_of_the_console(world) -> None:
@@ -154,8 +169,7 @@ async def test_each_page_is_the_one_of_the_console(world) -> None:
 
 
 async def test_a_feature_or_a_live_flag_that_is_off_hides_the_row(world, monkeypatch) -> None:
-    only_mail = await _rows(_user(features=("email", "whatsapp")))
-    assert list(only_mail) == ["mail"]  # a number also needs the console
+    assert list(await _rows(_user(features=("email", "whatsapp")))) == ["mail"]
     monkeypatch.setattr(cs, "_live", lambda sid, *_a: sid != "calendar")
     assert "calendar" not in await _rows(_user())
 
@@ -169,7 +183,7 @@ async def test_only_the_sources_of_the_shown_rows_are_read(world) -> None:
     await _rows(_user(features=("email",)))
     assert world.asked == frozenset({"mailboxes"})
     await _rows(_user())
-    assert world.asked == frozenset({"mailboxes", "registry", "whatsapp"})
+    assert world.asked == frozenset({"mailboxes", "registry"})
 
 
 async def test_build_rows_reads_only_the_named_sources(monkeypatch) -> None:

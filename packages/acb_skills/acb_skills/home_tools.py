@@ -129,7 +129,7 @@ SETUP_STEPS: dict[str, dict[str, str]] = {
 #: The rows of "Connect your work" (OB-15a), with the titles of ``SURFACE_COPY`` in
 #: ``connectWorkModel.ts``.
 SURFACE_TITLES: dict[str, str] = {
-    "mail": "Email", "calendar": "Calendar", "whatsapp": "WhatsApp", "crm": "Zoho CRM",
+    "mail": "Email", "calendar": "Calendar", "crm": "Zoho CRM",
     "documents": "Google Drive", "import": "Import from ClickUp",
 }
 #: The acts of a card, and the action that the route takes for each.
@@ -665,16 +665,18 @@ async def _read_prefs(member: str) -> dict[str, Any]:
     return _framed("HOME SETTINGS", rows, PREFS_NOTE, view="prefs", count=len(rows))
 
 
-async def _read_surfaces(member: str) -> list[dict[str, Any]]:
+async def _read_surfaces(member: str) -> dict[str, Any]:
     """The rows of "Connect your work", from the route of its panel (OB-15a).
 
     The server names who connects each row, its state and its page. A failed read
-    gives no rows, and the other setup steps still answer."""
+    says so, because an empty list would read as "nothing to connect"."""
     status, data = await _send("GET", "/shell/connect", member)
     rows = data.get("surfaces") if status == 200 and isinstance(data, dict) else None
-    return [{"title": SURFACE_TITLES[r["id"]], "who": r.get("who"), "state": r.get("state"),
+    if not isinstance(rows, list):
+        return {"surfaces_note": "The list did not load. Say so, and do not guess a state."}
+    return {"surfaces": [{"title": SURFACE_TITLES[r["id"]], "who": r.get("who"), "state": r.get("state"),
              **({"open": r["href"]} if r.get("href") else {})}
-            for r in rows or [] if isinstance(r, dict) and r.get("id") in SURFACE_TITLES]
+            for r in rows if isinstance(r, dict) and r.get("id") in SURFACE_TITLES]}
 
 
 async def _read_setup(member: str) -> dict[str, Any]:
@@ -694,7 +696,7 @@ async def _read_setup(member: str) -> dict[str, Any]:
              if state[i] != "done"]
     for step in steps:
         if step["id"] == "connect_surfaces" and step["status"] == "open":
-            step["surfaces"] = await _read_surfaces(member)
+            step.update(await _read_surfaces(member))
     open_count = sum(1 for s in steps if s["status"] == "open")
     return {"ok": True, "view": "setup", "steps": steps, "open": open_count,
             "done": len(known) - len(steps), "total": len(known),
