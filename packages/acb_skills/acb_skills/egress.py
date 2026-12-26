@@ -2663,6 +2663,7 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
         "assignee_name due_at defer_until context energy time_estimate_mins steps "
         "reply_subject reply_to_message_id"),
     # The class B tools of projects-bulk.
+    "create_project": _pin("name parent_project_id kind description lead"),
     "create_tasks": _pin("project_id tasks"),
     "edit_comment": _pin("task_id comment_id body"),
     "edit_task": _pin("task_id"),
@@ -2673,7 +2674,6 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # The class B tools of projects-plan, and report_save of projects-reports
     # (PJP-2 moved the report tools out of projects-plan).
     "add_task_ref": _pin("task_id url title"),
-    "create_project": _pin("name parent_project_id kind description lead"),
     "edit_project": _pin("project_id"),
     "link_tasks": _pin("task_id other_task_id link_type"),
     "link_tasks_batch": _pin("links"),

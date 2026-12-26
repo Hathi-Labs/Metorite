@@ -43,6 +43,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import random
 import uuid
 from typing import Any
 
@@ -628,7 +629,7 @@ NOT_EACH = f"only some roles, not {EACH}, an app editor needs a role to change r
 ])
 def test_a_changed_access_names_each_sensitive_field(level, now, after, opens, closes) -> None:
     """Mutations: ``whole`` names no field in ``_rev_field_words`` -> row 1 is red. The chat
-    counts as the app in ``studio_access.reach_by_role`` -> rows 5 and 7 are red."""
+    counts as the app in ``studio_sensitivity.reach`` -> rows 5 and 7 are red."""
     want = [(st.REV_OPENS, f"Record type «visit», access opens: {opens}")] if opens else []
     want += [(st.REV_GUARDS, f"Record type «visit», access closes: {closes}")] if closes else []
     assert st._rev_app_lines(_visit(level, access=now), _visit(level, access=after)) == want
@@ -642,6 +643,93 @@ def test_a_lower_level_tells_who_now_reads_the_value_in_the_chat() -> None:
         (st.REV_OPENS, "Record type «visit», field «ssn»: level restricted now, personal after")]
     assert [at for at, _ in st._rev_app_lines(
         _visit("personal", access=grants), _visit("restricted", access=grants))] == [st.REV_GUARDS]
+
+
+def _paid(*reveal: str, level: str = "personal", access: bool = True) -> dict[str, Any]:
+    """``pay.net`` adds ``base`` and ``bonus``. ``team.cost`` adds up ``pay.net``, and each member opens a team."""
+    net = {"name": "net", "kind": "formula", "target": "net", "rounding": "half_up",
+           "expr": {"fn": "add", "args": [{"ref": "base"}, {"ref": "bonus"}]}}
+    cost = {"name": "cost", "kind": "rollup", "target": "cost", "source": "pay", "via": "team", "agg": "sum",
+            "field": "net"}
+    pay = {"name": "pay", "rules": [net], "fields": [
+        {"key": "base", "type": "number", "sensitivity": level}, {"key": "bonus", "type": "number"},
+        {"key": "net", "type": "number", "hot": True},
+        {"key": "team", "type": "relation", "to": "team", "hot": True}]}
+    if access:
+        pay["access"] = [{"role": "hr", "read": "all", "reveal": list(reveal)}]
+    return {**_manifest("Claims now"), "roles": ["hr"], "objects": [
+        pay, {"name": "team", "fields": [{"key": "cost", "type": "number"}], "rules": [cost]}]}
+
+
+def test_a_role_with_no_grant_on_an_opened_type_gets_its_line_and_no_crash() -> None:
+    """Round 2, P1-A. ``part`` is closed, and ``stock`` opens with a roll-up of it. So ``hr`` reads the cost
+    there and holds no grant on ``stock``. Mutation: ``fresh`` for each role with no grant now -> KeyError."""
+    def app(access: Any) -> dict[str, Any]:
+        roll = {"name": "cost", "kind": "rollup", "target": "cost", "source": "part", "via": "up", "agg": "sum",
+                "field": "a"}
+        return {**_visit(), "roles": ["hr", "boss"], "objects": [
+            {"name": "part", "access": [{"role": "hr", "read": "all"}], "fields": [
+                {"key": "a", "type": "number", "hot": True},
+                {"key": "up", "type": "relation", "to": "stock", "hot": True}]},
+            {"name": "stock", "rules": [roll], **({} if access is None else {"access": access}),
+             "fields": [{"key": "name", "type": "text"}, {"key": "cost", "type": "number"}]}]}
+    closed, opened = app([{"role": "boss", "read": "all"}]), app(None)
+    [(at, line)] = st._rev_app_lines(closed, opened)
+    assert at == st.REV_OPENS and "every person with the app, not only some roles" in line
+    assert line.endswith("role «hr» sees «cost»"), line
+    [(at, line)] = st._rev_app_lines(opened, closed)
+    assert at == st.REV_GUARDS and "only some roles, not every person with the app" in line
+
+
+def test_a_restore_of_random_versions_never_raises_and_names_each_opening() -> None:
+    """Round 2, P1-A. 28 of 3,000 random restores raised. Each new right to a sensitive value of a type that
+    is in both versions gives a line that opens. Mutation: the same as above -> red."""
+    from acb_common.studio_sensitivity import raw_opened, raw_reach
+
+    from tests.unit.test_studio_readers_r8 import case, step
+
+    rng, opens = random.Random(5100), 0
+    for n in range(1500):
+        now = case(rng)
+        back = step(rng, now) if n % 3 == 0 else case(rng)
+        lines = st._rev_app_lines({"objects": now}, {"objects": back})
+        gone = st._rev_app_lines({"objects": now}, {"objects": [o for o in back if o["name"] != "part"]})
+        assert all(isinstance(text, str) and text for _at, text in (*lines, *gone))
+        told = " ".join(text for at, text in lines if at == st.REV_OPENS)
+        reach = raw_reach({"objects": now})
+        for obj, role, key in raw_opened({"objects": now}, {"objects": back})[0]:
+            had = reach[obj].get("" if role == "*" else role, reach[obj].get("", {}))
+            if key in had:
+                continue  # the level went up, and this reader saw the value before
+            assert f"«{obj}»" in told and f"«{key}»" in told, (n, obj, key, lines)
+            opens += 1
+    assert opens > 500
+
+
+def test_a_computed_field_follows_its_hidden_inputs_on_the_restore_card() -> None:
+    """SHARE-2c-2c (b). The card has the one rule of the publish card (``studio_sensitivity._seen``). Mutations:
+    drop ``with_formulas`` or ``rollup_hidden`` there, or read no equal record type -> red."""
+    def opens(now: Any, back: Any) -> list[str]:
+        return [line for at, line in st._rev_app_lines(now, back) if at == st.REV_OPENS]
+    pay = "Record type «pay», access opens: role «hr» sees "
+    # ``net`` is in the reveal, and the role still reads no ``base``. So the restore opens nothing.
+    assert opens(_paid(), _paid("net")) == []
+    assert opens(_paid("net"), _paid("net", "base")) == [
+        f"{pay}«base» (personal), «net» (personal)",
+        # The team did not change, and the sum of a closed record type now shows there.
+        "Record type «team», access opens: role «hr» sees «cost» (personal)"]
+    assert opens(_paid("net", "base"), _paid("net", "base")) == []
+    assert [line for at, line in st._rev_app_lines(_paid("net", "base"), _paid("net")) if at == st.REV_GUARDS] == [
+        "Record type «pay», access closes: role «hr» no longer sees «base» (personal), «net» (personal)",
+        "Record type «team», access closes: role «hr» no longer sees «cost» (personal)"]
+    # A record type that turns open shows the computed field to each person, also in the open team.
+    said = " ".join(opens(_paid("net"), _paid(access=False)))
+    assert said.count(f"{EACH} sees «base» (personal), «net» (personal)") == 1
+    assert f"Record type «team», access opens: {EACH} sees «cost» (personal)" in said
+    # A type that comes back names only what the role reads.
+    none = {**_paid(), "objects": []}
+    assert "role «hr» reads all records, role" not in " ".join(opens(none, _paid("net")))
+    assert "role «hr» sees «base» (personal), «net» (personal) also" not in " ".join(opens(none, _paid("net")))
 
 
 TOTAL = {"name": "total", "kind": "range", "field": "site", "min": 0}

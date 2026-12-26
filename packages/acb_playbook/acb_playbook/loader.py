@@ -3,6 +3,10 @@
 A topic file starts with a header between two lines of three dashes. Every
 header has these keys: slug, version, title, summary and audience. The slug
 equals the path of the file under content/, without the .md suffix.
+
+One text can have a second reader outside this package. Then the file holds a
+marker, and :func:`parse_topic` puts the shared text in its place, so each
+reader of a topic gets it: the edge and the kit.
 """
 
 from __future__ import annotations
@@ -67,6 +71,9 @@ def parse_topic(text: str, *, expected_slug: str | None = None) -> Topic:
     body = "\n".join(lines[end + 1 :]).strip()
     if not body:
         raise PlaybookError("the body is empty")
+    from acb_common.studio_sensitive_rules import SENSITIVE_MARKER, sensitive_section
+
+    body = body.replace(SENSITIVE_MARKER, sensitive_section())
     return Topic(header["slug"], version, header["title"], header["summary"], header["audience"], body)
 
 
