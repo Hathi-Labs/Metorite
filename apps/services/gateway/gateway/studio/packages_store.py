@@ -603,6 +603,15 @@ _COPY_TERMS_SQL = (
     "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
 )
 
+#: BRAIN-9f. The two last values of :data:`_COPY_TERMS_SQL` for one app, less the version
+#: ``:skip``, also while the app is paused.
+_COPY_HISTORY_SQL = (
+    "SELECT (SELECT jsonb_agg(DISTINCT v.manifest -> 'exports') FROM app_versions v "
+    "WHERE v.organization_id = a.organization_id AND v.app_id = a.id "
+    f"AND v.version <> :skip AND {_VERSION_WAS_LIVE}), {objects_store.HELD_LEVELS_SQL} "
+    f"FROM apps a WHERE a.organization_id = {_BOUND_ORG} AND a.id = CAST(:id AS uuid)"
+)
+
 #: The paths of the files of version ``:v`` of a package of the member, or
 #: NULL for no files (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12, G8b
 #: decision 3). A publish reads the live version, and a rollback reads its
@@ -1892,6 +1901,16 @@ async def copy_terms(db: Any, package_ids: Collection[str]) -> dict[str, CopyTer
     return {str(r[0]): CopyTerms(
         live=_json_list(r[1]), every=tuple(_json_list(r[2])),
         levels=frozenset((str(o), str(k)) for o, k in _json_list(r[3]))) for r in rows}
+
+
+async def copy_history(db: Any, package_id: str, *, skip: int = 0) -> CopyTerms:
+    """BRAIN-9f. The :class:`CopyTerms` of the app *package_id* before the version *skip*, for the
+    words that its OWNER reads (``app_exports.newly_open``). It has no live version. A paused app
+    has a history too, because the words are true when it runs again. The caller checked the owner."""
+    row = (await db.execute(text(_COPY_HISTORY_SQL), {"id": _package_id(package_id), "skip": skip})).first()
+    every, levels = (None, None) if row is None else row
+    return CopyTerms(live=None, every=tuple(_json_list(every)),
+                     levels=frozenset((str(o), str(k)) for o, k in _json_list(levels)))
 
 
 async def get_package(db: Any, member: str, package_id: str, *,

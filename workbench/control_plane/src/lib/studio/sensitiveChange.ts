@@ -41,7 +41,9 @@ export function opensAndCloses(raw: Record<string, unknown>, when: "ahead" | "do
       : `A member with more than one role reads the field «${key}» in «${named(table)}» now.`));
   return {
     opens: [...(when === "ahead" ? openedLines(sync, named)
-      : openedLines(Object.fromEntries(["revealed", "lowered", "exported", "copied"].map((k) => [k, labelled(sync[k])])))), ...both],
+      : [...openedLines({ revealed: labelled(sync.revealed), lowered: labelled(sync.lowered) }),
+        // BRAIN-9f. These say what other apps can do, and not "now": the flag or an install can still hold them.
+        ...openedLines({ exported: sync.exported, copied: sync.copied }, named)]), ...both],
     closes: list(raw.closed_objects).filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => `«${named(t)}» ${when === "ahead" ? "closes" : "closed"}: ${NO_ROLE_LOSES}.`),
   };

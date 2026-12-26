@@ -240,7 +240,8 @@ def test_r8_a_publish_names_each_field_that_other_apps_read_now(apps) -> None:
 
 def test_r8_a_publish_names_each_field_that_other_apps_can_copy_now(apps) -> None:
     """BRAIN-9c. A new mark, and a wider marked entry. The same entry says nothing again.
-    Mutation: ``newly_given`` ignores *copy*."""
+    An entry that leaves out a field of an older version copies nothing, so the answer names nothing,
+    and the way back names both. Mutation: ``newly_open`` reads the mark and not the history."""
     w = apps
 
     async def go() -> list[Any]:
@@ -252,14 +253,16 @@ def test_r8_a_publish_names_each_field_that_other_apps_can_copy_now(apps) -> Non
         assert status == 200, made
         pid = str(made["package"]["id"])
         said = []
-        for args in ((False, "title"), (True, "title"), (True, "title"), (True, "title", "qty"), (False, "title", "qty")):
+        for args in ((False, "title"), (True, "title"), (True, "title"), (True, "title", "qty"), (False, "title", "qty"),
+                     (True, "title"), (True, "title", "qty")):
             status, got = await _publish(w, OWEN, pid, doc(*args))
             assert status == 200, got
             said.append((got["sync"].get("exported"), got["sync"].get("copied")))
         return said
 
     title, qty = ["item", "title"], ["item", "qty"]
-    assert _run(w, go) == [([title], None), (None, [title]), (None, None), ([qty], [qty]), (None, None)]
+    assert _run(w, go) == [([title], None), (None, [title]), (None, None), ([qty], [qty]), (None, None),
+                           (None, None), ([qty], [qty, title])]
 
 
 # ── Points 1 to 5: what a read gives ────────────────────────────────────────

@@ -146,7 +146,7 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
       opens: ["Other apps can read «pay», «qty» in «Case», with the access of the person who uses them.", `Other apps can keep a copy of «qty» in «Case». ${how}`] });
     const end = await restoreBackup("p", READ, "k", { fetchImpl: answers([200, { state: "done", version: { version: 5 }, ...back }]), wait });
     expect(end.kind === "done" && doneLine(end.done)).toBe("The backup is back, as version 5."
-      + ` Other apps can read «pay», «qty» in «Case» now, with the access of the person who uses them. Other apps can keep a copy of «qty» in «Case» now. ${how}`);
+      + ` Other apps can read «pay», «qty» in «Case», with the access of the person who uses them. Other apps can keep a copy of «qty» in «Case». ${how}`);
   });
   it("restores only from a read of the same backup, and never while a read runs", () => {
     const read = { ...READ, opens: [], closes: [] };
