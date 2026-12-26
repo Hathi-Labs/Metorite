@@ -1052,13 +1052,21 @@ def _is_utf8(value: str) -> bool:
 
 def _holds_nul(value: Any) -> bool:
     """True when *value*, or any string inside a list or a dict of it, holds
-    a NUL character (``\\x00``). Dict keys count too."""
-    if isinstance(value, str):
-        return "\x00" in value
-    if isinstance(value, list):
-        return any(_holds_nul(item) for item in value)
-    if isinstance(value, dict):
-        return any(_holds_nul(k) or _holds_nul(v) for k, v in value.items())
+    a NUL character (``\\x00``). Dict keys count too.
+
+    Task 6799. It is a loop, never a call to itself: it reads the input before
+    the gateway checks the depth, so a very deep value must give an answer."""
+    rest = [value]
+    while rest:
+        item = rest.pop()
+        if isinstance(item, str):
+            if "\x00" in item:
+                return True
+        elif isinstance(item, list):
+            rest.extend(item)
+        elif isinstance(item, dict):
+            rest.extend(item)
+            rest.extend(item.values())
     return False
 
 
