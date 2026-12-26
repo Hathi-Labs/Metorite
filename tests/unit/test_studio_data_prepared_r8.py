@@ -54,7 +54,7 @@ from tests.unit.test_studio_data_migrate_r8 import (  # noqa: F401
     _state,
     connection,
 )
-from tests.unit.test_studio_data_restore_r8 import _restore
+from tests.unit.test_studio_data_restore_r8 import _case, _hr, _restore
 from tests.unit.test_studio_file_upload_r8 import (
     ANA,
     BEN,
@@ -189,6 +189,9 @@ def test_r8_only_the_owner_presses_and_each_refusal_writes_nothing(world, monkey
             # An install that the box did not show, and one that it showed at another version.
             "installs": await _press(world, bid, seen, installs={}),
             "older": await _press(world, bid, seen, installs={"org": 99}),
+            # An install that the box showed, and that a member removed before the press.
+            "went": await _press(world, bid, seen, installs={
+                **{i["scope"]: i["version"] for i in seen["installs"]}, OPS: 1}),
         }
 
         async def broken(*a: Any, **kw: Any) -> Any:
@@ -211,7 +214,7 @@ def test_r8_only_the_owner_presses_and_each_refusal_writes_nothing(world, monkey
     _, out, done = _run(world, go)
     assert {k: v.status_code for k, v in out.items()} == {
         "agent": 403, "member": 404, "org": 404, "read": 404, "read_org": 404, "version": 409,
-        "files": 409, "consent": 409, "shape": 422, "installs": 409, "older": 409, "removed": 409,
+        "files": 409, "consent": 409, "shape": 422, "installs": 409, "older": 409, "went": 409, "removed": 409,
         "fault": 503, "off": 404}
     assert "SECRET" not in json.dumps(out["fault"].detail)
     assert done["state"] == "done"
@@ -342,13 +345,37 @@ def test_r8_a_listing_is_no_code_for_a_group(world) -> None:  # noqa: F811
                           {"f": files, "p": world.pid})
             async with tenant_session(world.a) as db:
                 page = await store.approval_waits(
-                    db, OWEN, world.pid, 1, org=False, group=True, self_install=False)
+                    db, OWEN, world.pid, 1, org=False, group=True, self_install=False,
+                    code_approval=False, code_screens=False)
                 door = (await store.lock_for_install(db, OWEN, world.pid)).approval_required
             assert page == door, files
             out.append(page)
         return out
 
     assert _run(world, go) == [False, True, False]
+
+
+@pytest.mark.parametrize(("approval", "screens", "waits"), [
+    (False, False, True), (True, False, True), (True, True, False)])
+def test_r8_the_page_says_that_a_code_app_waits_like_the_approval_does(
+        world, monkeypatch, approval, screens, waits) -> None:  # noqa: F811
+    """S3f. A screen file opens with both flags only. Mutation: no ``_review_waits``
+    in ``approval_waits`` -> red."""
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store as store
+    from sqlalchemy import text
+
+    async def go() -> bool:
+        with world.p.admin_engine.begin() as c, triggers_off(c, "app_versions"):
+            c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'auto', "
+                           "files_sha256 = repeat('a', 64) WHERE app_id = CAST(:p AS uuid) AND version = 1"),
+                      {"f": '{"screens/a.tsx": "1"}', "p": world.pid})
+        async with tenant_session(world.a) as db:
+            return await store.approval_waits(
+                db, OWEN, world.pid, 1, org=True, group=False, self_install=True,
+                code_approval=approval, code_screens=screens)
+
+    assert _run(world, go) is waits
 
 
 async def _route2(name: str, w: Any, member: str, version: int) -> tuple[int, Any]:
@@ -397,6 +424,57 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monk
     v = undo["version"]["version"]
     assert _installs(world) == {"org": v}
     assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
+
+
+def test_r8_a_later_publish_takes_the_place_of_a_prepared_version(world) -> None:  # noqa: F811
+    """S3f. The owner publishes the draft and not the prepared version. No press can publish that
+    version any more, so the list stops to offer it. Mutation: the list gives each number -> red."""
+    async def offered(bid: str) -> Any:
+        got = _ok(await _call(world.a, OWEN, routes.list_backups, package_id=world.pid))
+        return next(b["prepared_version"] for b in got["backups"] if b["backup_id"] == bid)
+
+    async def go() -> Any:
+        await _install(world, "org")
+        bid, _, _ = await _prepare(world)
+        first = await offered(bid)
+        # The draft of the owner is the live version with another purpose.
+        [(live,)] = _admin(world, "SELECT v.manifest FROM app_versions v JOIN apps a ON a.id = v.app_id "
+                                  "AND a.live_version = v.version WHERE a.id = CAST(:p AS uuid)", p=world.pid)
+        sha = await _draft(world, lambda d: (d.clear(), d.update({**live, "purpose": "Next."})))
+        _ok(await _publish(world, sha, None))
+        return first, await offered(bid)
+
+    first, later = _run(world, go)
+    assert isinstance(first, int) and later is None
+
+
+def test_r8_a_level_that_the_copy_names_asks_no_member_again(world, monkeypatch) -> None:  # noqa: F811
+    """S3f. The version of the backup leaves out the level of `pay`, and the store keeps it. The version
+    of the restore names it, so its consent has one more sensitive field. The org agreed to the terms
+    before, and a level closes a field, so the restore goes on. Mutation: only ``{asks}`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def go() -> Any:
+        await _install(world, "org")
+        empty = (await _export(world))["backup_id"]
+
+        def first(d: Any) -> None:
+            _case(d)
+            _hr(d, True, "personal")
+        _ok(await _publish(world, await _draft(world, first), None))
+        _ok(await _publish(world, await _draft(world, lambda d: _hr(d, True, None)), None))
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        _ok(await _restore(world, empty, key="empty-001", agent=False))
+        return _ok(await _restore(world, bid, agent=False))
+
+    done = _run(world, go)
+    assert _installs(world) == {"org": done["version"]["version"]}
+    [(objects,)] = _admin(world, "SELECT v.manifest->'objects' FROM app_versions v WHERE v.app_id = "
+                                 "CAST(:p AS uuid) AND v.version = :v", p=world.pid,
+                          v=done["version"]["version"])
+    pay = next(f for o in objects if o["name"] == "case" for f in o["fields"] if f["key"] == "pay")
+    assert pay["sensitivity"] == "personal"
 
 
 def test_r8_the_counts_use_the_labels_of_the_live_version(world) -> None:  # noqa: F811
