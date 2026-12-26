@@ -7059,9 +7059,9 @@ Owner ask and answer, 2026-12-04, recorded on task 5108. Owning spec: **`specs/w
 "summarize messages across the company to people asking, so that we're able to understand summaries of what happened on WhatsApp."
 ```
 
-The summary reads only the groups whose bound `group:<slug>` the asker can read (D12). It stays in the chat thread of the asker. Memory, Knowledge and a profile get no group message and no summary.
+The summary reads only the groups that the asker can read. **Amended by D271:** the reader list of the group decides that, and not the bound `group:<slug>`. It stays in the chat thread of the asker. Memory, Knowledge and a profile get no group message and no summary.
 
-Fence: `tests/unit/test_team_channel_summary_r8.py` (planned, FO-75). Until FO-75 lands, the rule is advisory (R7). **Re-check this number at merge.**
+Fence: `tests/unit/test_team_chats_day_r8.py`, `tests/unit/test_team_chats_structure.py` and `tests/unit/test_team_chats_guards_r8.py`. TC-9b (task 6321) built the tool, and FO-75 (task 5108) checked it. **Re-check this number at merge.**
 
 ### D252 — The outside orchestrator holds the reach to each machine, and Metorite holds no key and no login (DECIDED, owner answer, 2026-12-04)
 

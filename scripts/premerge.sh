@@ -44,6 +44,9 @@
 #      at the cap that main's version gives is not a red: the script says UNPROVEN and still
 #      exits 0. A cap that the budget cut below it, and a picker with no verdict, FAIL. It prints
 #      the seconds each stage took (the lines `stage <name>: N s`);
+#      The list runs in groups of PREMERGE_GROUP_SIZE files (default 100), each in a new
+#      pytest, so the workers give their memory back (task 6824). A group that ends with no
+#      verdict, such as a kill, is a FAIL;
 #   5. aborts the merge, so the worktree is as it was.
 # `gh pr merge --squash` lands the same tree that step 2 built. So a pass
 # tests what lands, with no second CI run.
@@ -61,8 +64,9 @@
 # pr-check tested exactly what lands. Off: PREMERGE_MERGE_TEST=0 or --no-tests.
 #
 # EXIT 0: merge now. EXIT 1: merge origin/main into the branch, fix, push, and
-# wait for pr-check. EXIT 75: the release freeze (step 00). Wait, and run it again
-# later. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
+# wait for pr-check. EXIT 75: each check ended as for exit 0, and the release freeze is on
+# (step 00). Do not merge. After the freeze, fetch main: merge when it did not move, and else
+# run premerge again. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
 # ════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -151,16 +155,34 @@ git symbolic-ref -q --short HEAD >/dev/null || fail "HEAD is detached. Check out
 # ── 00. The release freeze (CIV, task 3415) ────────────────────────────────
 # No merge from 04:20, 12:20 and 20:20 UTC until the release run of that slot
 # starts, or slot + 30 minutes. scripts/release_freeze.sh is the ONE copy of the
-# rule, and merge_bot.sh runs it too. Exit 75 = frozen: wait, it is not a defect
-# of the branch. Override: PREMERGE_FREEZE_OK=<task number>.
-# Fence: tests/unit/test_release_freeze.py.
-freeze_rc=0
-bash "$(dirname "$LEDGER_CHECK")/release_freeze.sh" || freeze_rc=$?
-case "$freeze_rc" in
-  0) ;;
-  75) exit 75 ;;
-  *) fail "the release freeze check failed (exit $freeze_rc)." ;;
-esac
+# rule, and merge_bot.sh runs it too. Override: PREMERGE_FREEZE_OK=<task number>.
+# The checks run in a freeze too, and only the last line refuses (task 6843). A run that
+# waited hours for its slot ended here after 2 s, and lost its place in the queue.
+# Fence: tests/unit/test_release_freeze.py and test_premerge.py.
+# frozen: exit 0 in a freeze, and 1 outside of it.
+frozen() {
+  local rc=0
+  bash "$(dirname "$LEDGER_CHECK")/release_freeze.sh" || rc=$?
+  case "$rc" in
+    0) return 1 ;;
+    75) return 0 ;;
+    *) fail "the release freeze check failed (exit $rc)." ;;
+  esac
+}
+# land <what passed> [command]: the ONE way to say yes. It reads the freeze again, because a
+# run can start before a window and end inside it. Callers match the words "Merge now", so the
+# line for a freeze never holds them. It names the main of the START of this run: another
+# worktree can fetch a newer one into the same ref while the tests run.
+base_at_start="$(git rev-parse --short=12 "$BASE")"
+land() {
+  if frozen; then
+    say "$1 The release freeze is on, so wait for the end of the freeze and do not merge yet. Main can move until then. After the freeze, run 'git fetch origin ${BASE#origin/}': when $BASE is no longer at $base_at_start, run premerge again."
+    exit 75
+  fi
+  if [ -n "${2:-}" ]; then say "$1 Merge now: $2"; else say "$1 Merge now."; fi
+  exit 0
+}
+if frozen; then say "the checks run now, and the merge waits for the end of the freeze."; fi
 base="$(git merge-base HEAD "$BASE")"
 
 # ── 0. A reverted patch does not land again unchanged (CIV-31) ─────────────
@@ -293,9 +315,8 @@ pf_show
 
 behind="$(git rev-list --count "HEAD..$BASE")"
 if [ "$behind" = 0 ]; then
-  say "the branch contains $BASE. pr-check tested what will land. Merge now."
   pf_show
-  exit 0
+  land "the branch contains $BASE. pr-check tested what will land."
 fi
 say "the branch is $behind commit(s) behind $BASE"
 
@@ -491,6 +512,8 @@ sel() {
 }
 : > "$logs/sel.txt"; : > "$logs/note.txt"; echo 0 > "$logs/first.txt"
 no_picker=0
+GROUP_SIZE="${PREMERGE_GROUP_SIZE:-100}"
+case "$GROUP_SIZE" in ''|*[!0-9]*|0*) fail "PREMERGE_GROUP_SIZE must be a number of files, 1 or more." ;; esac
 PYT="${PREMERGE_PYTEST_CMD:-env -u VIRTUAL_ENV uv run pytest -q -p no:cacheprovider --continue-on-collection-errors -rfE}"
 # main_cap: the test cap of main's version, which counts no picker time (it sets the cap before
 # the picker). The tests get exactly this cap (review of PR 2407 at d874c32dfc, P2).
@@ -554,7 +577,56 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   # "Argument list too long" (task 5875). Fence: test_premerge.py, test_a_long_selection_*.
   # A Windows Python cannot read an MSYS path, so the file name goes through cygpath -m.
   argslogs="$(cygpath -m "$logs" 2>/dev/null || echo "$logs")"
-  AFFECTED_CMD="rc=0; n=\$(cat $logs/first.txt 2>/dev/null || echo 0); total=\$(grep -c . $logs/sel.txt || true); if [ \"\$total\" -eq 0 ]; then echo 'nothing to run'; exit 0; fi; if [ \"\$n\" -gt 0 ]; then head -\$n $logs/sel.txt > $logs/args1.txt; $PYT @$argslogs/args1.txt || rc=1; fi; if [ \"\$total\" -gt \"\$n\" ]; then tail -n +\$((n+1)) $logs/sel.txt > $logs/args2.txt; $PYT @$argslogs/args2.txt || rc=1; fi; exit \$rc"
+  # Each phase runs in groups of $GROUP_SIZE files, and each group is a new pytest. A pytest
+  # worker never gives memory back: on 2026-12-25 five workers of one long run held 18.7 GB,
+  # and no other merge test could start (task 6824). A start costs about 8 s of the cap.
+  # A group must give a verdict of its own, or its name goes to $logs/no_verdict and the merge
+  # FAILs. A red test of another group must not hide it. A verdict is exit 0, exit 1 or 2 with
+  # a red test named, or exit 5 for a group that skips itself (red only when every group does).
+  # pytest with -n also exits 5 when all its workers died, or when a path is missing. With
+  # --max-worker-restart=0 it exits 0 with "no tests ran" when one worker died.
+  # Fence: test_premerge_groups.py.
+  cat > "$logs/groups.sh" <<GROUPS
+logs='$logs'; argslogs='$argslogs'; size=$GROUP_SIZE
+pytest_group() {
+$PYT "\$@"
+}
+GROUPS
+  cat >> "$logs/groups.sh" <<'GROUPS'
+rc=0; ran=0
+none() { rc=1; echo "$*" >> "$logs/no_verdict"; }
+# said <byte> <pattern>: a line of affected.log after that byte matches. stdout is that file,
+# so a group writes after the size that it had before.
+said() { tail -c "+$(($1 + 1))" "$logs/affected.log" | grep -aE "$2" > /dev/null; }
+# skipped <byte> <list>: pytest says that it skipped, each file is there, and no worker died.
+skipped() {
+  said "$1" '(^|[ ,])[0-9]+ (skipped|deselected)' || return 1
+  said "$1" 'node down|Not properly terminated|crashed|INTERNALERROR|^ERROR' && return 1
+  while IFS= read -r f; do [ -z "$f" ] || [ -e "${f%%::*}" ] || return 1; done < "$2"
+}
+phase() {
+  split -l "$size" -a 4 "$logs/args$1.txt" "$logs/args$1." || none "split failed in phase $1"
+  for g in "$logs/args$1."????; do
+    from=$(wc -c < "$logs/affected.log"); r=0
+    pytest_group "@$argslogs/${g##*/}" || r=$?
+    [ "$r" = 5 ] || ran=1
+    case $r in
+      0) ! said "$from" '(^|[ =])no tests ran' || none "exit 0 and no test ran in ${g##*/}" ;;
+      5) skipped "$from" "$g" || none "exit 5 and not a skip in ${g##*/}" ;;
+      1|2) rc=1
+        said "$from" '^(FAILED|ERROR) ' || none "exit $r with no test named in ${g##*/}" ;;
+      *) none "exit $r in ${g##*/}" ;;
+    esac
+  done
+}
+n=$(cat "$logs/first.txt" 2>/dev/null || echo 0); total=$(grep -c . "$logs/sel.txt" || true)
+if [ "$total" -eq 0 ]; then echo 'nothing to run'; exit 0; fi
+if [ "$n" -gt 0 ]; then head -"$n" "$logs/sel.txt" > "$logs/args1.txt"; phase 1; fi
+if [ "$total" -gt "$n" ]; then tail -n +"$((n + 1))" "$logs/sel.txt" > "$logs/args2.txt"; phase 2; fi
+[ "$ran" = 1 ] || none "no group collected a test"
+exit $rc
+GROUPS
+  AFFECTED_CMD="exec bash '$logs/groups.sh'"
 else
   AFFECTED_CMD="$PREMERGE_AFFECTED_CMD"
 fi
@@ -713,6 +785,14 @@ else
     stage "tests"
     killed "the affected test run" "$test_t" "$TEST_TIMEOUT"
   fi
+  # Before the cap: a group that was killed stays a FAIL when a later group used up the time.
+  if [ -s "$logs/no_verdict" ]; then
+    # shellcheck disable=SC2086
+    [ -z "$merged_fail" ] || printf '  failed in the other groups: %s\n' $merged_fail >&2
+    tail -20 "$logs/affected.log" >&2
+    stage "tests"
+    fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ',' "$logs/no_verdict" | cut -c1-300)). Its tests are not proven. Exit 137 is a kill, often for memory: run premerge again. An exit 5 that comes back means that no file of the group holds a test for this run."
+  fi
   if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ]; then
     say "UNPROVEN. The affected tests passed no verdict in ${TEST_TIMEOUT}s. The merge is not shown to be red, and not shown to be green. Raise PREMERGE_TEST_TIMEOUT, or read pr-check."
   elif [ "$rc" != 0 ]; then
@@ -749,4 +829,4 @@ else
 fi
 
 pf_show
-say "PASS. The merge with $BASE is clean and the fences hold. Merge now: gh pr merge --squash"
+land "PASS. The merge with $BASE is clean and the fences hold." "gh pr merge --squash"

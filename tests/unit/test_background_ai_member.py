@@ -839,7 +839,7 @@ _RUN_AGENT_WITHOUT_SESSION_USER: dict[tuple[str, str], tuple[int, str]] = {
         1, "the sub-agent fallback inside a run; it inherits the parent's "
            "member"),
     ("apps/services/gateway/gateway/routes/email/automation/drafting.py",
-     "_orchestrate_draft"): (
+     "_run_consult"): (  # RSA-3 row A: moved out of `_orchestrate_draft`, its one caller
         1, "runs inside `as_mailbox_owner`; its `user_email` is that same "
            "owner, which `_run_member` keeps verified"),
     ("apps/services/gateway/gateway/jobs/headless_turn.py", "run_worker"): (

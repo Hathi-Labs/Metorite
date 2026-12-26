@@ -42,6 +42,7 @@ import hashlib
 import json
 import math
 import re
+import weakref
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -2646,6 +2647,8 @@ async def assign(task_id: str, assignees: str) -> str:
     agent:<name>, or people's names (resolved through the picker, one match
     each). This REPLACES the set; pass every holder you want to keep. An
     empty string unassigns. The card shows the old set and the new one.
+    When the member then waits for that person, also call set_my_overlay with
+    disposition WAITING and waiting_on, so the task is in their Waiting list.
     Assigning agent:<name> starts an agent run on the task (§6.4)."""
     tid, task = await _task(task_id)
     who = [await _resolve_assignee(a) for a in _split(assignees)]
@@ -4994,6 +4997,10 @@ async def _same_name_sibling(name: str, parent_id: Any) -> dict[str, Any] | None
     Names compare without case and without outer spaces. An archived node
     does not count. A folder counts: a folder and a project of one name under
     one parent confuse the member just the same.
+
+    Task 4096: under a parent, the member's own tree counts too (``personal``,
+    which ``rows`` does not hold). At the top it does not, because a new node
+    there is a team space, and a personal root is no sibling of it.
     """
     want = str(name or "").strip().casefold()
     payload = (await get("/projects/tree")) or {}
@@ -5015,7 +5022,36 @@ async def _same_name_sibling(name: str, parent_id: Any) -> dict[str, Any] | None
             walk(node.get("children") or [])
 
     walk(payload.get("rows") or [])
+    if parent_id:
+        walk(payload.get("personal") or [])
     return found[0] if found else None
+
+
+#: Task 4096: one lock for each name under one parent, so two ``create_project``
+#: calls of one process cannot both pass the second check before a POST. The
+#: running loop is in the key, because an ``asyncio.Lock`` serves one loop. An
+#: entry goes when no call holds its lock.
+_CREATE_LOCKS: weakref.WeakValueDictionary[tuple[Any, ...], asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _create_lock(name: str, parent_id: Any) -> asyncio.Lock:
+    """The lock of one new node: its parent and its name, as the check reads them."""
+    key = (asyncio.get_running_loop(), parent_id or None, name.strip().casefold())
+    lock = _CREATE_LOCKS.get(key)
+    if lock is None:
+        lock = _CREATE_LOCKS[key] = asyncio.Lock()
+    return lock
+
+
+def _twin_answer(twin: dict[str, Any], parent_label: str) -> str:
+    """The answer of ``create_project`` when the node is there already."""
+    return (
+        f"{data(twin.get('name'))} already exists under {parent_label}, so I made no "
+        f"second one.\n  full_id: {twin.get('id')}\n"
+        "Use it, or ask for a different name."
+    )
 
 
 @_annotate(read_only=False, destructive=False, idempotent=False, open_world=False, card_write=True)
@@ -5063,20 +5099,24 @@ async def create_project(
     # HRD-16 / task 3596: one turn never makes two nodes of one name under
     # one parent. The first create is already in the tree, so a repeat finds
     # it and points to it, before any card.
-    twin = await _same_name_sibling(label, payload.get("parent_project_id"))
+    parent_id = payload.get("parent_project_id")
+    twin = await _same_name_sibling(label, parent_id)
     if twin:
-        return (
-            f"{data(twin.get('name'))} already exists under {parent_label}, so I made no "
-            f"second one.\n  full_id: {twin.get('id')}\n"
-            "Use it, or ask for a different name."
-        )
+        return _twin_answer(twin, parent_label)
     if not await _confirm(
         title=f"Create this {which}?",
         detail=f"{data(label)} under {parent_label}",
         context=_fields_block({**payload, "under": parent_label}),
     ):
         return _not_confirmed()
-    row = await post("/projects/nodes", payload)
+    # Task 4096: two calls of one response both pass the check above before
+    # either card. So check again after the approval, and hold the lock of
+    # this name until the POST answers.
+    async with _create_lock(label, parent_id):
+        twin = await _same_name_sibling(label, parent_id)
+        if twin:
+            return _twin_answer(twin, parent_label)
+        row = await post("/projects/nodes", payload)
     _act_ran(when=bool(row.get("id")))  # Task 3595: the node exists, with its id.
     return (
         f"Created {which} {data(row.get('name'))} under {parent_label}.\n  full_id: {row.get('id')}"

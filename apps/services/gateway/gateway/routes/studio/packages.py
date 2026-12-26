@@ -42,6 +42,9 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
+``GET /packages/{id}/install/roles``     the roles of one install, what each role
+                                         opens and who gets it (SHARE-1g-1)
+``PUT /packages/{id}/install/roles``     set the role map of one install
 ``GET /packages/{id}/audience``          who can use the app, for its owner only
                                          (WS-STU SHARE-3a-1)
 ``POST /packages/{id}/share/check``      what a share or an unshare does, before
@@ -535,12 +538,19 @@ from acb_common.studio_folder import (
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
 from acb_common.studio_query import QueryError
-from acb_common.studio_sensitivity import field_reads, names_level
+from acb_common.studio_sensitivity import field_reads
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from gateway.db import tenant_session as _tenant_session
-from gateway.package_host import audience, promotion, share_check, studio_app, viewer
+from gateway.package_host import (
+    audience,
+    promotion,
+    role_facts,
+    share_check,
+    studio_app,
+    viewer,
+)
 from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
@@ -758,7 +768,7 @@ def _package_id(raw: str) -> str:
         raise _not_found() from None
 
 
-def _based_on(raw: object, path: str = "$.based_on") -> str | None:
+def _based_on(raw: object, path: str = "$.based_on", message: str = BAD_HASH) -> str | None:
     """The expected hash of the stored draft, or None when the caller sends
     none. Any other value than 64 hex digits is 422, and the error names
     *path*: ``$.based_on`` in a body, ``?based_on`` in a query. It says
@@ -767,7 +777,7 @@ def _based_on(raw: object, path: str = "$.based_on") -> str | None:
         return None
     if isinstance(raw, str) and _HASH.fullmatch(raw.strip().lower()):
         return raw.strip().lower()
-    raise _unprocessable(BAD_HASH, [{"path": path, "message": BAD_HASH}])
+    raise _unprocessable(message, [{"path": path, "message": message}])
 
 
 def _origin(raw: object) -> str:
@@ -3217,6 +3227,7 @@ def _consent_sent(raw: object) -> str | None:
 
 async def _installed_consent(
     db: Any, user: UserContext, pid: str, kind: str, subject: str, live: dict[str, Any],
+    live_version: int,
 ) -> tuple[host_store.Install | None, list[str] | None]:
     """The install of *pid* at the scope, and what the *live* manifest adds
     to the manifest of its version (J6b-1). The lines are None when the
@@ -3225,7 +3236,19 @@ async def _installed_consent(
 
     It runs in the session of the caller. ``host_store.install_at_scope``
     takes the org lock, so the install that it finds stays until the end
-    of the transaction. A bad scope raises ``host_store.InstallError``."""
+    of the transaction. A bad scope raises ``host_store.InstallError``.
+
+    The levels of an older version are a read of each version up to it, so it
+    comes BEFORE the lock. A published manifest never changes. So the answer
+    stands when the install has the same version under the lock, and else the
+    read runs once more."""
+    async def told(at: host_store.Install | None) -> tuple[int, dict[str, dict[str, str]]] | None:
+        if at is None or at.version is None or at.version == live_version:
+            return None
+        return at.version, await store.declared_levels(db, user.email, pid, at.version)
+
+    early = await told(await host_store.install_at_scope(
+        db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=False))
     installed = await host_store.install_at_scope(
         db, app_id=pid, scope_kind=kind, scope_subject=subject)
     if installed is None or installed.version is None:
@@ -3234,15 +3257,17 @@ async def _installed_consent(
     if old is None or old.manifest is None:
         return installed, None
     # SHARE-2c-2. A version can leave out a level. The installed one has the levels that the versions up to
-    # it declared, and the live one has the stored levels, also of a version between the two.
+    # it gave, and the live one has the stored levels, also of a version between the two. An install of the
+    # live version has the stored levels too. An older one always asks: a level that went down between the two
+    # is in no field now, so nothing else says it.
     stored = _stored_levels(await objects_store.list_objects(db, pid))
-    levels = (await store.declared_levels(db, user.email, pid, installed.version)
-              if stored or names_level(live) else {})
+    late = early if early is not None and early[0] == installed.version else await told(installed)
+    levels = stored if late is None else late[1]
     return installed, widens(old.manifest, live, levels, stored)
 
 
 async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,
-                         live: dict[str, Any], sent: str | None) -> str:
+                         live: dict[str, Any], live_version: int, sent: str | None) -> str:
     """The consent check of an install (J6b-1), in its session. Answers the
     hash of the live consent, which the audit row holds.
 
@@ -3251,7 +3276,7 @@ async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subjec
     ``consent_changed``. The 409 names what the live version adds, and no
     hash, so the caller reads the consent again with the GET."""
     try:
-        installed, lines = await _installed_consent(db, user, pid, kind, subject, live)
+        installed, lines = await _installed_consent(db, user, pid, kind, subject, live, live_version)
     except host_store.InstallError as exc:
         raise _refused(user, exc) from None
     agreed = consent_hash(live)
@@ -3425,7 +3450,7 @@ async def install_package(
                 raise _not_found()
         # J6b-1: the consent comes before the approval ask, so its 409 asks
         # for nothing and writes nothing.
-        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
+        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, version.version, sent)
         # STU-CF-1a: True only when the store made the self move in this call.
         self_approved = False
         if kind == "org":
@@ -3514,7 +3539,7 @@ async def install_consent(
             files_sha = await store.version_files_sha256(db, user.email, pid, version.version)
         try:
             installed, lines = await _installed_consent(
-                db, user, pid, kind, subject, version.manifest)
+                db, user, pid, kind, subject, version.manifest, version.version)
             run_as = (None if installed is None
                       else await host_store.read_run_as(db, install_id=installed.id))
         except host_store.InstallError as exc:
@@ -4080,24 +4105,28 @@ NO_ROLES_RIGHT = ("Only a holder of studio:publish gives roles in an app. "
                   "Ask the owner of your organization for that right.")
 NO_INSTALL_FOR_ROLES = "This app has no install at this scope, so install it first."
 NO_ROLE_MAP_KEY = "Send role_map: an object of roles and lists, or null to clear it."
+BAD_MAP_HASH = ("based_on is the map_hash of the roles that you read: 64 hexadecimal digits. "
+                "Send it, or leave it out.")
 
 
-async def _roles_install(db: Any, user: UserContext, pid: str,
-                         scope: object) -> tuple[host_store.Install, str, str]:
+async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
+                         lock: bool = True) -> tuple[host_store.Install, str, str]:
     """The install at *scope* of the package *pid* that the session member owns,
     with its scope kind and the scope as the wire names it.
 
     The apps row ``FOR KEY SHARE`` first, then the org lock of
     ``install_at_scope``: the lock order of a publish (``package_host.md``
-    §5.5). A package of another member or org is 404."""
+    §5.5). A package of another member or org is 404. The GET passes *lock*
+    False, because it writes nothing (SHARE-1g-1)."""
     with _store_errors():
-        target = await store.lock_for_install(db, user.email, pid)
+        target = await (store.lock_for_install(db, user.email, pid) if lock
+                        else store.read_install_target(db, user.email, pid))
     if target is None:
         raise _not_found()
     try:
         kind, subject = studio_app.roles_scope(scope, user.email or "")
         found = await host_store.install_at_scope(
-            db, app_id=pid, scope_kind=kind, scope_subject=subject)
+            db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=lock)
         if found is None:
             raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_ROLES)
     except host_store.InstallError as exc:
@@ -4107,8 +4136,11 @@ async def _roles_install(db: Any, user: UserContext, pid: str,
 
 def _roles_gate(user: UserContext, package_id: str) -> str:
     """The two other switches, the id and the right of the roles routes (D180.3).
-    The handler checks ``STUDIO_ORGS`` first."""
+    The handler checks ``STUDIO_ORGS`` first. The answer names people, so a
+    dispatched run gets 404, as on the share routes (SHARE-1g-1)."""
     if not package_host_allowed(user.organization_id) or not app_roles_on(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
         raise _not_found()
     pid = _package_id(package_id)
     if not user.has_permission(SHARE_RIGHT):
@@ -4116,9 +4148,19 @@ def _roles_gate(user: UserContext, package_id: str) -> str:
     return pid
 
 
-def _roles_out(found: host_store.RoleMap, scope: str) -> dict[str, Any]:
+async def _role_facts(db: Any, user: UserContext, pid: str,
+                      found: host_store.RoleMap) -> dict[str, Any]:
+    """The facts beside the map *found*. *db* holds no lock."""
+    return await role_facts.facts(db, app_id=pid, owner=user.email or "",
+                                  org=user.organization_id, found=found)
+
+
+def _roles_out(found: host_store.RoleMap, scope: str, facts: dict[str, Any]) -> dict[str, Any]:
+    """The ONE answer of the two roles routes."""
     return {"scope": scope, "version": found.version, "roles": list(found.roles),
-            "role_map": {role: list(subjects) for role, subjects in found.role_map.items()}}
+            "role_map": {role: list(subjects) for role, subjects in found.role_map.items()},
+            "map_hash": found.map_hash, "gone": list(found.gone),
+            **facts}
 
 
 @router.get("/packages/{package_id}/install/roles")
@@ -4131,16 +4173,27 @@ async def read_install_roles(
 
     *scope* is ``org``, ``group:<slug>`` or ``private``. The answer holds the
     ``version`` of the install, the ``roles`` that a map may name, and the
-    ``role_map``. A read: no audit row."""
+    ``role_map``.
+
+    SHARE-1g-1 (``ai_studio_rows/SHARE-1g-1.md``): ``map_hash`` is the value that
+    a save sends as ``based_on``. ``gone`` names the stored roles that the version
+    does not have. ``can`` says what each role opens on each object, with the
+    ``where`` field of its row rule. ``core`` true means that no role writes.
+    ``changed`` names the objects whose roles a newer version changed. ``reach``
+    says for each subject of the map if the role counts, and why not. For a team
+    and for ``org`` it counts the people.
+
+    A read: no lock, no audit row and no log line. ⚠️ A name is text of another
+    person, so show it as text. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     async with _tenant_session() as db:
-        install, _kind, name = await _roles_install(db, user, pid, scope)
+        install, _kind, name = await _roles_install(db, user, pid, scope, lock=False)
         found = await host_store.read_role_map(db, install_id=install.id)
-    if found is None:
-        raise _not_found()
-    return _roles_out(found, name)
+        if found is None:
+            raise _not_found()
+        return _roles_out(found, name, await _role_facts(db, user, pid, found))
 
 
 @router.put("/packages/{package_id}/install/roles")
@@ -4156,18 +4209,28 @@ async def set_install_roles(
     caller (R5). 200 with the same answer as the GET. The audit row names the
     roles and the counts of their subjects, and no address. SHARE-1f: a 422 of
     one subject also holds ``place``: its ``role``, and its ``position`` in the
-    list that the caller sent, from 1."""
+    list that the caller sent, from 1.
+
+    SHARE-1g-1: the body can hold ``based_on``, the ``map_hash`` of the read. The
+    store compares it under the row lock, before each other check. A difference is
+    409 ``roles_changed`` with nothing written. A null counts as a bad value, so a
+    broken caller never saves with no check. The answer reads its facts after the
+    commit, so no lock waits for them. When that read fails, the answer is still 200
+    with the map and its ``map_hash``, and ``can``, ``core``, ``changed`` and
+    ``reach`` are null. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     body = _parse_json(await _raw_body(request, MAX_ROLES_BODY_BYTES))
     if "role_map" not in body:
         raise _unprocessable(NO_ROLE_MAP_KEY, [{"path": "$.role_map", "message": NO_ROLE_MAP_KEY}])
+    based_on = (_based_on(body["based_on"] or "", message=BAD_MAP_HASH)
+                if "based_on" in body else None)
     async with _tenant_session() as db:
         install, kind, name = await _roles_install(db, user, pid, body.get("scope"))
         try:
             found, was = await host_store.set_role_map(
-                db, install_id=install.id, role_map=body["role_map"])
+                db, install_id=install.id, role_map=body["role_map"], based_on=based_on)
         except host_store.InstallError as exc:
             raise _refused(user, exc) from None
         # The audit row commits with the map, or neither does.
@@ -4180,7 +4243,13 @@ async def set_install_roles(
     await _bump_my_day(user)
     _log.info("studio.packages.roles", package_id=pid, scope_kind=kind,
               roles=len(found.role_map))
-    return _roles_out(found, name)
+    try:
+        async with _tenant_session() as db:
+            facts = await _role_facts(db, user, pid, found)
+    except Exception as exc:  # The save stands, so an error here would be a false one.
+        _log.warning("studio.packages.roles_facts_failed", package_id=pid, error=type(exc).__name__)
+        facts = dict.fromkeys(role_facts.KEYS)
+    return _roles_out(found, name, facts)
 
 
 # ── The per-person unshare (WS-STU J2b-5) ──────────────────────────────────

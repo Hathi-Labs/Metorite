@@ -5,6 +5,7 @@ Spec: ``project-docs/specs/one_projects_app.md`` §9 OP-11.
     GET /projects/tasks?scope=mine[&with_overlay=1]    → the list, over mine
     GET /projects/calendar?scope=mine[&with_overlay=1] → the window, over mine
     GET /projects/my/summary                           → the Overview roll-up
+    GET /projects/my/health                            → the health of my lists
 
 My tasks is a virtual roll-up space. It is not a project and it is not
 stored. It reads the one task store through ONE definition of "mine",
@@ -551,6 +552,22 @@ async def my_summary(user: UserContext = Depends(get_current_user)) -> dict[str,
     }
 
 
+@router.get("/my/health")
+async def my_health(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """RSA-2e: the health of my lists, for the chat (``my_work(view="health")``).
+
+    ``counts`` for each list, ``oldest_inbox_at``, ``stale_waiting`` and
+    ``projects_without_next_action``. It is the answer of ``GET /tasks/insights``,
+    from the one function, so the two cannot differ. The member is the session's,
+    and the route takes no parameter (R5).
+    """
+    from gateway.routes.projects.item_lens import PM_ITEMS
+    from gateway.routes.projects.personal import actor
+
+    async with _tenant_session() as db:
+        return await PM_ITEMS.insight_counts(db, actor(user).lower())
+
+
 __all__ = [
     "DISPOSITION_KEYS",
     "DUE_SOON_DAYS",
@@ -562,5 +579,6 @@ __all__ = [
     "in_today",
     "mine_scope",
     "mine_where",
+    "my_health",
     "my_summary",
 ]

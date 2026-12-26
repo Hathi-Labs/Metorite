@@ -249,6 +249,27 @@ store.
   (:data:`SPEND_REFUSALS`). A refused write answers 422 ``{code, message,
   rule, fieldErrors}``, as a direct write does.
 
+**A core write (BRAIN-8c, ``ai_studio_rows/BRAIN-8c.md``).** Two class B ops of
+other apps, ``crm.update_deal`` and ``projects.create_task``, for an org that
+``flags.core_writes_allowed`` holds. Card only: an ask or a resend of the door
+above, for the owner and for a viewer (owner answer of 2026-12-23, task 6612).
+A direct call, a click and a preview send nothing. The rule that an app which
+reads the core saves no record in its OWN store for a viewer stays as it is
+(:func:`_check`).
+
+* The ask (:func:`_ask_core_write`) checks the keys, reads the record as the
+  member with no session open, then opens the card. The refusal of the CRM or of
+  Projects comes first, and then no card opens.
+* The resend (:func:`_spend_core_write`) spends and COMMITS first. Then it sends
+  the stored call one time, with no session open, and records the answer. The
+  app commits in its own session, so one SAVEPOINT cannot hold both. A 4xx gives
+  the state ``refused``. A timeout, a 5xx and a crash give ``unknown`` and 409
+  ``result_unknown``. Before the spend of a new task it reads the place of the
+  project again, and a place that is not the one of the card spends nothing. No
+  state after a write that did not run is ``done``.
+* Two audit rows: ``sent`` commits with the spend, and the second one holds the
+  answer. Neither holds a value.
+
 **A click write (STU-L1e, ``ai_studio_rows/L1.md``, task 6191).** The parent
 page of a custom screen posts a create or an update that a real click of the
 member started as a DIRECT call with the query key ``click=<uuid>``
@@ -566,7 +587,7 @@ from gateway.package_host import store as host_store
 from gateway.package_host import viewer as _viewer
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
-from gateway.routes.studio import actions, click_write, door_op, flags
+from gateway.routes.studio import actions, click_write, core_write, door_op, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.studio import app_exports, files_store, objects_store, packages_store, record_document
 from gateway.studio import logic as _logic
@@ -656,6 +677,12 @@ DIRECT_EXECUTORS: frozenset[tuple[str, str | None]] = frozenset(
 #: is delegated. It asks first, and it runs only the stored call of a request
 #: that the member approved.
 DELEGATED_EXECUTORS: frozenset[tuple[str, str | None]] = DIRECT_EXECUTORS
+
+#: ⚠️ BRAIN-8c. A core write (``crm.update_deal``, ``projects.create_task``) is in
+#: NO set above. ``plan_workflow_write`` and ``run_workflow_write`` read
+#: :data:`DELEGATED_EXECUTORS`, so an entry there would open it to a workflow with
+#: no card. :func:`refusal_for` opens it for a delegated call only (``core_write``),
+#: and :func:`_run_core_write` is its one executor.
 
 #: The app, the client stamp and the path template of a Studio request
 #: (B2c-2a). The spend binds a request to ``session:<member>:studio:<package>``.
@@ -920,7 +947,15 @@ SPEND_REFUSALS: dict[str, tuple[int, str, str]] = {
     "mismatch": (409, "request_mismatch",
                  "This approval does not match this action, or its change cannot run as "
                  "stored (a value of 1e16 or more), so change the input."),
+    # BRAIN-8c: the write of this approval left, and no answer came back.
+    "unknown": (409, "result_unknown", branded(
+        "Metorite does not know if this change ran, so look at the record before you "
+        "send the action again with ask=1.")),
 }
+
+#: BRAIN-8c. The code of a write whose result nobody knows (:data:`SPEND_REFUSALS`).
+#: It is 409 and never a 5xx, so no client sends the write again by itself.
+RESULT_UNKNOWN = "result_unknown"
 
 #: The answer of a refusal of ``open_request`` that names no code of its own.
 ASK_REFUSED = "request_refused"
@@ -1138,6 +1173,9 @@ class _Outcome:
     #: The request of a delegated call, for its audit row: a canonical UUID,
     #: or None.
     request_id: str | None = None
+    #: BRAIN-8c. True while the audit row of a core write says that it leaves:
+    #: the approval is spent, and the app did not answer yet.
+    core_sent: bool = False
     #: True when an ask works for this call (fix round 2): the org flag holds,
     #: the action is a write of an object, and a person is present.
     can_ask: bool = False
@@ -1327,7 +1365,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
                 delegated: bool = False, viewer: bool = False,
                 preview: bool = False, door_ops: bool = False,
                 logic: bool = False, live: bool = False,
-                documents: bool = False, writes: bool = False) -> str | None:
+                documents: bool = False, writes: bool = False,
+                core_write: bool = False) -> str | None:
     """The refusal code of an action of *ref* and class *cls*, or None when
     an executor runs it. *cls* is None when no source gives the action a
     class. A class B or C object action runs for a *direct* call when
@@ -1355,7 +1394,11 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     *documents*, the switch of ``STUDIO_DOCUMENTS_ORGS``. A viewer gets
     :data:`READ_ONLY`. Only a *direct* call runs it, and a *preview* gets a
     simulated answer. Each other call gets :data:`APPROVAL_REQUIRED`.
-    :func:`_chat_render_open` (BRAIN-3) lifts that for a render of the chat."""
+    :func:`_chat_render_open` (BRAIN-3) lifts that for a render of the chat.
+    BRAIN-8c: *core_write* is true for a core write of an org whose flags are on.
+    Only a *delegated* call runs it, for a viewer too (owner answer of
+    2026-12-23, task 6612): the card and the member's own access decide. A
+    direct call gets :data:`APPROVAL_REQUIRED`, and a preview sends nothing."""
     if cls is None:
         return NOT_IN_CATALOG
     if cls == "X":
@@ -1368,6 +1411,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
         return _switched_refusal(logic, viewer, direct, False)
     if ref.source == "object" and ref.op == RENDER_OP:
         return _switched_refusal(documents, viewer, direct, preview)
+    if core_write and cls == "B" and ref.source == "manifest" and not preview:
+        return None if delegated and not direct else APPROVAL_REQUIRED
     if cls in ("B", "C") and viewer:
         mine = writes and direct and not preview and (ref.source, ref.op) in DIRECT_EXECUTORS
         return None if mine else READ_ONLY
@@ -1427,6 +1472,14 @@ def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | N
             or path == door_op.STUDIO_PREFIX or path.startswith(door_op.STUDIO_PREFIX + "/")):
         return SOURCE_NOT_OPEN, None
     return None, door
+
+
+def _core_write_of(ref: UsesRef, organization_id: str | None) -> DoorOp | None:
+    """The core write that *ref* names, while the flags of the org hold it
+    (BRAIN-8c), or None."""
+    if ref.source != "manifest" or not flags.core_writes_allowed(organization_id):
+        return None
+    return app_manifests.studio_write_op(ref.app, ref.op)
 
 
 async def _catalog_class(uses: str, user: UserContext) -> str | None:
@@ -3316,6 +3369,13 @@ def _ask_key(digest: str) -> str:
     return f"{digest}:{uuid.uuid4().hex}"
 
 
+def _ask_digest(call: Mapping[str, Any], binding: str) -> str:
+    """The digest of a call that asks. A text that UTF-8 cannot write (half of a
+    surrogate pair) gets the 422 of the store, and not a fault (BRAIN-8c)."""
+    app_requests.check_shown(call)
+    return store.call_digest(call, binding)
+
+
 async def _open_or_find(db: Any, *, org: str, member: str, package: packages_store.Package,
                         ref: UsesRef, call: dict[str, Any], binding: str,
                         out: _Outcome,
@@ -3330,7 +3390,7 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
     :func:`_files_line`, and ``card.files`` gets one entry for each file, with
     no id. Neither part is in the digest. BRAIN-3: a render sends its own *title*, and
     a render that replaces a file its own *class_line*."""
-    digest = store.call_digest(call, binding)
+    digest = _ask_digest(call, binding)
     found = await app_requests.open_studio_request(
         db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
     if found is not None:
@@ -3342,7 +3402,7 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
         via=REQUEST_VIA, title=title or " ".join(filter(None, (_card_title(ref), _files_line(
             files.staged if files else [],
             sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
-        app_name=package.name,
+        app_name=_package_name(package),
         files=files.entries if files else None,
         **({"class_line": class_line} if class_line else {}))
 
@@ -3759,6 +3819,241 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
     out.audited = True
 
 
+# ── The core writes: a CRM deal and a project task (BRAIN-8c) ──────────────
+
+
+async def _check_core_write(db: Any, user: UserContext, pid: str, action: str, uses: str,
+                            out: _Outcome) -> _App:
+    """The second run of the checks for the core write *uses*, on the session
+    *db*. Another ``uses`` (a version published in between) is refused with
+    :data:`SOURCE_NOT_OPEN`. The class is B, as the first check read it."""
+    package, ref = await _check(db, str(user.email), pid, action, out, False, True, False,
+                                org=user.organization_id, may_use=user.has_permission)
+    if out.refusal is None and (ref is None or ref.source != "manifest" or out.uses != uses):
+        out.refusal = SOURCE_NOT_OPEN
+    if out.refusal is None:
+        out.cls = "B"
+    return package
+
+
+def _package_name(package: _App) -> str:
+    """The name of the app for the card, from the package or from the manifest
+    of the installed version. The owner of the app writes it, so the store of
+    the requests cleans and cuts it."""
+    found = getattr(package, "name", None) or package.manifest.get("name")
+    return app_requests.card_app_name(found)
+
+
+def _bad_args(field: str | None) -> _Fail:
+    return _Fail("refused", BAD_ARGS, HTTPException(status_code=422, detail={
+        "code": BAD_ARGS, "message": BAD_ARGS_TEXT, "field": field}))
+
+
+async def _ask_core_write(request: Request, user: UserContext, pid: str, action: str,
+                          door: DoorOp, out: _Outcome) -> None:
+    """Open the card of a core write (BRAIN-8c). It writes nothing in the app.
+
+    The order binds: the keys, then the reads of the card as the member with no
+    session open, then the second check and the request in ONE session. So a
+    member whom the app refuses gets that refusal, and no card."""
+    uses, org, member = str(out.uses), str(user.organization_id or ""), str(user.email)
+    raw = await _read_body(request)
+    if raw is None:
+        out.too_large = True
+        return
+    with _reader_slot(org, out.viewer) as admitted:
+        if out.viewer and not admitted:
+            out.fail, out.audited = _busy(READ_BUSY_MESSAGE), True
+            return
+        try:
+            args = core_write.args_of(door, raw)
+            card = await core_write.prepare(request, door, args)
+        except door_op.BadArgs as exc:
+            out.fail = _bad_args(exc.field)
+        except HTTPException as exc:
+            # The refusal of the CRM or of Projects. No card opens.
+            out.door_status = exc.status_code
+            out.fail = _Fail("refused", APP_REFUSED, exc)
+        except core_write.Unavailable:
+            out.fail = _app_down()
+        if out.fail is not None:
+            return
+    async with _tenant_session() as db:
+        package = await _check_core_write(db, user, pid, action, uses, out)
+        if out.refusal is None:
+            await _open_core_card(db, org, member, package, card, args, out)
+        await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                                  detail=_audit_detail(out))
+        out.audited = True
+
+
+async def _open_core_card(db: Any, org: str, member: str, package: _App, card: core_write.Card,
+                          args: dict[str, Any], out: _Outcome) -> None:
+    """The open request of this exact change, or a new one, on *db*. The stored
+    call names the ``uses`` and the stamp of the record that the card read."""
+    binding = store.studio_binding(member, REQUEST_APP, package.id)
+    call = _door_call(package.id, out.action, out.uses, args, if_match=card.stamp)
+    try:
+        digest = _ask_digest(call, binding)
+        out.asked = await app_requests.open_studio_request(
+            db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
+        if out.asked is None:
+            out.asked = await app_requests.open_request(
+                db, org=org, member=member, source="studio", app=REQUEST_APP,
+                subject=package.id, op=out.action, cls=str(out.cls), call=call,
+                idempotency_key=_ask_key(digest), connection_id=None, via=REQUEST_VIA,
+                title=card.title, app_name=_package_name(package), change=card.change,
+                undo_in=card.undo_in, class_line=card.class_line)
+    except HTTPException as exc:
+        # Each refusal of the store comes before its first write.
+        out.fail = _ask_refused(exc)
+    else:
+        out.request_id = out.asked.request_id
+
+
+async def _spend_core_call(db: Any, org: str, member: str, package: _App, door: DoorOp,
+                           request_id: str, out: _Outcome) -> Any:
+    """Spend the approval and give the ONE call that it allows, or None with the
+    refusal on *out*. The mark of :func:`app_requests.mark_sending` commits with
+    the spend, so a crash after it reads as ``unknown`` and never as ``done``."""
+    out.request_id = _uuid_or_none(request_id)
+    binding = store.studio_binding(member, REQUEST_APP, package.id)
+    found = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
+    stored_call = (found or {}).get("call") or {}
+    args, stamp = stored_call.get("body"), stored_call.get("if_match")
+    digest = store.call_digest(
+        _door_call(package.id, out.action, out.uses, args, if_match=stamp), binding)
+    try:
+        call = core_write.call_of(door, args, stamp)
+    except door_op.BadArgs:
+        call = None
+    spent = None if call is None else await store.spend(
+        db, org=org, request_id=request_id, app=REQUEST_APP, member=member,
+        binding=binding, digest=digest)
+    if spent is None:
+        why = await store.classify_refusal(db, org=org, request_id=request_id, app=REQUEST_APP,
+                                           member=member, binding=binding, digest=digest)
+        out.fail = _spend_refused("mismatch" if call is None and why == "spent" else why)
+        return None
+    await app_requests.mark_sending(db, org=org, member=member, request_id=request_id)
+    return call
+
+
+def _app_down() -> _Fail:
+    """The 503 of an app that did not answer a read. Nothing was sent."""
+    return _Fail("failed", APP_UNAVAILABLE, HTTPException(status_code=503, detail={
+        "code": APP_UNAVAILABLE, "message": APP_DOWN}))
+
+
+async def _approved_call(db: Any, org: str, member: str, request_id: str) -> dict[str, Any] | None:
+    """The stored call of a request that is approved and not spent, or None."""
+    found = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
+    return (found.get("call") or {}) if found and found.get("state") == "approved" else None
+
+
+async def _place_refusal(request: Request, org: str, member: str, door: DoorOp,
+                         request_id: str) -> _Fail | None:
+    """The refusal of a new task whose project is not where its card said, or
+    None. The read is a call to Projects, so no session is open, and the
+    approval is not spent. No answer of Projects gives the 503 of the ask."""
+    async with _tenant_session() as db:
+        call = await _approved_call(db, org, member, request_id)
+    if call is None:
+        return None
+    try:
+        moved = await core_write.place_moved(request, door, call.get("body"), call.get("if_match"))
+    except core_write.Unavailable:
+        return _app_down()
+    return _spend_refused("mismatch") if moved else None
+
+
+async def _spend_core_write(request: Request, user: UserContext, pid: str, action: str,
+                            door: DoorOp, request_id: str, out: _Outcome) -> None:
+    """Run the STORED call of an approved core write (BRAIN-8c).
+
+    The app commits in a session of its own, so the spend and the write cannot
+    share one. So the spend commits FIRST, and then the call leaves ONE time with
+    no session open. A refusal after the spend is ``refused``, and no answer is
+    ``unknown``. Neither is ever ``done``, and nothing sends the call again."""
+    uses, org, member = str(out.uses), str(user.organization_id or ""), str(user.email)
+    # A slow read of Projects takes no slot of the writers.
+    with _reader_slot(org, out.viewer) as admitted:
+        if out.viewer and not admitted:
+            out.fail, out.audited = _busy(READ_BUSY_MESSAGE), True
+            return
+        moved = await _place_refusal(request, org, member, door, request_id)
+    with _writer_slot(org, True) as admitted:
+        if not admitted:
+            out.fail, out.audited = _busy(), True
+            return
+        async with _tenant_session() as db:
+            package = await _check_core_write(db, user, pid, action, uses, out)
+            call = None
+            # A spent request keeps its own refusal: the task can be there already.
+            if out.refusal is None and moved is not None \
+                    and await _approved_call(db, org, member, request_id) is not None:
+                out.fail, out.request_id = moved, _uuid_or_none(request_id)
+            elif out.refusal is None:
+                call = await _spend_core_call(db, org, member, package, door, request_id, out)
+            out.core_sent = call is not None
+            await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                                      detail=_audit_detail(out))
+            out.audited, out.core_sent = True, False
+    if call is None:
+        return
+    sent = await core_write.send(request, call)
+    out.door_status = sent.status
+    if sent.state == core_write.DONE:
+        out.door_result = {"result": sent.result}
+        out.record_id = _uuid_or_none(str((sent.result or {}).get("id")))
+    elif sent.state == core_write.REFUSED and sent.error is not None:
+        out.fail = _Fail("refused", str(sent.error.detail["code"]), sent.error)
+    else:
+        out.fail = dataclasses.replace(_spend_refused("unknown"), outcome="unknown")
+    try:
+        async with _tenant_session() as db:
+            if sent.state != core_write.UNKNOWN:
+                await app_requests.settle_sent(
+                    db, org=org, member=member, request_id=request_id,
+                    ran=sent.state == core_write.DONE,
+                    code=None if out.fail is None else out.fail.reason)
+            await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                                      detail=_audit_detail(out))
+    except Exception as exc:
+        # The app answered, so the member hears that answer. The request reads as
+        # `unknown`, which is the safe side, and the row of the spend stands.
+        _log.error("studio.core_write.settle_failed", error=type(exc).__name__,
+                   request_id=out.request_id)
+
+
+def _no_executor(out: _Outcome, preview: bool) -> None:
+    """An action of a source with no executor. A real call fails closed. A
+    preview of a class B or C action answers a simulated result, and nothing is
+    sent (G4)."""
+    if preview:
+        out.preview = out.simulated = True
+    else:
+        out.refusal = SOURCE_NOT_OPEN
+
+
+async def _run_core_write(request: Request, user: UserContext, pid: str, action: str,
+                          door: DoorOp, request_id: str | None, out: _Outcome) -> None:
+    """The one executor of a core write (BRAIN-8c): an ask, or the spend of an
+    approved request. An outside agent, a run with no person present and a call
+    with two callers stop here, before the body read."""
+    if user.agent is not None:
+        out.refusal = OUTSIDE_AGENT
+    elif no_person_present():
+        out.refusal = NO_PERSON
+    elif door_op.repeated(request.headers):
+        out.fail = _Fail("refused", BAD_INPUT, HTTPException(
+            status_code=400, detail={"code": BAD_INPUT, "message": REPEATED_HEADERS}))
+    elif request_id is None:
+        await _ask_core_write(request, user, pid, action, door, out)
+    else:
+        await _spend_core_write(request, user, pid, action, door, request_id, out)
+
+
 # ── The write of a workflow node (B2c-2d) ─────────────────────────────────
 
 
@@ -3776,6 +4071,13 @@ WORKFLOW_NO_FEATURE = "no_feature"
 #: Fix round 1. The write is not the write that the owner approved: the node
 #: config or the ``uses`` of the action changed after the park.
 WORKFLOW_MISMATCH = "write_mismatch"
+#: BRAIN-5d. The same compare, for a write that takes values of the record: one
+#: of them is not the value of the card now.
+WORKFLOW_VALUES_CHANGED = "record_values_changed"
+#: BRAIN-5d. A fault in a write that takes values of the record. No text of it.
+WORKFLOW_WRITE_FAILED = "write_failed"
+#: BRAIN-5d. An update whose values are all empty in the record changes nothing.
+NOTHING_TO_WRITE = "nothing_to_write"
 #: BRAIN-5b. The app has another published version than the card named.
 WORKFLOW_NEW_VERSION = "new_app_version"
 #: The verb of each object write, as the parked question names it.
@@ -3928,8 +4230,14 @@ async def workflow_files(db: Any, *, member: str, package_id: str, obj: Any, dat
     return asked.entries, None, None
 
 
+#: BRAIN-5d. ``(db, object name)`` gives the data of a write with the values of the
+#: record in it, or raises ``park.ParkRefused`` (``workflows/record_values.py``).
+_ResolveValues = Callable[[Any, str], Awaitable[Any]]
+
+
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
-                              data: Any, record_id: Any) -> WorkflowWritePlan | None:
+                              data: Any, record_id: Any, resolve: _ResolveValues | None = None,
+                              ) -> WorkflowWritePlan | None:
     """The plan of a write of a workflow node, read at the park, or None.
     Raises :class:`WorkflowPlanRefused` when the verb and the record id
     disagree.
@@ -3943,7 +4251,10 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
     id, and each delete raise :class:`WorkflowPlanRefused` with the reason of
     :func:`_verb_refusal`. An update reads the title of its record as
     *member* (:func:`_plan_title`). A record that the member cannot read sets
-    ``record_gone``, and the park then refuses."""
+    ``record_gone``, and the park then refuses.
+
+    BRAIN-5d: *resolve* gives the data with the values of the record, one time.
+    The declared set merges after it, so no text of a manifest is a reference."""
     pid = _uuid_or_none(str(package_id or ""))
     if pid is None or not _ACTION_ID.fullmatch(str(action or "")):
         return None
@@ -3959,7 +4270,7 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         raise WorkflowPlanRefused(verb_refusal)
     # F10b-2a: the park merges the declared set as the write merges it, so the
     # two digests agree. A key in both refuses the park.
-    data, clash = _merge_set(data, out.set_values)
+    data, clash = await _resolve_and_set(db, data, ref, out, resolve)
     if clash:
         return None
     title, hidden, gone = None, False, False
@@ -4015,9 +4326,25 @@ def _workflow_result(out: _Outcome) -> dict[str, Any]:
             "record_id": out.record_id, "deleted": out.deleted is not None}
 
 
+async def _resolve_and_set(db: Any, data: Any, ref: UsesRef, out: _Outcome,
+                           resolve: _ResolveValues | None) -> tuple[Any, list[str]]:
+    """:func:`_merge_set`, with the values of the record read first (BRAIN-5d). A
+    key that the action sets too is a clash before any read, also when its value
+    in the record is empty."""
+    merged, clash = _merge_set(data, out.set_values)
+    if resolve is None or clash:
+        return merged, clash
+    merged, clash = _merge_set(await resolve(db, str(ref.object)), out.set_values)
+    if ref.op == "update" and not merged:
+        from gateway.routes.workflows.park import ParkRefused
+
+        raise ParkRefused(NOTHING_TO_WRITE)
+    return merged, clash
+
+
 async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out: _Outcome, *,
                                pid: str, action: str, data: Any, record_id: Any, expected_digest: str,
-                               expected_version: int | None,
+                               expected_version: int | None, resolve: _ResolveValues | None,
                                still_allowed: Callable[[Any], Awaitable[str | None]] | None,
                                ) -> Any:
     """The checks of :func:`run_workflow_write` between :func:`_check` and the
@@ -4031,14 +4358,20 @@ async def _bind_workflow_write(db: Any, package: _App, ref: UsesRef | None, out:
         out.refusal = WORKFLOW_NEW_VERSION
     # F10b-2a: merge the declared set of THIS manifest, as the park merged it,
     # before the digest and the write.
-    if out.refusal is None:
-        data, clash = _merge_set(data, out.set_values)
-        if clash:
-            out.fail = _set_conflict(clash)
+    if out.refusal is None and ref is not None:
+        from gateway.routes.workflows.park import ParkRefused
+
+        try:
+            data, clash = await _resolve_and_set(db, data, ref, out, resolve)
+        except ParkRefused as exc:
+            out.fail = _refused(exc.reason, STORE_REFUSED, field=exc.field)
+        else:
+            if clash:
+                out.fail = _set_conflict(clash)
     if out.refusal is None and out.fail is None and workflow_write_digest(
             package_id=pid, action=action, uses=str(out.uses),
             record_id=record_id, data=data) != str(expected_digest or ""):
-        out.refusal = WORKFLOW_MISMATCH
+        out.refusal = WORKFLOW_MISMATCH if resolve is None else WORKFLOW_VALUES_CHANGED
     # WFC-4a-2b-2: the engine never deletes, even for a park that an older
     # build approved. After the digest, so a changed manifest still reads as
     # write_mismatch.
@@ -4062,6 +4395,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                              node_id: str, expected_digest: str,
                              decision_id: str, expected_version: int | None = None,
                              still_allowed: Callable[[Any], Awaitable[str | None]] | None = None,
+                             resolve: _ResolveValues | None = None,
                              ) -> dict[str, Any]:
     """Run ONE object write of a workflow node, with no second card (B2c-2d).
 
@@ -4092,6 +4426,9 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
     transaction, and its code refuses the write. The answer then names the
     field of a refusal in ``field``, never a value. A schedule run passes
     neither, so nothing changes for it.
+
+    BRAIN-5d: *resolve* reads the values of the record again, in this same
+    transaction. A digest that differs is then ``record_values_changed``.
     """
     org = str(organization_id or "").strip()
     out = _Outcome(action=action)
@@ -4117,7 +4454,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                 data = await _bind_workflow_write(
                     db, package, ref, out, pid=pid, action=action, data=data, record_id=record_id,
                     expected_digest=expected_digest, expected_version=expected_version,
-                    still_allowed=still_allowed)
+                    resolve=resolve, still_allowed=still_allowed)
                 if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
@@ -4133,6 +4470,13 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
         except objects_store.StoreBusy:
             # BRAIN-5b: the lock of the package waited too long. Nothing was written.
             return {"ok": False, "outcome": "failed", "code": STORE_BUSY}
+        except Exception as exc:
+            if resolve is None:
+                raise
+            # BRAIN-5d: the text of a database error can hold the values of the
+            # record, and the runner stores it. So only the type goes on.
+            _log.warning("studio.invoke.workflow_write_failed", error=type(exc).__name__)
+            return {"ok": False, "outcome": "failed", "code": WORKFLOW_WRITE_FAILED}
     # C3: after the commit of the write, so no event names a rolled back change.
     await _emit_record_event(out, org)
     result = _workflow_result(out)
@@ -5735,6 +6079,8 @@ def _plain_outcome(out: _Outcome) -> tuple[str, str | None]:
         outcome, reason = "not_found", None
     elif out.asked is not None:
         outcome, reason = "asked", None
+    elif out.core_sent:
+        outcome, reason = "sent", None
     else:
         outcome, reason = "ran", None
     return outcome, reason
@@ -6032,11 +6378,18 @@ async def invoke_action(
             else:
                 # J2a: a viewer gets read_only for a class B or C action, also
                 # in a preview (G4), so a viewer never gets a simulated send.
+                core = _core_write_of(ref, user.organization_id)
                 out.refusal = refusal_for(
                     ref, out.cls, viewer=out.viewer, preview=preview,
                     door_ops=flags.door_ops_allowed(user.organization_id),
-                    live=live_preview_on(user.organization_id))
-                if out.refusal is None and _key(ref) == DOOR_OP and out.cls == "A":
+                    live=live_preview_on(user.organization_id),
+                    delegated=delegated, core_write=core is not None)
+                # BRAIN-8c: a viewer too. The words of the refusal name ask=1.
+                out.can_ask = (allowed and core is not None and user.agent is None
+                               and not no_person_present())
+                if out.refusal is None and core is not None and not preview:
+                    await _run_core_write(request, user, pid, action, core, request_id, out)
+                elif out.refusal is None and _key(ref) == DOOR_OP and out.cls == "A":
                     # B2b-2b: a class A door op runs as the caller, a viewer
                     # too. The app's own gates decide. A read in a preview is
                     # a real read (G4).
@@ -6053,13 +6406,8 @@ async def invoke_action(
                     # I11a: refusal_for opens only a class A tool in a preview,
                     # with the switch on. The live read checks the rest.
                     await _run_live(request, user, pid, action, out)
-                elif out.refusal is None and not preview:
-                    # No executor of another source exists. Fail closed.
-                    out.refusal = SOURCE_NOT_OPEN
                 elif out.refusal is None:
-                    # A preview of a class B or C action: no executor of
-                    # another source runs, and nothing is sent (G4).
-                    out.preview = out.simulated = True
+                    _no_executor(out, preview)
         elif ref is not None and fits and out.refusal is None:
             mode = _mode(ref, direct, delegated, request_id, preview)
             if mode in _DELEGATED_MODES and no_person_present():

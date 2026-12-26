@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { formatInr, type Price } from "@/lib/money";
 import {
   canActivate,
@@ -33,7 +33,31 @@ import {
 } from "@/lib/makeOwner";
 import { renameBlocked } from "@/lib/orgRename";
 import { brand, productName } from "@/lib/brand";
-import { firstPlan, planLabel, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAssign";
+import { firstPlan, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAssign";
+import {
+  afterRead,
+  brandTiers,
+  changeFor,
+  controlAfterWrite,
+  emailReleaseWords,
+  countPlans,
+  isTiered,
+  planText,
+  readSeatPicture,
+  seatRequest,
+  seatText,
+  seatWords,
+  tierMember,
+  STALE,
+  tierOptions,
+  waitingLine,
+  type SeatAct,
+  type SeatPicture,
+  type SeatPlane,
+  type SeatTier,
+  type CountPlan,
+} from "@/lib/seatTiers";
+import { ChangeTier, SeatCounts, WaitingLine } from "./SeatTiers";
 
 // The management ACTIONS for one customer. Every action POSTs to a server-side
 // `/api/operator/*` BFF route that holds the operator token; NOTHING here holds
@@ -61,6 +85,23 @@ export async function post(path: string, body: unknown): Promise<Result> {
       ok: false,
       text: "no answer — the network dropped before the Console replied. Nothing was changed for certain; reload and check before retrying.",
     };
+  }
+}
+
+/** A read of the seats that takes longer counts as a failed read. */
+const READ_LIMIT_MS = 15_000;
+
+/** Read the seats of the organization again, or null when no good answer came. */
+export async function readSeats(slug: string): Promise<SeatPicture | null> {
+  try {
+    const res = await fetch(
+      `/api/operator/seats/summary?org_slug=${encodeURIComponent(slug)}`,
+      // The tab is locked while it reads, so a read that hangs must end.
+      { cache: "no-store", signal: AbortSignal.timeout(READ_LIMIT_MS) },
+    );
+    return res.ok ? readSeatPicture(await res.json(), Date.now()) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -115,13 +156,21 @@ export function BillingActions({
   );
 }
 
-/** "People & seats": who is seated, how many seats they hold. */
+/**
+ * "People & seats": who is seated, how many seats they hold.
+ *
+ * With more than one seat tier (PLN-5b), a seat write reads the seats again and
+ * keeps the page. So this component holds the seats of the newest good read,
+ * and the counts and the rows below always come from one read. With one tier, a
+ * write reloads the page, as before.
+ */
 export function PeopleActions({
   slug,
   plans,
   members,
   membersError,
   seats = [],
+  picture = null,
 }: {
   slug: string;
   plans: CatalogPlan[];
@@ -131,19 +180,83 @@ export function PeopleActions({
   membersError: string | null;
   /** Purchased and assigned seats per plan, from the org row. */
   seats?: SeatRow[];
+  /** The seats, the roster and the tiers of one summary read, or null. */
+  picture?: SeatPicture | null;
 }) {
+  // Null for good with one tier. An org that drops to one tier while the page is
+  // open keeps the plane, so its rows and the last result stay.
+  const [live, setLive] = useState<SeatPlane | null>(
+    picture && isTiered(picture.tiers) ? { picture, stale: false } : null,
+  );
+  // The one write that runs on this tab: the email of a row, or the name of a
+  // form. While it is set, no control of the tab starts another one.
+  const [busy, setBusy] = useState("");
+  // The same lock, for a press that comes before the page drew again.
+  const lock = useRef(false);
+  /** Run one write. False means that another one runs, and `work` did not start.
+   *  So only the write that took the lock can clear it. */
+  const run: RunWrite = async (who, work) => {
+    if (lock.current) return false;
+    lock.current = true;
+    setBusy(who);
+    try {
+      await work();
+    } finally {
+      lock.current = false;
+      setBusy("");
+    }
+    return true;
+  };
+  const tiers = brandTiers(live?.picture.tiers ?? [], brand().key, productName());
+  const grid = live?.picture.seats ?? seats;
+
+  async function refresh() {
+    const read = await readSeats(slug);
+    setLive((now) => (now ? afterRead(now, read) : now));
+    return read;
+  }
+
   return (
     <>
-      {/* The roster comes FIRST. An operator should see who is unseated and
-          click, rather than type an address (launch_surface.md §7). */}
-      <MembersPanel slug={slug} plans={plans} members={members} membersError={membersError} />
+      <SeatCounts seats={grid} tiers={tiers} />
+      {/* The roster comes before the forms. An operator should see who is
+          unseated and click, rather than type an address (launch_surface.md §7). */}
+      <MembersPanel
+        slug={slug}
+        plans={plans}
+        members={live?.picture.members ?? members}
+        membersError={membersError}
+        tiers={tiers}
+        live={live}
+        busy={busy}
+        run={run}
+        refresh={refresh}
+      />
       <div className="row">
-        <SeatCountPanel slug={slug} plans={plans} seats={seats} />
-        <SeatsPanel slug={slug} plans={plans} seats={seats} />
+        <SeatCountPanel
+          slug={slug}
+          plans={countPlans(plans, picture?.offers ?? [], tiers, productName())}
+          seats={grid}
+          writing={busy}
+          run={run}
+        />
+        <SeatsPanel
+          slug={slug}
+          plans={plans}
+          seats={grid}
+          tiers={tiers}
+          members={live?.picture.members ?? members}
+          refresh={live ? refresh : null}
+          writing={busy}
+          run={run}
+        />
       </div>
     </>
   );
 }
+
+/** Take the lock of the tab, do one write, and free it. False when it is taken. */
+type RunWrite = (who: string, work: () => Promise<void>) => Promise<boolean>;
 
 /** "Access & keys": the name, account state, API keys, and the purge. */
 export function AccessActions({
@@ -205,24 +318,67 @@ export function AccessActions({
  * the app, and the line under the table names both results. The act adds an
  * owner and demotes nobody. The row reads `owner` at once, with no reload,
  * so the line stays on the screen.
+ *
+ * **Seat tiers (PLN-5b, `seat_plans.md` §5).** With more than one tier, a row
+ * names its tier and any change that waits, and "Change tier" opens a step of
+ * its own that says when each move applies. `lib/seatTiers.ts` holds the rules
+ * and the words. `live` is null with one tier, and the panel then looks and
+ * acts as it did before.
  */
 function MembersPanel({
   slug,
   plans,
   members,
   membersError,
+  tiers,
+  live,
+  busy,
+  run,
+  refresh,
 }: {
   slug: string;
   plans: CatalogPlan[];
   members: MemberRow[];
   membersError: string | null;
+  tiers: SeatTier[];
+  /** The newest seats when the org had more than one tier, else null. */
+  live: SeatPlane | null;
+  /** The write that runs on the tab: the email of a row, or a form. */
+  busy: string;
+  run: RunWrite;
+  /** Read the seats again. It never throws, and a failed read keeps the rows. */
+  refresh: () => Promise<unknown>;
 }) {
   const [result, setResult] = useState<Result>(null);
-  const [busy, setBusy] = useState("");
+  // What the last seat write said, and the row whose tier step is open.
+  const [said, setSaid] = useState<SeatAnswer | null>(null);
+  const [moving, setMoving] = useState<{ email: string; tier: string } | null>(null);
+  // Where the focus goes next: a row whose write or step just ended, or the tier
+  // step that just opened. A new object asks once.
+  const [aim, setAim] = useState<{ email: string; step?: boolean } | null>(null);
+  const list = useRef<HTMLTableSectionElement | null>(null);
+  // Each control is off while the write runs, so the browser drops the focus to
+  // the page. Give it back to the row, unless the operator moved it.
+  useEffect(() => {
+    if (aim?.step) {
+      list.current?.querySelectorAll<HTMLElement>("[data-seat-step]")[0]?.focus();
+      return;
+    }
+    if (!aim || (document.activeElement && document.activeElement !== document.body)) return;
+    const row = [...(list.current?.querySelectorAll<HTMLElement>("[data-seat-row]") ?? [])].find(
+      (el) => el.dataset.seatRow === aim.email,
+    );
+    if (!row) return;
+    const controls = [...row.querySelectorAll<HTMLButtonElement>("[data-seat-act]")];
+    const at = controlAfterWrite(
+      controls.map((el) => ({ act: el.dataset.seatAct, disabled: el.disabled })),
+    );
+    (controls[at] ?? row).focus({ preventScroll: true });
+  }, [aim]);
   // The one sellable plan under D49; read from the catalog rather than
   // hardcoded, so this follows the catalog if a second plan ever returns.
   const plan = plans[0]?.slug ?? "core";
-  const counts = memberTally(members);
+  const counts = memberTally(members.map((m) => tierMember(m, tiers)));
   // The one row whose remove or delete waits for a confirmation.
   const [confirming, setConfirming] = useState<{
     email: string;
@@ -241,34 +397,69 @@ function MembersPanel({
   const [splitOwner, setSplitOwner] = useState<string[]>([]);
   const brandKey = brand().key;
 
-  async function act(email: string, path: string) {
-    setBusy(email);
-    const r = await post(path, { org_slug: slug, plan_slug: plan, email });
-    setResult(r);
-    setBusy("");
-    if (r?.ok) reload();
+  function act(email: string, path: string) {
+    return run(email, async () => {
+      clearLines();
+      const r = await post(path, { org_slug: slug, plan_slug: plan, email });
+      setResult(r);
+      if (r?.ok) reload();
+    });
   }
 
-  async function removeMember(email: string, mode: MemberRemoveMode) {
-    setBusy(email);
-    const r = await post("/api/operator/members/remove", {
-      org_slug: slug,
-      email,
-      mode,
-      confirm: email,
-      ...(newOwner ? { new_owner_email: newOwner } : {}),
+  /** One seat write of a tiered org: post, say what came back, read again. */
+  async function seatAct(m: MemberRow, act: SeatAct) {
+    const before = changeFor(m, live?.picture.changes ?? []);
+    const { path, body } = seatRequest(act, slug, m, tiers, plan);
+    const ran = await run(m.email, async () => {
+      clearLines();
+      setMoving(null);
+      setSaid(seatWords(act, m, await post(path, body), tiers, before));
+      // Also after a refusal: a write that failed is when an old row misleads.
+      await refresh();
     });
-    setResult(r);
-    setBusy("");
+    if (ran) setAim({ email: m.email });
+  }
+
+  // The names of the two writes that a confirm step starts. A step says that it
+  // works only for its own write, and never for a seat write of the same row.
+  const removing = (email: string) => `remove ${email}`;
+  const owningWrite = (email: string) => `make owner ${email}`;
+
+  function clearLines() {
+    setResult(null);
+    setOwnerLine(null);
+    setSaid(null);
+  }
+
+  function askMove(email: string) {
+    clearLines();
     setConfirming(null);
-    setTyped("");
-    setNewOwner("");
-    if (r?.ok) reload();
+    setOwning(null);
+    setMoving({ email, tier: "" });
+    setAim({ email, step: true });
+  }
+
+  function removeMember(email: string, mode: MemberRemoveMode) {
+    return run(removing(email), async () => {
+      clearLines();
+      const r = await post("/api/operator/members/remove", {
+        org_slug: slug,
+        email,
+        mode,
+        confirm: email,
+        ...(newOwner ? { new_owner_email: newOwner } : {}),
+      });
+      setResult(r);
+      setConfirming(null);
+      setTyped("");
+      setNewOwner("");
+      if (r?.ok) reload();
+    });
   }
 
   function ask(email: string, mode: MemberRemoveMode) {
-    setResult(null);
-    setOwnerLine(null);
+    clearLines();
+    setMoving(null);
     setOwning(null);
     setTyped("");
     setNewOwner("");
@@ -276,34 +467,33 @@ function MembersPanel({
   }
 
   function askOwner(email: string) {
-    setResult(null);
-    setOwnerLine(null);
+    clearLines();
+    setMoving(null);
     setConfirming(null);
     setOwning(email);
   }
 
-  async function makeOwner(email: string) {
-    setBusy(email);
-    const r = await post("/api/operator/members/make-owner", {
-      org_slug: slug,
-      email,
-      confirm: email,
-    });
-    setBusy("");
-    setOwning(null);
-    if (r?.ok) {
-      // No reload: a reload would drop the line that names both results.
-      setResult(null);
-      setMadeOwner((done) => [...done, email]);
-      setSplitOwner((split) => split.filter((e) => e !== email));
-      setOwnerLine(makeOwnerSummary(email, r.text));
-    } else {
-      setOwnerLine(null);
-      setResult(r);
-      if (r !== null && isSplitAnswer(r.text)) {
-        setSplitOwner((split) => (split.includes(email) ? split : [...split, email]));
+  function makeOwner(email: string) {
+    return run(owningWrite(email), async () => {
+      clearLines();
+      const r = await post("/api/operator/members/make-owner", {
+        org_slug: slug,
+        email,
+        confirm: email,
+      });
+      setOwning(null);
+      if (r?.ok) {
+        // No reload: a reload would drop the line that names both results.
+        setMadeOwner((done) => [...done, email]);
+        setSplitOwner((split) => split.filter((e) => e !== email));
+        setOwnerLine(makeOwnerSummary(email, r.text));
+      } else {
+        setResult(r);
+        if (r !== null && isSplitAnswer(r.text)) {
+          setSplitOwner((split) => (split.includes(email) ? split : [...split, email]));
+        }
       }
-    }
+    });
   }
 
   return (
@@ -329,27 +519,50 @@ function MembersPanel({
             sideways, which moves the nav and every other panel with
             it. Measured at 390px on 2026-09-20. */}
             <table>
-              <tbody>
+              <tbody ref={list}>
                 {members.map((m) => {
-                  const seated = isSeated(m);
-                  const seat = seatControl(m);
+                  const holds = tierMember(m, tiers);
+                  const seated = isSeated(holds);
+                  const seat = seatControl(holds);
+                  const working = [m.email, removing(m.email), owningWrite(m.email)].includes(busy);
                   const label = removeLabel(m.status);
                   const open = confirming?.email === m.email ? confirming : null;
                   const role = madeOwner.includes(m.email) ? "owner" : m.role;
                   const canOwn = rowOffersMakeOwner(m, brandKey, madeOwner, splitOwner);
+                  const state = seatText(m, tiers);
+                  const change = live ? changeFor(m, live.picture.changes) : null;
+                  const moves = live
+                    ? tierOptions(m, tiers, change, live.picture.seats)
+                    : [];
                   return (
                     <Fragment key={m.email}>
-                      <tr>
+                      <tr data-seat-row={m.email} tabIndex={-1}>
                         <td>
                           {m.email}
                           {m.status !== "active" ? ` (${m.status})` : ""}
                         </td>
                         <td>{role}</td>
                         <td>
-                          <strong>{seated ? "Seated" : "Unassigned"}</strong>
-                          {seated && m.seats.length > 1
-                            ? ` · ${m.seats.join(", ")}`
-                            : ""}
+                          <strong>{state.main}</strong>
+                          {state.more ? ` · ${state.more}` : ""}
+                          {live && change && (
+                            <>
+                              <WaitingLine
+                                text={waitingLine(change, tiers, live.picture.readAt)}
+                                blocked={change.blocked === true}
+                              />
+                              <button
+                                type="button"
+                                className="linklike"
+                                data-seat-act="cancel"
+                                title="Drop the change that waits. The person keeps the present tier."
+                                disabled={busy !== ""}
+                                onClick={() => seatAct(m, { kind: "cancel" })}
+                              >
+                                Cancel change
+                              </button>
+                            </>
+                          )}
                         </td>
                         <td>
                           {/* Buttons keep their words on one line, and each
@@ -362,8 +575,9 @@ function MembersPanel({
                               <button
                                 type="button"
                                 className={seated ? "secondary" : undefined}
+                                data-seat-act={seat}
                                 title={
-                                  busy === m.email
+                                  working
                                     ? "Working on this person now."
                                     : seated
                                       ? "Take this person's seat back. They " +
@@ -371,21 +585,38 @@ function MembersPanel({
                                       : "Give this person a seat from the " +
                                         "purchased pool."
                                 }
-                                disabled={busy === m.email}
+                                disabled={busy !== ""}
                                 onClick={() =>
-                                  act(
-                                    m.email,
-                                    seated
-                                      ? "/api/operator/seats/release"
-                                      : "/api/operator/seats",
-                                  )
+                                  live
+                                    ? seatAct(m, { kind: seat })
+                                    : act(
+                                        m.email,
+                                        seated
+                                          ? "/api/operator/seats/release"
+                                          : "/api/operator/seats",
+                                      )
                                 }
                               >
-                                {busy === m.email
+                                {working
                                   ? "…"
                                   : seated
                                     ? "Release"
                                     : "Assign seat"}
+                              </button>
+                            )}
+                            {moves.length > 0 && (
+                              <button
+                                type="button"
+                                className="secondary"
+                                data-seat-act="move"
+                                title={
+                                  "Move this person to another seat tier. " +
+                                  "The next step says when it applies."
+                                }
+                                disabled={busy !== ""}
+                                onClick={() => askMove(m.email)}
+                              >
+                                Change tier
                               </button>
                             )}
                           </div>
@@ -440,12 +671,33 @@ function MembersPanel({
                           </div>
                         </td>
                       </tr>
+                      {moving?.email === m.email && moves.length > 0 && (
+                        <tr className="confirmrow">
+                          <td colSpan={5}>
+                            <ChangeTier
+                              email={m.email}
+                              present={state.main}
+                              replaces={change !== null}
+                              options={moves}
+                              picked={moving.tier}
+                              busy={busy !== ""}
+                              onPick={(tier) => setMoving({ email: m.email, tier })}
+                              onConfirm={(tier) => seatAct(m, { kind: "move", tier })}
+                              onCancel={() => {
+                                setMoving(null);
+                                setAim({ email: m.email });
+                              }}
+                            />
+                          </td>
+                        </tr>
+                      )}
                       {owning === m.email && canOwn && (
                         <tr className="confirmrow">
                           <td colSpan={5}>
                             <ConfirmMakeOwner
                               prompt={makeOwnerPrompt(m.email, slug)}
-                              busy={busy === m.email}
+                              busy={busy !== ""}
+                              running={busy === owningWrite(m.email)}
                               onConfirm={() => makeOwner(m.email)}
                               onCancel={() => setOwning(null)}
                             />
@@ -472,7 +724,8 @@ function MembersPanel({
                               }
                               newOwner={newOwner}
                               setNewOwner={setNewOwner}
-                              busy={busy === m.email}
+                              busy={busy !== ""}
+                              running={busy === removing(m.email)}
                               onConfirm={() => removeMember(m.email, open.mode)}
                               onCancel={() => setConfirming(null)}
                             />
@@ -488,6 +741,32 @@ function MembersPanel({
         </>
       )}
       {ownerLine !== null && <div className="result ok">✓ {ownerLine}</div>}
+      {live && (
+        // The two regions are always there. A screen reader does not say a
+        // region that comes with its text.
+        <>
+          <div role="status">
+            {said?.ok && <div className="result ok">✓ {said.text}</div>}
+            {live.stale && (
+              <div className="banner">
+                {STALE}{" "}
+                <button
+                  type="button"
+                  className="linklike"
+                  title="Read the seats of this organization again."
+                  disabled={busy !== ""}
+                  onClick={() => run("read", async () => void (await refresh()))}
+                >
+                  Try again
+                </button>
+              </div>
+            )}
+          </div>
+          <div role="alert">
+            {said && !said.ok && <div className="result err">{said.text}</div>}
+          </div>
+        </>
+      )}
       {/* `refusedBy` reads the BFF's mark: the tenant plane, the operator
           console itself, or else the Console. A seat answer carries no mark,
           so it keeps "The Console refused". */}
@@ -507,11 +786,15 @@ function MembersPanel({
 function ConfirmMakeOwner({
   prompt,
   busy,
+  running,
   onConfirm,
   onCancel,
 }: {
   prompt: string;
+  /** A write runs somewhere on the tab. */
   busy: boolean;
+  /** The write of THIS step runs. */
+  running: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -520,7 +803,7 @@ function ConfirmMakeOwner({
       <div className="field-hint">{prompt}</div>
       <div className="rowactions">
         <button type="button" disabled={busy} onClick={onConfirm}>
-          {busy ? "…" : "Make owner now"}
+          {running ? "…" : "Make owner now"}
         </button>
         <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
           Cancel
@@ -553,6 +836,7 @@ function ConfirmRemove({
   newOwner,
   setNewOwner,
   busy,
+  running,
   onConfirm,
   onCancel,
 }: {
@@ -567,12 +851,15 @@ function ConfirmRemove({
   candidates: string[] | null;
   newOwner: string;
   setNewOwner: (v: string) => void;
+  /** A write runs somewhere on the tab. */
   busy: boolean;
+  /** The write of THIS step runs. */
+  running: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   const cancel = (
-    <button type="button" className="linklike" onClick={onCancel}>
+    <button type="button" className="linklike" disabled={busy} onClick={onCancel}>
       Cancel
     </button>
   );
@@ -644,7 +931,7 @@ function ConfirmRemove({
           }
           onClick={onConfirm}
         >
-          {busy
+          {running
             ? mode === "purge"
               ? "Deleting…"
               : "…"
@@ -825,17 +1112,24 @@ function SeatCountPanel({
   slug,
   plans,
   seats,
+  writing,
+  run,
 }: {
   slug: string;
-  plans: CatalogPlan[];
+  /** The catalog, and each seat tier that it does not sell yet. */
+  plans: CountPlan[];
   seats: SeatRow[];
+  /** The one write that runs on this tab, or "". */
+  writing: string;
+  run: RunWrite;
 }) {
   const [plan, setPlan] = useState(plans[0]?.slug ?? "core");
+  const picked = plans.find((p) => p.slug === plan);
   const line = seats.find((s) => s.plan_slug === plan);
   const [count, setCount] = useState(line ? String(line.purchased) : "");
   const [reason, setReason] = useState("");
   const [result, setResult] = useState<Result>(null);
-  const [busy, setBusy] = useState(false);
+  const busy = writing !== "";
 
   const n = Number(count);
   const valid = count.trim() !== "" && Number.isInteger(n) && n >= 0;
@@ -843,16 +1137,17 @@ function SeatCountPanel({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    const r = await post("/api/operator/seats/count", {
-      org_slug: slug,
-      plan_slug: plan,
-      seats: n,
-      reason: reason.trim(),
+    await run("seat count", async () => {
+      setResult(null);
+      const r = await post("/api/operator/seats/count", {
+        org_slug: slug,
+        plan_slug: plan,
+        seats: n,
+        reason: reason.trim(),
+      });
+      setResult(r);
+      if (r?.ok) reload();
     });
-    setResult(r);
-    setBusy(false);
-    if (r?.ok) reload();
   }
 
   return (
@@ -864,16 +1159,31 @@ function SeatCountPanel({
         the seats in use.
       </p>
       <label>Plan</label>
-      <PlanPicker
-        plans={plans}
-        value={plan}
-        label={(p) => planLabel(p, productName())}
-        onChange={(p) => {
-          setPlan(p);
-          const l = seats.find((s) => s.plan_slug === p);
-          setCount(l ? String(l.purchased) : "");
-        }}
-      />
+      {plans.length === 0 ? (
+        <div className="field-hint">No plans loaded — see “Plans unavailable” above.</div>
+      ) : (
+        <select
+          value={plan}
+          onChange={(e) => {
+            const p = e.target.value;
+            setPlan(p);
+            const l = seats.find((s) => s.plan_slug === p);
+            setCount(l ? String(l.purchased) : "");
+          }}
+        >
+          {plans.map((p) => (
+            <option key={p.slug} value={p.slug}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      )}
+      {picked?.offSale && (
+        <p className="field-hint">
+          This tier is not on sale yet. The count gives the seats, for example for a
+          pilot. It records no payment.
+        </p>
+      )}
       <p className="muted small">
         {line
           ? `Now: ${line.purchased} seats, ${line.assigned} in use.`
@@ -906,7 +1216,7 @@ function SeatCountPanel({
         }
         disabled={busy || !valid || belowInUse || reason.trim().length < 3}
       >
-        {busy ? "Saving…" : "Set seat count"}
+        {writing === "seat count" ? "Saving…" : "Set seat count"}
       </button>
       <ResultLine result={result} />
     </form>
@@ -925,35 +1235,58 @@ function SeatsPanel({
   slug,
   plans,
   seats,
+  tiers,
+  members,
+  refresh,
+  writing,
+  run,
 }: {
   slug: string;
   plans: CatalogPlan[];
   seats: SeatRow[];
+  /** The seat tiers of the org. They name the plans when there is more than one. */
+  tiers: SeatTier[];
+  /** The roster, to say which seat a person holds. */
+  members: MemberRow[];
+  /** Read the seats of a tiered org again. Null with one tier: the page reloads. */
+  refresh: (() => Promise<SeatPicture | null>) | null;
+  /** The one write that runs on this tab, or "". */
+  writing: string;
+  run: RunWrite;
 }) {
   const offered = seatPlans(plans, seats);
   const [plan, setPlan] = useState(firstPlan(offered));
   const [email, setEmail] = useState("");
   const [answer, setAnswer] = useState<SeatAnswer | null>(null);
-  const [busy, setBusy] = useState(false);
+  const busy = writing !== "";
   const product = productName();
 
-  async function act(path: string) {
-    setBusy(true);
-    setAnswer(null);
-    const typed = email.trim();
-    const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
-    setBusy(false);
-    if (r === null) return;
-    if (r.status === undefined) {
-      // `post` answered for a dropped network, with its own sentence.
-      setAnswer({ ok: false, text: r.text });
-      return;
-    }
-    if (path.endsWith("/release")) {
-      setAnswer(r.ok ? { ok: true, text: `${typed}'s seat is free again.` } : seatAnswer(typed, r.status, r.text));
-    } else {
-      setAnswer(seatAnswer(typed, r.status, r.text));
-    }
+  function act(path: string) {
+    return run("seat by email", async () => {
+      setAnswer(null);
+      const typed = email.trim();
+      const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
+      const release = path.endsWith("/release");
+      const picked = offered.find((p) => p.slug === plan);
+      const name = picked ? planText(picked, tiers, product) : plan;
+      const released = (m: MemberRow | null) =>
+        emailReleaseWords(typed, { slug: plan, name }, r, m, tiers);
+      // The answer shows before the read, which can be slow or fail.
+      if (r !== null) {
+        if (release) setAnswer(released(null));
+        // `post` answered for a dropped network, with its own sentence.
+        else if (r.status === undefined) setAnswer({ ok: false, text: r.text });
+        else setAnswer(seatAnswer(typed, r.status, r.text));
+      }
+      // Also after a refusal, as a row does. The rows and the counts above follow.
+      const now = refresh ? await refresh() : null;
+      if (r === null || !release) return;
+      // The roster now says which seat the person holds.
+      const person = (now?.members ?? members).find(
+        (m) => m.email.toLowerCase() === typed.toLowerCase(),
+      );
+      if (person) setAnswer(released(person));
+    });
   }
 
   return (
@@ -966,7 +1299,7 @@ function SeatsPanel({
       </p>
       {offered.length === 1 ? (
         <p className="muted" data-testid="seat-plan">
-          Plan: <strong>{planLabel(offered[0], product)}</strong>
+          Plan: <strong>{planText(offered[0], tiers, product)}</strong>
         </p>
       ) : (
         <>
@@ -975,7 +1308,7 @@ function SeatsPanel({
             plans={offered}
             value={plan}
             onChange={setPlan}
-            label={(p) => planLabel(p, product)}
+            label={(p) => planText(p, tiers, product)}
           />
         </>
       )}
@@ -997,7 +1330,7 @@ function SeatsPanel({
           disabled={busy || !email}
           onClick={() => act("/api/operator/seats")}
         >
-          {busy ? "Working…" : "Assign seat"}
+          {writing === "seat by email" ? "Working…" : "Assign seat"}
         </button>
         <button
           type="button"
@@ -1017,12 +1350,12 @@ function SeatsPanel({
         <div className={answer.ok ? "result ok" : "result err"} role={answer.ok ? "status" : "alert"}>
           {answer.ok ? "✓ " : ""}
           {answer.text}
-          {answer.ok && (
+          {answer.ok && !refresh && (
             <>
               {" "}
               {/* No reload on its own: the sentence may carry a warning, and
                   a reload would erase it before the operator reads it. */}
-              <button type="button" className="linklike" onClick={reload}>
+              <button type="button" className="linklike" disabled={busy} onClick={reload}>
                 Reload the counts
               </button>
             </>

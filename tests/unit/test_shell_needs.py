@@ -1964,8 +1964,17 @@ class TestTheTimerBell:
             {"name": "claim", "fields": [{"key": k} for k in ("due", "agent", "state")]},
             {"name": "slim", "fields": [{"key": k} for k in ("due", "agent")]},
         ]})
-        owned = packages_store.Package.__new__(packages_store.Package)
-        assert timer_bell.reach(owned) is objects_store.OWNER_READ
+        def owned(status: str, paused_at: datetime | None = None) -> packages_store.Package:
+            pkg = packages_store.Package.__new__(packages_store.Package)
+            object.__setattr__(pkg, "status", status)
+            object.__setattr__(pkg, "paused_at", paused_at)
+            return pkg
+
+        assert timer_bell.reach(owned("draft")) is objects_store.OWNER_READ
+        assert timer_bell.reach(owned("live")) is objects_store.OWNER_READ
+        # Task 6798: a paused and an archived app give their owner no row.
+        assert timer_bell.reach(owned("live", datetime.now(UTC))) is None
+        assert timer_bell.reach(owned("archived")) is None
         assert timer_bell.reach(app) is app
         for other in (None, True, "a", object()):
             assert timer_bell.reach(other) is None
