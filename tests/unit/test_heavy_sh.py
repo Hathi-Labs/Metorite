@@ -35,7 +35,7 @@ def env(tmp_path):
          "HEAVY_MEMINFO": str(mem), "HEAVY_POLL_S": "0.2", "HEAVY_SYSTEMD_RUN": "0",
          # The box may run these cases inside a heavy.sh, under a real user limit.
          "HEAVY_NESTED": "0", "HEAVY_CGROUP_ROOT": str(tmp_path / "cgroup"), "HEAVY_CGROUP_PATH": "/none"}
-    for k in ("HEAVY_SLOTS", "HEAVY_MEM_FLOOR_MB", "PREMERGE_HEAVY"):  # a lane may export these
+    for k in ("HEAVY_SLOTS", "HEAVY_MEM_FLOOR_MB", "HEAVY_EXTRA_ROOM_MB", "PREMERGE_HEAVY"):  # a lane may export these
         e.pop(k, None)
     return e, tmp_path, mem
 
@@ -367,19 +367,46 @@ def test_a_user_with_no_limit_keeps_the_old_defaults(env):
     assert {r[2] for r in log_rows(tmp)} == {"1", "2", "3"}
 
 
-def _with_two_jobs(e, mem, cg, **kw):
-    """Two jobs hold their slots, then a third one starts. MemAvailable is high."""
+def _run_each(e, tmp, mem, cg, *seconds: str, **kw):
+    """Start jobs one by one, each after the job before it runs. MemAvailable is high."""
     meminfo(mem, 40 * GB)
-    jobs = [start(e, "sleep", "6", **cg, **kw) for _ in range(2)]
-    deadline = time.time() + 20
-    slots = Path(e["HEAVY_DIR"])
-    while time.time() < deadline and (len(list(slots.glob("slot.*"))) < 2 or list(slots.glob("wait.*"))):
-        time.sleep(0.1)
-    return [*jobs, start(e, "sleep", "1", **cg, **kw)]
+    jobs = []
+    for i, s in enumerate(seconds):
+        jobs.append(start(e, "sh", "-c", f"touch '{tmp}/runs.{i}'; sleep {s}", **cg, **kw))
+        deadline = time.time() + 20
+        while not (tmp / f"runs.{i}").exists():
+            assert time.time() < deadline, f"job {i} did not start"
+            time.sleep(0.05)
+    return jobs
+
+
+def _with_two_jobs(e, mem, cg, **kw):
+    """Two jobs hold their slots, then a third one starts."""
+    return [*_run_each(e, mem.parent, mem, cg, "6", "6", **kw), start(e, "sleep", "1", **cg, **kw)]
+
+
+def test_a_free_first_slot_is_a_third_job_too_while_the_third_slot_is_busy(env):
+    """The room goes while three jobs run, and the first one ends."""
+    e, tmp, mem = env
+    cg = limit(tmp, str(28 * GIB), 10 * GIB)
+    one, two, three = _run_each(e, tmp, mem, cg, "2", "7", "7")
+    limit(tmp, str(28 * GIB), 17 * GIB)
+    assert one.wait(timeout=30) == 0
+    four = start(e, "true", **cg)
+    assert [j.wait(timeout=60) for j in (four, two, three)] == [0, 0, 0]
+    # Job four is not the second one that ends: it had to wait for job two or job three.
+    assert [r[7] == "true" for r in log_rows(tmp)][1] is False
+    assert "all 2 slots are busy" in four.stderr.read()
+
+
+@pytest.mark.parametrize("bad", ["12G", "-1"])
+def test_a_bad_extra_room_is_a_usage_error(env, bad):
+    e, _, _ = env
+    assert start(e, "true", HEAVY_EXTRA_ROOM_MB=bad).wait(timeout=20) == 2
 
 
 def test_a_third_job_waits_while_the_limit_has_little_room(env):
-    """11 GB of room: over the floor of 6 GB, and under the 12 GB of the third slot."""
+    """11 GB of room: over the floor of 6 GB, and under the 14 GB of a third job."""
     e, tmp, mem = env
     jobs = _with_two_jobs(e, mem, limit(tmp, str(28 * GIB), 17 * GIB))
     assert [j.wait(timeout=60) for j in jobs] == [0, 0, 0]
@@ -390,7 +417,7 @@ def test_a_third_job_waits_while_the_limit_has_little_room(env):
 def test_a_third_job_runs_while_the_limit_has_room(env):
     """Task 6889: two merge checks held 7 GB of 28 GB, and 13 jobs waited for hours."""
     e, tmp, mem = env
-    jobs = _with_two_jobs(e, mem, limit(tmp, str(28 * GIB), 15 * GIB))
+    jobs = _with_two_jobs(e, mem, limit(tmp, str(28 * GIB), 13 * GIB))
     assert [j.wait(timeout=60) for j in jobs] == [0, 0, 0]
     assert {r[2] for r in log_rows(tmp)} == {"1", "2", "3"}
 

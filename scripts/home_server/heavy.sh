@@ -24,9 +24,11 @@
 #      reclaim.
 #      With such a limit the defaults are 2 slots and a floor of 6144 MB, the
 #      heap that premerge gives to tsc (less under a limit below 24 GB). With no limit nothing changes.
-#      A third slot opens only while HEAVY_EXTRA_ROOM_MB (12288) of that limit are free (task 6889).
-#      On 2026-12-26 two merge checks held 7 GB at most, the user had 10 GB free at the worst
-#      moment, and 13 jobs waited for hours. HEAVY_SLOTS sets a fixed count, with no such slot.
+#      A third job runs beside two others only while HEAVY_EXTRA_ROOM_MB (14336) are free
+#      (task 6889). On 2026-12-26 13 jobs waited for hours. One merge check held 5.2 GB at
+#      most, and the other programs of the user 12.6 GB at most. With 14 GB free, two jobs
+#      at 1 GB each and a new one can all grow to that peak and stay under 28 GB.
+#      HEAVY_SLOTS sets a fixed count, with no such job.
 #   3. It runs the command in the systemd user slice HEAVY_SLICE
 #      (metorite-tests.slice: CPUWeight 1000, MemoryLow 8G) with
 #      `systemd-run --user --scope`. With no user manager at the end of the wait it
@@ -159,10 +161,11 @@ set_floor() {
 
 cgroup_room
 SLOTS="${HEAVY_SLOTS:-3}"
-# The slots that need no extra room. All of them, but for the third one under a memory limit.
+# The jobs that need no extra room. All of them, but for a third one under a memory limit.
 BASE_SLOTS="${HEAVY_SLOTS:-$([ -n "$LIMIT_MB" ] && echo 2 || echo 3)}"
-EXTRA_ROOM_MB="${HEAVY_EXTRA_ROOM_MB:-12288}"
+EXTRA_ROOM_MB="${HEAVY_EXTRA_ROOM_MB:-14336}"
 case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy.sh: HEAVY_SLOTS must be a whole number above 0" >&2; exit 2 ;; esac
+case "$EXTRA_ROOM_MB" in ''|*[!0-9]*) echo "heavy.sh: HEAVY_EXTRA_ROOM_MB must be a whole number" >&2; exit 2 ;; esac
 
 # The directory is shared by every user: sticky and world-writable, like /tmp.
 mkdir -p "$DIR" 2>/dev/null && chmod 1777 "$DIR" 2>/dev/null
@@ -226,18 +229,33 @@ my_turn() {
   done
   return 0
 }
-# take_slot: sets SLOT when a slot is free, and OPEN, the number of slots that are open now.
+# take_slot: sets SLOT when a slot is free, and OPEN, the number of jobs that may run now.
+# With little room it counts the BUSY slots, because the third slot can be busy while the
+# first one gets free, and a job there is a third job too.
 take_slot() {
-  local i
-  OPEN=$BASE_SLOTS
+  local i mine="" mine_fd="" busy=0
+  OPEN=$SLOTS
   if [ "$SLOTS" -gt "$BASE_SLOTS" ]; then
     free_mem
-    [ "$FREE_MB" -lt "$EXTRA_ROOM_MB" ] || OPEN=$SLOTS
+    [ "$FREE_MB" -ge "$EXTRA_ROOM_MB" ] || OPEN=$BASE_SLOTS
   fi
-  for i in $(seq 1 "$OPEN"); do
-    if open_slot "$i"; then SLOT=$i; return 0; fi
+  for i in $(seq 1 "$SLOTS"); do
+    if ! open_slot "$i"; then
+      busy=$((busy + 1))
+    elif [ -n "$mine" ]; then
+      exec {SLOT_FD}<&-
+    else
+      mine=$i; mine_fd=$SLOT_FD
+      [ "$OPEN" -lt "$SLOTS" ] || break
+    fi
   done
-  return 1
+  SLOT_FD=$mine_fd
+  [ -n "$mine" ] || return 1
+  if [ "$busy" -ge "$OPEN" ]; then
+    exec {SLOT_FD}<&-
+    return 1
+  fi
+  SLOT=$mine
 }
 
 start=$(date +%s)

@@ -222,7 +222,7 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       pool. Each run is one line in `~/lanes/heavy.tsv`.
     - When the user of the lanes has a memory limit (aroh-dev-1), it reads the
       room under that limit too. The defaults are then 2 slots and 6 GB.
-      A third slot opens while 12 GB of the limit are free (task 6889).
+      A third job runs only while 14 GB of the limit are free (task 6889).
     - `premerge.sh` takes its slot by itself, in the default mode and with
       `--with-tests` or `--auto-tests` (task 6664). The wait does not use
       up its test budget. Wrap it only to add a `timeout`.
