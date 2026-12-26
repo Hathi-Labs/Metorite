@@ -105,7 +105,7 @@
 
 import { useCloseOnBarTap } from "@/lib/phoneBarTap";
 import { Dialog } from "@base-ui/react/dialog";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -237,6 +237,17 @@ export function focusLandmark(el: HTMLElement): void {
   });
 }
 
+/**
+ * Whether a text field outside `popup` has the focus: the member is about to
+ * type there. Only a field counts. A button behind the dialog can hold the
+ * focus by accident, and the opener is the better place then.
+ */
+function focusMovedOn(popup: HTMLElement | null): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || popup?.contains(active)) return false;
+  return active.matches("input, textarea, select, [contenteditable='true']");
+}
+
 export type ModalProps = {
   /**
    * Whether the dialog is up. **Controlled, always** — this component holds no
@@ -295,6 +306,10 @@ export type ModalProps = {
    *      fifth thing to focus and this wrapper does not invent one.
    *
    * Pass `false` to leave focus alone entirely.
+   *
+   * **Focus that already left the dialog stays where it is**, unless you pass
+   * `finalFocus` (task 6823). A job of the command bar opens a field on the
+   * page while the bar closes. The return took the cursor out of that field.
    *
    * ⚠️ **Step 3 exists because the substrate has no fallback at all**, contrary
    * to what this file used to claim. `FloatingFocusManager.js:476` drops
@@ -398,11 +413,18 @@ export default function Modal({
    */
   const container = useModalContainer();
 
+  // The last popup, kept after it unmounts: React clears a plain ref before the close cleanup can read it.
+  const popup = useRef<HTMLDivElement | null>(null);
+  const keepPopup = useCallback((el: HTMLDivElement | null) => {
+    if (el) popup.current = el;
+  }, []);
+
   /** The order documented on `finalFocus`. Runs in Base UI's close cleanup. */
   const returnFocus = () => {
     if (finalFocus === false) return false;
     const explicit = finalFocus?.current;
     if (explicit?.isConnected) return explicit;
+    if (focusMovedOn(popup.current)) return false;
     if (opener?.isConnected) return opener;
     const landmark = document.querySelector<HTMLElement>(LANDMARK);
     if (landmark) focusLandmark(landmark);
@@ -440,6 +462,7 @@ export default function Modal({
             pointer events when closed. A raw div does none of that. */}
         <Dialog.Viewport className={`fixed inset-0 ${LAYERS[layer]} flex ${PLACEMENT[placement]}`}>
           <Dialog.Popup
+            ref={keepPopup}
             aria-label={title ? undefined : label}
             // Base UI does not set this. It is a hint for assistive tech that
             // predates `inert` — and here it is doing real work, because the

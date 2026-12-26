@@ -1451,7 +1451,7 @@ function ProjectsWorkspace() {
         name?: string;
         /** The chat or a filled link opened the row (OB-5). */
         suggested?: boolean;
-        /** The name of the last create that was refused. */
+        /** The name of the last create that was sent. The row starts with it again. */
         refused?: string;
       }
     | undefined
@@ -2670,7 +2670,11 @@ function ProjectsWorkspace() {
     // and `homeView.navEntry` re-inject the Dashboard entry and its state.
     // `nodeBusy` re-injects when a create starts and ends, or the row in the
     // drawer never says "Saving…", and it stays locked after a refusal.
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, nodeBusy, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
+    // Task 6823: the values below `nodeBusy` stayed as they were when the
+    // sheet opened. Each one is a plain value or a memo, so none loops.
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, nodeBusy,
+    navCounts, questions.on, app, personal, pickerOn, treeMenuActions,
+    openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -4238,6 +4242,8 @@ function ProjectsWorkspace() {
     nodeSaving.current = true;
     setNodeBusy(true);
     setError(null);
+    // Kept from the start of the create: the row can close and open again before a refusal.
+    setCreating((draft) => draft && { ...draft, refused: name });
     try {
       const created = await projectsApi.createProject({
         name,
@@ -4273,7 +4279,6 @@ function ProjectsWorkspace() {
       // The draft row is KEPT on failure, so the typing is not lost and the
       // refusal is visible beside the thing it refused.
       setError(String((err as Error).message));
-      setCreating((draft) => draft && { ...draft, refused: name });
     } finally {
       nodeSaving.current = false;
       setNodeBusy(false);

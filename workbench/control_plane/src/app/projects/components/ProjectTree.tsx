@@ -190,7 +190,7 @@ export interface CreatingDraft {
   name?: string;
   /** The chat or a filled link opened the row, with a name or with none (OB-5). */
   suggested?: boolean;
-  /** The name that the server refused. The row starts with it when the phone sheet opens again. */
+  /** The name of the last create that was sent. The row starts with it when the phone sheet opens again. */
   refused?: string;
   /** The create of this row runs. The name is fixed until it answers. */
   busy?: boolean;
@@ -230,6 +230,10 @@ function DraftRow({
     if (trimmed) onCommit(trimmed);
     else onCancel();
   };
+  // Leaving a name that was sent and refused is no second try (task 6823). Enter is.
+  const leave = () => {
+    if (!name.trim() || name.trim() !== draft.refused) commit();
+  };
   // OB-5: what the chat opens is a suggestion, never an act (navigation_shell.md
   // §6.4 rule 2). The row can open while the member types in the chat, so it takes
   // no focus, and leaving the field saves nothing, edited or not. Save and Enter do.
@@ -267,7 +271,7 @@ function DraftRow({
             aria-label={draft.label}
             className="min-w-0 flex-1"
             onChange={(e) => setName(e.target.value)}
-            onBlur={filled ? undefined : commit}
+            onBlur={filled ? undefined : leave}
             onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               // The substrate binds Escape on `document`, above React's
