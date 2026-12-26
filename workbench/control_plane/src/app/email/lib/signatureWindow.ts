@@ -16,14 +16,26 @@ import {
 } from "./signatureForm";
 import type { AssistantSettings } from "./types";
 
+/** The layout and the fields of one drawing. */
+export interface SignatureSource {
+  layout: SignatureLayout;
+  fields: SignatureFields;
+}
+
 /** One text of the editor. */
 export interface SignatureDraft {
   html: string;
+  /** The text that the editor started from: as it came, and as the editor wrote
+   *  it at the load. A text that is neither of them is an edit. */
+  first: string[];
   /** True after the member acts in the editor. The editor rewrites the HTML when
    *  it loads it and reports a change. That report is not an edit. */
   touched: boolean;
-  /** The layout and the fields that the text was drawn from. "" for own text. */
+  /** The source of the drawing as one string. "" for own text. */
   from: string;
+  /** What a save of this text stores beside it. Null for own text, which stores
+   *  the layout and the fields of the form. */
+  source: SignatureSource | null;
 }
 
 export interface SignatureWindow {
@@ -38,10 +50,14 @@ export interface SignatureWindow {
   drawn: SignatureDraft | null;
   /** The draft that the editor shows. */
   editing: "own" | "drawn";
+  /** True when a changed detail made a new drawing in the place of an edit. */
+  redrawn: boolean;
 }
 
 type W = SignatureWindow;
-const ownText = (html: string): SignatureDraft => ({ html, touched: false, from: "" });
+const ownText = (html: string): SignatureDraft => ({ html, first: [html], touched: false, from: "", source: null });
+/** A click alone is not an edit. */
+const isEdited = (d: SignatureDraft | null): boolean => !!d?.touched && !d.first.includes(d.html);
 
 export function openWindow(
   row: SignatureSettings, settings: Pick<AssistantSettings, "signature">,
@@ -49,7 +65,7 @@ export function openWindow(
   return {
     row, views: [firstView(row, settings)], layout: row.layout, edited: null,
     reply: startReply(row, settings), own: ownText(settings.signature || ""), drawn: null,
-    editing: "own",
+    editing: "own", redrawn: false,
   };
 }
 
@@ -57,7 +73,7 @@ export const viewOf = (w: W): SignatureView => w.views[w.views.length - 1];
 export const goTo = (w: W, view: SignatureView): W => ({ ...w, views: [...w.views, view] });
 /** Back also leaves the drawing, so an editor below it shows the own text. The
  *  drawing keeps its edit for the next "Edit as HTML". */
-export const goBack = (w: W): W => ({ ...w, views: w.views.slice(0, -1), editing: "own" });
+export const goBack = (w: W): W => ({ ...w, views: w.views.slice(0, -1), editing: "own", redrawn: false });
 
 /** From the form, a pick goes back to the form, so Back never loops. */
 export function pickLayout(w: W, layout: SignatureLayout): W {
@@ -103,24 +119,35 @@ export const touchDraft = (w: W): W =>
   draftOf(w).touched ? w : putDraft(w, { ...draftOf(w), touched: true });
 
 export const editDraft = (w: W, html: string): W =>
-  draftOf(w).touched ? putDraft(w, { ...draftOf(w), html }) : w;
+  draftOf(w).touched ? putDraft(w, { ...draftOf(w), html })
+    : putDraft(w, { ...draftOf(w), first: [draftOf(w).first[0], html] });
 
 export const openOwnText = (w: W): W => goTo({ ...w, editing: "own" }, "html");
 
 /** "Edit as HTML" on the layout that the member sees. An edit of the same
- *  drawing stays. `again` is true when a changed detail replaces an edit. */
-export function openDrawing(w: W, from: string, html: string): { next: W; again: boolean } {
+ *  drawing stays. `w` is the state of NOW: the drawing comes from the server,
+ *  and the window can change during that wait. A member who left the view that
+ *  asked for the drawing keeps the view of now. */
+export function openDrawing(w: W, asked: SignatureView, source: SignatureSource, html: string): W {
+  if (viewOf(w) !== asked) return w;
+  const from = JSON.stringify([source.layout, source.fields]);
   const same = !!w.drawn?.touched && w.drawn.from === from;
-  const drawn = same ? w.drawn : { html, touched: false, from };
-  return {
-    next: goTo({ ...w, editing: "drawn", drawn }, "html"),
-    again: !!w.drawn?.touched && !same,
-  };
+  const drawn = same ? w.drawn : { ...ownText(html), from, source };
+  return goTo({ ...w, editing: "drawn", drawn, redrawn: !same && isEdited(w.drawn) }, "html");
 }
 
+/** What the save of the editor stores beside the text: the layout and the fields
+ *  of the drawing on screen. Changes in the form that the drawing does not show
+ *  never go with it. */
+export const htmlSource = (w: W, form: { layout: SignatureLayout | null; fields: SignatureFields }) =>
+  draftOf(w).source ?? form;
+
 /** "Use my earlier signature": the member's own text, with an edit that is not
- *  saved. The own draft itself does not change. */
-export const withOwnText = (w: W): W => putDraft(w, { ...draftOf(w), html: w.own.html, touched: false });
+ *  saved. The own draft itself does not change. The text is from no layout now,
+ *  so the next "Edit as HTML" shows the layout again. The save still stores the
+ *  source of the drawing. */
+export const withOwnText = (w: W): W =>
+  ({ ...putDraft(w, { ...ownText(w.own.html), source: draftOf(w).source }), redrawn: false });
 
 /** True when a save of the drawing writes over the member's own text. */
 export const replacesOwnText = (w: W): boolean =>
@@ -130,21 +157,22 @@ export const replacesOwnText = (w: W): boolean =>
  *  window has no layout view to go back to. */
 export const htmlSaved = (w: W, html: string, row: SignatureSettings | null): W => ({
   ...(row ? keepRow(w, row) : w),
-  views: ["html"], editing: "own", own: ownText(html), drawn: null,
+  views: ["html"], editing: "own", own: ownText(html), drawn: null, redrawn: false,
 });
 
 /** The HTML is in the store, and the second save failed. The editor shows what
  *  the store holds, and the views stay for another try. */
 export const htmlHalfSaved = (w: W, html: string): W =>
-  ({ ...putDraft(w, { ...draftOf(w), html, touched: false }), own: ownText(html) });
+  ({ ...putDraft(w, { ...draftOf(w), html, first: [html], touched: false }), own: ownText(html) });
 
 /** The line above the editor. It says what the mail carries NOW, which the
- *  stored mode decides, and then what a save does. */
+ *  stored mode decides, and then what a save does. A text that was never stored
+ *  is not in the mail, so a save replaces nothing. */
 export function editorLine(w: W, stored: string): string {
   if (w.editing === "own") return "Or pick a layout, and we draw it with your name and company.";
   const now = w.row.mode === "template" ? "Your mail keeps the layout"
     : stored.trim() ? "Your mail keeps your own signature" : "Your mail has no signature";
-  const save = replacesOwnText(w) ? "Save replaces the earlier signature that you wrote."
+  const save = stored.trim() && replacesOwnText(w) ? "Save replaces the earlier signature that you wrote."
     : "An edit can change its spacing and colours.";
   return `${now} until you save here. ${save}`;
 }

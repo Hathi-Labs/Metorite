@@ -31,7 +31,7 @@ import {
   DraftConfidence, KnowledgeEntry, LearnedPattern,
   LearnedRulePattern, RuleGuidance, VoiceProfile, WEEKDAYS,
 } from "../../../lib/types";
-import { dropSignatureForms, keepSignatureForms } from "../../../lib/signature";
+import { dropSignatureForms, refreshSignatureForms } from "../../../lib/signature";
 import { cardSignature, withSignatureOf } from "../../../lib/signatureForm";
 import { SignatureEditor } from "../../SignatureEditor";
 import { SignatureSetup } from "../../SignatureSetup";
@@ -360,14 +360,15 @@ export function SettingsTab({
     return result;
   };
   // A layout signature is not in the settings row (SG-3b). So the card and the
-  // composers read the texts of the server again after a save of the form. The
-  // composers forget the old signature first, so a failed read leaves none.
-  const signatureChanged = () => {
-    dropSignatureForms(accountId);
-    void getAssistantSettings(accountId).then((next) => {
-      setSettings((now) => (now ? withSignatureOf(now, next) : now));
-      keepSignatureForms(accountId, next);
-    }, () => {});
+  // composers read the texts of the server again after a save of the form.
+  const signatureChanged = () => void refreshSignatureForms(accountId, (next) =>
+    setSettings((now) => (now ? withSignatureOf(now, next) : now)));
+  // The HTML is in the store before the form makes its second save. So a read of
+  // an earlier save is old from here, and not only after the second save.
+  const persistFormHtml = async (signature: string): Promise<SignatureSave> => {
+    const result = await persistSignature(signature);
+    if (result.ok) dropSignatureForms(accountId);
+    return result;
   };
   const followUpOn = s.follow_up_awaiting_days > 0 || s.follow_up_needs_reply_days > 0;
   const digestOn = s.digest_frequency !== "OFF";
@@ -691,7 +692,7 @@ export function SettingsTab({
         <SignatureSetup
           settings={s}
           mailbox={mailbox}
-          onSaveHtml={persistSignature}
+          onSaveHtml={persistFormHtml}
           onChanged={signatureChanged}
           onClose={() => setDialog(null)}
           classic={

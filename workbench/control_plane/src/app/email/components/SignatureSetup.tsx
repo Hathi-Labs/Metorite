@@ -20,14 +20,14 @@ import {
 import { dialogAfterSave, shownError, type SignatureSave } from "../lib/signatureSave";
 import {
   changeFields, draftOf, dropChanges, editDraft, editorLine, goBack, goTo, hasOpenChanges,
-  htmlHalfSaved, htmlSaved, keepRow, openDrawing, openOwnText, openWindow, pickLayout,
+  htmlHalfSaved, htmlSaved, htmlSource, keepRow, openDrawing, openOwnText, openWindow, pickLayout,
   replacesOwnText, savedBody, touchDraft, viewOf, withOwnText,
 } from "../lib/signatureWindow";
 import type { AssistantSettings } from "../lib/types";
 import { Modal } from "./automation/ui";
 import { SignatureEditor } from "./SignatureEditor";
 import {
-  LayoutGallery, PreviewPanel, ReplyChoice, SignatureFieldsForm, usePictureUploads, useSignaturePreview,
+  LayoutGallery, PreviewPanel, hiddenUpload, ReplyChoice, SignatureFieldsForm, usePictureUploads, useSignaturePreview,
 } from "./SignatureForm";
 
 /**
@@ -120,8 +120,20 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   const savedDrawn = useSignaturePreview(view === "saved" ? row.layout : null, row.fields);
   // Each step takes the focus, so Tab goes to its first control and not to the
   // page behind the window.
+  // A wait makes the body inert, and that takes the focus. So the end of a wait
+  // gives it back.
   const body = useRef<HTMLDivElement>(null);
-  useEffect(() => { body.current?.focus(); }, [view]);
+  useEffect(() => { if (!busy) body.current?.focus(); }, [view, busy]);
+  // For the code after a wait. `latest` is the state of the last render. `alive`
+  // is false after Escape, and a late answer then closes no other window.
+  const latest = useRef(w);
+  useEffect(() => { latest.current = w; });
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  const close = () => { if (alive.current) onClose(); };
 
   const clear = () => { setError(null); setNotice(null); };
   const go = (next: SignatureView) => { clear(); setW((now) => goTo(now, next)); };
@@ -141,13 +153,13 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   // the member left in the form keep the window open, so they are not lost.
   const saveReply = async () => {
     const next = savedBody(w);
-    if (!next || busy) return;
+    if (!next || busy || uploads.busy) return;
     setBusy(true);
     clear();
     try {
       const saved = await saveSignatureSettings(next);
       onChanged();
-      if (!openChanges) return onClose();
+      if (!hasOpenChanges(latest.current)) return close();
       setW((now) => keepRow(now, saved));
       setNotice("Your choice for replies is saved.");
     } catch (e) {
@@ -166,14 +178,14 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   };
 
   const saveLayout = async () => {
-    if (!layout || busy) return;
+    if (!layout || busy || uploads.busy) return;
     if (needsName()) return;
     setBusy(true);
-    setError(null);
+    clear();
     try {
       await saveSignatureSettings(layoutBody(accountId, layout, fields, reply));
       onChanged();
-      onClose();
+      close();
     } catch (e) {
       setError(saveError(e));
       setBusy(false);
@@ -184,16 +196,15 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   // keeps each field, and an edit of the text waits for the next "Edit as HTML".
   const editAsHtml = async () => {
     const from = view === "saved" ? row : { layout, fields };
-    if (!from.layout || busy) return;
+    if (!from.layout || busy || uploads.busy) return;
     if (view === "form" && needsName()) return;
     setBusy(true);
     clear();
     try {
-      const sent = cleanFields(from.fields);
-      const { html } = await previewSignature(from.layout, sent);
-      const { next, again } = openDrawing(w, JSON.stringify([from.layout, sent]), html);
-      setW(next);
-      if (again) setNotice("You changed the details, so the editor starts from the new drawing. Your earlier edit of the text is gone.");
+      const asked = view;
+      const source = { layout: from.layout, fields: cleanFields(from.fields) };
+      const { html } = await previewSignature(source.layout, source.fields);
+      setW((now) => openDrawing(now, asked, source, html));
     } catch (e) {
       setError(failureWords(e, "The editor did not open. Try again."));
     } finally {
@@ -202,11 +213,12 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   };
 
   const saveHtml = async () => {
-    if (busy) return;
+    if (busy || uploads.busy) return;
     setBusy(true);
     clear();
+    const sent = draft;
     const result = await saveAsHtml(
-      draft, customBody(row, { layout, fields: layout ? fields : row.fields, reply }), row.mode,
+      sent, customBody(row, { ...htmlSource(w, { layout, fields: layout ? fields : row.fields }), reply }), row.mode,
       { saveHtml: onSaveHtml, saveSignatureSettings },
     );
     setBusy(false);
@@ -217,10 +229,10 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
       if (result.html) setW((now) => htmlHalfSaved(now, kept ?? ""));
       return;
     }
-    const next = dialogAfterSave(draft, result.html);
+    const next = dialogAfterSave(sent, result.html);
     setW((now) => htmlSaved(now, next.draft, result.row));
     setNotice(next.notice);
-    if (!next.open) onClose();
+    if (!next.open) close();
   };
 
   const touch = () => setW(touchDraft);
@@ -247,7 +259,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     gallery: (
       <>
         {views[0] !== "html" && !stored && row.mode !== "template" && (
-          <Button variant="ghost" size="lg" icon="PenLine"
+          <Button variant="ghost" size="lg" icon="PenLine" disabled={busy}
             onClick={() => { clear(); setW(openOwnText); }}>
             Write my own
           </Button>
@@ -267,23 +279,35 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
       <>
         {htmlButton}
         <div className="ml-auto flex gap-2">
-          {saveButton(saveReply, reply === row.reply_mode)}
+          {saveButton(saveReply, uploads.busy || reply === row.reply_mode)}
         </div>
       </>
     ),
-    html: <div className="ml-auto flex gap-2">{backButton}{saveButton(saveHtml)}</div>,
+    html: <div className="ml-auto flex gap-2">{backButton}{saveButton(saveHtml, uploads.busy)}</div>,
   }[view];
 
   return (
     <Modal {...words} onClose={onClose} footer={footer} maxWidth={width}>
-      <div ref={body} tabIndex={-1} role="group" aria-label={words.title}
+      {/* Inert during a save and during the wait for a drawing: a change there
+          would go with the window, with no word to the member. */}
+      <div ref={body} tabIndex={-1} role="group" aria-label={words.title} inert={busy}
         className="space-y-4 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-signature-view={view}>
         {errorText && (
           <p role="alert" data-signature-error className="text-xs text-destructive">{errorText}</p>
         )}
+        {hiddenUpload(uploads, view === "form" ? layout : null) && (
+          <p role="status" data-signature-uploading className="text-xs text-muted-foreground">
+            Your picture is still uploading.
+          </p>
+        )}
         {notice && (
           <p role="status" data-signature-removed className="text-xs text-muted-foreground">{notice}</p>
+        )}
+        {w.redrawn && (
+          <p role="status" data-signature-redrawn className="text-xs text-muted-foreground">
+            You changed the details, so the editor starts from the new drawing. Your earlier edit of the text is gone.
+          </p>
         )}
         {view === "gallery" && (
           <LayoutGallery fields={fields} onPick={(id) => { clear(); setW((now) => pickLayout(now, id)); }}
@@ -296,7 +320,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
               <PreviewPanel drawn={formDrawn} />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-muted-foreground">Layout: {layoutName(layout)}</p>
-                <Button variant="secondary" size="sm" icon="LayoutTemplate"
+                <Button variant="secondary" size="sm" icon="LayoutTemplate" disabled={busy}
                   onClick={() => (views[views.length - 2] === "gallery" ? back() : go("gallery"))}>
                   Change layout
                 </Button>
@@ -324,8 +348,8 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
             )}
             <PreviewPanel drawn={savedDrawn} />
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" icon="Pencil" onClick={() => go("form")}>Edit</Button>
-              <Button variant="secondary" icon="LayoutTemplate" onClick={() => go("gallery")}>
+              <Button variant="secondary" icon="Pencil" disabled={busy} onClick={() => go("form")}>Edit</Button>
+              <Button variant="secondary" icon="LayoutTemplate" disabled={busy} onClick={() => go("gallery")}>
                 Change layout
               </Button>
             </div>

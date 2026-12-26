@@ -97,13 +97,18 @@ export function resizedImage(
  *  which email clients honour, and a height that keeps the ratio). */
 function ResizableImageView({ node, updateAttributes, selected }: NodeViewProps) {
   const imgRef = useRef<HTMLImageElement>(null);
+  // The size at the load. Each drag takes the ratio from it: at the smallest size
+  // the numbers are too round to give the ratio back.
+  const loaded = useRef<{ src: unknown; width: unknown; height: unknown } | null>(null);
 
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
     const startX = e.clientX;
     const startW = imgRef.current?.offsetWidth ?? 120;
-    const size = { width: node.attrs.width, height: node.attrs.height };
+    const { src, width, height } = node.attrs;
+    if (loaded.current?.src !== src) loaded.current = { src, width, height };
+    const size = loaded.current ?? { width, height };
     const move = (ev: PointerEvent) => {
       const w = Math.max(24, Math.round(startW + (ev.clientX - startX)));
       updateAttributes(resizedImage(w, size));

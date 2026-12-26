@@ -66,17 +66,30 @@ function formsOf(s: AssistantSettings | undefined): SignatureForms {
 }
 
 /** Drop the forms of a mailbox. A saved signature calls it at once, so a refresh
- *  that fails leaves no old signature behind (SG-3b). */
-export function dropSignatureForms(accountId: string): void {
+ *  that fails leaves no old signature behind (SG-3b). It answers the number of
+ *  this save. */
+export function dropSignatureForms(accountId: string): number {
+  const save = savesOf(accountId) + 1;
   _cache.delete(accountId);
-  _saves.set(accountId, savesOf(accountId) + 1);
+  _saves.set(accountId, save);
+  return save;
 }
 
-/** Put the forms of a settings answer in the cache. The refresh after a save in
- *  the signature window calls it, so the next composer opens with the new
- *  signature (SG-3b). */
-export function keepSignatureForms(accountId: string, s: AssistantSettings): void {
-  _cache.set(accountId, formsOf(s));
+/** Read the signature again after a save, so the next composer opens with the
+ *  new one (SG-3b). `apply` gets the answer for the settings page. A later save
+ *  makes the answer old, and then neither the cache nor the page takes it. */
+export async function refreshSignatureForms(
+  accountId: string, apply: (s: AssistantSettings) => void,
+): Promise<void> {
+  const save = dropSignatureForms(accountId);
+  try {
+    const s = await getAssistantSettings(accountId);
+    if (save !== savesOf(accountId)) return;
+    _cache.set(accountId, formsOf(s));
+    apply(s);
+  } catch {
+    // The cache stays empty, so the next composer reads again.
+  }
 }
 
 /** Each form of the account's signature, from one cached read (all "" when

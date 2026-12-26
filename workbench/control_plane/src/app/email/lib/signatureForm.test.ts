@@ -311,7 +311,7 @@ describe("the window is wired to the rules", () => {
     expect(setup).toContain('if (open?.kind === "off") return <>{classic}</>;');
   });
   it("saves HTML through the one order, and has one editor", () => {
-    expect(setup).toMatch(/await saveAsHtml\(\s*draft, customBody\(row,/);
+    expect(setup).toMatch(/await saveAsHtml\(\s*sent, customBody\(row,/);
     expect(setup.match(/<SignatureEditor\b/g)).toHaveLength(1);
     expect(form).not.toMatch(/useEditor\(|contentEditable/);
   });

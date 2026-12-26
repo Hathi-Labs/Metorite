@@ -4,10 +4,11 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
+import { hiddenUpload } from "../components/SignatureForm";
 import type { SignatureFields, SignatureSettings } from "./signatureForm";
 import {
   changeFields, draftOf, dropChanges, editDraft, editorLine, goBack, goTo, hasOpenChanges,
-  htmlHalfSaved, htmlSaved, keepRow, openDrawing, openOwnText, openWindow, pickLayout,
+  htmlHalfSaved, htmlSaved, htmlSource, keepRow, openDrawing, openOwnText, openWindow, pickLayout,
   replacesOwnText, savedBody, touchDraft, viewOf, withOwnText,
 } from "./signatureWindow";
 
@@ -20,6 +21,9 @@ const SAVED: SignatureSettings = {
 };
 const START: SignatureFields = { name: "Ravi Kumar", title: "Head of Sales" };
 const LOGO = { url: "https://api.example.com/a.png", width: 300, height: 120 };
+/** "Edit as HTML" on the view of now. `title` names the drawing. */
+const draw = (w: ReturnType<typeof openWindow>, title: string, html: string) =>
+  openDrawing(w, viewOf(w), { layout: "classic", fields: { title } }, html);
 const type = (w: ReturnType<typeof openWindow>, html: string) => editDraft(touchDraft(w), html);
 
 describe("a change of the form builds on the state of now (P1-1)", () => {
@@ -67,7 +71,7 @@ describe("the own text and the drawing are two drafts (P2-1)", () => {
 
   it("brings the free edit back after Edit as HTML", () => {
     const form = pickLayout(goTo(own, "gallery"), "minimal");
-    const html = type(openDrawing(form, "a", "<table>drawn</table>").next, "<table>edited</table>");
+    const html = type(draw(form, "a", "<table>drawn</table>"), "<table>edited</table>");
     expect(draftOf(html).html).toBe("<table>edited</table>");
     const back = goBack(goBack(goBack(html)));
     expect(viewOf(back)).toBe("html");
@@ -77,15 +81,16 @@ describe("the own text and the drawing are two drafts (P2-1)", () => {
   });
   it("gives the own text to Write my own, also after a drawing", () => {
     const written = type(openOwnText(openWindow(NO_ROW, { signature: "" })), "<p>Mine</p>");
-    const drawn = goBack(openDrawing(goBack(written), "a", "<table></table>").next);
+    const drawn = goBack(draw(goBack(written), "a", "<table></table>"));
     expect(draftOf(openOwnText(drawn)).html).toBe("<p>Mine</p>");
   });
   it("keeps an edit of the same drawing, and says when a changed detail replaces it", () => {
-    const edited = goBack(type(openDrawing(own, "a", "<i>1</i>").next, "<i>edit</i>"));
-    const same = openDrawing(edited, "a", "<i>1</i>");
-    expect([draftOf(same.next).html, same.again]).toEqual(["<i>edit</i>", false]);
-    const other = openDrawing(edited, "b", "<i>2</i>");
-    expect([draftOf(other.next).html, other.again]).toEqual(["<i>2</i>", true]);
+    const edited = goBack(type(draw(own, "a", "<i>1</i>"), "<i>edit</i>"));
+    const same = draw(edited, "a", "<i>1</i>");
+    expect([draftOf(same).html, same.redrawn]).toEqual(["<i>edit</i>", false]);
+    const other = draw(edited, "b", "<i>2</i>");
+    expect([draftOf(other).html, other.redrawn]).toEqual(["<i>2</i>", true]);
+    expect(goBack(other).redrawn).toBe(false);
   });
   it("takes a change of the editor only after the member acts in it", () => {
     const w = openWindow(NO_ROW, { signature: "<p>Ravi</p>" });
@@ -93,24 +98,56 @@ describe("the own text and the drawing are two drafts (P2-1)", () => {
     expect(draftOf(type(w, "<p>typed</p>")).html).toBe("<p>typed</p>");
   });
   it("puts the own text in the drawing when the member asks, with its edit", () => {
-    const w = openDrawing(own, "a", "<table></table>").next;
+    const w = draw(own, "a", "<table></table>");
     expect(replacesOwnText(w)).toBe(true);
     expect([draftOf(withOwnText(w)).html, replacesOwnText(withOwnText(w))]).toEqual(["<p>Ravi, my edit</p>", false]);
   });
+  it("shows the layout again after Use my earlier signature (round 2, P3-2)", () => {
+    const used = goBack(type(withOwnText(draw(own, "a", "<i>1</i>")), "<p>Ravi, more</p>"));
+    expect(draftOf(draw(used, "a", "<i>1</i>")).html).toBe("<i>1</i>");
+  });
+  it("does not open over a view that the member moved to (round 2)", () => {
+    const saved = openWindow(SAVED, { signature: "" });
+    const moved = changeFields(goTo(saved, "form"), START, { title: "Director" });
+    expect(openDrawing(moved, "saved", { layout: "classic", fields: START }, "<i>1</i>")).toBe(moved);
+  });
+  it("stores the fields of the drawing, and not the open changes (round 2, P3-B)", () => {
+    const left = goBack(changeFields(goTo(openWindow(SAVED, { signature: "<p>Old</p>" }), "form"), START, { title: "Director" }));
+    const w = openDrawing(left, "saved", { layout: "classic", fields: START }, "<i>1</i>");
+    const form = { layout: left.layout, fields: left.edited! };
+    const stored = { layout: "classic", fields: START };
+    expect(htmlSource(w, form)).toEqual(stored);
+    expect(htmlSource(type(w, "<i>2</i>"), form)).toEqual(stored);
+    expect(htmlSource(withOwnText(w), form)).toEqual(stored);
+    expect(htmlSource(htmlHalfSaved(w, "<i>1</i>"), form)).toEqual(stored);
+    expect(htmlSource(openOwnText(left), form)).toEqual(form);
+  });
+  it("says that an edit is gone only when the text changed (round 2, P3-C)", () => {
+    const first = draw(own, "a", "<i>1</i>");
+    const again = (w: typeof own) => draw(goBack(w), "b", "<i>2</i>").redrawn;
+    expect(again(touchDraft(first))).toBe(false); // a click
+    // The editor wrote its own form of the HTML at the load, then a click, a
+    // letter, and an undo.
+    const undone = type(type(editDraft(first, "<i>1 </i>"), "<i>1x</i>"), "<i>1 </i>");
+    expect(again(undone)).toBe(false);
+    expect(again(type(first, "<i>1x</i>"))).toBe(true);
+  });
   it("goes to the own text after a save, with no layout view to go back to", () => {
-    const w = htmlSaved(openDrawing(openWindow(SAVED, { signature: "" }), "a", "<i>1</i>").next, "<i>1</i>",
+    const w = htmlSaved(draw(openWindow(SAVED, { signature: "" }), "a", "<i>1</i>"), "<i>1</i>",
       { ...SAVED, mode: "custom" });
     expect([w.views, w.row.mode, draftOf(w).html, w.editing]).toEqual([["html"], "custom", "<i>1</i>", "own"]);
   });
   it("keeps the way back when only the HTML went in", () => {
-    const w = htmlHalfSaved(openDrawing(openWindow(SAVED, { signature: "" }), "a", "<i>1</i>").next, "<i>clean</i>");
+    const w = htmlHalfSaved(draw(openWindow(SAVED, { signature: "" }), "a", "<i>1</i>"), "<i>clean</i>");
     expect([w.views, w.row.mode, draftOf(w).html]).toEqual([["saved", "html"], "template", "<i>clean</i>"]);
+    // The store holds that text, so it is the own text now (P3-H).
+    expect([w.own.html, draftOf(openOwnText(goBack(w))).html]).toEqual(["<i>clean</i>", "<i>clean</i>"]);
   });
 });
 
 describe("the line above the editor follows the stored mode (P2-2)", () => {
   const drawing = (row: SignatureSettings, signature: string) =>
-    openDrawing(openWindow(row, { signature }), "a", "<i>1</i>").next;
+    draw(openWindow(row, { signature }), "a", "<i>1</i>");
   it("names the signature that the mail carries now", () => {
     expect(editorLine(drawing(SAVED, ""), "")).toBe(
       "Your mail keeps the layout until you save here. An edit can change its spacing and colours.");
@@ -118,6 +155,13 @@ describe("the line above the editor follows the stored mode (P2-2)", () => {
       "Your mail keeps the layout until you save here. Save replaces the earlier signature that you wrote.");
     expect(editorLine(drawing(NO_ROW, "<p>Ravi</p>"), "<p>Ravi</p>")).toMatch(/^Your mail keeps your own signature until/);
     expect(editorLine(drawing(NO_ROW, ""), "")).toMatch(/^Your mail has no signature until/);
+  });
+  it("speaks of an earlier signature only when one is stored (round 2, P3-D)", () => {
+    const written = goBack(type(openOwnText(openWindow(NO_ROW, { signature: "" })), "<p>Mine</p>"));
+    const w = draw(written, "a", "<i>1</i>");
+    expect(editorLine(w, "")).toBe(
+      "Your mail has no signature until you save here. An edit can change its spacing and colours.");
+    expect(replacesOwnText(w)).toBe(true); // the button still brings the text back
   });
   it("names no layout after a save that set custom", () => {
     const w = htmlSaved(drawing(SAVED, ""), "<i>1</i>", { ...SAVED, mode: "custom" });
@@ -139,17 +183,71 @@ describe("the window is wired to the steps", () => {
   it("draws the store in the saved view, and saves the store there", () => {
     expect(setup).toContain('useSignaturePreview(view === "saved" ? row.layout : null, row.fields)');
     expect(setup).toContain("<PreviewPanel drawn={savedDrawn} />");
-    expect(setup).toContain("saveButton(saveReply, reply === row.reply_mode)");
+    expect(setup).toContain("saveButton(saveReply, uploads.busy || reply === row.reply_mode)");
   });
   it("asks for the name before a save and before Edit as HTML (V2)", () => {
-    expect(setup).toMatch(/const saveLayout = async \(\) => \{\s*if \(!layout \|\| busy\) return;\s*if \(needsName\(\)\) return;/);
+    expect(setup).toMatch(/const saveLayout = async \(\) => \{\s*if \(!layout \|\| busy \|\| uploads\.busy\) return;\s*if \(needsName\(\)\) return;/);
     expect(setup).toContain('if (view === "form" && needsName()) return;');
   });
   it("tells a screen reader which layout is chosen (P3-c)", () => {
     expect(form).toContain("aria-current={picked || undefined}");
   });
-  it("forgets the old forms before the refresh, and merges the signature only", () => {
-    expect(tab).toMatch(/dropSignatureForms\(accountId\);\s*void getAssistantSettings/);
-    expect(tab).toContain("withSignatureOf(now, next)");
+  it("marks the HTML save before the second save, and merges the signature only", () => {
+    expect(tab).toMatch(/refreshSignatureForms\(accountId, \(next\) =>\s*setSettings\(\(now\) => \(now \? withSignatureOf\(now, next\)/);
+    expect(tab).toMatch(/if \(result\.ok\) dropSignatureForms\(accountId\);/);
+    expect(tab).toContain("onSaveHtml={persistFormHtml}");
+  });
+});
+
+// Round 2: a wait is a hole. The member acts during it, and code after it that
+// holds the state of the click writes over that. These rules see each such line.
+describe("no code after a wait uses the state of the click", () => {
+  const setup = readFileSync(new URL("../components/SignatureSetup.tsx", import.meta.url), "utf8");
+  const body = setup.slice(setup.indexOf("function Setup("));
+
+  it("writes the window only as a step from the state of now", () => {
+    const writes = [...body.matchAll(/\bsetW\(([^\n]*)/g)].map((m) => m[1]);
+    expect(writes.length).toBeGreaterThan(10);
+    const steps = /^(\(now\) =>|(goBack|openOwnText|dropChanges|withOwnText|touchDraft)\))/;
+    expect(writes.filter((w) => !steps.test(w))).toEqual([]);
+  });
+
+  it("reads no value of the click after an await", () => {
+    const calls = [...body.matchAll(/\n  const (\w+) = async \(\) => \{\n([\s\S]*?)\n  \};/g)];
+    expect(calls.map((c) => c[1])).toEqual(["saveReply", "saveLayout", "editAsHtml", "saveHtml"]);
+    for (const [, name, code] of calls) {
+      const after = code.split(/await [\s\S]*?\);\n/).slice(1).join("\n");
+      expect(after, name).not.toBe("");
+      const words = after.replace(/"[^"]*"|\/\/[^\n]*/g, "").replace(/\??\.\w+/g, "");
+      expect(words.match(/\b(w|row|views|view|layout|fields|reply|draft|openChanges|start|onClose)\b/g), name).toBeNull();
+    }
+  });
+
+  it("closes after the reply save only when no change is open (P3-G)", () => {
+    expect(body).toMatch(/onChanged\(\);\n\s*if \(!hasOpenChanges\(latest\.current\)\) return close\(\);\n\s*setW\(\(now\) => keepRow\(now, saved\)\);/);
+    expect(body).toMatch(/customBody\(row, \{ \.\.\.htmlSource\(w,/);
+  });
+
+  it("takes no act of the member during a wait", () => {
+    expect(body).toContain("inert={busy}");
+    for (const label of ["Edit", "Change layout", "Back", "Edit as HTML"]) {
+      const button = new RegExp(`<Button(?:(?!<Button)[\\s\\S])*?>\\s*${label}\\s*</Button>`, "g");
+      const found = body.match(button) ?? [];
+      expect(found.length, label).toBeGreaterThan(0);
+      for (const b of found) expect(b, label).toMatch(/disabled=\{busy/);
+    }
+  });
+
+  it("holds each save for an upload, and says why", () => {
+    for (const save of ["saveLayout", "saveReply", "saveHtml"]) {
+      expect(body).toMatch(new RegExp(`saveButton\\(${save}, uploads\\.busy`));
+    }
+    expect(body).toContain("Your picture is still uploading.");
+    const of = (busy: string) => ({ of: (k: string) => ({ busy: k === busy, error: null }) });
+    expect(hiddenUpload(of("logo"), "classic")).toBe(false);
+    expect(hiddenUpload(of("logo"), "minimal")).toBe(true);
+    expect(hiddenUpload(of("logo"), "photo")).toBe(true);
+    expect(hiddenUpload(of("logo"), null)).toBe(true);
+    expect(hiddenUpload(of(""), null)).toBe(false);
   });
 });

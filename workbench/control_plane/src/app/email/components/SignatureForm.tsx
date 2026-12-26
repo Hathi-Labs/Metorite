@@ -263,6 +263,11 @@ export interface PictureUploads {
   start: (kind: PictureKind, file: File) => Promise<void>;
 }
 
+/** True when an upload runs and the form shows no row of it, so the window must
+ *  say why Save waits. */
+export const hiddenUpload = (uploads: Pick<PictureUploads, "of">, shown: SignatureLayout | null): boolean =>
+  (["logo", "photo"] as const).some((k) => uploads.of(k).busy && !(shown && shows(shown, k)));
+
 /** The uploads of the window. The state lives above the form, so a change of
  *  the layout loses neither the picture nor its error. The server hosts the
  *  picture (SG-1), and a refusal shows its sentence, which names the next step. */
@@ -303,7 +308,7 @@ function PictureRow({ kind, fields, onChange, uploads, available }: {
           {busy ? "Uploading…" : fields[kind] ? `Change the ${kind}` : `Add a ${kind}`}
         </Button>
         {fields[kind] && (
-          <Button variant="ghost" size="sm" icon="X" onClick={() => onChange({ [kind]: null })}>
+          <Button variant="ghost" size="sm" icon="X" disabled={busy} onClick={() => onChange({ [kind]: null })}>
             Remove
           </Button>
         )}

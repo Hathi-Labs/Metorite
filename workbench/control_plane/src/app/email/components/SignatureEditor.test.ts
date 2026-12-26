@@ -199,8 +199,11 @@ describe("signature editor: a resize keeps the ratio of a logo (SG-3b, P1-3)", (
     [180, { width: "50%", height: "48" }, { width: "180", height: null }],
   ])("to %s from %j", (width, start, end) => expect(resizedImage(width, start)).toEqual(end));
 
-  it("starts from the size at the start of the drag, and writes both numbers", () => {
-    expect(editor).toContain("const size = { width: node.attrs.width, height: node.attrs.height };");
+  it("takes the ratio from the size at the load, and writes both numbers", () => {
+    // 300x40 at its smallest is 24x3, and 24x3 dragged back gives 300x38.
+    expect(resizedImage(300, resizedImage(24, { width: "300", height: "40" })).height).toBe("38");
+    expect(editor).toContain("if (loaded.current?.src !== src) loaded.current = { src, width, height };");
+    expect(editor).toContain("const size = loaded.current ?? { width, height };");
     expect(editor).toContain("updateAttributes(resizedImage(w, size));");
   });
 });

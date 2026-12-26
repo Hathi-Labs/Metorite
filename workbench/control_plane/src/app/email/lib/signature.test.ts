@@ -31,8 +31,8 @@ const api = vi.hoisted(() => ({ getAssistantSettings: vi.fn() }));
 vi.mock("./api", () => api);
 
 import {
-  appendSignature, createSignatureTurns, dropSignatureForms, getSignatureForms, heldSignature, kindFrom, moveSignature,
-  NO_FORMS, openingBody, seedReply, stripSignature, type SignatureForms,
+  appendSignature, createSignatureTurns, dropSignatureForms, getSignatureForms, heldSignature,
+  kindFrom, moveSignature, NO_FORMS, openingBody, refreshSignatureForms, seedReply, stripSignature, type SignatureForms,
 } from "./signature";
 import type { MailKind } from "./types";
 import cases from "./signatureCases.json";
@@ -50,7 +50,9 @@ const KINDS: MailKind[] = ["new", "reply", "forward"];
 const signed = (form: string) => (form ? `Hi Ravi.\n\n${form}` : "Hi Ravi.");
 
 describe("the read of the forms", () => {
-  beforeEach(() => api.getAssistantSettings.mockReset());
+  // The braces matter: vitest runs a returned function as a cleanup, and the mock
+  // is a function. A fake that never answers would then hang the run.
+  beforeEach(() => { api.getAssistantSettings.mockReset(); });
 
   it("takes the three texts from one cached call", async () => {
     api.getAssistantSettings.mockResolvedValue({
@@ -110,6 +112,48 @@ describe("the read of the forms", () => {
     expect(await getSignatureForms("a-saved")).toEqual(NO_FORMS);
     api.getAssistantSettings.mockResolvedValue({ signature_text: FULL });
     expect((await getSignatureForms("a-saved")).new).toBe(FULL);
+  });
+
+  describe("two saves close together (SG-3b, round 2)", () => {
+    /** Two refreshes, with the answers in the hand of the test. */
+    const two = (id: string) => {
+      const asks: { ok: (s: unknown) => void; fail: (e: Error) => void }[] = [];
+      api.getAssistantSettings.mockImplementation(() =>
+        new Promise((ok, fail) => { asks.push({ ok, fail }); }));
+      const page: string[] = [];
+      const apply = (s: { signature_text?: string }) => { page.push(s.signature_text ?? ""); };
+      const runs = [refreshSignatureForms(id, apply), refreshSignatureForms(id, apply)];
+      return { asks, page, runs };
+    };
+    const cached = async (id: string) => {
+      api.getAssistantSettings.mockReset().mockResolvedValue({ signature_text: "read again" });
+      return (await getSignatureForms(id)).new;
+    };
+
+    it.each([["the first answer first", [0, 1]], ["the second answer first", [1, 0]]])("%s", async (_name, order) => {
+      const id = `a-two-${order.join("")}`;
+      const { asks, page, runs } = two(id);
+      for (const i of order) { asks[i].ok({ signature_text: ["One", "Two"][i] }); await runs[i]; }
+      expect(page).toEqual(["Two"]);
+      expect(await cached(id)).toBe("Two");
+    });
+
+    it("keeps no text of save 1 when the read of save 2 fails", async () => {
+      const { asks, page, runs } = two("a-two-fail");
+      asks[1].fail(new Error("down")); await runs[1];
+      asks[0].ok({ signature_text: "One" }); await runs[0];
+      expect(page).toEqual([]);
+      expect(await cached("a-two-fail")).toBe("read again");
+    });
+
+    it("takes no read of save 1 after the HTML of save 2 is in the store", async () => {
+      const { asks, page, runs } = two("a-two-html");
+      dropSignatureForms("a-two-html");
+      asks[1].ok({ signature_text: "Two" }); await runs[1];
+      asks[0].ok({ signature_text: "One" }); await runs[0];
+      expect(page).toEqual([]);
+      expect(await cached("a-two-html")).toBe("read again");
+    });
   });
 
   it("does not cache a read that began before the save (SG-3b)", async () => {
