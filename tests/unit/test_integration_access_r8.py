@@ -34,6 +34,7 @@ rule, or a listed member passes with it.
 | M6 | the group gate reads with no ``FOR SHARE`` | ``test_fix1_a_put_waits_for_a_member_write_that_passed_the_gate``, ``test_fix1_the_gate_waits_for_a_rule_write_and_reads_the_new_rule`` |
 | M7 | the PUT takes its row lock after the checks | ``test_fix1_a_group_delete_waits_for_a_put_that_names_the_group`` |
 | M8 | ``mcp.remove`` does not call ``forget_rule`` (task 5189) | ``test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`` |
+| M10 | ``_PARTICIPANT_SQL`` drops the visibility ``org`` (task 6173) | ``test_acc_e_a_chat_open_to_the_organization_is_capped_by_each_member`` |
 | M9 | ``FORGET_RULE_SQL`` drops its org predicate | ``test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`` |
 """
 
@@ -559,6 +560,35 @@ async def test_acc_e_an_org_subject_with_a_refused_member_denies(ns) -> None:
     _rules(ns, {"mcp-x": {"subjects": [LISTED_B]}}, org=ns.b)
     folded, _ = await _fold(ns, room, LISTED_B, ns.b)
     assert not folded.has(_use("mcp-x")) and folded.has(_use("zoho-crm"))
+
+
+async def test_acc_e_a_chat_open_to_the_organization_is_capped_by_each_member(ns) -> None:
+    """Task 6173. The visibility ``org`` opens a chat to each member with no
+    participant row. The fold, the run and the label of the reply all count
+    them. The visibility ``people`` opens it to nobody that no row names."""
+    from acb_common.db import current_tenant
+    from gateway.chat_fold import _run_authority
+
+    def show(visibility: str) -> None:
+        with ns.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE chat_session SET visibility = :v WHERE id = :s"),
+                      {"v": visibility, "s": room})
+
+    room = _room(ns, LISTED_B, [], org=ns.b)
+    _rules(ns, {"mcp-x": {"subjects": [LISTED_B]}}, org=ns.b)
+    for visibility in ("private", "people"):
+        show(visibility)
+        folded, members = await _fold(ns, room, LISTED_B, ns.b)
+        assert members == [LISTED_B] and folded.has(_use("mcp-x")), visibility
+
+    show("org")
+    folded, members = await _fold(ns, room, LISTED_B, ns.b)
+    assert set(members) == {LISTED_B, MEMBER_B}, members
+    assert not folded.has(_use("mcp-x")) and folded.has(_use("zoho-crm"))
+    async with tenant_engine_scope(ns.dsn):
+        assert current_tenant() is None
+        label = await _run_authority(room, LISTED_B, organization_id=ns.b)
+    assert label is not None and set(label["members"]) == {LISTED_B, MEMBER_B}
 
 
 def test_acc_e_a_delegated_run_denies(world) -> None:
