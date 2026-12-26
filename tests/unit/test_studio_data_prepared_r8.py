@@ -366,8 +366,7 @@ def test_r8_the_page_says_that_a_code_app_waits_like_the_approval_does(
     from sqlalchemy import text
 
     async def go() -> bool:
-        with world.p.admin_engine.begin() as c:
-            c.execute(text("SET LOCAL session_replication_role = replica"))
+        with world.p.admin_engine.begin() as c, triggers_off(c, "app_versions"):
             c.execute(text("UPDATE app_versions SET files = CAST(:f AS jsonb), review_status = 'auto', "
                            "files_sha256 = repeat('a', 64) WHERE app_id = CAST(:p AS uuid) AND version = 1"),
                       {"f": '{"screens/a.tsx": "1"}', "p": world.pid})
