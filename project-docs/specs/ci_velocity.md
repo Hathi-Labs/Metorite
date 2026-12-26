@@ -421,7 +421,9 @@ nowhere before production.
 - No job in deploy.yml sets `DATABASE_URL`. pr-check.yml gives the reason.
 - `r8_files()` in `affected_tests.py` is the one rule for an R8 file. The
   file holds `_DB_GATE`, names an R8 variable, or names a
-  `tests/unit/_*.py` helper that names one.
+  `tests/unit/_*.py` helper that names one. Task 6894 adds one case: the
+  file takes its skip mark from an R8 test file. A database gate that a file
+  borrows as a fixture stays for the check of CIV-4c.
 - That rule found all 454 files that skipped for an unset R8 variable in
   deploy run 41951395371. `_DB_GATE` alone found 348.
 - `r8_gate_files()` leaves out the process fences. pytest's `--ignore` does

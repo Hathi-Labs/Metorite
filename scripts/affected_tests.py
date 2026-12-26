@@ -782,11 +782,45 @@ R8_REDIS_VARS = (
 )
 
 
+# A skip mark at the top level of a test file, and a line that takes a name
+# from another test file (task 6894).
+_SKIP_MARK = re.compile(r"^(\w+)(?:[ \t]*:[^=\n]+)?[ \t]*=[ \t]*\[?\s*(?:pytest\.)?mark\.skipif\b", re.M)
+_FROM_TEST_FILE = re.compile(r"^[ \t]*(?:from|import)[ \t][^\n]*\btest_\w+", re.M)
+
+
+def _borrowed_marks(tests: dict[str, str], listed: set[str]) -> set[str]:
+    """The files that take a skip mark from an R8 file, in one step or in more.
+
+    Such a file skips with no database, and its text names no variable. The
+    release gate then left it out, and only main's batch saw that (task 6877).
+    Another name of an R8 file, such as a fake, does not count.
+    """
+    marks = {f: {"pytestmark", *_SKIP_MARK.findall(body)} for f, body in tests.items()}
+    rest = {
+        f: imports(body, module_name(Path(f)))
+        for f, body in tests.items()
+        if f not in listed and _FROM_TEST_FILE.search(body)
+    }
+    out: set[str] = set()
+    new = set(listed)
+    while new:
+        names = {
+            f"{pre}{Path(f).stem}.{mark}"
+            for f in new for mark in marks[f] for pre in ("tests.unit.", "")
+        }
+        new = {f for f, got in rest.items() if f not in out and names & got}
+        for f in new:  # a next file can take the mark from this one
+            marks[f] |= {n.rsplit(".", 1)[1] for n in names & rest[f]}
+        out |= new
+    return out
+
+
 def r8_files(root: Path = ROOT) -> list[str]:
     """The unit test files that need a real database or a real Redis (R8).
 
     A file is an R8 file when its text holds ``_DB_GATE``, names an R8
-    variable, or names a ``tests/unit/_*.py`` helper that names one.
+    variable, or names a ``tests/unit/_*.py`` helper that names one. So is a
+    file that takes its skip mark from an R8 file (``_borrowed_marks``).
 
     Measured 2026-11-05 on a deploy.yml run with no database: 454 files
     skipped because an R8 variable was unset. ``_DB_GATE`` alone found 348
@@ -802,7 +836,8 @@ def r8_files(root: Path = ROOT) -> list[str]:
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)
-    return sorted(t for t, body in tests.items() if found.search(body))
+    listed = {t for t, body in tests.items() if found.search(body)}
+    return sorted(listed | _borrowed_marks(tests, listed))
 
 
 def r8_gate_files(root: Path = ROOT) -> list[str]:

@@ -1225,6 +1225,53 @@ def test_r8_files_finds_the_gate_the_variables_and_the_helper_users(tmp_path: Pa
     ]
 
 
+_BORROWS = {
+    "named": "from tests.unit.test_real_db import (  # noqa: F401 (the mark)\n    BOX,\n    pytestmark,\n)\n",
+    "own_name": "from tests.unit.test_real_db import _NEEDS_DB\n\n@_NEEDS_DB\ndef test_a(): ...\n",
+    "renamed": "from tests.unit.test_real_db import _NEEDS_DB as gate\n",
+    "module": "from tests.unit import test_real_db as db\n\npytestmark = db.pytestmark\n",
+    "short_path": "from test_real_db import pytestmark\n",
+    "chain": "from tests.unit.test_named import pytestmark\n",
+    "renamed_chain": "from tests.unit.test_own_name import _NEEDS_DB\n",
+}
+
+
+def _borrow_repo(tmp_path: Path) -> Path:
+    root = _r8_repo(tmp_path)
+    _write(root, "tests/unit/test_real_db.py", (
+        'import pytest\n\nBOX = 1\n_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL")\n'
+        "_NEEDS_DB = pytest.mark.skipif(\n    not _URL, reason='no database')\n"
+        "pytestmark = _NEEDS_DB\n"
+    ))
+    for name, body in _BORROWS.items():
+        _write(root, f"tests/unit/test_{name}.py", body)
+    return root
+
+
+@pytest.mark.parametrize("name", _BORROWS)
+def test_r8_files_finds_a_file_that_borrows_its_skip_mark(tmp_path: Path, name: str) -> None:
+    """Task 6894. `test_customer_console_ai_allowed.py` took `pytestmark` from
+    another file and named no variable. Main was red, and pr-check was green."""
+    root = _borrow_repo(tmp_path)
+    assert f"tests/unit/test_{name}.py" in sel.r8_files(root)
+    assert f"tests/unit/test_{name}.py" in sel.r8_gate_files(root)
+
+
+@pytest.mark.parametrize("body", [
+    "from tests.unit.test_real_db import BOX\n",  # a fake or a constant needs no database
+    "from tests.unit.test_no_db_mark import pytestmark, linux_only\n",  # the source is no R8 file
+    "from tests.unit import test_real_db\n\ntest_real_db.BOX\n",
+    "# from tests.unit.test_real_db import pytestmark\n",
+])
+def test_r8_files_leaves_out_a_file_that_borrows_another_name(tmp_path: Path, body: str) -> None:
+    root = _borrow_repo(tmp_path)
+    _write(root, "tests/unit/test_no_db_mark.py", (
+        "linux_only = pytest.mark.skipif(True, reason='x')\npytestmark = linux_only\n"
+    ))
+    _write(root, "tests/unit/test_free.py", body)
+    assert "tests/unit/test_free.py" not in sel.r8_files(root)
+
+
 def test_r8_gate_files_leave_out_the_process_fences(tmp_path: Path) -> None:
     # pytest's --ignore does not drop a file named on the command line, so
     # the list itself must leave an advisory fence out of a release gate.
