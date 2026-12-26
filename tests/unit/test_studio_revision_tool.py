@@ -24,7 +24,7 @@ and path against the REAL router. The twin on a real database is
 * M8. ``_rev_fail``: another sentence when the id is an app of another member.
   ``test_each_404_reads_the_same_and_shows_no_card`` goes red.
 * M9. ``tool_packs.FOLLOWS``: add ``studio-history``.
-  ``test_the_tool_is_the_one_tool_of_a_dark_pack`` goes red.
+  ``test_the_tool_is_in_a_dark_pack`` goes red.
 * M10. ``_rev_revert``: drop the ``writable`` check.
   ``test_a_member_with_no_code_right_gets_the_refusal_and_no_card`` goes red.
 * M11. ``_rev_revert``: drop the ``done.status >= 500`` branch.
@@ -239,10 +239,10 @@ def _said(out: dict[str, Any]) -> str:
 # -- 1. Shape ------------------------------------------------------------------
 
 
-def test_the_tool_is_the_one_tool_of_a_dark_pack() -> None:
+def test_the_tool_is_in_a_dark_pack() -> None:
     owners = [s for s, fam in sf.SKILL_FAMILIES.items() if "studio_revisions" in fam["tools"]]
     assert owners == ["studio-history"]
-    assert [fn.__name__ for fn in st.STUDIO_HISTORY_TOOLS] == ["studio_revisions"]
+    assert [fn.__name__ for fn in st.STUDIO_HISTORY_TOOLS] == ["studio_revisions", "studio_backups"]
     assert "studio-history" not in tp.FOLLOWS and "studio-history" not in tp.CODE_FIRST_FOLLOWS
     assert "studio-history" not in tp.with_followers({"studio", "studio-more"})
     assert tp.PACKS["studio-history"].surface_slugs == ()

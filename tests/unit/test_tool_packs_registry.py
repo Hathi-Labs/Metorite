@@ -832,7 +832,7 @@ LOOK_TOOLS = ("studio_check_look",)
 LOGO_TOOLS = ("studio_logo",)
 ART_TOOLS = ("studio_image", "studio_image_delete")
 #: The one tool of the pack of the saved versions (WS-STU BRAIN-4a, task 6662).
-HISTORY_TOOLS = ("studio_revisions",)
+HISTORY_TOOLS = ("studio_revisions", "studio_backups")
 #: The one tool of the pack of the people of an app (WS-STU SHARE-3a-3b, task 6701).
 APP_PEOPLE_TOOLS = ("studio_app_people",)
 #: Each pack of the Studio owner, in the order of ``PACKS``.
@@ -1000,8 +1000,9 @@ _NOT_TOOLS = {"no_card", "based_on", "request_id"}
     # STU-LOGO: the logo pack names its one tool only.
     ("studio-logo", LOGO_TOOLS, frozenset()),
     ("studio-art", ART_TOOLS, frozenset()),
-    # BRAIN-4a: the history pack names its one tool only. next_before is a key of its answer.
-    ("studio-history", HISTORY_TOOLS, frozenset({"next_before"})),
+    # BRAIN-4a and STU-MCP S5: the history pack names its two tools only. next_before and
+    # prepared_version are keys of the answers.
+    ("studio-history", HISTORY_TOOLS, frozenset({"next_before", "prepared_version"})),
     # SHARE-3a-3b: the people pack names its one tool only.
     ("studio-people", APP_PEOPLE_TOOLS, frozenset()),
 ])

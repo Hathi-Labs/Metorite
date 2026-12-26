@@ -564,6 +564,14 @@ function describeOne(
       }
       return { kind: "read", label: `${running ? "Listing" : "Listed"} the versions of the app` };
     }
+    case "studio_backups": {
+      // STU-MCP S5: one tool lists, restores, deletes and reads. A restore waits on its card while it runs.
+      const act = str(args.act)?.trim().toLowerCase();
+      if (act === "restore") return { kind: "edit", label: running ? "Restoring a backup of the app" : "Restored a backup of the app" };
+      if (act === "delete") return { kind: "edit", label: running ? "Deleting a backup of the app" : "Deleted a backup of the app" };
+      if (act === "prepared") return { kind: "read", label: `${running ? "Reading" : "Read"} the version that waits` };
+      return { kind: "read", label: `${running ? "Listing" : "Listed"} the backups of the app` };
+    }
     case "studio_app_people": {
       // SHARE-3a-3b: one tool lists, shares and unshares. A share waits on its card while it runs.
       const act = str(args.act)?.trim().toLowerCase();

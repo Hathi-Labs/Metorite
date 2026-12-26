@@ -170,6 +170,8 @@ const STUDIO_WRITES: ReadonlySet<string> = new Set([
   "studio_view_manage",
   // BRAIN-F1: an approved restore of studio_revisions changes the draft (the `studio-history` pack).
   "studio_revisions",
+  // STU-MCP S5: an approved restore of studio_backups changes the live app and the draft (the same pack).
+  "studio_backups",
 ]);
 
 /**
@@ -183,7 +185,7 @@ export const STUDIO_RECORD_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 /** The saves that can change the connections of a draft (STU-I8d). */
-const CONNECT_WRITES: ReadonlySet<string> = new Set(["studio_save", "studio_create_from_template", "studio_revisions"]);
+const CONNECT_WRITES: ReadonlySet<string> = new Set(["studio_save", "studio_create_from_template", "studio_revisions", "studio_backups"]);
 /** The cache prefix of `connectionsKey` (`lib/studio/connect.ts`). A test holds the two equal. */
 export const CONNECTIONS_KEY_PREFIX = "studio/connections/";
 

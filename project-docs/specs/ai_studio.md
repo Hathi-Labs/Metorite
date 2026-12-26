@@ -1057,7 +1057,7 @@ No tool shares an app, and no tool installs one for other people for the first t
 
 #### The slices
 
-Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3d are AGENT-SAFE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
+Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3g and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
 
 | Slice | Task | What it does | Tier | Needs | Fence (R7) |
 |---|---|---|---|---|---|
@@ -1250,12 +1250,19 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 **The chat (S5, task 6734).** Mira does what the Backups sheet does. ONE tool, `studio_backups(package_id, act, backup_id)`, joins `studio_revisions` in the dark pack `studio-history`. It sends the routes of the page as the member of the run, and it adds no route, no table and no flag. The pack stays off until the owner adds a `TOOL_PACKS` line.
 
 1. **`list`** gives the backups, newest first: the date, the counts, the expiry, the reason and the version that waits for the owner. A running or failed copy says so. A `before_restore` row that runs is a restore that still runs.
-2. **`restore`** ALWAYS shows one card, in a clear chat too. The card holds the date, the counts, what goes, and each line of `restore` of the read (S3f): who reads a sensitive field again, each lower level and each table that closes. No cap hides one of these lines. A card that cannot hold them is refused, and nothing changes. The POST sends the `live_version` of that read, so a publish behind the card is 409 `app_changed`. One approval sends one key. The tool reads the job of that key for at most 90 seconds, and then it says that the restore still runs.
-3. **`delete`** ALWAYS shows one card with the date and the counts. It says that the copy goes for good, and that the app does not change.
+2. **`restore`** ALWAYS shows one card, in a clear chat too.
+   - Before the card, the tool reads the backup. Its `restore` holds the lines of S3f, `installs`, `shared_people`, `makes_version` and `tree_sha`, from one transaction. A read that fails, or that has no `live_version`, shows no card.
+   - The card holds the date and the counts. It says that the records added after the backup go from the app, for everyone who uses it.
+   - It names each org and group install that moves, and the number of people with a share. It holds each line of S3f too. No cap hides one of these lines. A card that cannot hold them is refused, and nothing changes.
+   - When the restore makes a version, the card says that the draft goes back too.
+   - The POST sends the `tree_sha` and the `live_version` of the read. A save or a publish behind the card is a 409, and nothing changes. An install that a member adds behind the card moves too, as in the page.
+   - One approval sends one key. The tool reads the job of that key for at most 90 seconds, and then it says that the restore still runs.
+3. **`delete`** ALWAYS shows one card with the date and the counts. It says that the copy goes for good, and that the app does not change. The card also says when the delete ends the undo of a restore (`before_restore`), and when a version that waits goes with the backup.
 4. **`prepared`** reads the version that waits (S3d): the counts, the installs with what each one newly asks, what opens, what closes, what goes stale and the approval. It writes nothing. The answer holds the path of the Studio page, and the member presses Publish there.
-5. **No tool presses.** The press of S3d stays an act of a person, so `studio_backups` never sends `POST .../publish`. No kind of `EXEMPT_KINDS` fits that row, so it stays debt until the owner gives a ruling. `studio_request_approval` pays the row of the approval request.
+5. **No tool presses.** The press of S3d stays an act of a person, so `studio_backups` never sends `POST .../publish`. The route reads a chat call as a person (`_acting_agent` is False), so only the tool holds this rule. `test_studio_backup_tool.py` fails when an act sends that route. No kind of `EXEMPT_KINDS` fits that row, so it stays debt until the owner gives a ruling. `studio_request_approval` pays the row of the approval request.
 6. Each text of a person comes in one `UntrustedFrame` block. Each 404 gives one sentence. A status of 500 or more after a write says that the act may have worked, and to list the backups first.
-7. `DEBT_CEILING["studio"]` goes from 15 to 10.
+7. `DEBT_CEILING["studio"]` goes from 15 to 10. `dataBackups.ts` writes the full path of the restore and the delete, so the parity reader names each route.
+8. Check: `uv run pytest tests/unit/test_studio_backup_tool.py tests/unit/test_studio_backup_tool_r8.py tests/unit/test_chat_parity.py` on a database of `dev_db.sh`.
 
 **What S3a-1 proves.** Each line is a test in `test_studio_data_backup_r8.py`, or in `test_mcp_edge_studio_export.py` for the tool.
 

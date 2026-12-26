@@ -243,7 +243,13 @@ async def _restore_opens(db: Any, user: UserContext, pid: str,
         now = await objects_store.list_objects(db, pid)
         rows, stay = await objects_store.rows_after(db, now, backup.id)
     fitted = objects_store.fit_to_rows(old.manifest, _objects_of(live), rows, now, stay)
-    return {"live_version": number, **_opens(live and live.manifest, now, fitted.manifest, rows)}
+    # S5 (task 6734): the installs that move, and the draft that goes, for the card of the chat. With
+    # the version of the backup still live, no version is made, so no install and no draft moves.
+    made = number != backup.app_version
+    behind, shared = (await host_store.reach_of_publish(db, app_id=pid, version=0) if made else ([], 0))
+    return {"live_version": number, "makes_version": made, "installs": [scope for scope, _ in behind],
+            "shared_people": shared, "tree_sha": await store.read_tree_sha(db, user.email, pid),
+            **_opens(live and live.manifest, now, fitted.manifest, rows)}
 
 
 def _objects_of(version: store.PackageVersion | None) -> Sequence[Any]:

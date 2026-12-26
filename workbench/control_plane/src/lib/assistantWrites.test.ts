@@ -201,7 +201,9 @@ describe("the Studio pack (D179)", () => {
       // STU-AF10b-3: a view save, share, change or delete changes a saved view of an app.
       "studio_view_manage",
       // BRAIN-F1: an approved restore changes the draft of an app.
-      "studio_revisions"]) {
+      "studio_revisions",
+      // STU-MCP S5: an approved restore changes the live app and its draft.
+      "studio_backups"]) {
       expect(appsForWrite(w), w).toEqual(["studio"]);
     }
     for (const rd of ["studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_plan",
