@@ -181,9 +181,11 @@ not after:
   in the chat list and no file of a run (`outputs/`). The upload of a member stays. A mail
   takes no such file, and `query_history` gives no such reply. Those two ask only if the
   person was in the run. **Fence:** `tests/unit/test_reply_label_other_readers_r8.py`.
-- **The label is read before the run** (dark, the same flag), and the mint writes it. The
-  row keeps its first label. A label from the end of the run named a person who joined
-  during it. **Fence:** `tests/unit/test_reply_label_start_r8.py`.
+- **The label is read before the run** (dark, the same flag). It comes from the read of the
+  people that slice 3 makes, and the mint, the fold and the restart sweep write it. A label
+  from the end of the run named a person who joined during it. A chat of one has no label at
+  the start. When somebody joins during that run, the fold labels it, and that person sees
+  the reply. That is the rule of a reply from the time when the chat had one person. **Fence:** `tests/unit/test_reply_label_start_r8.py`.
 - **Slice 3, dark, the same flag.** Everybody in the chat reads the answer of a run. So no
   run starts in a chat with a reply that one person there may not read, whoever asks
   (`routes/chat.py::refuse_if_a_reply_is_hidden`). The answer is 403, and it tells the

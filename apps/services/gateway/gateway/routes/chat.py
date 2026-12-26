@@ -2214,7 +2214,9 @@ HIDDEN_REPLY_REFUSAL = (
 )
 
 
-async def refuse_if_a_reply_is_hidden(session_id: str | None, user: UserContext) -> None:
+async def refuse_if_a_reply_is_hidden(
+    session_id: str | None, user: UserContext,
+) -> dict[str, Any] | None:
     """Refuse a run in a chat with a reply that one of its people may not read.
 
     Task 6875. Everybody in the chat reads the answer of a run. The reply is in
@@ -2223,16 +2225,21 @@ async def refuse_if_a_reply_is_hidden(session_id: str | None, user: UserContext)
     reply counts as readable when everybody who is there now was in its run, or
     when the access that they all hold covers its label. So a person who is alone
     in the chat and was not in the run needs that access too. Nothing is refused
-    while :func:`reply_label_on` is off. A fault answers 503.
+    while :func:`reply_label_on` is off. A fault answers 503. A labelled row
+    with no text counts too, because its run could make files.
+
+    Returns the label for the reply of the run that starts now, from the SAME
+    read of the people. So a person who joins after the check is not in it.
+    None in a chat of one, and while the flag is off.
     Fence: ``tests/unit/test_room_hidden_reply_r8.py``.
     """
     if not session_id or not reply_label_on(user.organization_id):
-        return
+        return None
     try:
         labels = await asyncio.to_thread(_reply_labels, session_id, user.organization_id)
-        if not labels:
-            return
         from acb_auth import resolve_session_access
+
+        from gateway.chat_fold import label_for
 
         folded, members = await resolve_session_access(
             session_id, user.email or "", strict=True)
@@ -2249,6 +2256,7 @@ async def refuse_if_a_reply_is_hidden(session_id: str | None, user: UserContext)
         ) from None
     if hidden:
         raise HTTPException(status_code=403, detail=HIDDEN_REPLY_REFUSAL)
+    return label_for(folded, members)
 
 
 async def _held_permissions(

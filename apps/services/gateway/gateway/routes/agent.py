@@ -3951,12 +3951,14 @@ async def run_agent_stream_endpoint(
             },
         )
 
-    # Task 6875: only a turn that starts a run. A stop and a steer go on.
+    # Task 6875: only a turn that starts a run. A stop and a steer go on. The
+    # label of the reply comes from the same read of the people in the chat.
+    _start_label: dict[str, Any] | None = None
     if _decision.route.name == "ENGAGE":
         from gateway.routes.chat import refuse_if_a_reply_is_hidden
 
         try:
-            await refuse_if_a_reply_is_hidden(req.thread_id, user)
+            _start_label = await refuse_if_a_reply_is_hidden(req.thread_id, user)
         except HTTPException:
             await _release_send_claim()
             raise
@@ -4080,7 +4082,7 @@ async def run_agent_stream_endpoint(
         from gateway.routes.chat import refuse_if_a_reply_is_hidden
 
         try:
-            await refuse_if_a_reply_is_hidden(req.thread_id, user)
+            _start_label = await refuse_if_a_reply_is_hidden(req.thread_id, user)
         except HTTPException:
             await _give_back_taken()
             await _release_send_claim()
@@ -4257,6 +4259,7 @@ async def run_agent_stream_endpoint(
         "model": req.model,
         # Task 6075: the sweep never makes a deleted chat again.
         "chatHadRow": _chat_had_row,
+        **({"startLabel": _start_label} if _start_label else {}),  # task 6875
         # RESUME-2b, P2-1: the sweep of a same-reply run that died never
         # writes part one over either (chat_recovery).
         **({"sameReplyFallbackId": _same_reply_fallback}
@@ -4291,6 +4294,7 @@ async def run_agent_stream_endpoint(
             same_reply_parked_end=(str(_run_record.get("parkedEndId") or "") or None
                                    if _same_reply_fallback else None),
             chat_had_row=_chat_had_row,
+            start_label=_start_label,
         )
         if folded is None and await chat_deleted.run_chat_is_gone(
                 thread_id, _room_org, had_row=_chat_had_row):
@@ -4376,15 +4380,6 @@ async def run_agent_stream_endpoint(
     # browser's own id. It comes after the supersede above, so an edit's old
     # turn is gone first. One call and one time budget, so a stalled database
     # holds the first byte for one budget, not two.
-    # Task 6875: the label names the people who are here BEFORE the run. The
-    # fold reads it at the end, and then a person who joined during the run is
-    # in it. A chat of one has no label, and the fold then decides, as before.
-    from gateway.chat_fold import _run_authority
-    from gateway.routes.chat import reply_label_on
-
-    _start_label = (
-        await _run_authority(req.thread_id, _mem_user, organization_id=_room_org)
-        if req.thread_id and reply_label_on(_room_org) else None)
     await _mint_run_row_bounded(
         thread_id, _persist_message_id,
         member=_mem_user, agent_name=agent_name,

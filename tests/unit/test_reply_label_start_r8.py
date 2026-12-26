@@ -4,8 +4,11 @@ Spec: ``project-docs/specs/groups_sessions_authority.md`` §4. The fold read the
 label at the end of the run. So a person who joined during the run was in it,
 read the reply, and no later check could see that.
 
-Mutations this suite catches (R7): ``authority`` out of the mint, the read of
-the label out of the route, and the read with the flag off.
+The check of slice 3 reads the people once, and returns the label. The mint, the
+fold and the restart sweep write that one value.
+
+Mutations this suite catches (R7): ``authority`` out of the mint, the label out
+of the fold or of the record of the run, and the sweep that drops it.
 
 Run::
 
@@ -32,6 +35,7 @@ from tests.unit.test_integration_access_r8 import (  # noqa: F401 (fixtures)
     _email,
     _room,
     _rules,
+    _user,
     ns,
     people,
 )
@@ -42,64 +46,109 @@ from tests.unit.test_reply_label_r8 import (  # noqa: F401 (fixture)
     _read,
     chats,
 )
+from tests.unit.test_room_hidden_reply_r8 import _As
 from tests.unit.test_steer_follow_up import _ORG, _body, _post, world  # noqa: F401
 
 
-@_DB_GATE
-@pytest.mark.parametrize("minted", [True, False])
-async def test_a_person_who_joins_during_the_run_is_not_in_the_label(chats, minted) -> None:  # noqa: F811
-    from gateway.routes import agent
-    from gateway.routes.chat import MessageRecord, _upsert_messages
+def _events() -> list[dict[str, Any]]:
+    return [
+        {"type": "RUN_STARTED", "runId": "r-1"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "x", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "x", "delta": _SECRET},
+        {"type": "TEXT_MESSAGE_END", "messageId": "x"},
+        {"type": "RUN_FINISHED", "runId": "r-1"},
+    ]
 
+
+@_DB_GATE
+@pytest.mark.parametrize(("minted", "folded"), [
+    (True, False),  # the row keeps its first label
+    (False, True),  # the mint failed or came late, or it is a fallback row
+    (False, False),  # no label at the start: the end decides, as before
+])
+async def test_a_person_who_joins_during_the_run_is_not_in_the_label(
+    chats, monkeypatch, minted, folded,  # noqa: F811
+) -> None:
+    from gateway import chat_fold, run_trace
+    from gateway.routes import agent, chat
+    from orchestrator import stream_relay
+
+    async def _replay(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return _events()
+
+    async def _no_trace(**_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(stream_relay, "replay_events", _replay)
+    monkeypatch.setattr(run_trace, "record_run_trace", _no_trace)
     w = chats
     listed, team, member = _email("listed"), _email("team"), _email("member")
     _rules(w, {"mcp-x": {"subjects": [listed, f"group:{GROUP}"]}})
     room = _room(w, listed, [team])
     reply = f"m-{uuid.uuid4().hex[:8]}"
-    start = await _label(w, room, listed)
+    async with _As(w):
+        start = await chat.refuse_if_a_reply_is_hidden(room, _user(listed, None, w.a))
+    assert start == await _label(w, room, listed) and team in start["members"]
     await asyncio.to_thread(
         agent._mint_run_row, room, reply, member=listed, agent_name="orchestrator",
         organization_id=w.a, authority=start if minted else None)
 
     _join(w, room, member)
-    end = await _label(w, room, listed)
-    assert member in end["members"] and member not in start["members"]
-    await asyncio.to_thread(
-        _upsert_messages, room,
-        [MessageRecord(id=reply, role="assistant", content=_SECRET, timestamp=1000)],
-        actor_email=listed, agent_name="orchestrator", authority=end,
-        author_from_run=True, organization_id=w.a)
+    assert member in (await _label(w, room, listed))["members"]
+    async with _As(w):
+        assert await chat_fold.persist_final_assistant_message(
+            room, reply, user_id=listed, run_id="r-1", organization_id=w.a,
+            holds_mail=False, chat_had_row=True, start_label=start if folded else None)
 
     assert (await _read(w, room, listed))["content"] == _SECRET
     row = await _read(w, room, member)
-    # With no label at the start, the label of the end shows it, as before.
-    assert (row.get("redacted") is True) is minted
+    assert (row.get("redacted") is True) is (minted or folded)
 
 
-@pytest.mark.parametrize("on", [True, False])
-def test_the_route_reads_the_label_before_the_run(world, monkeypatch, on) -> None:  # noqa: F811
+def test_the_route_gives_the_one_label_to_the_mint_the_fold_and_the_record(
+    world, monkeypatch,  # noqa: F811
+) -> None:
     from gateway import chat_fold
     from gateway.routes import agent, chat
+    from orchestrator import stream_relay
 
     label = {"v": 2, "members": ["a", "b"], "caps": ["mcp:x"], "denied": []}
-    asked: list[tuple[Any, ...]] = []
-    minted: list[Any] = []
+    seen: dict[str, Any] = {}
 
-    async def _authority(thread_id: str, member: str, *, organization_id: str) -> Any:
-        asked.append((thread_id, organization_id))
+    async def _check(*_a: Any) -> dict[str, Any]:
         return label
 
     async def _mint(*_a: Any, **kw: Any) -> None:
-        minted.append(kw["authority"])
+        seen["mint"] = kw["authority"]
 
-    async def _open(*_a: Any) -> None:
-        return None
+    async def _persist(*_a: Any, **kw: Any) -> None:
+        seen["fold"] = kw["start_label"]
 
-    monkeypatch.setattr(chat_fold, "_run_authority", _authority)
-    monkeypatch.setattr(chat, "reply_label_on", lambda _org: on)
-    monkeypatch.setattr(chat, "refuse_if_a_reply_is_hidden", _open)
+    async def _run(thread_id: str, _gen: Any, **kw: Any):
+        seen["record"] = kw["record"].get("startLabel")
+        yield {"type": "RUN_STARTED", "threadId": thread_id}
+        await kw["on_complete"]()
+
+    monkeypatch.setattr(chat, "refuse_if_a_reply_is_hidden", _check)
     monkeypatch.setattr(agent, "_mint_run_row_bounded", _mint)
+    monkeypatch.setattr(chat_fold, "persist_final_assistant_message", _persist)
+    monkeypatch.setattr(stream_relay, "run_detached", _run)
     code, _ = _post(_body("t-room", "Hello"))
     assert code == 200
-    assert asked == ([("t-room", _ORG)] if on else [])
-    assert minted == [label if on else None]
+    assert seen == {"mint": label, "fold": label, "record": label}
+
+
+async def test_the_sweep_of_a_dead_run_writes_the_label_of_its_record(monkeypatch) -> None:
+    from gateway import chat_fold, chat_recovery
+
+    calls: list[dict[str, Any]] = []
+
+    async def _persist(*_a: Any, **kw: Any) -> dict[str, str]:
+        calls.append(kw)
+        return {"content": "x"}
+
+    monkeypatch.setattr(chat_fold, "persist_final_assistant_message", _persist)
+    base = {"threadId": "t", "messageId": "m", "org": _ORG, "runId": "r"}
+    label = {"v": 2, "members": ["a", "b"], "caps": [], "denied": []}
+    assert await chat_recovery.persist_interrupted([{**base, "startLabel": label}, base]) == 2
+    assert calls[0]["start_label"] == label and "start_label" not in calls[1]
