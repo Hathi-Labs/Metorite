@@ -1232,7 +1232,15 @@ _BORROWS = {
     "module": "from tests.unit import test_real_db as db\n\npytestmark = db.pytestmark\n",
     "short_path": "from test_real_db import pytestmark\n",
     "chain": "from tests.unit.test_named import pytestmark\n",
-    "renamed_chain": "from tests.unit.test_own_name import _NEEDS_DB\n",
+    "renamed_chain": "from tests.unit.test_renamed import gate\n",
+    "own_name_chain": "from tests.unit.test_own_name import _NEEDS_DB\n",
+    # The middle file is in the list itself, and it takes the mark by import.
+    "through_a_listed_file": "from tests.unit.test_listed_middle import _NEEDS_DB\n",
+    "wrapped_module": "from tests.unit import (\n    test_real_db as db,\n)\n\n@db._NEEDS_DB\ndef test_a(): ...\n",
+    "full_path": "import tests.unit.test_real_db\n\npytestmark = tests.unit.test_real_db._NEEDS_DB\n",
+    "star": "from tests.unit.test_real_db import *\n",
+    "alias": "from tests.unit.test_alias_source import gate\n",
+    "in_a_function": "def test_a():\n    from tests.unit.test_real_db import _NEEDS_DB\n",
 }
 
 
@@ -1242,6 +1250,12 @@ def _borrow_repo(tmp_path: Path) -> Path:
         'import pytest\n\nBOX = 1\n_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL")\n'
         "_NEEDS_DB = pytest.mark.skipif(\n    not _URL, reason='no database')\n"
         "pytestmark = _NEEDS_DB\n"
+    ))
+    _write(root, "tests/unit/test_listed_middle.py", (
+        "from tests.unit.test_real_db import _NEEDS_DB\nV = 'TENANT_LADDER_DATABASE_URL'\n"
+    ))
+    _write(root, "tests/unit/test_alias_source.py", (
+        "from tests.unit.test_real_db import _NEEDS_DB\ngate = _NEEDS_DB\n"
     ))
     for name, body in _BORROWS.items():
         _write(root, f"tests/unit/test_{name}.py", body)
@@ -1262,6 +1276,7 @@ def test_r8_files_finds_a_file_that_borrows_its_skip_mark(tmp_path: Path, name: 
     "from tests.unit.test_no_db_mark import pytestmark, linux_only\n",  # the source is no R8 file
     "from tests.unit import test_real_db\n\ntest_real_db.BOX\n",
     "# from tests.unit.test_real_db import pytestmark\n",
+    "from tests.unit.test_real_db import BOX\n\ncopy = BOX\n",
 ])
 def test_r8_files_leaves_out_a_file_that_borrows_another_name(tmp_path: Path, body: str) -> None:
     root = _borrow_repo(tmp_path)
@@ -1270,6 +1285,17 @@ def test_r8_files_leaves_out_a_file_that_borrows_another_name(tmp_path: Path, bo
     ))
     _write(root, "tests/unit/test_free.py", body)
     assert "tests/unit/test_free.py" not in sel.r8_files(root)
+
+
+def test_two_files_that_import_each_other_end_the_walk(tmp_path: Path) -> None:
+    root = _borrow_repo(tmp_path)
+    _write(root, "tests/unit/test_one.py", "from tests.unit.test_two import b\n")
+    _write(root, "tests/unit/test_two.py", (
+        "from tests.unit.test_one import a\nfrom tests.unit.test_real_db import pytestmark\n"
+    ))
+    got = sel.r8_files(root)
+    assert "tests/unit/test_two.py" in got
+    assert "tests/unit/test_one.py" not in got
 
 
 def test_r8_gate_files_leave_out_the_process_fences(tmp_path: Path) -> None:
