@@ -8907,3 +8907,39 @@ async def test_a_label_that_stays_shows_once(db, monkeypatch):
             "SELECT id::text, categories FROM email_messages "
             "WHERE thread_id = :t"), {"t": w.thread}).fetchall())
     assert rows == {w.mail: ["Newsletter", "Done"], w.others[0]: ["FYI"]}
+
+
+async def test_a_busy_row_after_the_send_does_not_stop_the_sweep(
+    db, monkeypatch,
+):
+    """(6778) The app shows no label on the mail, and another writer holds its row
+    when the sweep wants to show the label. The sweep does not wait for that row.
+    It goes on, the act closes, and the next sync shows the label."""
+    import structlog
+    from gateway.routes.email.automation import label_sweep
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    real, look = w.server.set_labels, label_sweep._look
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w)
+        _set_labels(db, w.mail, [])
+        with db.admin_engine.connect() as c:
+            async def holds(pmid, add=None, remove=None) -> None:
+                await real(pmid, add, remove)
+                c.execute(text("SELECT 1 FROM email_messages WHERE id = "
+                               "CAST(:m AS uuid) FOR UPDATE"), {"m": w.mail})
+
+            async def looks(*a) -> Any:
+                c.rollback()
+                return await look(*a)
+
+            w.server.set_labels = holds
+            monkeypatch.setattr(label_sweep, "_look", looks)
+            with structlog.testing.capture_logs() as logs:
+                assert await _sweep(w) == 1
+        assert [x["event"] for x in logs if "sweep" in x["event"]] == [
+            "email.label_sweep"]
+        assert (_labels(db, w.mail), w.opinion()[1]) == (set(), True)
+        w.server.set_labels = real
+        await w.sync()
+    assert w.state() == _FIXED
