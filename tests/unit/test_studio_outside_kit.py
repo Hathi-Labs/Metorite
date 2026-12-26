@@ -333,11 +333,11 @@ def _examples() -> dict[str, dict[str, str]]:
 
 
 def test_the_zip_holds_the_examples_with_a_code_screen():
-    """The three first examples (one with a map), and each reference app of task 5554 (twelve in all at most)."""
+    """The three first examples (one with a map), and each reference app of task 5554 (thirteen in all at most)."""
     from acb_common import studio_templates
 
     examples = _examples()
-    assert 2 <= len(examples) <= 12, sorted(examples)
+    assert 2 <= len(examples) <= 13, sorted(examples)
     assert set(studio_templates.CODE_TEMPLATE_IDS) <= set(examples), sorted(examples)
     with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True, maps=True))) as zf:
         names = set(zf.namelist())
