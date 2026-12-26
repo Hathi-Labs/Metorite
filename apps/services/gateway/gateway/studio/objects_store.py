@@ -76,7 +76,8 @@ them, and the count and the page read it. The statement also checks that
 each field it reads as hot is still hot. If not, the store reads the fields
 again and runs the query once more. The whole call has one deadline. Its
 statements run in a SAVEPOINT, and each gets the time that is left as a LOCAL
-``statement_timeout``. A timeout rolls back the SAVEPOINT only, so the
+``statement_timeout``, never less than :data:`MIN_STATEMENT_MS`. A timeout
+rolls back the SAVEPOINT only, so the
 caller's transaction stays usable, and the old timeout comes back.
 ⚠️ ``v_num`` takes no index condition as the app role, because no ``numeric``
 comparison is LEAKPROOF (``docs/rls_and_indexes.md``). So a number filter
@@ -4114,6 +4115,18 @@ _CHANGED_MESSAGE = "The fields of this object changed during the query. Try agai
 #: The clock of the deadline. A test replaces it.
 _clock = time.monotonic
 
+#: The least ``statement_timeout`` of one statement, in milliseconds. Postgres
+#: runs this timer from Parse to Sync, and asyncpg prepares a statement with no
+#: Sync. A limit as short as the prepare can end before Bind. asyncpg then
+#: closes the connection, and the member gets a server error.
+MIN_STATEMENT_MS = 50
+
+
+def statement_ms(left: float) -> str:
+    """The ``statement_timeout`` of one statement when *left* seconds remain:
+    that time, and never less than :data:`MIN_STATEMENT_MS`."""
+    return str(max(MIN_STATEMENT_MS, int(left * 1000)))
+
 
 @dataclass(frozen=True)
 class RecordPage:
@@ -4625,8 +4638,9 @@ def _is_timeout(exc: DBAPIError) -> bool:
 
 class _Timed:
     """The session of a query, under one deadline. Before each statement it
-    sets the LOCAL ``statement_timeout`` to the time that is left, and it
-    refuses with ``query_timeout`` when none is left."""
+    sets the LOCAL ``statement_timeout`` to the time that is left
+    (:func:`statement_ms`), and it refuses with ``query_timeout`` when none is
+    left."""
 
     def __init__(self, db: Any, deadline: float, message: str) -> None:
         self._db = db
@@ -4634,21 +4648,18 @@ class _Timed:
         self._message = message
 
     async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
-        left = self._deadline - _clock()
-        if left <= 0:
-            raise QueryError(studio_query.TIMEOUT, self._message)
-        await self._db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
+        await self.arm()
         return await self._db.execute(stmt, params)
 
     async def arm(self) -> None:
-        """Set the LOCAL ``statement_timeout`` to the time that is left, for
-        a statement that another module sends on the same session (E9c-1:
-        the package check). It refuses with ``query_timeout`` when none is
-        left."""
+        """Set the LOCAL ``statement_timeout`` for the next statement.
+        :meth:`execute` uses it, and so does a statement that another module
+        sends on the same session (E9c-1: the package check). It refuses with
+        ``query_timeout`` when no time is left."""
         left = self._deadline - _clock()
         if left <= 0:
             raise QueryError(studio_query.TIMEOUT, self._message)
-        await self._db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
+        await self._db.execute(text(_TIMEOUT_SQL), {"ms": statement_ms(left)})
 
 
 @asynccontextmanager
