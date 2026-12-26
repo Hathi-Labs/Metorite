@@ -118,6 +118,7 @@ function PreparedVersionPanel({ state }: { state: PreparedState }) {
             </li>
           ))}
           {shared ? <li className="break-words">{shared}</li> : null}
+          {p.closes.map((line) => <li key={line} className="break-words">{line}</li>)}
         </ul>
       </section>
       {stale ? <p className="break-words text-foreground">{stale}</p> : null}

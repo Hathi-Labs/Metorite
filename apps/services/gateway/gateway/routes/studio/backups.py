@@ -35,6 +35,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common.db import mark_background, release_background
 from acb_common.studio_consent import consent as consent_of
 from acb_common.studio_consent import consent_hash, widens
+from acb_common.studio_sensitivity import closed_objects, with_levels
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
@@ -77,6 +78,7 @@ from gateway.routes.studio.packages import (
     _reach_out,
     _still_allowed,
     _store_errors,
+    _stored_levels,
     _studio_held,
     _unprocessable,
     _version_out,
@@ -490,7 +492,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 if version is None:
                     raise data_publish.Refused("no_version", data_restore.NO_VERSION)
                 # The same version stays live, so each install keeps its version too.
-                moves = await _restore_installs(db, user, pid, version, old) if made else []
+                moves = await _restore_installs(
+                    db, user, pid, version, old, live and live.version) if made else []
                 await data_restore.put_files_back(db, backup, done)
                 # No `reads`, on purpose (SHARE-2c-2): a view of then may read a field that is
                 # restricted now. The door refuses that read, so it must not stop an undo.
@@ -527,7 +530,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
 
 
 async def _restore_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
-                            old: store.PackageVersion) -> list[_InstallMove]:
+                            old: store.PackageVersion,
+                            levels_of: int | None) -> list[_InstallMove]:
     """The installs of the org and of the groups that move with a restore (S3d). Only
     a person moves them. The owner may approve the copy for the org only when *old*
     had an approval, because then a member read it before. The consent holds in the same
@@ -546,7 +550,8 @@ async def _restore_installs(db: Any, user: UserContext, pid: str, version: store
     consent = asks if await data_restore.agreed_before(db, pid, scopes, asks) else None
     try:
         return await _open_installs(
-            db, user, pid, version, scopes, Press(version.version, files, consent, dict(behind)))
+            db, user, pid, version, scopes, Press(version.version, files, consent, dict(behind)),
+            levels_of)
     except data_publish.Refused as exc:
         if exc.code == "prepared_changed":  # An install went during the restore.
             raise data_publish.Refused("installs_changed", INSTALLS_CHANGED) from None
@@ -584,21 +589,24 @@ async def read_prepared(package_id: str, backup_id: str,
                 raise _not_found()
             behind, shared = await host_store.reach_of_publish(
                 db, app_id=pid, version=version.version)
+            live = await store.live_version(db, pid)
             installs = []
             for scope, was in behind:
                 kind, subject = studio_app.install_scope(scope)
                 _, lines = await _installed_consent(
-                    db, user, pid, kind, subject, version.manifest, version.version)
+                    db, user, pid, kind, subject, version.manifest, live, lock=False)
                 # An install with no stored version agrees to the whole consent.
                 installs.append({"scope": scope, "version": was, "widens":
                                  widens({}, version.manifest) if lines is None else lines})
             files = await store.version_files_sha256(db, user.email, pid, version.version)
-            live = await store.live_version(db, pid)
             # The label of the live version wins, because the owner knows it. A new label could
             # hide the table. The stored label is the one of the creation, so nothing reads it.
             now = await store.get_version(db, user.email, pid, live) if live else None
             labels = {o["name"]: o.get("label") for m in (version.manifest, now and now.manifest)
                       for o in (m or {}).get("objects") or []}
+            stored = _stored_levels(await objects_store.list_objects(db, pid))
+            closes = closed_objects(with_levels(now and now.manifest, stored),
+                                    with_levels(version.manifest, stored))
             changed = await objects_store.data_mark(db, pid, live) != backup.data_mark
             scopes = {i["scope"] for i in installs}
             reads = consent_of(version.manifest).get("app_reads", [])
@@ -617,6 +625,8 @@ async def read_prepared(package_id: str, backup_id: str,
             # SHARE-2c-2: what the press opens, as the answer of a publish names it.
             "sync": {k: v for k, v in waits["answer"]["sync"].items()
                      if k in ("revealed", "lowered")},
+            # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.
+            "closed_objects": closes,
             "stale_views": waits["stale_views"],
             "stale_workflows": waits["stale_workflows"], "data_changed": changed,
             "review_status": version.review_status, "needs_approval": needs,

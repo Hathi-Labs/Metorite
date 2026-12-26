@@ -2437,7 +2437,8 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
     if press is not None and behind:
         # The org lock comes before the lock of the installs, as in each publish.
         await objects_store.lock_org(db)
-        moves = await _open_installs(db, user, pid, version, [s for s, _ in behind], press)
+        moves = await _open_installs(
+            db, user, pid, version, [s for s, _ in behind], press, live_version)
     plan = await _start_move(db, pid, migration, objects, live_version)
     result = await objects_store.sync_objects(
         db, user.email, package_id=pid, objects=objects,
@@ -2512,10 +2513,12 @@ APPROVAL_NEEDED = ("Version {version} needs the approval of another holder of st
 
 
 async def _open_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
-                         scopes: Sequence[str], press: Press) -> list[_InstallMove]:
+                         scopes: Sequence[str], press: Press,
+                         levels_of: int | None) -> list[_InstallMove]:
     """The gates of ``POST .../install`` for each install of the org and of a group,
     before any table changes (S3d): the right, the consent and the approval.
-    *version* is live in this transaction, so the gates read it."""
+    *version* is live in this transaction, so the gates read it. *levels_of* is the version
+    that was live before: no sync ran yet, so the stored levels are of that one."""
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_SHARE_RIGHT)
     moves: list[_InstallMove] = []
@@ -2528,7 +2531,7 @@ async def _open_installs(db: Any, user: UserContext, pid: str, version: store.Pa
         if was is None or was.version != press.installs.get(scope):
             raise data_publish.Refused("prepared_changed", PREPARED_CHANGED)
         agreed = await _check_consent(db, user, pid, kind, subject, version.manifest or {},
-                                      version.version, press.consent)
+                                      levels_of, press.consent)
         target = await store.lock_for_install(db, user.email, pid)
         if target is None:
             raise _not_found()
@@ -3421,7 +3424,7 @@ def _consent_sent(raw: object) -> str | None:
 
 async def _installed_consent(
     db: Any, user: UserContext, pid: str, kind: str, subject: str, live: dict[str, Any],
-    live_version: int,
+    live_version: int | None, *, lock: bool = True,
 ) -> tuple[host_store.Install | None, list[str] | None]:
     """The install of *pid* at the scope, and what the *live* manifest adds
     to the manifest of its version (J6b-1). The lines are None when the
@@ -3435,7 +3438,10 @@ async def _installed_consent(
     The levels of an older version are a read of each version up to it, so it
     comes BEFORE the lock. A published manifest never changes. So the answer
     stands when the install has the same version under the lock, and else the
-    read runs once more."""
+    read runs once more.
+
+    *live_version* is the version that the stored levels are of. A caller that only
+    reads passes *lock* False, and then a record write of the org does not wait."""
     async def told(at: host_store.Install | None) -> tuple[int, dict[str, dict[str, str]]] | None:
         if at is None or at.version is None or at.version == live_version:
             return None
@@ -3444,7 +3450,7 @@ async def _installed_consent(
     early = await told(await host_store.install_at_scope(
         db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=False))
     installed = await host_store.install_at_scope(
-        db, app_id=pid, scope_kind=kind, scope_subject=subject)
+        db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=lock)
     if installed is None or installed.version is None:
         return installed, None
     old = await store.get_version(db, user.email, pid, installed.version)
@@ -3461,7 +3467,7 @@ async def _installed_consent(
 
 
 async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,
-                         live: dict[str, Any], live_version: int, sent: str | None) -> str:
+                         live: dict[str, Any], live_version: int | None, sent: str | None) -> str:
     """The consent check of an install (J6b-1), in its session. Answers the
     hash of the live consent, which the audit row holds.
 

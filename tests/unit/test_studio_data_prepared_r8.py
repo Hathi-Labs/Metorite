@@ -456,13 +456,28 @@ def test_r8_no_run_and_no_press_lowers_a_level(world, monkeypatch) -> None:  # n
 
 
 def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monkeypatch) -> None:  # noqa: F811
-    """A role reads a personal field with the new version, and the owner sees that before the press."""
+    """A role reads a personal field with the new version, and a table takes roles. The owner sees both before
+    the press. An install of the live version has the stored levels, so no read of the old versions runs.
+    Mutations: ``version.version`` for ``live`` or for ``levels_of``, or no ``closed_objects`` -> red."""
     monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
 
     def show(d: Any) -> None:
         title = next(f for f in _object(d, "invoice")["fields"] if f["key"] == "title")
         title["sensitivity"] = "personal"
         _object(d, "invoice")["access"][0]["reveal"] = ["title"]
+        other = next(o for o in d["objects"] if o["name"] != "invoice" and not o.get("access"))
+        other["access"] = [{"role": "staff", "read": "all"}]
+        shut.append(other["name"])
+
+    shut: list[str] = []
+    folds: list[int] = []
+    declared = packages.store.declared_levels
+
+    async def told(db: Any, member: str, pid: str, version: int) -> Any:
+        folds.append(version)
+        return await declared(db, member, pid, version)
+
+    monkeypatch.setattr(packages.store, "declared_levels", told)
 
     async def go() -> Any:
         await _install(world, "org")
@@ -481,6 +496,8 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
     quiet, opens = _run(world, go)
     assert quiet["sync"] == {}
     assert opens["sync"] == {"revealed": [["invoice", "staff", "title"]]}
+    assert quiet["closed_objects"] == [] and opens["closed_objects"] == shut and shut
+    assert folds == []
 
 
 def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811

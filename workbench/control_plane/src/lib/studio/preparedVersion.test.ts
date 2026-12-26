@@ -60,6 +60,10 @@ describe("the read", () => {
     expect(parsed({ sync: { revealed: [["visit", "sales", "phone"]], lowered: [["visit", "notes", "personal", "normal"]] } }).opens)
       .toEqual(["The role «sales» will read the field «phone» in «Visit».", "The field «notes» in «Visit» goes from personal to normal."]);
   });
+  it("names each open table that takes roles, by its label", () => {
+    expect(parsed().closes).toEqual([]);
+    expect(parsed({ closed_objects: ["visit"] }).closes).toEqual(["«Visit» closes: a person with no role for it no longer sees its records."]);
+  });
   it("is gone for a 404, and failed for a body it cannot read", async () => {
     expect(await readPrepared("p", "b1", answers([404, {}]))).toEqual({ kind: "gone" });
     expect(await readPrepared("p", "b1", answers([200, { version: {} }]))).toEqual({ kind: "failed" });

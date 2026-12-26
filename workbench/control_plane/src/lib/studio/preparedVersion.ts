@@ -11,7 +11,7 @@
 import { POLL_MS, MAX_POLLS } from "./dataBackups";
 import { serverMessage } from "./draftSave";
 import { namedApps } from "./installConsent";
-import { cleanName } from "./manifestDiff";
+import { cleanName, NO_ROLE_LOSES } from "./manifestDiff";
 import { openedLines } from "./publish";
 
 /** `label` is the words of the page for the table. */
@@ -30,6 +30,8 @@ export interface PreparedVersion {
   moves: TableMove[];
   /** The sensitive fields that the press opens, before anything is live. */
   opens: string[];
+  /** The open tables that take roles: a person with no role loses the records. */
+  closes: string[];
   staleViews: string[];
   /** The workflows of this member, and the count of those of other members. */
   staleWorkflows: string[];
@@ -98,6 +100,7 @@ export function parsePrepared(raw: unknown): PreparedVersion | null {
       return { table, label: named(table), kept: whole(c.kept), changed: whole(c.changed), added: whole(c.added), removed: whole(c.removed) };
     }),
     opens: openedLines(isObject(raw.sync) ? raw.sync : {}, named),
+    closes: texts(raw.closed_objects).map((t) => `«${named(t)}» closes: ${NO_ROLE_LOSES}.`),
     staleViews: list(raw.stale_views).filter(isObject).map((v) => text(v.name)).filter((n): n is string => n !== null),
     staleWorkflows: [...new Set(names)], otherWorkflows: flows.length - names.length,
     dataChanged: raw.data_changed === true, review: text(raw.review_status),
