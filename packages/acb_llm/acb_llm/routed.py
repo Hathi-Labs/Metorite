@@ -49,6 +49,8 @@ from typing import Any
 from acb_common import get_logger
 
 __all__ = [
+    "EMBED_DIMS",
+    "EMBED_TIER",
     "MAX_STREAM_FRAME_BYTES",
     "OUT_OF_CREDITS",
     "RoutedRefusal",
@@ -57,6 +59,8 @@ __all__ = [
     "RouterStreamParser",
     "completion_on_router",
     "direct_arm_allowed",
+    "embed_on_router",
+    "embed_on_router_sync",
     "image_on_router",
     "log_refusal",
     "refuse_direct_arm",
@@ -113,13 +117,16 @@ class RoutedRefusal(Exception):
     to check the network when the real answer is that they must buy credits.
 
     Carries the Console's own status and detail so a caller can render the
-    verdict rather than paraphrase it.
+    verdict rather than paraphrase it. ``body`` is the whole answer, because
+    ``detail`` is text and the ``reason`` of a 403 is a field of the body.
+    ``run_errors.refusal_code`` reads it.
     """
 
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, body: Any = None) -> None:
         super().__init__(f"router refused ({status}): {detail}")
         self.status = status
         self.detail = detail
+        self.body = body
 
 
 def is_router_outage(exc: BaseException) -> bool:
@@ -197,6 +204,7 @@ def refuse_direct_arm(seam: str) -> None:
     ``acompletion_with_fallback`` and ``acompletion_stream_text`` in
     ``context.py``, ``complete`` and ``complete_with_tools`` in ``client.py``,
     and the gateway ``/v1`` door (``v1_compat``, which answers its 502).
+    :func:`embed_on_router` calls it too, before its local router (task 6801).
 
     🔴 **Why.** With routing off, each seam called a vendor with the
     gateway's own key, and nobody billed the call. On production that is a
@@ -484,17 +492,30 @@ async def image_on_router(prompt: str, *, source: str | None = None) -> bytes:
 
 async def _image_on_local_router(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """The dev arm of :func:`image_on_router`: the LiteLLM router of the dev box."""
+    from acb_auth.console_resolve import IMAGES_TIMEOUT_SECONDS
+
+    return await _post_to_local_router(
+        "/v1/images/generations", payload, IMAGES_TIMEOUT_SECONDS)
+
+
+async def _post_to_local_router(
+    path: str, payload: dict[str, Any], timeout: float,
+) -> tuple[int, dict[str, Any]]:
+    """One post to the LiteLLM router of a dev box, with the LLM key.
+
+    ⚠️ Only a dev arm calls it, after :func:`refuse_direct_arm`. It names no
+    member, because no usage row exists on a box with no Router.
+    """
     import httpx
-    from acb_auth.console_resolve import IMAGES_TIMEOUT_SECONDS, ConsoleRouterUnavailable
+    from acb_auth.console_resolve import ConsoleRouterUnavailable
     from acb_common.settings import get_settings
 
     settings = get_settings()
     base = str(settings.litellm_base_url).rstrip("/")
     headers = {"Authorization": f"Bearer {settings.litellm_master_key}"}
     try:
-        async with httpx.AsyncClient(timeout=IMAGES_TIMEOUT_SECONDS) as client:
-            response = await client.post(f"{base}/v1/images/generations",
-                                         headers=headers, json=payload)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(f"{base}{path}", headers=headers, json=payload)
     except Exception as exc:
         raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
     try:
@@ -502,6 +523,115 @@ async def _image_on_local_router(payload: dict[str, Any]) -> tuple[int, dict[str
     except Exception:
         body = {}
     return response.status_code, body if isinstance(body, dict) else {}
+
+
+#: The tier of a vector, the size of one, and the model that the Router binds
+#: to that tier. ``gateway/kb_index/embed.py`` holds the same values for the
+#: gateway, and this package cannot import the gateway. The two stay equal:
+#: ``tests/unit/test_memory_calls_send_proof.py``.
+EMBED_TIER = "tier-embed"
+EMBED_MODEL = "text-embedding-3-small"
+EMBED_DIMS = 1536
+
+#: The most texts of one request, and the longest text sent, in characters.
+EMBED_BATCH = 64
+EMBED_MAX_CHARS = 8000
+
+#: Seconds that one request may take, when a write asks. A search passes less.
+EMBED_TIMEOUT_S = 20.0
+
+
+async def embed_on_router(
+    texts: list[str], *, timeout: float = EMBED_TIMEOUT_S,
+) -> list[list[float]]:
+    """One vector for each text, in order, served and metered by the Console.
+
+    PLN-6c (task 6801). It is the embed call of a PACKAGE, which cannot import
+    the gateway: Mem0 and Graphiti call it. Code of the gateway calls
+    ``gateway.kb_index.embed.embed``.
+
+    🔴 **It goes in process, and never through the gateway's ``/v1/embeddings``.**
+    That door refuses the LLM key with 401, and the memory libraries hold no
+    other key. The member and the proof come from the run context, through
+    :func:`run_attribution`. A job that binds no member names nobody.
+
+    ``timeout`` is the whole time of one request, and not the time of each
+    socket step. A person waits for a search, so a search passes a short one
+    (``acb_memory/_embed_limit.py``).
+
+    A box with no Router: a dev box asks ``litellm_base_url``, as
+    :func:`image_on_router` does. ⚠️ By default that address is the gateway,
+    and its ``/v1/embeddings`` refuses the LLM key with 401. The router of
+    ``scripts/dev_up.sh --model`` has no embedding model either. So memory
+    finds nothing there, unless the developer runs a LiteLLM proxy that serves
+    :data:`EMBED_MODEL` and points ``LITELLM_BASE_URL`` at it. Any other box
+    is refused (:func:`refuse_direct_arm`). D57.7: nothing falls back.
+
+    Raises:
+        RoutedRefusal: the Router refused, or it answered with a vector that a
+            store cannot hold: a wrong count, a size other than
+            :data:`EMBED_DIMS`, a value that is no number, or all zeros.
+        ConsoleRouterUnavailable: no answer was produced.
+    """
+    out: list[list[float]] = []
+    for start in range(0, len(texts), EMBED_BATCH):
+        batch = [str(t)[:EMBED_MAX_CHARS] for t in texts[start:start + EMBED_BATCH]]
+        try:
+            async with asyncio.timeout(timeout):
+                status, body = await _embed_once(batch, timeout)
+        except TimeoutError as exc:
+            from acb_auth.console_resolve import ConsoleRouterUnavailable
+
+            raise ConsoleRouterUnavailable("embed_timeout") from exc
+        if status != 200:
+            raise _refusal(EMBED_TIER, status, body)
+        out += _vectors_of(body, len(batch))
+    return out
+
+
+async def _embed_once(batch: list[str], timeout: float) -> tuple[int, dict[str, Any]]:
+    """One request for *batch*: the Router, or the local router of a dev box."""
+    if router_wired():
+        from acb_auth.console_resolve import embeddings_on_console
+
+        return await embeddings_on_console(
+            {"model": EMBED_TIER, "input": batch}, timeout=timeout, **run_attribution(),
+        )
+    refuse_direct_arm("embed_on_router")
+    return await _post_to_local_router(
+        "/v1/embeddings", {"model": EMBED_MODEL, "input": batch}, timeout)
+
+
+def embed_on_router_sync(
+    texts: list[str], *, timeout: float = EMBED_TIMEOUT_S,
+) -> list[list[float]]:
+    """:func:`embed_on_router` for sync code. A BLOCKING call, for a thread.
+
+    Mem0 is sync code, and ``MemoryClient`` runs it with ``asyncio.to_thread``.
+    That thread holds a copy of the run context and no event loop, so
+    ``asyncio.run`` starts one for the call. The Console client is built for
+    each call, so no connection crosses two loops. On an event loop
+    ``asyncio.run`` raises, so a wrong caller fails and does not block it.
+    """
+    return asyncio.run(embed_on_router(texts, timeout=timeout))
+
+
+def _vectors_of(body: Any, count: int) -> list[list[float]]:
+    """The vectors of one answer, in the order of the texts, or a refusal."""
+    data = body.get("data") if isinstance(body, dict) else None
+    rows = [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+    rows.sort(key=lambda d: d.get("index") or 0)
+    vectors = [d.get("embedding") for d in rows]
+    sizes = {len(v) if isinstance(v, list) else 0 for v in vectors}
+    good = len(vectors) == count and sizes <= {EMBED_DIMS} and all(
+        any(v) and all(isinstance(x, int | float) for x in v) for v in vectors)
+    if not good:
+        # A store column has one size, and a zero vector ranks every row the
+        # same. So a bad vector is refused here and never reaches a store.
+        _log.error("acb_llm.embed_bad_vector", expected_count=count, count=len(vectors),
+                   expected_dims=EMBED_DIMS, dims=sorted(sizes))
+        raise RoutedRefusal(502, "The embedding service returned a vector of the wrong shape.")
+    return [[float(x) for x in v] for v in vectors]
 
 
 def _router_call(
@@ -590,7 +720,7 @@ def _refusal(tier: str, status: int, body: Any, *, stream: bool = False) -> Rout
         raw = body.get("detail")
         detail = raw if isinstance(raw, str) else str(raw or "")
     log_refusal(tier, status, detail, stream=stream)
-    return RoutedRefusal(status, detail or "no reason given")
+    return RoutedRefusal(status, detail or "no reason given", body)
 
 
 # ── The streamed call (task 3542) ───────────────────────────────────────────

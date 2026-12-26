@@ -36,8 +36,8 @@ export interface PublishDialogProps {
   /** The server refused: the Problems panel shows each error at its path. */
   onProblems: (problems: Problem[]) => void;
   onReload: () => void;
-  /** The backup whose version waits for the owner (STU-MCP S3d), or null. */
-  preparedBackup: string | null;
+  /** The backup whose version waits for the owner (STU-MCP S3d), or null. Undefined while the page reads it. */
+  preparedBackup: string | null | undefined;
 }
 
 type Live = { state: "loading" } | { state: "ready"; manifest: unknown; levels?: Levels } | { state: "error"; text: string };
@@ -49,7 +49,14 @@ export default function PublishDialog(p: PublishDialogProps) {
   const [aside, setAside] = useState<string | null>(null);
   const id = held ?? p.preparedBackup;
   const close = () => { setHeld(null); setAside(null); p.onClose(); };
-  if (p.open && id !== null && id !== aside) {
+  if (p.open && id === undefined) {
+    return (
+      <Modal open onClose={close} title="Publish" icon="Rocket" size="md">
+        <p role="status" className="px-3 py-3 text-xs text-muted-foreground">Checking which version is ready…</p>
+      </Modal>
+    );
+  }
+  if (p.open && id != null && id !== aside) {
     return (
       <PreparedVersionBox key={id} pkg={p.pkg} name={p.name} backupId={id} onClose={close} onUseDraft={() => setAside(id)}
         onPublished={() => { setHeld(id); p.onPublished(); }} />
@@ -118,7 +125,7 @@ function DraftDialog(p: PublishDialogProps) {
   };
 
   return (
-    <Modal open={open} onClose={() => guardedClose(busy, p.onClose)} title={`Publish «${cleanName(p.name) || "this app"}» as version ${next}`} icon="Rocket" size="md">
+    <Modal open={open} onClose={() => guardedClose(busy, p.onClose)} title={`Publish version ${next} of «${cleanName(p.name) || "this app"}»`} icon="Rocket" size="md">
       <div className="space-y-3 px-3 py-3 text-xs" data-publish-dialog>
         {!done ? (
           <section aria-label="What changes in the live app">
