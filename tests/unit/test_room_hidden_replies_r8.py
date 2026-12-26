@@ -105,6 +105,17 @@ async def test_a_new_person_hides_the_reply_from_the_run_of_everybody(chats) -> 
 
 
 @_DB_GATE
+async def test_the_people_of_the_run_keep_the_reply_after_an_access_change(chats) -> None:  # noqa: F811
+    w = chats
+    room, listed = await _chat(w)
+    _rules(w, {"mcp-x": {"subjects": [_email("owner")]}})
+    assert await _hidden(w, room, listed) == frozenset()
+    # The change counts for a person who was not in the run.
+    _join(w, room, _email("member"))
+    assert len(await _hidden(w, room, listed)) == 1
+
+
+@_DB_GATE
 async def test_the_history_and_the_continue_note_leave_it_out(chats) -> None:  # noqa: F811
     from gateway.routes import agent, chat
 
