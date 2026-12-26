@@ -266,7 +266,7 @@ Studio uses the built engine (`gateway/routes/workflows/`, D6, ADR-028). It comp
 - **Fan-in and loops** (E2): `workflows_app.md` §8.3b and §8.3c, unchanged.
 - **Mail** (D238.1): an email rule decides which mail matches, and a workflow does the steps in other apps. The rule action `START_WORKFLOW` starts a workflow through the event `email.rule.matched` (`workflows_app.md` §15).
 
-⚠️ **An unattended run must bind its tenant first.** Today the event, schedule and webhook runs do not (`workflows_app.md` header, HANDOFF H-328, H4 slice 6c). No S1 workflow goes live on production for a second organization until that lands.
+⚠️ **An unattended run must bind its tenant first.** Since H-328 (task 856) and task 566 S4, the event, schedule and webhook runs do, and a run with no organization raises `TenantUnbound`.
 
 ### 3.4 Views
 
@@ -2287,7 +2287,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a to 5e built, dark behind `WORKFLOW_STUDIO_WRITE_ORGS`, 2026-12-25, task 6690) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a to 5e and 5f-1 built, dark behind `WORKFLOW_STUDIO_WRITE_ORGS`, 2026-12-25, task 6821) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
@@ -2295,11 +2295,12 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-8b** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6611) | HIGH | AGENT-SAFE. After BRAIN-8a | [row](ai_studio_rows/BRAIN-8b.md) |
 | **BRAIN-8b-2** | open | HIGH | AGENT-SAFE. After BRAIN-8b | [row](ai_studio_rows/BRAIN-8b-2.md) |
 | **BRAIN-8c** | 🔨 BUILT, dark behind `STUDIO_CORE_WRITES_ORGS` (2026-12-23, task 6612) | HIGH | AGENT-SAFE. After BRAIN-8b. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-8c.md) |
-| **BRAIN-9** | 🔨 9a BUILT, dark (2026-12-23, task 6542). 9b open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-9.md) |
-| **BRAIN-9b** | open | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
+| **BRAIN-9** | 🔨 9a BUILT, dark (2026-12-23, task 6542). 9b BUILT, dark (2026-12-24, task 6660) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-9.md) |
+| **BRAIN-9b** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-24, task 6660) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
 | **BRAIN-9c** | open | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9c.md) |
 | **BRAIN-9d** | 🔨 BUILT (2026-12-25, task 6777) | STD | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9d.md) |
-| **BRAIN-10** | open | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+| **BRAIN-10** | open, three slices, audited 2026-12-24 | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+| **BRAIN-11** | open, audited 2026-12-25 | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
@@ -2722,7 +2723,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 |---|---|---|
 | **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. Studio reads CRM records and project tasks (BRAIN-8a, dark). The CRM door of outside agents waits on MCP-P2a, and Email on P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
-| **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | The server half is built dark (BRAIN-9a). A code screen waits on BRAIN-9b |
+| **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Built dark. BRAIN-9a is the server half, and BRAIN-9b opens the list and the get to a code screen. A `table` view shows no export |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
 | **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Part built, dark: the store, the upload route, the claim, the serve route, the picker and the card (STU-FILE slices 1 to 4 and 6 to 9) |
 
@@ -2732,10 +2733,10 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 "search": {"fields": ["title", "notes"], "semantic": true}
 ```
 
-- **The store (C5b).** `studio_record_vectors`, a new table with one row for each chunk, `vector(1536)` and an HNSW index, under FORCE RLS. `kb_chunks` refuses a new `source_kind`, and `knowledge_base.md` already puts vectors in the app's own table.
+- **The store (C5b).** `studio_record_vectors`, a new table with one row for each record and field, `vector(1536)` and an HNSW index, under FORCE RLS. `kb_chunks` refuses a new `source_kind`, and `knowledge_base.md` already puts vectors in the app's own table.
 - **The pipeline is the Knowledge one.** A NULL vector on write, an embed after the session, a sweep each 120 s, `text-embedding-3-small` on `tier-embed`, chunks of about 600 tokens. The vector row cascades from the record.
 - **The seam.** One `Source` in `retrieval/sources.py` calls `query_records` as the member, so `search_company` finds records with no second search path. It applies C8, so a search never shows a record that the viewer cannot open. C5a built the lexical half. The vectors and `studio_record_vectors` are C5b.
-- **The caps.** At most 4 searchable fields on an object and 200,000 chunks for an org. An embed costs 0 credits today, because the card is absorbed, so this cap is the only brake.
+- **The caps.** At most 4 searchable fields on an object and 50,000 vectors for an org at first. An embed costs 0 credits today, because the card is absorbed, so this cap is the only brake.
 - **A restricted field is never embedded**, because the embed sends its text to a vendor.
 
 **Use the right tool for the question.** "How many leaves did Priya take?" is a structured query (C2a, C2b). "Who asked about relocation?" is a meaning search (C5). Mira gets both, and the tool text says which is which. A vector search never answers a number.
