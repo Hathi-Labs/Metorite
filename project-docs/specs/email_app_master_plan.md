@@ -3460,7 +3460,8 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 - `send_plain_as_owner` takes no `db`. It loads the mailbox with the owner in a short block. Then it signs in and sends through `core.signed_in_provider`.
 - `form_mail_job._send` opens no session for the send. `_prepare` commits the claim first, as before. So the crash rule does not change: the sweep ends a stuck `sending` row as `failed`, and it never sends it again.
-- `core.signed_in_provider` stops its token store after 15 seconds (`TOKEN_STORE_LIMIT_S`). The wait for a pool connection is 10 seconds, so a limit of 5 seconds can drop a rotated token. This limit binds each caller of slices 1 to 4a.
+- `core.signed_in_provider` stops its token store after 35 seconds (`TOKEN_STORE_LIMIT_S`). A background job can wait 30 seconds for a database slot.
+  So a shorter limit can drop a rotated token.
 - Before, a failed token store after the send ended the row `failed`, and the mail had gone. Now the row ends `sent`.
 - A failed send now stores a rotated token too.
 

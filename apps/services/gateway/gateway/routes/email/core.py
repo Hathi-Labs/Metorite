@@ -388,9 +388,9 @@ async def _persist_rotated_creds(db: Any, store: Any, account_id: str, provider)
 SIGN_IN_REFUSED = "Email account authentication failed"
 
 #: The limit of the token store of :func:`signed_in_provider`. It is longer
-#: than the wait for a pool connection (``db_pool_timeout``, 10 s). A shorter
-#: limit drops a rotated token on a busy pool.
-TOKEN_STORE_LIMIT_S = 15.0
+#: than the longest wait for a database slot, the background one
+#: (``db_pool_timeout * 3``, 30 s). A shorter limit drops a rotated token.
+TOKEN_STORE_LIMIT_S = 35.0
 
 
 @asynccontextmanager

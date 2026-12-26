@@ -316,7 +316,7 @@ async def test_a_token_store_that_hangs_ends_and_changes_no_answer(monkeypatch):
     ``asyncio.timeout`` of ``signed_in_provider``."""
     from acb_common import get_settings
 
-    assert get_settings().db_pool_timeout < core_mod.TOKEN_STORE_LIMIT_S
+    assert get_settings().db_pool_timeout * 3 < core_mod.TOKEN_STORE_LIMIT_S
 
     class _Db:
         async def execute(self, _sql: Any, _params: dict[str, Any]) -> None:
